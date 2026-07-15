@@ -1,4 +1,4 @@
-.TH BWW 1 "2026-03-20" "bwrapwrap 0.1.0" "User Commands"
+.TH BWW 1 "2026-03-20" "bwrapwrap 0.1.1" "User Commands"
 .SH NAME
 bww \- run a command inside a bubblewrap sandbox
 .SH SYNOPSIS
@@ -15,52 +15,63 @@ and bound read-only.
 .PP
 When the command name contains "claude", only the project session
 directory for the current working directory
-(\fI~/.claude/projects/<encoded-cwd>/\fR) is bound read-write.
+(\fI~/.claude/projects/<encoded-cwd>/\fR) and \fI~/.claude.json\fR are
+bound read-write.
 Shared config files (\fI.credentials.json\fR, \fIsettings.json\fR,
-\fICLAUDE.md\fR, \fIskills/\fR) are bound read-only. Other projects' session data
-is never exposed. Use \fB--fork\fR to branch into an isolated
-copy-on-write overlay instead.
+\fICLAUDE.md\fR, \fIstatsig/\fR, \fIskills/\fR) are bound read-only.
+The whole \fI~/.claude/\fR directory is never bound read-write, so other
+projects' session data is not exposed.
 .SH OPTIONS
 .TP
-.B \-\-net
-Allow network access (blocked by default).
+.BR \-\-net ", " \-\-no\-net
+Allow or block network access (blocked by default).
 .TP
-.B \-\-ptrace
-Allow ptrace (e.g., for strace or gdb).
+.BR \-\-ptrace ", " \-\-no\-ptrace
+Allow or deny ptrace (denied by default).
 .TP
-.B \-\-fork\fR [\fINAME\fR]
-Fork \fI~/.claude\fR via fuse-overlayfs so writes go to
-\fI~/.bww/NAME/\fR without touching the real data.
-Auto-names if NAME is omitted.
-Prints a resume command on exit.
+.BI \-\-bind " PATH"
+Bind-mount an existing path read-write inside the sandbox.
 .TP
-.B \-\-fork\-cleanup
-Delete the fork directory on exit (ephemeral).
+.BI \-\-ro\-bind " PATH"
+Bind-mount an existing path read-only inside the sandbox.
 .TP
 .B \-\-save
 Amend \fI.bwrapwrap\fR in the current directory with the supplied
 options and exit.
 .TP
 .B \-\-dry\-run
-Print the generated bwrap command instead of running it.
+Preview the generated bwrap command without acquiring resources or running
+it. No executable is copied, staging directory is created, filesystem is
+mounted, or bubblewrap process is started. Staging paths in the preview
+describe what a real execution would acquire.
 .TP
 .B \-\-help\fR, \fB\-h
 Show help and exit.
 .SH MOUNTS
-.TS
-l l.
-Mount	Mode
-_
-/usr, /lib, /lib64, /bin, /sbin	read-only
-/etc/alternatives, /etc/fonts, /etc/ssl	read-only
-/proc, /dev	standard
-/tmp	tmpfs
-Current working directory	read-write
-~/.cargo, ~/.rustup (if present)	read-only
-PATH directories	read-only
-~/.claude/projects/<cwd-session>/	read-write (claude only)
-~/.claude/{.credentials.json,settings.json,CLAUDE.md,skills}	read-only (claude only)
-.TE
+.TP
+.I /usr, /lib, /lib64, /bin, /sbin
+Read-only.
+.TP
+.I /etc/alternatives, /etc/fonts, /etc/ssl, /etc/ca-certificates
+Read-only.
+.TP
+.I /proc, /dev
+Standard virtual filesystems.
+.TP
+.I /tmp
+Temporary filesystem.
+.TP
+Current working directory
+Read-write.
+.TP
+.I ~/.cargo, ~/.rustup, PATH directories
+Read-only when present.
+.TP
+.I ~/.claude/projects/<cwd-session>/, ~/.claude.json
+Read-write for Claude commands when present.
+.TP
+.I ~/.claude/{.credentials.json,settings.json,CLAUDE.md,statsig,skills}
+Read-only for Claude commands when present.
 .SH EXAMPLES
 .nf
 # Run a script with no network
@@ -69,29 +80,18 @@ bww python3 script.py
 # Allow network
 bww \-\-net curl https://example.com
 
-# Claude with real ~/.claude
+# Claude with only this project's session writable
 bww \-\-net claude
 
-# Forked ~/.claude (copy-on-write)
-bww \-\-fork \-\-net claude
-
-# Named fork, resumable later
-bww \-\-fork=experiment \-\-net claude
+# Share /data read-write
+bww \-\-bind /data python3 app.py
 
 # Inspect generated bwrap command
 bww \-\-dry\-run echo hello
 .fi
-.SH FILES
-.TP
-.I ~/.bww/
-Fork overlay directories.
 .SH DEPENDENCIES
 .B bubblewrap
 (bwrap) is required. Install with:
 .B sudo apt install bubblewrap
-.PP
-.B fuse-overlayfs
-is required for \fB--fork\fR mode. Install with:
-.B sudo apt install fuse-overlayfs
 .SH AUTHORS
 Liraz Siri <liraz@liraz.org>

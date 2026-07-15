@@ -1,0 +1,47 @@
+"""Static contracts for the Python matrix and immutable workflow inputs."""
+
+import re
+from pathlib import Path
+
+
+ROOT = Path(__file__).parents[1]
+WORKFLOW = ROOT / ".github" / "workflows" / "tests.yml"
+
+
+def test_test_workflow_pins_third_party_actions_to_full_commit_shas():
+    source = WORKFLOW.read_text()
+    action_lines = re.findall(
+        r"uses: (actions/(?:checkout|setup-python))@([^\s]+)\s+#\s+v[^\s]+",
+        source,
+    )
+
+    assert {action for action, _revision in action_lines} == {
+        "actions/checkout",
+        "actions/setup-python",
+    }
+    assert all(re.fullmatch(r"[0-9a-f]{40}", revision) for _, revision in action_lines)
+
+
+def test_restricted_path_gates_keep_the_setup_python_matrix_interpreter():
+    source = WORKFLOW.read_text()
+    assert 'python-version: ["3.10", "3.11", "3.12", "3.13"]' in source
+    assert "id: selected_python" in source
+    assert "print(sys.executable)" in source
+
+    restricted_commands = [
+        line.strip()
+        for line in source.splitlines()
+        if "run:" in line and "PATH=/usr/bin:/bin" in line
+    ]
+    assert restricted_commands
+    assert all(
+        '"${{ steps.selected_python.outputs.executable }}" -m' in command
+        for command in restricted_commands
+    )
+    assert not any(re.search(r"PATH=/usr/bin:/bin.*\spython3?\s+-m", command) for command in restricted_commands)
+
+
+def test_readme_test_command_does_not_bypass_an_active_virtualenv():
+    readme = (ROOT / "README.md").read_text()
+    assert 'PYTHONPATH="$PWD/src" python3 -m pytest tests/ -v' in readme
+    assert 'PATH=/usr/bin:/bin PYTHONPATH="$PWD/src" python3' not in readme

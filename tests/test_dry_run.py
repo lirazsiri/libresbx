@@ -69,15 +69,13 @@ class TestPtraceFlag:
 class TestCargoRustup:
     def test_cargo_bound_if_exists(self, sandbox_bin, tmp_cwd):
         cargo = pathlib.Path.home() / ".cargo"
-        if not cargo.is_dir():
-            return  # skip silently
+        assert cargo.is_dir(), "isolated HOME fixture must provide ~/.cargo"
         out = dry_run(["echo", "hi"], cwd=tmp_cwd)
         assert f"--ro-bind {cargo} {cargo}" in out
 
     def test_rustup_bound_if_exists(self, sandbox_bin, tmp_cwd):
         rustup = pathlib.Path.home() / ".rustup"
-        if not rustup.is_dir():
-            return
+        assert rustup.is_dir(), "isolated HOME fixture must provide ~/.rustup"
         out = dry_run(["echo", "hi"], cwd=tmp_cwd)
         assert f"--ro-bind {rustup} {rustup}" in out
 
@@ -87,8 +85,7 @@ class TestClaudeDetection:
         """Claude command binds only the project session dir, not all of ~/.claude."""
         home = os.environ["HOME"]
         claude_dir = os.path.join(home, ".claude")
-        if not os.path.isdir(claude_dir):
-            return
+        assert os.path.isdir(claude_dir), "isolated HOME fixture must provide ~/.claude"
         encoded = encode_claude_path(tmp_cwd)
         project_dir = os.path.join(claude_dir, "projects", encoded)
         os.makedirs(project_dir, exist_ok=True)
@@ -109,8 +106,7 @@ class TestClaudeDetection:
         """Claude command binds .credentials.json read-only."""
         home = os.environ["HOME"]
         creds = os.path.join(home, ".claude", ".credentials.json")
-        if not os.path.isfile(creds):
-            return
+        assert os.path.isfile(creds), "isolated HOME fixture must provide credentials"
         out = dry_run(["claude"], cwd=tmp_cwd)
         assert f"--ro-bind {creds} {creds}" in out
 
@@ -118,8 +114,7 @@ class TestClaudeDetection:
         """Claude command binds settings.json read-only."""
         home = os.environ["HOME"]
         settings = os.path.join(home, ".claude", "settings.json")
-        if not os.path.isfile(settings):
-            return
+        assert os.path.isfile(settings), "isolated HOME fixture must provide settings"
         out = dry_run(["claude"], cwd=tmp_cwd)
         assert f"--ro-bind {settings} {settings}" in out
 
@@ -127,8 +122,7 @@ class TestClaudeDetection:
         """Claude command binds CLAUDE.md read-only."""
         home = os.environ["HOME"]
         claude_md = os.path.join(home, ".claude", "CLAUDE.md")
-        if not os.path.isfile(claude_md):
-            return
+        assert os.path.isfile(claude_md), "isolated HOME fixture must provide CLAUDE.md"
         out = dry_run(["claude"], cwd=tmp_cwd)
         assert f"--ro-bind {claude_md} {claude_md}" in out
 
@@ -136,8 +130,7 @@ class TestClaudeDetection:
         """Claude command binds ~/.claude/skills read-only."""
         home = os.environ["HOME"]
         skills = os.path.join(home, ".claude", "skills")
-        if not os.path.isdir(skills):
-            return
+        assert os.path.isdir(skills), "isolated HOME fixture must provide skills"
         out = dry_run(["claude"], cwd=tmp_cwd)
         assert f"--ro-bind {skills} {skills}" in out
 
@@ -145,13 +138,12 @@ class TestClaudeDetection:
         """claude-code also triggers claude detection."""
         home = os.environ["HOME"]
         claude_dir = os.path.join(home, ".claude")
-        if not os.path.isdir(claude_dir):
-            return
+        assert os.path.isdir(claude_dir), "isolated HOME fixture must provide ~/.claude"
         out = dry_run(["claude-code"], cwd=tmp_cwd)
         # Should have claude-related ro binds
         creds = os.path.join(claude_dir, ".credentials.json")
-        if os.path.isfile(creds):
-            assert f"--ro-bind {creds} {creds}" in out
+        assert os.path.isfile(creds), "isolated HOME fixture must provide credentials"
+        assert f"--ro-bind {creds} {creds}" in out
 
     def test_ls_no_claude_binds(self, sandbox_bin, tmp_cwd):
         """Non-claude command gets no claude binds at all."""
@@ -163,8 +155,7 @@ class TestClaudeDetection:
         """Claude command must not bind other projects' session dirs."""
         home = os.environ["HOME"]
         projects_dir = os.path.join(home, ".claude", "projects")
-        if not os.path.isdir(projects_dir):
-            return
+        assert os.path.isdir(projects_dir), "isolated HOME fixture must provide projects"
         encoded = encode_claude_path(tmp_cwd)
         out = dry_run(["claude"], cwd=tmp_cwd)
         # The only project dir bound should be for our cwd
@@ -177,9 +168,9 @@ class TestClaudeDetection:
     def test_claude_basename_detection(self, sandbox_bin, tmp_cwd):
         """Command with path like /usr/bin/claude detected via basename."""
         home = os.environ["HOME"]
-        if not os.path.isdir(os.path.join(home, ".claude")):
-            return
+        claude_dir = os.path.join(home, ".claude")
+        assert os.path.isdir(claude_dir), "isolated HOME fixture must provide ~/.claude"
         out = dry_run(["/usr/bin/claude"], cwd=tmp_cwd)
-        creds = os.path.join(home, ".claude", ".credentials.json")
-        if os.path.isfile(creds):
-            assert f"--ro-bind {creds} {creds}" in out
+        creds = os.path.join(claude_dir, ".credentials.json")
+        assert os.path.isfile(creds), "isolated HOME fixture must provide credentials"
+        assert f"--ro-bind {creds} {creds}" in out

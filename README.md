@@ -8,12 +8,6 @@ A [bubblewrap](https://github.com/containers/bubblewrap) wrapper that sandboxes 
 sudo apt install bubblewrap
 ```
 
-Optional, for `--fork` overlay mode:
-
-```
-sudo apt install fuse-overlayfs
-```
-
 ## Installation
 
 ```
@@ -37,11 +31,13 @@ bww [OPTIONS] <command> [args...]
 | Flag | Description |
 |------|-------------|
 | `--net` | Allow network access (blocked by default) |
+| `--no-net` | Block network access, overriding project configuration |
 | `--ptrace` | Allow ptrace (for strace/gdb) |
-| `--fork [NAME]` | Fork `~/.claude` via fuse-overlayfs into `~/.bww/NAME/` |
-| `--fork-cleanup` | Delete the fork directory on exit |
+| `--no-ptrace` | Deny ptrace, overriding project configuration |
+| `--bind PATH` | Bind-mount an existing path read-write |
+| `--ro-bind PATH` | Bind-mount an existing path read-only |
 | `--save` | Amend `.bwrapwrap` with the supplied options and exit |
-| `--dry-run` | Print the bwrap command without running it |
+| `--dry-run` | Preview the bwrap command without acquiring resources or running it |
 | `--help`, `-h` | Show help |
 
 ### Examples
@@ -56,18 +52,19 @@ bww --net curl https://example.com
 # Persist network access for this directory
 bww --net --save
 
-# Run claude with real ~/.claude bound read-write
+# Run Claude with only this project's session state writable
 bww --net claude
 
-# Fork ~/.claude into a copy-on-write overlay
-bww --fork --net claude
-
-# Named fork (resumable)
-bww --fork=experiment --net claude
+# Share an additional directory read-write
+bww --bind /data python3 app.py
 
 # Inspect the generated bwrap command
 bww --dry-run echo hello
 ```
+
+`--dry-run` is side-effect free: it does not copy an external executable,
+create a staging directory, mount filesystems, or start `bwrap`. Paths shown
+for command staging describe what a real execution would acquire.
 
 ### What gets mounted
 
@@ -81,21 +78,25 @@ bww --dry-run echo hello
 | `~/.cargo`, `~/.rustup` (if they exist) | read-only |
 | PATH directories | read-only |
 | `~/.claude/projects/<cwd-session>/` (claude only) | read-write |
-| `~/.claude/{.credentials.json,settings.json,CLAUDE.md,skills}` (claude only) | read-only |
+| `~/.claude.json` (claude only) | read-write |
+| `~/.claude/{.credentials.json,settings.json,CLAUDE.md,statsig,skills}` (claude only) | read-only |
 
 ### Claude detection
 
-When the command name contains "claude", `bww` binds only the project session directory for the current working directory (`~/.claude/projects/<encoded-cwd>/`) read-write. Shared config files (`.credentials.json`, `settings.json`, `CLAUDE.md`, `skills/`) are bound read-only. Other projects' session data is never exposed. Use `--fork` to isolate writes into a copy-on-write overlay instead.
+When the command name contains "claude", `bww` binds the project session directory for the current working directory (`~/.claude/projects/<encoded-cwd>/`) and `~/.claude.json` read-write. Shared config (`.credentials.json`, `settings.json`, `CLAUDE.md`, `statsig`, and `skills/`) is bound read-only. It never binds all of `~/.claude` read-write, so other projects' session data is not exposed.
 
 ## Testing
 
-```
-pip install -e ".[test]"
-pytest tests/ -v
+Install the test dependencies, then run the suite against this checkout:
+
+```bash
+python3 -m pip install -e ".[test]"
+PYTHONPATH="$PWD/src" python3 -m pytest tests/ -v
 ```
 
-To test against the original bash script:
+The checkout is the default implementation under test. To exercise a real,
+already-built executable instead, explicitly set its absolute path:
 
-```
-SANDBOX_BIN=./sandbox.bash pytest tests/ -v
+```bash
+SANDBOX_BIN=/absolute/path/to/bww python3 -m pytest tests/ -v
 ```

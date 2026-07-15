@@ -1,13 +1,35 @@
 #!/usr/bin/env python3
-"""Run a command inside a bubblewrap (bwrap) sandbox."""
+"""Command-line adapter for the concrete bubblewrap application runner."""
+
+from __future__ import annotations
 
 import os
-import shutil
-import subprocess
+import signal
 import sys
-import tempfile
-from datetime import datetime
-from pathlib import Path
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+
+from .claude import encode_project_path
+from .config import (
+    BOOLEAN_DIRECTIVES,
+    CONFIG_FILE,
+    PATH_DIRECTIVES,
+    ConfigAmendment,
+    ConfigDocument,
+    ConfigStore,
+)
+from .errors import InfrastructureFailure, OutputStream
+from .models import (
+    ExistenceBehavior,
+    Invocation,
+    IsolationPolicy,
+    ProjectionIntent,
+    ProjectionLayer,
+    ProjectionMode,
+    ProjectionOrigin,
+)
+from .runner import RunResult, RunSession, RunSessionDependencies
+
 
 HELP_TEXT = """\
 Usage: bww [OPTIONS] <command> [args...]
@@ -20,10 +42,9 @@ namespaces are unshared. PATH directories and common toolchains
 (cargo/rustup) are auto-detected and bound read-only.
 
 When the command name contains "claude", the project session directory
-(~/.claude/projects/<encoded-cwd>/) is bound read-write. Shared config
-(.credentials.json, settings.json, CLAUDE.md, skills) is bound read-only.
-Other projects' sessions are never exposed. Use --fork to branch
-into an isolated copy-on-write overlay instead.
+(~/.claude/projects/<encoded-cwd>/) and ~/.claude.json are bound read-write.
+Shared config (.credentials.json, settings.json, CLAUDE.md, statsig, and
+skills/) is bound read-only. Other projects' sessions are never exposed.
 
 Options:
   --net, --no-net    Allow/block network access (default: blocked)
@@ -31,13 +52,8 @@ Options:
                      Allow/deny ptrace (default: denied)
   --bind PATH        Bind-mount PATH read-write inside the sandbox
   --ro-bind PATH     Bind-mount PATH read-only inside the sandbox
-  --fork [NAME]      Fork ~/.claude via fuse-overlayfs so writes go
-                     to ~/.bww/NAME/ without touching the real
-                     data. Auto-names if NAME is omitted. Prints a
-                     resume command on exit.
-  --fork-cleanup     Delete the fork directory on exit (ephemeral).
   --save             Amend .bwrapwrap with current flags and exit
-  --dry-run          Print the bwrap command instead of running it.
+  --dry-run          Print the bwrap command without acquiring resources
   --help, -h         Show this help
 
 Config file:
@@ -53,443 +69,221 @@ Config file:
 
 Examples:
   bww python3 script.py          # isolated, no network
-  bww --net claude               # claude with real ~/.claude
-  bww --fork --net claude        # forked ~/.claude (auto-named)
-  bww --fork=experiment claude   # forked, named "experiment"
+  bww --net claude               # claude with this project session writable
   bww --bind /data python3 app.py  # with /data read-write
 """
 
-BOUND_DIRS = ["/usr", "/lib", "/lib64", "/bin", "/sbin"]
 
-# Files/dirs under ~/.claude to bind read-only for claude commands
-CLAUDE_RO_FILES = [".credentials.json", "settings.json", "CLAUDE.md", "statsig", "skills"]
-# Dirs under ~/.claude to bind read-write for claude commands
-CLAUDE_RW_DIRS = ["projects"]
+# Inexpensive compatibility aliases retained for callers of the old module.
+encode_claude_path = encode_project_path
 
 
-def encode_claude_path(path):
-    """Encode a path the way Claude Code does: replace / and . with -"""
-    return path.replace("/", "-").replace(".", "-")
+@dataclass(frozen=True)
+class ParsedOptions:
+    net: bool | None = None
+    ptrace: bool | None = None
+    save: bool = False
+    dry_run: bool = False
+    binds: tuple[str, ...] = ()
+    ro_binds: tuple[str, ...] = ()
 
 
-def parse_args(argv):
-    """Parse sandbox flags, return (opts, command_args)."""
-    opts = {
-        "net": None,
-        "ptrace": None,
-        "fork": None,
-        "fork_cleanup": False,
-        "save": False,
-        "dry_run": False,
-        "binds": [],
-        "ro_binds": [],
-    }
+class _HelpRequested(Exception):
+    pass
+
+
+def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
+    """Parse the established flag grammar without performing runtime work."""
+
+    net: bool | None = None
+    ptrace: bool | None = None
+    save = False
+    dry_run = False
+    binds: list[str] = []
+    ro_binds: list[str] = []
     rest = list(argv)
 
     while rest and (rest[0].startswith("--") or rest[0] == "-h"):
-        arg = rest.pop(0)
-        if arg in ("--help", "-h"):
-            print(HELP_TEXT, end="")
-            sys.exit(0)
-        elif arg == "--net":
-            opts["net"] = True
-        elif arg == "--no-net":
-            opts["net"] = False
-        elif arg == "--ptrace":
-            opts["ptrace"] = True
-        elif arg == "--no-ptrace":
-            opts["ptrace"] = False
-        elif arg.startswith("--bind="):
-            opts["binds"].append(arg.split("=", 1)[1])
-        elif arg == "--bind":
+        argument = rest.pop(0)
+        if argument in ("--help", "-h"):
+            raise _HelpRequested
+        if argument == "--net":
+            net = True
+        elif argument == "--no-net":
+            net = False
+        elif argument == "--ptrace":
+            ptrace = True
+        elif argument == "--no-ptrace":
+            ptrace = False
+        elif argument.startswith("--bind="):
+            binds.append(argument.split("=", 1)[1])
+        elif argument == "--bind":
             if not rest:
-                print("--bind requires a PATH argument", file=sys.stderr)
-                sys.exit(1)
-            opts["binds"].append(rest.pop(0))
-        elif arg.startswith("--ro-bind="):
-            opts["ro_binds"].append(arg.split("=", 1)[1])
-        elif arg == "--ro-bind":
-            if not rest:
-                print("--ro-bind requires a PATH argument", file=sys.stderr)
-                sys.exit(1)
-            opts["ro_binds"].append(rest.pop(0))
-        elif arg.startswith("--fork="):
-            opts["fork"] = arg.split("=", 1)[1]
-        elif arg == "--fork":
-            if rest and not rest[0].startswith("--") and not shutil.which(rest[0]):
-                opts["fork"] = rest.pop(0)
-            else:
-                opts["fork"] = "__auto__"
-        elif arg == "--fork-cleanup":
-            opts["fork_cleanup"] = True
-        elif arg == "--save":
-            opts["save"] = True
-        elif arg == "--dry-run":
-            opts["dry_run"] = True
-        else:
-            print(f"Unknown option: {arg} (try --help)")
-            sys.exit(1)
-
-    return opts, rest
-
-
-def is_claude(cmd):
-    """Check if command basename contains 'claude'."""
-    return "claude" in Path(cmd).name
-
-
-def is_within_bound_dirs(path, cwd, home):
-    """Check if path is already covered by static binds."""
-    for d in BOUND_DIRS:
-        if path == d or path.startswith(d + "/"):
-            return True
-    if path.startswith(cwd + "/") or path == cwd:
-        return True
-    cargo = os.path.join(home, ".cargo")
-    if os.path.isdir(cargo) and (path == cargo or path.startswith(cargo + "/")):
-        return True
-    rustup = os.path.join(home, ".rustup")
-    if os.path.isdir(rustup) and (path == rustup or path.startswith(rustup + "/")):
-        return True
-    claude = os.path.join(home, ".claude")
-    if path == claude or path.startswith(claude + "/"):
-        return True
-    return False
-
-
-CONFIG_FILE = ".bwrapwrap"
-
-
-BOOLEAN_DIRECTIVES = {"net", "ptrace"}
-PATH_DIRECTIVES = {"bind", "ro-bind"}
-
-
-def load_config(cwd):
-    """Load directives from .bwrapwrap in the given directory."""
-    config = {"binds": [], "ro_binds": []}
-    config_path = os.path.join(cwd, CONFIG_FILE)
-    if not os.path.isfile(config_path):
-        return config
-    with open(config_path) as f:
-        for lineno, line in enumerate(f, 1):
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            parts = line.split(None, 1)
-            directive = parts[0]
-            if directive in BOOLEAN_DIRECTIVES:
-                config[directive] = True
-                continue
-            if directive not in PATH_DIRECTIVES:
-                print(f"{config_path}:{lineno}: unknown directive '{directive}'",
-                      file=sys.stderr)
-                sys.exit(1)
-            if len(parts) != 2:
-                print(f"{config_path}:{lineno}: '{directive}' requires a PATH argument",
-                      file=sys.stderr)
-                sys.exit(1)
-            path = os.path.expanduser(parts[1])
-            if not os.path.isabs(path):
-                path = os.path.join(cwd, path)
-            path = os.path.realpath(path)
-            if directive == "bind":
-                config["binds"].append(path)
-            elif directive == "ro-bind":
-                config["ro_binds"].append(path)
-    return config
-
-
-def _normalize_config_path(path, cwd):
-    path = os.path.expanduser(path)
-    if not os.path.isabs(path):
-        path = os.path.join(cwd, path)
-    return os.path.realpath(path)
-
-
-def _config_line_directive(line):
-    stripped = line.strip()
-    if not stripped or stripped.startswith("#"):
-        return None, None
-    parts = stripped.split(None, 1)
-    return parts[0], parts[1] if len(parts) == 2 else None
-
-
-def save_config(cwd, opts):
-    """Amend .bwrapwrap with explicitly supplied CLI options."""
-    config_path = os.path.join(cwd, CONFIG_FILE)
-    if os.path.isfile(config_path):
-        with open(config_path) as f:
-            lines = f.read().splitlines()
-    else:
-        lines = []
-
-    kept_lines = []
-    seen_booleans = set()
-    seen_paths = {directive: set() for directive in PATH_DIRECTIVES}
-
-    for line in lines:
-        directive, value = _config_line_directive(line)
-        if directive in BOOLEAN_DIRECTIVES:
-            if opts[directive] is False:
-                continue
-            seen_booleans.add(directive)
-        elif directive in PATH_DIRECTIVES and value is not None:
-            seen_paths[directive].add(_normalize_config_path(value, cwd))
-        kept_lines.append(line)
-
-    for directive in ("net", "ptrace"):
-        if opts[directive] is True and directive not in seen_booleans:
-            kept_lines.append(directive)
-
-    additions = (
-        ("bind", opts["binds"]),
-        ("ro-bind", opts["ro_binds"]),
-    )
-    for directive, paths in additions:
-        for path in paths:
-            normalized = _normalize_config_path(path, cwd)
-            if normalized in seen_paths[directive]:
-                continue
-            kept_lines.append(f"{directive} {path}")
-            seen_paths[directive].add(normalized)
-
-    with open(config_path, "w") as f:
-        f.write("\n".join(kept_lines) + ("\n" if kept_lines else ""))
-    return config_path
-
-
-def resolve_command(cmd):
-    """Resolve command to absolute path."""
-    found = shutil.which(cmd)
-    if found:
-        return os.path.realpath(found)
-    if os.path.isfile(cmd) and os.access(cmd, os.X_OK):
-        return os.path.realpath(cmd)
-    return None
-
-
-def main():
-    if not shutil.which("bwrap"):
-        print("Error: bubblewrap is not installed. Run: sudo apt install bubblewrap")
-        sys.exit(1)
-
-    opts, cmd_args = parse_args(sys.argv[1:])
-
-    if opts["save"]:
-        config_path = save_config(os.getcwd(), opts)
-        print(f"Wrote {config_path}")
-        sys.exit(0)
-
-    if not cmd_args:
-        print("Usage: bww [--help] [--net] [--ptrace] [--fork [NAME]] <command> [args]")
-        sys.exit(1)
-
-    home = os.environ.get("HOME", str(Path.home()))
-    cwd = os.getcwd()
-    cmd_name = cmd_args[0]
-    cmd_is_claude = is_claude(cmd_name)
-
-    # Fork setup
-    fork_dir = None
-    fork_name = None
-    if opts["fork"] and cmd_is_claude:
-        if opts["fork"] == "__auto__":
-            fork_name = f"{Path(cmd_name).name}-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
-        else:
-            fork_name = opts["fork"]
-        fork_dir = os.path.join(home, ".bww", fork_name)
-
-    extra_args = []
-    overlay_mounts = []
-
-    # Claude setup — bind only what this session needs, not all of ~/.claude
-    claude_dir = os.path.join(home, ".claude")
-    claude_json = os.path.join(home, ".claude.json")
-    if cmd_is_claude and os.path.isdir(claude_dir):
-        # Project session dir for the current working directory
-        encoded_cwd = encode_claude_path(cwd)
-        project_session_dir = os.path.join(claude_dir, "projects", encoded_cwd)
-
-        if fork_dir:
-            os.makedirs(fork_dir, exist_ok=True)
-            # Overlay the project session dir
-            if os.path.isdir(project_session_dir):
-                upper = os.path.join(fork_dir, "upper", "session")
-                work = os.path.join(fork_dir, "work", "session")
-                merged = os.path.join(fork_dir, "merged", "session")
-                os.makedirs(upper, exist_ok=True)
-                os.makedirs(work, exist_ok=True)
-                os.makedirs(merged, exist_ok=True)
-                result = subprocess.run(
-                    ["fuse-overlayfs", "-o",
-                     f"lowerdir={project_session_dir},upperdir={upper},workdir={work}",
-                     merged],
-                    capture_output=True,
+                raise InfrastructureFailure(
+                    "--bind requires a PATH argument",
+                    stream=OutputStream.STDERR,
                 )
-                if result.returncode == 0:
-                    overlay_mounts.append(merged)
-                    extra_args += ["--bind", merged, project_session_dir]
-                else:
-                    print(f"Warning: failed to mount overlay for {project_session_dir}", file=sys.stderr)
-
-            # Copy and bind ~/.claude.json
-            claude_json_fork = os.path.join(fork_dir, "claude.json")
-            if os.path.isfile(claude_json) and not os.path.isfile(claude_json_fork):
-                shutil.copy2(claude_json, claude_json_fork)
-            if os.path.isfile(claude_json_fork):
-                extra_args += ["--bind", claude_json_fork, claude_json]
+            binds.append(rest.pop(0))
+        elif argument.startswith("--ro-bind="):
+            ro_binds.append(argument.split("=", 1)[1])
+        elif argument == "--ro-bind":
+            if not rest:
+                raise InfrastructureFailure(
+                    "--ro-bind requires a PATH argument",
+                    stream=OutputStream.STDERR,
+                )
+            ro_binds.append(rest.pop(0))
+        elif argument == "--save":
+            save = True
+        elif argument == "--dry-run":
+            dry_run = True
         else:
-            # Direct mode: bind project session dir read-write
-            if os.path.isdir(project_session_dir):
-                extra_args += ["--bind", project_session_dir, project_session_dir]
-            if os.path.isfile(claude_json):
-                extra_args += ["--bind", claude_json, claude_json]
+            raise InfrastructureFailure(f"Unknown option: {argument} (try --help)")
 
-        # Read-only binds for shared claude config
-        for name in CLAUDE_RO_FILES:
-            path = os.path.join(claude_dir, name)
-            if os.path.exists(path):
-                extra_args += ["--ro-bind", path, path]
+    return (
+        ParsedOptions(
+            net=net,
+            ptrace=ptrace,
+            save=save,
+            dry_run=dry_run,
+            binds=tuple(binds),
+            ro_binds=tuple(ro_binds),
+        ),
+        tuple(rest),
+    )
 
 
-    # Cargo / Rustup
-    cargo_dir = os.path.join(home, ".cargo")
-    rustup_dir = os.path.join(home, ".rustup")
-    if os.path.isdir(cargo_dir):
-        extra_args += ["--ro-bind", cargo_dir, cargo_dir]
-    if os.path.isdir(rustup_dir):
-        extra_args += ["--ro-bind", rustup_dir, rustup_dir]
+def _user_projections(
+    options: ParsedOptions,
+    document: ConfigDocument,
+    store: ConfigStore,
+) -> tuple[ProjectionIntent, ...]:
+    projections: list[ProjectionIntent] = []
+    groups = (
+        (
+            (*options.binds, *document.binds),
+            ProjectionMode.READ_WRITE,
+            ProjectionLayer.USER_READ_WRITE,
+            "bind",
+        ),
+        (
+            (*options.ro_binds, *document.ro_binds),
+            ProjectionMode.READ_ONLY,
+            ProjectionLayer.USER_READ_ONLY,
+            "ro-bind",
+        ),
+    )
+    for paths, mode, layer, kind in groups:
+        for position, path in enumerate(paths):
+            projections.append(
+                ProjectionIntent(
+                    source=path,
+                    destination=path,
+                    mode=mode,
+                    layer=layer,
+                    origin=ProjectionOrigin(kind, position=position),
+                    existence=ExistenceBehavior.OMIT,
+                )
+            )
 
-    extra_args += ["--setenv", "HOME", home]
-    sandbox_path = f"{cwd}/bin:{home}/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+    if store.exists:
+        projections.append(
+            ProjectionIntent(
+                source="/dev/null",
+                destination=store.path,
+                mode=ProjectionMode.READ_ONLY,
+                layer=ProjectionLayer.HIDDEN,
+                origin=ProjectionOrigin("hidden-config", location=store.path),
+                existence=ExistenceBehavior.OMIT,
+            )
+        )
+    return tuple(projections)
 
-    # Command resolution
-    staging_dir = None
-    if not opts["dry_run"]:
-        cmd_path = resolve_command(cmd_name)
-        if cmd_path is None:
-            print(f"Error: '{cmd_name}' is not an executable command or file.")
-            sys.exit(1)
 
-        if not is_within_bound_dirs(cmd_path, cwd, home):
-            staging_dir = tempfile.mkdtemp(prefix="sandbox-staging.")
-            staged = os.path.join(staging_dir, os.path.basename(cmd_path))
-            shutil.copy2(cmd_path, staged)
-            os.chmod(staged, 0o755)
-            cmd_args = [staged] + cmd_args[1:]
-    else:
-        cmd_path = resolve_command(cmd_name)
-        if cmd_path and not is_within_bound_dirs(cmd_path, cwd, home):
-            staging_dir = tempfile.mkdtemp(prefix="sandbox-staging.")
-            staged = os.path.join(staging_dir, os.path.basename(cmd_path))
-            shutil.copy2(cmd_path, staged)
-            os.chmod(staged, 0o755)
-            cmd_args = [staged] + cmd_args[1:]
+def _policy(
+    options: ParsedOptions,
+    document: ConfigDocument,
+    store: ConfigStore,
+) -> IsolationPolicy:
+    return IsolationPolicy(
+        network=document.net if options.net is None else options.net,
+        ptrace=document.ptrace if options.ptrace is None else options.ptrace,
+        projections=_user_projections(options, document, store),
+    )
 
-    # PATH directories
-    seen = set()
-    for d in os.environ.get("PATH", "").split(":"):
-        try:
-            d = os.path.realpath(d)
-        except (OSError, ValueError):
-            continue
-        if not d or not os.path.isdir(d) or d in seen:
-            continue
-        seen.add(d)
-        if is_within_bound_dirs(d, cwd, home):
-            continue
-        extra_args += ["--ro-bind-try", d, d]
-        sandbox_path += f":{d}"
 
-    # Bind staging dir
-    if staging_dir:
-        extra_args += ["--ro-bind", staging_dir, staging_dir]
+def _write_failure(error: InfrastructureFailure) -> int:
+    stream = sys.stderr if error.stream is OutputStream.STDERR else sys.stdout
+    print(error.message, file=stream)
+    return error.exit_code
 
-    extra_args += ["--setenv", "PATH", sandbox_path]
 
-    # Load config file and merge (CLI takes precedence)
-    config = load_config(cwd)
-    for key in BOOLEAN_DIRECTIVES:
-        if opts[key] is None:
-            opts[key] = config.get(key, False)
-        # else CLI explicitly set it, keep that value
-    all_binds = opts["binds"] + config["binds"]
-    all_ro_binds = opts["ro_binds"] + config["ro_binds"]
-    for path in all_binds:
-        path = os.path.realpath(os.path.expanduser(path))
-        if os.path.exists(path):
-            extra_args += ["--bind", path, path]
-    for path in all_ro_binds:
-        path = os.path.realpath(os.path.expanduser(path))
-        if os.path.exists(path):
-            extra_args += ["--ro-bind", path, path]
+def _emit_result(result: RunResult) -> int:
+    for notice in result.notices:
+        print(notice, file=sys.stderr)
+    if result.presentation is not None:
+        print(result.presentation)
+        return 0
 
-    # Hide .bwrapwrap config file inside the sandbox
-    config_file = os.path.join(cwd, CONFIG_FILE)
-    if os.path.isfile(config_file):
-        extra_args += ["--ro-bind", "/dev/null", config_file]
+    assert result.outcome is not None
+    if result.outcome.signal is None:
+        assert result.outcome.exit_code is not None
+        return result.outcome.exit_code
 
-    # Net flag
-    net_flag = "--share-net" if opts["net"] else "--unshare-net"
+    received = result.outcome.signal
+    signal.signal(received, signal.SIG_DFL)
+    os.kill(os.getpid(), received)
+    return 128 + received  # pragma: no cover - os.kill terminates the process
 
-    # Ptrace flag
-    ptrace_args = ["--cap-add", "CAP_SYS_PTRACE"] if opts["ptrace"] else []
 
-    # Build bwrap command
-    bwrap_cmd = [
-        "bwrap",
-        "--ro-bind", "/usr", "/usr",
-        "--ro-bind", "/lib", "/lib",
-        "--ro-bind", "/lib64", "/lib64",
-        "--ro-bind", "/bin", "/bin",
-        "--ro-bind", "/sbin", "/sbin",
-        "--ro-bind", "/etc/alternatives", "/etc/alternatives",
-        "--ro-bind", "/etc/fonts", "/etc/fonts",
-        "--ro-bind", "/etc/ssl", "/etc/ssl",
-        "--ro-bind", "/etc/ca-certificates", "/etc/ca-certificates",
-        "--ro-bind-try", "/etc/resolv.conf", "/etc/resolv.conf",
-        "--ro-bind-try", "/run/systemd/resolve", "/run/systemd/resolve",
-        "--ro-bind-try", "/var/run/NetworkManager", "/var/run/NetworkManager",
-        "--ro-bind-try", "/etc/hosts", "/etc/hosts",
-        "--proc", "/proc",
-        "--dev", "/dev",
-        "--tmpfs", "/tmp",
-        *ptrace_args,
-        "--unshare-all", net_flag,
-        "--hostname", "sandbox",
-        "--bind", cwd, cwd,
-        "--chdir", cwd,
-        *extra_args,
-        *cmd_args,
-    ]
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    environment: Mapping[str, str] | None = None,
+    dependencies: RunSessionDependencies | None = None,
+) -> int:
+    """Run the CLI; dependency injection is reserved for test fixtures."""
 
-    if opts["dry_run"]:
-        print(" ".join(bwrap_cmd))
-        # Cleanup staging
-        if staging_dir and os.path.isdir(staging_dir):
-            shutil.rmtree(staging_dir)
-        sys.exit(0)
-
+    arguments = sys.argv[1:] if argv is None else argv
+    runtime_environment = os.environ if environment is None else environment
     try:
-        result = subprocess.run(bwrap_cmd)
-        bwrap_exit = result.returncode
-    finally:
-        # Cleanup overlays
-        for mnt in overlay_mounts:
-            subprocess.run(["fusermount", "-u", mnt], capture_output=True)
-            subprocess.run(["fusermount3", "-u", mnt], capture_output=True)
-        # Cleanup staging
-        if staging_dir and os.path.isdir(staging_dir):
-            shutil.rmtree(staging_dir)
-        # Cleanup fork dir if requested
-        if opts["fork_cleanup"] and fork_dir and os.path.isdir(fork_dir):
-            shutil.rmtree(fork_dir, ignore_errors=True)
+        try:
+            options, command = parse_args(arguments)
+        except _HelpRequested:
+            print(HELP_TEXT, end="")
+            return 0
 
-    if fork_name and not opts["fork_cleanup"]:
-        print(f"bww: resume with: bww --fork={fork_name}", file=sys.stderr)
+        cwd = os.getcwd()
+        store = ConfigStore(cwd)
+        if options.save:
+            path = store.amend(
+                ConfigAmendment(
+                    net=options.net,
+                    ptrace=options.ptrace,
+                    binds=options.binds,
+                    ro_binds=options.ro_binds,
+                )
+            )
+            print(f"Wrote {path}")
+            return 0
 
-    sys.exit(bwrap_exit)
+        if not command:
+            raise InfrastructureFailure(
+                "Usage: bww [--help] [--net] [--ptrace] <command> [args]"
+            )
+
+        document = store.load()
+        session = RunSession.from_environment(
+            Invocation(command, cwd),
+            _policy(options, document, store),
+            environment=runtime_environment,
+            dependencies=dependencies,
+        )
+        result = session.dry_run() if options.dry_run else session.execute()
+        return _emit_result(result)
+    except InfrastructureFailure as error:
+        return _write_failure(error)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

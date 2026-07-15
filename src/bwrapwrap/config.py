@@ -1,0 +1,142 @@
+"""Read and amend the project-local ``.bwrapwrap`` document."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Iterable
+
+from .errors import InfrastructureFailure, OutputStream
+
+
+CONFIG_FILE = ".bwrapwrap"
+BOOLEAN_DIRECTIVES = frozenset({"net", "ptrace"})
+PATH_DIRECTIVES = frozenset({"bind", "ro-bind"})
+
+
+@dataclass(frozen=True)
+class ConfigDocument:
+    """The supported semantic contents of a config document."""
+
+    net: bool = False
+    ptrace: bool = False
+    binds: tuple[str, ...] = ()
+    ro_binds: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ConfigAmendment:
+    """Only options explicitly supplied by the user for ``--save``."""
+
+    net: bool | None = None
+    ptrace: bool | None = None
+    binds: tuple[str, ...] = ()
+    ro_binds: tuple[str, ...] = ()
+
+
+class ConfigStore:
+    """Own config document location, parsing, identity, and amendment."""
+
+    def __init__(self, cwd: str, filename: str = CONFIG_FILE) -> None:
+        if not os.path.isabs(cwd):
+            raise ValueError("config cwd must be absolute")
+        self._cwd = cwd
+        self._path = os.path.join(cwd, filename)
+
+    @property
+    def path(self) -> str:
+        return self._path
+
+    @property
+    def exists(self) -> bool:
+        return os.path.isfile(self._path)
+
+    def document_identity(self, value: str) -> str:
+        """Normalize a config spelling for save/amend deduplication only."""
+
+        expanded = os.path.expanduser(value)
+        if not os.path.isabs(expanded):
+            expanded = os.path.join(self._cwd, expanded)
+        return os.path.realpath(expanded)
+
+    def load(self) -> ConfigDocument:
+        if not self.exists:
+            return ConfigDocument()
+
+        net = False
+        ptrace = False
+        binds: list[str] = []
+        ro_binds: list[str] = []
+        with open(self._path) as config_file:
+            for lineno, line in enumerate(config_file, 1):
+                directive, value = _line_directive(line)
+                if directive is None:
+                    continue
+                if directive in BOOLEAN_DIRECTIVES:
+                    if directive == "net":
+                        net = True
+                    else:
+                        ptrace = True
+                    continue
+                if directive not in PATH_DIRECTIVES:
+                    raise InfrastructureFailure(
+                        f"{self._path}:{lineno}: unknown directive '{directive}'",
+                        stream=OutputStream.STDERR,
+                    )
+                if value is None:
+                    raise InfrastructureFailure(
+                        f"{self._path}:{lineno}: '{directive}' requires a PATH argument",
+                        stream=OutputStream.STDERR,
+                    )
+                identity = self.document_identity(value)
+                if directive == "bind":
+                    binds.append(identity)
+                else:
+                    ro_binds.append(identity)
+        return ConfigDocument(net, ptrace, tuple(binds), tuple(ro_binds))
+
+    def amend(self, amendment: ConfigAmendment) -> str:
+        lines = Path(self._path).read_text().splitlines() if self.exists else []
+        kept_lines: list[str] = []
+        seen_booleans: set[str] = set()
+        seen_paths = {directive: set() for directive in PATH_DIRECTIVES}
+
+        for line in lines:
+            directive, value = _line_directive(line)
+            if directive in BOOLEAN_DIRECTIVES:
+                if getattr(amendment, directive) is False:
+                    continue
+                seen_booleans.add(directive)
+            elif directive in PATH_DIRECTIVES and value is not None:
+                seen_paths[directive].add(self.document_identity(value))
+            kept_lines.append(line)
+
+        for directive in ("net", "ptrace"):
+            if getattr(amendment, directive) is True and directive not in seen_booleans:
+                kept_lines.append(directive)
+
+        additions: Iterable[tuple[str, tuple[str, ...]]] = (
+            ("bind", amendment.binds),
+            ("ro-bind", amendment.ro_binds),
+        )
+        for directive, paths in additions:
+            for path in paths:
+                identity = self.document_identity(path)
+                if identity in seen_paths[directive]:
+                    continue
+                kept_lines.append(f"{directive} {path}")
+                seen_paths[directive].add(identity)
+
+        Path(self._path).write_text(
+            "\n".join(kept_lines) + ("\n" if kept_lines else "")
+        )
+        return self._path
+
+
+def _line_directive(line: str) -> tuple[str | None, str | None]:
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        return None, None
+    parts = stripped.split(None, 1)
+    return parts[0], parts[1] if len(parts) == 2 else None

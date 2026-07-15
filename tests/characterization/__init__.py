@@ -1,0 +1,1 @@
+"""Checkout-pinned characterization tests."""

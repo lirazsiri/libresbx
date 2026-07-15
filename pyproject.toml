@@ -8,7 +8,7 @@ version = "0.1.1"
 description = "A bubblewrap (bwrap) wrapper for sandboxing commands"
 readme = "README.md"
 requires-python = ">=3.10"
-license = "GPL-3.0-or-later"
+license = { text = "GPL-3.0-or-later" }
 authors = [
     { name = "Liraz Siri", email = "liraz@liraz.org" },
 ]
@@ -18,4 +18,4 @@ bww = "bwrapwrap.cli:main"
 sandbox = "bwrapwrap.cli:main"
 
 [project.optional-dependencies]
-test = ["pytest"]
+test = ["pytest", "wheel"]
