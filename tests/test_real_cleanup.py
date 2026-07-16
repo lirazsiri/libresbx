@@ -34,7 +34,9 @@ def _proc_references(marker: str):
                 mount_entries.extend(
                     (process.name, line) for line in mounts.splitlines() if marker in line
                 )
-        except (FileNotFoundError, PermissionError, ProcessLookupError):
+        except OSError:
+            # /proc entries can disappear or reject a read between globbing
+            # and inspection; neither case is evidence of retained state.
             continue
     return process_arguments, mount_entries
 

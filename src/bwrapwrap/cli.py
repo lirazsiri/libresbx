@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Command-line adapter for the concrete bubblewrap application runner."""
+"""Command-line composition for bubblewrap and open-source Microsandbox."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from .config import (
 )
 from .errors import InfrastructureFailure, OutputStream
 from .models import (
+    CommandOutcome,
     ExistenceBehavior,
     Invocation,
     IsolationPolicy,
@@ -28,13 +29,20 @@ from .models import (
     ProjectionMode,
     ProjectionOrigin,
 )
+from .microsandbox_backend import (
+    MicrosandboxDependencies,
+    MicrosandboxPlan,
+    MicrosandboxSession,
+    discover_microsandbox,
+    format_dry_run as format_microsandbox_dry_run,
+)
 from .runner import RunResult, RunSession, RunSessionDependencies
 
 
 HELP_TEXT = """\
 Usage: bww [OPTIONS] <command> [args...]
 
-Run a command inside a bubblewrap (bwrap) sandbox.
+Run a command in bubblewrap (the default) or a Microsandbox microVM (--kvm).
 
 The sandbox isolates the process: network is blocked by default,
 the filesystem is read-only except for the current directory, and
@@ -47,13 +55,18 @@ Shared config (.credentials.json, settings.json, CLAUDE.md, statsig, and
 skills/) is bound read-only. Other projects' sessions are never exposed.
 
 Options:
+  --kvm             Use the open-source Microsandbox microVM backend
+  --bwrap           Explicitly use bubblewrap (the default)
   --net, --no-net    Allow/block network access (default: blocked)
   --ptrace, --no-ptrace
                      Allow/deny ptrace (default: denied)
   --bind PATH        Bind-mount PATH read-write inside the sandbox
-  --ro-bind PATH     Bind-mount PATH read-only inside the sandbox
+  --ro-bind PATH     Bind read-only in bwrap; privately copy in KVM mode
+  --cpus COUNT       KVM virtual CPU count
+  --memory SIZE      KVM memory size, for example 2G or 512M
+  --env NAME=VALUE   Forward one environment variable in KVM mode
   --save             Amend .bwrapwrap with current flags and exit
-  --dry-run          Print the bwrap command without acquiring resources
+  --dry-run          Preview the selected backend without acquiring resources
   --help, -h         Show this help
 
 Config file:
@@ -71,6 +84,7 @@ Examples:
   bww python3 script.py          # isolated, no network
   bww --net claude               # claude with this project session writable
   bww --bind /data python3 app.py  # with /data read-write
+  bww --kvm --net codex         # persistent hardware-isolated agent VM
 """
 
 
@@ -80,12 +94,16 @@ encode_claude_path = encode_project_path
 
 @dataclass(frozen=True)
 class ParsedOptions:
+    kvm: bool = False
     net: bool | None = None
     ptrace: bool | None = None
     save: bool = False
     dry_run: bool = False
     binds: tuple[str, ...] = ()
     ro_binds: tuple[str, ...] = ()
+    cpus: str | None = None
+    memory: str | None = None
+    environment: tuple[tuple[str, str], ...] = ()
 
 
 class _HelpRequested(Exception):
@@ -95,19 +113,28 @@ class _HelpRequested(Exception):
 def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
     """Parse the established flag grammar without performing runtime work."""
 
+    backend: str | None = None
     net: bool | None = None
     ptrace: bool | None = None
     save = False
     dry_run = False
     binds: list[str] = []
     ro_binds: list[str] = []
+    cpus: str | None = None
+    memory: str | None = None
+    environment: list[tuple[str, str]] = []
     rest = list(argv)
 
     while rest and (rest[0].startswith("--") or rest[0] == "-h"):
         argument = rest.pop(0)
         if argument in ("--help", "-h"):
             raise _HelpRequested
-        if argument == "--net":
+        if argument in {"--kvm", "--bwrap"}:
+            selected = argument[2:]
+            if backend is not None and backend != selected:
+                raise InfrastructureFailure("--kvm and --bwrap are mutually exclusive")
+            backend = selected
+        elif argument == "--net":
             net = True
         elif argument == "--no-net":
             net = False
@@ -137,20 +164,49 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             save = True
         elif argument == "--dry-run":
             dry_run = True
+        elif argument.startswith("--cpus="):
+            cpus = argument.split("=", 1)[1]
+        elif argument == "--cpus":
+            if not rest:
+                raise InfrastructureFailure("--cpus requires a COUNT argument")
+            cpus = rest.pop(0)
+        elif argument.startswith("--memory="):
+            memory = argument.split("=", 1)[1]
+        elif argument == "--memory":
+            if not rest:
+                raise InfrastructureFailure("--memory requires a SIZE argument")
+            memory = rest.pop(0)
+        elif argument.startswith("--env="):
+            environment.append(_environment_assignment(argument.split("=", 1)[1]))
+        elif argument == "--env":
+            if not rest:
+                raise InfrastructureFailure("--env requires a NAME=VALUE argument")
+            environment.append(_environment_assignment(rest.pop(0)))
         else:
             raise InfrastructureFailure(f"Unknown option: {argument} (try --help)")
 
     return (
         ParsedOptions(
+            kvm=backend == "kvm",
             net=net,
             ptrace=ptrace,
             save=save,
             dry_run=dry_run,
             binds=tuple(binds),
             ro_binds=tuple(ro_binds),
+            cpus=cpus,
+            memory=memory,
+            environment=tuple(environment),
         ),
         tuple(rest),
     )
+
+
+def _environment_assignment(value: str) -> tuple[str, str]:
+    if "=" not in value:
+        raise InfrastructureFailure("--env requires a NAME=VALUE argument")
+    name, assignment = value.split("=", 1)
+    return name, assignment
 
 
 def _user_projections(
@@ -218,22 +274,98 @@ def _write_failure(error: InfrastructureFailure) -> int:
     return error.exit_code
 
 
-def _emit_result(result: RunResult) -> int:
-    for notice in result.notices:
+def _emit_components(
+    *,
+    outcome: CommandOutcome | None = None,
+    presentation: str | None = None,
+    notices: tuple[str, ...] = (),
+) -> int:
+    for notice in notices:
         print(notice, file=sys.stderr)
-    if result.presentation is not None:
-        print(result.presentation)
+    if presentation is not None:
+        print(presentation)
         return 0
 
-    assert result.outcome is not None
-    if result.outcome.signal is None:
-        assert result.outcome.exit_code is not None
-        return result.outcome.exit_code
+    assert outcome is not None
+    if outcome.signal is None:
+        assert outcome.exit_code is not None
+        return outcome.exit_code
 
-    received = result.outcome.signal
-    signal.signal(received, signal.SIG_DFL)
+    received = outcome.signal
+    if received not in {signal.SIGKILL, signal.SIGSTOP}:
+        signal.signal(received, signal.SIG_DFL)
     os.kill(os.getpid(), received)
     return 128 + received  # pragma: no cover - os.kill terminates the process
+
+
+def _emit_result(result: RunResult) -> int:
+    return _emit_components(
+        outcome=result.outcome,
+        presentation=result.presentation,
+        notices=result.notices,
+    )
+
+
+def _validate_bwrap_options(options: ParsedOptions) -> None:
+    if options.cpus is not None or options.memory is not None:
+        raise InfrastructureFailure(
+            "--cpus and --memory require --kvm.",
+            stream=OutputStream.STDERR,
+        )
+    if options.environment:
+        raise InfrastructureFailure("--env requires --kvm.", stream=OutputStream.STDERR)
+
+
+def _run_microsandbox(
+    invocation: Invocation,
+    options: ParsedOptions,
+    runtime_environment: Mapping[str, str],
+    dependencies: MicrosandboxDependencies | None,
+) -> int:
+    if options.ptrace is not None:
+        raise InfrastructureFailure(
+            "--ptrace/--no-ptrace apply only to --bwrap.",
+            stream=OutputStream.STDERR,
+        )
+    try:
+        plan = MicrosandboxPlan.build(
+            invocation,
+            binds=options.binds,
+            ro_binds=options.ro_binds,
+            network=options.net is True,
+            cpus=options.cpus,
+            memory=options.memory,
+            environment=options.environment,
+            host_environment=runtime_environment,
+            tty=sys.stdin.isatty() and sys.stdout.isatty(),
+        )
+    except (OSError, ValueError) as error:
+        raise InfrastructureFailure(
+            f"Invalid --kvm invocation: {error}", stream=OutputStream.STDERR
+        ) from error
+
+    home = runtime_environment.get("HOME") or os.environ.get("HOME")
+    if not home:
+        raise InfrastructureFailure(
+            "HOME is required to locate Microsandbox.", stream=OutputStream.STDERR
+        )
+    executable = discover_microsandbox(home=home)
+    if options.dry_run:
+        return _emit_components(
+            presentation=format_microsandbox_dry_run(plan, executable)
+        )
+
+    session = MicrosandboxSession(
+        plan,
+        executable=executable,
+        host_environment=runtime_environment,
+        dependencies=dependencies,
+    )
+    try:
+        outcome = session.execute()
+    finally:
+        session.close()
+    return _emit_components(outcome=outcome, notices=session.notices)
 
 
 def main(
@@ -241,6 +373,7 @@ def main(
     *,
     environment: Mapping[str, str] | None = None,
     dependencies: RunSessionDependencies | None = None,
+    microsandbox_dependencies: MicrosandboxDependencies | None = None,
 ) -> int:
     """Run the CLI; dependency injection is reserved for test fixtures."""
 
@@ -256,6 +389,11 @@ def main(
         cwd = os.getcwd()
         store = ConfigStore(cwd)
         if options.save:
+            if options.kvm:
+                raise InfrastructureFailure(
+                    "--save applies only to --bwrap.", stream=OutputStream.STDERR
+                )
+            _validate_bwrap_options(options)
             path = store.amend(
                 ConfigAmendment(
                     net=options.net,
@@ -272,9 +410,19 @@ def main(
                 "Usage: bww [--help] [--net] [--ptrace] <command> [args]"
             )
 
+        invocation = Invocation(command, cwd)
+        if options.kvm:
+            return _run_microsandbox(
+                invocation,
+                options,
+                runtime_environment,
+                microsandbox_dependencies,
+            )
+
+        _validate_bwrap_options(options)
         document = store.load()
         session = RunSession.from_environment(
-            Invocation(command, cwd),
+            invocation,
             _policy(options, document, store),
             environment=runtime_environment,
             dependencies=dependencies,

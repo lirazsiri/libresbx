@@ -1,0 +1,228 @@
+"""Pure and fake-process coverage for the Microsandbox adapter."""
+
+import json
+import os
+import subprocess
+
+import pytest
+
+from bwrapwrap.errors import InfrastructureFailure
+from bwrapwrap.microsandbox_backend import (
+    CODEX_PACKAGE,
+    DEFAULT_IMAGE,
+    MicrosandboxDependencies,
+    MicrosandboxPlan,
+    MicrosandboxSession,
+    discover_microsandbox,
+    format_dry_run,
+)
+from bwrapwrap.models import Invocation, ProjectionMode
+
+
+def _plan(tmp_path, command=("python3", "-V"), **kwargs):
+    return MicrosandboxPlan.build(
+        Invocation(command, str(tmp_path)),
+        **kwargs,
+    )
+
+
+def test_plan_maps_live_writes_private_copies_resources_and_network(tmp_path):
+    writable = tmp_path / "output"
+    copied = tmp_path.parent / f"{tmp_path.name}-reference"
+    writable.mkdir()
+    copied.mkdir()
+
+    plan = _plan(
+        tmp_path,
+        binds=(str(writable),),
+        ro_binds=(str(copied),),
+        network=True,
+        cpus="4",
+        memory="2048m",
+        environment=(("MODE", "test"),),
+    )
+    argv = plan.create_argv("/usr/bin/msb")
+
+    assert plan.image == DEFAULT_IMAGE
+    assert plan.cpus == 4
+    assert plan.memory == "2048M"
+    assert "--no-net" not in argv
+    assert ("--mount-dir", f"{tmp_path}:{tmp_path}") == tuple(
+        argv[argv.index("--mount-dir") : argv.index("--mount-dir") + 2]
+    )
+    assert "--copy-dir" in argv
+    assert f"{copied}:{copied}" in argv
+    assert plan.projections[-1].mode is ProjectionMode.READ_ONLY
+    assert plan.exec_argv("/usr/bin/msb")[-2:] == ("python3", "-V")
+
+
+def test_equivalent_inputs_reuse_identity_and_policy_changes_do_not(tmp_path):
+    first = _plan(tmp_path, memory="1024m", cpus="2")
+    equivalent = _plan(tmp_path, memory="1024M", cpus="02")
+    networked = _plan(tmp_path, memory="1024M", cpus="2", network=True)
+
+    assert first.sandbox_name == equivalent.sandbox_name
+    assert first.sandbox_name != networked.sandbox_name
+
+
+def test_plan_rejects_unpinned_images_and_read_only_overlap(tmp_path):
+    child = tmp_path / "child"
+    child.mkdir()
+
+    with pytest.raises(ValueError, match="pinned"):
+        _plan(tmp_path, image="node:22")
+    with pytest.raises(ValueError, match="overlap"):
+        _plan(tmp_path, ro_binds=(str(child),))
+
+
+def test_agent_plan_requires_network_and_uses_host_side_secret_reference(tmp_path):
+    with pytest.raises(ValueError, match="requires --net"):
+        _plan(tmp_path, command=("codex",))
+
+    plan = _plan(
+        tmp_path,
+        command=("codex",),
+        network=True,
+        host_environment={"OPENAI_API_KEY": "must-not-appear"},
+    )
+    rendered = " ".join(plan.create_argv("/usr/bin/msb"))
+
+    assert plan.secrets == (("OPENAI_API_KEY", "api.openai.com"),)
+    assert "OPENAI_API_KEY@api.openai.com" in rendered
+    assert "must-not-appear" not in rendered
+
+
+def test_only_canonical_agent_executable_triggers_guest_bootstrap(tmp_path):
+    plan = _plan(tmp_path, command=("claude-code",))
+
+    assert plan.agent is None
+
+
+def test_dry_run_redacts_environment_values(tmp_path):
+    plan = _plan(tmp_path, environment=(("TOKEN", "very-secret"),))
+
+    rendered = format_dry_run(plan, "/usr/bin/msb")
+
+    assert "TOKEN=<redacted>" in rendered
+    assert "very-secret" not in rendered
+
+
+def test_discovery_checks_only_conventional_absolute_paths(tmp_path):
+    observed = []
+    expected = str(tmp_path / ".local" / "bin" / "msb")
+
+    result = discover_microsandbox(
+        home=str(tmp_path),
+        is_file=lambda path: observed.append(path) or path == expected,
+        is_executable=lambda path, mode: path == expected and mode == os.X_OK,
+    )
+
+    assert result == expected
+    assert observed == [expected]
+
+
+class FakeRunner:
+    def __init__(self, plan, *, records=None, inspect=None, exit_code=0):
+        self.plan = plan
+        self.records = [] if records is None else records
+        self.inspect = inspect
+        self.exit_code = exit_code
+        self.calls = []
+
+    def __call__(self, argv, **kwargs):
+        argv = tuple(argv)
+        self.calls.append((argv, kwargs))
+        operation = argv[1]
+        if operation == "list":
+            return subprocess.CompletedProcess(argv, 0, json.dumps(self.records), "")
+        if operation == "inspect":
+            return subprocess.CompletedProcess(argv, 0, json.dumps(self.inspect), "")
+        if operation == "exec" and "--version" in argv and kwargs.get("capture_output"):
+            return subprocess.CompletedProcess(argv, 127, "", "missing")
+        if operation == "exec" and "npm" in argv:
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if operation == "exec":
+            return subprocess.CompletedProcess(argv, self.exit_code, "", "")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+
+def test_session_creates_bootstraps_agent_and_preserves_workload_exit(tmp_path):
+    plan = _plan(tmp_path, command=("codex", "--version"), network=True)
+    runner = FakeRunner(plan, exit_code=23)
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    outcome = session.execute()
+    commands = [call[0] for call in runner.calls]
+
+    assert outcome.exit_code == 23
+    assert any(command[1] == "create" for command in commands)
+    assert any(CODEX_PACKAGE in command for command in commands)
+    assert commands[-1] == plan.exec_argv("/usr/bin/msb")
+    assert plan.sandbox_name in session.notices[0]
+
+
+def test_session_reconnects_owned_stopped_sandbox(tmp_path):
+    plan = _plan(tmp_path)
+    inspected = {
+        "status": "Stopped",
+        "active_config": {
+            "labels": {"bww.managed": "true", "bww.identity": plan.identity}
+        },
+    }
+    runner = FakeRunner(
+        plan,
+        records=[{"name": plan.sandbox_name, "status": "Stopped"}],
+        inspect=inspected,
+    )
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    session.execute()
+
+    assert [call[0][1] for call in runner.calls] == ["list", "inspect", "start", "exec"]
+    assert session.notices[0].startswith("Reconnected to")
+
+
+def test_session_refuses_foreign_name_collision(tmp_path):
+    plan = _plan(tmp_path)
+    runner = FakeRunner(
+        plan,
+        records=[{"name": plan.sandbox_name}],
+        inspect={"status": "Running", "active_config": {"labels": {}}},
+    )
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    with pytest.raises(InfrastructureFailure, match="unowned"):
+        session.execute()
+
+
+def test_session_rejects_malformed_inspection_data(tmp_path):
+    plan = _plan(tmp_path)
+    runner = FakeRunner(
+        plan,
+        records=[{"name": plan.sandbox_name}],
+        inspect={"status": "Running", "active_config": None},
+    )
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    with pytest.raises(InfrastructureFailure, match="no active config"):
+        session.execute()

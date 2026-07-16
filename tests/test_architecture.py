@@ -14,6 +14,7 @@ PLANNED_MODULES = {
     "preparation",
     "claude",
     "bwrap_backend",
+    "microsandbox_backend",
     "runner",
     "cli",
 }
@@ -28,6 +29,8 @@ LEGAL_IMPORTS = {
     "claude": {"errors", "models"},
     # The concrete backend consumes a ProjectionPlan model, not its planner.
     "bwrap_backend": {"errors", "models"},
+    # The optional microVM adapter owns only Microsandbox process translation.
+    "microsandbox_backend": {"errors", "models"},
     # The application runner is the sole composition/planner consumer.
     "runner": {
         "errors",
@@ -76,6 +79,16 @@ NORMALIZATION_OWNERS = frozenset(
             "os.path.normpath",
         ),
         ("projections", "_within", "os.path.commonpath"),
+        (
+            "microsandbox_backend",
+            "_reject_projection_conflicts",
+            "os.path.commonpath",
+        ),
+        (
+            "microsandbox_backend",
+            "MicrosandboxPlan.build",
+            "os.path.realpath",
+        ),
     }
 )
 
@@ -356,6 +369,10 @@ def _graph_violations(graph):
         ("claude", "projections"),
         ("bwrap_backend", "claude"),
         ("bwrap_backend", "projections"),
+        ("bwrap_backend", "microsandbox_backend"),
+        ("microsandbox_backend", "bwrap_backend"),
+        ("claude", "microsandbox_backend"),
+        ("microsandbox_backend", "claude"),
     ):
         if forbidden in _reachable(source, graph):
             violations.add(("transitive", source, forbidden))

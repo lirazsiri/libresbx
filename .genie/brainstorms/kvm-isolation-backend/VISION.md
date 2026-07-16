@@ -3,117 +3,133 @@
 | Field | Value |
 |-------|-------|
 | **Slug** | `kvm-isolation-backend` |
-| **Date** | 2026-07-15 |
-| **Artifact** | Product vision and roadmap; not an executable wish |
+| **Updated** | 2026-07-16 |
+| **Artifact** | Product vision and roadmap |
 
-## North Star
+## The intention
 
-`bww --kvm <command>` should feel like launching a local shell command while placing agent-run build tools and dependencies behind a hardware-virtualized Linux boundary. Users should keep deliberate project persistence, authenticated Codex and Claude Code sessions, familiar paths, terminal behavior, and exit semantics without learning to administer a VM.
+`bww --kvm <command>` should feel like launching a local shell command while
+putting agent-run build tools and dependencies behind a real virtual-machine
+boundary. Bubblewrap remains the default. The KVM mode is optional and is
+implemented as a thin adapter to the open-source
+[Microsandbox](https://github.com/superradcompany/microsandbox) runtime.
 
-The feature is optional. Bubblewrap remains the default, and direct writable-directory mode remains available even after stronger isolated-worktree workflows exist.
+The target user runs Codex or Claude Code with broad autonomy on an Ubuntu
+workstation. A malicious package, install script, compiler plugin, or other
+agent-invoked program should encounter a guest kernel and only the host paths
+the user deliberately exposed.
 
-## Audience and Primary Scenario
+## Product contract
 
-The primary audience is a developer on an Ubuntu workstation who runs Codex or Claude Code with broad autonomy and allows those agents to install and execute repository dependencies. The motivating adversary is a malicious or compromised package, install script, build tool, or agent-invoked command that attempts to escape the project and take over the host user account.
+- `--kvm` selects Microsandbox explicitly; `--bwrap` selects the existing
+  default explicitly. A backend failure never falls back to the host or the
+  other backend.
+- The exact command, arguments, working directory, terminal behavior, output,
+  and exit status remain recognizable as an ordinary shell launch.
+- The current directory and each `--bind` path are live writable mounts, so
+  useful changes appear immediately on the host.
+- Each `--ro-bind` is copied privately into the guest before its first boot.
+  Guest changes to that copy cannot change the host original.
+- Network access is denied unless `--net` is selected. Explicitly forwarded
+  environment values are deny-by-default and visible in a redacted dry-run.
+- A deterministic project-and-policy identity reconnects compatible launches
+  to persistent guest state. The user removes that state explicitly with
+  `msb rm`.
+- The workload uses an off-the-shelf Node OCI image pinned by digest and cached
+  by Microsandbox. First launch may pull it; warm launches should feel like a
+  shell.
+- Canonical pinned Codex and Claude packages are installed inside the guest on
+  demand. Guest-local login state survives reconnects.
+- When a matching host provider API key exists, Microsandbox substitutes it on
+  verified provider TLS connections rather than placing the raw value in the
+  guest or command line.
+- Ptrace flags, `.bwrapwrap`, and `--save` remain bwrap-only. The discarded
+  fork and fork-cleanup experiment is not part of this interface.
 
-The first supported platform is Ubuntu 24.04 x86_64 with KVM. Additional distributions, architectures, and hypervisors follow only after the core contract is proven.
+## What this protects
 
-## Threat Model
+- Untrusted workload code runs on a guest kernel, not directly on the host
+  kernel.
+- Host filesystem visibility comes only from the explicit projection plan.
+- Private input copies retain no live handle through which the guest can
+  modify their host originals.
+- Guest-internal packages, tools, login state, and other changes stay in the
+  named VM until it is removed.
+- The Docker/containerd socket, host network namespace, unrelated home
+  directories, and undeclared host paths are not shared.
 
-### What the KVM mode should protect
+The useful guarantee is containment of ordinary malicious dependency code to
+the guest, declared writable mounts, deliberately provided secrets, and
+permitted network destinations, assuming no virtualization or filesystem
+escape.
 
-- Untrusted workload code runs on a guest kernel, not the host kernel.
-- Host filesystem visibility is deny-by-default and derived from an explicit, inspectable projection plan.
-- Read-only host inputs are copied or otherwise staged so the guest has no write channel to their originals.
-- Only the current directory and explicitly persistent paths reflect guest filesystem changes on the host.
-- QEMU, filesystem daemons, image builders, network helpers, and guest-control parsers are treated as attack surfaces and confined with least privilege.
-- Repository-controlled files cannot silently grant new host paths, credentials, networking, or backend capabilities. Capability-widening approval belongs to host-owned state and is bound to the reviewed policy.
-- Guest shutdown or launch failure discards unspecified changes and leaves no helper processes, mounts, sockets, or partial artifacts.
+## What this does not protect
 
-### What projected capabilities still allow
+- A guest can read, delete, corrupt, or replace anything deliberately exposed
+  read-write, including ignored files and `.git/hooks` inside a shared checkout.
+- A networked guest can exfiltrate source, forwarded environment values, or
+  guest login tokens it can read.
+- Removing a sandbox cannot undo writes already made through live host mounts.
+- KVM, libkrun, Microsandbox, filesystem-sharing, host-kernel, firmware, and
+  CPU vulnerabilities remain possible escape paths.
+- This first version does not guarantee repository integrity, source
+  confidentiality, hostile multi-tenancy, or an escape-proof VM.
 
-- A guest can read, delete, corrupt, or replace any path deliberately exposed read-write.
-- A networked guest can steal and exfiltrate source, environment values, or bearer credentials deliberately projected into it.
-- Directly sharing a Git checkout lets a guest alter worktree files, `.git` metadata, hooks, refs, and configuration available through that share.
-- User-mode networking may reach services bound on host addresses unless a later filtered-egress mechanism blocks them.
-- KVM, QEMU, virtio-fs, host-kernel, firmware, or CPU vulnerabilities can still permit escape.
+## Architecture boundary
 
-The useful initial guarantee is containment of ordinary malicious dependency code to the guest, declared writable projections, deliberately projected secrets, and permitted network destinations, assuming no virtualization/filesystem escape. The feature does not initially guarantee repository integrity, source confidentiality, agent-account safety, hostile multi-tenancy, or an escape-proof VM.
+`bww` owns only a small host-side plan and session adapter:
 
-## Experience Contract
+1. The plan validates exact argv, cwd, TTY mode, intentionally forwarded
+   environment, network mode, resources, and filesystem projections.
+2. It turns writable projections into Microsandbox live mounts and read-only
+   projections into private pre-boot copies.
+3. It gives the sandbox a deterministic identity, refuses foreign or
+   mismatched state, creates or reconnects it, bootstraps a pinned agent when
+   necessary, and executes the command.
+4. It resolves `msb` only from conventional absolute install paths and never
+   interprets a repository-controlled helper as the runtime.
 
-- Bubblewrap remains the global default.
-- KVM selection is explicit (`--kvm`/`--backend=kvm`) or a host-approved directory default, with an explicit bwrap override.
-- Existing supported command argv, cwd, stdio, TTY resize, signals, exit status, bind modes, network default, ptrace intent, and save/dry-run behavior have an explicit compatibility matrix. The unused experimental Claude fork workflow is removed before KVM work and is not a compatibility requirement.
-- First launch may prepare trusted artifacts and caches with visible progress; warm launches should feel shell-like.
-- Missing packages or capabilities fail before launch with exact Ubuntu remediation.
-- Dry-run and verbose output show modes, origins, cache decisions, and helper plans while redacting secret values.
-- Network and credential warnings state residual risks once, clearly, without turning every launch into ceremony.
+Microsandbox owns KVM/libkrun boot, the guest kernel, OCI-image caching,
+storage, networking, streaming/TTY transport, and VM lifecycle. `bww` does not
+contain a kernel builder, root-filesystem builder, initramfs, QEMU launcher,
+guest controller, package-repository rollback system, or VM protocol.
 
-## Architectural Direction
+Docker Sandbox/SBX was rejected because the usable integration is proprietary.
+Kata was considered and deliberately not future-proofed into this adapter.
+Either decision can be revisited later as an actual replacement, not as a
+speculative abstraction in the current implementation.
 
-The host side is organized around small explicit contracts rather than a second copy of the current CLI logic:
+## Remaining optional work
 
-1. An invocation model carries exact argv, cwd, terminal state, and intentionally projected environment.
-2. An isolation policy carries network, ptrace, hidden paths, and projection intents with their origin/provenance.
-3. One projection planner canonicalizes paths, rejects ambiguity, establishes precedence, and returns a validated ordered plan used by every backend and provider.
-4. Pure backend plans are separate from stateful backend sessions. Sessions own materialization, process lifecycle, signals, wait, and idempotent cleanup.
-5. The guest controller is self-contained in a reserved namespace that workload projections cannot shadow. Its versioned protocol treats every guest frame as hostile and defines bounds, state transitions, backpressure, and exit semantics.
-6. Agent adapters are versioned compatibility components. They authenticate trusted launchers, select only project-attributable state, separate host-owned credentials/config from guest-writable sessions, and fail closed on unknown schemas.
-7. Workspace providers separate direct writable sharing from a later isolated Git checkout/export lease whose host-only finalization can inspect and import an allowed result.
+### Advanced agent continuity
 
-## Security Principles Across All Wishes
+The core supports pinned agents, persistent guest-local login, and brokered
+host API keys. If needed later, a separate feature can import narrowly scoped
+host Codex or Claude state. It must be opt-in, distinguish host-owned material
+from guest-writable sessions, and use synthetic fixtures in tests rather than
+real credentials.
 
-- Repository policy may narrow permissions freely; widening host capabilities requires an explicit host-side approval keyed to policy digest and source path.
-- Host helpers are resolved to trusted absolute paths and validated before any attacker-influenced execution.
-- Guest/bootstrap/kernel images have reproducible build inputs, pinned digests/signatures, a release-bound manifest, and verification before every use.
-- Image construction and state synchronization use descriptor-relative no-follow traversal, reject unexpected file types/hardlinks, strip unsafe metadata, and publish atomically after verification.
-- QEMU uses no user config, no default/legacy devices, a documented minimal allowlist, a private control socket, and host-side bwrap/seccomp confinement.
-- Filesystem daemons run unprivileged with one synthetic least-privilege export and no access to unrelated user files.
-- Environment projection is default-deny for credential-like and host-IPC values; compatibility overrides are explicit and inspectable.
-- Host code never interprets guest-writable plugins, hooks, config, or state with greater authority than the guest already had.
+### Host-mediated Git return
 
-## Roadmap of Executable Wishes
+A separate optional mode can give the guest an isolated clone and branch
+without access to arbitrary refs in the original repository. After the guest
+exits, a host-only step can preview and import the allowed result. Direct live
+writable-directory mode must remain available.
 
-### 1. `backend-policy-foundation`
+## Outcome measures
 
-Refactor the current Python CLI into explicit invocation, policy, projection, supported direct-Claude adapter, bwrap plan/session, provenance, and typed-error boundaries without changing supported public behavior. Remove the unused fork experiment rather than carrying its UI or overlay machinery into the new architecture. This creates the seam every later wish depends on and establishes behavioral parity tests.
+- Existing bwrap behavior remains regression-free.
+- A real KVM smoke test demonstrates a guest kernel, correct cwd, live writes,
+  private copies, network modes, exact exit status, and persistent reconnect.
+- Codex and Claude install and run inside the VM without live access to their
+  real host homes.
+- Every exposed capability appears in a redacted plan.
+- Cold-pull cost is paid once through the digest-addressed cache; warm launch
+  behavior is suitable for ordinary agent sessions.
 
-### 2. `kvm-runtime-core`
+## Current status
 
-Deliver a generic interactive KVM shell vertical slice: capability preflight, trusted guest artifacts, direct boot, reserved controller, versioned transport, disposable root, immutable read-only inputs, explicit persistent shares, no-network mode, optional compatible egress, lifecycle cleanup, and confinement of all host helpers. It depends on `backend-policy-foundation`.
-
-Before committing to cached EROFS and a host-kernel strategy, this wish begins with measured feasibility spikes comparing a versioned guest root plus narrow read-only virtio-fs, an uncached staged block image, and content-addressed immutable images. The simplest approach that meets the threat model and compatibility evidence wins.
-
-### 3. `kvm-agent-continuity`
-
-Add trusted-launcher detection and versioned project-scoped adapters for Codex and Claude Code. Separate read-only host-owned auth/config from writable isolated sessions, define file-backed versus keyring behavior, control environment projection, and test resumable project sessions with synthetic state fixtures rather than real secrets. It does not implement or preserve the experimental bwrap fork feature. It depends on `kvm-runtime-core`.
-
-### 4. `kvm-host-mediated-git-return`
-
-Add the optional isolated clone/branch provider. The guest gets no path to arbitrary refs in the original repository; after exit, a host-only step previews changes and imports only an allowed isolated ref or rejects the result. Direct writable-directory mode remains supported. It depends on the workspace lease from `kvm-runtime-core`.
-
-### 5. Later hardening and portability
-
-Filtered egress/credential brokering, broader Ubuntu versions, other distributions/architectures, alternative VMMs, performance pools, and advanced device passthrough are separate evidence-driven work.
-
-## Outcome Measures
-
-- Existing bwrap behavior remains regression-free across the roadmap.
-- A KVM guest cannot change undeclared host canaries or read unrelated agent/project state in integration and fault-injection tests.
-- Directly persistent changes have correct UID/GID and filesystem semantics; unspecified guest changes disappear.
-- Codex and Claude can authenticate, start, and resume project-scoped sessions without live access to the real agent homes.
-- Every capability exposed to the guest appears in a redacted projection/policy manifest with an origin and approval state.
-- Forced failure at each lifecycle phase leaves the host clean and the next launch recoverable.
-- Warm launch latency and cold preparation time/disk usage are measured on the reference Ubuntu host and documented with the commands that produced them.
-
-## Upstream Grounding
-
-- QEMU direct boot, networking, and security guidance: https://www.qemu.org/docs/master/system/linuxboot.html, https://www.qemu.org/docs/master/system/devices/net.html, https://www.qemu.org/docs/master/system/security.html
-- Upstream virtiofsd privilege, sandbox, UID/GID, read-only, and export guidance: https://gitlab.com/virtio-fs/virtiofsd/-/blob/main/README.md
-- Firecracker's API, block/TAP device, and jailer model: https://github.com/firecracker-microvm/firecracker/blob/main/docs/design.md
-- Codex state and credential-storage contracts: https://learn.chatgpt.com/docs/config-file/config-advanced, https://learn.chatgpt.com/docs/auth
-
-## Status
-
-Vision recorded. Execution starts with `backend-policy-foundation`; later wishes must link back to this document and may refine techniques without weakening its threat-model claims.
+The backend-policy foundation and Microsandbox runtime core are implemented
+locally on `main`. Development is local and does not use pull requests unless
+that workflow is explicitly restored. Remaining work is optional agent-state
+import and host-mediated Git return, not more VM-runtime construction.

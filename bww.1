@@ -1,53 +1,133 @@
-.TH BWW 1 "2026-03-20" "bwrapwrap 0.1.1" "User Commands"
+.TH BWW 1 "2026-07-16" "bwrapwrap 0.1.1" "User Commands"
 .SH NAME
-bww \- run a command inside a bubblewrap sandbox
+bww \- run a command with bubblewrap or a Microsandbox microVM
 .SH SYNOPSIS
 .B bww
 [\fIOPTIONS\fR] \fIcommand\fR [\fIargs\fR...]
 .SH DESCRIPTION
 .B bww
-wraps bubblewrap (bwrap) to sandbox commands with sensible defaults.
-Network is blocked, the filesystem is read-only except the current
-directory, and namespaces are unshared.
+uses bubblewrap by default. The explicit
+.B \-\-kvm
+option uses the open-source Microsandbox runtime to run the workload in a
+persistent hardware-isolated microVM. A backend failure is fatal; there is no
+fallback to the other backend or to direct host execution.
 .PP
-PATH directories and common toolchains (cargo/rustup) are auto-detected
-and bound read-only.
+Bubblewrap exposes a read-only filesystem except for the current directory and
+explicit writable paths. Namespaces are unshared and network is denied by
+default.
 .PP
-When the command name contains "claude", only the project session
-directory for the current working directory
-(\fI~/.claude/projects/<encoded-cwd>/\fR) and \fI~/.claude.json\fR are
-bound read-write.
-Shared config files (\fI.credentials.json\fR, \fIsettings.json\fR,
-\fICLAUDE.md\fR, \fIstatsig/\fR, \fIskills/\fR) are bound read-only.
-The whole \fI~/.claude/\fR directory is never bound read-write, so other
-projects' session data is not exposed.
+Microsandbox mode uses a deterministic name derived from the project, pinned
+OCI image, projections, network, resources, and enabled secret references.
+The same specification reconnects to the same guest state.
 .SH OPTIONS
 .TP
+.B \-\-kvm
+Use the Microsandbox microVM backend.
+.TP
+.B \-\-bwrap
+Explicitly use bubblewrap, which is the default.
+.TP
 .BR \-\-net ", " \-\-no\-net
-Allow or block network access (blocked by default).
+Allow public network access or deny all network access. Network is denied by
+default. Microsandbox retains DNS-rebinding and private-address protection.
 .TP
 .BR \-\-ptrace ", " \-\-no\-ptrace
-Allow or deny ptrace (denied by default).
+Allow or deny ptrace in bwrap mode. Rejected by KVM mode.
 .TP
 .BI \-\-bind " PATH"
-Bind-mount an existing path read-write inside the sandbox.
+Expose an existing path read-write. In KVM mode it is a live Microsandbox
+mount, so changes appear immediately on the host.
 .TP
 .BI \-\-ro\-bind " PATH"
-Bind-mount an existing path read-only inside the sandbox.
+Bind read-only with bubblewrap. In KVM mode, copy the source privately into the
+guest before its first boot without retaining a live host handle.
+.TP
+.BI \-\-cpus " COUNT"
+Set KVM virtual CPUs. Rejected by bwrap mode.
+.TP
+.BI \-\-memory " SIZE"
+Set KVM memory with an integer
+.B M
+or
+.B G
+suffix, for example
+.BR 2G .
+.TP
+.BI \-\-env " NAME=VALUE"
+Forward one environment variable to a KVM command. May be repeated. Dry-run
+redacts the value.
 .TP
 .B \-\-save
-Amend \fI.bwrapwrap\fR in the current directory with the supplied
-options and exit.
+Amend bwrap's
+.I .bwrapwrap
+file and exit. Rejected by KVM mode.
 .TP
 .B \-\-dry\-run
-Preview the generated bwrap command without acquiring resources or running
-it. No executable is copied, staging directory is created, filesystem is
-mounted, or bubblewrap process is started. Staging paths in the preview
-describe what a real execution would acquire.
+Preview the selected backend without acquiring resources. No executable is
+copied, VM is created, image is pulled, mount is opened, or command is run.
 .TP
-.B \-\-help\fR, \fB\-h
+.BR \-\-help ", " \-h
 Show help and exit.
-.SH MOUNTS
+.SH MICROSANDBOX PREREQUISITES
+KVM mode is tested with Microsandbox v0.6.6 on Linux x86-64. Install its
+official rootless release and validate the host with:
+.PP
+.nf
+curl \-fsSL https://install.microsandbox.dev | sh
+msb doctor
+.fi
+.PP
+The user needs read/write access to
+.IR /dev/kvm .
+No daemon, Docker account, or privileged container socket is required.
+.SH KVM IMAGE AND AGENTS
+The workload image is the off-the-shelf Node 22 Bookworm OCI image pinned by
+digest. It is pulled and cached by Microsandbox; bww does not construct a
+kernel, root filesystem, initramfs, appliance, or VM image.
+.PP
+On first networked use, KVM mode installs and subsequently verifies these
+pinned packages inside the persistent guest:
+.PP
+.nf
+@openai/codex@0.144.5
+@anthropic-ai/claude-code@2.1.211
+.fi
+.PP
+Normal Codex and Claude login state remains in the guest. When the matching
+.B OPENAI_API_KEY
+or
+.B ANTHROPIC_API_KEY
+exists on the host, Microsandbox exposes only a placeholder and substitutes
+the real key on a verified TLS connection to the matching provider host.
+.SH KVM FILESYSTEM AND PERSISTENCE
+The current directory and explicit
+.B \-\-bind
+paths are live read-write host mounts. Untrusted code may alter project files,
+ignored files, build configuration, and hooks under
+.IR .git/hooks .
+Review them before executing guest-produced code on the host.
+.PP
+Each
+.B \-\-ro\-bind
+is an initial private copy at the same absolute path. It is mutable inside the
+guest, is not refreshed on reconnect, and cannot overlap a live writable
+mount.
+.PP
+Inspect and remove persistent state explicitly:
+.PP
+.nf
+msb ls
+msb rm bww\-<project>\-<digest>
+.fi
+.PP
+Removal discards guest packages, sessions, and copies but does not undo writes
+already made through live mounts.
+.SH CONFIGURATION
+Project
+.I .bwrapwrap
+configuration applies only to bubblewrap. KVM authority comes only from the
+current invocation.
+.SH DEFAULT BWRAP MOUNTS
 .TP
 .I /usr, /lib, /lib64, /bin, /sbin
 Read-only.
@@ -67,31 +147,20 @@ Read-write.
 .I ~/.cargo, ~/.rustup, PATH directories
 Read-only when present.
 .TP
-.I ~/.claude/projects/<cwd-session>/, ~/.claude.json
-Read-write for Claude commands when present.
-.TP
-.I ~/.claude/{.credentials.json,settings.json,CLAUDE.md,statsig,skills}
-Read-only for Claude commands when present.
+Current-project Claude session and selected shared configuration
+Project session data is writable; selected shared configuration is read-only.
 .SH EXAMPLES
 .nf
-# Run a script with no network
 bww python3 script.py
-
-# Allow network
-bww \-\-net curl https://example.com
-
-# Claude with only this project's session writable
-bww \-\-net claude
-
-# Share /data read-write
-bww \-\-bind /data python3 app.py
-
-# Inspect generated bwrap command
-bww \-\-dry\-run echo hello
+bww \-\-kvm \-\-net codex
+bww \-\-kvm \-\-net claude
+bww \-\-kvm \-\-bind /data/output \-\-ro\-bind /data/reference make
+bww \-\-kvm \-\-cpus 4 \-\-memory 8G \-\-net codex
 .fi
 .SH DEPENDENCIES
-.B bubblewrap
-(bwrap) is required. Install with:
-.B sudo apt install bubblewrap
+The default backend requires bubblewrap. KVM mode requires the open-source
+Microsandbox
+.B msb
+CLI and KVM access.
 .SH AUTHORS
 Liraz Siri <liraz@liraz.org>

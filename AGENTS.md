@@ -22,3 +22,12 @@ a bespoke platform.
 For the KVM backend specifically, use a configurable off-the-shelf bootable
 image cached by digest. Do not build Ubuntu from individual packages or add
 custom repository rollback machinery as part of the KVM engine.
+
+The KVM backend is a thin adapter to the open-source Microsandbox runtime.
+Do not reintroduce Docker Sandbox/SBX, Kata, a custom VMM/controller, or
+home-grown kernel and root-filesystem machinery unless the user explicitly
+reopens that architectural decision.
+
+This repository is currently developed directly on the local `main` branch.
+Commit completed work there; do not create pull requests unless the user asks
+to resume a PR workflow.

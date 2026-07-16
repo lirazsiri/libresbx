@@ -74,6 +74,8 @@ print((wheel_dir / name).resolve())
             env=smoke_env,
         )
         assert result.stdout.startswith("Usage: bww [OPTIONS]")
+        assert "--kvm" in result.stdout
+        assert "Microsandbox" in result.stdout
 
     imported = _run(
         [
