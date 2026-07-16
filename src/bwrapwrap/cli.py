@@ -44,10 +44,9 @@ Usage: bww [OPTIONS] <command> [args...]
 
 Run a command in bubblewrap (the default) or a Microsandbox microVM (--kvm).
 
-The sandbox isolates the process: network is blocked by default,
-the filesystem is read-only except for the current directory, and
-namespaces are unshared. PATH directories and common toolchains
-(cargo/rustup) are auto-detected and bound read-only.
+The selected backend isolates the process and blocks network access by
+default. Bubblewrap additionally auto-detects PATH directories and common
+toolchains (cargo/rustup) and binds them read-only.
 
 When the command name contains "claude", the project session directory
 (~/.claude/projects/<encoded-cwd>/) and ~/.claude.json are bound read-write.
@@ -72,13 +71,17 @@ Options:
 Config file:
   If a .bwrapwrap file exists in the current directory, it is read for
   sandbox defaults. Supported directives (one per line):
+    kvm | bwrap      Select the default backend
     net              Allow network access
-    ptrace           Allow ptrace
+    ptrace           Allow ptrace in bwrap mode
     bind PATH        Bind-mount PATH read-write
-    ro-bind PATH     Bind-mount PATH read-only
+    ro-bind PATH     Bind read-only or privately copy in KVM mode
+    cpus COUNT       Set KVM virtual CPUs
+    memory SIZE      Set KVM memory
+    env NAME=VALUE   Forward one KVM environment value
   Blank lines and lines starting with # are ignored. CLI flags
   (including --no-* variants) always override the config file.
-  The .bwrapwrap file itself is never writable inside the sandbox.
+  The .bwrapwrap contents are hidden inside both backends.
 
 Examples:
   bww python3 script.py          # isolated, no network
@@ -94,7 +97,7 @@ encode_claude_path = encode_project_path
 
 @dataclass(frozen=True)
 class ParsedOptions:
-    kvm: bool = False
+    kvm: bool | None = None
     net: bool | None = None
     ptrace: bool | None = None
     save: bool = False
@@ -187,7 +190,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
 
     return (
         ParsedOptions(
-            kvm=backend == "kvm",
+            kvm=None if backend is None else backend == "kvm",
             net=net,
             ptrace=ptrace,
             save=save,
@@ -319,6 +322,8 @@ def _validate_bwrap_options(options: ParsedOptions) -> None:
 def _run_microsandbox(
     invocation: Invocation,
     options: ParsedOptions,
+    document: ConfigDocument,
+    store: ConfigStore,
     runtime_environment: Mapping[str, str],
     dependencies: MicrosandboxDependencies | None,
 ) -> int:
@@ -330,12 +335,13 @@ def _run_microsandbox(
     try:
         plan = MicrosandboxPlan.build(
             invocation,
-            binds=options.binds,
-            ro_binds=options.ro_binds,
-            network=options.net is True,
-            cpus=options.cpus,
-            memory=options.memory,
-            environment=options.environment,
+            binds=(*options.binds, *document.binds),
+            ro_binds=(*options.ro_binds, *document.ro_binds),
+            network=document.net if options.net is None else options.net,
+            cpus=options.cpus if options.cpus is not None else document.cpus,
+            memory=options.memory if options.memory is not None else document.memory,
+            environment=(*document.environment, *options.environment),
+            hidden_paths=(store.path,) if store.exists else (),
             host_environment=runtime_environment,
             tty=sys.stdin.isatty() and sys.stdout.isatty(),
         )
@@ -389,17 +395,25 @@ def main(
         cwd = os.getcwd()
         store = ConfigStore(cwd)
         if options.save:
-            if options.kvm:
+            if options.kvm is True and options.ptrace is not None:
                 raise InfrastructureFailure(
-                    "--save applies only to --bwrap.", stream=OutputStream.STDERR
+                    "--ptrace/--no-ptrace apply only to --bwrap.",
+                    stream=OutputStream.STDERR,
                 )
-            _validate_bwrap_options(options)
             path = store.amend(
                 ConfigAmendment(
                     net=options.net,
                     ptrace=options.ptrace,
                     binds=options.binds,
                     ro_binds=options.ro_binds,
+                    backend=(
+                        None
+                        if options.kvm is None
+                        else "kvm" if options.kvm else "bwrap"
+                    ),
+                    cpus=options.cpus,
+                    memory=options.memory,
+                    environment=options.environment,
                 )
             )
             print(f"Wrote {path}")
@@ -411,16 +425,21 @@ def main(
             )
 
         invocation = Invocation(command, cwd)
-        if options.kvm:
+        document = store.load()
+        use_kvm = (
+            options.kvm if options.kvm is not None else document.backend == "kvm"
+        )
+        if use_kvm:
             return _run_microsandbox(
                 invocation,
                 options,
+                document,
+                store,
                 runtime_environment,
                 microsandbox_dependencies,
             )
 
         _validate_bwrap_options(options)
-        document = store.load()
         session = RunSession.from_environment(
             invocation,
             _policy(options, document, store),

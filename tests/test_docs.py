@@ -27,6 +27,7 @@ def test_man_page_renders_and_describes_acquisition_free_preview():
     assert "msb doctor" in prose
     assert "initial private copy" in prose
     assert "live read-write host mounts" in prose
+    assert "configuration contents are hidden" in prose
 
 
 def test_public_docs_commit_to_an_off_the_shelf_open_source_runtime():

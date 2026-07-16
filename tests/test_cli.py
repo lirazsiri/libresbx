@@ -68,11 +68,54 @@ class TestUsage:
         assert "TOKEN=<redacted>" in captured.out
         assert "secret" not in captured.out
 
-    def test_kvm_save_fails_before_mutating_config(self, tmp_path, monkeypatch, capsys):
+    def test_kvm_save_records_backend_and_resources(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
 
-        result = main(["--kvm", "--save", "echo"])
+        result = main(
+            [
+                "--kvm",
+                "--net",
+                "--cpus",
+                "3",
+                "--memory",
+                "2G",
+                "--env",
+                "MODE=test",
+                "--save",
+            ]
+        )
 
-        assert result == 1
-        assert "--save applies only to --bwrap" in capsys.readouterr().err
-        assert not (tmp_path / ".bwrapwrap").exists()
+        assert result == 0
+        assert (tmp_path / ".bwrapwrap").read_text() == (
+            "net\nkvm\ncpus 3\nmemory 2G\nenv MODE=test\n"
+        )
+
+    def test_kvm_config_selects_backend_and_is_masked_in_dry_run(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        binary = tmp_path / "home" / ".local" / "bin" / "msb"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("fixture")
+        binary.chmod(0o755)
+        writable = tmp_path / "output"
+        writable.mkdir()
+        config = tmp_path / ".bwrapwrap"
+        config.write_text(
+            f"kvm\nnet\ncpus 3\nmemory 2G\nenv MODE=config\nbind {writable}\n"
+        )
+        monkeypatch.chdir(tmp_path)
+
+        result = main(
+            ["--dry-run", "--env", "MODE=cli", "echo", "hello"],
+            environment={"HOME": str(tmp_path / "home")},
+        )
+        rendered = capsys.readouterr().out
+
+        assert result == 0
+        assert "create-if-missing:" in rendered
+        assert "--cpus 3" in rendered
+        assert "--memory 2G" in rendered
+        assert f"--mount-dir {writable}:{writable}" in rendered
+        assert f":{config}:ro" in rendered
+        assert "MODE=<redacted>" in rendered
+        assert "MODE=config" not in rendered

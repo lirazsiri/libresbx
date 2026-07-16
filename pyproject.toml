@@ -17,5 +17,8 @@ authors = [
 bww = "bwrapwrap.cli:main"
 sandbox = "bwrapwrap.cli:main"
 
+[tool.setuptools.package-data]
+bwrapwrap = ["_empty"]
+
 [project.optional-dependencies]
 test = ["pytest", "wheel"]

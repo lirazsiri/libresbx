@@ -58,9 +58,10 @@ Forward one environment variable to a KVM command. May be repeated. Dry-run
 redacts the value.
 .TP
 .B \-\-save
-Amend bwrap's
+Amend
 .I .bwrapwrap
-file and exit. Rejected by KVM mode.
+with the supplied backend, network, bind, resource, and environment settings,
+then exit.
 .TP
 .B \-\-dry\-run
 Preview the selected backend without acquiring resources. No executable is
@@ -93,7 +94,12 @@ pinned packages inside the persistent guest:
 @anthropic-ai/claude-code@2.1.211
 .fi
 .PP
-Normal Codex and Claude login state remains in the guest. When the matching
+Codex and Claude use separate persistent VMs. Without a matching API key, bww
+mounts only the agent's existing host subscription credential file into its
+guest. The narrow mount is live so OAuth token rotation remains synchronized,
+but its bearer credential is readable and writable by code in that agent VM.
+.PP
+When the matching
 .B OPENAI_API_KEY
 or
 .B ANTHROPIC_API_KEY
@@ -125,8 +131,25 @@ already made through live mounts.
 .SH CONFIGURATION
 Project
 .I .bwrapwrap
-configuration applies only to bubblewrap. KVM authority comes only from the
-current invocation.
+supports these directives:
+.PP
+.nf
+kvm | bwrap
+net
+ptrace
+bind PATH
+ro-bind PATH
+cpus COUNT
+memory SIZE
+env NAME=VALUE
+.fi
+.PP
+Command-line settings take precedence. Ptrace is bwrap-only; CPU, memory, and
+environment settings are KVM-only. The configuration contents are hidden in
+both backends. KVM mode overlays a read-only empty file after mounting the live
+project directory, so other project files retain their normal live behavior.
+Do not store bearer credentials in environment directives in a file that may
+be committed to Git.
 .SH DEFAULT BWRAP MOUNTS
 .TP
 .I /usr, /lib, /lib64, /bin, /sbin

@@ -33,11 +33,26 @@ def test_load_preserves_order_duplicates_and_document_relative_identity(
     )
 
 
+def test_loads_kvm_backend_resources_and_environment(tmp_path):
+    (tmp_path / ".bwrapwrap").write_text(
+        "kvm\ncpus 4\nmemory 8G\nenv MODE=development\nenv EMPTY=\n"
+    )
+
+    document = ConfigStore(str(tmp_path)).load()
+
+    assert document.backend == "kvm"
+    assert document.cpus == "4"
+    assert document.memory == "8G"
+    assert document.environment == (("MODE", "development"), ("EMPTY", ""))
+
+
 @pytest.mark.parametrize(
     ("text", "fragment"),
     [
         ("bogus /tmp\n", "unknown directive 'bogus'"),
         ("bind\n", "'bind' requires a PATH argument"),
+        ("kvm\nbwrap\n", "mutually exclusive"),
+        ("env TOKEN\n", "'env' requires a NAME=VALUE argument"),
     ],
 )
 def test_load_raises_one_structured_failure_for_invalid_documents(
@@ -81,6 +96,24 @@ def test_amend_preserves_lines_removes_false_and_deduplicates_by_identity(tmp_pa
 def test_amend_empty_creates_an_empty_document(tmp_path):
     path = ConfigStore(str(tmp_path)).amend(ConfigAmendment())
     assert Path(path).read_text() == ""
+
+
+def test_amend_replaces_backend_resources_and_matching_environment(tmp_path):
+    path = tmp_path / ".bwrapwrap"
+    path.write_text("bwrap\ncpus 1\nmemory 1G\nenv MODE=old\nenv KEEP=yes\n")
+
+    ConfigStore(str(tmp_path)).amend(
+        ConfigAmendment(
+            backend="kvm",
+            cpus="4",
+            memory="8G",
+            environment=(("MODE", "new"),),
+        )
+    )
+
+    assert path.read_text() == (
+        "env KEEP=yes\nkvm\ncpus 4\nmemory 8G\nenv MODE=new\n"
+    )
 
 
 def test_config_document_identity_is_not_runtime_coverage(tmp_path):

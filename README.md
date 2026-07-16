@@ -58,13 +58,32 @@ bww [OPTIONS] <command> [args...]
 | `--cpus COUNT` | Set KVM virtual CPUs |
 | `--memory SIZE` | Set KVM memory, such as `2G` or `512M` |
 | `--env NAME=VALUE` | Forward one value in KVM mode; repeatable |
-| `--save` | Amend bwrap's `.bwrapwrap` configuration and exit |
+| `--save` | Amend `.bwrapwrap` with the supplied settings and exit |
 | `--dry-run` | Preview the selected backend without acquiring resources |
 | `--help`, `-h` | Show help |
 
-`--save`, ptrace flags, and `.bwrapwrap` configuration apply only to bwrap.
-KVM host paths, network, resources, and environment must be explicit on the
-invocation.
+Ptrace flags apply only to bwrap. Backend selection, network, binds, KVM
+resources, and KVM environment values can be supplied on the command line or
+in `.bwrapwrap`; command-line values take precedence.
+
+For example:
+
+```text
+kvm
+net
+cpus 4
+memory 8G
+bind /data/output
+ro-bind /data/reference
+env NODE_ENV=development
+```
+
+The configuration contents are hidden inside both backends. In KVM mode,
+Microsandbox places a read-only empty-file mount over `.bwrapwrap` after the
+live project mount. Ordinary files in the project remain live and writable.
+Avoid putting bearer tokens in `env NAME=VALUE` directives because the host
+configuration file itself may be committed to Git; prefer the automatic API
+key broker or subscription credential mount for agent authentication.
 
 ### Examples
 
@@ -106,18 +125,24 @@ persistent guest if its pinned version is absent:
 - `@openai/codex@0.144.5`
 - `@anthropic-ai/claude-code@2.1.211`
 
-Later launches verify and reuse the installed version. Codex and Claude may
-perform their ordinary interactive login inside the guest; their guest-local
-state survives reconnects. Project-local configuration is visible through the
-live project mount.
+Later launches verify and reuse the installed version. Each agent gets a
+separate persistent VM. If no matching API key is available, the host's
+existing `~/.codex/auth.json` or `~/.claude/.credentials.json` is mounted as a
+single live file at the matching guest path. OAuth providers rotate refresh
+tokens, so writes must propagate back to the host for the host and persistent
+guest login to remain usable. No other agent-home path is exposed. Other
+guest-local state survives reconnects, and project-local configuration is
+visible through the live project mount.
 
 If `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` exists on the host for the matching
 agent, `bww` asks Microsandbox to expose only a placeholder in the guest and to
 substitute the real key on a verified TLS connection to `api.openai.com` or
 `api.anthropic.com`. The raw key is not placed in the guest or command line.
-Guest login/session files do not receive this protection and can be stolen by
-malware running in the same VM; revoke them and remove the sandbox after a
-suspected compromise.
+Subscription login files cannot use that API-key protection: their narrow live
+mount contains bearer credentials readable and writable by malware running in
+the same agent VM. Codex and Claude credentials are never mounted into the
+same VM. Revoke the affected login and remove the sandbox after a suspected
+compromise; malicious writes may also require logging in again on the host.
 
 ## Persistence and filesystem behavior
 

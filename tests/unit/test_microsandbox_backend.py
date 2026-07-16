@@ -56,6 +56,21 @@ def test_plan_maps_live_writes_private_copies_resources_and_network(tmp_path):
     assert plan.exec_argv("/usr/bin/msb")[-2:] == ("python3", "-V")
 
 
+def test_plan_masks_hidden_project_file_after_live_directory_mount(tmp_path):
+    config = tmp_path / ".bwrapwrap"
+    config.write_text("secret fixture")
+
+    plan = _plan(tmp_path, hidden_paths=(str(config),))
+    argv = plan.create_argv("/usr/bin/msb")
+    mount_directory = argv.index("--mount-dir")
+    mask = max(
+        index for index, argument in enumerate(argv) if argument == "--mount-file"
+    )
+
+    assert mount_directory < mask
+    assert argv[mask + 1].endswith(f":{config}:ro")
+
+
 def test_equivalent_inputs_reuse_identity_and_policy_changes_do_not(tmp_path):
     first = _plan(tmp_path, memory="1024m", cpus="2")
     equivalent = _plan(tmp_path, memory="1024M", cpus="02")
@@ -90,6 +105,53 @@ def test_agent_plan_requires_network_and_uses_host_side_secret_reference(tmp_pat
     assert plan.secrets == (("OPENAI_API_KEY", "api.openai.com"),)
     assert "OPENAI_API_KEY@api.openai.com" in rendered
     assert "must-not-appear" not in rendered
+
+
+def test_subscription_auth_is_narrowly_shared_with_agent_specific_vm(tmp_path):
+    home = tmp_path / "home"
+    auth = home / ".codex" / "auth.json"
+    auth.parent.mkdir(parents=True)
+    auth.write_text("fixture-token")
+
+    codex = _plan(
+        tmp_path,
+        command=("codex",),
+        network=True,
+        host_environment={"HOME": str(home)},
+    )
+    claude = _plan(
+        tmp_path,
+        command=("claude",),
+        network=True,
+        host_environment={"HOME": str(home)},
+    )
+    rendered = codex.create_argv("/usr/bin/msb")
+
+    assert "--mount-file" in rendered
+    assert f"{auth}:/root/.codex/auth.json" in rendered
+    assert "fixture-token" not in " ".join(rendered)
+    assert codex.sandbox_name != claude.sandbox_name
+
+
+def test_brokered_api_key_takes_precedence_over_subscription_auth(tmp_path):
+    home = tmp_path / "home"
+    auth = home / ".codex" / "auth.json"
+    auth.parent.mkdir(parents=True)
+    auth.write_text("fixture-token")
+
+    plan = _plan(
+        tmp_path,
+        command=("codex",),
+        network=True,
+        host_environment={
+            "HOME": str(home),
+            "OPENAI_API_KEY": "fixture-api-key",
+        },
+    )
+    rendered = " ".join(plan.create_argv("/usr/bin/msb"))
+
+    assert plan.secrets == (("OPENAI_API_KEY", "api.openai.com"),)
+    assert "/root/.codex/auth.json" not in rendered
 
 
 def test_only_canonical_agent_executable_triggers_guest_bootstrap(tmp_path):

@@ -18,17 +18,22 @@ from .models import CommandOutcome, Invocation, ProjectionMode
 DEFAULT_IMAGE = (
     "node@sha256:175215a1f306ed5df592434b99cc2019f70624373fe49cb659240a618a846aed"
 )
+EMPTY_MASK_FILE = os.path.join(os.path.dirname(__file__), "_empty")
 CODEX_PACKAGE = "@openai/codex@0.144.5"
 CLAUDE_PACKAGE = "@anthropic-ai/claude-code@2.1.211"
 _IDENTITY_LABEL = "bww.identity"
 _MANAGED_LABEL = "bww.managed"
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _MEMORY = re.compile(r"([1-9][0-9]*)([mMgG])\Z")
+_AGENT_AUTH_PATHS = {
+    "codex": (".codex/auth.json", "/root/.codex/auth.json"),
+    "claude": (".claude/.credentials.json", "/root/.claude/.credentials.json"),
+}
 
 
 @dataclass(frozen=True)
 class MicrosandboxProjection:
-    """One live mount or private pre-boot copy at the same absolute path."""
+    """One live mount or private pre-boot copy at a declared guest path."""
 
     source: str
     destination: str
@@ -45,6 +50,7 @@ class MicrosandboxPlan:
     identity: str
     image: str
     projections: tuple[MicrosandboxProjection, ...]
+    hidden_paths: tuple[str, ...]
     network: bool
     cpus: int | None
     memory: str | None
@@ -64,6 +70,7 @@ class MicrosandboxPlan:
         cpus: str | None = None,
         memory: str | None = None,
         environment: Sequence[tuple[str, str]] = (),
+        hidden_paths: Sequence[str] = (),
         host_environment: Mapping[str, str] | None = None,
         tty: bool = False,
         image: str = DEFAULT_IMAGE,
@@ -108,6 +115,17 @@ class MicrosandboxPlan:
         projections = list(_deduplicate_projections(projections))
         _reject_projection_conflicts(projections)
 
+        hidden = tuple(canonicalize(path) for path in hidden_paths)
+        if hidden and not exists(EMPTY_MASK_FILE):
+            raise ValueError("installed Microsandbox mask file is missing")
+        for destination in hidden:
+            if not os.path.isabs(destination):
+                raise ValueError("hidden sandbox paths must be absolute")
+            if not _path_is_within(destination, canonical_cwd):
+                raise ValueError(
+                    f"hidden sandbox path is outside the working directory: {destination}"
+                )
+
         cpu_count = _parse_cpus(cpus)
         memory_size = _parse_memory(memory)
         forwarded = _validate_environment(environment)
@@ -117,12 +135,29 @@ class MicrosandboxPlan:
                 f"{agent} requires --net for authentication and model access"
             )
 
-        secrets: list[tuple[str, str]] = []
         host_values = {} if host_environment is None else host_environment
+        secrets: list[tuple[str, str]] = []
         if network and agent == "codex" and host_values.get("OPENAI_API_KEY"):
             secrets.append(("OPENAI_API_KEY", "api.openai.com"))
         if network and agent == "claude" and host_values.get("ANTHROPIC_API_KEY"):
             secrets.append(("ANTHROPIC_API_KEY", "api.anthropic.com"))
+
+        if agent is not None and not secrets:
+            home = host_values.get("HOME")
+            if home:
+                relative_source, destination = _AGENT_AUTH_PATHS[agent]
+                source = canonicalize(os.path.join(home, relative_source))
+                if exists(source):
+                    projections.append(
+                        MicrosandboxProjection(
+                            source,
+                            destination,
+                            ProjectionMode.READ_WRITE,
+                            False,
+                        )
+                    )
+                    projections = list(_deduplicate_projections(projections))
+                    _reject_projection_conflicts(projections)
 
         identity_document = {
             "cwd": canonical_cwd,
@@ -130,6 +165,7 @@ class MicrosandboxPlan:
             "network": network,
             "cpus": cpu_count,
             "memory": memory_size,
+            "agent": agent,
             "projections": [
                 {
                     "source": projection.source,
@@ -139,6 +175,7 @@ class MicrosandboxPlan:
                 }
                 for projection in projections
             ],
+            "hidden_paths": hidden,
             "secrets": [name for name, _host in secrets],
         }
         encoded = json.dumps(
@@ -154,6 +191,7 @@ class MicrosandboxPlan:
             identity=identity,
             image=image,
             projections=tuple(projections),
+            hidden_paths=hidden,
             network=network,
             cpus=cpu_count,
             memory=memory_size,
@@ -207,6 +245,10 @@ class MicrosandboxPlan:
                         specification,
                     )
                 )
+        for destination in self.hidden_paths:
+            argv.extend(
+                ("--mount-file", f"{EMPTY_MASK_FILE}:{destination}:ro")
+            )
         argv.append(self.image)
         return tuple(argv)
 
@@ -517,6 +559,13 @@ def _reject_projection_conflicts(
                     "read-only copies cannot overlap live writable mounts: "
                     f"{left.destination} and {right.destination}"
                 )
+
+
+def _path_is_within(path: str, root: str) -> bool:
+    try:
+        return os.path.commonpath((path, root)) == root
+    except ValueError:
+        return False
 
 
 def _failure(message: str) -> InfrastructureFailure:

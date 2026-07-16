@@ -56,6 +56,15 @@ class TestCliBindFlags:
 
 
 class TestConfigFile:
+    def test_cli_bwrap_overrides_kvm_default_and_ignores_kvm_resources(self, tmp_cwd):
+        with open(os.path.join(tmp_cwd, ".bwrapwrap"), "w") as config:
+            config.write("kvm\ncpus 4\nmemory 8G\nenv MODE=kvm\n")
+
+        out = dry_run(["--bwrap", "echo", "hi"], cwd=tmp_cwd)
+
+        assert "bwrap" in out
+        assert "--unshare-net" in out
+
     def test_config_bind(self, tmp_cwd):
         target = os.path.join(tmp_cwd, "cfg-rw")
         os.makedirs(target)

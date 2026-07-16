@@ -38,13 +38,18 @@ the user deliberately exposed.
 - The workload uses an off-the-shelf Node OCI image pinned by digest and cached
   by Microsandbox. First launch may pull it; warm launches should feel like a
   shell.
-- Canonical pinned Codex and Claude packages are installed inside the guest on
-  demand. Guest-local login state survives reconnects.
+- Canonical pinned Codex and Claude packages are installed inside separate
+  agent VMs on demand. Without a matching API key, only that agent's host
+  subscription credential file is live-mounted into its VM so OAuth refresh
+  rotation stays synchronized. Guest-local state survives reconnects.
 - When a matching host provider API key exists, Microsandbox substitutes it on
   verified provider TLS connections rather than placing the raw value in the
   guest or command line.
-- Ptrace flags, `.bwrapwrap`, and `--save` remain bwrap-only. The discarded
-  fork and fork-cleanup experiment is not part of this interface.
+- Backend, network, projection, resource, and environment settings work through
+  both command-line flags and `.bwrapwrap`, with command-line precedence. The
+  configuration contents are masked inside either sandbox. Ptrace remains
+  bwrap-only. The discarded fork and fork-cleanup experiment is not part of
+  this interface.
 
 ## What this protects
 
@@ -68,7 +73,8 @@ escape.
 - A guest can read, delete, corrupt, or replace anything deliberately exposed
   read-write, including ignored files and `.git/hooks` inside a shared checkout.
 - A networked guest can exfiltrate source, forwarded environment values, or
-  guest login tokens it can read.
+  the subscription credential mounted into that agent VM. It can also corrupt
+  that host credential file and force a new login.
 - Removing a sandbox cannot undo writes already made through live host mounts.
 - KVM, libkrun, Microsandbox, filesystem-sharing, host-kernel, firmware, and
   CPU vulnerabilities remain possible escape paths.
@@ -104,10 +110,10 @@ speculative abstraction in the current implementation.
 ### Advanced agent continuity
 
 The core supports pinned agents, persistent guest-local login, and brokered
-host API keys. If needed later, a separate feature can import narrowly scoped
-host Codex or Claude state. It must be opt-in, distinguish host-owned material
-from guest-writable sessions, and use synthetic fixtures in tests rather than
-real credentials.
+host API keys. If needed later, a separate feature can import project-scoped
+session history or configuration beyond the single subscription credential.
+It must be opt-in, distinguish host-owned material from guest-writable
+sessions, and use synthetic fixtures in tests rather than real credentials.
 
 ### Host-mediated Git return
 

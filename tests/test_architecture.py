@@ -89,6 +89,11 @@ NORMALIZATION_OWNERS = frozenset(
             "MicrosandboxPlan.build",
             "os.path.realpath",
         ),
+        (
+            "microsandbox_backend",
+            "_path_is_within",
+            "os.path.commonpath",
+        ),
     }
 )
 

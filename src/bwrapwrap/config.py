@@ -13,6 +13,8 @@ from .errors import InfrastructureFailure, OutputStream
 CONFIG_FILE = ".bwrapwrap"
 BOOLEAN_DIRECTIVES = frozenset({"net", "ptrace"})
 PATH_DIRECTIVES = frozenset({"bind", "ro-bind"})
+BACKEND_DIRECTIVES = frozenset({"kvm", "bwrap"})
+SCALAR_DIRECTIVES = frozenset({"cpus", "memory"})
 
 
 @dataclass(frozen=True)
@@ -23,6 +25,10 @@ class ConfigDocument:
     ptrace: bool = False
     binds: tuple[str, ...] = ()
     ro_binds: tuple[str, ...] = ()
+    backend: str | None = None
+    cpus: str | None = None
+    memory: str | None = None
+    environment: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -33,6 +39,10 @@ class ConfigAmendment:
     ptrace: bool | None = None
     binds: tuple[str, ...] = ()
     ro_binds: tuple[str, ...] = ()
+    backend: str | None = None
+    cpus: str | None = None
+    memory: str | None = None
+    environment: tuple[tuple[str, str], ...] = ()
 
 
 class ConfigStore:
@@ -68,39 +78,88 @@ class ConfigStore:
         ptrace = False
         binds: list[str] = []
         ro_binds: list[str] = []
+        backend: str | None = None
+        cpus: str | None = None
+        memory: str | None = None
+        environment: list[tuple[str, str]] = []
         with open(self._path) as config_file:
             for lineno, line in enumerate(config_file, 1):
                 directive, value = _line_directive(line)
                 if directive is None:
                     continue
                 if directive in BOOLEAN_DIRECTIVES:
+                    if value is not None:
+                        raise self._invalid(
+                            lineno, f"'{directive}' does not take an argument"
+                        )
                     if directive == "net":
                         net = True
                     else:
                         ptrace = True
                     continue
+                if directive in BACKEND_DIRECTIVES:
+                    if value is not None:
+                        raise self._invalid(
+                            lineno, f"'{directive}' does not take an argument"
+                        )
+                    if backend is not None and backend != directive:
+                        raise self._invalid(
+                            lineno, "'kvm' and 'bwrap' are mutually exclusive"
+                        )
+                    backend = directive
+                    continue
+                if directive in SCALAR_DIRECTIVES:
+                    if value is None:
+                        raise self._invalid(
+                            lineno, f"'{directive}' requires an argument"
+                        )
+                    if directive == "cpus":
+                        cpus = value
+                    else:
+                        memory = value
+                    continue
+                if directive == "env":
+                    if value is None or "=" not in value:
+                        raise self._invalid(
+                            lineno, "'env' requires a NAME=VALUE argument"
+                        )
+                    name, assignment = value.split("=", 1)
+                    if not name:
+                        raise self._invalid(
+                            lineno, "'env' requires a NAME=VALUE argument"
+                        )
+                    environment.append((name, assignment))
+                    continue
                 if directive not in PATH_DIRECTIVES:
-                    raise InfrastructureFailure(
-                        f"{self._path}:{lineno}: unknown directive '{directive}'",
-                        stream=OutputStream.STDERR,
+                    raise self._invalid(
+                        lineno, f"unknown directive '{directive}'"
                     )
                 if value is None:
-                    raise InfrastructureFailure(
-                        f"{self._path}:{lineno}: '{directive}' requires a PATH argument",
-                        stream=OutputStream.STDERR,
+                    raise self._invalid(
+                        lineno, f"'{directive}' requires a PATH argument"
                     )
                 identity = self.document_identity(value)
                 if directive == "bind":
                     binds.append(identity)
                 else:
                     ro_binds.append(identity)
-        return ConfigDocument(net, ptrace, tuple(binds), tuple(ro_binds))
+        return ConfigDocument(
+            net,
+            ptrace,
+            tuple(binds),
+            tuple(ro_binds),
+            backend,
+            cpus,
+            memory,
+            tuple(environment),
+        )
 
     def amend(self, amendment: ConfigAmendment) -> str:
         lines = Path(self._path).read_text().splitlines() if self.exists else []
         kept_lines: list[str] = []
         seen_booleans: set[str] = set()
         seen_paths = {directive: set() for directive in PATH_DIRECTIVES}
+        amended_environment = dict(amendment.environment)
 
         for line in lines:
             directive, value = _line_directive(line)
@@ -108,6 +167,15 @@ class ConfigStore:
                 if getattr(amendment, directive) is False:
                     continue
                 seen_booleans.add(directive)
+            elif directive in BACKEND_DIRECTIVES and amendment.backend is not None:
+                continue
+            elif directive in SCALAR_DIRECTIVES:
+                if getattr(amendment, directive) is not None:
+                    continue
+            elif directive == "env" and value is not None and "=" in value:
+                name = value.split("=", 1)[0]
+                if name in amended_environment:
+                    continue
             elif directive in PATH_DIRECTIVES and value is not None:
                 seen_paths[directive].add(self.document_identity(value))
             kept_lines.append(line)
@@ -115,6 +183,15 @@ class ConfigStore:
         for directive in ("net", "ptrace"):
             if getattr(amendment, directive) is True and directive not in seen_booleans:
                 kept_lines.append(directive)
+
+        if amendment.backend is not None:
+            kept_lines.append(amendment.backend)
+        for directive in ("cpus", "memory"):
+            value = getattr(amendment, directive)
+            if value is not None:
+                kept_lines.append(f"{directive} {value}")
+        for name, value in amendment.environment:
+            kept_lines.append(f"env {name}={value}")
 
         additions: Iterable[tuple[str, tuple[str, ...]]] = (
             ("bind", amendment.binds),
@@ -132,6 +209,12 @@ class ConfigStore:
             "\n".join(kept_lines) + ("\n" if kept_lines else "")
         )
         return self._path
+
+    def _invalid(self, lineno: int, message: str) -> InfrastructureFailure:
+        return InfrastructureFailure(
+            f"{self._path}:{lineno}: {message}",
+            stream=OutputStream.STDERR,
+        )
 
 
 def _line_directive(line: str) -> tuple[str | None, str | None]:
