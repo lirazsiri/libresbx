@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | IN_PROGRESS |
+| **Status** | SHIPPED |
 | **Slug** | `sandbox-environment-templates` |
 | **Date** | 2026-07-17 |
 | **Author** | Codex |
@@ -85,26 +85,26 @@ is available only when that template is selected.
 
 ## Success Criteria
 
-- [ ] CLI and project selectors resolve the same XDG template; CLI wins; save
+- [x] CLI and project selectors resolve the same XDG template; CLI wins; save
   persists explicit selection; absolute and `./relative` selectors resolve
   exactly; all runtime environment inputs are explicit rather than ambient.
-- [ ] Empty templates preserve current defaults; malformed templates, unpinned
+- [x] Empty templates preserve current defaults; malformed templates, unpinned
   `FROM`, missing/symlink/special sources, invalid destinations, internal copy
   overlaps, and bwrap/template combinations fail before Microsandbox acquisition.
-- [ ] `COPY` produces exact file/directory pre-boot copy arguments and the
+- [x] `COPY` produces exact file/directory pre-boot copy arguments and the
   complete backend plan rejects overlaps with cwd, binds, auth, and hidden paths.
-- [ ] Equivalent resolved inputs have the same digest; instruction or copied
+- [x] Equivalent resolved inputs have the same digest; instruction or copied
   source type/mode/content/tree changes select a different managed identity.
-- [ ] Dry-run reports selector, resolved path, digest, effective image, and
+- [x] Dry-run reports selector, resolved path, digest, effective image, and
   copies without acquiring or executing Microsandbox.
-- [ ] Installed-wheel coverage exercises templates through both entry points
+- [x] Installed-wheel coverage exercises templates through both entry points
   under isolated XDG state without importing the checkout.
-- [ ] A real test uses two random project names and isolated temporary state,
+- [x] A real test uses two random project names and isolated temporary state,
   proves the exact local Genie version runs only with the selected template,
   proves the no-template guest is healthy before Microsandbox reports its
   specific missing-executable `NotFound`/`ENOENT` diagnostic for Genie, and
   always removes then verifies absence of both persistent guests.
-- [ ] Production code contains no Genie-specific logic; no-template KVM and all
+- [x] Production code contains no Genie-specific logic; no-template KVM and all
   existing bwrap behavior remain unchanged; the complete suite passes.
 
 ## Execution Strategy
@@ -161,18 +161,18 @@ planning boundary, without config, CLI, help, save, bwrap, or backend activation
    CLI, or backend modules.
 
 **Acceptance Criteria:**
-- [ ] Empty/comment-only templates resolve with no image override or copies.
-- [ ] Named, absolute, and `./relative` selectors resolve deterministically;
+- [x] Empty/comment-only templates resolve with no image override or copies.
+- [x] Named, absolute, and `./relative` selectors resolve deterministically;
   missing files, invalid names, suffix-bearing named artifacts, malformed
   quoting, unknown instructions, wrong arity, duplicate `FROM`, unpinned images,
   missing/symlink/special sources, relative guest destinations, and internal
   destination overlaps return source-located errors.
-- [ ] Regular files and symlink-free directories hash deterministically over
+- [x] Regular files and symlink-free directories hash deterministically over
   normalized semantics, type, permission mode, names, and bytes; relevant
   mutations change the digest.
-- [ ] Resolver tests pass explicit `cwd`, `home`, and `xdg_config_home`; no
+- [x] Resolver tests pass explicit `cwd`, `home`, and `xdg_config_home`; no
   resolver behavior reads ambient runtime configuration.
-- [ ] Group 1 changes only the pure resolver, its focused unit tests, and the
+- [x] Group 1 changes only the pure resolver, its focused unit tests, and the
   architecture boundary, and can ship without exposing a selectable template
   through either entry point.
 
@@ -210,19 +210,19 @@ through the existing thin Microsandbox plan without changing default behavior.
    Microsandbox `--copy-file`/`--copy-dir` create arguments.
 
 **Acceptance Criteria:**
-- [ ] CLI and project selectors resolve the same XDG file; CLI wins; `--save`
+- [x] CLI and project selectors resolve the same XDG file; CLI wins; `--save`
   persists an explicit CLI selector; absolute and `./relative` selectors resolve
   exactly; tests inject every runtime environment input.
-- [ ] Resolver, config, CLI, and bwrap validation failures occur before any
+- [x] Resolver, config, CLI, and bwrap validation failures occur before any
   Microsandbox dependency call, and accepted selection is never inert.
-- [ ] File and directory copies translate to exact pre-boot copy arguments;
+- [x] File and directory copies translate to exact pre-boot copy arguments;
   optional `FROM` replaces only the image argument and remains digest-pinned.
-- [ ] Template identity changes on image/digest/copy input changes; equivalent
+- [x] Template identity changes on image/digest/copy input changes; equivalent
   resolved inputs reuse identity; no-template plans retain existing identity and
   argv behavior.
-- [ ] Equal/ancestor overlaps with cwd, binds, auth projections, hidden paths,
+- [x] Equal/ancestor overlaps with cwd, binds, auth projections, hidden paths,
   or another template destination fail before `msb list/create`.
-- [ ] Dry-run reports selector, resolved file, digest, effective image, and
+- [x] Dry-run reports selector, resolved file, digest, effective image, and
   quoted copies while its injected process boundary receives zero calls.
 
 **Validation:**
@@ -267,19 +267,19 @@ PATH=/usr/bin:/bin PYTHONPATH="$PWD/src" python3 -m pytest -q \
    before either sandbox is acquired.
 
 **Acceptance Criteria:**
-- [ ] README, installed `sbx.1`, and help describe the exact implemented grammar
+- [x] README, installed `sbx.1`, and help describe the exact implemented grammar
   and do not claim Dockerfile, installer, inheritance, or cross-host
   distribution support; `tests/test_docs.py` detects contract drift.
-- [ ] Installed-wheel tests cover template resolution/digest/image/copy dry-run
+- [x] Installed-wheel tests cover template resolution/digest/image/copy dry-run
   through both entry points with `PYTHONPATH` absent.
-- [ ] The gated real test fails on arbitrary acquisition/runtime errors, compares
+- [x] The gated real test fails on arbitrary acquisition/runtime errors, compares
   normalized host/guest Genie versions exactly, specifically owns the provider's
   spawn `NotFound`/`ENOENT` diagnostic for the negative case only after `true`
   proves guest health, and proves deterministic cleanup even after an assertion
   or workload failure. Cleanup removal failures remain reported diagnostics,
   while the final successful list response and absence assertion are
   authoritative.
-- [ ] No production source names Genie, and the complete checkout plus packaging
+- [x] No production source names Genie, and the complete checkout plus packaging
   suite passes before the real test is run.
 
 **Validation:**
@@ -301,16 +301,16 @@ PATH=/usr/bin:/bin PYTHONPATH="$PWD/src" python3 -m pytest -q \
 
 _What must be verified on local `main` after implementation. The QA agent tests each criterion._
 
-- [ ] A real local Genie executable copied by a selected template reports the
+- [x] A real local Genie executable copied by a selected template reports the
   exact host version inside a new randomly named project.
-- [ ] A healthy no-template guest in a different random project specifically
+- [x] A healthy no-template guest in a different random project specifically
   lacks Genie, producing Microsandbox's missing-executable
   `NotFound`/`ENOENT` diagnostic rather than an acquisition failure or an
   unclassified nonzero status.
-- [ ] Both real persistent guests are removed in all test outcomes and absent
+- [x] Both real persistent guests are removed in all test outcomes and absent
   from Microsandbox afterward.
-- [ ] Empty/no-template KVM and all existing bubblewrap behavior are unchanged.
-- [ ] Wheel-installed `libresbx` and `sbx` both resolve templates without the
+- [x] Empty/no-template KVM and all existing bubblewrap behavior are unchanged.
+- [x] Wheel-installed `libresbx` and `sbx` both resolve templates without the
   source checkout.
 
 ---
@@ -492,6 +492,32 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
 - **Validation evidence:** complete checkout `341 passed, 1 expected opt-in
   skip`; explicit real gate `1 passed`; both randomized sandboxes removed with
   status 0 and absent from a successful final JSON list.
+
+### Group 3 execution re-review, loop 1 — 2026-07-17T08:14:48Z
+
+- **Fix commit:** `7300da3648223c68d7d958fbd544e50ad08f38b6`
+- **Reviewed implementation tree:**
+  `77289fab690d1648bbedc5ee63a83337d184e2a3`
+- **Acceptance reviewer:** `/root/tooling_injection_design_review`; SHIP with no
+  gaps. The sole HIGH was closed by removing only the four-line numeric status
+  assertion while preserving nonzero and all provider-semantic tokens.
+- **Quality reviewer:** `/root/tooling_injection_plan_review`; SHIP with no
+  gaps. Complete checkout `341 passed, 1 expected opt-in skip`; explicit real
+  gate `1 passed`; cleanup and final absence verification passed.
+
+### Final execution review — 2026-07-17
+
+- **Reviewer:** `/root/tooling_injection_plan_questioner`
+- **Commit:** `7300da3648223c68d7d958fbd544e50ad08f38b6`
+- **Tree:** `77289fab690d1648bbedc5ee63a83337d184e2a3`
+- **Verdict:** SHIP; no severity-tagged findings.
+- **Independent evidence:** complete checkout `341 passed, 1 expected opt-in
+  skip`; focused feature gate `146 passed`; real Microsandbox 0.6.6/local Genie
+  5.260713.1 proof `1 passed`; compileall, diff checks, design-evidence
+  verification, exact selected/default behavior, and cleanup all passed.
+- **Orchestrator validation:** complete checkout `341 passed, 1 expected opt-in
+  skip in 35.72s`; explicit real gate `1 passed in 29.09s`; both removals and
+  final JSON list succeeded. All three wish task rows are `done`.
 
 ---
 
