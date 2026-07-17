@@ -9,6 +9,7 @@ import pytest
 from libresbx.errors import InfrastructureFailure
 from libresbx.microsandbox_backend import (
     CLAUDE_YOLO_FLAG,
+    CODEX_YOLO_ALIAS,
     CODEX_YOLO_FLAG,
     CODEX_PACKAGE,
     DEFAULT_IMAGE,
@@ -111,6 +112,7 @@ def test_agent_plan_requires_network_and_uses_host_side_secret_reference(tmp_pat
 def test_agent_commands_default_to_yolo_mode_without_duplicates(tmp_path):
     codex = _plan(tmp_path, command=("codex", "implement this"))
     codex_explicit = _plan(tmp_path, command=("codex", CODEX_YOLO_FLAG, "status"))
+    codex_alias = _plan(tmp_path, command=("codex", CODEX_YOLO_ALIAS, "status"))
     claude = _plan(tmp_path, command=("claude", "--resume", "abc"))
     claude_explicit = _plan(
         tmp_path,
@@ -119,6 +121,7 @@ def test_agent_commands_default_to_yolo_mode_without_duplicates(tmp_path):
 
     assert codex.invocation.argv == ("codex", CODEX_YOLO_FLAG, "implement this")
     assert codex_explicit.invocation.argv.count(CODEX_YOLO_FLAG) == 1
+    assert codex_alias.invocation.argv == ("codex", CODEX_YOLO_ALIAS, "status")
     assert claude.invocation.argv == ("claude", CLAUDE_YOLO_FLAG, "--resume", "abc")
     assert CLAUDE_YOLO_FLAG not in claude_explicit.invocation.argv
 

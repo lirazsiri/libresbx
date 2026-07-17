@@ -22,6 +22,7 @@ EMPTY_MASK_FILE = os.path.join(os.path.dirname(__file__), "_empty")
 CODEX_PACKAGE = "@openai/codex@0.144.5"
 CLAUDE_PACKAGE = "@anthropic-ai/claude-code@2.1.211"
 CODEX_YOLO_FLAG = "--dangerously-bypass-approvals-and-sandbox"
+CODEX_YOLO_ALIAS = "--yolo"
 CLAUDE_YOLO_FLAG = "--dangerously-skip-permissions"
 _IDENTITY_LABEL = "sbx.identity"
 _MANAGED_LABEL = "sbx.managed"
@@ -531,7 +532,7 @@ def _agent_kind(command: str) -> str | None:
 
 def _agent_yolo_argv(argv: Sequence[str], agent: str | None) -> tuple[str, ...]:
     if agent == "codex":
-        if CODEX_YOLO_FLAG in argv:
+        if CODEX_YOLO_FLAG in argv or CODEX_YOLO_ALIAS in argv:
             return tuple(argv)
         return (argv[0], CODEX_YOLO_FLAG, *argv[1:])
     if agent == "claude":
