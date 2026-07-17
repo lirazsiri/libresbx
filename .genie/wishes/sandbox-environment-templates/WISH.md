@@ -392,6 +392,23 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
 - **Evidence:** focused gate `101 passed`, full suite `316 passed`, and diff checks
   passed before these missing adversarial cases were added.
 
+### Group 2 execution re-review, loop 1 — 2026-07-17T07:04:51Z
+
+- **Implementation:** original `45925ef`, fix `ddb55f1`; current reviewed tree
+  `402e854fc23d1665f06bbc0919bd10be713b0e79`.
+- **Acceptance reviewer:** `/root/tooling_injection_design_review`
+- **Verdict:** SHIP; the injected-environment boundary and original acceptance
+  criteria are closed. Focused gate `119 passed`; full suite `334 passed`.
+- **Quality reviewer:** `/root/tooling_injection_plan_review`
+- **Verdict:** FIX-FIRST
+- **HIGH:** resolved XDG/template/copy paths containing physical newlines could
+  forge extra line-oriented dry-run metadata because `shlex.quote` preserves
+  newline bytes inside its quoted result.
+- **Resolution required:** make selector/path/image/copy diagnostics and command
+  arguments single-line safe by escaping control characters; test a
+  newline-bearing XDG/template parent and copy source, requiring exactly one
+  genuine digest line and no attacker-chosen metadata line.
+
 ---
 
 ## Files to Create/Modify
