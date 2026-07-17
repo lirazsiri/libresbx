@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | APPROVED |
+| **Status** | IN_PROGRESS |
 | **Slug** | `sandbox-environment-templates` |
 | **Date** | 2026-07-17 |
 | **Author** | Codex |
