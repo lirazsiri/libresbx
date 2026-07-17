@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | IN_PROGRESS |
+| **Status** | SHIPPED |
 | **Slug** | `docker-sbx-interface-compatibility` |
 | **Date** | 2026-07-18 |
 | **Author** | Codex with user direction |
@@ -132,34 +132,34 @@ instead of being reimplemented.
 
 ## Success Criteria
 
-- [ ] Explicit `run`, Claude/Codex shorthand, and absolute executable
+- [x] Explicit `run`, Claude/Codex shorthand, and absolute executable
   shorthand share the existing managed planning/session path; `run --` safely
   carries arbitrary relative commands and exact arguments. Workspace recognition
   follows the lexical rule and validates one candidate as an existing directory
   without adding filesystem access to the classifier.
-- [ ] The one validated workspace is resolved against the outer cwd and becomes
+- [x] The one validated workspace is resolved against the outer cwd and becomes
   the effective project cwd for config/template discovery, `Invocation.cwd`,
   cwd projection, plan identity/sandbox name, and all managed planning/session
   behavior; it is removed from agent argv. If omitted, the current cwd remains
   effective.
-- [ ] `ls`, `exec`, `stop`, forced `rm`, validated `cp`, and `version` map only
+- [x] `ls`, `exec`, `stop`, forced `rm`, validated `cp`, and `version` map only
   their directly supported options to exact Microsandbox argv and preserve
   process I/O and outcomes; plain `diagnose` maps to `msb doctor` and debug
   `diagnose` maps to `msb --debug doctor` only as provider health, outside the
   Docker compatibility surface, rejecting every other token without provider
   activity.
-- [ ] Compatible `exec` starts a stopped target before execution and fails
+- [x] Compatible `exec` starts a stopped target before execution and fails
   before the workload for missing targets, malformed inspection, or failed
   starts.
-- [ ] Known unsupported Docker commands/options fail before provider activity
+- [x] Known unsupported Docker commands/options fail before provider activity
   with a precise boundary message; every other unknown operand retains the
   existing managed-workload interpretation and never falls through to `msb`.
-- [ ] Existing global flags, config/save behavior, environment templates,
+- [x] Existing global flags, config/save behavior, environment templates,
   bwrap selection, managed identity, authentication, dry-run, agent bootstrap,
   and disabled/KVM runtime behavior remain regression-free; a LibreSBX-only
   global option before the first operand forces the whole legacy managed route
   and causes no lifecycle provider call.
-- [ ] Top-level and local command help, README, manual, unit/contract tests, and
+- [x] Top-level and local command help, README, manual, unit/contract tests, and
   installed entry points name the exact compatibility subset, semantic-output
   boundary, managed unknown-command behavior, and deferred features without
   claiming Docker parity; `diagnose` is labeled provider health.
@@ -264,7 +264,7 @@ testable routing and no new sandbox subsystem.
     `-D`/`--debug` may prefix recognized compatibility lifecycle commands.
 
 **Acceptance Criteria:**
-- [ ] `sbx run claude -- --continue` and `sbx claude --continue` reach equivalent
+- [x] `sbx run claude -- --continue` and `sbx claude --continue` reach equivalent
   managed plans/calls; the same holds for Codex and executable/run-- commands.
   Token tests lock post-`run` `--cpus`, `-m`/`--memory`, exact post-separator
   argv, local rejection of every excluded form, and unchanged
@@ -274,34 +274,34 @@ testable routing and no new sandbox subsystem.
   candidates, multiple candidates, an explicit workspace followed by
   `-- AGENT_ARGS`, and bare `project`/`README.md`/`prompt` tokens even when
   matching entries exist.
-- [ ] A contract test launches from an outer cwd different from the explicit
+- [x] A contract test launches from an outer cwd different from the explicit
   workspace and proves the resolved workspace drives the host-owned `ConfigStore`,
   default/selected template lookup, `Invocation.cwd`, cwd projection, plan
   identity/sandbox name, and subsequent planning/session calls; the workspace
   token is absent from agent argv. A paired omitted-workspace case proves the
   outer current cwd remains effective, and multiple candidates fail locally.
-- [ ] Every supported lifecycle form produces locked token-by-token `msb`
+- [x] Every supported lifecycle form produces locked token-by-token `msb`
   argv, including JSON/quiet list; exec's `--no-tty`/`--stream`/`--tty` mapping
   for short/long interactive and TTY aliases, literal and host-resolved env,
   stopped start, ordered names, force before/after names, forced-only removal,
   validated copy, provider-health doctor, debug, and version reporting.
-- [ ] Diagnose argv is locked exactly: plain emits `msb doctor`; `-D` and
+- [x] Diagnose argv is locked exactly: plain emits `msb doctor`; `-D` and
   `--debug` emit `msb --debug doctor`; `diagnose --help` is local; output/upload,
   `--fix`/`-y`, extra operands, duplicate/misplaced debug, and every unknown
   option return a local error with no inspect/doctor/other provider process call.
-- [ ] Unsupported commands and flags perform no provider call, explain the
+- [x] Unsupported commands and flags perform no provider call, explain the
   translation boundary, and name a usable LibreSBX/Microsandbox alternative
   when one exists.
-- [ ] Unrecognized operands preserve the existing managed-workload route and
+- [x] Unrecognized operands preserve the existing managed-workload route and
   its argv, cwd, environment, stdio, exit status, and signal behavior; they do
   not invoke a provider control command.
-- [ ] `sbx --no-kvm ls`, `sbx --dry-run exec`, `sbx --template dev stop`, and
+- [x] `sbx --no-kvm ls`, `sbx --dry-run exec`, `sbx --template dev stop`, and
   each split/attached value form of every existing LibreSBX-only global option
   remain wholly managed and make no lifecycle provider call; `sbx -D ls` and
   `sbx --debug exec ...` alone exercise compatibility-global prefix routing.
-- [ ] Existing managed and bwrap tests show no alternate auth/template/identity
+- [x] Existing managed and bwrap tests show no alternate auth/template/identity
   or agent-bootstrap implementation was introduced.
-- [ ] Both installed entry points pass a smoke covering managed `run`, one
+- [x] Both installed entry points pass a smoke covering managed `run`, one
   lifecycle translation, unknown-managed routing, unsupported failure, and
   local top-level/per-command help without a provider call.
 
@@ -334,18 +334,18 @@ entry points retain the full existing LibreSBX behavior.
    suites; fix only wish-scoped regressions.
 
 **Acceptance Criteria:**
-- [ ] Help, README, and manual agree on the supported command matrix and never
+- [x] Help, README, and manual agree on the supported command matrix and never
   claim full Docker compatibility or Docker-backed execution; they state the
   lexical workspace rule, `./project` migration, global-option precedence,
   aliases, host-env failure behavior, forced-only removal grammar, workspace
   effects on managed config/template/identity/planning, and diagnose's rejection
   of Docker output/upload and Microsandbox repair flags.
-- [ ] Installed-wheel tests cover managed `run`, one translated lifecycle
+- [x] Installed-wheel tests cover managed `run`, one translated lifecycle
   command, unsupported-command failure, unknown managed routing, and local help
   through both console entry points.
-- [ ] Architecture tests keep the translator above the thin Microsandbox
+- [x] Architecture tests keep the translator above the thin Microsandbox
   adapter and reject new Docker/runtime/state dependencies.
-- [ ] The complete deterministic suite passes independently of Docker, network,
+- [x] The complete deterministic suite passes independently of Docker, network,
   or a real VM capability.
 
 **Validation:**
@@ -362,21 +362,21 @@ env PATH=/usr/bin:/bin PYTHONPATH="$PWD/src" python3 -m pytest tests/ -q -ra
 
 _What must be verified on main after merge._
 
-- [ ] Daily Docker-style commands (`run`, `ls`, `exec`, `stop`, `rm`, `cp`,
+- [x] Daily Docker-style commands (`run`, `ls`, `exec`, `stop`, `rm`, `cp`,
   `version`) operate through LibreSBX/Microsandbox only; `diagnose` operates as
   a separately labeled provider-health alias.
-- [ ] Provider-health argv is closed to plain/debug doctor plus local
+- [x] Provider-health argv is closed to plain/debug doctor plus local
   `diagnose --help`; output/upload, `--fix`/`-y`, and all extra tokens fail
   before any provider process or host mutation.
-- [ ] Existing `sbx claude`, `sbx codex`, absolute executable, templates,
+- [x] Existing `sbx claude`, `sbx codex`, absolute executable, templates,
   bwrap, KVM, config/save, dry-run, and error/exit behavior remain compatible.
-- [ ] An explicit single workspace becomes the complete managed project context
+- [x] An explicit single workspace becomes the complete managed project context
   after outer-cwd resolution and never reaches agent argv; omission preserves
   current-cwd behavior.
-- [ ] Every existing LibreSBX-only global option before the first operand keeps
+- [x] Every existing LibreSBX-only global option before the first operand keeps
   the invocation managed and makes no lifecycle provider call; only
   compatibility `-D`/`--debug` may prefix a recognized lifecycle command.
-- [ ] Unsupported Docker commands fail clearly and provider control is never
+- [x] Unsupported Docker commands fail clearly and provider control is never
   inferred from an unknown operand; lifecycle targets may name any
   resource allowed by the caller's existing Microsandbox authority.
 
@@ -595,6 +595,15 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   repository-local `.libresbx` remains ignored. A conflicting local file test
   proves the host-owned configuration wins. Runtime functions and provider
   behavior are unchanged.
+
+### Post-Merge QA — 2026-07-18
+
+- **Main commit:** `f08d708d81ae4d3dad8317ad6e78ddaaf8420a07`
+- **Verdict:** SHIP
+- **Validation:** complete deterministic suite `556 passed, 2 skipped`; Python
+  compilation and diff checks passed on local main.
+- **Workspace preservation:** the user's pre-existing staged brainstorm,
+  `.gitignore` edit, and unrelated untracked files remained unchanged.
 
 ---
 
