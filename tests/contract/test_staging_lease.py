@@ -3,9 +3,9 @@ from pathlib import Path
 
 import pytest
 
-from bwrapwrap.errors import InfrastructureFailure
-from bwrapwrap.models import Invocation
-from bwrapwrap.preparation import CommandPreparer
+from libresbx.errors import InfrastructureFailure
+from libresbx.models import Invocation
+from libresbx.preparation import CommandPreparer
 
 
 def _executable(path: Path) -> Path:

@@ -2,8 +2,8 @@ from dataclasses import replace
 
 import pytest
 
-from bwrapwrap.errors import InfrastructureFailure, OutputStream
-from bwrapwrap.models import (
+from libresbx.errors import InfrastructureFailure, OutputStream
+from libresbx.models import (
     CoverageBehavior,
     ExistenceBehavior,
     ProjectionIntent,
@@ -11,7 +11,7 @@ from bwrapwrap.models import (
     ProjectionMode,
     ProjectionOrigin,
 )
-from bwrapwrap.projections import ProjectionPlanner
+from libresbx.projections import ProjectionPlanner
 
 
 def make_intent(
@@ -193,8 +193,8 @@ def test_coverage_is_controlled_by_intent_not_origin_kind(tmp_path, kind):
 
 
 def test_hidden_destination_uses_the_same_generic_planner_path(tmp_path):
-    hidden = tmp_path / ".bwrapwrap"
-    hidden.write_text("net\n")
+    hidden = tmp_path / ".libresbx"
+    hidden.write_text("no-net\n")
     intent = make_intent(
         "/dev/null",
         destination=hidden,

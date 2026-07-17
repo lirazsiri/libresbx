@@ -14,7 +14,7 @@ def _run(command, **kwargs):
     return subprocess.run(command, capture_output=True, text=True, check=True, **kwargs)
 
 
-def test_wheel_installs_both_entry_points_without_network(tmp_path):
+def test_wheel_installs_entry_points_without_network(tmp_path):
     source = tmp_path / "source"
     wheelhouse = tmp_path / "wheelhouse"
     environment = tmp_path / "venv"
@@ -68,13 +68,13 @@ print((wheel_dir / name).resolve())
     smoke_env["PATH"] = os.pathsep.join(
         (str(environment / "bin"), "/usr/bin", "/bin")
     )
-    for entry_point in ("bww", "sandbox"):
+    for entry_point in ("sbx",):
         result = _run(
             [str(environment / "bin" / entry_point), "--help"],
             cwd=smoke_cwd,
             env=smoke_env,
         )
-        assert result.stdout.startswith("Usage: bww [OPTIONS]")
+        assert result.stdout.startswith("Usage: sbx [OPTIONS]")
         assert "--no-kvm" in result.stdout
         assert "Microsandbox" in result.stdout
 
@@ -82,20 +82,20 @@ print((wheel_dir / name).resolve())
     fake_msb.parent.mkdir(parents=True)
     fake_msb.write_text("fixture")
     fake_msb.chmod(0o700)
-    (smoke_cwd / ".bwrapwrap").write_text("")
+    (smoke_cwd / ".libresbx").write_text("")
     preview = _run(
-        [str(environment / "bin" / "bww"), "--dry-run", "true"],
+        [str(environment / "bin" / "sbx"), "--dry-run", "true"],
         cwd=smoke_cwd,
         env=smoke_env,
     )
-    assert f":{smoke_cwd / '.bwrapwrap'}:ro" in preview.stdout
+    assert f":{smoke_cwd / '.libresbx'}:ro" in preview.stdout
 
     imported = _run(
         [
             str(python),
             "-I",
             "-c",
-            "import pathlib, bwrapwrap; print(pathlib.Path(bwrapwrap.__file__).resolve())",
+            "import pathlib, libresbx; print(pathlib.Path(libresbx.__file__).resolve())",
         ],
         cwd=smoke_cwd,
         env=smoke_env,

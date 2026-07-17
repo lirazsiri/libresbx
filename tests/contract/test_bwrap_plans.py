@@ -1,5 +1,5 @@
-from bwrapwrap.bwrap_backend import BwrapPlan, format_dry_run
-from bwrapwrap.models import (
+from libresbx.bwrap_backend import BwrapPlan, format_dry_run
+from libresbx.models import (
     ExistenceBehavior,
     Invocation,
     IsolationPolicy,
@@ -123,7 +123,7 @@ def test_projection_layers_match_existing_agent_toolchain_path_user_hidden_order
         ),
         "hidden": projection(
             "/dev/null",
-            destination=tmp_path / "project" / ".bwrapwrap",
+            destination=tmp_path / "project" / ".libresbx",
             layer=ProjectionLayer.HIDDEN,
         ),
     }
@@ -147,7 +147,7 @@ def test_projection_layers_match_existing_agent_toolchain_path_user_hidden_order
         f"{cwd}/bin:{home}/.cargo/bin:/usr/local/bin:/usr/bin:/bin",
         "--bind", values["user-rw"].source, values["user-rw"].destination,
         "--ro-bind", values["user-ro"].source, values["user-ro"].destination,
-        "--ro-bind", "/dev/null", str(tmp_path / "project" / ".bwrapwrap"),
+        "--ro-bind", "/dev/null", str(tmp_path / "project" / ".libresbx"),
         "agent", "argument with spaces", "",
     )
 

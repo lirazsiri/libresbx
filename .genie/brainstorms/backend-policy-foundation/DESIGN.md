@@ -24,7 +24,7 @@ The current single-module CLI interleaves parsing, path normalization, agent sta
 - Replace helper-level print/`sys.exit` branches with the smallest structured domain failure carrying existing message/stream/exit behavior, adding narrower variants only where current handling requires them.
 - Deliberately fix one unsafe side effect while preserving every other supported public behavior: dry-run acquires no staging or preparation resources.
 - Remove the unused experimental `--fork` and `--fork-cleanup` feature completely: parser state, help/examples, overlay setup/cleanup, resume notices, optional `fuse-overlayfs` guidance, user documentation, and legacy fork behavior tests; retain only a small rejection regression for the old spellings.
-- Keep `src/bwrapwrap/cli.py` as thin orchestration/presentation and split capability-owned modules before any one new module becomes another monolith.
+- Keep `src/libresbx/cli.py` as thin orchestration/presentation and split capability-owned modules before any one new module becomes another monolith.
 - Add unit and contract tests for the new boundaries plus parity fixtures that prove representative generated argv and observable behavior remain unchanged.
 - Preserve Python 3.10+, the zero-runtime-dependency package, both console entry points, and explicit capability skips for retained integration tests.
 
@@ -32,7 +32,7 @@ The current single-module CLI interleaves parsing, path normalization, agent sta
 
 - QEMU, KVM, guest images/controllers/protocols, virtio-fs, passt, EROFS, VM caches, or any new external/runtime dependency.
 - `--kvm`, `--backend`, backend config directives, host policy approval, or any other user-visible flag/directive.
-- Changing the authority of `.bwrapwrap`; origin/layer data preserves current merge/order behavior but host approval remains for the KVM runtime wish.
+- Changing the authority of `.libresbx`; origin/layer data preserves current merge/order behavior but host approval remains for the KVM runtime wish.
 - Codex detection/state/auth, new Claude credential rules, environment filtering, or keyring handling.
 - Any replacement for, migration path for, or new implementation of the removed fork experiment.
 - Workspace-provider/Git clone/export abstractions, isolated branches, or host import behavior.
@@ -44,7 +44,7 @@ Build characterization tests first, remove the discarded experiment, then move o
 
 1. **Characterize, then delete fork:** pin the baseline to the checkout, record full/fork-only/retained inventories, then remove both flags, parser/runtime overlay code, user documentation, optional dependency guidance, and legacy tests before new interfaces are introduced. A small regression contract may name the old spellings only to prove they are rejected as ordinary unknown options before resource activity.
 2. **Invocation and policy:** invocation carries exact argv/cwd and the current live-environment inheritance contract, including when `HOME`/`PATH` overrides are read. Isolation policy carries network, ptrace, hidden paths, and projection intents. Backend choice is not introduced.
-3. **Config and runtime paths:** the config store alone owns document-relative normalization used to load/save/deduplicate `.bwrapwrap`. Runtime producers emit source, destination, mode, required/existence behavior, precedence layer, and structured origin (kind plus optional CLI position or config file/line). The projection planner applies generic runtime normalization, coverage, conflicts, missing/hidden behavior, and layer order; it never branches on producer names.
+3. **Config and runtime paths:** the config store alone owns document-relative normalization used to load/save/deduplicate `.libresbx`. Runtime producers emit source, destination, mode, required/existence behavior, precedence layer, and structured origin (kind plus optional CLI position or config file/line). The projection planner applies generic runtime normalization, coverage, conflicts, missing/hidden behavior, and layer order; it never branches on producer names.
 4. **Pure Claude projections; concrete staging lease:** the Claude adapter deterministically selects existing direct project-state paths and emits projection intents with no acquire/close surface. The command preparer previews resolution/staging and acquires only the concrete staging recipe needed for execution. Dry-run renders intended projections without acquisition.
 5. **Exact bwrap plan and presentation:** `BwrapPlan.argv` is exact executable data. A separate concrete dry-run formatter reproduces the current joined-argv text; no new redacted/diagnostic format is introduced here.
 6. **Concrete sessions and composition:** `BwrapSession` owns only the child bwrap process and returns `CommandOutcome(exit_code/signal)` for normal workload completion. An application `RunSession` owns the concrete command-staging lease and reverse-order idempotent rollback/close; Claude has no lease and bwrap has no agent knowledge.
@@ -86,7 +86,7 @@ Alternatives rejected:
 | 5 | Models become a disguised monolith | Medium | Separate invocation, policy, projection, plan, and lease types; reject fields without an owning consumer in this wish. |
 | 6 | Extra indirection makes a small codebase harder to read | Medium | Prefer a few capability-owned deep modules, no pass-through wrapper layers, and architecture assertions based on dependency direction. |
 | 7 | Existing repository config can still widen access | Medium | Preserve behavior deliberately, record origin now, and make host-approval enforcement a blocking criterion of the KVM runtime wish. |
-| 8 | Current tests depend on an installed `bww` instead of the checkout | Medium | Ensure fixtures invoke the checkout module/entry path deterministically before using results as parity evidence. |
+| 8 | Current tests depend on an installed `sbx` instead of the checkout | Medium | Ensure fixtures invoke the checkout module/entry path deterministically before using results as parity evidence. |
 | 9 | Environment is captured at a different phase | High | Characterize live inheritance timing, `HOME`, `PATH`, absent variables, and mutations between recipe/planning and child execution. |
 | 10 | The dry-run fix is mistaken for a refactor regression | Medium | Name it as an authorized observable change and give it a before/after regression fixture. |
 | 11 | Removing fork surprises a latent user | Medium | Remove the flags, code, tests, and user-guide instructions together; keep only a small regression assertion for the old spellings and the wish/release record, with no compatibility shim. |
@@ -95,8 +95,8 @@ Assumptions: current supported behavior except the named dry-run correction and 
 
 ## Success Criteria
 
-- [ ] The pre-refactor characterization suite records representative bwrap argv/order and black-box behavior for default execution, network/ptrace overrides, explicit/config binds, save/amend, hidden `.bwrapwrap`, PATH/toolchain/staging, supported Claude direct state, cleanup, dry-run, missing commands, and helper failures.
-- [ ] All tests deterministically invoke the checkout with `PYTHONPATH=src`/module execution; a temporary-venv install smoke-tests both `bww` and `sandbox` entry points. Evidence separately records the full baseline (`67 passed, 4 skipped`), fork-only contribution (`1 passed, 4 skipped`), fixed retained-legacy baseline/final (`66 passed`), and growing total-suite counts.
+- [ ] The pre-refactor characterization suite records representative bwrap argv/order and black-box behavior for default execution, network/ptrace overrides, explicit/config binds, save/amend, hidden `.libresbx`, PATH/toolchain/staging, supported Claude direct state, cleanup, dry-run, missing commands, and helper failures.
+- [ ] All tests deterministically invoke the checkout with `PYTHONPATH=src`/module execution; a temporary-venv install smoke-tests both `sbx` and `sandbox` entry points. Evidence separately records the full baseline (`67 passed, 4 skipped`), fork-only contribution (`1 passed, 4 skipped`), fixed retained-legacy baseline/final (`66 passed`), and growing total-suite counts.
 - [ ] Each planned projection includes source, destination, mode, required/existence behavior, explicit precedence layer, and structured origin kind/location in deterministic order; planner logic is generic and does not branch on origin kind.
 - [ ] Tests prove the config store alone owns save/amend document identity, while the projection planner alone owns runtime normalization/coverage/conflict/missing/hidden semantics; overlapping, missing, hidden, and already-covered inputs retain current behavior.
 - [ ] Golden tests capture token arrays at the subprocess boundary and show equivalent bwrap argv for every characterized case, including order, duplicates, and whitespace-bearing paths; dry-run text separately remains compatible.

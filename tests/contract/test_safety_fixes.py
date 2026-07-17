@@ -2,9 +2,9 @@ from pathlib import Path
 
 import pytest
 
-from bwrapwrap.errors import InfrastructureFailure
-from bwrapwrap.models import Invocation, IsolationPolicy
-from bwrapwrap.runner import RunSession, RunSessionDependencies
+from libresbx.errors import InfrastructureFailure
+from libresbx.models import Invocation, IsolationPolicy
+from libresbx.runner import RunSession, RunSessionDependencies
 
 
 def executable(path: Path, body: str = "#!/bin/sh\nexit 0\n") -> Path:
@@ -28,7 +28,7 @@ def test_hostile_path_cannot_substitute_the_trusted_bwrap_helper(
             plans.append(plan)
 
         def wait(self):
-            from bwrapwrap.models import CommandOutcome
+            from libresbx.models import CommandOutcome
 
             return CommandOutcome(exit_code=0)
 
@@ -59,7 +59,7 @@ def test_environment_cannot_select_a_bwrap_launcher(tmp_path):
             environment={
                 "HOME": str(tmp_path),
                 "PATH": str(hostile.parent),
-                "BWW_BWRAP": str(hostile),
+                "SBX_BWRAP": str(hostile),
             },
             dependencies=RunSessionDependencies(
                 bwrap_candidates=(str(tmp_path / "missing-bwrap"),),

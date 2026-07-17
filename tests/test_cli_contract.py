@@ -2,9 +2,9 @@
 
 import os
 
-from bwrapwrap.cli import main
-from bwrapwrap.models import CommandOutcome
-from bwrapwrap.runner import RunSessionDependencies
+from libresbx.cli import main
+from libresbx.models import CommandOutcome
+from libresbx.runner import RunSessionDependencies
 
 
 def _executable(path):
@@ -44,7 +44,7 @@ def test_cli_returns_normal_workload_exit_code(tmp_path):
 
 def test_config_bwrap_selects_bubblewrap_backend(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    (tmp_path / ".bwrapwrap").write_text("bwrap\n")
+    (tmp_path / ".libresbx").write_text("bwrap\n")
 
     result = main(
         ["true"],
@@ -57,8 +57,8 @@ def test_config_bwrap_selects_bubblewrap_backend(tmp_path, monkeypatch):
 
 def test_cli_replays_workload_signal_instead_of_flattening_it(monkeypatch, tmp_path):
     calls = []
-    monkeypatch.setattr("bwrapwrap.cli.signal.signal", lambda *args: calls.append(args))
-    monkeypatch.setattr("bwrapwrap.cli.os.kill", lambda *args: calls.append(args))
+    monkeypatch.setattr("libresbx.cli.signal.signal", lambda *args: calls.append(args))
+    monkeypatch.setattr("libresbx.cli.os.kill", lambda *args: calls.append(args))
 
     result = main(
         ["--no-kvm", "true"],

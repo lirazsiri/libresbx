@@ -2,8 +2,8 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
-from bwrapwrap.bwrap_backend import BwrapPlan, BwrapSession, format_dry_run
-from bwrapwrap.models import Invocation, IsolationPolicy, ProjectionPlan
+from libresbx.bwrap_backend import BwrapPlan, BwrapSession, format_dry_run
+from libresbx.models import Invocation, IsolationPolicy, ProjectionPlan
 
 
 def simple_plan(tmp_path):
@@ -32,7 +32,7 @@ def test_planning_is_pure_and_does_not_start_a_process(monkeypatch, tmp_path):
     def unexpected_start(*args, **kwargs):
         raise AssertionError("planning must not start a process")
 
-    monkeypatch.setattr("bwrapwrap.bwrap_backend.subprocess.Popen", unexpected_start)
+    monkeypatch.setattr("libresbx.bwrap_backend.subprocess.Popen", unexpected_start)
 
     plan = simple_plan(tmp_path)
 

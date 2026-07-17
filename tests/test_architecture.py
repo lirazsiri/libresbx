@@ -4,7 +4,7 @@ import ast
 from pathlib import Path
 
 
-PACKAGE = Path(__file__).parents[1] / "src" / "bwrapwrap"
+PACKAGE = Path(__file__).parents[1] / "src" / "libresbx"
 PLANNED_MODULES = {
     "__init__",
     "errors",
@@ -123,7 +123,7 @@ def _module_package(path, module):
 
 def _import_base(node, package=""):
     if node.level:
-        parts = ["bwrapwrap", *(package.split(".") if package else ())]
+        parts = ["libresbx", *(package.split(".") if package else ())]
         remove = node.level - 1
         if remove:
             parts = parts[:-remove]
@@ -278,9 +278,9 @@ def _qualified_uses(source, package=""):
 
 
 def _module_from_qualified_name(qualified):
-    if not qualified.startswith("bwrapwrap."):
+    if not qualified.startswith("libresbx."):
         return None
-    relative = qualified.removeprefix("bwrapwrap.")
+    relative = qualified.removeprefix("libresbx.")
     for candidate in sorted(PLANNED_MODULES, key=len, reverse=True):
         if relative == candidate or relative.startswith(f"{candidate}."):
             return candidate
@@ -293,7 +293,7 @@ def internal_imports_from_source(source, package=""):
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
             base = _import_base(node, package)
-            if base == "bwrapwrap":
+            if base == "libresbx":
                 imported.update(
                     alias.name for alias in node.names if alias.name in PLANNED_MODULES
                 )
@@ -337,7 +337,7 @@ def _dynamic_internal_imports(qualified, call, uses):
         target = uses.resolve(call.args[0])
         attribute = call.args[1]
         if (
-            target == "bwrapwrap"
+            target == "libresbx"
             and isinstance(attribute, ast.Constant)
             and attribute.value in PLANNED_MODULES
         ):
@@ -397,7 +397,7 @@ def _planner_call_sites(module, source, package=""):
     return {
         (module, scope, call.lineno)
         for scope, qualified, call in _qualified_uses(source, package).calls
-        if qualified == "bwrapwrap.projections.ProjectionPlanner"
+        if qualified == "libresbx.projections.ProjectionPlanner"
     }
 
 
@@ -437,7 +437,7 @@ def test_every_source_module_is_predeclared():
 
 
 def test_nested_module_cannot_evade_any_architecture_scanner(tmp_path):
-    package = tmp_path / "bwrapwrap"
+    package = tmp_path / "libresbx"
     nested_package = package / "drivers"
     nested_package.mkdir(parents=True)
     (package / "__init__.py").write_text("")
@@ -475,19 +475,19 @@ def test_internal_imports_follow_the_complete_dependency_map():
 
 def test_import_classifier_handles_package_and_relative_alias_forms():
     assert internal_imports_from_source("from . import cli as entry\n") == {"cli"}
-    assert internal_imports_from_source("from bwrapwrap import cli as entry\n") == {
+    assert internal_imports_from_source("from libresbx import cli as entry\n") == {
         "cli"
     }
     assert internal_imports_from_source(
-        "import bwrapwrap as package\npackage.cli.main()\n"
+        "import libresbx as package\npackage.cli.main()\n"
     ) == {"cli"}
 
 
 def test_alias_import_mutations_are_rejected_by_direct_dependency_contract():
     mutations = (
         "from . import cli as entry\n",
-        "from bwrapwrap import cli as entry\n",
-        "import bwrapwrap as package\npackage.cli.main()\n",
+        "from libresbx import cli as entry\n",
+        "import libresbx as package\npackage.cli.main()\n",
     )
     for source in mutations:
         assert internal_imports_from_source(source) - LEGAL_IMPORTS["models"] == {
@@ -497,12 +497,12 @@ def test_alias_import_mutations_are_rejected_by_direct_dependency_contract():
 
 def test_finite_dynamic_import_and_reflection_forms_are_classified():
     mutations = (
-        "import importlib\nimportlib.import_module('bwrapwrap.cli')\n",
-        "loader = __import__\nloader('bwrapwrap.cli', fromlist=('main',))\n",
-        "from builtins import __import__ as load\nload('bwrapwrap.cli')\n",
-        "import bwrapwrap as package\ngetattr(package, 'cli')\n",
+        "import importlib\nimportlib.import_module('libresbx.cli')\n",
+        "loader = __import__\nloader('libresbx.cli', fromlist=('main',))\n",
+        "from builtins import __import__ as load\nload('libresbx.cli')\n",
+        "import libresbx as package\ngetattr(package, 'cli')\n",
         (
-            "import bwrapwrap as package\n"
+            "import libresbx as package\n"
             "from builtins import getattr as read\nread(package, 'cli')\n"
         ),
     )
@@ -563,11 +563,11 @@ def test_cli_has_no_runtime_resource_or_backend_implementation_ownership():
         "os.path.isdir",
         "os.path.isfile",
         "os.path.exists",
-        "bwrapwrap.projections.ProjectionPlanner",
-        "bwrapwrap.preparation.CommandPreparer",
-        "bwrapwrap.claude.ClaudeProjectionProducer",
-        "bwrapwrap.bwrap_backend.BwrapPlan.build",
-        "bwrapwrap.bwrap_backend.BwrapSession",
+        "libresbx.projections.ProjectionPlanner",
+        "libresbx.preparation.CommandPreparer",
+        "libresbx.claude.ClaudeProjectionProducer",
+        "libresbx.bwrap_backend.BwrapPlan.build",
+        "libresbx.bwrap_backend.BwrapSession",
     }
     assert not calls & prohibited, f"CLI owns runtime machinery: {calls & prohibited}"
 
@@ -621,7 +621,7 @@ def test_definition_time_normalization_is_visited_in_every_relevant_position():
 
 def test_only_runner_may_construct_the_projection_planner_even_through_aliases():
     source = (
-        "from bwrapwrap.projections import ProjectionPlanner as Planner\n"
+        "from libresbx.projections import ProjectionPlanner as Planner\n"
         "factory = Planner\nfactory('/tmp')\n"
     )
     assert _planner_call_sites("claude", source) == {("claude", "<module>", 3)}

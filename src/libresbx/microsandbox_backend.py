@@ -23,8 +23,8 @@ CODEX_PACKAGE = "@openai/codex@0.144.5"
 CLAUDE_PACKAGE = "@anthropic-ai/claude-code@2.1.211"
 CODEX_YOLO_FLAG = "--dangerously-bypass-approvals-and-sandbox"
 CLAUDE_YOLO_FLAG = "--dangerously-skip-permissions"
-_IDENTITY_LABEL = "bww.identity"
-_MANAGED_LABEL = "bww.managed"
+_IDENTITY_LABEL = "sbx.identity"
+_MANAGED_LABEL = "sbx.managed"
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _MEMORY = re.compile(r"([1-9][0-9]*)([mMgG])\Z")
 _AGENT_AUTH_PATHS = {
@@ -190,7 +190,7 @@ class MicrosandboxPlan:
 
         return cls(
             invocation=Invocation(normalized_argv, canonical_cwd),
-            sandbox_name=f"bww-{project}-{identity[:12]}",
+            sandbox_name=f"sbx-{project}-{identity[:12]}",
             identity=identity,
             image=image,
             projections=tuple(projections),

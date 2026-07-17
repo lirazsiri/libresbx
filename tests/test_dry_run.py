@@ -46,14 +46,14 @@ class TestDefaultBinds:
 
 
 class TestNetworkFlag:
-    def test_default_unshare_net(self, sandbox_bin, tmp_cwd):
+    def test_default_shares_net(self, sandbox_bin, tmp_cwd):
         out = dry_run(["echo", "hi"], cwd=tmp_cwd)
-        assert "--unshare-net" in out
-        assert "--share-net" not in out
-
-    def test_net_flag_shares_net(self, sandbox_bin, tmp_cwd):
-        out = dry_run(["--net", "echo", "hi"], cwd=tmp_cwd)
         assert "--share-net" in out
+        assert "--unshare-net" not in out
+
+    def test_no_net_flag_unshares_net(self, sandbox_bin, tmp_cwd):
+        out = dry_run(["--no-net", "echo", "hi"], cwd=tmp_cwd)
+        assert "--unshare-net" in out
 
 
 class TestPtraceFlag:

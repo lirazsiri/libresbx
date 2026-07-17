@@ -9,7 +9,7 @@
 | **Appetite** | large |
 | **Branch** | `main` |
 | **Delivery** | Local development: commit directly to `main`; no pull request |
-| **Repos touched** | `bwrapwrap` |
+| **Repos touched** | `libresbx` |
 | **Design** | [DESIGN.md](../../brainstorms/backend-policy-foundation/DESIGN.md) |
 
 ## Summary
@@ -37,7 +37,7 @@ The current single-module CLI entangles policy, preparation, bwrap execution, cl
 ### OUT
 
 - QEMU/KVM, guest/controller protocols, virtio-fs, passt, EROFS, VM images/caches, or any external runtime dependency.
-- `--kvm`, `--backend`, backend config directives, host policy approvals, or changes to repository `.bwrapwrap` authority.
+- `--kvm`, `--backend`, backend config directives, host policy approvals, or changes to repository `.libresbx` authority.
 - Codex integration, new Claude credential/session policy, environment filtering, or keyring handling.
 - Any replacement, migration path, or new implementation for the removed fork experiment.
 - Workspace/Git clone/export/import providers or isolated branch enforcement.
@@ -48,7 +48,7 @@ The current single-module CLI entangles policy, preparation, bwrap execution, cl
 | # | Decision | Rationale |
 |---|----------|-----------|
 | 1 | Characterization precedes refactor | Current ordering, precedence, environment timing, and output quirks must be evidenced before code moves. |
-| 2 | Tests invoke the checkout deterministically | The current harness can select an installed `bww`, which is invalid parity evidence. |
+| 2 | Tests invoke the checkout deterministically | The current harness can select an installed `sbx`, which is invalid parity evidence. |
 | 3 | Config identity and runtime projection normalization are separate | Save/amend document semantics and runtime mount semantics change for different reasons. |
 | 4 | Runtime planner is generic and layer-driven | Producers supply ordered intents; origin is diagnostic and never dispatch logic. |
 | 5 | Command staging is preview then lease; Claude is pure projection | Dry-run can render intended paths without mutation, and direct Claude has no resource lifecycle after fork removal. |
@@ -142,7 +142,7 @@ Groups 4 and 5 consume but do not edit Group 3 models, the shared harness, or th
 **Deliverables:**
 1. Change the test harness to invoke the repository checkout through an absolute `PYTHONPATH`/module command by default, with an explicit override retained for intentional cross-implementation testing; record the full baseline, the fork-only baseline, and a fixed retained-legacy parity inventory excluding `tests/test_fork.py`.
 2. Add deterministic fake HOME/PATH/Claude/command fixtures and token-array characterization covering the complete retained behavior surface without reading or modifying real user state; record fork-specific help/output only in the separately discarded baseline rather than retained assertions; delete the fork-only `skip_no_fuse_overlayfs` harness fixture; replace all retained silent environment-dependent test returns with fixtures or explicit skips.
-3. Add a no-silent-return test convention check and a reproducible wheel/temporary-venv smoke test for `bww` and `sandbox`, using declared test-only build tooling with no network download during validation.
+3. Add a no-silent-return test convention check and a reproducible wheel/temporary-venv smoke test for `sbx` and `sandbox`, using declared test-only build tooling with no network download during validation.
 
 **Acceptance Criteria:**
 - [x] No retained test silently returns based on the developer's real HOME or installed commands; environmental integration skips use explicit reasons and are visible with `-ra`.
@@ -178,7 +178,7 @@ env PATH=/usr/bin:/bin PYTHONPATH="$PWD/src" python3 -m pytest tests/test_cli.py
 
 **Validation:**
 ```bash
-if rg -n -i -- 'fork|fuse-overlayfs|fusermount|overlay|resume with:|\.bww' src/bwrapwrap README.md bww.1; then exit 1; fi
+if rg -n -i -- 'fork|fuse-overlayfs|fusermount|overlay|resume with:|\.sbx' src/libresbx README.md sbx.1; then exit 1; fi
 if rg -n -i --glob '!test_removed_options.py' --glob '!BASELINE.md' -- 'fork|fuse-overlayfs' tests; then exit 1; fi
 test ! -e tests/test_fork.py
 env PATH=/usr/bin:/bin PYTHONPATH="$PWD/src" python3 -m pytest tests/test_removed_options.py -q -ra
@@ -302,7 +302,7 @@ env PATH=/usr/bin:/bin PYTHONPATH="$PWD/src" python3 -m pytest tests/ -q -ra
 
 **Validation:**
 ```bash
-if rg -n -i -- 'fork|fuse-overlayfs|fusermount|overlay|resume with:|\.bww' src/bwrapwrap README.md bww.1; then exit 1; fi
+if rg -n -i -- 'fork|fuse-overlayfs|fusermount|overlay|resume with:|\.sbx' src/libresbx README.md sbx.1; then exit 1; fi
 if rg -n -i --glob '!test_removed_options.py' --glob '!BASELINE.md' -- 'fork|fuse-overlayfs' tests; then exit 1; fi
 test ! -e tests/test_fork.py
 env PATH=/usr/bin:/bin PYTHONPATH="$PWD/src" python3 -m pytest tests/test_cli.py tests/test_dry_run.py tests/test_integration.py tests/test_userbinds.py -q -ra
@@ -319,7 +319,7 @@ env PATH=/usr/bin:/bin PYTHONPATH="$PWD/src" python3 -m pytest tests/ -q -ra
 
 _What must be verified on dev after merge. The QA agent tests each criterion._
 
-- [x] `bww` and `sandbox` installed from the built checkout preserve help, config, default isolation, bind, network/ptrace, dry-run text, supported Claude direct behavior, stdout/stderr, and command exit behavior except for the explicitly removed fork options.
+- [x] `sbx` and `sandbox` installed from the built checkout preserve help, config, default isolation, bind, network/ptrace, dry-run text, supported Claude direct behavior, stdout/stderr, and command exit behavior except for the explicitly removed fork options.
 - [x] Dry-run creates no state or helper process; source, help, README, and man page contain no fork feature or `fuse-overlayfs` requirement; only the small removed-option regression test names the old spellings.
 - [x] Fake HOME/PATH contracts never touch the real user state; retained real bwrap integration tests are separately gated with explicit skip reasons.
 - [x] Token-array goldens and AST ownership checks would fail on mount reorder, duplicate loss, backend↔Claude coupling, domain→CLI imports, misplaced runtime normalization, or an unclassified module.
@@ -332,12 +332,12 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 | Risk | Severity | Mitigation |
 |------|----------|------------|
-| Installed `bww` masks checkout regressions | High | Absolute checkout invocation is Group 1's first gate; packaging is tested separately in a temp venv. |
+| Installed `sbx` masks checkout regressions | High | Absolute checkout invocation is Group 1's first gate; packaging is tested separately in a temp venv. |
 | Refactor changes mount/config/environment/exit behavior | High | Freeze token-array and black-box characterization first; compare after every group. |
 | Command staging failure leaks or deletes state | High | Pure preview, immediate concrete lease registration, acquisition fault injection, and idempotent close. |
 | Tests inspect or mutate real Claude/user state | High | Complete fake HOME/PATH/agent fixtures, real-state canary hashing, and no silent environment-dependent returns. |
 | Abstractions become another monolith or speculative API | Medium | Capability-owned concrete modules, concrete bwrap types, no generic backend/workspace protocol, and AST dependency enforcement. |
-| Repository `.bwrapwrap` still widens bwrap access | Medium | Preserve compatibility here while recording current origin/layer; make host approval a blocking KVM-runtime criterion. |
+| Repository `.libresbx` still widens bwrap access | Medium | Preserve compatibility here while recording current origin/layer; make host approval a blocking KVM-runtime criterion. |
 | Authorized dry-run correction surprises users | Medium | Limit it to the named case and add explicit tests/messages/docs. |
 | Removing fork surprises a latent user | Medium | Remove flags/code/legacy tests/user-guide instructions together, retain one rejection regression, record the decision in this wish/release history, and do not provide a shim. |
 | Local host cannot prove Python 3.10 or real bwrap cleanup | Medium | Make both explicit CI/capability-gated checks with visible skip evidence; never infer them from a different interpreter or fake-only test. |
@@ -387,7 +387,7 @@ This review covered the earlier plan that preserved and hardened fork behavior. 
 - **Reviewer:** `/root/group2_execution_review`
 - **Verdict:** `SHIP` after fix loop 2/2; independent DX/docs verdict also `SHIP`.
 - **Validation:** Fork/overlay/fuse source and executable-test scans passed; legacy fork test is absent; removed-option regression `3 passed`; fixed retained inventory `66 passed`; full checkout suite `89 passed`; man page rendered without diagnostics; `git diff --check` passed.
-- **Evidence:** Both flags and all parser/runtime/overlay/cleanup/resume machinery are removed; the three old spellings are rejected before subprocess or filesystem effects; live/module/packaged `bww` and `sandbox` help are byte-identical and accurately disclose scoped Claude projections; discard-only numeric baseline evidence remains.
+- **Evidence:** Both flags and all parser/runtime/overlay/cleanup/resume machinery are removed; the three old spellings are rejected before subprocess or filesystem effects; live/module/packaged `sbx` and `sandbox` help are byte-identical and accurately disclose scoped Claude projections; discard-only numeric baseline evidence remains.
 - **Gaps:** None. No replacement fork abstraction or compatibility shim was introduced.
 
 ### Group 3 Execution Review — 2026-07-15T18:27:40Z
@@ -456,7 +456,7 @@ This review covered the earlier plan that preserved and hardened fork behavior. 
 - **Full staged diff SHA-256:** `37e1de62ba83aab8fbc5a905ff93711b0b19a8fdf2e6d213a545f81dfd3aa4f3`
 - **Reviewers:** `/root/group7_execution_review`, `/root/group7_arch_security_review`, `/root/group7_qa_dx_review`
 - **Verdict:** `SHIP` after fix loop 1/2 from all three independent reviews.
-- **Validation:** Fixed retained inventory `66 passed`; removed-option contract `3 passed`; focused Group 7 gate `24 passed`; architecture/security/lifecycle gate `54 passed`; full checkout suite `223 passed` twice; built `bww` and `sandbox` each passed the 66-case retained inventory; real cleanup ran successfully; packaging, compile, manual rendering, forbidden scans, and staged diff checks passed.
+- **Validation:** Fixed retained inventory `66 passed`; removed-option contract `3 passed`; focused Group 7 gate `24 passed`; architecture/security/lifecycle gate `54 passed`; full checkout suite `223 passed` twice; built `sbx` and `sandbox` each passed the 66-case retained inventory; real cleanup ran successfully; packaging, compile, manual rendering, forbidden scans, and staged diff checks passed.
 - **Evidence:** The CLI delegates through `RunSession.from_environment` and owns no mount, helper lookup, staging, subprocess, Claude discovery, cleanup, or runtime-normalization machinery; dry-run is acquisition-free; the real cleanup test separates capability preflight from scenario failures; recursive qualified source discovery closes nested-module classifier escapes; CI selects Python 3.10–3.13 without bypassing the selected interpreter and pins new third-party actions to verified commit SHAs.
 - **Gaps:** No blocking gaps. The inherited publish workflow's mutable actions remain unchanged and need separate release-chain hardening; fixed helper candidates remain pathname- rather than inode-bound; host environment/read-only credentials and documented config/symlink/staging compatibility risks remain intentionally visible inside the sandbox.
 
@@ -466,7 +466,7 @@ This review covered the earlier plan that preserved and hardened fork behavior. 
 - **Reviewed staged bundle SHA-256:** `6048b2c396769b33acd25f1a2e1865f098015506e7f4621078cc52a692f59d36`
 - **Reviewer:** `/root/wish_final_execution_gate`
 - **Verdict:** `SHIP`; no critical, high, or medium gaps.
-- **Validation:** Governing design digest verified; fixed retained inventory `66 passed`; removed-option contract `3 passed`; full checkout suite `223 passed` twice; architecture/CI/CLI/docs/packaging/real-cleanup/lifecycle gate `34 passed`; fresh installed `bww` and `sandbox` each passed the 66-case retained inventory; compile, manual rendering, staged diff, action-pin provenance, and secret scans passed.
+- **Validation:** Governing design digest verified; fixed retained inventory `66 passed`; removed-option contract `3 passed`; full checkout suite `223 passed` twice; architecture/CI/CLI/docs/packaging/real-cleanup/lifecycle gate `34 passed`; fresh installed `sbx` and `sandbox` each passed the 66-case retained inventory; compile, manual rendering, staged diff, action-pin provenance, and secret scans passed.
 - **Evidence:** Fork/fuse/overlay/resume code and user interface are absent; Python 3.10–3.13 CI uses the selected interpreter; the CLI remains thin under recursive architecture enforcement; dry-run acquires nothing; real bubblewrap cleanup ran without skipping; no runtime dependency or implementation scope creep was introduced.
 - **Gaps:** Only documented low residuals remain: fixed bwrap helpers are pathname- rather than inode-bound, and the unchanged publish workflow still uses mutable action references.
 
@@ -482,18 +482,18 @@ This review covered the earlier plan that preserved and hardened fork behavior. 
 
 ```text
 README.md
-bww.1
+sbx.1
 pyproject.toml
 .github/workflows/tests.yml
-src/bwrapwrap/cli.py
-src/bwrapwrap/config.py
-src/bwrapwrap/errors.py
-src/bwrapwrap/models.py
-src/bwrapwrap/projections.py
-src/bwrapwrap/preparation.py
-src/bwrapwrap/claude.py
-src/bwrapwrap/bwrap_backend.py
-src/bwrapwrap/runner.py
+src/libresbx/cli.py
+src/libresbx/config.py
+src/libresbx/errors.py
+src/libresbx/models.py
+src/libresbx/projections.py
+src/libresbx/preparation.py
+src/libresbx/claude.py
+src/libresbx/bwrap_backend.py
+src/libresbx/runner.py
 tests/conftest.py
 tests/characterization/
 tests/unit/

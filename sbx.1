@@ -1,19 +1,18 @@
-.TH BWW 1 "2026-07-16" "bwrapwrap 0.1.1" "User Commands"
+.TH LIBRESBX 1 "2026-07-17" "LibreSBX 0.2.0" "User Commands"
 .SH NAME
-bww \- run a command with bubblewrap or a Microsandbox microVM
+sbx \- run a command with bubblewrap or a Microsandbox microVM
 .SH SYNOPSIS
-.B bww
+.B sbx
 [\fIOPTIONS\fR] \fIcommand\fR [\fIargs\fR...]
 .SH DESCRIPTION
-.B bww
+.B LibreSBX
 uses the open-source Microsandbox runtime by default. The
 .B \-\-no\-kvm
 option uses bubblewrap instead. A backend failure is fatal; there is no
 fallback to the other backend or to direct host execution.
 .PP
 Bubblewrap exposes a read-only filesystem except for the current directory and
-explicit writable paths. Namespaces are unshared and network is denied by
-default.
+explicit writable paths. Public network access is allowed by default.
 .PP
 Microsandbox mode uses a deterministic name derived from the project, pinned
 OCI image, projections, network, resources, and enabled secret references.
@@ -26,10 +25,9 @@ is supplied.
 .B \-\-no\-kvm
 Use bubblewrap instead of KVM.
 .TP
-.BR \-\-net ", " \-\-no\-net
-Allow public network access or deny all network access. Bubblewrap denies
-network by default; Microsandbox allows public egress by default while
-retaining DNS-rebinding and private-address protection.
+.B \-\-no\-net
+Deny all network access. Microsandbox otherwise retains DNS-rebinding and
+private-address protection for its default public egress.
 .TP
 .BR \-\-ptrace ", " \-\-no\-ptrace
 Allow or deny ptrace in bwrap mode. Rejected by KVM mode.
@@ -59,7 +57,7 @@ redacts the value.
 .TP
 .B \-\-save
 Amend
-.I .bwrapwrap
+.I .libresbx
 with the supplied backend, network, bind, resource, and environment settings,
 then exit.
 .TP
@@ -83,7 +81,7 @@ The user needs read/write access to
 No daemon, Docker account, or privileged container socket is required.
 .SH KVM IMAGE AND AGENTS
 The workload image is the off-the-shelf Node 22 Bookworm OCI image pinned by
-digest. It is pulled and cached by Microsandbox; bww does not construct a
+digest. It is pulled and cached by Microsandbox; sbx does not construct a
 kernel, root filesystem, initramfs, appliance, or VM image.
 .PP
 On first networked use, KVM mode installs and subsequently verifies these
@@ -94,12 +92,12 @@ pinned packages inside the persistent guest:
 @anthropic-ai/claude-code@2.1.211
 .fi
 .PP
-Codex and Claude use separate persistent VMs. Without a matching API key, bww
+Codex and Claude use separate persistent VMs. Without a matching API key, sbx
 launches Codex with
 .B \-\-dangerously\-bypass\-approvals\-and\-sandbox
 and Claude with
 .B \-\-dangerously\-skip\-permissions
-inside the Microsandbox boundary. Without a matching API key, bww mounts only
+inside the Microsandbox boundary. Without a matching API key, sbx mounts only
 the agent's existing host subscription credential file into its guest. The
 narrow mount is live so OAuth token rotation remains synchronized, but its
 bearer credential is readable and writable by code in that agent VM.
@@ -128,19 +126,19 @@ Inspect and remove persistent state explicitly:
 .PP
 .nf
 msb ls
-msb rm bww\-<project>\-<digest>
+msb rm sbx\-<project>\-<digest>
 .fi
 .PP
 Removal discards guest packages, sessions, and copies but does not undo writes
 already made through live mounts.
 .SH CONFIGURATION
 Project
-.I .bwrapwrap
+.I .libresbx
 supports these directives:
 .PP
 .nf
 bwrap
-net
+no-net
 ptrace
 bind PATH
 ro-bind PATH
@@ -179,12 +177,12 @@ Current-project Claude session and selected shared configuration
 Project session data is writable; selected shared configuration is read-only.
 .SH EXAMPLES
 .nf
-bww python3 script.py
-bww codex
-bww claude
-bww \-\-no\-kvm python3 script.py
-bww \-\-bind /data/output \-\-ro\-bind /data/reference make
-bww \-\-cpus 4 \-\-memory 8G codex
+sbx python3 script.py
+sbx codex
+sbx claude
+sbx \-\-no\-kvm python3 script.py
+sbx \-\-bind /data/output \-\-ro\-bind /data/reference make
+sbx \-\-cpus 4 \-\-memory 8G codex
 .fi
 .SH DEPENDENCIES
 The default backend requires the open-source Microsandbox

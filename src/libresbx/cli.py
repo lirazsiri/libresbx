@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Command-line composition for bubblewrap and open-source Microsandbox."""
+"""LibreSBX command-line composition."""
 
 from __future__ import annotations
 
@@ -40,13 +40,13 @@ from .runner import RunResult, RunSession, RunSessionDependencies
 
 
 HELP_TEXT = """\
-Usage: bww [OPTIONS] <command> [args...]
+Usage: sbx [OPTIONS] <command> [args...]
 
-Run a command in a Microsandbox microVM (the default) or bubblewrap (--no-kvm).
+LibreSBX runs a command in a Microsandbox microVM (the default) or bubblewrap
+(--no-kvm).
 
-The selected backend isolates the process. Bubblewrap blocks network access by
-default; Microsandbox follows msb's default public-egress policy unless
---no-net is supplied. Bubblewrap additionally auto-detects PATH directories
+The selected backend isolates the process. Public network access is allowed by
+default; --no-net denies it. Bubblewrap additionally auto-detects PATH directories
 and common toolchains (cargo/rustup) and binds them read-only.
 
 When the command name contains "claude", the project session directory
@@ -56,8 +56,7 @@ skills/) is bound read-only. Other projects' sessions are never exposed.
 
 Options:
   --no-kvm          Use bubblewrap instead of the default KVM backend
-  --net, --no-net    Allow/block network access (KVM default: allowed;
-                     bwrap default: blocked)
+  --no-net           Block network access
   --ptrace, --no-ptrace
                      Allow/deny ptrace (default: denied)
   --bind PATH        Bind-mount PATH read-write inside the sandbox
@@ -65,15 +64,15 @@ Options:
   --cpus COUNT       KVM virtual CPU count
   --memory SIZE      KVM memory size, for example 2G or 512M
   --env NAME=VALUE   Forward one environment variable in KVM mode
-  --save             Amend .bwrapwrap with current flags and exit
+  --save             Amend .libresbx with current flags and exit
   --dry-run          Preview the selected backend without acquiring resources
   --help, -h         Show this help
 
 Config file:
-  If a .bwrapwrap file exists in the current directory, it is read for
+  If a .libresbx file exists in the current directory, it is read for
   sandbox defaults. Supported directives (one per line):
     bwrap           Use bubblewrap instead of the default KVM backend
-    net              Allow network access
+    no-net           Block network access
     ptrace           Allow ptrace in bwrap mode
     bind PATH        Bind-mount PATH read-write
     ro-bind PATH     Bind read-only or privately copy in KVM mode
@@ -82,13 +81,14 @@ Config file:
     env NAME=VALUE   Forward one KVM environment value
   Blank lines and lines starting with # are ignored. CLI flags
   (including --no-* variants) always override the config file.
-  The .bwrapwrap contents are hidden inside both backends.
+  The .libresbx contents are hidden inside both backends.
 
 Examples:
-  bww codex                     # persistent hardware-isolated agent VM
-  bww claude                    # persistent hardware-isolated agent VM
-  bww --no-kvm python3 script.py  # bwrap isolation with no network
-  bww --no-kvm --net claude       # bwrap with this project session writable
+  sbx codex                       # persistent hardware-isolated agent VM
+  sbx claude                      # persistent hardware-isolated agent VM
+  sbx --no-kvm python3 script.py  # bubblewrap isolation
+  sbx --no-kvm claude             # claude with this project session writable
+  sbx --no-kvm --no-net command   # bubblewrap with no network
 """
 
 
@@ -135,8 +135,6 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             raise _HelpRequested
         if argument == "--no-kvm":
             backend = "bwrap"
-        elif argument == "--net":
-            net = True
         elif argument == "--no-net":
             net = False
         elif argument == "--ptrace":
@@ -269,8 +267,10 @@ def _policy(
     )
 
 
-def _microsandbox_network(options: ParsedOptions) -> bool:
-    return True if options.net is None else options.net
+def _microsandbox_network(
+    options: ParsedOptions, document: ConfigDocument
+) -> bool:
+    return document.net if options.net is None else options.net
 
 
 def _write_failure(error: InfrastructureFailure) -> int:
@@ -341,7 +341,7 @@ def _run_microsandbox(
             invocation,
             binds=(*options.binds, *document.binds),
             ro_binds=(*options.ro_binds, *document.ro_binds),
-            network=_microsandbox_network(options),
+            network=_microsandbox_network(options, document),
             cpus=options.cpus if options.cpus is not None else document.cpus,
             memory=options.memory if options.memory is not None else document.memory,
             environment=(*document.environment, *options.environment),
@@ -425,7 +425,7 @@ def main(
 
         if not command:
             raise InfrastructureFailure(
-                "Usage: bww [--help] [--net] [--ptrace] <command> [args]"
+                "Usage: sbx [--help] [--no-net] [--ptrace] <command> [args]"
             )
 
         invocation = Invocation(command, cwd)

@@ -48,7 +48,7 @@ import sys
 from pathlib import Path
 
 record = {"argv": sys.argv[1:]}
-suffix = os.environ.get("BWW_INSPECT_SUFFIX")
+suffix = os.environ.get("SBX_INSPECT_SUFFIX")
 if suffix:
     staged = next(arg for arg in sys.argv[1:] if arg.endswith(suffix))
     staged_path = Path(staged)
@@ -58,12 +58,12 @@ if suffix:
         "content": staged_path.read_text(),
         "mode": stat.S_IMODE(staged_path.stat().st_mode),
     }
-Path(os.environ["BWW_RECORD"]).write_text(json.dumps(record))
-if os.environ.get("BWW_STDOUT"):
-    print(os.environ["BWW_STDOUT"])
-if os.environ.get("BWW_STDERR"):
-    print(os.environ["BWW_STDERR"], file=sys.stderr)
-raise SystemExit(int(os.environ.get("BWW_EXIT", "0")))
+Path(os.environ["SBX_RECORD"]).write_text(json.dumps(record))
+if os.environ.get("SBX_STDOUT"):
+    print(os.environ["SBX_STDOUT"])
+if os.environ.get("SBX_STDERR"):
+    print(os.environ["SBX_STDERR"], file=sys.stderr)
+raise SystemExit(int(os.environ.get("SBX_EXIT", "0")))
 """,
     )
 
@@ -127,11 +127,11 @@ def test_execution_stages_exact_tokens_and_cleans_after_bwrap_returns(tmp_path):
             "HOME": str(home),
             "PATH": f"{home}/.cargo/bin:/usr/bin:/bin",
             "TMPDIR": str(staging_parent),
-            "BWW_RECORD": str(recorder),
-            "BWW_INSPECT_SUFFIX": "/external-agent",
-            "BWW_STDOUT": "bwrap stdout",
-            "BWW_STDERR": "bwrap stderr",
-            "BWW_EXIT": "31",
+            "SBX_RECORD": str(recorder),
+            "SBX_INSPECT_SUFFIX": "/external-agent",
+            "SBX_STDOUT": "bwrap stdout",
+            "SBX_STDERR": "bwrap stderr",
+            "SBX_EXIT": "31",
         },
     )
 
@@ -186,7 +186,7 @@ def test_direct_claude_projection_is_complete_ordered_and_session_scoped(tmp_pat
         env={
             "HOME": str(home),
             "PATH": f"{cwd}/bin:{cargo}/bin:/usr/bin:/bin",
-            "BWW_RECORD": str(recorder),
+            "SBX_RECORD": str(recorder),
         },
     )
 
@@ -196,7 +196,7 @@ def test_direct_claude_projection_is_complete_ordered_and_session_scoped(tmp_pat
     argv = json.loads(recorder.read_text())["argv"]
     assert argv == [
         *STATIC_BWRAP_PREFIX,
-        "--unshare-all", "--unshare-net",
+        "--unshare-all", "--share-net",
         "--hostname", "sandbox",
         "--bind", str(cwd), str(cwd),
         "--chdir", str(cwd),
@@ -236,7 +236,7 @@ def test_direct_claude_omits_every_supported_projection_that_is_missing(tmp_path
         env={
             "HOME": str(home),
             "PATH": f"{cwd}/bin:{cargo}/bin:/usr/bin:/bin",
-            "BWW_RECORD": str(recorder),
+            "SBX_RECORD": str(recorder),
         },
     )
 
@@ -244,7 +244,7 @@ def test_direct_claude_omits_every_supported_projection_that_is_missing(tmp_path
     argv = json.loads(recorder.read_text())["argv"]
     assert argv == [
         *STATIC_BWRAP_PREFIX,
-        "--unshare-all", "--unshare-net",
+        "--unshare-all", "--share-net",
         "--hostname", "sandbox",
         "--bind", str(cwd), str(cwd),
         "--chdir", str(cwd),
@@ -286,7 +286,7 @@ def test_direct_claude_with_absent_state_root_projects_no_claude_paths(tmp_path)
         env={
             "HOME": str(home),
             "PATH": f"{cwd}/bin:{cargo}/bin:/usr/bin:/bin",
-            "BWW_RECORD": str(recorder),
+            "SBX_RECORD": str(recorder),
         },
     )
 
@@ -294,7 +294,7 @@ def test_direct_claude_with_absent_state_root_projects_no_claude_paths(tmp_path)
     argv = json.loads(recorder.read_text())["argv"]
     assert argv == [
         *STATIC_BWRAP_PREFIX,
-        "--unshare-all", "--unshare-net",
+        "--unshare-all", "--share-net",
         "--hostname", "sandbox",
         "--bind", str(cwd), str(cwd),
         "--chdir", str(cwd),
@@ -331,13 +331,13 @@ def test_cli_and_config_projections_preserve_order_duplicates_and_conflicts(tmp_
     for path in (cwd, cargo / "bin", rustup, *paths.values()):
         path.mkdir(parents=True, exist_ok=True)
     _recording_bwrap(cargo / "bin" / "bwrap")
-    config = cwd / ".bwrapwrap"
+    config = cwd / ".libresbx"
     missing_config_rw = tmp_path / "missing-config-rw"
     missing_config_ro = tmp_path / "missing-config-ro"
     missing_cli_rw = tmp_path / "missing-cli-rw"
     missing_cli_ro = tmp_path / "missing-cli-ro"
     config.write_text(
-        "net\n"
+        "no-net\n"
         "ptrace\n"
         f"bind {paths['config-rw']}\n"
         f"bind {paths['shared-rw']}\n"
@@ -364,7 +364,7 @@ def test_cli_and_config_projections_preserve_order_duplicates_and_conflicts(tmp_
         env={
             "HOME": str(home),
             "PATH": f"{cargo}/bin:/usr/bin:/bin",
-            "BWW_RECORD": str(recorder),
+            "SBX_RECORD": str(recorder),
         },
     )
 
@@ -461,7 +461,7 @@ def test_cli_infrastructure_errors_are_exact_and_state_isolated(
     cwd = tmp_path / "case"
     cwd.mkdir()
     fake_command("bwrap")
-    config = cwd / ".bwrapwrap"
+    config = cwd / ".libresbx"
     if config_text is not None:
         config.write_text(config_text)
 
@@ -486,5 +486,5 @@ def test_help_does_not_consult_path_for_the_bubblewrap_helper(tmp_path):
     )
 
     assert result.returncode == 0
-    assert result.stdout.startswith("Usage: bww [OPTIONS]")
+    assert result.stdout.startswith("Usage: sbx [OPTIONS]")
     assert result.stderr == ""

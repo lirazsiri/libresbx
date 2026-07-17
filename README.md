@@ -1,12 +1,12 @@
-# bwrapwrap
+# LibreSBX
 
-`bww` runs commands through one of two isolation backends:
+`sbx` runs commands through one of two isolation backends:
 
 - [Microsandbox](https://github.com/superradcompany/microsandbox), the
   default persistent, hardware-isolated microVM backend; or
 - bubblewrap (`bwrap`), selected with `--no-kvm`.
 
-There is no fallback. If the requested backend is unavailable or fails, `bww`
+There is no fallback. If the requested backend is unavailable or fails, `sbx`
 does not run the command through the other backend or directly on the host.
 
 ## Prerequisites
@@ -43,13 +43,12 @@ pipx install -e .
 ## Usage
 
 ```text
-bww [OPTIONS] <command> [args...]
+sbx [OPTIONS] <command> [args...]
 ```
 
 | Flag | Description |
 |------|-------------|
 | `--no-kvm` | Use bubblewrap instead of KVM |
-| `--net` | Allow public network access |
 | `--no-net` | Block network access |
 | `--ptrace`, `--no-ptrace` | Allow or deny ptrace in bwrap mode |
 | `--bind PATH` | Expose an existing path read-write |
@@ -57,20 +56,19 @@ bww [OPTIONS] <command> [args...]
 | `--cpus COUNT` | Set KVM virtual CPUs |
 | `--memory SIZE` | Set KVM memory, such as `2G` or `512M` |
 | `--env NAME=VALUE` | Forward one value in KVM mode; repeatable |
-| `--save` | Amend `.bwrapwrap` with the supplied settings and exit |
+| `--save` | Amend `.libresbx` with the supplied settings and exit |
 | `--dry-run` | Preview the selected backend without acquiring resources |
 | `--help`, `-h` | Show help |
 
-Ptrace flags apply only to bwrap. Bwrap blocks network access by default; KVM
-mode follows Microsandbox's default public-egress policy unless `--no-net` is
-supplied. Bubblewrap selection, network, binds, KVM resources, and KVM
-environment values can be supplied on the command line or in `.bwrapwrap`;
+Ptrace flags apply only to bwrap. Both backends allow public network access by
+default; `--no-net` blocks it. Bubblewrap selection, network, binds, KVM resources, and KVM
+environment values can be supplied on the command line or in `.libresbx`;
 command-line values take precedence.
 
 For example:
 
 ```text
-net
+no-net
 cpus 4
 memory 8G
 bind /data/output
@@ -79,7 +77,7 @@ env NODE_ENV=development
 ```
 
 The configuration contents are hidden inside both backends. In KVM mode,
-Microsandbox places a read-only empty-file mount over `.bwrapwrap` after the
+Microsandbox places a read-only empty-file mount over `.libresbx` after the
 live project mount. Ordinary files in the project remain live and writable.
 Avoid putting bearer tokens in `env NAME=VALUE` directives because the host
 configuration file itself may be committed to Git; prefer the automatic API
@@ -89,23 +87,23 @@ key broker or subscription credential mount for agent authentication.
 
 ```bash
 # Persistent Microsandbox VM for coding agents.
-bww codex
-bww claude
+sbx codex
+sbx claude
 
-# Existing bwrap behavior: isolated with no network.
-bww --no-kvm python3 script.py
+# Bubblewrap isolation.
+sbx --no-kvm python3 script.py
 
 # Exact arbitrary argv and an explicit environment value.
-bww --env NODE_ENV=test npm test -- --runInBand
+sbx --env NODE_ENV=test npm test -- --runInBand
 
 # Live output plus a private initial input copy.
-bww --bind /data/output --ro-bind /data/reference make
+sbx --bind /data/output --ro-bind /data/reference make
 
 # Select VM resources.
-bww --cpus 4 --memory 8G codex
+sbx --cpus 4 --memory 8G codex
 
 # Preview without starting Microsandbox; values are redacted.
-bww --dry-run --env TOKEN=secret command arg
+sbx --dry-run --env TOKEN=secret command arg
 ```
 
 ## KVM image, agents, and first-run behavior
@@ -116,10 +114,10 @@ KVM mode uses the off-the-shelf Node 22 Bookworm OCI image pinned at:
 node@sha256:175215a1f306ed5df592434b99cc2019f70624373fe49cb659240a618a846aed
 ```
 
-Microsandbox pulls and caches that image. `bww` never builds a kernel, root
+Microsandbox pulls and caches that image. `sbx` never builds a kernel, root
 filesystem, initramfs, appliance, or custom VM image.
 
-On first networked use, `bww` installs the canonical agent package inside the
+On first networked use, `sbx` installs the canonical agent package inside the
 persistent guest if its pinned version is absent:
 
 - `@openai/codex@0.144.5`
@@ -138,7 +136,7 @@ guest-local state survives reconnects, and project-local configuration is
 visible through the live project mount.
 
 If `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` exists on the host for the matching
-agent, `bww` asks Microsandbox to expose only a placeholder in the guest and to
+agent, `sbx` asks Microsandbox to expose only a placeholder in the guest and to
 substitute the real key on a verified TLS connection to `api.openai.com` or
 `api.anthropic.com`. The raw key is not placed in the guest or command line.
 Subscription login files cannot use that API-key protection: their narrow live
@@ -171,7 +169,7 @@ changes persist until the named sandbox is removed:
 
 ```bash
 msb ls
-msb rm bww-<project>-<digest>
+msb rm sbx-<project>-<digest>
 ```
 
 Removing a sandbox discards its guest state but cannot undo writes already
@@ -179,11 +177,10 @@ made through live host mounts.
 
 ## Network behavior
 
-Bwrap network access is denied by default. KVM mode follows Microsandbox's
-default public-egress policy, including DNS rebinding protection; private and
-link-local destinations are not implicitly opened. In KVM mode, `--no-net`
-creates a deny-all Microsandbox policy. The Docker/containerd socket and host
-network namespace are never mounted or shared.
+Both backends allow public network access by default. Microsandbox retains its
+DNS-rebinding and private-address protections; `--no-net` creates a deny-all
+policy. The Docker/containerd socket and host network namespace are never
+mounted or shared.
 
 ## Default bwrap mounts
 
@@ -209,5 +206,5 @@ PYTHONPATH="$PWD/src" python3 -m pytest tests/ -v
 To exercise a real installed executable instead:
 
 ```bash
-SANDBOX_BIN=/absolute/path/to/bww python3 -m pytest tests/ -v
+SANDBOX_BIN=/absolute/path/to/sbx python3 -m pytest tests/ -v
 ```

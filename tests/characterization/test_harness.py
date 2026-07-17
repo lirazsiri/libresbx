@@ -23,7 +23,7 @@ def test_default_harness_imports_the_absolute_checkout(sandbox_bin):
 def test_override_is_explicit_and_does_not_fall_back_to_path(
     monkeypatch, fake_command
 ):
-    decoy = fake_command("bww", "#!/bin/sh\nprintf 'path-decoy\\n'\n")
+    decoy = fake_command("sbx", "#!/bin/sh\nprintf 'path-decoy\\n'\n")
     monkeypatch.setenv(
         "PATH", f"{decoy.parent}{os.pathsep}{os.environ['PATH']}"
     )
@@ -60,14 +60,14 @@ import os
 import sys
 from pathlib import Path
 
-Path(os.environ["BWW_RECORD"]).write_text(json.dumps({
+Path(os.environ["SBX_RECORD"]).write_text(json.dumps({
     "argv": sys.argv[1:],
     "home": os.environ.get("HOME"),
     "path": os.environ.get("PATH"),
 }))
 print("fixture stdout")
 print("fixture stderr", file=sys.stderr)
-raise SystemExit(int(os.environ["BWW_EXIT"]))
+raise SystemExit(int(os.environ["SBX_EXIT"]))
 """,
     )
     child_path = os.pathsep.join(
@@ -76,8 +76,8 @@ raise SystemExit(int(os.environ["BWW_EXIT"]))
     child_env = {
         "HOME": str(home),
         "PATH": child_path,
-        "BWW_RECORD": str(recorder),
-        "BWW_EXIT": "23",
+        "SBX_RECORD": str(recorder),
+        "SBX_EXIT": "23",
     }
 
     result = run_sandbox(
@@ -120,7 +120,7 @@ raise SystemExit(int(os.environ["BWW_EXIT"]))
         "--proc", "/proc",
         "--dev", "/dev",
         "--tmpfs", "/tmp",
-        "--unshare-all", "--unshare-net",
+        "--unshare-all", "--share-net",
         "--hostname", "sandbox",
         "--bind", str(cwd), str(cwd),
         "--chdir", str(cwd),
@@ -160,8 +160,8 @@ def test_retained_help_characterizes_only_surviving_interface():
     result = run_sandbox(["--help"])
     assert result.returncode == 0
     for retained_text in (
-        "Usage: bww [OPTIONS] <command> [args...]",
-        "--net, --no-net",
+        "Usage: sbx [OPTIONS] <command> [args...]",
+        "--no-net",
         "--ptrace, --no-ptrace",
         "--bind PATH",
         "--ro-bind PATH",

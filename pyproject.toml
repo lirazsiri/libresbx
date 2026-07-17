@@ -3,9 +3,9 @@ requires = ["setuptools>=64"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "bwrapwrap"
-version = "0.1.1"
-description = "Run commands with bubblewrap or Microsandbox microVM isolation"
+name = "libresbx"
+version = "0.2.0"
+description = "LibreSBX runs commands with bubblewrap or Microsandbox microVM isolation"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "GPL-3.0-or-later" }
@@ -14,11 +14,10 @@ authors = [
 ]
 
 [project.scripts]
-bww = "bwrapwrap.cli:main"
-sandbox = "bwrapwrap.cli:main"
+sbx = "libresbx.cli:main"
 
 [tool.setuptools.package-data]
-bwrapwrap = ["_empty"]
+libresbx = ["_empty"]
 
 [project.optional-dependencies]
 test = ["pytest", "wheel"]

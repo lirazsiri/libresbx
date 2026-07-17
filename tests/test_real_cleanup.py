@@ -62,7 +62,7 @@ def _preflight(cwd: Path, environment: dict[str, str]):
     """Skip only a recognized host capability denial before cleanup assertions."""
 
     result = subprocess.run(
-        [sys.executable, "-m", "bwrapwrap.cli", "--no-kvm", "true"],
+        [sys.executable, "-m", "libresbx.cli", "--no-kvm", "true"],
         cwd=cwd,
         env=environment,
         capture_output=True,
@@ -88,7 +88,7 @@ def test_real_sandbox_cleans_unique_process_mount_and_staging_paths(tmp_path):
     if not Path("/proc/self/mountinfo").is_file():
         pytest.skip("real cleanup inspection unavailable: /proc mountinfo missing")
 
-    token = f"bww-cleanup-{uuid.uuid4().hex}"
+    token = f"sbx-cleanup-{uuid.uuid4().hex}"
     root = tmp_path / token
     cwd = root / "project"
     external = root / "outside" / "fixture-agent"
@@ -114,7 +114,7 @@ def test_real_sandbox_cleans_unique_process_mount_and_staging_paths(tmp_path):
     )
     _preflight(cwd, environment)
     process = subprocess.Popen(
-        [sys.executable, "-m", "bwrapwrap.cli", "--no-kvm", str(external), str(cwd)],
+        [sys.executable, "-m", "libresbx.cli", "--no-kvm", str(external), str(cwd)],
         cwd=cwd,
         env=environment,
         stdout=subprocess.PIPE,

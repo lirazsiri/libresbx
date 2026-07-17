@@ -2,11 +2,11 @@ from pathlib import Path
 
 import pytest
 
-from bwrapwrap.errors import InfrastructureFailure, OutputStream
-from bwrapwrap.models import CommandOutcome, Invocation, IsolationPolicy
-from bwrapwrap.preparation import CommandPreparer
-from bwrapwrap.projections import ProjectionPlanner
-from bwrapwrap.runner import RunSession
+from libresbx.errors import InfrastructureFailure, OutputStream
+from libresbx.models import CommandOutcome, Invocation, IsolationPolicy
+from libresbx.preparation import CommandPreparer
+from libresbx.projections import ProjectionPlanner
+from libresbx.runner import RunSession
 
 
 def executable(path: Path) -> Path:

@@ -2,8 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from bwrapwrap.errors import InfrastructureFailure
-from bwrapwrap.models import (
+from libresbx.errors import InfrastructureFailure
+from libresbx.models import (
     CommandOutcome,
     Invocation,
     IsolationPolicy,
@@ -12,9 +12,9 @@ from bwrapwrap.models import (
     ProjectionMode,
     ProjectionOrigin,
 )
-from bwrapwrap.preparation import CommandPreparer
-from bwrapwrap.projections import ProjectionPlanner
-from bwrapwrap.runner import (
+from libresbx.preparation import CommandPreparer
+from libresbx.projections import ProjectionPlanner
+from libresbx.runner import (
     RunResult,
     RunSession,
     RunSessionDependencies,

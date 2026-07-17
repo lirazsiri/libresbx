@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from bwrapwrap.errors import InfrastructureFailure
-from bwrapwrap.models import (
+from libresbx.errors import InfrastructureFailure
+from libresbx.models import (
     CoverageBehavior,
     ExistenceBehavior,
     Invocation,
@@ -13,7 +13,7 @@ from bwrapwrap.models import (
     ProjectionMode,
     ProjectionOrigin,
 )
-from bwrapwrap.preparation import CommandPreparer
+from libresbx.preparation import CommandPreparer
 
 
 def _executable(path: Path, body: str = "#!/bin/sh\nexit 0\n") -> Path:

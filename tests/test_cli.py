@@ -1,7 +1,7 @@
 """CLI argument parsing and help/usage output."""
 
 from conftest import run_sandbox
-from bwrapwrap.cli import main, parse_args
+from libresbx.cli import main, parse_args
 
 
 class TestUsage:
@@ -26,10 +26,15 @@ class TestUsage:
         assert r.returncode == 1
         assert "Unknown option" in r.stdout or "Unknown option" in r.stderr
 
+    def test_net_flag_is_not_part_of_the_interface(self, sandbox_bin):
+        r = run_sandbox(["--net", "true"])
+        assert r.returncode == 1
+        assert "Unknown option: --net" in r.stdout or "Unknown option: --net" in r.stderr
+
     def test_kvm_options_preserve_exact_command(self):
         options, command = parse_args(
             [
-                "--net",
+                "--no-net",
                 "--cpus=4",
                 "--memory",
                 "2g",
@@ -41,7 +46,7 @@ class TestUsage:
         )
 
         assert options.kvm is None
-        assert options.net is True
+        assert options.net is False
         assert options.cpus == "4"
         assert options.memory == "2g"
         assert options.environment == (("MODE", "test"),)
@@ -101,6 +106,25 @@ class TestUsage:
         assert result == 0
         assert "--no-net" in captured.out
 
+    def test_kvm_no_net_config_overrides_default(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        binary = tmp_path / "home" / ".local" / "bin" / "msb"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("fixture")
+        binary.chmod(0o755)
+        (tmp_path / ".libresbx").write_text("no-net\n")
+        monkeypatch.chdir(tmp_path)
+
+        result = main(
+            ["--dry-run", "echo", "hello"],
+            environment={"HOME": str(tmp_path / "home")},
+        )
+        captured = capsys.readouterr()
+
+        assert result == 0
+        assert "--no-net" in captured.out
+
     def test_save_records_kvm_resources_without_backend_directive(
         self, tmp_path, monkeypatch
     ):
@@ -108,7 +132,6 @@ class TestUsage:
 
         result = main(
             [
-                "--net",
                 "--cpus",
                 "3",
                 "--memory",
@@ -120,8 +143,8 @@ class TestUsage:
         )
 
         assert result == 0
-        assert (tmp_path / ".bwrapwrap").read_text() == (
-            "net\ncpus 3\nmemory 2G\nenv MODE=test\n"
+        assert (tmp_path / ".libresbx").read_text() == (
+            "cpus 3\nmemory 2G\nenv MODE=test\n"
         )
 
     def test_kvm_config_resources_are_masked_in_dry_run(
@@ -133,9 +156,9 @@ class TestUsage:
         binary.chmod(0o755)
         writable = tmp_path / "output"
         writable.mkdir()
-        config = tmp_path / ".bwrapwrap"
+        config = tmp_path / ".libresbx"
         config.write_text(
-            f"net\ncpus 3\nmemory 2G\nenv MODE=config\nbind {writable}\n"
+            f"cpus 3\nmemory 2G\nenv MODE=config\nbind {writable}\n"
         )
         monkeypatch.chdir(tmp_path)
 

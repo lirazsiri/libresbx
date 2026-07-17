@@ -20,7 +20,7 @@ def _sandbox_command():
     override = os.environ.get("SANDBOX_BIN")
     if override:
         return [override]
-    return [sys.executable, "-m", "bwrapwrap.cli"]
+    return [sys.executable, "-m", "libresbx.cli"]
 
 
 def _checkout_environment(base=None):
@@ -49,8 +49,8 @@ def _run(args, cwd=None, env=None, timeout=30):
             # black-box recorders use the runner's explicit fixture-only seam.
             injected_main = (
                 "import sys; "
-                "from bwrapwrap.cli import main; "
-                "from bwrapwrap.runner import RunSessionDependencies; "
+                "from libresbx.cli import main; "
+                "from libresbx.runner import RunSessionDependencies; "
                 "raise SystemExit(main(sys.argv[2:], dependencies="
                 "RunSessionDependencies(bwrap_executable=sys.argv[1])))"
             )
@@ -79,7 +79,7 @@ def sandbox_bin():
             [
                 sys.executable,
                 "-c",
-                "import pathlib, bwrapwrap; print(pathlib.Path(bwrapwrap.__file__).resolve())",
+                "import pathlib, libresbx; print(pathlib.Path(libresbx.__file__).resolve())",
             ],
             capture_output=True,
             text=True,

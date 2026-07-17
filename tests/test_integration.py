@@ -49,21 +49,21 @@ class TestFilesystem:
 
 
 class TestNetwork:
-    def test_network_blocked_by_default(self, tmp_cwd):
+    def test_network_blocked_with_flag(self, tmp_cwd):
         if not shutil.which("curl"):
             pytest.skip("curl not installed")
         r = run_sandbox(
-            ["--no-kvm", "sh", "-c", "curl -s --max-time 5 http://example.com"],
+            ["--no-kvm", "--no-net", "sh", "-c", "curl -s --max-time 5 http://example.com"],
             cwd=tmp_cwd,
             timeout=30,
         )
         assert r.returncode != 0
 
-    def test_network_allowed_with_flag(self, tmp_cwd):
+    def test_network_allowed_by_default(self, tmp_cwd):
         if not shutil.which("curl"):
             pytest.skip("curl not installed")
         r = run_sandbox(
-            ["--no-kvm", "--net", "sh", "-c", "curl -s --max-time 10 http://example.com"],
+            ["--no-kvm", "sh", "-c", "curl -s --max-time 10 http://example.com"],
             cwd=tmp_cwd,
             timeout=30,
         )

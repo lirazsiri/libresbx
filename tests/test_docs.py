@@ -11,7 +11,7 @@ def test_man_page_renders_and_describes_acquisition_free_preview():
     renderer = shutil.which("groff")
     if renderer is None:
         pytest.skip("manual rendering unavailable: groff is not installed")
-    manual = Path(__file__).parents[1] / "bww.1"
+    manual = Path(__file__).parents[1] / "sbx.1"
 
     rendered = subprocess.run(
         [renderer, "-man", "-Tutf8", str(manual)],
@@ -32,7 +32,7 @@ def test_man_page_renders_and_describes_acquisition_free_preview():
 
 def test_public_docs_commit_to_an_off_the_shelf_open_source_runtime():
     root = Path(__file__).parents[1]
-    public_docs = (root / "README.md").read_text() + (root / "bww.1").read_text()
+    public_docs = (root / "README.md").read_text() + (root / "sbx.1").read_text()
 
     assert "github.com/superradcompany/microsandbox" in public_docs
     assert "does not construct a" in public_docs

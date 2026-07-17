@@ -8,7 +8,7 @@
 
 ## The intention
 
-`bww --kvm <command>` should feel like launching a local shell command while
+`sbx --kvm <command>` should feel like launching a local shell command while
 putting agent-run build tools and dependencies behind a real virtual-machine
 boundary. Bubblewrap remains the default. The KVM mode is optional and is
 implemented as a thin adapter to the open-source
@@ -30,7 +30,7 @@ the user deliberately exposed.
   useful changes appear immediately on the host.
 - Each `--ro-bind` is copied privately into the guest before its first boot.
   Guest changes to that copy cannot change the host original.
-- Network access is denied unless `--net` is selected. Explicitly forwarded
+- Network access is allowed unless `--no-net` is selected. Explicitly forwarded
   environment values are deny-by-default and visible in a redacted dry-run.
 - A deterministic project-and-policy identity reconnects compatible launches
   to persistent guest state. The user removes that state explicitly with
@@ -46,7 +46,7 @@ the user deliberately exposed.
   verified provider TLS connections rather than placing the raw value in the
   guest or command line.
 - Backend, network, projection, resource, and environment settings work through
-  both command-line flags and `.bwrapwrap`, with command-line precedence. The
+  both command-line flags and `.libresbx`, with command-line precedence. The
   configuration contents are masked inside either sandbox. Ptrace remains
   bwrap-only. The discarded fork and fork-cleanup experiment is not part of
   this interface.
@@ -83,7 +83,7 @@ escape.
 
 ## Architecture boundary
 
-`bww` owns only a small host-side plan and session adapter:
+`sbx` owns only a small host-side plan and session adapter:
 
 1. The plan validates exact argv, cwd, TTY mode, intentionally forwarded
    environment, network mode, resources, and filesystem projections.
@@ -96,7 +96,7 @@ escape.
    interprets a repository-controlled helper as the runtime.
 
 Microsandbox owns KVM/libkrun boot, the guest kernel, OCI-image caching,
-storage, networking, streaming/TTY transport, and VM lifecycle. `bww` does not
+storage, networking, streaming/TTY transport, and VM lifecycle. `sbx` does not
 contain a kernel builder, root-filesystem builder, initramfs, QEMU launcher,
 guest controller, package-repository rollback system, or VM protocol.
 

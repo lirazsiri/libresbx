@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from bwrapwrap.claude import ClaudeProjectionProducer, encode_project_path
-from bwrapwrap.models import Invocation, ProjectionLayer, ProjectionMode
+from libresbx.claude import ClaudeProjectionProducer, encode_project_path
+from libresbx.models import Invocation, ProjectionLayer, ProjectionMode
 
 
 def _state_fixture(tmp_path):

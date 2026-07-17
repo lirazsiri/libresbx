@@ -27,12 +27,12 @@ KVM/QEMU code, new backend flags, new trust enforcement, Codex support, new cred
 
 - A refactor can silently change argument ambiguity, mount ordering, config precedence, missing-path handling, staging, cleanup, or exit codes. Characterization tests lock these first.
 - Premature abstractions could burden a small codebase. Only seams with an identified second backend consumer are introduced; no speculative VM/image/network interfaces land here.
-- Existing `.bwrapwrap` widening behavior remains accepted temporarily for compatibility. Runtime origin remains available without adding trust enforcement here.
+- Existing `.libresbx` widening behavior remains accepted temporarily for compatibility. Runtime origin remains available without adding trust enforcement here.
 
 ## Criteria
 
 - All retained tests run against the checkout and pass; fixed retained-legacy parity, deletion of legacy fork behavior tests, and growth of the new total suite are reported separately.
-- New characterization tests cover config/CLI precedence, projection order/origin, hidden `.bwrapwrap`, staging, supported Claude direct mode, dry-run, cleanup, and exit/error behavior.
+- New characterization tests cover config/CLI precedence, projection order/origin, hidden `.libresbx`, staging, supported Claude direct mode, dry-run, cleanup, and exit/error behavior.
 - `cli.py` becomes orchestration and presentation rather than the owner of mount, agent, backend, and cleanup rules.
 - No new runtime dependency or user-visible flag/config/output change is introduced; the deliberate changes are acquisition-free dry-run and removal of the two unused fork flags and their behavior.
 

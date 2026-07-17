@@ -1,4 +1,4 @@
-"""Read and amend the project-local ``.bwrapwrap`` document."""
+"""Read and amend the project-local ``.libresbx`` document."""
 
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ from typing import Iterable
 from .errors import InfrastructureFailure, OutputStream
 
 
-CONFIG_FILE = ".bwrapwrap"
-BOOLEAN_DIRECTIVES = frozenset({"net", "ptrace"})
+CONFIG_FILE = ".libresbx"
+BOOLEAN_DIRECTIVES = frozenset({"no-net", "ptrace"})
 PATH_DIRECTIVES = frozenset({"bind", "ro-bind"})
 BACKEND_DIRECTIVES = frozenset({"kvm", "bwrap"})
 SCALAR_DIRECTIVES = frozenset({"cpus", "memory"})
@@ -21,7 +21,7 @@ SCALAR_DIRECTIVES = frozenset({"cpus", "memory"})
 class ConfigDocument:
     """The supported semantic contents of a config document."""
 
-    net: bool = False
+    net: bool = True
     ptrace: bool = False
     binds: tuple[str, ...] = ()
     ro_binds: tuple[str, ...] = ()
@@ -74,7 +74,7 @@ class ConfigStore:
         if not self.exists:
             return ConfigDocument()
 
-        net = False
+        net = True
         ptrace = False
         binds: list[str] = []
         ro_binds: list[str] = []
@@ -92,8 +92,8 @@ class ConfigStore:
                         raise self._invalid(
                             lineno, f"'{directive}' does not take an argument"
                         )
-                    if directive == "net":
-                        net = True
+                    if directive == "no-net":
+                        net = False
                     else:
                         ptrace = True
                     continue
@@ -164,7 +164,11 @@ class ConfigStore:
         for line in lines:
             directive, value = _line_directive(line)
             if directive in BOOLEAN_DIRECTIVES:
-                if getattr(amendment, directive) is False:
+                if (
+                    directive == "no-net" and amendment.net is True
+                ) or (
+                    directive == "ptrace" and amendment.ptrace is False
+                ):
                     continue
                 seen_booleans.add(directive)
             elif directive in BACKEND_DIRECTIVES and amendment.backend is not None:
@@ -180,9 +184,10 @@ class ConfigStore:
                 seen_paths[directive].add(self.document_identity(value))
             kept_lines.append(line)
 
-        for directive in ("net", "ptrace"):
-            if getattr(amendment, directive) is True and directive not in seen_booleans:
-                kept_lines.append(directive)
+        if amendment.net is False and "no-net" not in seen_booleans:
+            kept_lines.append("no-net")
+        if amendment.ptrace is True and "ptrace" not in seen_booleans:
+            kept_lines.append("ptrace")
 
         if amendment.backend is not None:
             kept_lines.append(amendment.backend)

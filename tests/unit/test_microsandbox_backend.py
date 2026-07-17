@@ -6,8 +6,8 @@ import subprocess
 
 import pytest
 
-from bwrapwrap.errors import InfrastructureFailure
-from bwrapwrap.microsandbox_backend import (
+from libresbx.errors import InfrastructureFailure
+from libresbx.microsandbox_backend import (
     CLAUDE_YOLO_FLAG,
     CODEX_YOLO_FLAG,
     CODEX_PACKAGE,
@@ -18,7 +18,7 @@ from bwrapwrap.microsandbox_backend import (
     discover_microsandbox,
     format_dry_run,
 )
-from bwrapwrap.models import Invocation, ProjectionMode
+from libresbx.models import Invocation, ProjectionMode
 
 
 def _plan(tmp_path, command=("python3", "-V"), **kwargs):
@@ -59,7 +59,7 @@ def test_plan_maps_live_writes_private_copies_resources_and_network(tmp_path):
 
 
 def test_plan_masks_hidden_project_file_after_live_directory_mount(tmp_path):
-    config = tmp_path / ".bwrapwrap"
+    config = tmp_path / ".libresbx"
     config.write_text("secret fixture")
 
     plan = _plan(tmp_path, hidden_paths=(str(config),))
@@ -249,7 +249,7 @@ def test_session_reconnects_owned_stopped_sandbox(tmp_path):
     inspected = {
         "status": "Stopped",
         "active_config": {
-            "labels": {"bww.managed": "true", "bww.identity": plan.identity}
+            "labels": {"sbx.managed": "true", "sbx.identity": plan.identity}
         },
     }
     runner = FakeRunner(

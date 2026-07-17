@@ -2,7 +2,7 @@
 
 Recorded before the harness was changed, from commit `918aeda`, using Python
 3.12 on Ubuntu. These commands intentionally document the old suite topology;
-the harness tests now assert that normal runs import `bwrapwrap` from this
+the harness tests now assert that normal runs import `libresbx` from this
 checkout's absolute `src/` directory.
 
 ## Full legacy suite

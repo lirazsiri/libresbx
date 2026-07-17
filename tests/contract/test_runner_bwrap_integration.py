@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from bwrapwrap.models import CommandOutcome, Invocation, IsolationPolicy
-from bwrapwrap.runner import RunSession, RunSessionDependencies
+from libresbx.models import CommandOutcome, Invocation, IsolationPolicy
+from libresbx.runner import RunSession, RunSessionDependencies
 
 
 def executable(path: Path) -> Path:

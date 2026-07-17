@@ -2,7 +2,7 @@
 
 ## Seed
 
-Add an optional KVM-backed execution mode to `bwrapwrap` for people running Codex and Claude Code with broad autonomy. Preserve the shell-like `bww [OPTIONS] <command>` experience, current bind semantics, project-specific agent session continuity, and authenticated network access while placing untrusted build tools and dependencies behind a hardware-virtualization boundary.
+Add an optional KVM-backed execution mode to `libresbx` for people running Codex and Claude Code with broad autonomy. Preserve the shell-like `sbx [OPTIONS] <command>` experience, current bind semantics, project-specific agent session continuity, and authenticated network access while placing untrusted build tools and dependencies behind a hardware-virtualization boundary.
 
 The related host-enforced Git return flow should be supported as an optional workflow, not imposed on direct writable-directory users.
 
@@ -12,12 +12,12 @@ Bubblewrap reduces accidental and opportunistic host access but still shares the
 
 ## Current Contract Observed
 
-- `bww [OPTIONS] <command> [args...]` launches one command in the current working directory.
-- Network and ptrace are denied by default; the current directory is writable.
+- `sbx [OPTIONS] <command> [args...]` launches one command in the current working directory.
+- Network access is allowed by default, ptrace is denied, and the current directory is writable.
 - `--bind` and `--ro-bind` expose same-path host directories read-write or read-only.
 - Claude detection exposes only the current project's session directory read-write and selected configuration/credential files read-only.
 - `--fork` is an unused experiment that will be removed before KVM work; it is not a requirement for the KVM design.
-- `.bwrapwrap` stores directory-local defaults and is hidden from the sandbox.
+- `.libresbx` stores directory-local defaults and is hidden from the sandbox.
 - The implementation is a small Python CLI with no runtime Python dependencies.
 
 ## Candidate Decomposition
@@ -45,10 +45,10 @@ Use Firecracker and stage all inputs into block images, with a small guest contr
 
 ### C. Delegate to an installed VM/container manager
 
-Translate `bww` policy into libvirt, Incus, or another host manager.
+Translate `sbx` policy into libvirt, Incus, or another host manager.
 
 - Strengths: lifecycle and image management already exist.
-- Costs: heavy/system-specific prerequisites, privilege and daemon assumptions, and weaker control over a stable `bww`-level contract.
+- Costs: heavy/system-specific prerequisites, privilege and daemon assumptions, and weaker control over a stable `sbx`-level contract.
 
 ## Provisional Recommendation
 
@@ -80,16 +80,16 @@ Prefer option A, behind an explicit `--backend=kvm`/`--kvm` selector, with the c
 - A backend-neutral normalized sandbox specification separates existing policy parsing from bwrap and KVM renderers.
 - `--kvm` is additive shorthand for `--backend=kvm`; `--bwrap`/`--backend=bwrap` can override a saved `backend kvm` directory default. Existing bwrap behavior remains the global default.
 - A tiny guest bootstrap/control component mounts projections at their original absolute paths, establishes the invoking UID/GID, launches the exact argv without a shell, connects stdio/TTY and signals over a private virtio-serial channel, and returns the command exit status.
-- Codex and Claude receive project-scoped private agent homes under `~/.local/state/bww/kvm/`, seeded from minimum host config/auth and only sessions attributable to the current project. Guest writes persist there, not in the real `~/.codex` or `~/.claude`; the experimental `--fork` mechanism is not carried into KVM mode.
+- Codex and Claude receive project-scoped private agent homes under `~/.local/state/sbx/kvm/`, seeded from minimum host config/auth and only sessions attributable to the current project. Guest writes persist there, not in the real `~/.codex` or `~/.claude`; the experimental `--fork` mechanism is not carried into KVM mode.
 - Codex file-backed authentication is supported initially. OS keyring-backed credentials fail preflight with instructions to use a dedicated file-backed KVM profile or authenticate within the isolated state; the host keyring/socket is never projected.
-- `--no-net` creates no guest NIC. `--net` uses rootless QEMU-compatible egress with no inbound forwarding, disables gateway-to-host-loopback mapping, and warns that the host's externally bound addresses and bearer-credential exfiltration are residual risks unless a later filtered-egress broker is selected.
+- `--no-net` creates no guest NIC. The default uses rootless QEMU-compatible egress with no inbound forwarding, disables gateway-to-host-loopback mapping, and warns that the host's externally bound addresses and bearer-credential exfiltration are residual risks unless a later filtered-egress broker is selected.
 - The initial support target is Ubuntu 24.04 x86_64 with installable QEMU/KVM, virtiofsd, passt, EROFS, and image utilities. Missing capabilities are reported before any stateful launch work.
 - The optional host-mediated Git return workflow is a separate dependent wish. The KVM backend exposes an internal workspace-provider boundary so direct shares and a later isolated-clone provider can coexist.
 
 ## Initial Acceptance Signals
 
 - Existing bwrap behavior and tests remain unchanged when KVM mode is not selected.
-- `bww --kvm --net claude` and `bww --kvm --net codex` launch interactively in the same current-working-directory path and return the guest command's exit code.
+- `sbx --kvm claude` and `sbx --kvm codex` launch interactively in the same current-working-directory path and return the guest command's exit code.
 - Read-only projections cannot alter their host sources; designated persistent projections make guest writes visible on the host.
 - Unshared guest writes disappear at teardown.
 - Missing KVM/backend prerequisites fail before launch with actionable diagnostics.

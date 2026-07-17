@@ -2,7 +2,7 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
-from bwrapwrap.models import (
+from libresbx.models import (
     CommandOutcome,
     CommandStagingRecipe,
     CoverageBehavior,

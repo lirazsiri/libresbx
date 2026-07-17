@@ -2,8 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from bwrapwrap.config import ConfigAmendment, ConfigDocument, ConfigStore
-from bwrapwrap.errors import InfrastructureFailure, OutputStream
+from libresbx.config import ConfigAmendment, ConfigDocument, ConfigStore
+from libresbx.errors import InfrastructureFailure, OutputStream
 
 
 def test_absent_document_loads_empty(tmp_path):
@@ -18,15 +18,15 @@ def test_load_preserves_order_duplicates_and_document_relative_identity(
     monkeypatch.setenv("HOME", str(home))
     relative = tmp_path / "relative"
     relative.mkdir()
-    (tmp_path / ".bwrapwrap").write_text(
-        "# retained comment\n\nnet\nptrace\n"
+    (tmp_path / ".libresbx").write_text(
+        "# retained comment\n\nno-net\nptrace\n"
         "bind relative\nbind ./relative\nro-bind ~/shared\n"
     )
 
     document = ConfigStore(str(tmp_path)).load()
 
     assert document == ConfigDocument(
-        net=True,
+        net=False,
         ptrace=True,
         binds=(str(relative), str(relative)),
         ro_binds=(str(home / "shared"),),
@@ -34,7 +34,7 @@ def test_load_preserves_order_duplicates_and_document_relative_identity(
 
 
 def test_loads_kvm_backend_resources_and_environment(tmp_path):
-    (tmp_path / ".bwrapwrap").write_text(
+    (tmp_path / ".libresbx").write_text(
         "kvm\ncpus 4\nmemory 8G\nenv MODE=development\nenv EMPTY=\n"
     )
 
@@ -58,7 +58,7 @@ def test_loads_kvm_backend_resources_and_environment(tmp_path):
 def test_load_raises_one_structured_failure_for_invalid_documents(
     tmp_path, text, fragment
 ):
-    path = tmp_path / ".bwrapwrap"
+    path = tmp_path / ".libresbx"
     path.write_text(text)
 
     with pytest.raises(InfrastructureFailure) as caught:
@@ -70,13 +70,13 @@ def test_load_raises_one_structured_failure_for_invalid_documents(
     assert str(path) in caught.value.message
 
 
-def test_amend_preserves_lines_removes_false_and_deduplicates_by_identity(tmp_path):
+def test_amend_adds_no_net_and_deduplicates_by_identity(tmp_path):
     first = tmp_path / "first"
     second = tmp_path / "second"
     first.mkdir()
     second.mkdir()
-    config = tmp_path / ".bwrapwrap"
-    config.write_text("# keep\nnet\nptrace\nbind first\n")
+    config = tmp_path / ".libresbx"
+    config.write_text("# keep\nptrace\nbind first\n")
     store = ConfigStore(str(tmp_path))
 
     result = store.amend(
@@ -89,7 +89,7 @@ def test_amend_preserves_lines_removes_false_and_deduplicates_by_identity(tmp_pa
 
     assert result == str(config)
     assert config.read_text() == (
-        "# keep\nptrace\nbind first\n" f"ro-bind {second}\n"
+        "# keep\nptrace\nbind first\nno-net\n" f"ro-bind {second}\n"
     )
 
 
@@ -99,7 +99,7 @@ def test_amend_empty_creates_an_empty_document(tmp_path):
 
 
 def test_amend_replaces_backend_resources_and_matching_environment(tmp_path):
-    path = tmp_path / ".bwrapwrap"
+    path = tmp_path / ".libresbx"
     path.write_text("bwrap\ncpus 1\nmemory 1G\nenv MODE=old\nenv KEEP=yes\n")
 
     ConfigStore(str(tmp_path)).amend(
