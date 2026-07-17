@@ -61,6 +61,7 @@ sbx      [OPTIONS] <command> [args...]
 | `--cpus COUNT` | Set KVM virtual CPUs |
 | `--memory SIZE` | Set KVM memory, such as `2G` or `512M` |
 | `--env NAME=VALUE` | Forward one value in KVM mode; repeatable |
+| `--template SELECTOR` | Apply an environment template in KVM mode |
 | `--save` | Amend `.libresbx` with the supplied settings and exit |
 | `--dry-run` | Preview the selected backend without acquiring resources |
 | `--help`, `-h` | Show help |
@@ -79,6 +80,7 @@ memory 8G
 bind /data/output
 ro-bind /data/reference
 env NODE_ENV=development
+template local-tools
 ```
 
 The configuration contents are hidden inside both backends. In KVM mode,
@@ -87,6 +89,82 @@ live project mount. Ordinary files in the project remain live and writable.
 Avoid putting bearer tokens in `env NAME=VALUE` directives because the host
 configuration file itself may be committed to Git; prefer the automatic API
 key broker or subscription credential mount for agent authentication.
+
+## Environment templates
+
+Environment templates are an explicit KVM-only opt-in. Select one for a
+single command with `--template SELECTOR`, or put `template SELECTOR` in the
+project's `.libresbx`. The command-line selector takes precedence. A template
+combined with `--no-kvm`, or a project that selects both a template and
+`bwrap`, is rejected before either backend acquires resources.
+
+A simple extensionless name such as `local-tools` resolves to the user-global
+file `$XDG_CONFIG_HOME/libresbx/templates/local-tools`, or
+`$HOME/.config/libresbx/templates/local-tools` when `XDG_CONFIG_HOME` is unset
+or empty. An absolute selector names that file directly. A selector beginning
+with `./` is resolved from the project directory; other slash-containing
+relative selectors, `..`, and filenames with extensions are rejected. The
+template itself is one regular, flat UTF-8 file, not a directory.
+
+The complete, case-sensitive grammar is:
+
+```text
+# blank lines and comments are ignored
+FROM image@sha256:<64 hexadecimal digits>
+COPY source /absolute/guest/destination
+COPY "source with spaces" "/absolute/guest/path with spaces"
+```
+
+`FROM` is optional and may occur once; `COPY` is optional and repeatable.
+Instructions and arguments use shell-like quoting, backslash escaping, and
+`#` comments, but do not perform shell command or variable expansion. A
+relative `COPY` source is relative to the template file, and `~/` uses the
+invoking user's explicit `HOME`. Each source must be a regular file or
+directory without symlinks or special entries. Each destination must be an
+absolute guest path and may not overlap another copy, a live mount, or the
+hidden `.libresbx` path.
+
+With no selector, LibreSBX uses its pinned default image and adds no template
+copies. An empty or comment-only selected template also keeps the default
+image and adds no copies, but its template digest remains an explicit part of
+the sandbox identity. `FROM` replaces the default image only for the selected
+plan. `COPY` is an initial private copy made when that named sandbox is first
+created; it is guest-mutable, persists on reconnect, and is not refreshed for
+an existing sandbox.
+
+Templates are trusted host configuration. A selected template can choose the
+guest image and disclose each declared host source to that guest, so review
+both the template and its sources before use. Resolution hashes the normalized
+image, destinations, source bytes, tree names, kinds, and permission modes;
+the digest and resulting sandbox name change when those semantics change.
+The resolver detects changes while it reads a source, but it cannot freeze a
+source between resolution and the later Microsandbox copy. Keep sources stable
+through acquisition. A copied host executable is usable only when its CPU and
+userspace ABI match the selected image; LibreSBX does not translate binaries
+or bundle their dynamic-library dependencies.
+
+`--dry-run` resolves and validates the template without invoking Microsandbox.
+Its `# environment-template` block reports the selector, resolved file,
+semantic digest, effective image, normalized `COPY` entries, and the exact
+`--copy-file` or `--copy-dir` create plan. It reports host paths and metadata,
+not copied file contents.
+
+For example, a user-global template can opt one project into a compatible
+local Genie executable without changing LibreSBX itself:
+
+```bash
+GENIE="$(readlink -f "$(command -v genie)")"
+GENIE_VERSION_FILE="$(readlink -f "$(dirname "$GENIE")/VERSION")"
+TEMPLATE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/libresbx/templates"
+mkdir -p "$TEMPLATE_DIR"
+printf 'COPY "%s" /usr/local/bin/genie\nCOPY "%s" /usr/local/bin/VERSION\n' \
+  "$GENIE" "$GENIE_VERSION_FILE" > "$TEMPLATE_DIR/local-genie"
+printf 'template local-genie\n' > .libresbx
+sbx --dry-run genie --version
+sbx genie --version
+```
+
+The source-stability and ABI requirements above apply to this example.
 
 ### Examples
 

@@ -66,6 +66,32 @@ def test_plan_maps_live_writes_private_copies_resources_and_network(tmp_path):
     assert plan.exec_argv("/usr/bin/msb")[-2:] == ("python3", "-V")
 
 
+def test_project_destination_is_created_before_mount_and_exec_uses_workdir(tmp_path):
+    plan = _plan(tmp_path)
+    identity = plan.identity
+
+    argv = plan.create_argv("/usr/bin/msb")
+    mkdir = next(
+        index
+        for index, argument in enumerate(argv[:-1])
+        if argument == "--mkdir" and argv[index + 1] == str(tmp_path)
+    )
+    mount = next(
+        index
+        for index, argument in enumerate(argv[:-1])
+        if argument == "--mount-dir"
+        and argv[index + 1] == f"{tmp_path}:{tmp_path}"
+    )
+
+    assert "--workdir" not in argv
+    assert mkdir < mount
+    assert plan.create_argv("/usr/bin/msb") == argv
+    assert plan.identity == identity
+    exec_argv = plan.exec_argv("/usr/bin/msb")
+    exec_workdir = exec_argv.index("--workdir")
+    assert exec_argv[exec_workdir + 1] == str(tmp_path)
+
+
 def test_plan_masks_hidden_project_file_after_live_directory_mount(tmp_path):
     config = tmp_path / ".libresbx"
     config.write_text("secret fixture")
@@ -312,6 +338,33 @@ def test_subscription_auth_is_narrowly_shared_with_agent_specific_vm(tmp_path):
     assert f"{auth}:/root/.codex/auth.json" in rendered
     assert "fixture-token" not in " ".join(rendered)
     assert codex.sandbox_name != claude.sandbox_name
+
+
+def test_live_auth_file_parent_is_created_before_mount(tmp_path):
+    home = tmp_path / "home"
+    auth = home / ".codex" / "auth.json"
+    auth.parent.mkdir(parents=True)
+    auth.write_text("fixture-token")
+    plan = _plan(
+        tmp_path,
+        command=("codex",),
+        host_environment={"HOME": str(home)},
+    )
+
+    argv = plan.create_argv("/usr/bin/msb")
+    mkdir = next(
+        index
+        for index, argument in enumerate(argv[:-1])
+        if argument == "--mkdir" and argv[index + 1] == "/root/.codex"
+    )
+    mount = next(
+        index
+        for index, argument in enumerate(argv[:-1])
+        if argument == "--mount-file"
+        and argv[index + 1] == f"{auth}:/root/.codex/auth.json"
+    )
+
+    assert mkdir < mount
 
 
 def test_brokered_api_key_takes_precedence_over_subscription_auth(tmp_path):

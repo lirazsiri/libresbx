@@ -1,6 +1,8 @@
 """Offline wheel and console-script smoke coverage."""
 
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -76,6 +78,7 @@ print((wheel_dir / name).resolve())
         )
         assert result.stdout.startswith("Usage: libresbx [OPTIONS]")
         assert "--no-kvm" in result.stdout
+        assert "--template SELECTOR" in result.stdout
         assert "Microsandbox" in result.stdout
 
     fake_msb = smoke_home / ".local" / "bin" / "msb"
@@ -90,6 +93,85 @@ print((wheel_dir / name).resolve())
             env=smoke_env,
         )
         assert f":{smoke_cwd / '.libresbx'}:ro" in preview.stdout
+
+    xdg = tmp_path / "smoke-xdg"
+    copy_source = tmp_path / "packaged source"
+    copy_source.write_text("packaged fixture\n")
+    template = xdg / "libresbx" / "templates" / "packaged-tools"
+    template.parent.mkdir(parents=True)
+    image = f"example.invalid/runtime@sha256:{'a' * 64}"
+    destination = "/usr/local/libexec/packaged tool"
+    template.write_text(
+        f'FROM {image}\nCOPY "{copy_source}" "{destination}"\n'
+    )
+    smoke_env["XDG_CONFIG_HOME"] = str(xdg)
+    resolved = _run(
+        [
+            str(python),
+            "-I",
+            "-c",
+            (
+                "import sys; "
+                "from libresbx.environment_templates import resolve_template; "
+                "print(resolve_template(sys.argv[1], cwd=sys.argv[2], "
+                "home=sys.argv[3], xdg_config_home=sys.argv[4]).digest)"
+            ),
+            "packaged-tools",
+            str(smoke_cwd),
+            str(smoke_home),
+            str(xdg),
+        ],
+        cwd=smoke_cwd,
+        env=smoke_env,
+    )
+    expected_digest = resolved.stdout.strip()
+    assert re.fullmatch(r"[0-9a-f]{64}", expected_digest)
+
+    previews = {}
+    for entry_point in ("libresbx", "sbx"):
+        preview = _run(
+            [
+                str(environment / "bin" / entry_point),
+                "--template",
+                "packaged-tools",
+                "--dry-run",
+                "true",
+            ],
+            cwd=smoke_cwd,
+            env=smoke_env,
+        )
+        previews[entry_point] = preview.stdout
+        diagnostic_lines = preview.stdout.splitlines()
+        assert shlex.split(
+            next(
+                line
+                for line in diagnostic_lines
+                if line.startswith("# resolved-file ")
+            )
+        ) == ["#", "resolved-file", str(template)]
+        assert shlex.split(
+            next(line for line in diagnostic_lines if line.startswith("# digest "))
+        ) == ["#", "digest", expected_digest]
+        assert shlex.split(
+            next(
+                line
+                for line in diagnostic_lines
+                if line.startswith("# effective-image ")
+            )
+        ) == ["#", "effective-image", image]
+
+        create_line = preview.stdout.split("# create-if-missing\n", 1)[1].split(
+            "\n\n", 1
+        )[0]
+        create_argv = shlex.split(create_line)
+        assert create_argv[0:2] == [str(fake_msb), "create"]
+        assert create_argv.count("--copy-file") == 1
+        copy_index = create_argv.index("--copy-file")
+        assert create_argv[copy_index + 1] == f"{copy_source}:{destination}"
+        assert "--copy-dir" not in create_argv
+        assert create_argv[-1] == image
+
+    assert previews["libresbx"] == previews["sbx"]
 
     imported = _run(
         [

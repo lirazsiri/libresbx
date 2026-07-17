@@ -231,8 +231,6 @@ class MicrosandboxPlan:
             f"{_IDENTITY_LABEL}={self.identity}",
             "--pull",
             "if-missing",
-            "--workdir",
-            self.invocation.cwd,
         ]
         if self.cpus is not None:
             argv.extend(("--cpus", str(self.cpus)))
@@ -244,6 +242,24 @@ class MicrosandboxPlan:
             argv.extend(("--secret", f"{name}@{host}"))
         if self.secrets:
             argv.extend(("--on-secret-violation", "block-and-terminate"))
+
+        created_directories: set[str] = set()
+        for projection in self.projections:
+            if projection.mode is not ProjectionMode.READ_WRITE:
+                continue
+            directory = (
+                projection.destination
+                if projection.directory
+                else os.path.dirname(projection.destination)
+            )
+            if (
+                directory
+                and directory != os.path.sep
+                and directory not in created_directories
+            ):
+                argv.extend(("--mkdir", directory))
+                created_directories.add(directory)
+
         for projection in self.projections:
             specification = f"{projection.source}:{projection.destination}"
             if projection.mode is ProjectionMode.READ_WRITE:
@@ -255,8 +271,13 @@ class MicrosandboxPlan:
                 )
             else:
                 parent = os.path.dirname(projection.destination)
-                if parent and parent != os.path.sep:
+                if (
+                    parent
+                    and parent != os.path.sep
+                    and parent not in created_directories
+                ):
                     argv.extend(("--mkdir", parent))
+                    created_directories.add(parent)
                 argv.extend(
                     (
                         "--copy-dir" if projection.directory else "--copy-file",
