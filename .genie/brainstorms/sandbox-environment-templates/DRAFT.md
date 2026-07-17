@@ -9,250 +9,207 @@ installer, version, health check, flag, or lifecycle.
 
 ## Problem
 
-The current KVM backend has one built-in image and agent bootstrap path, while
-users need named, reusable environment definitions that can supply different
-skills, tools, and setup behavior to different projects without repeating
-manual guest setup.
+The KVM backend has one built-in image/bootstrap path, while users need named,
+reusable environment definitions that can inject local tools and skills into
+selected projects without repeating manual guest setup.
 
 ## User Intent Captured
 
-- Templates are the primary abstraction; Genie is only an example template.
-- LibreSBX should ship sensible defaults.
-- A user should be able to add non-default templates and select one for a
-  particular project.
-- The same user template should work across repositories without copying its
-  definition into each repository.
-- The design should be general enough for future skills/frameworks without a
-  framework registry or a new hardcoded flag per tool.
+- Templates are the abstraction; Genie is only the first end-to-end example.
+- A template is one flat, extensionless file such as `templates/genie`.
+- A template may be empty; omitted settings inherit the existing
+  LibreSBX/Microsandbox defaults.
+- User-global templates can be reused across unrelated repositories, while a
+  project opts into one template explicitly.
+- The decisive proof creates a randomly named project, selects a template that
+  injects the host's local Genie binary, verifies the same Genie version inside
+  the sandbox, and verifies a project without the template cannot run Genie.
 
 ## Ground Truth
 
-- Microsandbox 0.6.6 already accepts digest-addressed OCI images, named
-  persistent sandboxes, `--script-path`, `--copy-file`, `--copy-dir`, mounts,
-  environment, labels, and `msb exec` workdir/environment controls.
+- Microsandbox 0.6.6 already accepts a digest-pinned OCI image plus pre-boot
+  `--copy-file` and `--copy-dir` operations.
 - LibreSBX already derives a managed persistent sandbox identity from the
   effective image, project, projections, policy, agent, and resources.
-- Microsandbox does not expose a first-class composable project-template
-  catalog in its current CLI; `msb install` creates a command alias, not an
-  inheritable environment definition.
-- Dev Container Templates and Features are established OCI-distributed
-  standards. Templates scaffold project `devcontainer.json` files, while
-  Features are self-contained install units consumed by a supporting tool that
-  builds/configures a dev container. Full compatibility would introduce that
-  build/translation surface rather than map directly to the current thin
-  Microsandbox adapter.
+- The local Genie installation exposes a real executable at
+  `~/.genie/bin/genie`; copying that executable to `/usr/local/bin/genie` is a
+  generic file injection, not a framework-specific installation path.
+- Actual Dockerfile compatibility would require build context, layers, and
+  image-build semantics that do not exist in the thin Microsandbox adapter.
 
 ## Scope
 
 ### IN
 
-- A named template selection in CLI/project configuration.
-- Built-in defaults plus user-global and explicit project-local templates.
-- One-parent template inheritance with deterministic resolution and merge
-  rules.
-- A configurable off-the-shelf OCI image pinned by digest.
-- Self-contained template assets privately copied into declared guest
-  destinations using Microsandbox's native copy primitives.
-- Template-owned preparation scripts registered through Microsandbox's native
-  script mechanism and executed generically before the workload.
-- A resolved-template content digest in the managed sandbox identity so changed
-  template content selects a fresh persistent guest.
-- Dry-run output that names template source, parent chain, digest, image,
-  copies, and preparation scripts without executing them.
-- Clear trust rules: templates are executable code; selection must be explicit,
-  paths cannot escape a template root, and no implicit host-home mirroring or
-  credential bundling occurs.
+- `--template <selector>` plus a `template <selector>` project directive, with
+  the CLI value overriding project configuration and `--save` persisting an
+  explicitly supplied selection.
+- Simple names resolving to
+  `$XDG_CONFIG_HOME/libresbx/templates/<name>` (falling back to
+  `~/.config/libresbx/templates/<name>`) and explicit absolute or `./relative`
+  template file paths.
+- One flat, extensionless, Dockerfile-inspired file with optional `FROM` and
+  repeatable `COPY` instructions; blank lines and `#` comments are valid.
+- `FROM <digest-pinned-image>` overriding the existing image default.
+- `COPY <host-source> <absolute-guest-destination>` for regular files or
+  directories, mapped directly to Microsandbox pre-boot copies. Quoted paths
+  are accepted, `~` expands against the runtime `HOME`, and relative sources
+  resolve from the template file's containing directory.
+- A deterministic digest over the resolved template and copied inputs,
+  including relevant regular-file/directory type, mode, and content, added to
+  the managed sandbox identity so changing the local Genie binary selects a
+  fresh guest.
+- Dry-run output naming the selected template, resolved path, digest, image,
+  and copy operations without acquiring Microsandbox resources.
+- Unit, CLI, packaging, and capability-gated real Microsandbox coverage.
+- A real test isolated under temporary `HOME`, `XDG_CONFIG_HOME`, project, and
+  template paths; both persistent sandbox names are known before acquisition,
+  removed in `finally`, and verified absent afterward.
 
 ### OUT
 
-- Any Genie-specific production path, installer, version, flag, or health
-  check.
-- Building images, kernels, root filesystems, or package repositories inside
-  LibreSBX.
-- A remote template registry, downloader, cache, signature database, or update
-  daemon in the first version.
-- Full Dev Container specification/Feature implementation or a Docker/BuildKit
-  dependency.
-- Multiple inheritance, arbitrary template graphs, condition languages, package
-  dependency solving, or per-framework reconciliation protocols.
-- Treating mutable sandbox snapshots containing user state or credentials as
-  the canonical cross-project template format.
-- Silent access to arbitrary files outside the selected self-contained template
-  root.
+- Any Genie-specific production path, installer, version, flag, probe, or
+  special case.
+- Actual Dockerfile compatibility, Docker/BuildKit, or image construction.
+- Template `RUN`/preparation commands, package installation, or readiness and
+  recovery state in the first version.
+- Explicit template-to-template inheritance, multiple inheritance, merge
+  graphs, or condition languages; every template only overlays built-in
+  defaults.
+- Remote registries, downloads, signatures, caches, daemons, update protocols,
+  snapshots, or template distribution.
+- Template behavior in the bubblewrap backend; selecting a template while
+  bubblewrap is selected fails clearly rather than being ignored.
+- Environment variables, secrets, live mounts, resources, or network policy in
+  templates; those remain project/CLI runtime policy.
 
-## Options
+## Options Considered
 
-### A. Native LibreSBX environment profiles (recommended)
+### A. Flat native launch templates (chosen)
 
-A template is a small self-contained directory containing one profile file and
-optional scripts/assets. The profile reuses LibreSBX's directive style and maps
-directly to existing Microsandbox primitives:
+Example user-global file at `~/.config/libresbx/templates/genie`:
 
 ```text
-template.libresbx
-scripts/prepare.sh
-files/skills/...
+# FROM is omitted, so the current Microsandbox image remains the default.
+COPY ~/.genie/bin/genie /usr/local/bin/genie
 ```
 
-Illustrative profile:
+A project selects it with:
 
 ```text
-extends builtin:default
-image node@sha256:<digest>
-prepare scripts/prepare.sh
-copy files/skills /root/.agents/skills
+template genie
 ```
 
-Resolution namespaces are explicit rather than search-path dependent:
+The file borrows the readable `FROM`/`COPY` vocabulary without claiming
+Dockerfile compatibility. Both instructions map directly to capabilities the
+current Microsandbox adapter already uses.
 
-- `builtin:default` — packaged, reviewed defaults preserving current behavior.
-- `user:<name>` — `$XDG_CONFIG_HOME/libresbx/templates/<name>/` for reuse across
-  projects on one host.
-- `./relative/path` — an explicit project-local template root.
+### B. Actual Dockerfiles
 
-Only one parent is allowed. Scalars such as `image` are inherited and may be
-overridden; copy and preparation entries apply parent-first; ambiguous duplicate
-destinations/names fail instead of silently overriding. Referenced paths must
-remain inside their template root. The canonical parent chain, profile bytes,
-and referenced asset bytes form the template digest included in the sandbox
-identity.
+Familiar, but accepting them honestly implies build contexts, layers, `RUN`,
+ignore rules, variable expansion, and a Docker-compatible builder. That would
+turn a thin launch adapter into an image-build subsystem.
 
-Preparation is generic: LibreSBX invokes named template scripts, not installers
-for known frameworks. An example `user:genie` template can install/check Genie,
-copy desired skill bundles, or call any supported tool without changing
-LibreSBX. Scripts should be noninteractive and idempotent because they may be
-re-run to finish or verify preparation before a workload.
+### C. OCI image aliases
 
-**Benefits:** smallest code that satisfies cross-project reuse; maps one-to-one
-to Microsandbox; no image builder, registry, or framework API; clean identity
-replacement when template content changes.
+Very small at runtime and useful for teams that already publish images, but it
+does not satisfy injecting a private local Genie build without an external
+build/publish workflow.
 
-**Costs:** a small LibreSBX-specific profile convention; local templates are not
-automatically portable between hosts until an explicit distribution story is
-added.
+### D. Dev Container Features or snapshots
 
-### B. OCI image aliases only
+Both provide established reuse mechanisms, but Features require a supporting
+build/configuration tool and snapshots are opaque mutable state. Neither is
+needed to prove the current local-injection story.
 
-Treat each template as a named alias for a prebuilt digest-pinned OCI image and
-ordinary sandbox policy. All frameworks and skills are prepared outside
-LibreSBX and already exist in the image.
+## Decisions
 
-**Benefits:** strongest reproducibility, fastest first workload after pull,
-standard OCI distribution, almost no runtime provisioning logic.
-
-**Costs:** every skill/framework change requires an external image build and
-publish pipeline; project-private skills and client-specific integration are
-awkward; making LibreSBX build those images would violate the repository's thin
-adapter constraint.
-
-**Best use:** teams that already publish trusted development images. This should
-remain a supported template shape, not the only shape.
-
-### C. Dev Container Template/Feature compatibility
-
-Accept `devcontainer.json`/OCI Feature references and rely on the Dev Container
-ecosystem for reusable tool installation.
-
-**Benefits:** established authoring/distribution model, large feature ecosystem,
-and cross-tool portability.
-
-**Costs:** Templates scaffold project files rather than provide runtime
-inheritance; Features require a supporting tool to build/configure an image;
-the specification carries Docker-oriented merge, privilege, mount, user, and
-lifecycle semantics that do not map cleanly to Microsandbox. Full support would
-bring a builder or a large compatibility subset into LibreSBX.
-
-**Best use:** a later adapter or importer after the native template contract is
-proven and real users need Dev Container interoperability. Do not claim spec
-compatibility for a partial translation.
-
-### D. Prewarmed Microsandbox snapshots
-
-Prepare a guest manually, stop it, and reuse/export its snapshot as a template.
-
-**Benefits:** captures expensive installation work and can start from fully
-prepared state.
-
-**Costs:** snapshots are opaque mutable state, can accidentally contain
-credentials/session history, are harder to review/diff, and need explicit
-portability and provenance rules. They are a cache/optimization, not a good
-declarative source of truth.
-
-**Best use:** a future local acceleration layer derived from a reviewed template,
-behind a measured cold-start requirement.
-
-## Recommended Direction
-
-Choose Option A as the authoring and inheritance contract, allow Option B as a
-template's image-only form, and defer C/D. The first version should resolve only
-local built-in/user/project sources. A future distribution layer can package the
-same self-contained directory as an OCI artifact without changing its internal
-contract, but that work requires a separate trust/cache wish.
-
-The template chain is configuration inheritance, not VM-state inheritance. A
-project selects exactly one leaf template; `.libresbx` continues to own
-per-project runtime policy (network, binds, resources, environment) on top of
-the resolved template. Template content changes select a new sandbox identity
-rather than mutating or reconciling an old guest through a custom recovery
-system.
+1. Use flat extensionless files; no manifest directory or suffix.
+2. Use a deliberately small `FROM`/`COPY` grammar, not actual Dockerfile
+   compatibility.
+3. Make every instruction optional and keep existing defaults authoritative.
+4. Resolve simple names from one user-global template directory and allow an
+   explicit file path for project-owned templates; do not add a search path.
+5. Overlay exactly one selected template on built-in defaults; defer explicit
+   template inheritance until two real templates require composition.
+6. Map `COPY` directly to Microsandbox pre-boot copy primitives and include
+   copied input content in identity; do not add an installer lifecycle.
+7. Apply templates only to KVM/Microsandbox and reject incompatible bwrap use.
+8. Prove genericity with the real local Genie binary while forbidding Genie
+   knowledge in production code.
+9. Reject top-level and nested symlinks plus other special copy sources in v1;
+   Microsandbox's portable copy contract is clear only for files/directories.
+10. Let template resolution reject overlaps within its own `COPY` list, while
+    `MicrosandboxPlan` rejects overlaps against the complete project/auth/policy
+    projection set.
 
 ## Simplicity Gate
 
-- **Simplest complete design:** explicit template selection, one parent, one
-  digest-pinned image, self-contained copies/scripts, and content-addressed
-  sandbox identity using Microsandbox's existing primitives.
-- **Justified additions:** three explicit source namespaces satisfy defaults,
-  cross-project reuse, and project-specific needs; content hashing is required
-  so persistent guest reuse cannot ignore changed template inputs.
-- **Deferred triggers:** remote OCI distribution after templates must be shared
-  across hosts/teams; Dev Container adapter after users supply real existing
-  Features; snapshots after measured preparation latency is unacceptable.
-- **Complexity removed:** no multiple-inheritance DAG, resolver registry,
-  package solver, framework adapter API, daemon, updater, image builder, trust
-  database, or rollback protocol.
+- **Simplest complete design:** one optional selector, one flat file, optional
+  `FROM`, repeatable `COPY`, and direct translation to existing Microsandbox
+  create arguments.
+- **Justified additions:** content hashing is required because persistent guest
+  reuse must not retain an older local binary after its source changes; CLI and
+  project selectors cover one-off and durable selection; configurable `FROM`
+  satisfies the repository's explicit digest-pinned off-the-shelf image
+  contract while omission preserves the current default.
+- **Deferred triggers:** add preparation commands only when a required template
+  cannot be represented by copies; add explicit inheritance only after two
+  concrete templates need composition; add distribution only when templates
+  must cross hosts.
+- **Complexity removed:** no builder, registry, framework API, package solver,
+  readiness state, retry state machine, cache, updater, daemon, snapshot
+  protocol, or multiple-inheritance resolver.
 
-## Risks & Open Decisions
+## Risks & Assumptions
 
-- **Preparation phase:** decide whether scripts run every enabled launch
-  (simplest repair semantics, requires idempotency) or use one native readiness
-  label and rerun only after incomplete first preparation.
-- **Merge semantics:** validate that parent-first append plus fail-on-collision
-  is sufficient; do not add remove/override directives without a concrete case.
-- **Template authority:** project-local template code is repository-controlled
-  and runs inside the guest with the same project/credential reach as the
-  workload; docs/dry-run must make that trust transition explicit.
-- **Content hashing:** recursive asset hashing may be noticeable for large
-  bundles; first version should cap template bundle size rather than add a cache.
-- **Portability:** user templates may assume image-specific tools; templates
-  must declare their image and fail clearly when preparation prerequisites are
-  absent.
-- **Secrets:** template bundles cannot contain or request raw secret values;
-  existing Microsandbox secret references remain separate runtime policy.
+- A copied local executable must be compatible with the selected guest image;
+  the real test validates the current Genie/default-image pair, while other
+  incompatibilities fail as ordinary guest command failures.
+- Hashing large copied directories may add planning latency. The first version
+  measures this naturally and adds no cache without evidence.
+- Templates can inject executable content. Selection is explicit and dry-run
+  shows every host source and guest destination.
+- Copy destinations can conflict with the live project or another copy. Reject
+  all template-internal destination overlaps in the resolver and reject every
+  cross-plan overlap in `MicrosandboxPlan` before calling Microsandbox.
+- Symlinks and other special filesystem entries have ambiguous portable copy
+  semantics. Reject top-level and nested symlinks, devices, sockets, and other
+  unsupported source types in v1.
+- A source can change between hashing and Microsandbox reading it. Require
+  sources to remain stable for one plan/create operation and detect changes on
+  subsequent planning; do not add snapshot/staging machinery without a real
+  race report.
 
 ## Criteria Seed
 
-- [ ] A project can select `builtin:default`, a named user template, or an
-  explicit project-local template without any framework-specific LibreSBX code.
-- [ ] A user-defined Genie example works solely through generic image,
-  preparation-script, and private-copy entries.
-- [ ] One-parent inheritance resolves deterministically; cycles, missing
-  parents, path escapes, unpinned images, and copy/script collisions fail before
+- [ ] A simple name and explicit path both resolve deterministic flat template
+  files, while missing, malformed, or incompatible selections fail before
   Microsandbox acquisition.
-- [ ] Equivalent resolved template content yields the same identity across
-  projects except for existing project-specific identity inputs; changed
-  profile/script/asset bytes select a new identity.
-- [ ] Disabled/default behavior remains equivalent to the current KVM backend.
-- [ ] Dry-run explains exactly what template code and assets will enter/run in
-  the guest without executing, copying, pulling, or exposing secrets.
-- [ ] No template mechanism builds an image, imports broad host homes, or adds a
-  framework registry/protocol.
+- [ ] An empty template and omitted `FROM`/`COPY` instructions preserve current
+  Microsandbox defaults.
+- [ ] `FROM` and `COPY` map to the existing pinned-image and private-copy
+  arguments without any framework-specific production logic.
+- [ ] Changing template semantics or copied source type/mode/content changes the
+  managed sandbox identity.
+- [ ] Dry-run reports the resolved template and copy plan without executing or
+  copying anything.
+- [ ] A capability-gated real test uses explicit absolute Microsandbox/Genie
+  inputs and isolated temporary user/config/project paths, creates two random
+  project names, proves the local host Genie version runs with the template,
+  proves the no-template guest can run `true` before specifically returning 127
+  for missing Genie, and always removes and verifies absence of both guests.
+- [ ] Installed-wheel coverage resolves and dry-runs a template through both
+  packaged entry points without importing the source checkout.
+- [ ] Existing test and packaging suites pass, and bwrap behavior is unchanged
+  when no template is selected.
 
 ## WRS
 
-WRS: `████████░░ 80/100`
+WRS: `██████████ 100/100`
 
 - Problem ✅
 - Scope ✅
-- Decisions ░
+- Decisions ✅
 - Risks ✅
 - Criteria ✅
