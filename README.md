@@ -122,6 +122,10 @@ node@sha256:175215a1f306ed5df592434b99cc2019f70624373fe49cb659240a618a846aed
 Microsandbox pulls and caches that image. `sbx` never builds a kernel, root
 filesystem, initramfs, appliance, or custom VM image.
 
+During the first pull, an interactive terminal shows Microsandbox's native
+per-layer download and materialization progress. When stderr is redirected or
+captured, `sbx` prints a line-oriented status update every 10 seconds instead.
+
 On first networked use, `sbx` installs the canonical agent package inside the
 persistent guest if its pinned version is absent:
 

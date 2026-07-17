@@ -8,6 +8,7 @@ import os
 import re
 import shlex
 import subprocess
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
@@ -283,15 +284,19 @@ class MicrosandboxSession:
         executable: str,
         host_environment: Mapping[str, str],
         progress: Callable[[str], None] | None = None,
+        progress_interval: float | None = None,
         dependencies: MicrosandboxDependencies | None = None,
     ) -> None:
         if not os.path.isabs(executable):
             raise ValueError("Microsandbox executable must be an absolute path")
+        if progress_interval is not None and progress_interval <= 0:
+            raise ValueError("progress interval must be positive")
         self.plan = plan
         self.executable = executable
         self._environment = dict(host_environment)
         self._run = (dependencies or MicrosandboxDependencies()).run
         self._progress = progress
+        self._progress_interval = progress_interval
         self.notices: tuple[str, ...] = ()
 
     def execute(self) -> CommandOutcome:
@@ -305,7 +310,14 @@ class MicrosandboxSession:
                 f"Creating persistent Microsandbox '{self.plan.sandbox_name}' "
                 "with the pinned image. First run may take a while."
             )
-            self._checked(self.plan.create_argv(self.executable), "create sandbox")
+            self._checked(
+                self.plan.create_argv(self.executable),
+                "create sandbox",
+                waiting=(
+                    f"Still preparing Microsandbox '{self.plan.sandbox_name}'; "
+                    "the image may be downloading or materializing"
+                ),
+            )
             action = "Created"
         else:
             inspected = self._inspect()
@@ -434,6 +446,10 @@ class MicrosandboxSession:
                 package,
             ),
             f"install pinned {self.plan.agent}",
+            waiting=(
+                f"Still installing pinned {self.plan.agent} in Microsandbox "
+                f"'{self.plan.sandbox_name}'"
+            ),
         )
 
     def _capture(
@@ -451,11 +467,42 @@ class MicrosandboxSession:
             raise _failure(f"Could not {operation}: {detail}")
         return completed
 
-    def _checked(self, argv: Sequence[str], operation: str) -> None:
-        completed = self._run(tuple(argv), env=self._environment, check=False)
+    def _checked(
+        self,
+        argv: Sequence[str],
+        operation: str,
+        *,
+        waiting: str | None = None,
+    ) -> None:
+        stopped = threading.Event()
+        reporter: threading.Thread | None = None
+        if (
+            waiting is not None
+            and self._progress is not None
+            and self._progress_interval is not None
+        ):
+            reporter = threading.Thread(
+                target=self._report_while_waiting,
+                args=(stopped, waiting),
+                daemon=True,
+            )
+            reporter.start()
+        try:
+            completed = self._run(tuple(argv), env=self._environment, check=False)
+        finally:
+            stopped.set()
+            if reporter is not None:
+                reporter.join()
         if completed.returncode != 0:
             raise _failure(f"Could not {operation}; Microsandbox exited with "
                            f"status {completed.returncode}.")
+
+    def _report_while_waiting(self, stopped: threading.Event, message: str) -> None:
+        assert self._progress_interval is not None
+        elapsed = self._progress_interval
+        while not stopped.wait(self._progress_interval):
+            self._report(f"{message} ({elapsed:g}s elapsed).")
+            elapsed += self._progress_interval
 
 
 def discover_microsandbox(

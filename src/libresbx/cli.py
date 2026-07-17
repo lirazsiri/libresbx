@@ -371,6 +371,7 @@ def _run_microsandbox(
         executable=executable,
         host_environment=runtime_environment,
         progress=lambda message: print(message, file=sys.stderr, flush=True),
+        progress_interval=None if sys.stderr.isatty() else 10.0,
         dependencies=dependencies,
     )
     try:

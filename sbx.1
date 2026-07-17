@@ -87,6 +87,11 @@ The workload image is the off-the-shelf Node 22 Bookworm OCI image pinned by
 digest. It is pulled and cached by Microsandbox; sbx does not construct a
 kernel, root filesystem, initramfs, appliance, or VM image.
 .PP
+During the first pull, an interactive terminal shows Microsandbox's native
+per-layer download and materialization progress. When standard error is
+redirected or captured, sbx prints a line-oriented status update every 10
+seconds instead.
+.PP
 On first networked use, KVM mode installs and subsequently verifies these
 pinned packages inside the persistent guest:
 .PP

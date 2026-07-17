@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+import threading
 
 import pytest
 
@@ -253,6 +254,43 @@ def test_session_creates_bootstraps_agent_and_preserves_workload_exit(tmp_path):
         f"Executing command in Microsandbox '{plan.sandbox_name}'.",
     ]
     assert plan.sandbox_name in session.notices[0]
+
+
+def test_session_reports_long_setup_when_terminal_progress_is_unavailable(tmp_path):
+    plan = _plan(tmp_path)
+    runner = FakeRunner(plan)
+
+    def slow_runner(argv, **kwargs):
+        if argv[1] == "create":
+            threading.Event().wait(0.03)
+        return runner(argv, **kwargs)
+
+    progress = []
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        progress=progress.append,
+        progress_interval=0.01,
+        dependencies=MicrosandboxDependencies(run=slow_runner),
+    )
+
+    session.execute()
+
+    assert progress[1] == (
+        f"Still preparing Microsandbox '{plan.sandbox_name}'; "
+        "the image may be downloading or materializing (0.01s elapsed)."
+    )
+
+
+def test_session_rejects_nonpositive_progress_interval(tmp_path):
+    with pytest.raises(ValueError, match="progress interval must be positive"):
+        MicrosandboxSession(
+            _plan(tmp_path),
+            executable="/usr/bin/msb",
+            host_environment={},
+            progress_interval=0,
+        )
 
 
 def test_session_reconnects_owned_stopped_sandbox(tmp_path):
