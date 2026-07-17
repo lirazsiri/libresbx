@@ -17,6 +17,7 @@ PLANNED_MODULES = {
     "bwrap_backend",
     "microsandbox_backend",
     "runner",
+    "sbx_compat",
     "cli",
 }
 LEGAL_IMPORTS = {
@@ -43,6 +44,9 @@ LEGAL_IMPORTS = {
         "claude",
         "bwrap_backend",
     },
+    # Compatibility is argv glue plus one provider subprocess seam.  It does
+    # not compose either managed backend or own sandbox state.
+    "sbx_compat": {"errors", "models"},
     "cli": PLANNED_MODULES - {"__init__", "cli"},
 }
 
@@ -109,6 +113,7 @@ NORMALIZATION_OWNERS = frozenset(
             "_path_is_within",
             "os.path.commonpath",
         ),
+        ("sbx_compat", "resolve_workspace", "os.path.realpath"),
     }
 )
 

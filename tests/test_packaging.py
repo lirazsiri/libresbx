@@ -82,12 +82,37 @@ print((wheel_dir / name).resolve())
         assert "run PROFILE" in result.stdout
         assert "shell-form RUN" in result.stdout
         assert "Microsandbox" in result.stdout
+        assert "Docker Sandbox-style compatibility" in result.stdout
 
     fake_msb = smoke_home / ".local" / "bin" / "msb"
     fake_msb.parent.mkdir(parents=True)
-    fake_msb.write_text("fixture")
+    fake_msb.write_text("#!/bin/sh\nprintf 'provider:%s\\n' \"$*\"\n")
     fake_msb.chmod(0o700)
     for entry_point in ("libresbx", "sbx"):
+        lifecycle = _run(
+            [str(environment / "bin" / entry_point), "version"],
+            cwd=smoke_cwd,
+            env=smoke_env,
+        )
+        assert lifecycle.stdout == "provider:--version\n"
+
+        local_help = _run(
+            [str(environment / "bin" / entry_point), "exec", "--help"],
+            cwd=smoke_cwd,
+            env=smoke_env,
+        )
+        assert local_help.stdout.startswith("Usage: sbx exec")
+
+        unsupported = subprocess.run(
+            [str(environment / "bin" / entry_point), "create"],
+            capture_output=True,
+            text=True,
+            cwd=smoke_cwd,
+            env=smoke_env,
+        )
+        assert unsupported.returncode == 1
+        assert "translation-only glue" in unsupported.stderr
+
         preview = _run(
             [str(environment / "bin" / entry_point), "--dry-run", "true"],
             cwd=smoke_cwd,

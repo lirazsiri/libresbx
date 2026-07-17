@@ -42,6 +42,18 @@ from .microsandbox_backend import (
     format_dry_run as format_microsandbox_dry_run,
 )
 from .runner import RunResult, RunSession, RunSessionDependencies
+from .sbx_compat import (
+    CompatibilityDependencies,
+    CompatibilityError,
+    HelpRequest,
+    ManagedRequest,
+    ProviderRequest,
+    TOP_LEVEL_HELP,
+    classify as classify_compatibility,
+    execute_provider,
+    help_text as compatibility_help_text,
+    resolve_workspace,
+)
 
 
 HELP_TEXT = """\
@@ -127,7 +139,8 @@ Examples:
   sbx --no-kvm python3 script.py  # bubblewrap isolation
   sbx --no-kvm claude             # claude with this project session writable
   sbx --no-kvm --no-net command   # bubblewrap with no network
-"""
+
+""" + TOP_LEVEL_HELP
 
 
 # Inexpensive compatibility aliases retained for callers of the old module.
@@ -491,6 +504,7 @@ def main(
     environment: Mapping[str, str] | None = None,
     dependencies: RunSessionDependencies | None = None,
     microsandbox_dependencies: MicrosandboxDependencies | None = None,
+    compatibility_dependencies: CompatibilityDependencies | None = None,
 ) -> int:
     """Run the CLI; dependency injection is reserved for test fixtures."""
 
@@ -498,12 +512,48 @@ def main(
     runtime_environment = os.environ if environment is None else environment
     try:
         try:
+            route = classify_compatibility(
+                arguments, environment=runtime_environment
+            )
+        except CompatibilityError as error:
+            raise InfrastructureFailure(
+                str(error), stream=OutputStream.STDERR
+            ) from error
+
+        if isinstance(route, HelpRequest):
+            print(compatibility_help_text(route.command), end="")
+            return 0
+        if isinstance(route, ProviderRequest):
+            home = runtime_environment.get("HOME")
+            if not home:
+                raise InfrastructureFailure(
+                    "HOME is required to locate Microsandbox.",
+                    stream=OutputStream.STDERR,
+                )
+            executable = discover_microsandbox(home=home)
+            outcome = execute_provider(
+                route,
+                executable=executable,
+                environment=runtime_environment,
+                dependencies=compatibility_dependencies,
+            )
+            return _emit_components(outcome=outcome)
+
+        assert isinstance(route, ManagedRequest)
+        try:
+            route = resolve_workspace(route, outer_cwd=os.getcwd())
+        except CompatibilityError as error:
+            raise InfrastructureFailure(
+                str(error), stream=OutputStream.STDERR
+            ) from error
+        arguments = route.argv
+        try:
             options, command = parse_args(arguments)
         except _HelpRequested:
             print(HELP_TEXT, end="")
             return 0
 
-        cwd = os.getcwd()
+        cwd = route.workspace or os.getcwd()
         try:
             store = ConfigStore(
                 cwd,

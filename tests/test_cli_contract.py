@@ -4,11 +4,14 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from libresbx.cli import main
 from libresbx.config import ConfigStore
 from libresbx.microsandbox_backend import MicrosandboxDependencies
 from libresbx.models import CommandOutcome
 from libresbx.runner import RunSessionDependencies
+from libresbx.sbx_compat import CompatibilityDependencies
 
 
 def _executable(path):
@@ -124,3 +127,194 @@ def test_config_template_is_applied_to_the_created_microsandbox(
         f"{source_directory}:/opt/tool-directory"
     )
     assert create[0] == str(binary)
+
+
+def test_compatibility_lifecycle_exec_starts_stopped_target(tmp_path):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        stdout = '{"status":"Stopped"}' if "inspect" in argv else ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    result = main(
+        ["exec", "-i", "--env", "TOKEN", "box", "--", "echo", "hello"],
+        environment={"HOME": str(home), "TOKEN": "secret"},
+        compatibility_dependencies=CompatibilityDependencies(run=run),
+    )
+
+    assert result == 0
+    assert [call[0] for call in calls] == [
+        (str(binary), "inspect", "--format", "json", "box"),
+        (str(binary), "start", "--quiet", "box"),
+        (
+            str(binary), "exec", "--stream", "--env", "TOKEN=secret",
+            "box", "--", "echo", "hello",
+        ),
+    ]
+    assert "capture_output" not in calls[-1][1]
+
+
+def test_compatibility_local_error_never_discovers_or_calls_provider(
+    tmp_path, monkeypatch, capsys
+):
+    called = []
+    monkeypatch.setattr(
+        "libresbx.cli.discover_microsandbox",
+        lambda **_kwargs: called.append("discover"),
+    )
+
+    result = main(
+        ["rm", "box"],
+        environment={"HOME": str(tmp_path)},
+        compatibility_dependencies=CompatibilityDependencies(
+            run=lambda *_args, **_kwargs: called.append("run")
+        ),
+    )
+
+    assert result == 1
+    assert called == []
+    assert "requires -f or --force" in capsys.readouterr().err
+
+
+def test_explicit_run_workspace_drives_managed_project_context(tmp_path, monkeypatch):
+    outer = tmp_path / "outer"
+    project = outer / "project"
+    outer.mkdir()
+    project.mkdir()
+    (project / ".libresbx").write_text("bwrap\nno-net\n")
+    helper = _executable(tmp_path / "trusted-bwrap")
+    commands = tmp_path / "commands"
+    commands.mkdir(exist_ok=True)
+    _executable(commands / "codex")
+    plans = []
+
+    class Session:
+        def __init__(self, plan):
+            plans.append(plan)
+
+        def wait(self):
+            return CommandOutcome(exit_code=0)
+
+        def close(self):
+            pass
+
+    monkeypatch.chdir(outer)
+    result = main(
+        ["run", "codex", "./project", "--", "prompt"],
+        environment={
+            "HOME": str(tmp_path),
+            "PATH": f"{commands}:/usr/bin:/bin",
+        },
+        dependencies=RunSessionDependencies(
+            bwrap_executable=str(helper), session_factory=Session
+        ),
+    )
+
+    assert result == 0
+    argv = plans[0].argv
+    bind = argv.index("--bind", argv.index("--hostname"))
+    assert argv[bind + 1 : bind + 3] == (str(project), str(project))
+    assert argv[argv.index("--chdir") + 1] == str(project)
+    assert "--unshare-net" in argv
+    assert "./project" not in argv
+    assert argv[-1] == "prompt"
+
+
+def test_run_workspace_drives_kvm_template_projection_identity_and_session(
+    tmp_path, monkeypatch
+):
+    outer = tmp_path / "outer"
+    project = outer / "project"
+    home = tmp_path / "home-kvm"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    outer.mkdir()
+    project.mkdir()
+    (project / "asset").write_text("workspace asset")
+    (project / "environment").write_text(
+        "COPY asset /opt/workspace-asset\n"
+        'PROFILE codex ["codex", "--workspace-profile"]\n'
+    )
+    (project / ".libresbx").write_text(
+        "memory 2G\n"
+        "template ./environment\n"
+    )
+    calls = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        calls.append(argv)
+        if argv[1] == "list":
+            return subprocess.CompletedProcess(argv, 0, "[]", "")
+        if argv[1] == "exec" and argv[-2:] == ("codex", "--version"):
+            return subprocess.CompletedProcess(argv, 0, "codex 0.144.5\n", "")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.chdir(outer)
+    result = main(
+        ["run", "codex", "./project", "--", "prompt"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    assert result == 0
+    create = next(argv for argv in calls if argv[1] == "create")
+    sandbox_name = create[create.index("--name") + 1]
+    assert sandbox_name.startswith("sbx-project-")
+    assert create[create.index("--memory") + 1] == "2G"
+    assert create[create.index("--mount-dir") + 1] == f"{project}:{project}"
+    assert create[create.index("--copy-file") + 1] == (
+        f"{project / 'asset'}:/opt/workspace-asset"
+    )
+    execute = calls[-1]
+    assert execute[0] == str(binary)
+    assert sandbox_name in execute
+    assert execute[execute.index("--workdir") + 1] == str(project)
+    assert execute[-4:] == (
+        "codex",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--workspace-profile",
+        "prompt",
+    )
+    assert "./project" not in execute
+
+
+def test_unknown_operand_remains_managed_and_preserves_outcome(tmp_path):
+    commands = tmp_path / "commands"
+    commands.mkdir(exist_ok=True)
+    _executable(commands / "provider-looking-unknown")
+    result = main(
+        ["--no-kvm", "provider-looking-unknown", "exact arg"],
+        environment={"HOME": str(tmp_path), "PATH": f"{commands}:/usr/bin:/bin"},
+        dependencies=_dependencies(tmp_path, CommandOutcome(exit_code=31)),
+        compatibility_dependencies=CompatibilityDependencies(
+            run=lambda *_args, **_kwargs: pytest.fail("provider must not run")
+        ),
+    )
+
+    assert result == 31
+
+
+def test_provider_signal_is_replayed(monkeypatch, tmp_path):
+    home = tmp_path / "provider-home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    calls = []
+    monkeypatch.setattr("libresbx.cli.signal.signal", lambda *args: calls.append(args))
+    monkeypatch.setattr("libresbx.cli.os.kill", lambda *args: calls.append(args))
+
+    result = main(
+        ["version"],
+        environment={"HOME": str(home)},
+        compatibility_dependencies=CompatibilityDependencies(
+            run=lambda argv, **_kwargs: subprocess.CompletedProcess(argv, -15, "", "")
+        ),
+    )
+
+    assert calls[0][0] == 15
+    assert calls[1] == (os.getpid(), 15)
+    assert result == 143
