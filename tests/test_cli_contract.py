@@ -306,7 +306,9 @@ def test_explicit_run_workspace_drives_managed_project_context(tmp_path, monkeyp
     project = outer / "project"
     outer.mkdir()
     project.mkdir()
-    (project / ".libresbx").write_text("bwrap\nno-net\n")
+    store = ConfigStore(str(project), home=str(tmp_path))
+    Path(store.path).parent.mkdir(parents=True)
+    Path(store.path).write_text("bwrap\nno-net\n")
     helper = _executable(tmp_path / "trusted-bwrap")
     commands = tmp_path / "commands"
     commands.mkdir(exist_ok=True)
@@ -360,7 +362,9 @@ def test_run_workspace_drives_kvm_template_projection_identity_and_session(
         "COPY asset /opt/workspace-asset\n"
         'PROFILE codex ["codex", "--workspace-profile"]\n'
     )
-    (project / ".libresbx").write_text(
+    store = ConfigStore(str(project), home=str(home))
+    Path(store.path).parent.mkdir(parents=True)
+    Path(store.path).write_text(
         "memory 2G\n"
         "template ./environment\n"
     )
