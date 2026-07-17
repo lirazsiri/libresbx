@@ -56,6 +56,40 @@ class TestNetworkFlag:
         assert "--unshare-net" in out
 
 
+class TestEnvironmentTemplateDryRun:
+    def test_reports_quoted_template_copy_without_executing_microsandbox(
+        self, sandbox_bin, tmp_path
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        home = tmp_path / "runtime home"
+        xdg = tmp_path / "runtime xdg"
+        marker = tmp_path / "msb-was-executed"
+        binary = home / ".local" / "bin" / "msb"
+        binary.parent.mkdir(parents=True)
+        binary.write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 99\n")
+        binary.chmod(0o700)
+        source = tmp_path / "source file"
+        source.write_text("data")
+        template = xdg / "libresbx" / "templates" / "dev"
+        template.parent.mkdir(parents=True)
+        template.write_text(f'COPY "{source}" "/opt/tool file"\n')
+
+        result = run_sandbox(
+            ["--template", "dev", "--dry-run", "echo"],
+            cwd=project,
+            env={"HOME": str(home), "XDG_CONFIG_HOME": str(xdg)},
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert "# environment-template" in result.stdout
+        assert "# selector dev" in result.stdout
+        assert str(template) in result.stdout
+        assert f"COPY '{source}' '/opt/tool file'" in result.stdout
+        assert f"--copy-file '{source}:/opt/tool file'" in result.stdout
+        assert not marker.exists()
+
+
 class TestPtraceFlag:
     def test_ptrace_adds_cap(self, sandbox_bin, tmp_cwd):
         out = dry_run(["--ptrace", "echo", "hi"], cwd=tmp_cwd)

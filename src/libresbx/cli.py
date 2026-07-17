@@ -19,6 +19,7 @@ from .config import (
     ConfigStore,
 )
 from .errors import InfrastructureFailure, OutputStream
+from .environment_templates import resolve_template
 from .models import (
     CommandOutcome,
     ExistenceBehavior,
@@ -65,6 +66,8 @@ Options:
   --cpus COUNT       KVM virtual CPU count
   --memory SIZE      KVM memory size, for example 2G or 512M
   --env NAME=VALUE   Forward one environment variable in KVM mode
+  --template SELECTOR
+                     Apply an environment template in KVM mode
   --save             Amend .libresbx with current flags and exit
   --dry-run          Preview the selected backend without acquiring resources
   --help, -h         Show this help
@@ -80,6 +83,8 @@ Config file:
     cpus COUNT       Set KVM virtual CPUs
     memory SIZE      Set KVM memory
     env NAME=VALUE   Forward one KVM environment value
+    template SELECTOR
+                     Apply an environment template in KVM mode
   Blank lines and lines starting with # are ignored. CLI flags
   (including --no-* variants) always override the config file.
   The .libresbx contents are hidden inside both backends.
@@ -109,6 +114,7 @@ class ParsedOptions:
     cpus: str | None = None
     memory: str | None = None
     environment: tuple[tuple[str, str], ...] = ()
+    template: str | None = None
 
 
 class _HelpRequested(Exception):
@@ -128,6 +134,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
     cpus: str | None = None
     memory: str | None = None
     environment: list[tuple[str, str]] = []
+    template: str | None = None
     rest = list(argv)
 
     while rest and (rest[0].startswith("--") or rest[0] == "-h"):
@@ -182,6 +189,14 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             if not rest:
                 raise InfrastructureFailure("--env requires a NAME=VALUE argument")
             environment.append(_environment_assignment(rest.pop(0)))
+        elif argument.startswith("--template="):
+            template = argument.split("=", 1)[1]
+            if not template:
+                raise InfrastructureFailure("--template requires a SELECTOR argument")
+        elif argument == "--template":
+            if not rest:
+                raise InfrastructureFailure("--template requires a SELECTOR argument")
+            template = rest.pop(0)
         else:
             raise InfrastructureFailure(f"Unknown option: {argument} (try --help)")
 
@@ -197,6 +212,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             cpus=cpus,
             memory=memory,
             environment=tuple(environment),
+            template=template,
         ),
         tuple(rest),
     )
@@ -324,11 +340,20 @@ def _validate_bwrap_options(options: ParsedOptions) -> None:
         )
 
 
+def _validate_template_backend(use_kvm: bool, selector: str | None) -> None:
+    if selector is not None and not use_kvm:
+        raise InfrastructureFailure(
+            "Environment templates require KVM mode and cannot be used with bwrap.",
+            stream=OutputStream.STDERR,
+        )
+
+
 def _run_microsandbox(
     invocation: Invocation,
     options: ParsedOptions,
     document: ConfigDocument,
     store: ConfigStore,
+    template_selector: str | None,
     runtime_environment: Mapping[str, str],
     dependencies: MicrosandboxDependencies | None,
 ) -> int:
@@ -337,6 +362,21 @@ def _run_microsandbox(
             "--ptrace/--no-ptrace apply only when KVM is disabled.",
             stream=OutputStream.STDERR,
         )
+    home = runtime_environment.get("HOME")
+    resolved_template = None
+    if template_selector is not None:
+        if not home:
+            raise InfrastructureFailure(
+                "HOME is required to resolve an environment template.",
+                stream=OutputStream.STDERR,
+            )
+        resolved_template = resolve_template(
+            template_selector,
+            cwd=invocation.cwd,
+            home=home,
+            xdg_config_home=runtime_environment.get("XDG_CONFIG_HOME"),
+        )
+
     try:
         plan = MicrosandboxPlan.build(
             invocation,
@@ -349,18 +389,20 @@ def _run_microsandbox(
             hidden_paths=(store.path,) if store.exists else (),
             host_environment=runtime_environment,
             tty=sys.stdin.isatty() and sys.stdout.isatty(),
+            template=resolved_template,
+            template_selector=template_selector,
         )
     except (OSError, ValueError) as error:
         raise InfrastructureFailure(
             f"Invalid KVM invocation: {error}", stream=OutputStream.STDERR
         ) from error
 
-    home = runtime_environment.get("HOME") or os.environ.get("HOME")
-    if not home:
+    discovery_home = home or os.environ.get("HOME")
+    if not discovery_home:
         raise InfrastructureFailure(
             "HOME is required to locate Microsandbox.", stream=OutputStream.STDERR
         )
-    executable = discover_microsandbox(home=home)
+    executable = discover_microsandbox(home=discovery_home)
     if options.dry_run:
         return _emit_components(
             presentation=format_microsandbox_dry_run(plan, executable)
@@ -401,6 +443,12 @@ def main(
 
         cwd = os.getcwd()
         store = ConfigStore(cwd)
+        document = store.load()
+        use_kvm = options.kvm if options.kvm is not None else document.backend != "bwrap"
+        template_selector = (
+            options.template if options.template is not None else document.template
+        )
+        _validate_template_backend(use_kvm, template_selector)
         if options.save:
             if options.kvm is True and options.ptrace is not None:
                 raise InfrastructureFailure(
@@ -421,6 +469,7 @@ def main(
                     cpus=options.cpus,
                     memory=options.memory,
                     environment=options.environment,
+                    template=options.template,
                 )
             )
             print(f"Wrote {path}")
@@ -433,14 +482,13 @@ def main(
             )
 
         invocation = Invocation(command, cwd)
-        document = store.load()
-        use_kvm = options.kvm if options.kvm is not None else document.backend != "bwrap"
         if use_kvm:
             return _run_microsandbox(
                 invocation,
                 options,
                 document,
                 store,
+                template_selector,
                 runtime_environment,
                 microsandbox_dependencies,
             )

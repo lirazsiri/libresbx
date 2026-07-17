@@ -32,8 +32,8 @@ LEGAL_IMPORTS = {
     "claude": {"errors", "models"},
     # The concrete backend consumes a ProjectionPlan model, not its planner.
     "bwrap_backend": {"errors", "models"},
-    # The optional microVM adapter owns only Microsandbox process translation.
-    "microsandbox_backend": {"errors", "models"},
+    # The optional microVM adapter consumes resolved templates as immutable plans.
+    "microsandbox_backend": {"environment_templates", "errors", "models"},
     # The application runner is the sole composition/planner consumer.
     "runner": {
         "errors",
@@ -43,8 +43,7 @@ LEGAL_IMPORTS = {
         "claude",
         "bwrap_backend",
     },
-    # Template selection is intentionally not user-visible yet.
-    "cli": PLANNED_MODULES - {"__init__", "cli", "environment_templates"},
+    "cli": PLANNED_MODULES - {"__init__", "cli"},
 }
 
 NORMALIZATION_API_ALIASES = {
@@ -96,7 +95,7 @@ NORMALIZATION_OWNERS = frozenset(
         ("projections", "_within", "os.path.commonpath"),
         (
             "microsandbox_backend",
-            "_reject_projection_conflicts",
+            "_paths_overlap",
             "os.path.commonpath",
         ),
         (
@@ -488,7 +487,7 @@ def test_internal_imports_follow_the_complete_dependency_map():
         assert "cli" not in imports, f"{module} imports through the CLI"
 
 
-def test_environment_template_resolution_is_a_dormant_isolated_boundary():
+def test_environment_template_resolution_is_an_activated_isolated_boundary():
     template_path = PACKAGE / "environment_templates.py"
     source = template_path.read_text()
     imports = internal_imports(template_path)
@@ -513,10 +512,26 @@ def test_environment_template_resolution_is_a_dormant_isolated_boundary():
         "pathlib.Path.cwd",
     }
 
-    for consumer in ("config", "cli", "bwrap_backend", "microsandbox_backend"):
+    for consumer in ("config", "bwrap_backend"):
         assert "environment_templates" not in internal_imports(
             PACKAGE / f"{consumer}.py"
         )
+    for consumer in ("cli", "microsandbox_backend"):
+        assert "environment_templates" in internal_imports(
+            PACKAGE / f"{consumer}.py"
+        )
+
+    cli_calls = {
+        qualified
+        for _scope, qualified, _node in _qualified_uses(
+            (PACKAGE / "cli.py").read_text()
+        ).calls
+    }
+    assert "libresbx.environment_templates.resolve_template" in cli_calls
+    assert not any(
+        qualified.startswith("libresbx.environment_templates._")
+        for qualified in cli_calls
+    )
 
 
 def test_import_classifier_handles_package_and_relative_alias_forms():

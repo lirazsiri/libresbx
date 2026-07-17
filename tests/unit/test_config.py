@@ -46,6 +46,14 @@ def test_loads_kvm_backend_resources_and_environment(tmp_path):
     assert document.environment == (("MODE", "development"), ("EMPTY", ""))
 
 
+def test_loads_one_opaque_template_selector(tmp_path):
+    (tmp_path / ".libresbx").write_text("template ./templates/dev environment\n")
+
+    document = ConfigStore(str(tmp_path)).load()
+
+    assert document.template == "./templates/dev environment"
+
+
 @pytest.mark.parametrize(
     ("text", "fragment"),
     [
@@ -53,6 +61,8 @@ def test_loads_kvm_backend_resources_and_environment(tmp_path):
         ("bind\n", "'bind' requires a PATH argument"),
         ("kvm\nbwrap\n", "mutually exclusive"),
         ("env TOKEN\n", "'env' requires a NAME=VALUE argument"),
+        ("template\n", "'template' requires a SELECTOR argument"),
+        ("template first\ntemplate second\n", "'template' may appear only once"),
     ],
 )
 def test_load_raises_one_structured_failure_for_invalid_documents(
@@ -114,6 +124,20 @@ def test_amend_replaces_backend_resources_and_matching_environment(tmp_path):
     assert path.read_text() == (
         "env KEEP=yes\nkvm\ncpus 4\nmemory 8G\nenv MODE=new\n"
     )
+
+
+def test_amend_preserves_unmentioned_template_and_replaces_without_duplicates(
+    tmp_path,
+):
+    path = tmp_path / ".libresbx"
+    path.write_text("# keep\ntemplate old\n")
+    store = ConfigStore(str(tmp_path))
+
+    store.amend(ConfigAmendment(cpus="2"))
+    assert path.read_text() == "# keep\ntemplate old\ncpus 2\n"
+
+    store.amend(ConfigAmendment(template="new"))
+    assert path.read_text() == "# keep\ncpus 2\ntemplate new\n"
 
 
 def test_config_document_identity_is_not_runtime_coverage(tmp_path):

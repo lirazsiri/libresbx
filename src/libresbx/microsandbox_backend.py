@@ -12,6 +12,7 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
+from .environment_templates import ResolvedTemplate
 from .errors import InfrastructureFailure, OutputStream
 from .models import CommandOutcome, Invocation, ProjectionMode
 
@@ -62,6 +63,8 @@ class MicrosandboxPlan:
     secrets: tuple[tuple[str, str], ...]
     agent: str | None
     tty: bool
+    template_selector: str | None
+    template: ResolvedTemplate | None
 
     @classmethod
     def build(
@@ -78,11 +81,14 @@ class MicrosandboxPlan:
         host_environment: Mapping[str, str] | None = None,
         tty: bool = False,
         image: str = DEFAULT_IMAGE,
+        template: ResolvedTemplate | None = None,
+        template_selector: str | None = None,
         canonicalize: Callable[[str], str] = os.path.realpath,
         is_directory: Callable[[str], bool] = os.path.isdir,
         exists: Callable[[str], bool] = os.path.exists,
     ) -> "MicrosandboxPlan":
-        if "@sha256:" not in image or image.endswith("@sha256:"):
+        effective_image = template.image if template and template.image else image
+        if "@sha256:" not in effective_image or effective_image.endswith("@sha256:"):
             raise ValueError("Microsandbox image must be pinned by sha256 digest")
 
         canonical_cwd = canonicalize(invocation.cwd)
@@ -164,9 +170,12 @@ class MicrosandboxPlan:
                     projections = list(_deduplicate_projections(projections))
                     _reject_projection_conflicts(projections)
 
+        template_projections = _template_projections(template)
+        _reject_template_conflicts(template_projections, projections, hidden)
+
         identity_document = {
             "cwd": canonical_cwd,
-            "image": image,
+            "image": effective_image,
             "network": network,
             "cpus": cpu_count,
             "memory": memory_size,
@@ -183,6 +192,8 @@ class MicrosandboxPlan:
             "hidden_paths": hidden,
             "secrets": [name for name, _host in secrets],
         }
+        if template is not None:
+            identity_document["template_digest"] = template.digest
         encoded = json.dumps(
             identity_document, sort_keys=True, separators=(",", ":")
         ).encode()
@@ -194,8 +205,8 @@ class MicrosandboxPlan:
             invocation=Invocation(normalized_argv, canonical_cwd),
             sandbox_name=f"sbx-{project}-{identity[:12]}",
             identity=identity,
-            image=image,
-            projections=tuple(projections),
+            image=effective_image,
+            projections=(*projections, *template_projections),
             hidden_paths=hidden,
             network=network,
             cpus=cpu_count,
@@ -204,6 +215,8 @@ class MicrosandboxPlan:
             secrets=tuple(secrets),
             agent=agent,
             tty=tty,
+            template_selector=template_selector,
+            template=template,
         )
 
     def create_argv(self, executable: str) -> tuple[str, ...]:
@@ -531,9 +544,22 @@ def discover_microsandbox(
 def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
     """Render create/bootstrap/exec intent without exposing environment values."""
 
-    blocks = [
-        "# create-if-missing\n" + shlex.join(plan.create_argv(executable))
-    ]
+    blocks = []
+    if plan.template is not None:
+        selector = plan.template_selector or plan.template.path
+        template_lines = [
+            "# environment-template",
+            f"# selector {shlex.quote(selector)}",
+            f"# resolved-file {shlex.quote(plan.template.path)}",
+            f"# digest {plan.template.digest}",
+            f"# effective-image {shlex.quote(plan.image)}",
+        ]
+        template_lines.extend(
+            shlex.join(("COPY", item.source, item.destination))
+            for item in plan.template.copies
+        )
+        blocks.append("\n".join(template_lines))
+    blocks.append("# create-if-missing\n" + shlex.join(plan.create_argv(executable)))
     if plan.agent is not None:
         package = CODEX_PACKAGE if plan.agent == "codex" else CLAUDE_PACKAGE
         blocks.append(
@@ -639,21 +665,79 @@ def _deduplicate_projections(
     return tuple(result)
 
 
+def _template_projections(
+    template: ResolvedTemplate | None,
+) -> tuple[MicrosandboxProjection, ...]:
+    if template is None:
+        return ()
+    projections: list[MicrosandboxProjection] = []
+    for item in template.copies:
+        if not os.path.isabs(item.source):
+            raise ValueError(f"template source must be absolute: {item.source}")
+        if not os.path.isabs(item.destination):
+            raise ValueError(
+                f"template destination must be absolute: {item.destination}"
+            )
+        if item.kind not in {"file", "directory"}:
+            raise ValueError(f"unsupported template source kind: {item.kind}")
+        projections.append(
+            MicrosandboxProjection(
+                item.source,
+                item.destination,
+                ProjectionMode.READ_ONLY,
+                item.kind == "directory",
+            )
+        )
+    return tuple(projections)
+
+
+def _reject_template_conflicts(
+    template_projections: Sequence[MicrosandboxProjection],
+    projections: Sequence[MicrosandboxProjection],
+    hidden_paths: Sequence[str],
+) -> None:
+    for index, left in enumerate(template_projections):
+        for right in template_projections[index + 1 :]:
+            if _paths_overlap(left.destination, right.destination):
+                raise ValueError(
+                    "environment template destinations overlap: "
+                    f"{left.destination} and {right.destination}"
+                )
+        for destination in hidden_paths:
+            if _paths_overlap(left.destination, destination):
+                raise ValueError(
+                    "environment template destination overlaps hidden path: "
+                    f"{left.destination} and {destination}"
+                )
+        for right in projections:
+            if _paths_overlap(left.destination, right.destination):
+                raise ValueError(
+                    "environment template destination overlaps sandbox path: "
+                    f"{left.destination} and {right.destination}"
+                )
+
+
 def _reject_projection_conflicts(
     projections: Sequence[MicrosandboxProjection],
 ) -> None:
     for index, left in enumerate(projections):
         for right in projections[index + 1 :]:
-            try:
-                common = os.path.commonpath((left.destination, right.destination))
-            except ValueError:
-                continue
-            overlaps = common in {left.destination, right.destination}
-            if overlaps and left.mode is not right.mode:
+            if (
+                _paths_overlap(left.destination, right.destination)
+                and left.mode is not right.mode
+            ):
                 raise ValueError(
                     "read-only copies cannot overlap live writable mounts: "
                     f"{left.destination} and {right.destination}"
                 )
+
+
+def _paths_overlap(left: str, right: str) -> bool:
+    try:
+        common = os.path.commonpath((left, right))
+    except ValueError:
+        return False
+    return common in {left, right}
 
 
 def _path_is_within(path: str, root: str) -> bool:

@@ -29,6 +29,7 @@ class ConfigDocument:
     cpus: str | None = None
     memory: str | None = None
     environment: tuple[tuple[str, str], ...] = ()
+    template: str | None = None
 
 
 @dataclass(frozen=True)
@@ -43,6 +44,7 @@ class ConfigAmendment:
     cpus: str | None = None
     memory: str | None = None
     environment: tuple[tuple[str, str], ...] = ()
+    template: str | None = None
 
 
 class ConfigStore:
@@ -82,6 +84,7 @@ class ConfigStore:
         cpus: str | None = None
         memory: str | None = None
         environment: list[tuple[str, str]] = []
+        template: str | None = None
         with open(self._path) as config_file:
             for lineno, line in enumerate(config_file, 1):
                 directive, value = _line_directive(line)
@@ -130,6 +133,17 @@ class ConfigStore:
                         )
                     environment.append((name, assignment))
                     continue
+                if directive == "template":
+                    if value is None:
+                        raise self._invalid(
+                            lineno, "'template' requires a SELECTOR argument"
+                        )
+                    if template is not None:
+                        raise self._invalid(
+                            lineno, "'template' may appear only once"
+                        )
+                    template = value
+                    continue
                 if directive not in PATH_DIRECTIVES:
                     raise self._invalid(
                         lineno, f"unknown directive '{directive}'"
@@ -152,6 +166,7 @@ class ConfigStore:
             cpus,
             memory,
             tuple(environment),
+            template,
         )
 
     def amend(self, amendment: ConfigAmendment) -> str:
@@ -180,6 +195,8 @@ class ConfigStore:
                 name = value.split("=", 1)[0]
                 if name in amended_environment:
                     continue
+            elif directive == "template" and amendment.template is not None:
+                continue
             elif directive in PATH_DIRECTIVES and value is not None:
                 seen_paths[directive].add(self.document_identity(value))
             kept_lines.append(line)
@@ -197,6 +214,8 @@ class ConfigStore:
                 kept_lines.append(f"{directive} {value}")
         for name, value in amendment.environment:
             kept_lines.append(f"env {name}={value}")
+        if amendment.template is not None:
+            kept_lines.append(f"template {amendment.template}")
 
         additions: Iterable[tuple[str, tuple[str, ...]]] = (
             ("bind", amendment.binds),

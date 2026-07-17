@@ -1,7 +1,27 @@
 """CLI argument parsing and help/usage output."""
 
+from pathlib import Path
+
+import pytest
+
 from conftest import run_sandbox
 from libresbx.cli import main, parse_args
+from libresbx.errors import InfrastructureFailure
+
+
+def _microsandbox(home):
+    binary = Path(home) / ".local" / "bin" / "msb"
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.write_text("fixture")
+    binary.chmod(0o755)
+    return binary
+
+
+def _named_template(xdg, name, contents=""):
+    path = Path(xdg) / "libresbx" / "templates" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(contents)
+    return path
 
 
 class TestUsage:
@@ -15,6 +35,8 @@ class TestUsage:
         assert r.returncode == 0
         assert "Options" in r.stdout
         assert "Examples" in r.stdout
+        assert "--template SELECTOR" in r.stdout
+        assert "template SELECTOR" in r.stdout
 
     def test_help_short_flag(self, sandbox_bin):
         r = run_sandbox(["-h"])
@@ -51,6 +73,19 @@ class TestUsage:
         assert options.memory == "2g"
         assert options.environment == (("MODE", "test"),)
         assert command == ("command", "argument with spaces")
+
+    def test_template_accepts_separate_and_equals_forms(self):
+        separate, command = parse_args(["--template", "dev", "command"])
+        equals, _ = parse_args(["--template=ci", "command"])
+
+        assert separate.template == "dev"
+        assert equals.template == "ci"
+        assert command == ("command",)
+
+    def test_template_requires_a_nonempty_selector(self):
+        for arguments in (["--template"], ["--template=", "command"]):
+            with pytest.raises(InfrastructureFailure, match="requires a SELECTOR"):
+                parse_args(arguments)
 
     def test_kvm_dry_run_is_provider_free_and_redacts_environment(
         self, tmp_path, monkeypatch, capsys
@@ -176,3 +211,153 @@ class TestUsage:
         assert f":{config}:ro" in rendered
         assert "MODE=<redacted>" in rendered
         assert "MODE=config" not in rendered
+
+    def test_template_resolution_uses_injected_home_and_xdg_not_ambient(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        injected_home = tmp_path / "runtime home"
+        injected_xdg = tmp_path / "runtime xdg"
+        source = injected_home / "tool file"
+        source.parent.mkdir(parents=True)
+        source.write_text("tool")
+        template = _named_template(
+            injected_xdg,
+            "dev",
+            'COPY "~/tool file" "/opt/tool file"\n',
+        )
+        _microsandbox(injected_home)
+        ambient = tmp_path / "ambient"
+        ambient.mkdir()
+        monkeypatch.setenv("HOME", str(ambient))
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(ambient / "xdg"))
+        monkeypatch.chdir(project)
+
+        result = main(
+            ["--template", "dev", "--dry-run", "echo"],
+            environment={
+                "HOME": str(injected_home),
+                "XDG_CONFIG_HOME": str(injected_xdg),
+            },
+        )
+        rendered = capsys.readouterr().out
+
+        assert result == 0
+        assert str(template) in rendered
+        assert f"COPY '{source}' '/opt/tool file'" in rendered
+        assert str(ambient) not in rendered
+
+    def test_template_resolution_never_falls_back_to_ambient_home(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        template = _named_template(tmp_path / "xdg", "dev")
+        ambient_home = tmp_path / "ambient-home"
+        ambient_home.mkdir()
+        monkeypatch.setenv("HOME", str(ambient_home))
+
+        result = main(
+            ["--template", str(template), "echo"],
+            environment={},
+        )
+
+        assert result == 1
+        assert "HOME is required to resolve" in capsys.readouterr().err
+
+    def test_cli_template_overrides_project_config(self, tmp_path, monkeypatch, capsys):
+        project = tmp_path / "project"
+        project.mkdir()
+        home = tmp_path / "home"
+        xdg = tmp_path / "xdg"
+        config_template = _named_template(xdg, "configured")
+        cli_template = _named_template(xdg, "selected")
+        (project / ".libresbx").write_text("template configured\n")
+        _microsandbox(home)
+        monkeypatch.chdir(project)
+
+        result = main(
+            ["--template=selected", "--dry-run", "echo"],
+            environment={"HOME": str(home), "XDG_CONFIG_HOME": str(xdg)},
+        )
+        rendered = capsys.readouterr().out
+
+        assert result == 0
+        assert "# selector selected" in rendered
+        assert str(cli_template) in rendered
+        assert str(config_template) not in rendered
+
+    def test_save_persists_only_explicit_cli_template(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        config = tmp_path / ".libresbx"
+        config.write_text("# keep\ntemplate configured\n")
+        monkeypatch.chdir(tmp_path)
+
+        assert main(["--save"], environment={}) == 0
+        assert config.read_text() == "# keep\ntemplate configured\n"
+
+        assert main(["--template", "selected", "--save"], environment={}) == 0
+        assert config.read_text() == "# keep\ntemplate selected\n"
+        capsys.readouterr()
+
+    def test_template_with_explicit_or_config_bwrap_fails_before_any_runtime_call(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        calls = []
+
+        def forbidden(*args, **kwargs):
+            calls.append((args, kwargs))
+            raise AssertionError("runtime seam must not be called")
+
+        monkeypatch.setattr("libresbx.cli.resolve_template", forbidden)
+        monkeypatch.setattr("libresbx.cli.discover_microsandbox", forbidden)
+        monkeypatch.setattr("libresbx.cli.RunSession.from_environment", forbidden)
+        monkeypatch.chdir(tmp_path)
+
+        explicit = main(
+            ["--no-kvm", "--template", "missing", "true"],
+            environment={"HOME": str(tmp_path)},
+        )
+        saving = main(
+            ["--no-kvm", "--template", "missing", "--save"],
+            environment={"HOME": str(tmp_path)},
+        )
+        (tmp_path / ".libresbx").write_text("bwrap\ntemplate missing\n")
+        configured = main(["true"], environment={"HOME": str(tmp_path)})
+        captured = capsys.readouterr()
+
+        assert explicit == saving == configured == 1
+        assert captured.err.count("templates require KVM mode") == 3
+        assert calls == []
+
+    def test_invalid_or_conflicting_template_fails_before_discovery(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        home = tmp_path / "home"
+        project = tmp_path / "project"
+        project.mkdir()
+        calls = []
+        monkeypatch.setattr(
+            "libresbx.cli.discover_microsandbox",
+            lambda **kwargs: calls.append(kwargs) or "/usr/bin/msb",
+        )
+        monkeypatch.chdir(project)
+
+        missing = main(
+            ["--template", str(tmp_path / "missing"), "echo"],
+            environment={"HOME": str(home)},
+        )
+        source = tmp_path / "source"
+        source.write_text("data")
+        conflicting = tmp_path / "conflicting"
+        conflicting.write_text(f"COPY {source} {project}\n")
+        overlap = main(
+            ["--template", str(conflicting), "echo"],
+            environment={"HOME": str(home)},
+        )
+        captured = capsys.readouterr()
+
+        assert missing == overlap == 1
+        assert "does not exist" in captured.err
+        assert "overlaps sandbox path" in captured.err
+        assert calls == []

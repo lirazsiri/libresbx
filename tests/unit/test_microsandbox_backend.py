@@ -1,5 +1,6 @@
 """Pure and fake-process coverage for the Microsandbox adapter."""
 
+import hashlib
 import json
 import os
 import subprocess
@@ -7,6 +8,7 @@ import threading
 
 import pytest
 
+from libresbx.environment_templates import ResolvedTemplate, TemplateCopy
 from libresbx.errors import InfrastructureFailure
 from libresbx.microsandbox_backend import (
     CLAUDE_YOLO_FLAG,
@@ -28,6 +30,10 @@ def _plan(tmp_path, command=("python3", "-V"), **kwargs):
         Invocation(command, str(tmp_path)),
         **kwargs,
     )
+
+
+def _template(path, *copies, image=None, digest="1" * 64):
+    return ResolvedTemplate(str(path), image, tuple(copies), digest)
 
 
 def test_plan_maps_live_writes_private_copies_resources_and_network(tmp_path):
@@ -92,6 +98,161 @@ def test_plan_rejects_unpinned_images_and_read_only_overlap(tmp_path):
         _plan(tmp_path, image="node:22")
     with pytest.raises(ValueError, match="overlap"):
         _plan(tmp_path, ro_binds=(str(child),))
+
+
+def test_template_image_and_file_directory_copies_are_exact_create_arguments(
+    tmp_path,
+):
+    source_file = tmp_path.parent / f"{tmp_path.name} file"
+    source_file.write_text("file")
+    source_directory = tmp_path.parent / f"{tmp_path.name} directory"
+    source_directory.mkdir()
+    image = "python@sha256:" + "b" * 64
+    template = _template(
+        tmp_path / "template",
+        TemplateCopy(str(source_file), "/opt/file target", "file"),
+        TemplateCopy(str(source_directory), "/srv/tree", "directory"),
+        image=image,
+    )
+
+    plan = _plan(
+        tmp_path,
+        template=template,
+        template_selector="dev environment",
+    )
+    argv = plan.create_argv("/usr/bin/msb")
+
+    assert plan.template is template
+    assert plan.template_selector == "dev environment"
+    assert plan.image == image
+    assert argv[argv.index("--copy-file") + 1] == (
+        f"{source_file}:/opt/file target"
+    )
+    assert argv[argv.index("--copy-dir") + 1] == f"{source_directory}:/srv/tree"
+    assert argv[-1] == image
+
+
+def test_template_identity_uses_semantic_digest_not_selector_or_source_location(
+    tmp_path,
+):
+    first = _template(
+        tmp_path / "first-template",
+        TemplateCopy("/host/first", "/opt/tool", "file"),
+        digest="a" * 64,
+    )
+    equivalent = _template(
+        tmp_path / "second-template",
+        TemplateCopy("/different/source", "/opt/tool", "file"),
+        digest="a" * 64,
+    )
+    mutated = _template(
+        tmp_path / "first-template",
+        TemplateCopy("/host/first", "/opt/tool", "file"),
+        digest="b" * 64,
+    )
+
+    first_plan = _plan(tmp_path, template=first, template_selector="first")
+    equivalent_plan = _plan(
+        tmp_path, template=equivalent, template_selector="second"
+    )
+    mutated_plan = _plan(tmp_path, template=mutated, template_selector="first")
+
+    assert first_plan.identity == equivalent_plan.identity
+    assert first_plan.sandbox_name == equivalent_plan.sandbox_name
+    assert first_plan.identity != mutated_plan.identity
+
+
+def test_no_template_identity_preserves_the_pre_template_document(tmp_path):
+    plan = _plan(tmp_path)
+    identity_document = {
+        "cwd": str(tmp_path),
+        "image": DEFAULT_IMAGE,
+        "network": True,
+        "cpus": None,
+        "memory": None,
+        "agent": None,
+        "projections": [
+            {
+                "source": str(tmp_path),
+                "destination": str(tmp_path),
+                "mode": "read-write",
+                "directory": True,
+            }
+        ],
+        "hidden_paths": (),
+        "secrets": [],
+    }
+    encoded = json.dumps(
+        identity_document, sort_keys=True, separators=(",", ":")
+    ).encode()
+
+    assert plan.template is None
+    assert plan.template_selector is None
+    assert plan.identity == hashlib.sha256(encoded).hexdigest()
+
+
+def test_template_destinations_reject_cwd_user_hidden_and_internal_overlaps(
+    tmp_path,
+):
+    shared = tmp_path.parent / f"{tmp_path.name}-shared"
+    shared.mkdir()
+    hidden = tmp_path / ".libresbx"
+    hidden.write_text("fixture")
+
+    with pytest.raises(ValueError, match="template destination overlaps sandbox path"):
+        _plan(
+            tmp_path,
+            template=_template(
+                tmp_path / "template",
+                TemplateCopy("/host/source", str(tmp_path / "child"), "file"),
+            ),
+        )
+    with pytest.raises(ValueError, match="template destination overlaps sandbox path"):
+        _plan(
+            tmp_path,
+            ro_binds=(str(shared),),
+            template=_template(
+                tmp_path / "template",
+                TemplateCopy("/host/source", str(shared / "child"), "file"),
+            ),
+        )
+    with pytest.raises(ValueError, match="overlaps hidden path"):
+        _plan(
+            tmp_path,
+            hidden_paths=(str(hidden),),
+            template=_template(
+                tmp_path / "template",
+                TemplateCopy("/host/source", str(hidden), "file"),
+            ),
+        )
+    with pytest.raises(ValueError, match="template destinations overlap"):
+        _plan(
+            tmp_path,
+            template=_template(
+                tmp_path / "template",
+                TemplateCopy("/host/one", "/opt", "directory"),
+                TemplateCopy("/host/two", "/opt/child", "file"),
+            ),
+        )
+
+
+def test_template_destination_rejects_agent_auth_overlap(tmp_path):
+    home = tmp_path / "home"
+    auth = home / ".codex" / "auth.json"
+    auth.parent.mkdir(parents=True)
+    auth.write_text("fixture")
+    template = _template(
+        tmp_path / "template",
+        TemplateCopy("/host/auth", "/root/.codex", "directory"),
+    )
+
+    with pytest.raises(ValueError, match="template destination overlaps sandbox path"):
+        _plan(
+            tmp_path,
+            command=("codex",),
+            host_environment={"HOME": str(home)},
+            template=template,
+        )
 
 
 def test_agent_plan_requires_network_and_uses_host_side_secret_reference(tmp_path):
@@ -201,6 +362,38 @@ def test_dry_run_uses_comment_labels_and_blank_lines_between_commands(tmp_path):
         "# execute",
     ]
     assert all(len(block.splitlines()) == 2 for block in blocks)
+
+
+def test_template_dry_run_quotes_diagnostics_and_precedes_exact_create_args(tmp_path):
+    source = tmp_path.parent / f"{tmp_path.name} source file"
+    source.write_text("data")
+    template_path = tmp_path.parent / f"{tmp_path.name} template file"
+    image = "python@sha256:" + "c" * 64
+    template = _template(
+        template_path,
+        TemplateCopy(str(source), "/opt/tool file", "file"),
+        image=image,
+        digest="d" * 64,
+    )
+    plan = _plan(
+        tmp_path,
+        template=template,
+        template_selector="dev environment",
+    )
+
+    rendered = format_dry_run(plan, "/usr/bin/msb")
+    blocks = rendered.split("\n\n")
+
+    assert blocks[0].splitlines() == [
+        "# environment-template",
+        "# selector 'dev environment'",
+        f"# resolved-file '{template_path}'",
+        f"# digest {'d' * 64}",
+        f"# effective-image {image}",
+        f"COPY '{source}' '/opt/tool file'",
+    ]
+    assert blocks[1].startswith("# create-if-missing\n")
+    assert f"--copy-file '{source}:/opt/tool file'" in blocks[1]
 
 
 def test_discovery_checks_only_conventional_absolute_paths(tmp_path):
