@@ -80,7 +80,10 @@ def test_provider_command_inspects_then_executes_with_inherited_io():
         "echo",
         "hi",
     )
-    assert "capture_output" not in calls[1][1]
+    assert calls[1][1] == {
+        "env": {"TOKEN": "value"},
+        "check": False,
+    }
     assert outcome.exit_code == 23
 
 
@@ -104,6 +107,57 @@ def test_debug_provider_command_starts_stopped_target_before_exact_argv():
         ("/opt/msb", "--debug", "inspect", "--format", "json", "box"),
         ("/opt/msb", "--debug", "start", "--quiet", "box"),
         ("/opt/msb", "--debug", "exec", "--no-tty", "box", "--", "true"),
+    ]
+
+
+def test_provider_exec_nonzero_inspect_fails_before_start_or_exec():
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        return subprocess.CompletedProcess(argv, 7, "", "sandbox not found")
+
+    with pytest.raises(
+        InfrastructureFailure,
+        match="Could not inspect sandbox: sandbox not found",
+    ):
+        execute_provider_command(
+            ("exec", "--no-tty", "missing", "--", "true"),
+            executable="/opt/msb",
+            inspect_target="missing",
+            environment={},
+            dependencies=MicrosandboxDependencies(run=run),
+        )
+
+    assert [call[0] for call in calls] == [
+        ("/opt/msb", "inspect", "--format", "json", "missing")
+    ]
+
+
+def test_provider_exec_nonzero_start_fails_before_workload():
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        if "inspect" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"status":"Stopped"}', "")
+        return subprocess.CompletedProcess(argv, 9, "", "")
+
+    with pytest.raises(
+        InfrastructureFailure,
+        match="Could not start sandbox; Microsandbox exited with status 9",
+    ):
+        execute_provider_command(
+            ("exec", "--no-tty", "box", "--", "true"),
+            executable="/opt/msb",
+            inspect_target="box",
+            environment={},
+            dependencies=MicrosandboxDependencies(run=run),
+        )
+
+    assert [call[0] for call in calls] == [
+        ("/opt/msb", "inspect", "--format", "json", "box"),
+        ("/opt/msb", "start", "--quiet", "box"),
     ]
 
 

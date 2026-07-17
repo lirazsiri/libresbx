@@ -157,6 +157,31 @@ def test_compatibility_lifecycle_exec_starts_stopped_target(tmp_path):
     assert "capture_output" not in calls[-1][1]
 
 
+def test_compatibility_version_preserves_nonzero_provider_exit(tmp_path):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        return subprocess.CompletedProcess(argv, 37, "", "")
+
+    result = main(
+        ["version"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    assert result == 37
+    assert calls == [
+        (
+            (str(binary), "--version"),
+            {"env": {"HOME": str(home)}, "check": False},
+        )
+    ]
+
+
 def test_compatibility_local_error_never_discovers_or_calls_provider(
     tmp_path, monkeypatch, capsys
 ):
@@ -185,6 +210,9 @@ def test_compatibility_local_error_never_discovers_or_calls_provider(
         ["run", "--detach", "codex"],
         ["ls", "--all"],
         ["exec", "--detach", "box", "true"],
+        ["exec", "--privileged", "box", "true"],
+        ["exec", "--env-file", "vars.env", "box", "true"],
+        ["exec", "-itx", "box", "true"],
         ["stop", "--all"],
         ["rm", "--all", "--force"],
         ["cp", "--follow-link", "local", "box:/x"],
@@ -212,6 +240,32 @@ def test_unsupported_compatibility_options_never_reach_provider(
     error = capsys.readouterr().err
     assert "translation-only" in error
     assert "supported syntax:" in error
+
+
+@pytest.mark.parametrize(
+    "environment_value",
+    ["BAD-NAME=value", "=value", "BAD-NAME", "1BAD"],
+)
+def test_malformed_exec_environment_names_never_reach_provider(
+    environment_value, tmp_path, monkeypatch, capsys
+):
+    called = []
+    monkeypatch.setattr(
+        "libresbx.cli.discover_microsandbox",
+        lambda **_kwargs: called.append("discover"),
+    )
+
+    result = main(
+        ["exec", "--env", environment_value, "box", "true"],
+        environment={"HOME": str(tmp_path)},
+        microsandbox_dependencies=MicrosandboxDependencies(
+            run=lambda *_args, **_kwargs: called.append("run")
+        ),
+    )
+
+    assert result == 1
+    assert called == []
+    assert "invalid exec environment name" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
