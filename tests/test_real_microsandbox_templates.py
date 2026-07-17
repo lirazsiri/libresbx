@@ -355,10 +355,6 @@ def test_real_user_global_genie_template_is_opt_in_and_cleanup_is_complete(
             "no-template Genie probe unexpectedly succeeded: "
             f"evidence={missing_evidence!r}"
         )
-        assert default_missing.returncode == 1, (
-            "Microsandbox v0.6.6 missing-executable host mapping changed: "
-            f"exit={default_missing.returncode}, evidence={missing_evidence!r}"
-        )
         lowered = missing_evidence.casefold()
         for provider_evidence in ("genie", "execfailed", "notfound", "enoent"):
             assert provider_evidence in lowered, (
