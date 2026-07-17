@@ -342,17 +342,9 @@ class ConfigStore:
 
 
 def encode_project_path(path: str) -> str:
-    """Encode one absolute project path as a single filesystem-safe component."""
+    """Encode a project path as one readable Claude-style component."""
 
-    raw = os.fsencode(path)
-    safe = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-"
-    parts: list[str] = []
-    for byte in raw:
-        if byte in safe and byte != ord("%"):
-            parts.append(chr(byte))
-        else:
-            parts.append(f"%{byte:02X}")
-    return "".join(parts)
+    return path.replace("/", "-").replace(".", "-")
 
 
 def _merge_documents(base: ConfigDocument, override: ConfigDocument) -> ConfigDocument:

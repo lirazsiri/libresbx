@@ -26,6 +26,8 @@ def test_paths_live_under_flat_host_config_store(tmp_path):
     encoded = encode_project_path(str(project.resolve()))
 
     assert "/" not in encoded
+    assert "%" not in encoded
+    assert encoded.endswith("-workspace-repo")
     assert store.root == str(tmp_path / "xdg" / "libresbx")
     assert store.global_path == str(tmp_path / "xdg" / "libresbx" / "config")
     assert store.project_dir == str(
