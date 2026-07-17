@@ -21,6 +21,8 @@ DEFAULT_IMAGE = (
 EMPTY_MASK_FILE = os.path.join(os.path.dirname(__file__), "_empty")
 CODEX_PACKAGE = "@openai/codex@0.144.5"
 CLAUDE_PACKAGE = "@anthropic-ai/claude-code@2.1.211"
+CODEX_YOLO_FLAG = "--dangerously-bypass-approvals-and-sandbox"
+CLAUDE_YOLO_FLAG = "--dangerously-skip-permissions"
 _IDENTITY_LABEL = "bww.identity"
 _MANAGED_LABEL = "bww.managed"
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
@@ -130,6 +132,7 @@ class MicrosandboxPlan:
         memory_size = _parse_memory(memory)
         forwarded = _validate_environment(environment)
         agent = _agent_kind(invocation.argv[0])
+        normalized_argv = _agent_yolo_argv(invocation.argv, agent)
         if agent is not None and not network:
             raise ValueError(
                 f"{agent} requires network access for authentication and model access"
@@ -186,7 +189,7 @@ class MicrosandboxPlan:
         project = project.strip("-")[:32] or "project"
 
         return cls(
-            invocation=Invocation(invocation.argv, canonical_cwd),
+            invocation=Invocation(normalized_argv, canonical_cwd),
             sandbox_name=f"bww-{project}-{identity[:12]}",
             identity=identity,
             image=image,
@@ -523,6 +526,30 @@ def _agent_kind(command: str) -> str | None:
         return "codex"
     if executable == "claude":
         return "claude"
+    return None
+
+
+def _agent_yolo_argv(argv: Sequence[str], agent: str | None) -> tuple[str, ...]:
+    if agent == "codex":
+        if CODEX_YOLO_FLAG in argv:
+            return tuple(argv)
+        return (argv[0], CODEX_YOLO_FLAG, *argv[1:])
+    if agent == "claude":
+        if (
+            CLAUDE_YOLO_FLAG in argv
+            or _claude_permission_mode(argv) == "bypassPermissions"
+        ):
+            return tuple(argv)
+        return (argv[0], CLAUDE_YOLO_FLAG, *argv[1:])
+    return tuple(argv)
+
+
+def _claude_permission_mode(argv: Sequence[str]) -> str | None:
+    for index, argument in enumerate(argv):
+        if argument.startswith("--permission-mode="):
+            return argument.split("=", 1)[1]
+        if argument == "--permission-mode" and index + 1 < len(argv):
+            return argv[index + 1]
     return None
 
 

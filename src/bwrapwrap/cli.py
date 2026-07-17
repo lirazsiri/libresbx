@@ -42,7 +42,7 @@ from .runner import RunResult, RunSession, RunSessionDependencies
 HELP_TEXT = """\
 Usage: bww [OPTIONS] <command> [args...]
 
-Run a command in bubblewrap (the default) or a Microsandbox microVM (--kvm).
+Run a command in a Microsandbox microVM (the default) or bubblewrap (--no-kvm).
 
 The selected backend isolates the process. Bubblewrap blocks network access by
 default; Microsandbox follows msb's default public-egress policy unless
@@ -55,8 +55,8 @@ Shared config (.credentials.json, settings.json, CLAUDE.md, statsig, and
 skills/) is bound read-only. Other projects' sessions are never exposed.
 
 Options:
-  --kvm             Use the open-source Microsandbox microVM backend
-  --bwrap           Explicitly use bubblewrap (the default)
+  --kvm             Explicitly use the open-source Microsandbox microVM backend
+  --no-kvm          Use bubblewrap instead of the default KVM backend
   --net, --no-net    Allow/block network access (KVM default: allowed;
                      bwrap default: blocked)
   --ptrace, --no-ptrace
@@ -86,10 +86,10 @@ Config file:
   The .bwrapwrap contents are hidden inside both backends.
 
 Examples:
-  bww python3 script.py          # isolated, no network
-  bww --net claude               # claude with this project session writable
-  bww --bind /data python3 app.py  # with /data read-write
-  bww --kvm codex               # persistent hardware-isolated agent VM
+  bww codex                     # persistent hardware-isolated agent VM
+  bww claude                    # persistent hardware-isolated agent VM
+  bww --no-kvm python3 script.py  # bwrap isolation with no network
+  bww --no-kvm --net claude       # bwrap with this project session writable
 """
 
 
@@ -134,10 +134,10 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
         argument = rest.pop(0)
         if argument in ("--help", "-h"):
             raise _HelpRequested
-        if argument in {"--kvm", "--bwrap"}:
-            selected = argument[2:]
+        if argument in {"--kvm", "--no-kvm"}:
+            selected = "kvm" if argument == "--kvm" else "bwrap"
             if backend is not None and backend != selected:
-                raise InfrastructureFailure("--kvm and --bwrap are mutually exclusive")
+                raise InfrastructureFailure("--kvm and --no-kvm are mutually exclusive")
             backend = selected
         elif argument == "--net":
             net = True
@@ -335,7 +335,7 @@ def _run_microsandbox(
 ) -> int:
     if options.ptrace is not None:
         raise InfrastructureFailure(
-            "--ptrace/--no-ptrace apply only to --bwrap.",
+            "--ptrace/--no-ptrace apply only when KVM is disabled.",
             stream=OutputStream.STDERR,
         )
     try:
@@ -403,7 +403,7 @@ def main(
         if options.save:
             if options.kvm is True and options.ptrace is not None:
                 raise InfrastructureFailure(
-                    "--ptrace/--no-ptrace apply only to --bwrap.",
+                    "--ptrace/--no-ptrace apply only when KVM is disabled.",
                     stream=OutputStream.STDERR,
                 )
             path = store.amend(
@@ -432,9 +432,7 @@ def main(
 
         invocation = Invocation(command, cwd)
         document = store.load()
-        use_kvm = (
-            options.kvm if options.kvm is not None else document.backend == "kvm"
-        )
+        use_kvm = options.kvm if options.kvm is not None else document.backend != "bwrap"
         if use_kvm:
             return _run_microsandbox(
                 invocation,

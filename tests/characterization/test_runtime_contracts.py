@@ -85,7 +85,7 @@ def test_dry_run_previews_unbound_command_staging_without_acquiring_it(tmp_path)
     before = _directory_clock(staging_parent)
 
     result = run_sandbox(
-        ["--dry-run", str(source), "argument with spaces", ""],
+        ["--no-kvm", "--dry-run", str(source), "argument with spaces", ""],
         cwd=str(cwd),
         env={
             "HOME": str(home),
@@ -121,7 +121,7 @@ def test_execution_stages_exact_tokens_and_cleans_after_bwrap_returns(tmp_path):
     before = _directory_clock(staging_parent)
 
     result = run_sandbox(
-        [str(source), "argument with spaces", ""],
+        ["--no-kvm", str(source), "argument with spaces", ""],
         cwd=str(cwd),
         env={
             "HOME": str(home),
@@ -181,7 +181,7 @@ def test_direct_claude_projection_is_complete_ordered_and_session_scoped(tmp_pat
         (claude / name).write_text(f"{name}\n")
 
     result = run_sandbox(
-        ["claude", "--resume", "session with spaces"],
+        ["--no-kvm", "claude", "--resume", "session with spaces"],
         cwd=str(cwd),
         env={
             "HOME": str(home),
@@ -231,7 +231,7 @@ def test_direct_claude_omits_every_supported_projection_that_is_missing(tmp_path
     _recording_bwrap(cargo / "bin" / "bwrap")
 
     result = run_sandbox(
-        ["claude"],
+        ["--no-kvm", "claude"],
         cwd=str(cwd),
         env={
             "HOME": str(home),
@@ -281,7 +281,7 @@ def test_direct_claude_with_absent_state_root_projects_no_claude_paths(tmp_path)
     _recording_bwrap(cargo / "bin" / "bwrap")
 
     result = run_sandbox(
-        ["claude"],
+        ["--no-kvm", "claude"],
         cwd=str(cwd),
         env={
             "HOME": str(home),
@@ -350,7 +350,7 @@ def test_cli_and_config_projections_preserve_order_duplicates_and_conflicts(tmp_
 
     result = run_sandbox(
         [
-            "--no-net", "--no-ptrace",
+            "--no-kvm", "--no-net", "--no-ptrace",
             "--bind", str(paths["cli-rw"]),
             "--bind", str(paths["shared-rw"]),
             "--bind", str(paths["rw-ro-conflict"]),
@@ -426,7 +426,7 @@ def test_cli_and_config_projections_preserve_order_duplicates_and_conflicts(tmp_
         ),
         (
             "bad-config-directive",
-            ["--dry-run", "echo", "ok"],
+            ["--no-kvm", "--dry-run", "echo", "ok"],
             "bogus /tmp\n",
             "",
             "{config}:1: unknown directive 'bogus'\n",
@@ -440,7 +440,7 @@ def test_cli_and_config_projections_preserve_order_duplicates_and_conflicts(tmp_
         ),
         (
             "unresolvable-command",
-            ["definitely-not-an-executable-command"],
+            ["--no-kvm", "definitely-not-an-executable-command"],
             None,
             "Error: 'definitely-not-an-executable-command' is not an executable command or file.\n",
             "",

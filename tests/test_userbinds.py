@@ -6,7 +6,7 @@ from conftest import run_sandbox
 
 
 def dry_run(args, cwd=None):
-    r = run_sandbox(["--dry-run"] + args, cwd=cwd)
+    r = run_sandbox(["--no-kvm", "--dry-run"] + args, cwd=cwd)
     assert r.returncode == 0, f"dry-run failed: {r.stderr}"
     return r.stdout
 
@@ -46,7 +46,7 @@ class TestCliBindFlags:
         assert f"--ro-bind {d2} {d2}" in out
 
     def test_bind_missing_arg(self, tmp_cwd):
-        r = run_sandbox(["--dry-run", "--bind"], cwd=tmp_cwd)
+        r = run_sandbox(["--no-kvm", "--dry-run", "--bind"], cwd=tmp_cwd)
         assert r.returncode != 0
 
     def test_bind_nonexistent_path_skipped(self, tmp_cwd):
@@ -56,11 +56,11 @@ class TestCliBindFlags:
 
 
 class TestConfigFile:
-    def test_cli_bwrap_overrides_kvm_default_and_ignores_kvm_resources(self, tmp_cwd):
+    def test_cli_no_kvm_overrides_kvm_config_and_ignores_kvm_resources(self, tmp_cwd):
         with open(os.path.join(tmp_cwd, ".bwrapwrap"), "w") as config:
             config.write("kvm\ncpus 4\nmemory 8G\nenv MODE=kvm\n")
 
-        out = dry_run(["--bwrap", "echo", "hi"], cwd=tmp_cwd)
+        out = dry_run(["echo", "hi"], cwd=tmp_cwd)
 
         assert "bwrap" in out
         assert "--unshare-net" in out
@@ -92,7 +92,7 @@ class TestConfigFile:
     def test_config_bad_directive(self, tmp_cwd):
         with open(os.path.join(tmp_cwd, ".bwrapwrap"), "w") as f:
             f.write("bogus /tmp\n")
-        r = run_sandbox(["--dry-run", "echo", "hi"], cwd=tmp_cwd)
+        r = run_sandbox(["--no-kvm", "--dry-run", "echo", "hi"], cwd=tmp_cwd)
         assert r.returncode != 0
 
     def test_config_relative_path(self, tmp_cwd):

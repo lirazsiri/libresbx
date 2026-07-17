@@ -34,12 +34,25 @@ def _dependencies(tmp_path, outcome):
 
 def test_cli_returns_normal_workload_exit_code(tmp_path):
     result = main(
-        ["true"],
+        ["--no-kvm", "true"],
         environment={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
         dependencies=_dependencies(tmp_path, CommandOutcome(exit_code=23)),
     )
 
     assert result == 23
+
+
+def test_config_bwrap_selects_bubblewrap_backend(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".bwrapwrap").write_text("bwrap\n")
+
+    result = main(
+        ["true"],
+        environment={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
+        dependencies=_dependencies(tmp_path, CommandOutcome(exit_code=17)),
+    )
+
+    assert result == 17
 
 
 def test_cli_replays_workload_signal_instead_of_flattening_it(monkeypatch, tmp_path):
@@ -48,7 +61,7 @@ def test_cli_replays_workload_signal_instead_of_flattening_it(monkeypatch, tmp_p
     monkeypatch.setattr("bwrapwrap.cli.os.kill", lambda *args: calls.append(args))
 
     result = main(
-        ["true"],
+        ["--no-kvm", "true"],
         environment={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
         dependencies=_dependencies(tmp_path, CommandOutcome(signal=15)),
     )

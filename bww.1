@@ -6,10 +6,11 @@ bww \- run a command with bubblewrap or a Microsandbox microVM
 [\fIOPTIONS\fR] \fIcommand\fR [\fIargs\fR...]
 .SH DESCRIPTION
 .B bww
-uses bubblewrap by default. The explicit
+uses the open-source Microsandbox runtime by default. The
 .B \-\-kvm
-option uses the open-source Microsandbox runtime to run the workload in a
-persistent hardware-isolated microVM. A backend failure is fatal; there is no
+option makes that selection explicit. The
+.B \-\-no\-kvm
+option uses bubblewrap instead. A backend failure is fatal; there is no
 fallback to the other backend or to direct host execution.
 .PP
 Bubblewrap exposes a read-only filesystem except for the current directory and
@@ -25,10 +26,10 @@ is supplied.
 .SH OPTIONS
 .TP
 .B \-\-kvm
-Use the Microsandbox microVM backend.
+Explicitly use the Microsandbox microVM backend.
 .TP
-.B \-\-bwrap
-Explicitly use bubblewrap, which is the default.
+.B \-\-no\-kvm
+Use bubblewrap instead of KVM.
 .TP
 .BR \-\-net ", " \-\-no\-net
 Allow public network access or deny all network access. Bubblewrap denies
@@ -99,9 +100,14 @@ pinned packages inside the persistent guest:
 .fi
 .PP
 Codex and Claude use separate persistent VMs. Without a matching API key, bww
-mounts only the agent's existing host subscription credential file into its
-guest. The narrow mount is live so OAuth token rotation remains synchronized,
-but its bearer credential is readable and writable by code in that agent VM.
+launches Codex with
+.B \-\-dangerously\-bypass\-approvals\-and\-sandbox
+and Claude with
+.B \-\-dangerously\-skip\-permissions
+inside the Microsandbox boundary. Without a matching API key, bww mounts only
+the agent's existing host subscription credential file into its guest. The
+narrow mount is live so OAuth token rotation remains synchronized, but its
+bearer credential is readable and writable by code in that agent VM.
 .PP
 When the matching
 .B OPENAI_API_KEY
@@ -179,15 +185,16 @@ Project session data is writable; selected shared configuration is read-only.
 .SH EXAMPLES
 .nf
 bww python3 script.py
-bww \-\-kvm codex
-bww \-\-kvm claude
-bww \-\-kvm \-\-bind /data/output \-\-ro\-bind /data/reference make
-bww \-\-kvm \-\-cpus 4 \-\-memory 8G codex
+bww codex
+bww claude
+bww \-\-no\-kvm python3 script.py
+bww \-\-bind /data/output \-\-ro\-bind /data/reference make
+bww \-\-cpus 4 \-\-memory 8G codex
 .fi
 .SH DEPENDENCIES
-The default backend requires bubblewrap. KVM mode requires the open-source
-Microsandbox
+The default backend requires the open-source Microsandbox
 .B msb
-CLI and KVM access.
+CLI and KVM access. Bubblewrap is required only for
+.BR \-\-no\-kvm .
 .SH AUTHORS
 Liraz Siri <liraz@liraz.org>

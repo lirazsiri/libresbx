@@ -1,23 +1,23 @@
 # bwrapwrap
 
-`bww` runs commands through one of two explicit isolation backends:
+`bww` runs commands through one of two isolation backends:
 
-- bubblewrap (`bwrap`), the compatible default; or
-- [Microsandbox](https://github.com/superradcompany/microsandbox), selected
-  with `--kvm` for a persistent, hardware-isolated microVM.
+- [Microsandbox](https://github.com/superradcompany/microsandbox), the
+  default persistent, hardware-isolated microVM backend; or
+- bubblewrap (`bwrap`), selected with `--no-kvm`.
 
 There is no fallback. If the requested backend is unavailable or fails, `bww`
 does not run the command through the other backend or directly on the host.
 
 ## Prerequisites
 
-Install bubblewrap for the default backend:
+Install bubblewrap only if you plan to run with `--no-kvm`:
 
 ```bash
 sudo apt install bubblewrap
 ```
 
-KVM mode is tested with the open-source Microsandbox CLI v0.6.6 on Linux
+The default KVM mode is tested with the open-source Microsandbox CLI v0.6.6 on Linux
 x86-64. Its official installer is rootless and verifies the release bundle:
 
 ```bash
@@ -48,8 +48,8 @@ bww [OPTIONS] <command> [args...]
 
 | Flag | Description |
 |------|-------------|
-| `--kvm` | Use Microsandbox hardware isolation |
-| `--bwrap` | Explicitly use bubblewrap, which is the default |
+| `--kvm` | Explicitly use Microsandbox hardware isolation |
+| `--no-kvm` | Use bubblewrap instead of KVM |
 | `--net` | Allow public network access |
 | `--no-net` | Block network access |
 | `--ptrace`, `--no-ptrace` | Allow or deny ptrace in bwrap mode |
@@ -90,24 +90,24 @@ key broker or subscription credential mount for agent authentication.
 ### Examples
 
 ```bash
-# Existing bwrap behavior: isolated with no network.
-bww python3 script.py
-
 # Persistent Microsandbox VM for coding agents.
-bww --kvm codex
-bww --kvm claude
+bww codex
+bww claude
+
+# Existing bwrap behavior: isolated with no network.
+bww --no-kvm python3 script.py
 
 # Exact arbitrary argv and an explicit environment value.
-bww --kvm --env NODE_ENV=test npm test -- --runInBand
+bww --env NODE_ENV=test npm test -- --runInBand
 
 # Live output plus a private initial input copy.
-bww --kvm --bind /data/output --ro-bind /data/reference make
+bww --bind /data/output --ro-bind /data/reference make
 
 # Select VM resources.
-bww --kvm --cpus 4 --memory 8G codex
+bww --cpus 4 --memory 8G codex
 
 # Preview without starting Microsandbox; values are redacted.
-bww --kvm --dry-run --env TOKEN=secret command arg
+bww --dry-run --env TOKEN=secret command arg
 ```
 
 ## KVM image, agents, and first-run behavior
@@ -128,7 +128,10 @@ persistent guest if its pinned version is absent:
 - `@anthropic-ai/claude-code@2.1.211`
 
 Later launches verify and reuse the installed version. Each agent gets a
-separate persistent VM. If no matching API key is available, the host's
+separate persistent VM. Codex is launched with
+`--dangerously-bypass-approvals-and-sandbox`; Claude is launched with
+`--dangerously-skip-permissions`. Those defaults rely on Microsandbox as the
+outer isolation boundary. If no matching API key is available, the host's
 existing `~/.codex/auth.json` or `~/.claude/.credentials.json` is mounted as a
 single live file at the matching guest path. OAuth providers rotate refresh
 tokens, so writes must propagate back to the host for the host and persistent

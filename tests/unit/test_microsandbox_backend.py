@@ -8,6 +8,8 @@ import pytest
 
 from bwrapwrap.errors import InfrastructureFailure
 from bwrapwrap.microsandbox_backend import (
+    CLAUDE_YOLO_FLAG,
+    CODEX_YOLO_FLAG,
     CODEX_PACKAGE,
     DEFAULT_IMAGE,
     MicrosandboxDependencies,
@@ -104,6 +106,21 @@ def test_agent_plan_requires_network_and_uses_host_side_secret_reference(tmp_pat
     assert plan.secrets == (("OPENAI_API_KEY", "api.openai.com"),)
     assert "OPENAI_API_KEY@api.openai.com" in rendered
     assert "must-not-appear" not in rendered
+
+
+def test_agent_commands_default_to_yolo_mode_without_duplicates(tmp_path):
+    codex = _plan(tmp_path, command=("codex", "implement this"))
+    codex_explicit = _plan(tmp_path, command=("codex", CODEX_YOLO_FLAG, "status"))
+    claude = _plan(tmp_path, command=("claude", "--resume", "abc"))
+    claude_explicit = _plan(
+        tmp_path,
+        command=("claude", "--permission-mode", "bypassPermissions"),
+    )
+
+    assert codex.invocation.argv == ("codex", CODEX_YOLO_FLAG, "implement this")
+    assert codex_explicit.invocation.argv.count(CODEX_YOLO_FLAG) == 1
+    assert claude.invocation.argv == ("claude", CLAUDE_YOLO_FLAG, "--resume", "abc")
+    assert CLAUDE_YOLO_FLAG not in claude_explicit.invocation.argv
 
 
 def test_subscription_auth_is_narrowly_shared_with_agent_specific_vm(tmp_path):

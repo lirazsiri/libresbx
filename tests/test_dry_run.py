@@ -7,7 +7,7 @@ from conftest import run_sandbox
 
 
 def dry_run(args, cwd=None):
-    r = run_sandbox(["--dry-run"] + args, cwd=cwd)
+    r = run_sandbox(["--no-kvm", "--dry-run"] + args, cwd=cwd)
     assert r.returncode == 0, f"dry-run failed: {r.stderr}"
     return r.stdout
 

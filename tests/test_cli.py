@@ -69,6 +69,22 @@ class TestUsage:
         assert "TOKEN=<redacted>" in captured.out
         assert "secret" not in captured.out
 
+    def test_kvm_is_default_backend(self, tmp_path, monkeypatch, capsys):
+        binary = tmp_path / ".local" / "bin" / "msb"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("fixture")
+        binary.chmod(0o755)
+
+        result = main(
+            ["--dry-run", "echo", "hello"],
+            environment={"HOME": str(tmp_path)},
+        )
+        captured = capsys.readouterr()
+
+        assert result == 0
+        assert "create-if-missing:" in captured.out
+        assert "execute:" in captured.out
+
     def test_kvm_no_net_overrides_microsandbox_default(
         self, tmp_path, monkeypatch, capsys
     ):

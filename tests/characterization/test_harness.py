@@ -82,6 +82,7 @@ raise SystemExit(int(os.environ["BWW_EXIT"]))
 
     result = run_sandbox(
         [
+            "--no-kvm",
             "--bind",
             str(rw),
             "--bind",
@@ -143,7 +144,7 @@ def test_environment_is_captured_for_each_invocation(tmp_path):
     for home in homes:
         home.mkdir()
         result = run_sandbox(
-            ["--dry-run", "echo", "ok"],
+            ["--no-kvm", "--dry-run", "echo", "ok"],
             cwd=str(cwd),
             env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
         )
