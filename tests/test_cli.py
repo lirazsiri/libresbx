@@ -67,8 +67,8 @@ class TestUsage:
         captured = capsys.readouterr()
 
         assert result == 0
-        assert "create-if-missing:" in captured.out
-        assert "execute:" in captured.out
+        assert "# create-if-missing\n" in captured.out
+        assert "# execute\n" in captured.out
         assert "--no-net" not in captured.out
         assert "TOKEN=<redacted>" in captured.out
         assert "secret" not in captured.out
@@ -86,8 +86,8 @@ class TestUsage:
         captured = capsys.readouterr()
 
         assert result == 0
-        assert "create-if-missing:" in captured.out
-        assert "execute:" in captured.out
+        assert "# create-if-missing\n" in captured.out
+        assert "# execute\n" in captured.out
 
     def test_kvm_no_net_overrides_microsandbox_default(
         self, tmp_path, monkeypatch, capsys
@@ -169,7 +169,7 @@ class TestUsage:
         rendered = capsys.readouterr().out
 
         assert result == 0
-        assert "create-if-missing:" in rendered
+        assert "# create-if-missing\n" in rendered
         assert "--cpus 3" in rendered
         assert "--memory 2G" in rendered
         assert f"--mount-dir {writable}:{writable}" in rendered

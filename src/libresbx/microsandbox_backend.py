@@ -531,11 +531,13 @@ def discover_microsandbox(
 def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
     """Render create/bootstrap/exec intent without exposing environment values."""
 
-    lines = [f"create-if-missing: {shlex.join(plan.create_argv(executable))}"]
+    blocks = [
+        "# create-if-missing\n" + shlex.join(plan.create_argv(executable))
+    ]
     if plan.agent is not None:
         package = CODEX_PACKAGE if plan.agent == "codex" else CLAUDE_PACKAGE
-        lines.append(
-            "bootstrap-if-needed: "
+        blocks.append(
+            "# bootstrap-if-needed\n"
             + shlex.join(
                 (
                     executable,
@@ -554,8 +556,8 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
         if argument == "--env":
             name = redacted[index + 1].split("=", 1)[0]
             redacted[index + 1] = f"{name}=<redacted>"
-    lines.append(f"execute: {shlex.join(redacted)}")
-    return "\n".join(lines)
+    blocks.append("# execute\n" + shlex.join(redacted))
+    return "\n\n".join(blocks)
 
 
 def _parse_cpus(value: str | None) -> int | None:

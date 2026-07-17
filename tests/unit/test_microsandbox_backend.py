@@ -189,6 +189,20 @@ def test_dry_run_redacts_environment_values(tmp_path):
     assert "very-secret" not in rendered
 
 
+def test_dry_run_uses_comment_labels_and_blank_lines_between_commands(tmp_path):
+    plan = _plan(tmp_path, command=("codex",))
+
+    rendered = format_dry_run(plan, "/usr/bin/msb")
+    blocks = rendered.split("\n\n")
+
+    assert [block.splitlines()[0] for block in blocks] == [
+        "# create-if-missing",
+        "# bootstrap-if-needed",
+        "# execute",
+    ]
+    assert all(len(block.splitlines()) == 2 for block in blocks)
+
+
 def test_discovery_checks_only_conventional_absolute_paths(tmp_path):
     observed = []
     expected = str(tmp_path / ".local" / "bin" / "msb")
