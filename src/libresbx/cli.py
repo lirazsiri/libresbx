@@ -370,6 +370,7 @@ def _run_microsandbox(
         plan,
         executable=executable,
         host_environment=runtime_environment,
+        progress=lambda message: print(message, file=sys.stderr, flush=True),
         dependencies=dependencies,
     )
     try:

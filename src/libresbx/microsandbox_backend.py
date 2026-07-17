@@ -282,6 +282,7 @@ class MicrosandboxSession:
         *,
         executable: str,
         host_environment: Mapping[str, str],
+        progress: Callable[[str], None] | None = None,
         dependencies: MicrosandboxDependencies | None = None,
     ) -> None:
         if not os.path.isabs(executable):
@@ -290,6 +291,7 @@ class MicrosandboxSession:
         self.executable = executable
         self._environment = dict(host_environment)
         self._run = (dependencies or MicrosandboxDependencies()).run
+        self._progress = progress
         self.notices: tuple[str, ...] = ()
 
     def execute(self) -> CommandOutcome:
@@ -299,6 +301,10 @@ class MicrosandboxSession:
             None,
         )
         if record is None:
+            self._report(
+                f"Creating persistent Microsandbox '{self.plan.sandbox_name}' "
+                "with the pinned image. First run may take a while."
+            )
             self._checked(self.plan.create_argv(self.executable), "create sandbox")
             action = "Created"
         else:
@@ -318,6 +324,9 @@ class MicrosandboxSession:
                 )
             status = inspected.get("status")
             if status == "Stopped":
+                self._report(
+                    f"Starting persistent Microsandbox '{self.plan.sandbox_name}'."
+                )
                 self._checked(
                     (self.executable, "start", "--quiet", self.plan.sandbox_name),
                     "start sandbox",
@@ -329,6 +338,7 @@ class MicrosandboxSession:
             action = "Reconnected to"
 
         self._ensure_agent()
+        self._report(f"Executing command in Microsandbox '{self.plan.sandbox_name}'.")
         completed = self._run(
             self.plan.exec_argv(self.executable),
             env=self._environment,
@@ -342,6 +352,10 @@ class MicrosandboxSession:
 
     def close(self) -> None:
         """Persistent Microsandbox state intentionally outlives this invocation."""
+
+    def _report(self, message: str) -> None:
+        if self._progress is not None:
+            self._progress(message)
 
     def _list(self) -> list[dict[str, object]]:
         completed = self._capture(
@@ -401,6 +415,10 @@ class MicrosandboxSession:
         )
         if probe.returncode == 0 and expected in probe.stdout:
             return
+        self._report(
+            f"Installing pinned {self.plan.agent} in Microsandbox "
+            f"'{self.plan.sandbox_name}'."
+        )
         self._checked(
             (
                 self.executable,

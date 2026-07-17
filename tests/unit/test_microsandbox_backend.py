@@ -230,10 +230,12 @@ class FakeRunner:
 def test_session_creates_bootstraps_agent_and_preserves_workload_exit(tmp_path):
     plan = _plan(tmp_path, command=("codex", "--version"), network=True)
     runner = FakeRunner(plan, exit_code=23)
+    progress = []
     session = MicrosandboxSession(
         plan,
         executable="/usr/bin/msb",
         host_environment={},
+        progress=progress.append,
         dependencies=MicrosandboxDependencies(run=runner),
     )
 
@@ -244,6 +246,12 @@ def test_session_creates_bootstraps_agent_and_preserves_workload_exit(tmp_path):
     assert any(command[1] == "create" for command in commands)
     assert any(CODEX_PACKAGE in command for command in commands)
     assert commands[-1] == plan.exec_argv("/usr/bin/msb")
+    assert progress == [
+        f"Creating persistent Microsandbox '{plan.sandbox_name}' "
+        "with the pinned image. First run may take a while.",
+        f"Installing pinned codex in Microsandbox '{plan.sandbox_name}'.",
+        f"Executing command in Microsandbox '{plan.sandbox_name}'.",
+    ]
     assert plan.sandbox_name in session.notices[0]
 
 
@@ -260,16 +268,22 @@ def test_session_reconnects_owned_stopped_sandbox(tmp_path):
         records=[{"name": plan.sandbox_name, "status": "Stopped"}],
         inspect=inspected,
     )
+    progress = []
     session = MicrosandboxSession(
         plan,
         executable="/usr/bin/msb",
         host_environment={},
+        progress=progress.append,
         dependencies=MicrosandboxDependencies(run=runner),
     )
 
     session.execute()
 
     assert [call[0][1] for call in runner.calls] == ["list", "inspect", "start", "exec"]
+    assert progress == [
+        f"Starting persistent Microsandbox '{plan.sandbox_name}'.",
+        f"Executing command in Microsandbox '{plan.sandbox_name}'.",
+    ]
     assert session.notices[0].startswith("Reconnected to")
 
 
