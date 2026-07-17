@@ -1,4 +1,4 @@
-.TH LIBRESBX 1 "2026-07-17" "LibreSBX 0.2.0" "User Commands"
+.TH LIBRESBX 1 "2026-07-18" "LibreSBX 0.2.0" "User Commands"
 .SH NAME
 libresbx, sbx \- run a command with bubblewrap or a Microsandbox microVM
 .SH SYNOPSIS
@@ -86,6 +86,157 @@ copied, VM is created, image is pulled, mount is opened, or command is run.
 .TP
 .BR \-\-help ", " \-h
 Show help and exit.
+.SH DOCKER SANDBOX-STYLE COMMAND TRANSLATION
+The
+.B sbx
+and
+.B libresbx
+entry points expose the same translation-only subset of the Docker Sandbox
+command interface. This is not full Docker compatibility. Docker is neither
+installed nor invoked and is not a dependency. Managed commands continue
+through LibreSBX; direct lifecycle operations are translated to the installed
+Microsandbox CLI. Output retains LibreSBX or Microsandbox semantics and schemas,
+not Docker output schemas.
+.PP
+The complete supported command matrix is:
+.PP
+.nf
+sbx run [\-\-cpus N] [\-m SIZE|\-\-memory SIZE] claude|codex [WORKSPACE] [\-\- ARGS...]
+sbx run [\-\-cpus N] [\-m SIZE|\-\-memory SIZE] \-\- COMMAND [ARG...]
+sbx ls [\-\-json] [\-q|\-\-quiet]
+sbx exec [\-i|\-\-interactive] [\-t|\-\-tty] [\-e ENV|\-\-env ENV]
+         [\-w DIR|\-\-workdir DIR] [\-u USER|\-\-user USER]
+         NAME [\-\-] COMMAND [ARG...]
+sbx stop NAME [NAME...]
+sbx rm \-f|\-\-force NAME [NAME...]
+sbx cp LOCAL NAME:/absolute/path
+sbx cp NAME:/absolute/path LOCAL
+sbx version
+.fi
+.PP
+.B run
+uses the existing managed LibreSBX path. Its CPU and memory options are
+post-
+.BR run ,
+split-token forms and must precede the profile or
+.BR \-\- .
+Attached forms and Docker-only options for detach, names, ports, and secrets
+fail locally. Tokens after
+.B \-\-
+are preserved exactly.
+.PP
+An agent
+.I WORKSPACE
+is recognized lexically only as
+.BR . ,
+.BR .. ,
+a token beginning
+.B ./
+or
+.BR ../ ,
+or an absolute path. It is resolved against the outer invocation directory and
+must be one existing directory. Docker's bare workspace spelling collides with
+existing agent arguments; use
+.B ./project
+instead of
+.BR project .
+Bare relative tokens such as
+.BR project ,
+.BR README.md ,
+and
+.B prompt
+remain agent arguments even if matching paths exist. The workspace token is
+removed from agent arguments. Its resolved directory becomes the effective
+project cwd for
+.IR .libresbx ,
+default and selected template resolution, the writable cwd projection,
+invocation, sandbox identity and name, and all later managed planning. If no
+workspace is provided, the invocation cwd remains effective.
+.PP
+.B ls
+maps to
+.BR "msb list" ;
+its JSON form is the Microsandbox schema.
+.B exec
+accepts an
+.I ENV
+as a literal
+.B NAME=VALUE
+or a bare
+.BR NAME .
+A bare name is resolved from the host environment before provider activity and
+fails locally when malformed or unset. With neither interactive nor TTY flags,
+execution is non-TTY;
+.B \-i
+or
+.B \-\-interactive
+selects streaming; and
+.BR \-t ,
+.BR \-\-tty ,
+.BR \-it ,
+or
+.B \-ti
+selects a TTY. A stopped target is inspected and started before execution.
+Detach, privileged mode, environment files, and unsupported option clusters
+are deferred.
+.PP
+.B rm
+requires
+.B \-f
+or
+.BR \-\-force ;
+the force token may appear before, between, or after names. Unforced and
+all-resource removal are not translated.
+.B cp
+requires exactly one sandbox endpoint in
+.B NAME:/absolute/path
+form and one local endpoint. Relative sandbox paths, two sandbox endpoints,
+extra operands, and link-following flags fail locally.
+.PP
+Lifecycle names may designate any Microsandbox resource allowed by the
+caller's existing Microsandbox authority. They are not limited to
+LibreSBX-created resources, and this translation layer does not broaden that
+authority.
+.PP
+Provider health is separate from Docker-style compatibility and has this closed,
+read-only grammar:
+.PP
+.nf
+sbx diagnose
+sbx \-D diagnose
+sbx \-\-debug diagnose
+.fi
+.PP
+These forms map to
+.B msb doctor
+and
+.BR "msb \-\-debug doctor" .
+.B "sbx diagnose \-\-help"
+is local and provider-free. Every other diagnose token is rejected before any
+provider process or host mutation, including Docker output/upload flags and
+Microsandbox repair flags
+.B \-\-fix
+and
+.BR \-y .
+.PP
+Any LibreSBX global option before the first operand takes precedence and keeps
+the complete invocation on the managed route. This includes backend, network,
+ptrace, bind, resource, environment, template, save, dry-run, and help options,
+including split and attached value forms. Only a leading
+.B \-D
+or
+.B \-\-debug
+may prefix a recognized provider command. Unknown operands remain managed
+workloads and never imply provider control.
+.PP
+Use
+.B "sbx help COMMAND"
+or
+.B "sbx COMMAND \-\-help"
+for local, provider-free help. Docker create and clone state, templates and
+kits, ports, stored secrets, policy, reset, TUI, completion, account login,
+setup, and daemon behavior are deferred. Use LibreSBX environment templates or
+the Microsandbox CLI directly when they provide the required primitive.
 .SH MICROSANDBOX PREREQUISITES
 KVM mode is tested with Microsandbox v0.6.6 on Linux x86-64. Install its
 official rootless release and validate the host with:
@@ -363,6 +514,12 @@ sbx \-\-no\-kvm python3 script.py
 sbx \-\-bind /data/output \-\-ro\-bind /data/reference make
 sbx \-\-cpus 4 \-\-memory 8G codex
 sbx \-\-template local\-tools \-\-dry\-run true
+sbx run \-\-cpus 4 \-m 8G codex ./project \-\- \-\-model gpt\-5
+sbx run \-\- python3 \-m pytest \-q
+sbx ls \-\-json
+sbx exec \-it \-e TERM \-w /workspace devbox \-\- bash
+sbx rm first \-\-force second
+sbx cp ./report.txt devbox:/workspace/report.txt
 .fi
 .SH DEPENDENCIES
 The default backend requires the open-source Microsandbox

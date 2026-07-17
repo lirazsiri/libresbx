@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import venv
+import zipfile
 from pathlib import Path
 
 from conftest import REPO_ROOT
@@ -46,6 +47,12 @@ print((wheel_dir / name).resolve())
     wheel_path = Path(built.stdout.strip().splitlines()[-1])
     assert wheel_path.is_file()
     assert wheel_path.parent == wheelhouse
+    with zipfile.ZipFile(wheel_path) as archive:
+        metadata_name = next(
+            name for name in archive.namelist() if name.endswith(".dist-info/METADATA")
+        )
+        metadata = archive.read(metadata_name).decode()
+    assert "requires-dist: docker" not in metadata.casefold()
 
     venv.EnvBuilder(with_pip=True).create(environment)
     python = environment / "bin" / "python"
@@ -70,6 +77,7 @@ print((wheel_dir / name).resolve())
     smoke_env["PATH"] = os.pathsep.join(
         (str(environment / "bin"), "/usr/bin", "/bin")
     )
+    top_level_help = {}
     for entry_point in ("libresbx", "sbx"):
         result = _run(
             [str(environment / "bin" / entry_point), "--help"],
@@ -83,18 +91,38 @@ print((wheel_dir / name).resolve())
         assert "shell-form RUN" in result.stdout
         assert "Microsandbox" in result.stdout
         assert "Docker Sandbox-style compatibility" in result.stdout
+        assert "not full Docker compatibility" in result.stdout
+        assert "./project" in result.stdout
+        top_level_help[entry_point] = result.stdout
+    assert top_level_help["libresbx"] == top_level_help["sbx"]
 
     fake_msb = smoke_home / ".local" / "bin" / "msb"
+    provider_log = tmp_path / "provider.log"
     fake_msb.parent.mkdir(parents=True)
-    fake_msb.write_text("#!/bin/sh\nprintf 'provider:%s\\n' \"$*\"\n")
+    fake_msb.write_text(
+        "#!/bin/sh\n"
+        "printf '%s\\n' \"$*\" >> \"$MSB_LOG\"\n"
+        "printf 'provider:%s\\n' \"$*\"\n"
+    )
     fake_msb.chmod(0o700)
+    smoke_env["MSB_LOG"] = str(provider_log)
+    lifecycle_outputs = {}
+    local_help_outputs = {}
+    unsupported_outputs = {}
+    unknown_previews = {}
     for entry_point in ("libresbx", "sbx"):
+        calls_before = (
+            provider_log.read_text().splitlines() if provider_log.exists() else []
+        )
         lifecycle = _run(
             [str(environment / "bin" / entry_point), "version"],
             cwd=smoke_cwd,
             env=smoke_env,
         )
         assert lifecycle.stdout == "provider:--version\n"
+        lifecycle_outputs[entry_point] = lifecycle.stdout
+        calls_after_lifecycle = provider_log.read_text().splitlines()
+        assert calls_after_lifecycle == [*calls_before, "--version"]
 
         local_help = _run(
             [str(environment / "bin" / entry_point), "exec", "--help"],
@@ -102,6 +130,8 @@ print((wheel_dir / name).resolve())
             env=smoke_env,
         )
         assert local_help.stdout.startswith("Usage: sbx exec")
+        assert provider_log.read_text().splitlines() == calls_after_lifecycle
+        local_help_outputs[entry_point] = local_help.stdout
 
         unsupported = subprocess.run(
             [str(environment / "bin" / entry_point), "create"],
@@ -113,13 +143,26 @@ print((wheel_dir / name).resolve())
         assert unsupported.returncode == 1
         assert "translation-only boundary" in unsupported.stderr
         assert "use 'sbx run ...'" in unsupported.stderr
+        assert provider_log.read_text().splitlines() == calls_after_lifecycle
+        unsupported_outputs[entry_point] = unsupported.stderr
 
         preview = _run(
-            [str(environment / "bin" / entry_point), "--dry-run", "true"],
+            [
+                str(environment / "bin" / entry_point),
+                "--dry-run",
+                "tool-not-known-to-compat",
+                "unchanged-argument",
+            ],
             cwd=smoke_cwd,
             env=smoke_env,
         )
         assert ".libresbx" not in preview.stdout
+        assert shlex.split(preview.stdout.split("# execute\n", 1)[1])[-2:] == [
+            "tool-not-known-to-compat",
+            "unchanged-argument",
+        ]
+        assert provider_log.read_text().splitlines() == calls_after_lifecycle
+        unknown_previews[entry_point] = preview.stdout
 
         for profile, package, yolo in (
             (
@@ -153,6 +196,12 @@ print((wheel_dir / name).resolve())
             execute_line = profile_preview.stdout.split("# execute\n", 1)[1]
             execute_argv = shlex.split(execute_line)
             assert execute_argv[-3:] == [profile, yolo, "argument with spaces"]
+            assert provider_log.read_text().splitlines() == calls_after_lifecycle
+
+    assert lifecycle_outputs["libresbx"] == lifecycle_outputs["sbx"]
+    assert local_help_outputs["libresbx"] == local_help_outputs["sbx"]
+    assert unsupported_outputs["libresbx"] == unsupported_outputs["sbx"]
+    assert unknown_previews["libresbx"] == unknown_previews["sbx"]
 
     xdg = tmp_path / "smoke-xdg"
     copy_source = tmp_path / "packaged source"

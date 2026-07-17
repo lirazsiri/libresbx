@@ -60,6 +60,92 @@ no fallback: if the selected backend fails, LibreSBX never runs the command on
 the host or silently switches backends. Run `sbx --help` or `man sbx` for the
 complete option reference.
 
+## Docker Sandbox-style command translation
+
+`sbx` and `libresbx` expose the same translation-only command dispatcher for a
+practical subset of the Docker Sandbox CLI. This is not full Docker
+compatibility and does not install, invoke, or depend on Docker. Managed runs
+still use LibreSBX; direct lifecycle operations translate to the installed
+Microsandbox CLI. Output follows LibreSBX or Microsandbox semantics and schemas,
+not Docker output schemas.
+
+| Command | Supported interface | Behavior |
+|---|---|---|
+| `run` | `run [--cpus N] [-m SIZE\|--memory SIZE] claude\|codex [WORKSPACE] [-- ARGS...]` | Uses the existing managed profile path. |
+| `run --` | `run [--cpus N] [-m SIZE\|--memory SIZE] -- COMMAND [ARG...]` | Runs an arbitrary command through the existing managed path. |
+| `ls` | `ls [--json] [-q\|--quiet]` | Translates to `msb list`; JSON is the Microsandbox schema. |
+| `exec` | `exec [-i\|--interactive] [-t\|--tty] [-e ENV\|--env ENV] [-w DIR\|--workdir DIR] [-u USER\|--user USER] NAME [--] COMMAND [ARG...]` | Inspects and starts a stopped target before `msb exec`. |
+| `stop` | `stop NAME [NAME...]` | Translates to `msb stop`, preserving name order. |
+| `rm` | `rm -f\|--force NAME [NAME...]` | Only forced removal is supported; force may appear before, between, or after names. |
+| `cp` | `cp LOCAL NAME:/absolute/path` or the reverse | Exactly one endpoint must be a sandbox and its path must be absolute. |
+| `version` | `version` | Reports `msb --version`. |
+
+For example:
+
+```bash
+sbx run --cpus 4 -m 8G codex ./project -- --model gpt-5
+sbx run -- python3 -m pytest -q
+sbx ls --json
+sbx exec -it -e TERM -w /workspace devbox -- bash
+sbx rm first --force second
+sbx cp ./report.txt devbox:/workspace/report.txt
+```
+
+The `run` CPU and memory flags above are post-`run`, split-token forms and must
+appear before the agent name or `--`. Attached forms and Docker-only run flags
+such as names, ports, detach, and secrets are rejected locally. Everything
+after `--` is passed unchanged.
+
+For an agent run, a workspace is recognized only when its token is `.`, `..`,
+starts with `./` or `../`, or is absolute. It must resolve from the outer
+invocation directory to one existing directory. Docker's bare workspace
+spelling is deliberately ambiguous with existing agent arguments, so write
+`./project`, not `project`. Bare tokens such as `project`, `README.md`, and
+`prompt` remain agent arguments even when matching paths exist. The explicit
+workspace token is removed from agent arguments and the resolved directory
+becomes the effective project cwd for `.libresbx`, default and selected
+templates, the writable cwd projection, invocation, sandbox identity/name, and
+all later managed planning. If no workspace is supplied, the invocation cwd
+keeps that role.
+
+`exec` accepts `NAME=VALUE` assignments or a bare environment `NAME`. A bare
+name is resolved from the host before provider activity and fails locally if it
+is malformed or unset. With neither interactive nor TTY flags, execution is
+non-TTY; `-i`/`--interactive` selects streaming; `-t`/`--tty`, `-it`, or `-ti`
+selects a TTY. Detach, privileged mode, env files, and unsupported flag clusters
+are deferred.
+
+Lifecycle names are Microsandbox resource names under the caller's existing
+Microsandbox authority. They are not restricted to resources created by
+LibreSBX, and this layer does not broaden that authority. `cp` does not support
+link-following flags, and unforced or all-resource removal is not translated.
+
+Provider health is intentionally separate from the compatibility table:
+
+```bash
+sbx diagnose          # msb doctor, read-only
+sbx -D diagnose       # msb --debug doctor
+sbx --debug diagnose  # same debug form
+```
+
+`sbx diagnose --help` is local and provider-free. No other diagnose tokens are
+accepted: Docker output/upload options and Microsandbox repair options such as
+`--fix` and `-y` fail before any provider process or host mutation.
+
+LibreSBX global options placed before the first command—backend, network,
+ptrace, binds, CPU/memory/environment, template, save, dry-run, and help—take
+precedence and keep the entire invocation on the existing managed route. Only
+a leading `-D`/`--debug` may prefix a recognized provider command. Unknown or
+otherwise unrecognized commands remain managed workloads; provider control is
+never inferred from an unknown operand.
+
+Local, provider-free help through `sbx help COMMAND` and `sbx COMMAND --help`
+is available for every supported command without invoking `msb`. Docker create/clone state,
+templates/kits, ports, stored secrets, policy, reset, TUI, completion, account
+login, setup, and daemon behavior are deferred. Use LibreSBX environment
+templates or the Microsandbox CLI directly when they supply the required
+primitive.
+
 ## Project configuration
 
 LibreSBX does not read configuration from the project checkout. Put reusable

@@ -80,25 +80,46 @@ CompatibilityRequest = ManagedRequest | ProviderRequest | HelpRequest
 
 
 TOP_LEVEL_HELP = """\
-Docker Sandbox-style compatibility (translated to Microsandbox):
+Docker Sandbox-style compatibility (translation-only; no Docker runtime):
   sbx run [--cpus N] [-m SIZE|--memory SIZE] claude|codex [WORKSPACE] [-- ARGS...]
   sbx run [--cpus N] [-m SIZE|--memory SIZE] -- COMMAND [ARG...]
   sbx ls [--json] [-q|--quiet]
-  sbx exec [OPTIONS] NAME [--] COMMAND [ARG...]
+  sbx exec [-i|-t|-it] [-e ENV] [-w DIR] [-u USER] NAME [--] COMMAND [ARG...]
   sbx stop NAME [NAME...]
-  sbx rm --force NAME [NAME...]
-  sbx cp SRC DST
+  sbx rm (-f|--force) NAME [NAME...]       Force may appear among the names
+  sbx cp LOCAL NAME:/absolute/path         Either direction; one remote end
   sbx version
+
+Run is managed by LibreSBX. Post-run CPU/memory options must use the split
+forms shown above and precede the profile or --. WORKSPACE is recognized only
+as ., .., ./..., ../..., or an absolute path to an existing directory; use
+./project instead of Docker's bare project spelling. It becomes the effective
+project cwd for .libresbx, templates, mounts, identity, and execution. With no
+WORKSPACE, the invocation cwd remains effective. Tokens after -- are unchanged.
+
+Exec ENV is NAME=VALUE or a NAME resolved from the host (an unset name fails
+locally). With neither -i nor -t it is non-TTY; -i streams; -t, -it, and -ti
+allocate a TTY. Long aliases are --interactive, --tty, --env, --workdir, and
+--user. List and provider-command output uses Microsandbox semantics and schema,
+not Docker output schemas.
 
 Lifecycle resource names may target any Microsandbox resource permitted by the
 caller; they are not limited to sandboxes created or managed by LibreSBX.
 
 LibreSBX/Microsandbox provider health:
-  sbx diagnose                 Provider health alias for 'msb doctor'
+  sbx diagnose                    Read-only alias for 'msb doctor'
+  sbx -D diagnose | --debug diagnose Alias for 'msb --debug doctor'
 
 Use 'sbx help COMMAND' or 'sbx COMMAND --help' for local, provider-free help.
-Only direct Microsandbox operations are translated; Docker lifecycle state,
-templates, ports, secrets, policy, login, setup, and daemon features are deferred.
+LibreSBX global options before the command keep the whole invocation managed;
+only leading -D/--debug prefixes compatibility provider commands. Unknown or
+otherwise unrecognized commands remain managed workloads. Diagnose accepts no
+other tokens: its output/upload and repair flags (--fix/-y) are rejected locally.
+
+This is a named subset, not full Docker compatibility. Only direct Microsandbox
+operations are translated. Create/clone state, Docker templates/kits, ports,
+secrets, policy, reset, TUI, completion, login, setup, and daemon features are
+deferred; use LibreSBX templates or the Microsandbox CLI where applicable.
 """
 
 _LIFECYCLE_AUTHORITY = (
@@ -106,14 +127,14 @@ _LIFECYCLE_AUTHORITY = (
     "by the caller; they are not limited to LibreSBX-managed resources.\n"
 )
 _COMMAND_HELP = {
-    "run": "Usage: sbx run [--cpus N] [-m SIZE|--memory SIZE] claude|codex [WORKSPACE] [-- ARGS...]\n       sbx run [--cpus N] [-m SIZE|--memory SIZE] -- COMMAND [ARG...]\nWORKSPACE must be ., .., ./..., ../..., or absolute and an existing directory.\n",
+    "run": "Usage: sbx run [--cpus N] [-m SIZE|--memory SIZE] claude|codex [WORKSPACE] [-- ARGS...]\n       sbx run [--cpus N] [-m SIZE|--memory SIZE] -- COMMAND [ARG...]\nCPU/memory options are post-run split forms and precede the profile or --.\nWORKSPACE must be ., .., ./..., ../..., or absolute and an existing directory;\nuse ./project instead of a bare project token. It becomes the effective cwd for\n.libresbx, templates, mounts, identity, and execution. Omission keeps the launch cwd.\nTokens after -- are passed unchanged.\n",
     "ls": "Usage: sbx ls [--json] [-q|--quiet]\nTranslates to 'msb list'; output uses the Microsandbox schema.\n" + _LIFECYCLE_AUTHORITY,
-    "exec": "Usage: sbx exec [-i|--interactive] [-t|--tty] [-e ENV|--env ENV] [-w DIR|--workdir DIR] [-u USER|--user USER] NAME [--] COMMAND [ARG...]\nENV is NAME=VALUE or a NAME resolved from the host environment.\n" + _LIFECYCLE_AUTHORITY,
+    "exec": "Usage: sbx exec [-i|--interactive] [-t|--tty] [-e ENV|--env ENV] [-w DIR|--workdir DIR] [-u USER|--user USER] NAME [--] COMMAND [ARG...]\nENV is NAME=VALUE or a NAME resolved from the host environment; an unset or malformed\nname fails locally. Neither -i nor -t is non-TTY, -i streams, and -t/-it/-ti uses a TTY.\n" + _LIFECYCLE_AUTHORITY,
     "stop": "Usage: sbx stop NAME [NAME...]\n" + _LIFECYCLE_AUTHORITY,
     "rm": "Usage: sbx rm -f|--force NAME [NAME...]\nForce is required and may appear before or after names.\n" + _LIFECYCLE_AUTHORITY,
     "cp": "Usage: sbx cp LOCAL NAME:/absolute/path\n       sbx cp NAME:/absolute/path LOCAL\nExactly one endpoint must be inside a sandbox; --follow-link is deferred.\n" + _LIFECYCLE_AUTHORITY,
     "version": "Usage: sbx version\nReports the Microsandbox provider version.\n" + _LIFECYCLE_AUTHORITY,
-    "diagnose": "Usage: sbx [-D|--debug] diagnose\nLibreSBX/Microsandbox provider health alias for read-only 'msb doctor'.\nUse plain 'sbx diagnose'; repair, output, and upload flags are not supported.\n",
+    "diagnose": "Usage: sbx diagnose\n       sbx -D diagnose\n       sbx --debug diagnose\nLibreSBX/Microsandbox provider health alias for read-only 'msb doctor'.\nNo other tokens are accepted: repair (--fix/-y), output, and upload flags fail locally.\n",
 }
 
 

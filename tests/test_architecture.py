@@ -680,6 +680,34 @@ def test_sbx_compat_is_translation_only_and_owns_no_provider_runtime_or_state():
     assert "libresbx.microsandbox_backend.execute_provider_command" in cli_calls
 
 
+def test_compatibility_adds_no_docker_runtime_or_dependency_surface():
+    root = PACKAGE.parents[1]
+    project_metadata = (root / "pyproject.toml").read_text().casefold()
+    prohibited_roots = {"docker", "docker_sbx", "containerd", "kata"}
+
+    assert "docker" not in project_metadata
+    assert not any(
+        part.casefold().startswith(("docker", "kata"))
+        for path in PACKAGE.rglob("*")
+        for part in path.relative_to(PACKAGE).parts
+    )
+
+    for path in PACKAGE.rglob("*.py"):
+        tree = ast.parse(path.read_text())
+        imported_roots = {
+            alias.name.split(".", 1)[0]
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Import)
+            for alias in node.names
+        }
+        imported_roots.update(
+            node.module.split(".", 1)[0]
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and node.module
+        )
+        assert not imported_roots & prohibited_roots, path
+
+
 def test_normalization_classifier_resolves_import_and_assignment_aliases():
     imported_alias = "from os.path import realpath as canonicalize\ncanonicalize('x')\n"
     assigned_alias = "import os\ncanonicalize = os.path.realpath\ncanonicalize('x')\n"

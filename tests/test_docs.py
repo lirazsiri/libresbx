@@ -48,6 +48,13 @@ def test_man_page_renders_usage_and_template_quick_start():
     assert "guest-private-state loss warning" in prose
     assert "msb rm --force --quiet" in prose
     assert "<redacted>" in prose
+    assert "not full Docker compatibility" in prose
+    assert "./project instead of project" in prose
+    assert "effective project cwd" in prose
+    assert "not Docker output schemas" in prose
+    assert "sbx --debug diagnose" in prose
+    assert "Unknown operands remain managed workloads" in prose
+    assert "create and clone state" in prose
 
 
 def test_public_docs_commit_to_an_off_the_shelf_open_source_runtime():
@@ -57,8 +64,105 @@ def test_public_docs_commit_to_an_off_the_shelf_open_source_runtime():
     assert "github.com/superradcompany/microsandbox" in public_docs
     assert "does not construct a" in public_docs
     assert "No daemon, Docker account" in public_docs
-    for abandoned_design in ("Docker Sandbox", "docker-sbx", "Kata Containers"):
+    assert "not full Docker compatibility" in public_docs
+    assert "translation-only" in public_docs
+    for abandoned_design in ("docker-sbx", "Kata Containers"):
         assert abandoned_design not in public_docs
+
+
+def test_compatibility_contract_is_discoverable_on_every_public_surface():
+    root = Path(__file__).parents[1]
+    readme = (root / "README.md").read_text()
+    manual = (root / "sbx.1").read_text()
+
+    shared_plain_contract = (
+        "not full Docker compatibility",
+        "./project",
+        ".libresbx",
+        "effective",
+        "--interactive",
+        "--tty",
+        "--workdir",
+        "--user",
+        "NAME=VALUE",
+        "--force",
+        "NAME:/absolute/path",
+        "Microsandbox",
+        "diagnose",
+        "provider-free help",
+        "Unknown",
+        "managed",
+        "deferred",
+    )
+    for document in (HELP_TEXT, readme):
+        document = " ".join(document.split())
+        for phrase in shared_plain_contract:
+            assert phrase.casefold() in document.casefold(), phrase
+
+    manual_contract = (
+        "not full Docker compatibility",
+        "./project",
+        "effective project cwd",
+        "NAME=VALUE",
+        "NAME:/absolute/path",
+        "existing Microsandbox authority",
+        "Unknown operands remain managed",
+        "output/upload flags",
+        "\\-\\-fix",
+        "\\-y",
+        "create and clone state",
+    )
+    manual_prose = " ".join(manual.split())
+    for phrase in manual_contract:
+        assert phrase.casefold() in manual_prose.casefold(), phrase
+
+    for document in (HELP_TEXT, readme, manual):
+        assert "Docker runtime is required" not in document
+        assert "full Docker Sandbox compatibility" not in document
+
+
+def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
+    root = Path(__file__).parents[1]
+    help_text = " ".join(HELP_TEXT.split())
+    readme = " ".join((root / "README.md").read_text().split())
+    manual = " ".join((root / "sbx.1").read_text().split())
+
+    assert "post-run cpu/memory options must use the split" in help_text.casefold()
+    assert "With no WORKSPACE, the invocation cwd remains effective" in help_text
+    assert "an unset name fails locally" in help_text
+    assert "-t, -it, and -ti" in help_text
+    assert "Force may appear among the names" in help_text
+    assert "semantic" in help_text.casefold()
+    assert "LibreSBX global options before the command" in help_text
+    assert "repair flags (--fix/-y)" in help_text
+
+    for phrase in (
+        "Attached forms",
+        "Bare tokens",
+        "outer invocation directory",
+        "default and selected templates",
+        "fails locally if it is malformed or unset",
+        "force may appear before, between, or after names",
+        "Exactly one endpoint",
+        "existing Microsandbox authority",
+        "output/upload options",
+        "unrecognized commands remain managed workloads",
+    ):
+        assert phrase.casefold() in readme.casefold(), phrase
+
+    for phrase in (
+        "Attached forms",
+        "Bare relative tokens",
+        "outer invocation directory",
+        "default and selected template resolution",
+        "malformed or unset",
+        "before, between, or after names",
+        "exactly one sandbox endpoint",
+        "existing Microsandbox authority",
+        "output/upload flags",
+        "global option before the first operand",
+    ):
+        assert phrase.casefold() in manual.casefold(), phrase
 
 
 def test_template_option_and_directive_do_not_drift_between_public_surfaces():
