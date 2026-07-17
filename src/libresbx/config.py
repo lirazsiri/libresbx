@@ -17,6 +17,31 @@ BACKEND_DIRECTIVES = frozenset({"kvm", "bwrap"})
 SCALAR_DIRECTIVES = frozenset({"cpus", "memory"})
 
 
+def validate_template_selector_text(value: str) -> str:
+    """Require a selector that round-trips through one config directive line."""
+
+    if not value:
+        raise InfrastructureFailure(
+            "template requires a SELECTOR argument",
+            stream=OutputStream.STDERR,
+        )
+    serialized = f"template {value}"
+    if (
+        "\x00" in value
+        or "\r" in value
+        or "\n" in value
+        or value != value.strip()
+        or serialized.splitlines() != [serialized]
+        or _line_directive(serialized) != ("template", value)
+    ):
+        raise InfrastructureFailure(
+            "template SELECTOR must be one round-trippable line without "
+            "surrounding whitespace",
+            stream=OutputStream.STDERR,
+        )
+    return value
+
+
 @dataclass(frozen=True)
 class ConfigDocument:
     """The supported semantic contents of a config document."""
@@ -142,7 +167,10 @@ class ConfigStore:
                         raise self._invalid(
                             lineno, "'template' may appear only once"
                         )
-                    template = value
+                    try:
+                        template = validate_template_selector_text(value)
+                    except InfrastructureFailure as error:
+                        raise self._invalid(lineno, error.message) from error
                     continue
                 if directive not in PATH_DIRECTIVES:
                     raise self._invalid(
@@ -170,6 +198,8 @@ class ConfigStore:
         )
 
     def amend(self, amendment: ConfigAmendment) -> str:
+        if amendment.template is not None:
+            validate_template_selector_text(amendment.template)
         lines = Path(self._path).read_text().splitlines() if self.exists else []
         kept_lines: list[str] = []
         seen_booleans: set[str] = set()

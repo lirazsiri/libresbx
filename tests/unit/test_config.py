@@ -136,8 +136,34 @@ def test_amend_preserves_unmentioned_template_and_replaces_without_duplicates(
     store.amend(ConfigAmendment(cpus="2"))
     assert path.read_text() == "# keep\ntemplate old\ncpus 2\n"
 
-    store.amend(ConfigAmendment(template="new"))
-    assert path.read_text() == "# keep\ncpus 2\ntemplate new\n"
+    store.amend(ConfigAmendment(template="new environment"))
+    assert path.read_text() == "# keep\ncpus 2\ntemplate new environment\n"
+    assert store.load().template == "new environment"
+
+
+@pytest.mark.parametrize(
+    "selector",
+    [
+        "",
+        " leading",
+        "trailing ",
+        "line\rbreak",
+        "line\nbreak",
+        "nul\x00byte",
+        "vertical\vtab",
+    ],
+)
+def test_amend_rejects_non_round_trippable_template_before_mutating_document(
+    tmp_path, selector
+):
+    path = tmp_path / ".libresbx"
+    original = b"# preserve exact bytes\r\ncpus 2\r\n"
+    path.write_bytes(original)
+
+    with pytest.raises(InfrastructureFailure, match="template"):
+        ConfigStore(str(tmp_path)).amend(ConfigAmendment(template=selector))
+
+    assert path.read_bytes() == original
 
 
 def test_config_document_identity_is_not_runtime_coverage(tmp_path):

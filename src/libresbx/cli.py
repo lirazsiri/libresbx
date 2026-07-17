@@ -17,6 +17,7 @@ from .config import (
     ConfigAmendment,
     ConfigDocument,
     ConfigStore,
+    validate_template_selector_text,
 )
 from .errors import InfrastructureFailure, OutputStream
 from .environment_templates import resolve_template
@@ -190,13 +191,11 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
                 raise InfrastructureFailure("--env requires a NAME=VALUE argument")
             environment.append(_environment_assignment(rest.pop(0)))
         elif argument.startswith("--template="):
-            template = argument.split("=", 1)[1]
-            if not template:
-                raise InfrastructureFailure("--template requires a SELECTOR argument")
+            template = validate_template_selector_text(argument.split("=", 1)[1])
         elif argument == "--template":
             if not rest:
                 raise InfrastructureFailure("--template requires a SELECTOR argument")
-            template = rest.pop(0)
+            template = validate_template_selector_text(rest.pop(0))
         else:
             raise InfrastructureFailure(f"Unknown option: {argument} (try --help)")
 
@@ -363,13 +362,18 @@ def _run_microsandbox(
             stream=OutputStream.STDERR,
         )
     home = runtime_environment.get("HOME")
+    if not home:
+        purpose = (
+            "resolve an environment template"
+            if template_selector is not None
+            else "locate Microsandbox"
+        )
+        raise InfrastructureFailure(
+            f"HOME is required to {purpose}.",
+            stream=OutputStream.STDERR,
+        )
     resolved_template = None
     if template_selector is not None:
-        if not home:
-            raise InfrastructureFailure(
-                "HOME is required to resolve an environment template.",
-                stream=OutputStream.STDERR,
-            )
         resolved_template = resolve_template(
             template_selector,
             cwd=invocation.cwd,
@@ -397,12 +401,7 @@ def _run_microsandbox(
             f"Invalid KVM invocation: {error}", stream=OutputStream.STDERR
         ) from error
 
-    discovery_home = home or os.environ.get("HOME")
-    if not discovery_home:
-        raise InfrastructureFailure(
-            "HOME is required to locate Microsandbox.", stream=OutputStream.STDERR
-        )
-    executable = discover_microsandbox(home=discovery_home)
+    executable = discover_microsandbox(home=home)
     if options.dry_run:
         return _emit_components(
             presentation=format_microsandbox_dry_run(plan, executable)

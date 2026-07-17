@@ -7,6 +7,7 @@ import pytest
 from conftest import run_sandbox
 from libresbx.cli import main, parse_args
 from libresbx.errors import InfrastructureFailure
+from libresbx.microsandbox_backend import MicrosandboxDependencies
 
 
 def _microsandbox(home):
@@ -75,17 +76,41 @@ class TestUsage:
         assert command == ("command", "argument with spaces")
 
     def test_template_accepts_separate_and_equals_forms(self):
-        separate, command = parse_args(["--template", "dev", "command"])
-        equals, _ = parse_args(["--template=ci", "command"])
+        separate, command = parse_args(
+            ["--template", "dev environment", "command"]
+        )
+        equals, _ = parse_args(["--template=ci environment", "command"])
 
-        assert separate.template == "dev"
-        assert equals.template == "ci"
+        assert separate.template == "dev environment"
+        assert equals.template == "ci environment"
         assert command == ("command",)
 
-    def test_template_requires_a_nonempty_selector(self):
-        for arguments in (["--template"], ["--template=", "command"]):
-            with pytest.raises(InfrastructureFailure, match="requires a SELECTOR"):
+    @pytest.mark.parametrize(
+        "selector",
+        [
+            "",
+            " leading",
+            "trailing ",
+            "line\rbreak",
+            "line\nbreak",
+            "nul\x00byte",
+            "vertical\vtab",
+        ],
+    )
+    def test_template_rejects_non_round_trippable_selector_in_both_forms(
+        self, selector
+    ):
+        message = "requires a SELECTOR" if not selector else "round-trippable"
+        for arguments in (
+            [f"--template={selector}", "command"],
+            ["--template", selector, "command"],
+        ):
+            with pytest.raises(InfrastructureFailure, match=message):
                 parse_args(arguments)
+
+    def test_template_without_separated_value_is_rejected(self):
+        with pytest.raises(InfrastructureFailure, match="requires a SELECTOR"):
+            parse_args(["--template"])
 
     def test_kvm_dry_run_is_provider_free_and_redacts_environment(
         self, tmp_path, monkeypatch, capsys
@@ -264,6 +289,32 @@ class TestUsage:
         assert result == 1
         assert "HOME is required to resolve" in capsys.readouterr().err
 
+    def test_no_template_discovery_never_falls_back_to_ambient_home(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        ambient_home = tmp_path / "ambient-home"
+        ambient_home.mkdir()
+        discovery_calls = []
+        process_calls = []
+        monkeypatch.setenv("HOME", str(ambient_home))
+        monkeypatch.setattr(
+            "libresbx.cli.discover_microsandbox",
+            lambda **kwargs: discovery_calls.append(kwargs) or "/usr/bin/msb",
+        )
+
+        result = main(
+            ["true"],
+            environment={},
+            microsandbox_dependencies=MicrosandboxDependencies(
+                run=lambda *args, **kwargs: process_calls.append((args, kwargs))
+            ),
+        )
+
+        assert result == 1
+        assert "HOME is required to locate Microsandbox" in capsys.readouterr().err
+        assert discovery_calls == []
+        assert process_calls == []
+
     def test_cli_template_overrides_project_config(self, tmp_path, monkeypatch, capsys):
         project = tmp_path / "project"
         project.mkdir()
@@ -299,6 +350,43 @@ class TestUsage:
         assert main(["--template", "selected", "--save"], environment={}) == 0
         assert config.read_text() == "# keep\ntemplate selected\n"
         capsys.readouterr()
+
+    @pytest.mark.parametrize("option", ["equals", "separate"])
+    def test_invalid_template_save_preserves_existing_document_bytes(
+        self, tmp_path, monkeypatch, capsys, option
+    ):
+        config = tmp_path / ".libresbx"
+        original = b"# keep exact bytes\r\ncpus 2\r\n"
+        config.write_bytes(original)
+        selector = "dev\n# digest forged"
+        arguments = (
+            [f"--template={selector}", "--save"]
+            if option == "equals"
+            else ["--template", selector, "--save"]
+        )
+        monkeypatch.chdir(tmp_path)
+
+        result = main(arguments, environment={})
+        captured = capsys.readouterr()
+
+        assert result == 1
+        assert "round-trippable" in captured.err
+        assert config.read_bytes() == original
+
+    def test_multiline_template_cannot_forge_dry_run_metadata(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        monkeypatch.chdir(tmp_path)
+
+        result = main(
+            ["--template", "dev\n# digest forged", "--dry-run", "true"],
+            environment={"HOME": str(tmp_path)},
+        )
+        captured = capsys.readouterr()
+
+        assert result == 1
+        assert captured.out == ""
+        assert "# digest forged" not in captured.err
 
     def test_template_with_explicit_or_config_bwrap_fails_before_any_runtime_call(
         self, tmp_path, monkeypatch, capsys
