@@ -372,6 +372,26 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
 - **Orchestrator validation:** focused gate `55 passed`; `git diff --check`
   passed. Both reviewers independently ran the complete suite with `296 passed`.
 
+### Group 2 execution review, loop 0 — 2026-07-17T06:57:59Z
+
+- **Target commit:** `45925effd46c379923ce0fd33f60bd9f8ab52c85`
+- **Base:** `5067372c4947c4b34bb0e7c39b165e21ebb5838e`
+- **Acceptance reviewer:** `/root/tooling_injection_design_review`
+- **Verdict:** FIX-FIRST
+- **HIGH:** Microsandbox discovery fell back to ambient process `HOME` when the
+  explicitly injected runtime environment omitted it, violating the explicit
+  environment boundary.
+- **Quality reviewer:** `/root/tooling_injection_plan_review`
+- **Verdict:** FIX-FIRST
+- **HIGH:** `--template` accepted empty, newline, NUL, and surrounding-whitespace
+  selectors; `--save` could persist a non-round-trippable line or inject another
+  `.libresbx` directive.
+- **Resolution required:** use only injected `HOME`; validate both CLI spellings
+  through one selector-text invariant; enforce it defensively before
+  `ConfigStore.amend` writes; prove rejected saves leave existing bytes intact.
+- **Evidence:** focused gate `101 passed`, full suite `316 passed`, and diff checks
+  passed before these missing adversarial cases were added.
+
 ---
 
 ## Files to Create/Modify
