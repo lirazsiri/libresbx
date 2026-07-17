@@ -51,7 +51,7 @@ bww [OPTIONS] <command> [args...]
 | `--kvm` | Use Microsandbox hardware isolation |
 | `--bwrap` | Explicitly use bubblewrap, which is the default |
 | `--net` | Allow public network access |
-| `--no-net` | Block network access, which is the default |
+| `--no-net` | Block network access |
 | `--ptrace`, `--no-ptrace` | Allow or deny ptrace in bwrap mode |
 | `--bind PATH` | Expose an existing path read-write |
 | `--ro-bind PATH` | Bind read-only in bwrap; make a private copy in KVM mode |
@@ -62,9 +62,11 @@ bww [OPTIONS] <command> [args...]
 | `--dry-run` | Preview the selected backend without acquiring resources |
 | `--help`, `-h` | Show help |
 
-Ptrace flags apply only to bwrap. Backend selection, network, binds, KVM
-resources, and KVM environment values can be supplied on the command line or
-in `.bwrapwrap`; command-line values take precedence.
+Ptrace flags apply only to bwrap. Bwrap blocks network access by default; KVM
+mode follows Microsandbox's default public-egress policy unless `--no-net` is
+supplied. Backend selection, network, binds, KVM resources, and KVM environment
+values can be supplied on the command line or in `.bwrapwrap`; command-line
+values take precedence.
 
 For example:
 
@@ -92,17 +94,17 @@ key broker or subscription credential mount for agent authentication.
 bww python3 script.py
 
 # Persistent Microsandbox VM for coding agents.
-bww --kvm --net codex
-bww --kvm --net claude
+bww --kvm codex
+bww --kvm claude
 
 # Exact arbitrary argv and an explicit environment value.
-bww --kvm --net --env NODE_ENV=test npm test -- --runInBand
+bww --kvm --env NODE_ENV=test npm test -- --runInBand
 
 # Live output plus a private initial input copy.
 bww --kvm --bind /data/output --ro-bind /data/reference make
 
 # Select VM resources.
-bww --kvm --cpus 4 --memory 8G --net codex
+bww --kvm --cpus 4 --memory 8G codex
 
 # Preview without starting Microsandbox; values are redacted.
 bww --kvm --dry-run --env TOKEN=secret command arg
@@ -176,11 +178,11 @@ made through live host mounts.
 
 ## Network behavior
 
-Network is denied by default. `--no-net` creates a deny-all Microsandbox
-policy. `--net` uses Microsandbox's default public-egress policy, including DNS
-rebinding protection; private and link-local destinations are not implicitly
-opened. The Docker/containerd socket and host network namespace are never
-mounted or shared.
+Bwrap network access is denied by default. KVM mode follows Microsandbox's
+default public-egress policy, including DNS rebinding protection; private and
+link-local destinations are not implicitly opened. In KVM mode, `--no-net`
+creates a deny-all Microsandbox policy. The Docker/containerd socket and host
+network namespace are never mounted or shared.
 
 ## Default bwrap mounts
 

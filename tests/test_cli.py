@@ -65,8 +65,26 @@ class TestUsage:
         assert result == 0
         assert "create-if-missing:" in captured.out
         assert "execute:" in captured.out
+        assert "--no-net" not in captured.out
         assert "TOKEN=<redacted>" in captured.out
         assert "secret" not in captured.out
+
+    def test_kvm_no_net_overrides_microsandbox_default(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        binary = tmp_path / ".local" / "bin" / "msb"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("fixture")
+        binary.chmod(0o755)
+
+        result = main(
+            ["--kvm", "--no-net", "--dry-run", "echo", "hello"],
+            environment={"HOME": str(tmp_path)},
+        )
+        captured = capsys.readouterr()
+
+        assert result == 0
+        assert "--no-net" in captured.out
 
     def test_kvm_save_records_backend_and_resources(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)

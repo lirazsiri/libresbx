@@ -44,9 +44,10 @@ Usage: bww [OPTIONS] <command> [args...]
 
 Run a command in bubblewrap (the default) or a Microsandbox microVM (--kvm).
 
-The selected backend isolates the process and blocks network access by
-default. Bubblewrap additionally auto-detects PATH directories and common
-toolchains (cargo/rustup) and binds them read-only.
+The selected backend isolates the process. Bubblewrap blocks network access by
+default; Microsandbox follows msb's default public-egress policy unless
+--no-net is supplied. Bubblewrap additionally auto-detects PATH directories
+and common toolchains (cargo/rustup) and binds them read-only.
 
 When the command name contains "claude", the project session directory
 (~/.claude/projects/<encoded-cwd>/) and ~/.claude.json are bound read-write.
@@ -56,7 +57,8 @@ skills/) is bound read-only. Other projects' sessions are never exposed.
 Options:
   --kvm             Use the open-source Microsandbox microVM backend
   --bwrap           Explicitly use bubblewrap (the default)
-  --net, --no-net    Allow/block network access (default: blocked)
+  --net, --no-net    Allow/block network access (KVM default: allowed;
+                     bwrap default: blocked)
   --ptrace, --no-ptrace
                      Allow/deny ptrace (default: denied)
   --bind PATH        Bind-mount PATH read-write inside the sandbox
@@ -87,7 +89,7 @@ Examples:
   bww python3 script.py          # isolated, no network
   bww --net claude               # claude with this project session writable
   bww --bind /data python3 app.py  # with /data read-write
-  bww --kvm --net codex         # persistent hardware-isolated agent VM
+  bww --kvm codex               # persistent hardware-isolated agent VM
 """
 
 
@@ -271,6 +273,10 @@ def _policy(
     )
 
 
+def _microsandbox_network(options: ParsedOptions) -> bool:
+    return True if options.net is None else options.net
+
+
 def _write_failure(error: InfrastructureFailure) -> int:
     stream = sys.stderr if error.stream is OutputStream.STDERR else sys.stdout
     print(error.message, file=stream)
@@ -337,7 +343,7 @@ def _run_microsandbox(
             invocation,
             binds=(*options.binds, *document.binds),
             ro_binds=(*options.ro_binds, *document.ro_binds),
-            network=document.net if options.net is None else options.net,
+            network=_microsandbox_network(options),
             cpus=options.cpus if options.cpus is not None else document.cpus,
             memory=options.memory if options.memory is not None else document.memory,
             environment=(*document.environment, *options.environment),

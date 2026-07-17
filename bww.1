@@ -18,7 +18,10 @@ default.
 .PP
 Microsandbox mode uses a deterministic name derived from the project, pinned
 OCI image, projections, network, resources, and enabled secret references.
-The same specification reconnects to the same guest state.
+The same specification reconnects to the same guest state. It follows
+Microsandbox's default public-egress policy unless
+.B \-\-no\-net
+is supplied.
 .SH OPTIONS
 .TP
 .B \-\-kvm
@@ -28,8 +31,9 @@ Use the Microsandbox microVM backend.
 Explicitly use bubblewrap, which is the default.
 .TP
 .BR \-\-net ", " \-\-no\-net
-Allow public network access or deny all network access. Network is denied by
-default. Microsandbox retains DNS-rebinding and private-address protection.
+Allow public network access or deny all network access. Bubblewrap denies
+network by default; Microsandbox allows public egress by default while
+retaining DNS-rebinding and private-address protection.
 .TP
 .BR \-\-ptrace ", " \-\-no\-ptrace
 Allow or deny ptrace in bwrap mode. Rejected by KVM mode.
@@ -175,10 +179,10 @@ Project session data is writable; selected shared configuration is read-only.
 .SH EXAMPLES
 .nf
 bww python3 script.py
-bww \-\-kvm \-\-net codex
-bww \-\-kvm \-\-net claude
+bww \-\-kvm codex
+bww \-\-kvm claude
 bww \-\-kvm \-\-bind /data/output \-\-ro\-bind /data/reference make
-bww \-\-kvm \-\-cpus 4 \-\-memory 8G \-\-net codex
+bww \-\-kvm \-\-cpus 4 \-\-memory 8G codex
 .fi
 .SH DEPENDENCIES
 The default backend requires bubblewrap. KVM mode requires the open-source

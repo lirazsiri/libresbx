@@ -66,7 +66,7 @@ class MicrosandboxPlan:
         *,
         binds: Sequence[str] = (),
         ro_binds: Sequence[str] = (),
-        network: bool = False,
+        network: bool = True,
         cpus: str | None = None,
         memory: str | None = None,
         environment: Sequence[tuple[str, str]] = (),
@@ -132,7 +132,7 @@ class MicrosandboxPlan:
         agent = _agent_kind(invocation.argv[0])
         if agent is not None and not network:
             raise ValueError(
-                f"{agent} requires --net for authentication and model access"
+                f"{agent} requires network access for authentication and model access"
             )
 
         host_values = {} if host_environment is None else host_environment

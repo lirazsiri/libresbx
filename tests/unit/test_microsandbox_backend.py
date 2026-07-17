@@ -74,10 +74,10 @@ def test_plan_masks_hidden_project_file_after_live_directory_mount(tmp_path):
 def test_equivalent_inputs_reuse_identity_and_policy_changes_do_not(tmp_path):
     first = _plan(tmp_path, memory="1024m", cpus="2")
     equivalent = _plan(tmp_path, memory="1024M", cpus="02")
-    networked = _plan(tmp_path, memory="1024M", cpus="2", network=True)
+    offline = _plan(tmp_path, memory="1024M", cpus="2", network=False)
 
     assert first.sandbox_name == equivalent.sandbox_name
-    assert first.sandbox_name != networked.sandbox_name
+    assert first.sandbox_name != offline.sandbox_name
 
 
 def test_plan_rejects_unpinned_images_and_read_only_overlap(tmp_path):
@@ -91,13 +91,12 @@ def test_plan_rejects_unpinned_images_and_read_only_overlap(tmp_path):
 
 
 def test_agent_plan_requires_network_and_uses_host_side_secret_reference(tmp_path):
-    with pytest.raises(ValueError, match="requires --net"):
-        _plan(tmp_path, command=("codex",))
+    with pytest.raises(ValueError, match="requires network access"):
+        _plan(tmp_path, command=("codex",), network=False)
 
     plan = _plan(
         tmp_path,
         command=("codex",),
-        network=True,
         host_environment={"OPENAI_API_KEY": "must-not-appear"},
     )
     rendered = " ".join(plan.create_argv("/usr/bin/msb"))
