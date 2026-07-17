@@ -30,6 +30,14 @@ _IDENTITY_LABEL = "sbx.identity"
 _MANAGED_LABEL = "sbx.managed"
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _MEMORY = re.compile(r"([1-9][0-9]*)([mMgG])\Z")
+_MAX_CPUS = 256
+_MAX_DEFAULT_MEMORY_MIB = 32 * 1024
+_TERMINAL_ENVIRONMENT = (
+    "COLORTERM",
+    "TERM_PROGRAM",
+    "TERM_PROGRAM_VERSION",
+    "TERM_FEATURES",
+)
 _AGENT_AUTH_PATHS = {
     "codex": (".codex/auth.json", "/root/.codex/auth.json"),
     "claude": (".claude/.credentials.json", "/root/.claude/.credentials.json"),
@@ -136,10 +144,15 @@ class MicrosandboxPlan:
                     f"hidden sandbox path is outside the working directory: {destination}"
                 )
 
+        agent = _agent_kind(invocation.argv[0])
         cpu_count = _parse_cpus(cpus)
         memory_size = _parse_memory(memory)
+        if agent is not None:
+            if cpu_count is None:
+                cpu_count = _agent_default_cpus()
+            if memory_size is None:
+                memory_size = _agent_default_memory()
         forwarded = _validate_environment(environment)
-        agent = _agent_kind(invocation.argv[0])
         normalized_argv = _agent_yolo_argv(invocation.argv, agent)
         if agent is not None and not network:
             raise ValueError(
@@ -147,6 +160,8 @@ class MicrosandboxPlan:
             )
 
         host_values = {} if host_environment is None else host_environment
+        if agent is not None and tty:
+            forwarded = _agent_terminal_environment(forwarded, host_values)
         secrets: list[tuple[str, str]] = []
         if network and agent == "codex" and host_values.get("OPENAI_API_KEY"):
             secrets.append(("OPENAI_API_KEY", "api.openai.com"))
@@ -650,6 +665,44 @@ def _parse_cpus(value: str | None) -> int | None:
     if not value.isdecimal() or not 1 <= int(value) <= 256:
         raise ValueError("--cpus must be an integer between 1 and 256")
     return int(value)
+
+
+def _agent_default_cpus() -> int:
+    """Match the established agent-sandbox default within Microsandbox limits."""
+
+    count = os.cpu_count()
+    if count is None or count < 1:
+        raise ValueError("could not determine host CPUs; set --cpus explicitly")
+    return min(count, _MAX_CPUS)
+
+
+def _agent_default_memory() -> str:
+    """Use half of physical host memory, capped at 32 GiB."""
+
+    try:
+        pages = os.sysconf("SC_PHYS_PAGES")
+        page_size = os.sysconf("SC_PAGE_SIZE")
+    except (AttributeError, OSError, ValueError) as error:
+        raise ValueError(
+            "could not determine host memory; set --memory explicitly"
+        ) from error
+    if pages < 1 or page_size < 1:
+        raise ValueError("could not determine host memory; set --memory explicitly")
+    half_memory_mib = pages * page_size // 2 // (1024 * 1024)
+    return f"{max(1, min(half_memory_mib, _MAX_DEFAULT_MEMORY_MIB))}M"
+
+
+def _agent_terminal_environment(
+    explicit: Sequence[tuple[str, str]],
+    host_environment: Mapping[str, str],
+) -> tuple[tuple[str, str], ...]:
+    defaults = [("TERM", "xterm-256color")]
+    defaults.extend(
+        (name, host_environment[name])
+        for name in _TERMINAL_ENVIRONMENT
+        if host_environment.get(name)
+    )
+    return _validate_environment((*defaults, *explicit))
 
 
 def _parse_memory(value: str | None) -> str | None:

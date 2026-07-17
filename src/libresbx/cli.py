@@ -64,8 +64,8 @@ Options:
                      Allow/deny ptrace (default: denied)
   --bind PATH        Bind-mount PATH read-write inside the sandbox
   --ro-bind PATH     Bind read-only in bwrap; privately copy in KVM mode
-  --cpus COUNT       KVM virtual CPU count
-  --memory SIZE      KVM memory size, for example 2G or 512M
+  --cpus COUNT       KVM virtual CPU count (agents default to all host CPUs)
+  --memory SIZE      KVM memory (agents default to 50% of host, capped at 32G)
   --env NAME=VALUE   Forward one environment variable in KVM mode
   --template SELECTOR
                      Apply an environment template in KVM mode
@@ -392,7 +392,7 @@ def _run_microsandbox(
             environment=(*document.environment, *options.environment),
             hidden_paths=(store.path,) if store.exists else (),
             host_environment=runtime_environment,
-            tty=sys.stdin.isatty() and sys.stdout.isatty(),
+            tty=sys.stdin.isatty(),
             template=resolved_template,
             template_selector=template_selector,
         )

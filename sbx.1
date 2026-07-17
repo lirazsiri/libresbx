@@ -44,7 +44,8 @@ Bind read-only with bubblewrap. In KVM mode, copy the source privately into the
 guest before its first boot without retaining a live host handle.
 .TP
 .BI \-\-cpus " COUNT"
-Set KVM virtual CPUs. Rejected by bwrap mode.
+Set KVM virtual CPUs. Codex and Claude default to all available host CPUs,
+subject to Microsandbox's 256-vCPU limit. Rejected by bwrap mode.
 .TP
 .BI \-\-memory " SIZE"
 Set KVM memory with an integer
@@ -53,6 +54,7 @@ or
 .B G
 suffix, for example
 .BR 2G .
+Codex and Claude default to half of physical host memory, capped at 32 GiB.
 .TP
 .BI \-\-env " NAME=VALUE"
 Forward one environment variable to a KVM command. May be repeated. Dry-run
@@ -195,6 +197,22 @@ During the first pull, an interactive terminal shows Microsandbox's native
 per-layer download and materialization progress. When standard error is
 redirected or captured, sbx prints a line-oriented status update every 10
 seconds instead.
+.PP
+An agent launch with terminal input uses the single PTY allocated by
+.BR "msb exec \-\-tty" .
+This remains true when output is redirected. Piped or otherwise nonterminal
+input uses Microsandbox's non-PTY streaming mode. Setup progress adds neither a
+terminal wrapper nor a second PTY. Interactive agent sessions set
+.B TERM=xterm-256color
+and forward
+.BR COLORTERM ,
+.BR TERM_PROGRAM ,
+.BR TERM_PROGRAM_VERSION ,
+and
+.B TERM_FEATURES
+when present. An explicit
+.B \-\-env
+value takes precedence.
 .PP
 On first networked use, KVM mode installs and subsequently verifies these
 pinned packages inside the persistent guest:

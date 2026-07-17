@@ -66,6 +66,164 @@ def test_plan_maps_live_writes_private_copies_resources_and_network(tmp_path):
     assert plan.exec_argv("/usr/bin/msb")[-2:] == ("python3", "-V")
 
 
+def test_agent_defaults_use_host_cpus_and_half_memory_before_identity(
+    tmp_path, monkeypatch
+):
+    gib = 1024**3
+    page_size = 4096
+    host = {"SC_PHYS_PAGES": 16 * gib // page_size, "SC_PAGE_SIZE": page_size}
+    monkeypatch.setattr(os, "cpu_count", lambda: 8)
+    monkeypatch.setattr(os, "sysconf", host.__getitem__)
+
+    first = _plan(tmp_path, command=("codex",))
+    first_create = first.create_argv("/usr/bin/msb")
+
+    assert first.cpus == 8
+    assert first.memory == "8192M"
+    assert first_create[first_create.index("--cpus") + 1] == "8"
+    assert first_create[first_create.index("--memory") + 1] == "8192M"
+
+    host["SC_PHYS_PAGES"] = 8 * gib // page_size
+    second = _plan(tmp_path, command=("codex",))
+
+    assert second.memory == "4096M"
+    assert second.identity != first.identity
+    assert second.sandbox_name != first.sandbox_name
+
+
+def test_agent_default_memory_is_capped_at_32_gib(tmp_path, monkeypatch):
+    gib = 1024**3
+    page_size = 4096
+    host = {"SC_PHYS_PAGES": 128 * gib // page_size, "SC_PAGE_SIZE": page_size}
+    monkeypatch.setattr(os, "cpu_count", lambda: 4)
+    monkeypatch.setattr(os, "sysconf", host.__getitem__)
+
+    plan = _plan(tmp_path, command=("claude",))
+
+    assert plan.cpus == 4
+    assert plan.memory == "32768M"
+
+
+def test_explicit_agent_resources_override_host_defaults(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        os,
+        "cpu_count",
+        lambda: (_ for _ in ()).throw(AssertionError("unexpected CPU lookup")),
+    )
+    monkeypatch.setattr(
+        os,
+        "sysconf",
+        lambda _name: (_ for _ in ()).throw(
+            AssertionError("unexpected memory lookup")
+        ),
+    )
+
+    plan = _plan(
+        tmp_path,
+        command=("codex",),
+        cpus="3",
+        memory="2G",
+    )
+
+    assert plan.cpus == 3
+    assert plan.memory == "2G"
+
+
+@pytest.mark.parametrize(
+    ("tty", "mode"),
+    ((True, "--tty"), (False, "--stream")),
+)
+def test_agent_exec_uses_one_native_microsandbox_terminal_mode(
+    tmp_path, tty, mode
+):
+    plan = _plan(
+        tmp_path,
+        command=("codex",),
+        cpus="2",
+        memory="2G",
+        tty=tty,
+    )
+
+    argv = plan.exec_argv("/usr/bin/msb")
+
+    assert argv[:4] == ("/usr/bin/msb", "exec", "--quiet", mode)
+    assert argv.count("--tty") == (1 if tty else 0)
+    assert argv.count("--stream") == (0 if tty else 1)
+
+
+def test_interactive_agent_gets_attached_terminal_environment_with_overrides(
+    tmp_path,
+):
+    plan = _plan(
+        tmp_path,
+        command=("claude",),
+        cpus="2",
+        memory="2G",
+        tty=True,
+        host_environment={
+            "TERM": "host-term-is-not-forwarded",
+            "COLORTERM": "truecolor",
+            "TERM_PROGRAM": "ghostty",
+            "TERM_PROGRAM_VERSION": "1.2.3",
+            "TERM_FEATURES": "sixel",
+            "DISPLAY": ":0",
+        },
+        environment=(("TERM", "screen-256color"), ("COLORTERM", "explicit")),
+    )
+
+    argv = plan.exec_argv("/usr/bin/msb")
+    forwarded = tuple(
+        argv[index + 1]
+        for index, argument in enumerate(argv[:-1])
+        if argument == "--env"
+    )
+
+    assert forwarded == (
+        "TERM=screen-256color",
+        "COLORTERM=explicit",
+        "TERM_PROGRAM=ghostty",
+        "TERM_PROGRAM_VERSION=1.2.3",
+        "TERM_FEATURES=sixel",
+    )
+    assert all(not item.startswith("DISPLAY=") for item in forwarded)
+
+
+def test_redirected_agent_does_not_add_terminal_environment(tmp_path):
+    plan = _plan(
+        tmp_path,
+        command=("codex",),
+        cpus="2",
+        memory="2G",
+        tty=False,
+        host_environment={"COLORTERM": "truecolor"},
+    )
+
+    assert "--env" not in plan.exec_argv("/usr/bin/msb")
+
+
+def test_terminal_metadata_does_not_change_persistent_identity(tmp_path):
+    common = {
+        "command": ("codex",),
+        "cpus": "2",
+        "memory": "2G",
+        "tty": True,
+    }
+    first = _plan(
+        tmp_path,
+        host_environment={"TERM_PROGRAM": "first"},
+        **common,
+    )
+    second = _plan(
+        tmp_path,
+        host_environment={"TERM_PROGRAM": "second"},
+        **common,
+    )
+
+    assert first.identity == second.identity
+    assert first.sandbox_name == second.sandbox_name
+    assert first.exec_argv("/usr/bin/msb") != second.exec_argv("/usr/bin/msb")
+
+
 def test_project_destination_is_created_before_mount_and_exec_uses_workdir(tmp_path):
     plan = _plan(tmp_path)
     identity = plan.identity

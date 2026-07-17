@@ -58,8 +58,8 @@ sbx      [OPTIONS] <command> [args...]
 | `--ptrace`, `--no-ptrace` | Allow or deny ptrace in bwrap mode |
 | `--bind PATH` | Expose an existing path read-write |
 | `--ro-bind PATH` | Bind read-only in bwrap; make a private copy in KVM mode |
-| `--cpus COUNT` | Set KVM virtual CPUs |
-| `--memory SIZE` | Set KVM memory, such as `2G` or `512M` |
+| `--cpus COUNT` | Set KVM virtual CPUs; Codex and Claude default to all host CPUs |
+| `--memory SIZE` | Set KVM memory; Codex and Claude default to 50% of host memory, capped at 32 GiB |
 | `--env NAME=VALUE` | Forward one value in KVM mode; repeatable |
 | `--template SELECTOR` | Apply an environment template in KVM mode |
 | `--save` | Amend `.libresbx` with the supplied settings and exit |
@@ -70,6 +70,13 @@ Ptrace flags apply only to bwrap. Both backends allow public network access by
 default; `--no-net` blocks it. Bubblewrap selection, network, binds, KVM resources, and KVM
 environment values can be supplied on the command line or in `.libresbx`;
 command-line values take precedence.
+
+Without an explicit resource setting, Codex and Claude use all available host
+CPUs (up to Microsandbox's 256-vCPU limit) and half of physical host memory,
+capped at 32 GiB. These are the established attached-agent defaults used by
+Docker SBX. The derived values are part of the persistent sandbox identity, so
+changing hosts or changing an explicit override selects a correspondingly
+sized VM instead of reconnecting to an undersized one.
 
 For example:
 
@@ -203,6 +210,13 @@ filesystem, initramfs, appliance, or custom VM image.
 During the first pull, an interactive terminal shows Microsandbox's native
 per-layer download and materialization progress. When stderr is redirected or
 captured, `sbx` prints a line-oriented status update every 10 seconds instead.
+An agent launch with terminal input uses the single PTY allocated by
+`msb exec --tty`, including when output is redirected. Piped or otherwise
+nonterminal input uses Microsandbox's non-PTY streaming mode. Setup progress
+does not add a terminal wrapper or a second PTY. Interactive agent sessions set
+`TERM=xterm-256color` and forward
+the host's `COLORTERM`, `TERM_PROGRAM`, `TERM_PROGRAM_VERSION`, and
+`TERM_FEATURES` when present; an explicit `--env` value takes precedence.
 
 On first networked use, `sbx` installs the canonical agent package inside the
 persistent guest if its pinned version is absent:

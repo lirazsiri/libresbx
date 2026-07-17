@@ -1,5 +1,6 @@
 """CLI argument parsing and help/usage output."""
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -148,6 +149,36 @@ class TestUsage:
         assert result == 0
         assert "# create-if-missing\n" in captured.out
         assert "# execute\n" in captured.out
+
+    @pytest.mark.parametrize(
+        ("stdin_tty", "stdout_tty", "mode"),
+        (
+            (True, False, "--tty"),
+            (False, True, "--stream"),
+        ),
+    )
+    def test_kvm_terminal_mode_follows_stdin_at_cli_boundary(
+        self,
+        tmp_path,
+        monkeypatch,
+        capsys,
+        stdin_tty,
+        stdout_tty,
+        mode,
+    ):
+        _microsandbox(tmp_path)
+        monkeypatch.setattr(sys.stdin, "isatty", lambda: stdin_tty)
+        monkeypatch.setattr(sys.stdout, "isatty", lambda: stdout_tty)
+
+        result = main(
+            ["--cpus", "2", "--memory", "2G", "--dry-run", "codex"],
+            environment={"HOME": str(tmp_path)},
+        )
+        execute = capsys.readouterr().out.split("# execute\n", 1)[1]
+
+        assert result == 0
+        assert f" exec --quiet {mode} " in execute
+        assert ("--stream" if mode == "--tty" else "--tty") not in execute
 
     def test_kvm_no_net_overrides_microsandbox_default(
         self, tmp_path, monkeypatch, capsys
