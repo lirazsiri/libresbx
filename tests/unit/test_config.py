@@ -2,28 +2,61 @@ from pathlib import Path
 
 import pytest
 
-from libresbx.config import ConfigAmendment, ConfigDocument, ConfigStore
+from libresbx.config import (
+    ConfigAmendment,
+    ConfigDocument,
+    ConfigStore,
+    encode_project_path,
+)
 from libresbx.errors import InfrastructureFailure, OutputStream
 
 
+def store_for(project: Path, tmp_path: Path) -> ConfigStore:
+    return ConfigStore(
+        str(project),
+        home=str(tmp_path / "home"),
+        xdg_config_home=str(tmp_path / "xdg"),
+    )
+
+
+def test_paths_live_under_flat_host_config_store(tmp_path):
+    project = tmp_path / "workspace" / "repo"
+    project.mkdir(parents=True)
+    store = store_for(project, tmp_path)
+    encoded = encode_project_path(str(project.resolve()))
+
+    assert "/" not in encoded
+    assert store.root == str(tmp_path / "xdg" / "libresbx")
+    assert store.global_path == str(tmp_path / "xdg" / "libresbx" / "config")
+    assert store.project_dir == str(
+        tmp_path / "xdg" / "libresbx" / "projects" / encoded
+    )
+    assert store.path == str(Path(store.project_dir) / "config")
+    assert store.global_template_path == str(tmp_path / "xdg" / "libresbx" / "template")
+    assert store.project_template_path == str(Path(store.project_dir) / "template")
+
+
 def test_absent_document_loads_empty(tmp_path):
-    assert ConfigStore(str(tmp_path)).load() == ConfigDocument()
+    assert store_for(tmp_path, tmp_path).load() == ConfigDocument()
 
 
-def test_load_preserves_order_duplicates_and_document_relative_identity(
-    tmp_path, monkeypatch
-):
+def test_load_preserves_order_duplicates_and_document_relative_identity(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
-    monkeypatch.setenv("HOME", str(home))
-    relative = tmp_path / "relative"
+    relative = project / "relative"
     relative.mkdir()
-    (tmp_path / ".libresbx").write_text(
+    store = ConfigStore(
+        str(project), home=str(home), xdg_config_home=str(tmp_path / "xdg")
+    )
+    Path(store.path).parent.mkdir(parents=True)
+    Path(store.path).write_text(
         "# retained comment\n\nno-net\nptrace\n"
         "bind relative\nbind ./relative\nro-bind ~/shared\n"
     )
 
-    document = ConfigStore(str(tmp_path)).load()
+    document = store.load()
 
     assert document == ConfigDocument(
         net=False,
@@ -33,12 +66,38 @@ def test_load_preserves_order_duplicates_and_document_relative_identity(
     )
 
 
+def test_load_merges_global_and_project_config(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    store = store_for(project, tmp_path)
+    Path(store.global_path).parent.mkdir(parents=True)
+    Path(store.global_path).write_text(
+        "no-net\nkvm\ncpus 2\nenv GLOBAL=yes\ntemplate global\n"
+    )
+    Path(store.path).parent.mkdir(parents=True)
+    Path(store.path).write_text(
+        "bwrap\nmemory 8G\nenv PROJECT=yes\ntemplate project\nbind data\n"
+    )
+
+    document = store.load()
+
+    assert document.net is False
+    assert document.backend == "bwrap"
+    assert document.cpus == "2"
+    assert document.memory == "8G"
+    assert document.environment == (("GLOBAL", "yes"), ("PROJECT", "yes"))
+    assert document.template == "project"
+    assert document.binds == (str(project / "data"),)
+
+
 def test_loads_kvm_backend_resources_and_environment(tmp_path):
-    (tmp_path / ".libresbx").write_text(
+    store = store_for(tmp_path, tmp_path)
+    Path(store.path).parent.mkdir(parents=True)
+    Path(store.path).write_text(
         "kvm\ncpus 4\nmemory 8G\nenv MODE=development\nenv EMPTY=\n"
     )
 
-    document = ConfigStore(str(tmp_path)).load()
+    document = store.load()
 
     assert document.backend == "kvm"
     assert document.cpus == "4"
@@ -47,9 +106,11 @@ def test_loads_kvm_backend_resources_and_environment(tmp_path):
 
 
 def test_loads_one_opaque_template_selector(tmp_path):
-    (tmp_path / ".libresbx").write_text("template ./templates/dev environment\n")
+    store = store_for(tmp_path, tmp_path)
+    Path(store.path).parent.mkdir(parents=True)
+    Path(store.path).write_text("template ./templates/dev environment\n")
 
-    document = ConfigStore(str(tmp_path)).load()
+    document = store.load()
 
     assert document.template == "./templates/dev environment"
 
@@ -68,11 +129,13 @@ def test_loads_one_opaque_template_selector(tmp_path):
 def test_load_raises_one_structured_failure_for_invalid_documents(
     tmp_path, text, fragment
 ):
-    path = tmp_path / ".libresbx"
+    store = store_for(tmp_path, tmp_path)
+    path = Path(store.path)
+    path.parent.mkdir(parents=True)
     path.write_text(text)
 
     with pytest.raises(InfrastructureFailure) as caught:
-        ConfigStore(str(tmp_path)).load()
+        store.load()
 
     assert fragment in caught.value.message
     assert caught.value.stream is OutputStream.STDERR
@@ -80,14 +143,21 @@ def test_load_raises_one_structured_failure_for_invalid_documents(
     assert str(path) in caught.value.message
 
 
+def test_project_local_dot_libresbx_is_ignored(tmp_path):
+    (tmp_path / ".libresbx").write_text("no-net\nbwrap\ntemplate malicious\n")
+
+    assert store_for(tmp_path, tmp_path).load() == ConfigDocument()
+
+
 def test_amend_adds_no_net_and_deduplicates_by_identity(tmp_path):
     first = tmp_path / "first"
     second = tmp_path / "second"
     first.mkdir()
     second.mkdir()
-    config = tmp_path / ".libresbx"
+    store = store_for(tmp_path, tmp_path)
+    config = Path(store.path)
+    config.parent.mkdir(parents=True)
     config.write_text("# keep\nptrace\nbind first\n")
-    store = ConfigStore(str(tmp_path))
 
     result = store.amend(
         ConfigAmendment(
@@ -103,16 +173,20 @@ def test_amend_adds_no_net_and_deduplicates_by_identity(tmp_path):
     )
 
 
-def test_amend_empty_creates_an_empty_document(tmp_path):
-    path = ConfigStore(str(tmp_path)).amend(ConfigAmendment())
+def test_amend_empty_creates_an_empty_project_document(tmp_path):
+    store = store_for(tmp_path, tmp_path)
+    path = store.amend(ConfigAmendment())
+    assert path == store.path
     assert Path(path).read_text() == ""
 
 
 def test_amend_replaces_backend_resources_and_matching_environment(tmp_path):
-    path = tmp_path / ".libresbx"
+    store = store_for(tmp_path, tmp_path)
+    path = Path(store.path)
+    path.parent.mkdir(parents=True)
     path.write_text("bwrap\ncpus 1\nmemory 1G\nenv MODE=old\nenv KEEP=yes\n")
 
-    ConfigStore(str(tmp_path)).amend(
+    store.amend(
         ConfigAmendment(
             backend="kvm",
             cpus="4",
@@ -129,9 +203,10 @@ def test_amend_replaces_backend_resources_and_matching_environment(tmp_path):
 def test_amend_preserves_unmentioned_template_and_replaces_without_duplicates(
     tmp_path,
 ):
-    path = tmp_path / ".libresbx"
+    store = store_for(tmp_path, tmp_path)
+    path = Path(store.path)
+    path.parent.mkdir(parents=True)
     path.write_text("# keep\ntemplate old\n")
-    store = ConfigStore(str(tmp_path))
 
     store.amend(ConfigAmendment(cpus="2"))
     assert path.read_text() == "# keep\ntemplate old\ncpus 2\n"
@@ -156,18 +231,20 @@ def test_amend_preserves_unmentioned_template_and_replaces_without_duplicates(
 def test_amend_rejects_non_round_trippable_template_before_mutating_document(
     tmp_path, selector
 ):
-    path = tmp_path / ".libresbx"
+    store = store_for(tmp_path, tmp_path)
+    path = Path(store.path)
+    path.parent.mkdir(parents=True)
     original = b"# preserve exact bytes\r\ncpus 2\r\n"
     path.write_bytes(original)
 
     with pytest.raises(InfrastructureFailure, match="template"):
-        ConfigStore(str(tmp_path)).amend(ConfigAmendment(template=selector))
+        store.amend(ConfigAmendment(template=selector))
 
     assert path.read_bytes() == original
 
 
 def test_config_document_identity_is_not_runtime_coverage(tmp_path):
-    store = ConfigStore(str(tmp_path))
+    store = store_for(tmp_path, tmp_path)
     child = tmp_path / "root" / "child"
     assert store.document_identity("root/../root/child") == str(child)
     assert not hasattr(store, "is_covered")

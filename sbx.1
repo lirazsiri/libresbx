@@ -77,9 +77,8 @@ the higher-level sandbox lifecycle.
 .TP
 .B \-\-save
 Amend
-.I .libresbx
-with the supplied backend, network, bind, resource, environment, and template
-settings, then exit.
+the host-owned project config with the supplied backend, network, bind,
+resource, environment, and template settings, then exit.
 .TP
 .B \-\-dry\-run
 Preview the selected backend without acquiring resources. No executable is
@@ -105,8 +104,7 @@ sandbox. Select one for a single command with
 .BI \-\-template " SELECTOR"
 or put
 .BI template " SELECTOR"
-in the project's
-.IR .libresbx .
+in host-owned configuration.
 The command-line selector takes precedence. Templates cannot be used with
 .BR \-\-no\-kvm .
 .PP
@@ -122,12 +120,15 @@ When
 .B XDG_CONFIG_HOME
 is unset or empty, the path is
 .IR $HOME/.config/libresbx/templates/dev .
-If this directory contains a template named
-.BR default ,
-LibreSBX applies it to KVM commands when neither the command line nor the
-project configuration selects another template. Precedence is command line,
-then project configuration, then the conventional default. When the file does
-not exist, the ordinary no-template behavior is unchanged.
+The global default template is
+.IR ${XDG_CONFIG_HOME:\-$HOME/.config}/libresbx/template .
+The project default template is
+.IR ${XDG_CONFIG_HOME:\-$HOME/.config}/libresbx/projects/<encoded-project>/template .
+LibreSBX applies the project default, then the global default, when neither
+the command line nor configuration selects another template. Precedence is
+command line, then project config, then global config, then project default
+template, then global default template. When no default file exists, the
+ordinary no-template behavior is unchanged.
 Selectors may also be an absolute path or a
 .B ./
 path relative to the project. Other slash-containing relative selectors and
@@ -204,7 +205,7 @@ mkdir \-p "$TEMPLATE_DIR"
 printf '[user]\en  name = Sandbox User\en' > "$TEMPLATE_DIR/gitconfig.txt"
 printf 'COPY gitconfig.txt /root/.gitconfig\en' > "$TEMPLATE_DIR/dev"
 sbx \-\-template dev \-\-dry\-run git config \-\-list
-printf 'template dev\en' >> .libresbx
+sbx \-\-template dev \-\-save
 sbx git config \-\-list
 .fi
 .PP
@@ -301,9 +302,17 @@ msb rm \-\-force \-\-quiet sbx\-<project>\-<digest>
 Removal discards guest packages, sessions, and copies but does not undo writes
 already made through live mounts.
 .SH CONFIGURATION
-Project
-.I .libresbx
-supports these directives:
+Configuration lives under
+.IR ${XDG_CONFIG_HOME:\-$HOME/.config}/libresbx .
+The global file is
+.IR config .
+Each project uses one flat path-encoded directory under
+.IR projects/
+containing its own
+.IR config
+and
+.IR template .
+Config files support these directives:
 .PP
 .nf
 bwrap
@@ -317,12 +326,12 @@ env NAME=VALUE
 template SELECTOR
 .fi
 .PP
-Command-line settings take precedence. Ptrace is bwrap-only; CPU, memory, and
-environment settings are KVM-only. The configuration contents are hidden in
-both backends. KVM mode overlays a read-only empty file after mounting the live
-project directory, so other project files retain their normal live behavior.
-Do not store bearer credentials in environment directives in a file that may
-be committed to Git.
+Command-line settings take precedence over project config, which takes
+precedence over global config. Ptrace is bwrap-only; CPU, memory, and
+environment settings are KVM-only. Repository-local
+.I .libresbx
+files are ignored, and host-owned config files are not projected into the
+sandbox. Do not store bearer credentials in environment directives.
 .SH DEFAULT BWRAP MOUNTS
 .TP
 .I /usr, /lib, /lib64, /bin, /sbin

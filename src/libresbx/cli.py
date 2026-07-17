@@ -11,9 +11,6 @@ from dataclasses import dataclass
 
 from .claude import encode_project_path
 from .config import (
-    BOOLEAN_DIRECTIVES,
-    CONFIG_FILE,
-    PATH_DIRECTIVES,
     ConfigAmendment,
     ConfigDocument,
     ConfigStore,
@@ -71,12 +68,15 @@ Options:
   --template SELECTOR
                      Apply an environment template in KVM mode
   -v, --verbose      Show template COPY/RUN progress while preparing KVM guests
-  --save             Amend .libresbx with current flags and exit
+  --save             Amend the host-owned project config with current flags and exit
   --dry-run          Preview the selected backend without acquiring resources
   --help, -h         Show this help
 
 Project configuration:
-  .libresbx in the current directory supplies defaults, one per line:
+  Configuration lives under ${XDG_CONFIG_HOME:-$HOME/.config}/libresbx.
+  The global config file is "config"; each project gets one flat encoded
+  directory under "projects/" containing its own "config" and "template".
+  Config files supply defaults, one per line:
     bwrap           Use bubblewrap instead of the default KVM backend
     no-net           Block network access
     ptrace           Allow ptrace in bwrap mode
@@ -89,14 +89,15 @@ Project configuration:
                      Apply an environment template in KVM mode
   Blank lines and lines starting with # are ignored. CLI flags
   (including --no-* variants) always override the config file.
-  The .libresbx contents are hidden inside both backends.
+  Repository-local .libresbx files are ignored.
 
 Environment templates (KVM only):
   A named template such as "dev" is an extensionless file at:
     ${XDG_CONFIG_HOME:-$HOME/.config}/libresbx/templates/dev
   If XDG_CONFIG_HOME is unset, this is $HOME/.config/libresbx/templates/dev.
-  A file named "default" applies automatically in KVM mode when neither the
-  command line nor .libresbx selects another template.
+  A file named "template" at the config root applies automatically in KVM mode
+  when neither the command line nor config selects another template. The
+  project's encoded "template" file overrides the global one.
   A selector may also be ./FILE relative to the project or an absolute path.
   Template files accept optional FROM image@sha256:... and repeated
   COPY source /absolute/guest/destination and shell-form RUN instructions.
@@ -115,7 +116,7 @@ Environment templates (KVM only):
     printf '[user]\\n  name = Sandbox User\\n' > "$TEMPLATE_DIR/gitconfig.txt"
     printf 'COPY gitconfig.txt /root/.gitconfig\\n' > "$TEMPLATE_DIR/dev"
     sbx --template dev --dry-run git config --list
-    printf 'template dev\\n' >> .libresbx  # make it the project default
+    sbx --template dev --save       # make it the project default
 
   See the Environment templates section in README.md for the full format.
 
@@ -292,17 +293,6 @@ def _user_projections(
                 )
             )
 
-    if store.exists:
-        projections.append(
-            ProjectionIntent(
-                source="/dev/null",
-                destination=store.path,
-                mode=ProjectionMode.READ_ONLY,
-                layer=ProjectionLayer.HIDDEN,
-                origin=ProjectionOrigin("hidden-config", location=store.path),
-                existence=ExistenceBehavior.OMIT,
-            )
-        )
     return tuple(projections)
 
 
@@ -382,6 +372,35 @@ def _validate_template_backend(use_kvm: bool, selector: str | None) -> None:
         )
 
 
+def _automatic_template_selector(
+    *,
+    store: ConfigStore,
+    cwd: str,
+    home: str | None,
+    xdg_config_home: str | None,
+) -> str | None:
+    if not home or not os.path.isabs(home):
+        return None
+    if xdg_config_home and not os.path.isabs(xdg_config_home):
+        return None
+    for selector in (store.project_template_path, store.global_template_path):
+        if template_exists(
+            selector,
+            cwd=cwd,
+            home=home,
+            xdg_config_home=xdg_config_home,
+        ):
+            return selector
+    return None
+
+
+def _host_config_home(environment: Mapping[str, str]) -> str | None:
+    value = environment.get("XDG_CONFIG_HOME")
+    if value and os.path.isabs(value):
+        return value
+    return None
+
+
 def _run_microsandbox(
     invocation: Invocation,
     options: ParsedOptions,
@@ -431,7 +450,7 @@ def _run_microsandbox(
                 *document.environment,
                 *options.environment,
             ),
-            hidden_paths=(store.path,) if store.exists else (),
+            hidden_paths=(),
             host_environment=runtime_environment,
             tty=sys.stdin.isatty(),
             template=resolved_template,
@@ -485,7 +504,17 @@ def main(
             return 0
 
         cwd = os.getcwd()
-        store = ConfigStore(cwd)
+        try:
+            store = ConfigStore(
+                cwd,
+                home=runtime_environment.get("HOME"),
+                xdg_config_home=_host_config_home(runtime_environment),
+            )
+        except ValueError as error:
+            raise InfrastructureFailure(
+                f"Invalid configuration location: {error}",
+                stream=OutputStream.STDERR,
+            ) from error
         document = store.load()
         use_kvm = options.kvm if options.kvm is not None else document.backend != "bwrap"
         template_selector = (
@@ -526,20 +555,12 @@ def main(
 
         resolved_template = None
         if template_selector is None and use_kvm:
-            home = runtime_environment.get("HOME")
-            xdg_config_home = runtime_environment.get("XDG_CONFIG_HOME")
-            if (
-                home
-                and os.path.isabs(home)
-                and (not xdg_config_home or os.path.isabs(xdg_config_home))
-                and template_exists(
-                    "default",
-                    cwd=cwd,
-                    home=home,
-                    xdg_config_home=xdg_config_home,
-                )
-            ):
-                template_selector = "default"
+            template_selector = _automatic_template_selector(
+                store=store,
+                cwd=cwd,
+                home=runtime_environment.get("HOME"),
+                xdg_config_home=_host_config_home(runtime_environment),
+            )
         if template_selector is not None:
             home = runtime_environment.get("HOME")
             if not home:

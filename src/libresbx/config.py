@@ -1,4 +1,4 @@
-"""Read and amend the project-local ``.libresbx`` document."""
+"""Read and amend host-owned LibreSBX configuration documents."""
 
 from __future__ import annotations
 
@@ -10,7 +10,10 @@ from typing import Iterable
 from .errors import InfrastructureFailure, OutputStream
 
 
-CONFIG_FILE = ".libresbx"
+CONFIG_FILE = "config"
+CONFIG_DIR = "libresbx"
+PROJECTS_DIR = "projects"
+TEMPLATE_FILE = "template"
 BOOLEAN_DIRECTIVES = frozenset({"no-net", "ptrace"})
 PATH_DIRECTIVES = frozenset({"bind", "ro-bind"})
 BACKEND_DIRECTIVES = frozenset({"kvm", "bwrap"})
@@ -75,19 +78,61 @@ class ConfigAmendment:
 class ConfigStore:
     """Own config document location, parsing, identity, and amendment."""
 
-    def __init__(self, cwd: str, filename: str = CONFIG_FILE) -> None:
+    def __init__(
+        self,
+        cwd: str,
+        *,
+        home: str | None = None,
+        xdg_config_home: str | None = None,
+        filename: str = CONFIG_FILE,
+    ) -> None:
         if not os.path.isabs(cwd):
             raise ValueError("config cwd must be absolute")
         self._cwd = cwd
-        self._path = os.path.join(cwd, filename)
+        if not home or not os.path.isabs(home):
+            raise ValueError("config home must be an absolute path")
+        if xdg_config_home is not None and xdg_config_home != "":
+            if not os.path.isabs(xdg_config_home):
+                raise ValueError("xdg_config_home must be an absolute path")
+            base = xdg_config_home
+        else:
+            base = os.path.join(home, ".config")
+        self._root = os.path.realpath(os.path.join(base, CONFIG_DIR))
+        self._global_path = os.path.join(self._root, filename)
+        self._project_dir = os.path.join(
+            self._root,
+            PROJECTS_DIR,
+            encode_project_path(os.path.realpath(cwd)),
+        )
+        self._path = os.path.join(self._project_dir, filename)
 
     @property
     def path(self) -> str:
         return self._path
 
     @property
+    def root(self) -> str:
+        return self._root
+
+    @property
+    def global_path(self) -> str:
+        return self._global_path
+
+    @property
+    def project_dir(self) -> str:
+        return self._project_dir
+
+    @property
+    def global_template_path(self) -> str:
+        return os.path.join(self._root, TEMPLATE_FILE)
+
+    @property
+    def project_template_path(self) -> str:
+        return os.path.join(self._project_dir, TEMPLATE_FILE)
+
+    @property
     def exists(self) -> bool:
-        return os.path.isfile(self._path)
+        return os.path.isfile(self._global_path) or os.path.isfile(self._path)
 
     def document_identity(self, value: str) -> str:
         """Normalize a config spelling for save/amend deduplication only."""
@@ -98,11 +143,15 @@ class ConfigStore:
         return os.path.realpath(expanded)
 
     def load(self) -> ConfigDocument:
-        if not self.exists:
-            return ConfigDocument()
+        document = ConfigDocument()
+        for path in (self._global_path, self._path):
+            if os.path.isfile(path):
+                document = _merge_documents(document, self._load_one(path))
+        return document
 
-        net = True
-        ptrace = False
+    def _load_one(self, path: str) -> ConfigDocument:
+        net = None
+        ptrace = None
         binds: list[str] = []
         ro_binds: list[str] = []
         backend: str | None = None
@@ -110,7 +159,7 @@ class ConfigStore:
         memory: str | None = None
         environment: list[tuple[str, str]] = []
         template: str | None = None
-        with open(self._path) as config_file:
+        with open(path) as config_file:
             for lineno, line in enumerate(config_file, 1):
                 directive, value = _line_directive(line)
                 if directive is None:
@@ -118,7 +167,9 @@ class ConfigStore:
                 if directive in BOOLEAN_DIRECTIVES:
                     if value is not None:
                         raise self._invalid(
-                            lineno, f"'{directive}' does not take an argument"
+                            lineno,
+                            f"'{directive}' does not take an argument",
+                            path=path,
                         )
                     if directive == "no-net":
                         net = False
@@ -128,18 +179,24 @@ class ConfigStore:
                 if directive in BACKEND_DIRECTIVES:
                     if value is not None:
                         raise self._invalid(
-                            lineno, f"'{directive}' does not take an argument"
+                            lineno,
+                            f"'{directive}' does not take an argument",
+                            path=path,
                         )
                     if backend is not None and backend != directive:
                         raise self._invalid(
-                            lineno, "'kvm' and 'bwrap' are mutually exclusive"
+                            lineno,
+                            "'kvm' and 'bwrap' are mutually exclusive",
+                            path=path,
                         )
                     backend = directive
                     continue
                 if directive in SCALAR_DIRECTIVES:
                     if value is None:
                         raise self._invalid(
-                            lineno, f"'{directive}' requires an argument"
+                            lineno,
+                            f"'{directive}' requires an argument",
+                            path=path,
                         )
                     if directive == "cpus":
                         cpus = value
@@ -149,36 +206,42 @@ class ConfigStore:
                 if directive == "env":
                     if value is None or "=" not in value:
                         raise self._invalid(
-                            lineno, "'env' requires a NAME=VALUE argument"
+                            lineno,
+                            "'env' requires a NAME=VALUE argument",
+                            path=path,
                         )
                     name, assignment = value.split("=", 1)
                     if not name:
                         raise self._invalid(
-                            lineno, "'env' requires a NAME=VALUE argument"
+                            lineno,
+                            "'env' requires a NAME=VALUE argument",
+                            path=path,
                         )
                     environment.append((name, assignment))
                     continue
                 if directive == "template":
                     if value is None:
                         raise self._invalid(
-                            lineno, "'template' requires a SELECTOR argument"
+                            lineno,
+                            "'template' requires a SELECTOR argument",
+                            path=path,
                         )
                     if template is not None:
                         raise self._invalid(
-                            lineno, "'template' may appear only once"
+                            lineno, "'template' may appear only once", path=path
                         )
                     try:
                         template = validate_template_selector_text(value)
                     except InfrastructureFailure as error:
-                        raise self._invalid(lineno, error.message) from error
+                        raise self._invalid(lineno, error.message, path=path) from error
                     continue
                 if directive not in PATH_DIRECTIVES:
                     raise self._invalid(
-                        lineno, f"unknown directive '{directive}'"
+                        lineno, f"unknown directive '{directive}'", path=path
                     )
                 if value is None:
                     raise self._invalid(
-                        lineno, f"'{directive}' requires a PATH argument"
+                        lineno, f"'{directive}' requires a PATH argument", path=path
                     )
                 identity = self.document_identity(value)
                 if directive == "bind":
@@ -186,8 +249,8 @@ class ConfigStore:
                 else:
                     ro_binds.append(identity)
         return ConfigDocument(
-            net,
-            ptrace,
+            True if net is None else net,
+            False if ptrace is None else ptrace,
             tuple(binds),
             tuple(ro_binds),
             backend,
@@ -200,7 +263,11 @@ class ConfigStore:
     def amend(self, amendment: ConfigAmendment) -> str:
         if amendment.template is not None:
             validate_template_selector_text(amendment.template)
-        lines = Path(self._path).read_text().splitlines() if self.exists else []
+        lines = (
+            Path(self._path).read_text().splitlines()
+            if os.path.isfile(self._path)
+            else []
+        )
         kept_lines: list[str] = []
         seen_booleans: set[str] = set()
         seen_paths = {directive: set() for directive in PATH_DIRECTIVES}
@@ -259,16 +326,47 @@ class ConfigStore:
                 kept_lines.append(f"{directive} {path}")
                 seen_paths[directive].add(identity)
 
+        Path(self._path).parent.mkdir(parents=True, exist_ok=True)
         Path(self._path).write_text(
             "\n".join(kept_lines) + ("\n" if kept_lines else "")
         )
         return self._path
 
-    def _invalid(self, lineno: int, message: str) -> InfrastructureFailure:
+    def _invalid(
+        self, lineno: int, message: str, *, path: str | None = None
+    ) -> InfrastructureFailure:
         return InfrastructureFailure(
-            f"{self._path}:{lineno}: {message}",
+            f"{path or self._path}:{lineno}: {message}",
             stream=OutputStream.STDERR,
         )
+
+
+def encode_project_path(path: str) -> str:
+    """Encode one absolute project path as a single filesystem-safe component."""
+
+    raw = os.fsencode(path)
+    safe = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-"
+    parts: list[str] = []
+    for byte in raw:
+        if byte in safe and byte != ord("%"):
+            parts.append(chr(byte))
+        else:
+            parts.append(f"%{byte:02X}")
+    return "".join(parts)
+
+
+def _merge_documents(base: ConfigDocument, override: ConfigDocument) -> ConfigDocument:
+    return ConfigDocument(
+        net=override.net if override.net is not True else base.net,
+        ptrace=override.ptrace if override.ptrace is not False else base.ptrace,
+        binds=(*base.binds, *override.binds),
+        ro_binds=(*base.ro_binds, *override.ro_binds),
+        backend=override.backend if override.backend is not None else base.backend,
+        cpus=override.cpus if override.cpus is not None else base.cpus,
+        memory=override.memory if override.memory is not None else base.memory,
+        environment=(*base.environment, *override.environment),
+        template=override.template if override.template is not None else base.template,
+    )
 
 
 def _line_directive(line: str) -> tuple[str | None, str | None]:

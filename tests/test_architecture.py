@@ -62,6 +62,7 @@ NORMALIZATION_OWNERS = frozenset(
     {
         ("config", "ConfigStore.document_identity", "os.path.expanduser"),
         ("config", "ConfigStore.document_identity", "os.path.realpath"),
+        ("config", "ConfigStore.__init__", "os.path.realpath"),
         (
             "projections",
             "ProjectionPlanner.normalize_runtime_path",

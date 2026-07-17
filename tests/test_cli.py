@@ -8,6 +8,7 @@ import pytest
 
 from conftest import run_sandbox
 from libresbx.cli import main, parse_args
+from libresbx.config import ConfigStore
 from libresbx.errors import InfrastructureFailure
 from libresbx.microsandbox_backend import MicrosandboxDependencies
 from libresbx.runner import RunSessionDependencies
@@ -23,6 +24,38 @@ def _microsandbox(home):
 
 def _named_template(xdg, name, contents=""):
     path = Path(xdg) / "libresbx" / "templates" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(contents)
+    return path
+
+
+def _store(project, home, xdg=None):
+    return ConfigStore(
+        str(project),
+        home=str(home),
+        xdg_config_home=None if xdg is None else str(xdg),
+    )
+
+
+def _write_project_config(project, home, xdg, contents):
+    store = _store(project, home, xdg)
+    path = Path(store.path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(contents)
+    return path
+
+
+def _write_global_config(home, xdg, contents):
+    store = _store(Path.cwd(), home, xdg)
+    path = Path(store.global_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(contents)
+    return path
+
+
+def _default_template(project, home, xdg, contents="", *, project_level=False):
+    store = _store(project, home, xdg)
+    path = Path(store.project_template_path if project_level else store.global_template_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(contents)
     return path
@@ -248,7 +281,9 @@ class TestUsage:
             'PROFILE_ENV tool ORDER=profile\n'
             'PROFILE_ENV tool PROFILE_ONLY=yes\n',
         )
-        (project / ".libresbx").write_text("env ORDER=project\n")
+        _write_project_config(
+            project, home, home / ".config", "env ORDER=project\n"
+        )
         calls = []
 
         def run(argv, **kwargs):
@@ -446,7 +481,12 @@ class TestUsage:
         binary.parent.mkdir(parents=True)
         binary.write_text("fixture")
         binary.chmod(0o755)
-        (tmp_path / ".libresbx").write_text("no-net\n")
+        _write_project_config(
+            tmp_path,
+            tmp_path / "home",
+            tmp_path / "home" / ".config",
+            "no-net\n",
+        )
         monkeypatch.chdir(tmp_path)
 
         result = main(
@@ -457,6 +497,26 @@ class TestUsage:
 
         assert result == 0
         assert "--no-net" in captured.out
+
+    def test_project_local_dot_libresbx_does_not_configure_sandbox(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        binary = tmp_path / "home" / ".local" / "bin" / "msb"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("fixture")
+        binary.chmod(0o755)
+        (tmp_path / ".libresbx").write_text("no-net\ntemplate malicious\n")
+        monkeypatch.chdir(tmp_path)
+
+        result = main(
+            ["--dry-run", "echo", "hello"],
+            environment={"HOME": str(tmp_path / "home")},
+        )
+        rendered = capsys.readouterr().out
+
+        assert result == 0
+        assert "--no-net" not in rendered
+        assert "malicious" not in rendered
 
     def test_save_records_kvm_resources_without_backend_directive(
         self, tmp_path, monkeypatch
@@ -472,15 +532,21 @@ class TestUsage:
                 "--env",
                 "MODE=test",
                 "--save",
-            ]
+            ],
+            environment={"HOME": str(tmp_path / "home")},
         )
 
         assert result == 0
-        assert (tmp_path / ".libresbx").read_text() == (
+        config = Path(
+            ConfigStore(
+                str(tmp_path), home=str(tmp_path / "home")
+            ).path
+        )
+        assert config.read_text() == (
             "cpus 3\nmemory 2G\nenv MODE=test\n"
         )
 
-    def test_kvm_config_resources_are_masked_in_dry_run(
+    def test_kvm_config_resources_apply_without_mounting_config_in_dry_run(
         self, tmp_path, monkeypatch, capsys
     ):
         binary = tmp_path / "home" / ".local" / "bin" / "msb"
@@ -489,8 +555,10 @@ class TestUsage:
         binary.chmod(0o755)
         writable = tmp_path / "output"
         writable.mkdir()
-        config = tmp_path / ".libresbx"
-        config.write_text(
+        config = _write_project_config(
+            tmp_path,
+            tmp_path / "home",
+            tmp_path / "home" / ".config",
             f"cpus 3\nmemory 2G\nenv MODE=config\nbind {writable}\n"
         )
         monkeypatch.chdir(tmp_path)
@@ -506,7 +574,7 @@ class TestUsage:
         assert "--cpus 3" in rendered
         assert "--memory 2G" in rendered
         assert f"--mount-dir {writable}:{writable}" in rendered
-        assert f":{config}:ro" in rendered
+        assert str(config) not in rendered
         assert "MODE=<redacted>" in rendered
         assert "MODE=config" not in rendered
 
@@ -560,7 +628,7 @@ class TestUsage:
         )
 
         assert result == 1
-        assert "HOME is required to resolve" in capsys.readouterr().err
+        assert "config home must be an absolute path" in capsys.readouterr().err
 
     def test_existing_default_template_is_selected_for_kvm_profile(
         self, tmp_path, monkeypatch, capsys
@@ -570,9 +638,10 @@ class TestUsage:
         home = tmp_path / "home"
         xdg = tmp_path / "xdg"
         _microsandbox(home)
-        template = _named_template(
+        template = _default_template(
+            project,
+            home,
             xdg,
-            "default",
             'PROFILE codex ["codex", "exec", "--default-template-flag"]\n',
         )
         monkeypatch.chdir(project)
@@ -584,7 +653,7 @@ class TestUsage:
         rendered = capsys.readouterr().out
 
         assert result == 0
-        assert "# selector default" in rendered
+        assert f"# selector {template}" in rendered
         assert str(template) in rendered
         assert "--default-template-flag user-argument" in rendered
 
@@ -596,9 +665,8 @@ class TestUsage:
         home = tmp_path / "home"
         xdg = tmp_path / "xdg"
         _microsandbox(home)
-        default = _named_template(xdg, "default")
-        configured = _named_template(xdg, "configured")
-        (project / ".libresbx").write_text("template configured\n")
+        default = _default_template(project, home, xdg)
+        configured = _default_template(project, home, xdg, project_level=True)
         monkeypatch.chdir(project)
 
         result = main(
@@ -608,7 +676,7 @@ class TestUsage:
         rendered = capsys.readouterr().out
 
         assert result == 0
-        assert "# selector configured" in rendered
+        assert f"# selector {configured}" in rendered
         assert str(configured) in rendered
         assert str(default) not in rendered
 
@@ -655,7 +723,7 @@ class TestUsage:
         project.mkdir()
         home = tmp_path / "home"
         xdg = tmp_path / "xdg"
-        _named_template(xdg, "default", "RUN exit 99\n")
+        _default_template(project, home, xdg, "RUN exit 99\n")
         bwrap = tmp_path / "bwrap"
         bwrap.write_text("fixture")
         bwrap.chmod(0o755)
@@ -694,7 +762,7 @@ class TestUsage:
         )
 
         assert result == 1
-        assert "HOME is required to locate Microsandbox" in capsys.readouterr().err
+        assert "config home must be an absolute path" in capsys.readouterr().err
         assert discovery_calls == []
         assert process_calls == []
 
@@ -705,8 +773,8 @@ class TestUsage:
         xdg = tmp_path / "xdg"
         config_template = _named_template(xdg, "configured")
         cli_template = _named_template(xdg, "selected")
-        default_template = _named_template(xdg, "default")
-        (project / ".libresbx").write_text("template configured\n")
+        default_template = _default_template(project, home, xdg)
+        _write_project_config(project, home, xdg, "template configured\n")
         _microsandbox(home)
         monkeypatch.chdir(project)
 
@@ -720,19 +788,29 @@ class TestUsage:
         assert "# selector selected" in rendered
         assert str(cli_template) in rendered
         assert str(config_template) not in rendered
-        assert str(default_template) not in rendered
+        assert f"# resolved-file {default_template}\n" not in rendered
 
     def test_save_persists_only_explicit_cli_template(
         self, tmp_path, monkeypatch, capsys
     ):
-        config = tmp_path / ".libresbx"
-        config.write_text("# keep\ntemplate configured\n")
+        config = _write_project_config(
+            tmp_path,
+            tmp_path / "home",
+            tmp_path / "home" / ".config",
+            "# keep\ntemplate configured\n",
+        )
         monkeypatch.chdir(tmp_path)
 
-        assert main(["--save"], environment={}) == 0
+        assert main(["--save"], environment={"HOME": str(tmp_path / "home")}) == 0
         assert config.read_text() == "# keep\ntemplate configured\n"
 
-        assert main(["--template", "selected", "--save"], environment={}) == 0
+        assert (
+            main(
+                ["--template", "selected", "--save"],
+                environment={"HOME": str(tmp_path / "home")},
+            )
+            == 0
+        )
         assert config.read_text() == "# keep\ntemplate selected\n"
         capsys.readouterr()
 
@@ -740,7 +818,12 @@ class TestUsage:
     def test_invalid_template_save_preserves_existing_document_bytes(
         self, tmp_path, monkeypatch, capsys, option
     ):
-        config = tmp_path / ".libresbx"
+        config = _write_project_config(
+            tmp_path,
+            tmp_path / "home",
+            tmp_path / "home" / ".config",
+            "",
+        )
         original = b"# keep exact bytes\r\ncpus 2\r\n"
         config.write_bytes(original)
         selector = "dev\n# digest forged"
@@ -751,7 +834,7 @@ class TestUsage:
         )
         monkeypatch.chdir(tmp_path)
 
-        result = main(arguments, environment={})
+        result = main(arguments, environment={"HOME": str(tmp_path / "home")})
         captured = capsys.readouterr()
 
         assert result == 1
@@ -795,7 +878,12 @@ class TestUsage:
             ["--no-kvm", "--template", "missing", "--save"],
             environment={"HOME": str(tmp_path)},
         )
-        (tmp_path / ".libresbx").write_text("bwrap\ntemplate missing\n")
+        _write_project_config(
+            tmp_path,
+            tmp_path,
+            tmp_path / ".config",
+            "bwrap\ntemplate missing\n",
+        )
         configured = main(["true"], environment={"HOME": str(tmp_path)})
         captured = capsys.readouterr()
 

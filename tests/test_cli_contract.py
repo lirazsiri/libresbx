@@ -2,8 +2,10 @@
 
 import os
 import subprocess
+from pathlib import Path
 
 from libresbx.cli import main
+from libresbx.config import ConfigStore
 from libresbx.microsandbox_backend import MicrosandboxDependencies
 from libresbx.models import CommandOutcome
 from libresbx.runner import RunSessionDependencies
@@ -46,7 +48,9 @@ def test_cli_returns_normal_workload_exit_code(tmp_path):
 
 def test_config_bwrap_selects_bubblewrap_backend(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    (tmp_path / ".libresbx").write_text("bwrap\n")
+    store = ConfigStore(str(tmp_path), home=str(tmp_path))
+    Path(store.path).parent.mkdir(parents=True)
+    Path(store.path).write_text("bwrap\n")
 
     result = main(
         ["true"],
@@ -90,7 +94,9 @@ def test_config_template_is_applied_to_the_created_microsandbox(
         f'COPY "{source_file}" "/opt/tool file"\n'
         f'COPY "{source_directory}" /opt/tool-directory\n'
     )
-    (project / ".libresbx").write_text(f"template {template}\n")
+    store = ConfigStore(str(project), home=str(home))
+    Path(store.path).parent.mkdir(parents=True)
+    Path(store.path).write_text(f"template {template}\n")
     calls = []
 
     def run(argv, **kwargs):

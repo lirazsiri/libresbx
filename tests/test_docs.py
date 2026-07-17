@@ -31,11 +31,11 @@ def test_man_page_renders_usage_and_template_quick_start():
     assert "msb doctor" in prose
     assert "initial private copy" in prose
     assert "live read-write host mounts" in prose
-    assert "configuration contents are hidden" in prose
+    assert "host-owned config files are not projected" in prose
     assert "--template SELECTOR" in prose
     assert "template SELECTOR" in prose
     assert "${XDG_CONFIG_HOME:-$HOME/.config}/libresbx/templates/dev" in prose
-    assert "project configuration selects another template" in prose
+    assert "global default template" in prose
     assert "COPY gitconfig.txt /root/.gitconfig" in prose
     assert "sbx --template dev --dry-run git config --list" in prose
     assert "case-sensitive" in prose
@@ -89,7 +89,7 @@ def test_template_discovery_and_quick_start_stay_aligned_on_public_surfaces():
         "PROFILE_ENV",
         "template dev",
         "--template dev --dry-run",
-        ".libresbx",
+        "projects/",
         "default",
     )
     for document in public_docs:

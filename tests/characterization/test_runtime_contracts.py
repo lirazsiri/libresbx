@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from conftest import run_sandbox
+from libresbx.config import ConfigStore
 
 
 STATIC_BWRAP_PREFIX = [
@@ -66,6 +67,12 @@ if os.environ.get("SBX_STDERR"):
 raise SystemExit(int(os.environ.get("SBX_EXIT", "0")))
 """,
     )
+
+
+def _config_path(cwd: Path, home: Path) -> Path:
+    path = Path(ConfigStore(str(cwd), home=str(home)).path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def _directory_clock(path: Path) -> tuple[int, int]:
@@ -331,7 +338,7 @@ def test_cli_and_config_projections_preserve_order_duplicates_and_conflicts(tmp_
     for path in (cwd, cargo / "bin", rustup, *paths.values()):
         path.mkdir(parents=True, exist_ok=True)
     _recording_bwrap(cargo / "bin" / "bwrap")
-    config = cwd / ".libresbx"
+    config = _config_path(cwd, home)
     missing_config_rw = tmp_path / "missing-config-rw"
     missing_config_ro = tmp_path / "missing-config-ro"
     missing_cli_rw = tmp_path / "missing-cli-rw"
@@ -383,7 +390,6 @@ def test_cli_and_config_projections_preserve_order_duplicates_and_conflicts(tmp_
         "--ro-bind", str(paths["config-ro"]), str(paths["config-ro"]),
         "--ro-bind", str(paths["shared-ro"]), str(paths["shared-ro"]),
         "--ro-bind", str(paths["rw-ro-conflict"]), str(paths["rw-ro-conflict"]),
-        "--ro-bind", "/dev/null", str(config),
         "echo", "ok",
     ]
     assert "--unshare-net" in argv
@@ -461,7 +467,8 @@ def test_cli_infrastructure_errors_are_exact_and_state_isolated(
     cwd = tmp_path / "case"
     cwd.mkdir()
     fake_command("bwrap")
-    config = cwd / ".libresbx"
+    home = Path(os.environ["HOME"])
+    config = _config_path(cwd, home)
     if config_text is not None:
         config.write_text(config_text)
 

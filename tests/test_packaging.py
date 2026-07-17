@@ -87,14 +87,13 @@ print((wheel_dir / name).resolve())
     fake_msb.parent.mkdir(parents=True)
     fake_msb.write_text("fixture")
     fake_msb.chmod(0o700)
-    (smoke_cwd / ".libresbx").write_text("")
     for entry_point in ("libresbx", "sbx"):
         preview = _run(
             [str(environment / "bin" / entry_point), "--dry-run", "true"],
             cwd=smoke_cwd,
             env=smoke_env,
         )
-        assert f":{smoke_cwd / '.libresbx'}:ro" in preview.stdout
+        assert ".libresbx" not in preview.stdout
 
         for profile, package, yolo in (
             (

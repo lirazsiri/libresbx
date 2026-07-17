@@ -62,11 +62,20 @@ complete option reference.
 
 ## Project configuration
 
-Put reusable options in `.libresbx` in the project root, one directive per
-line. Command-line options override the file.
+LibreSBX does not read configuration from the project checkout. Put reusable
+options in the host-owned config tree instead:
 
 ```text
-# .libresbx
+${XDG_CONFIG_HOME:-$HOME/.config}/libresbx/config
+${XDG_CONFIG_HOME:-$HOME/.config}/libresbx/projects/<encoded-project>/config
+```
+
+The project directory name is one flat path-encoded string, so the config tree
+does not mirror deeply nested source paths. Command-line options override the
+project config, which overrides the global config.
+
+```text
+# config
 no-net
 cpus 4
 memory 8G
@@ -79,10 +88,11 @@ template local-tools
 Supported directives are `kvm`, `bwrap`, `no-net`, `ptrace`, `bind PATH`,
 `ro-bind PATH`, `cpus COUNT`, `memory SIZE`, `env NAME=VALUE`, and
 `template SELECTOR`. `--save` adds explicitly supplied command-line settings
-to the file without replacing settings you did not mention.
+to the current project's host config without replacing settings you did not
+mention.
 
-Do not put bearer tokens in `.libresbx`: it is a host-side configuration file
-that may be committed to Git. Its contents are hidden inside the sandbox.
+Repository-local `.libresbx` files are ignored. Do not put bearer tokens in
+config files: they are host-side files and are not projected into the sandbox.
 
 ## Environment templates
 
@@ -100,11 +110,23 @@ ${XDG_CONFIG_HOME:-$HOME/.config}/libresbx/templates/local-tools
 When `XDG_CONFIG_HOME` is unset or empty, that is
 `$HOME/.config/libresbx/templates/local-tools`.
 
-If that directory contains a template named `default`, LibreSBX applies it to
-KVM commands when neither `--template` nor the project's `.libresbx` selects a
-template. Precedence is command line, then project configuration, then this
-conventional default. If the file does not exist, commands keep the ordinary
-no-template behavior.
+The global default template is:
+
+```text
+${XDG_CONFIG_HOME:-$HOME/.config}/libresbx/template
+```
+
+The per-project default template is:
+
+```text
+${XDG_CONFIG_HOME:-$HOME/.config}/libresbx/projects/<encoded-project>/template
+```
+
+LibreSBX applies the project default template, then the global default
+template, when neither `--template` nor a config file selects another template.
+Precedence is command line, then project config, then global config, then
+project default template, then global default template. If none exists,
+commands keep the ordinary no-template behavior.
 
 The supported selector forms are:
 
@@ -132,16 +154,17 @@ sbx --template dev --dry-run git config --list
 sbx --verbose --template dev git config --list
 ```
 
-To select it for every command in the current project, add it to `.libresbx`:
+To select it for every command in the current project, save it into the
+host-owned project config:
 
 ```bash
-printf 'template dev\n' >> .libresbx
+sbx --template dev --save
 sbx git config --list
 ```
 
 Select a template with `--template SELECTOR`. The command-line value takes
-precedence over `template SELECTOR` in `.libresbx`, which takes precedence over
-the optional user-global `default` template.
+precedence over `template SELECTOR` in config, which takes precedence over the
+optional host-owned default template files.
 
 ### Template format
 
@@ -165,8 +188,7 @@ it, LibreSBX uses its pinned Node 22 Bookworm image.
 makes an initial private copy at an absolute guest path. Relative sources are
 resolved from the directory containing the template; sources beginning with
 `~/` use the invoking user's home directory. Sources may not contain symlinks
-or special files, and destinations may not overlap each other, a live mount,
-or the hidden `.libresbx` path.
+or special files, and destinations may not overlap each other or a live mount.
 
 `FROM`, `COPY`, and `PROFILE_ENV` arguments support shell-like quoting and
 backslash escaping. They do not perform shell command or variable expansion.
@@ -192,8 +214,8 @@ PROFILE_ENV codex TOOLING_MODE=enabled
 Launch a profile with `sbx run PROFILE [args...]`. The profile's fixed argv is
 followed by unchanged user arguments, then the resolved executable goes
 through the same agent detection, authentication, bootstrap, terminal, and
-default agent-flag behavior as a direct command. Project `.libresbx` `env`
-values override profile values, and explicit `--env` values override both.
+default agent-flag behavior as a direct command. Config `env` values override
+profile values, and explicit `--env` values override both.
 Profile environment applies only to profile launches. Dry-run shows every
 profile environment name as `NAME=<redacted>` and never prints its value.
 

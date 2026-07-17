@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from libresbx.config import ConfigStore
+
 
 KNOWN_PREFLIGHT_DENIALS = (
     "/dev/kvm",
@@ -261,7 +263,13 @@ def test_real_user_global_genie_template_is_opt_in_and_cleanup_is_complete(
         f"COPY {shlex.quote(str(genie_input))} /usr/local/bin/genie\n"
         f"COPY {shlex.quote(str(genie_version_metadata))} /usr/local/bin/VERSION\n"
     )
-    (selected_project / ".libresbx").write_text("template local-genie\n")
+    selected_config = Path(
+        ConfigStore(
+            str(selected_project), home=str(home), xdg_config_home=str(xdg_config)
+        ).path
+    )
+    selected_config.parent.mkdir(parents=True)
+    selected_config.write_text("template local-genie\n")
     assert not (default_project / ".libresbx").exists()
 
     environment = os.environ.copy()
