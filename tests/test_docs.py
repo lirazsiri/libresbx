@@ -41,6 +41,8 @@ def test_man_page_renders_usage_and_template_quick_start():
     assert "case-sensitive" in prose
     assert "trusted host configuration" in prose
     assert "RUN command" in prose
+    assert "--verbose" in prose
+    assert "COPY and RUN progress" in prose
     assert "PROFILE name" in prose
     assert "sbx run PROFILE" in prose
     assert "guest-private-state loss warning" in prose
@@ -98,6 +100,7 @@ def test_template_discovery_and_quick_start_stay_aligned_on_public_surfaces():
     assert "HOME/.config/libresbx/templates/dev" in manual
     assert "COPY gitconfig.txt /root/.gitconfig" in manual
     assert "sbx \\-\\-template dev \\-\\-dry\\-run" in manual
+    assert "\\-\\-verbose" in manual
 
 
 def test_readme_contains_the_complete_template_reference():

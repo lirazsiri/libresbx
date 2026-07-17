@@ -421,6 +421,7 @@ class MicrosandboxSession:
         host_environment: Mapping[str, str],
         progress: Callable[[str], None] | None = None,
         progress_interval: float | None = None,
+        verbose: bool = False,
         dependencies: MicrosandboxDependencies | None = None,
     ) -> None:
         if not os.path.isabs(executable):
@@ -433,6 +434,7 @@ class MicrosandboxSession:
         self._run = (dependencies or MicrosandboxDependencies()).run
         self._progress = progress
         self._progress_interval = progress_interval
+        self._verbose = verbose
         self.notices: tuple[str, ...] = ()
 
     def execute(self) -> CommandOutcome:
@@ -501,7 +503,11 @@ class MicrosandboxSession:
             f"Creating persistent Microsandbox '{self.plan.sandbox_name}' "
             "with the pinned image. First run may take a while."
         )
-        if self.plan.template is not None and self.plan.template.copies:
+        if (
+            self._verbose
+            and self.plan.template is not None
+            and self.plan.template.copies
+        ):
             selector = self.plan.template_selector or self.plan.template.path
             self._report(f"# environment template: {selector}")
             for item in self.plan.template.copies:
@@ -547,10 +553,11 @@ class MicrosandboxSession:
     def _prepare_template(self) -> None:
         assert self.plan.template is not None
         selector = self.plan.template_selector or self.plan.template.path
-        if not self.plan.template.copies:
+        if self._verbose and not self.plan.template.copies:
             self._report(f"# environment template: {selector}")
         for instruction in self.plan.template.runs:
-            self._report(f"RUN {instruction.command}")
+            if self._verbose:
+                self._report(f"RUN {instruction.command}")
             try:
                 argv = self.plan.preparation_argv(self.executable, instruction)
                 completed = self._run(

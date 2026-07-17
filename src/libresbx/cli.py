@@ -70,6 +70,7 @@ Options:
   --env NAME=VALUE   Forward one environment variable in KVM mode
   --template SELECTOR
                      Apply an environment template in KVM mode
+  -v, --verbose      Show template COPY/RUN progress while preparing KVM guests
   --save             Amend .libresbx with current flags and exit
   --dry-run          Preview the selected backend without acquiring resources
   --help, -h         Show this help
@@ -145,6 +146,7 @@ class ParsedOptions:
     memory: str | None = None
     environment: tuple[tuple[str, str], ...] = ()
     template: str | None = None
+    verbose: bool = False
 
 
 class _HelpRequested(Exception):
@@ -165,13 +167,16 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
     memory: str | None = None
     environment: list[tuple[str, str]] = []
     template: str | None = None
+    verbose = False
     rest = list(argv)
 
-    while rest and (rest[0].startswith("--") or rest[0] == "-h"):
+    while rest and (rest[0].startswith("--") or rest[0] in {"-h", "-v"}):
         argument = rest.pop(0)
         if argument in ("--help", "-h"):
             raise _HelpRequested
-        if argument == "--no-kvm":
+        elif argument in ("--verbose", "-v"):
+            verbose = True
+        elif argument == "--no-kvm":
             backend = "bwrap"
         elif argument == "--no-net":
             net = False
@@ -241,6 +246,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             memory=memory,
             environment=tuple(environment),
             template=template,
+            verbose=verbose,
         ),
         tuple(rest),
     )
@@ -450,6 +456,7 @@ def _run_microsandbox(
         host_environment=runtime_environment,
         progress=lambda message: print(message, file=sys.stderr, flush=True),
         progress_interval=None if sys.stderr.isatty() else 10.0,
+        verbose=options.verbose,
         dependencies=dependencies,
     )
     try:

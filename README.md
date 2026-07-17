@@ -49,6 +49,7 @@ sbx --env NODE_ENV=test npm test       # set a VM environment value
 sbx --bind /data/output make           # add a writable host path
 sbx --ro-bind /data/reference make     # read-only bind or private VM copy
 sbx --dry-run command arg              # preview without running anything
+sbx --verbose codex                    # show template COPY/RUN preparation
 ```
 
 Unless overridden, Codex and Claude use all host CPUs (up to 256) and half of
@@ -128,7 +129,7 @@ printf '[user]\n  name = Sandbox User\n' > "$TEMPLATE_DIR/gitconfig.txt"
 printf 'COPY gitconfig.txt /root/.gitconfig\n' > "$TEMPLATE_DIR/dev"
 
 sbx --template dev --dry-run git config --list
-sbx --template dev git config --list
+sbx --verbose --template dev git config --list
 ```
 
 To select it for every command in the current project, add it to `.libresbx`:

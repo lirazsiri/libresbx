@@ -67,6 +67,14 @@ redacts the value.
 Apply an environment template in KVM mode. The command-line selector overrides
 the project configuration selector. Rejected by bwrap mode.
 .TP
+.BR \-v ", " \-\-verbose
+Show template
+.B COPY
+and
+.B RUN
+progress while preparing KVM guests. By default, first-run output only reports
+the higher-level sandbox lifecycle.
+.TP
 .B \-\-save
 Amend
 .I .libresbx

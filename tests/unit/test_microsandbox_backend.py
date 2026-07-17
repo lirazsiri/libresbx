@@ -976,6 +976,7 @@ def test_new_guest_reports_template_copies_as_template_lines(tmp_path):
         executable="/usr/bin/msb",
         host_environment={},
         progress=progress.append,
+        verbose=True,
         dependencies=MicrosandboxDependencies(run=runner),
     )
 
@@ -991,6 +992,33 @@ def test_new_guest_reports_template_copies_as_template_lines(tmp_path):
     assert progress.index(create_line) < progress.index(template_line)
     assert progress.index(template_line) < progress.index(copy_line)
     assert progress.index(copy_line) < progress.index(run_line)
+
+
+def test_new_guest_hides_template_transcript_by_default(tmp_path):
+    copy = TemplateCopy("/host/tool", "/opt/tool", "file")
+    template = _template(
+        tmp_path / "template",
+        copy,
+        runs=(TemplateRun("true", 2),),
+    )
+    plan = _plan(tmp_path, template=template, template_selector="dev")
+    runner = PreparationRunner(plan)
+    progress = []
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        progress=progress.append,
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    session.execute()
+
+    assert all(
+        not message.startswith("# environment template:") for message in progress
+    )
+    assert all(not message.startswith("COPY ") for message in progress)
+    assert all(not message.startswith("RUN ") for message in progress)
 
 
 def test_ready_reconnect_probes_and_skips_template_runs(tmp_path):
@@ -1028,6 +1056,7 @@ def test_markerless_guest_warns_inspects_adjacent_to_remove_and_recreates(tmp_pa
         executable="/usr/bin/msb",
         host_environment={},
         progress=progress.append,
+        verbose=True,
         dependencies=MicrosandboxDependencies(run=runner),
     )
 
@@ -1085,6 +1114,7 @@ def test_later_run_failure_removes_guest_and_next_attempt_is_fresh(tmp_path):
         executable="/usr/bin/msb",
         host_environment={},
         progress=progress.append,
+        verbose=True,
         dependencies=MicrosandboxDependencies(run=runner),
     )
     with pytest.raises(InfrastructureFailure, match="provider detail") as caught:

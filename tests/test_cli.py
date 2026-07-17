@@ -67,6 +67,7 @@ class TestUsage:
                 "--cpus=4",
                 "--memory",
                 "2g",
+                "-v",
                 "--env",
                 "MODE=test",
                 "command",
@@ -78,6 +79,7 @@ class TestUsage:
         assert options.net is False
         assert options.cpus == "4"
         assert options.memory == "2g"
+        assert options.verbose is True
         assert options.environment == (("MODE", "test"),)
         assert command == ("command", "argument with spaces")
 
