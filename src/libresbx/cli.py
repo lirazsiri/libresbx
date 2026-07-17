@@ -20,7 +20,12 @@ from .config import (
     validate_template_selector_text,
 )
 from .errors import InfrastructureFailure, OutputStream
-from .environment_templates import resolve_template
+from .environment_templates import (
+    ExecutionProfile,
+    ResolvedTemplate,
+    effective_profiles,
+    resolve_template,
+)
 from .models import (
     CommandOutcome,
     ExistenceBehavior,
@@ -44,6 +49,7 @@ from .runner import RunResult, RunSession, RunSessionDependencies
 HELP_TEXT = """\
 Usage: libresbx [OPTIONS] <command> [args...]
        sbx [OPTIONS] <command> [args...]
+       sbx [OPTIONS] run PROFILE [args...]
 
 LibreSBX runs a command in a Microsandbox microVM (the default) or bubblewrap
 (--no-kvm).
@@ -89,7 +95,15 @@ Environment templates (KVM only):
   If XDG_CONFIG_HOME is unset, this is $HOME/.config/libresbx/templates/dev.
   A selector may also be ./FILE relative to the project or an absolute path.
   Template files accept optional FROM image@sha256:... and repeated
-  COPY source /absolute/guest/destination instructions.
+  COPY source /absolute/guest/destination and shell-form RUN instructions.
+  PROFILE name ["executable", "fixed-flag"] defines a named command and
+  PROFILE_ENV name KEY=value adds its environment. Values are redacted.
+  Built-in profiles are "codex" and "claude". The exact first token "run" is
+  reserved; use an absolute path such as /usr/local/bin/run to execute it.
+  RUN executes only while preparing a fresh guest. An invalid readiness marker
+  warns that guest-private state will be lost before guarded recreation.
+  Templates are trusted: RUN can access the network, writable project, and
+  projected agent authentication available inside the guest.
 
   Example:
     TEMPLATE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/libresbx/templates"
@@ -103,6 +117,7 @@ Environment templates (KVM only):
 
 Examples:
   sbx codex                       # persistent hardware-isolated agent VM
+  sbx run codex --model gpt-5     # built-in profile plus unchanged user args
   sbx claude                      # persistent hardware-isolated agent VM
   sbx --no-kvm python3 script.py  # bubblewrap isolation
   sbx --no-kvm claude             # claude with this project session writable
@@ -364,6 +379,9 @@ def _run_microsandbox(
     document: ConfigDocument,
     store: ConfigStore,
     template_selector: str | None,
+    resolved_template: ResolvedTemplate | None,
+    profiles: tuple[ExecutionProfile, ...],
+    selected_profile: str | None,
     runtime_environment: Mapping[str, str],
     dependencies: MicrosandboxDependencies | None,
 ) -> int:
@@ -383,16 +401,15 @@ def _run_microsandbox(
             f"HOME is required to {purpose}.",
             stream=OutputStream.STDERR,
         )
-    resolved_template = None
-    if template_selector is not None:
-        resolved_template = resolve_template(
-            template_selector,
-            cwd=invocation.cwd,
-            home=home,
-            xdg_config_home=runtime_environment.get("XDG_CONFIG_HOME"),
-        )
-
     try:
+        profile_environment: tuple[tuple[str, str], ...] = ()
+        if selected_profile is not None:
+            selected = next(
+                profile for profile in profiles if profile.name == selected_profile
+            )
+            profile_environment = tuple(
+                (item.name, item.value) for item in selected.environment
+            )
         plan = MicrosandboxPlan.build(
             invocation,
             binds=(*options.binds, *document.binds),
@@ -400,12 +417,18 @@ def _run_microsandbox(
             network=_microsandbox_network(options, document),
             cpus=options.cpus if options.cpus is not None else document.cpus,
             memory=options.memory if options.memory is not None else document.memory,
-            environment=(*document.environment, *options.environment),
+            environment=(
+                *profile_environment,
+                *document.environment,
+                *options.environment,
+            ),
             hidden_paths=(store.path,) if store.exists else (),
             host_environment=runtime_environment,
             tty=sys.stdin.isatty(),
             template=resolved_template,
             template_selector=template_selector,
+            profile_registry=profiles,
+            selected_profile=selected_profile,
         )
     except (OSError, ValueError) as error:
         raise InfrastructureFailure(
@@ -491,6 +514,22 @@ def main(
                 "<command> [args]"
             )
 
+        resolved_template = None
+        if template_selector is not None:
+            home = runtime_environment.get("HOME")
+            if not home:
+                raise InfrastructureFailure(
+                    "HOME is required to resolve an environment template.",
+                    stream=OutputStream.STDERR,
+                )
+            resolved_template = resolve_template(
+                template_selector,
+                cwd=cwd,
+                home=home,
+                xdg_config_home=runtime_environment.get("XDG_CONFIG_HOME"),
+            )
+        profiles = effective_profiles(resolved_template)
+        command, selected_profile = _resolve_profile_command(command, profiles)
         invocation = Invocation(command, cwd)
         if use_kvm:
             return _run_microsandbox(
@@ -499,6 +538,9 @@ def main(
                 document,
                 store,
                 template_selector,
+                resolved_template,
+                profiles,
+                selected_profile,
                 runtime_environment,
                 microsandbox_dependencies,
             )
@@ -514,6 +556,28 @@ def main(
         return _emit_result(result)
     except InfrastructureFailure as error:
         return _write_failure(error)
+
+
+def _resolve_profile_command(
+    command: tuple[str, ...],
+    profiles: tuple[ExecutionProfile, ...],
+) -> tuple[tuple[str, ...], str | None]:
+    if command[0] != "run":
+        return command, None
+    available = ", ".join(profile.name for profile in profiles)
+    if len(command) < 2:
+        raise InfrastructureFailure(
+            f"'run' requires a PROFILE. Available profiles: {available}.",
+            stream=OutputStream.STDERR,
+        )
+    name = command[1]
+    selected = next((profile for profile in profiles if profile.name == name), None)
+    if selected is None:
+        raise InfrastructureFailure(
+            f"Unknown execution profile {name!r}. Available profiles: {available}.",
+            stream=OutputStream.STDERR,
+        )
+    return (*selected.argv, *command[2:]), name
 
 
 if __name__ == "__main__":

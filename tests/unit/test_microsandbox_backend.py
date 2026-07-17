@@ -8,7 +8,13 @@ import threading
 
 import pytest
 
-from libresbx.environment_templates import ResolvedTemplate, TemplateCopy
+from libresbx.environment_templates import (
+    ExecutionProfile,
+    ProfileEnvironment,
+    ResolvedTemplate,
+    TemplateCopy,
+    TemplateRun,
+)
 from libresbx.errors import InfrastructureFailure
 from libresbx.microsandbox_backend import (
     CLAUDE_YOLO_FLAG,
@@ -32,8 +38,17 @@ def _plan(tmp_path, command=("python3", "-V"), **kwargs):
     )
 
 
-def _template(path, *copies, image=None, digest="1" * 64):
-    return ResolvedTemplate(str(path), image, tuple(copies), digest)
+def _template(
+    path,
+    *copies,
+    image=None,
+    digest="1" * 64,
+    runs=(),
+    profiles=(),
+):
+    return ResolvedTemplate(
+        str(path), image, tuple(copies), digest, tuple(runs), tuple(profiles)
+    )
 
 
 def test_plan_maps_live_writes_private_copies_resources_and_network(tmp_path):
@@ -439,6 +454,17 @@ def test_template_destination_rejects_agent_auth_overlap(tmp_path):
         )
 
 
+def test_run_template_copy_cannot_overlap_internal_readiness_state(tmp_path):
+    template = _template(
+        tmp_path / "template",
+        TemplateCopy("/host/source", "/root/.libresbx/input", "file"),
+        runs=(TemplateRun("echo prepare", 2),),
+    )
+
+    with pytest.raises(ValueError, match="internal readiness state"):
+        _plan(tmp_path, template=template)
+
+
 def test_agent_plan_requires_network_and_uses_host_side_secret_reference(tmp_path):
     with pytest.raises(ValueError, match="requires network access"):
         _plan(tmp_path, command=("codex",), network=False)
@@ -559,6 +585,45 @@ def test_dry_run_redacts_environment_values(tmp_path):
 
     assert "TOKEN=<redacted>" in rendered
     assert "very-secret" not in rendered
+
+
+def test_profile_dry_run_shows_registry_preparation_and_redacts_values(tmp_path):
+    secret = "profile-literal-must-not-render"
+    profile = ExecutionProfile(
+        "codex",
+        ("codex", "exec", "--dangerously-bypass-hook-trust"),
+        (ProfileEnvironment("HOOK_MODE", secret, 3),),
+        2,
+    )
+    template = _template(
+        tmp_path / "template",
+        runs=(TemplateRun("echo '$HOME' | tee /tmp/home # shell", 1),),
+        profiles=(profile,),
+    )
+    plan = _plan(
+        tmp_path,
+        command=(*profile.argv, "prompt"),
+        cpus="2",
+        memory="2G",
+        environment=(("HOOK_MODE", secret),),
+        template=template,
+        template_selector="tooling",
+        profile_registry=(profile,),
+        selected_profile="codex",
+    )
+
+    rendered = format_dry_run(plan, "/usr/bin/msb")
+
+    assert "# execution-profiles" in rendered
+    assert "PROFILE codex" in rendered
+    assert "HOOK_MODE=<redacted>" in rendered
+    assert "# selected-profile\ncodex" in rendered
+    assert "# prepare-if-needed 1" in rendered
+    assert "/bin/sh -c" in rendered
+    assert "# mark-template-ready" in rendered
+    assert rendered.count(CODEX_YOLO_FLAG) == 1
+    assert "--dangerously-bypass-hook-trust" in rendered
+    assert secret not in rendered
 
 
 def test_dry_run_uses_comment_labels_and_blank_lines_between_commands(tmp_path):
@@ -697,6 +762,140 @@ class FakeRunner:
         return subprocess.CompletedProcess(argv, 0, "", "")
 
 
+def test_readiness_probe_returns_exact_zero_exit_sentinel_for_both_states(
+    tmp_path,
+):
+    plan = _plan(
+        tmp_path,
+        template=_template(
+            tmp_path / "template", runs=(TemplateRun("echo prepare", 1),)
+        ),
+    )
+    marker = tmp_path / "marker"
+    command = plan.readiness_probe_argv("/usr/bin/msb")[-1].replace(
+        plan.readiness_path, str(marker)
+    )
+
+    invalid = subprocess.run(
+        ["/bin/sh", "-c", command], capture_output=True, text=True, check=False
+    )
+    marker.write_text(f"{plan.template.digest}\n")
+    ready = subprocess.run(
+        ["/bin/sh", "-c", command], capture_output=True, text=True, check=False
+    )
+
+    assert (invalid.returncode, invalid.stdout, invalid.stderr) == (
+        0,
+        "libresbx-template-invalid:v1\n",
+        "",
+    )
+    assert (ready.returncode, ready.stdout, ready.stderr) == (
+        0,
+        "libresbx-template-ready:v1\n",
+        "",
+    )
+
+
+class PreparationRunner:
+    def __init__(
+        self,
+        plan,
+        *,
+        present=False,
+        ready=False,
+        status="Running",
+        inspect_documents=None,
+        fail_instruction_once=None,
+        rm_returncode=0,
+        readiness_response=None,
+    ):
+        self.plan = plan
+        self.present = present
+        self.ready = ready
+        self.status = status
+        self.fail_instruction_once = fail_instruction_once
+        self.rm_returncode = rm_returncode
+        self.readiness_response = readiness_response
+        self.calls = []
+        safe = {
+            "status": status,
+            "active_config": {
+                "labels": {
+                    "sbx.managed": "true",
+                    "sbx.identity": plan.identity,
+                }
+            },
+        }
+        self.inspect_documents = list(inspect_documents or [safe])
+
+    def __call__(self, argv, **kwargs):
+        argv = tuple(argv)
+        self.calls.append((argv, kwargs))
+        operation = argv[1]
+        if operation == "list":
+            records = [{"name": self.plan.sandbox_name}] if self.present else []
+            return subprocess.CompletedProcess(argv, 0, json.dumps(records), "")
+        if operation == "inspect":
+            document = (
+                self.inspect_documents.pop(0)
+                if len(self.inspect_documents) > 1
+                else self.inspect_documents[0]
+            )
+            return subprocess.CompletedProcess(argv, 0, json.dumps(document), "")
+        if operation == "create":
+            self.present = True
+            self.ready = False
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if operation == "rm":
+            if self.status == "Running" and "--force" not in argv:
+                return subprocess.CompletedProcess(
+                    argv, 2, "", "running sandbox removal requires --force"
+                )
+            if self.rm_returncode == 0:
+                self.present = False
+                self.ready = False
+            return subprocess.CompletedProcess(argv, self.rm_returncode, "", "rm failed")
+        if operation == "start":
+            self.status = "Running"
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if operation == "exec":
+            command = argv[-1]
+            if (
+                self.plan.readiness_path is not None
+                and command == self.plan.readiness_probe_argv("/usr/bin/msb")[-1]
+            ):
+                if self.readiness_response is not None:
+                    return subprocess.CompletedProcess(
+                        argv, *self.readiness_response
+                    )
+                return subprocess.CompletedProcess(
+                    argv,
+                    0,
+                    (
+                        "libresbx-template-ready:v1\n"
+                        if self.ready
+                        else "libresbx-template-invalid:v1\n"
+                    ),
+                    "",
+                )
+            if (
+                self.plan.readiness_path is not None
+                and argv == self.plan.readiness_write_argv("/usr/bin/msb")
+            ):
+                self.ready = True
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            if "--version" in argv and kwargs.get("capture_output"):
+                return subprocess.CompletedProcess(argv, 0, "codex 0.144.5", "")
+            if (
+                self.fail_instruction_once is not None
+                and command == self.fail_instruction_once
+            ):
+                self.fail_instruction_once = None
+                return subprocess.CompletedProcess(argv, 17, "", "provider detail")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+
 def test_session_creates_bootstraps_agent_and_preserves_workload_exit(tmp_path):
     plan = _plan(tmp_path, command=("codex", "--version"), network=True)
     runner = FakeRunner(plan, exit_code=23)
@@ -723,6 +922,393 @@ def test_session_creates_bootstraps_agent_and_preserves_workload_exit(tmp_path):
         f"Executing command in Microsandbox '{plan.sandbox_name}'.",
     ]
     assert plan.sandbox_name in session.notices[0]
+
+
+def test_new_guest_bootstraps_then_runs_in_order_marks_ready_and_executes(tmp_path):
+    template = _template(
+        tmp_path / "template",
+        runs=(TemplateRun("echo first", 4), TemplateRun("echo second", 9)),
+    )
+    plan = _plan(
+        tmp_path,
+        command=("codex", "prompt"),
+        cpus="2",
+        memory="2G",
+        template=template,
+        template_selector="dev",
+    )
+    runner = PreparationRunner(plan)
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    session.execute()
+    commands = [call[0] for call in runner.calls]
+
+    assert commands.index(plan.preparation_argv("/usr/bin/msb", template.runs[0])) > next(
+        index for index, command in enumerate(commands) if "--version" in command
+    )
+    assert commands.index(plan.preparation_argv("/usr/bin/msb", template.runs[0])) < commands.index(
+        plan.preparation_argv("/usr/bin/msb", template.runs[1])
+    )
+    assert commands.index(plan.preparation_argv("/usr/bin/msb", template.runs[1])) < commands.index(
+        plan.readiness_write_argv("/usr/bin/msb")
+    )
+    assert commands[-1] == plan.exec_argv("/usr/bin/msb")
+    assert runner.ready is True
+
+
+def test_ready_reconnect_probes_and_skips_template_runs(tmp_path):
+    instruction = TemplateRun("echo must-not-run", 2)
+    plan = _plan(
+        tmp_path,
+        template=_template(tmp_path / "template", runs=(instruction,)),
+    )
+    runner = PreparationRunner(plan, present=True, ready=True)
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    session.execute()
+    commands = [call[0] for call in runner.calls]
+
+    assert [command[1] for command in commands] == ["list", "inspect", "exec", "exec"]
+    assert plan.preparation_argv("/usr/bin/msb", instruction) not in commands
+    assert commands[-1] == plan.exec_argv("/usr/bin/msb")
+
+
+def test_markerless_guest_warns_inspects_adjacent_to_remove_and_recreates(tmp_path):
+    instruction = TemplateRun("echo prepare", 3)
+    plan = _plan(
+        tmp_path,
+        template=_template(tmp_path / "template", runs=(instruction,)),
+    )
+    runner = PreparationRunner(plan, present=True, ready=False)
+    progress = []
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        progress=progress.append,
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    session.execute()
+    operations = [call[0][1] for call in runner.calls]
+    removal = operations.index("rm")
+
+    assert operations[removal - 1 : removal + 2] == ["inspect", "rm", "create"]
+    assert runner.calls[removal][0] == (
+        "/usr/bin/msb",
+        "rm",
+        "--force",
+        "--quiet",
+        plan.sandbox_name,
+    )
+    assert any("discard all guest-private state" in message for message in progress)
+    assert runner.calls[-1][0] == plan.exec_argv("/usr/bin/msb")
+
+
+def test_stopped_ready_guest_starts_before_probe_and_skips_runs(tmp_path):
+    instruction = TemplateRun("echo skipped", 1)
+    plan = _plan(
+        tmp_path,
+        template=_template(tmp_path / "template", runs=(instruction,)),
+    )
+    runner = PreparationRunner(plan, present=True, ready=True, status="Stopped")
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    session.execute()
+
+    assert [call[0][1] for call in runner.calls] == [
+        "list",
+        "inspect",
+        "start",
+        "exec",
+        "exec",
+    ]
+
+
+def test_later_run_failure_removes_guest_and_next_attempt_is_fresh(tmp_path):
+    early = TemplateRun("test ! -e /tmp/once && touch /tmp/once", 2)
+    later = TemplateRun("exit 17", 3)
+    template = _template(tmp_path / "template", runs=(early, later))
+    plan = _plan(tmp_path, template=template, template_selector="dev")
+    runner = PreparationRunner(plan, fail_instruction_once=later.command)
+    progress = []
+
+    first = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        progress=progress.append,
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+    with pytest.raises(InfrastructureFailure, match="provider detail") as caught:
+        first.execute()
+
+    first_commands = [call[0] for call in runner.calls]
+    assert f"{template.path}:{later.line}" in caught.value.message
+    assert "'dev'" in caught.value.message
+    assert first_commands[-2][1] == "inspect"
+    assert first_commands[-1] == (
+        "/usr/bin/msb",
+        "rm",
+        "--force",
+        "--quiet",
+        plan.sandbox_name,
+    )
+    assert plan.readiness_write_argv("/usr/bin/msb") not in first_commands
+    assert plan.exec_argv("/usr/bin/msb") not in first_commands
+    assert runner.present is False
+
+    second = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+    second.execute()
+    all_commands = [call[0] for call in runner.calls]
+
+    assert sum(command[1] == "create" for command in all_commands) == 2
+    assert all_commands.count(plan.preparation_argv("/usr/bin/msb", early)) == 2
+    assert runner.ready is True
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        (23, "", "provider transport failed"),
+        (0, "unexpected-response\n", ""),
+    ],
+)
+def test_readiness_provider_failures_do_not_trigger_destructive_recovery(
+    tmp_path, response
+):
+    plan = _plan(
+        tmp_path,
+        template=_template(
+            tmp_path / "template", runs=(TemplateRun("echo prepare", 1),)
+        ),
+    )
+    runner = PreparationRunner(
+        plan,
+        present=True,
+        ready=True,
+        readiness_response=response,
+    )
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    with pytest.raises(InfrastructureFailure, match="readiness"):
+        session.execute()
+
+    operations = [call[0][1] for call in runner.calls]
+    assert operations == ["list", "inspect", "exec"]
+    assert "rm" not in operations
+
+
+@pytest.mark.parametrize("error_type", [OSError, ValueError])
+@pytest.mark.parametrize(
+    ("seam", "present", "cleanup_expected"),
+    [
+        ("probe", True, False),
+        ("preparation", False, True),
+        ("readiness-write", False, True),
+    ],
+)
+def test_template_process_seam_errors_are_infrastructure_failures(
+    tmp_path, error_type, seam, present, cleanup_expected
+):
+    instruction = TemplateRun("echo prepare", 4)
+    template = _template(tmp_path / "template", runs=(instruction,))
+    plan = _plan(tmp_path, template=template, template_selector="dev")
+    runner = PreparationRunner(plan, present=present, ready=True)
+
+    def failing_run(argv, **kwargs):
+        command = tuple(argv)
+        if (
+            seam == "probe"
+            and command == plan.readiness_probe_argv("/usr/bin/msb")
+        ) or (
+            seam == "preparation"
+            and command == plan.preparation_argv("/usr/bin/msb", instruction)
+        ) or (
+            seam == "readiness-write"
+            and command == plan.readiness_write_argv("/usr/bin/msb")
+        ):
+            raise error_type("process seam failed")
+        return runner(command, **kwargs)
+
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=failing_run),
+    )
+
+    with pytest.raises(InfrastructureFailure, match="process seam failed") as caught:
+        session.execute()
+
+    assert caught.value.__cause__ is not None
+    commands = [call[0] for call in runner.calls]
+    removals = [command for command in commands if command[1] == "rm"]
+    if cleanup_expected:
+        assert removals == [
+            (
+                "/usr/bin/msb",
+                "rm",
+                "--force",
+                "--quiet",
+                plan.sandbox_name,
+            )
+        ]
+        assert plan.exec_argv("/usr/bin/msb") not in commands
+    else:
+        assert removals == []
+        assert [command[1] for command in commands] == ["list", "inspect"]
+
+
+def test_selected_template_without_run_has_no_readiness_lifecycle_calls(tmp_path):
+    template = _template(
+        tmp_path / "template",
+        TemplateCopy("/host/tool", "/usr/local/bin/tool", "file"),
+    )
+    plan = _plan(tmp_path, template=template, template_selector="tools")
+    runner = PreparationRunner(plan, present=True)
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    session.execute()
+
+    commands = [call[0] for call in runner.calls]
+    assert [command[1] for command in commands] == ["list", "inspect", "exec"]
+    assert commands[-1] == plan.exec_argv("/usr/bin/msb")
+
+
+@pytest.mark.parametrize(
+    "unsafe",
+    [
+        {},
+        {"active_config": None},
+        {"active_config": {"labels": {}}},
+        {"active_config": {"labels": {"sbx.managed": "false"}}},
+        {
+            "active_config": {
+                "labels": {"sbx.managed": "true", "sbx.identity": "other"}
+            }
+        },
+    ],
+)
+def test_destructive_recovery_refuses_unsafe_fresh_inspect(tmp_path, unsafe):
+    plan = _plan(
+        tmp_path,
+        template=_template(
+            tmp_path / "template", runs=(TemplateRun("echo prepare", 1),)
+        ),
+    )
+    safe = {
+        "status": "Running",
+        "active_config": {
+            "labels": {"sbx.managed": "true", "sbx.identity": plan.identity}
+        },
+    }
+    runner = PreparationRunner(
+        plan,
+        present=True,
+        ready=False,
+        inspect_documents=(safe, unsafe),
+    )
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    with pytest.raises(InfrastructureFailure, match="manual"):
+        session.execute()
+
+    assert all(call[0][1] != "rm" for call in runner.calls)
+
+
+def test_run_failure_reports_cleanup_failure_without_masking_original(tmp_path):
+    failed = TemplateRun("exit 17", 7)
+    plan = _plan(
+        tmp_path,
+        template=_template(tmp_path / "template", runs=(failed,)),
+    )
+    runner = PreparationRunner(
+        plan,
+        fail_instruction_once=failed.command,
+        rm_returncode=9,
+    )
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    with pytest.raises(InfrastructureFailure) as caught:
+        session.execute()
+
+    assert "provider detail" in caught.value.message
+    assert "Cleanup also failed" in caught.value.message
+    assert "status 9" in caught.value.message
+
+
+@pytest.mark.parametrize("error_type", [OSError, ValueError])
+def test_run_failure_preserves_primary_when_cleanup_inspect_process_fails(
+    tmp_path, error_type
+):
+    failed = TemplateRun("exit 17", 7)
+    template = _template(tmp_path / "template", runs=(failed,))
+    plan = _plan(tmp_path, template=template, template_selector="dev")
+    runner = PreparationRunner(plan, fail_instruction_once=failed.command)
+
+    def failing_inspect(argv, **kwargs):
+        command = tuple(argv)
+        if command[1] == "inspect":
+            raise error_type("inspect process seam failed")
+        return runner(command, **kwargs)
+
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=failing_inspect),
+    )
+
+    with pytest.raises(InfrastructureFailure) as caught:
+        session.execute()
+
+    assert f"{template.path}:{failed.line}" in caught.value.message
+    assert "provider detail" in caught.value.message
+    assert "Cleanup also failed" in caught.value.message
+    assert "inspect process seam failed" in caught.value.message
+    assert "msb rm --force --quiet" in caught.value.message
+    assert all(call[0][1] != "rm" for call in runner.calls)
 
 
 def test_session_reports_long_setup_when_terminal_progress_is_unavailable(tmp_path):

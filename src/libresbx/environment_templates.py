@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import posixpath
 import re
@@ -18,8 +19,19 @@ _PINNED_IMAGE = re.compile(
     r"(?P<name>[^@\s]+)@sha256:(?P<digest>[0-9a-fA-F]{64})\Z"
 )
 _HASH_CHUNK_SIZE = 1024 * 1024
+_PROFILE_NAME = re.compile(r"[a-z][a-z0-9_-]*\Z")
+_ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 
-__all__ = ["ResolvedTemplate", "TemplateCopy", "resolve_template"]
+__all__ = [
+    "BUILTIN_PROFILES",
+    "ExecutionProfile",
+    "ProfileEnvironment",
+    "ResolvedTemplate",
+    "TemplateCopy",
+    "TemplateRun",
+    "effective_profiles",
+    "resolve_template",
+]
 
 
 @dataclass(frozen=True)
@@ -32,6 +44,39 @@ class TemplateCopy:
 
 
 @dataclass(frozen=True)
+class TemplateRun:
+    """One exact shell-form preparation instruction and its source line."""
+
+    command: str
+    line: int
+
+
+@dataclass(frozen=True)
+class ProfileEnvironment:
+    """One profile environment assignment with diagnostic provenance."""
+
+    name: str
+    value: str
+    line: int
+
+
+@dataclass(frozen=True)
+class ExecutionProfile:
+    """One normalized fixed argv and its optional environment."""
+
+    name: str
+    argv: tuple[str, ...]
+    environment: tuple[ProfileEnvironment, ...] = ()
+    line: int | None = None
+
+
+BUILTIN_PROFILES = (
+    ExecutionProfile("codex", ("codex",)),
+    ExecutionProfile("claude", ("claude",)),
+)
+
+
+@dataclass(frozen=True)
 class ResolvedTemplate:
     """An immutable environment plan with a content-derived identity."""
 
@@ -39,6 +84,8 @@ class ResolvedTemplate:
     image: str | None
     copies: tuple[TemplateCopy, ...]
     digest: str
+    runs: tuple[TemplateRun, ...] = ()
+    profiles: tuple[ExecutionProfile, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -92,7 +139,7 @@ def resolve_template(
         raise _failure(template_path, "template is not a regular file")
 
     source = _read_template(template_path, template_stat)
-    image, parsed_copies = _parse_template(
+    image, parsed_copies, runs, profiles = _parse_template(
         source,
         template_path=template_path,
         home=normalized_home,
@@ -103,8 +150,20 @@ def resolve_template(
         _resolve_copy(item, template_path=template_path) for item in parsed_copies
     )
     copies = tuple(item.value for item in hashed_copies)
-    digest = _template_digest(image, hashed_copies)
-    return ResolvedTemplate(template_path, image, copies, digest)
+    digest = _template_digest(image, hashed_copies, runs, profiles)
+    return ResolvedTemplate(template_path, image, copies, digest, runs, profiles)
+
+
+def effective_profiles(
+    template: ResolvedTemplate | None,
+) -> tuple[ExecutionProfile, ...]:
+    """Return built-ins overlaid by one explicitly selected template."""
+
+    ordered = {profile.name: profile for profile in BUILTIN_PROFILES}
+    if template is not None:
+        for profile in template.profiles:
+            ordered[profile.name] = profile
+    return tuple(ordered.values())
 
 
 def _require_explicit_directory_path(value: str, name: str) -> str:
@@ -202,12 +261,66 @@ def _parse_template(
     *,
     template_path: str,
     home: str,
-) -> tuple[str | None, tuple[_ParsedCopy, ...]]:
+) -> tuple[
+    str | None,
+    tuple[_ParsedCopy, ...],
+    tuple[TemplateRun, ...],
+    tuple[ExecutionProfile, ...],
+]:
     image: str | None = None
     copies: list[_ParsedCopy] = []
+    runs: list[TemplateRun] = []
+    profiles: dict[str, ExecutionProfile] = {}
+    declared_profiles: set[str] = set()
+    builtin_names = {profile.name for profile in BUILTIN_PROFILES}
     parent = os.path.dirname(template_path)
     for line_number, line in enumerate(source.splitlines(), start=1):
         location = f"{template_path}:{line_number}"
+        leading_stripped = line.lstrip()
+        if not leading_stripped or leading_stripped.startswith("#"):
+            continue
+        if leading_stripped == "RUN":
+            raise _failure(location, "RUN requires a nonempty shell command")
+        if leading_stripped.startswith("RUN") and len(leading_stripped) > 3:
+            separator = leading_stripped[3]
+            if separator.isspace():
+                payload = leading_stripped[4:].lstrip()
+                if not payload:
+                    raise _failure(location, "RUN requires a nonempty shell command")
+                if "\0" in payload:
+                    raise _failure(location, "RUN command contains a NUL byte")
+                runs.append(TemplateRun(payload, line_number))
+                continue
+        if leading_stripped.startswith("PROFILE_ENV") and (
+            len(leading_stripped) == 11 or leading_stripped[11].isspace()
+        ):
+            words = _shell_words(line, location)
+            if len(words) != 3 or "=" not in words[2]:
+                raise _failure(
+                    location,
+                    "PROFILE_ENV requires a profile and one KEY=value assignment",
+                )
+            _add_profile_environment(
+                profiles,
+                declared_profiles,
+                builtin_names,
+                words[1],
+                words[2],
+                line_number,
+                location,
+            )
+            continue
+        if leading_stripped.startswith("PROFILE") and (
+            len(leading_stripped) == 7 or leading_stripped[7].isspace()
+        ):
+            _add_profile(
+                profiles,
+                declared_profiles,
+                leading_stripped[7:],
+                line_number,
+                location,
+            )
+            continue
         try:
             words = shlex.split(line, comments=True, posix=True)
         except ValueError as error:
@@ -239,7 +352,100 @@ def _parse_template(
             copies.append(_ParsedCopy(source_path, destination, line_number))
             continue
         raise _failure(location, f"unknown instruction: {directive}")
-    return image, tuple(copies)
+    return image, tuple(copies), tuple(runs), tuple(profiles.values())
+
+
+def _shell_words(line: str, location: str) -> list[str]:
+    try:
+        return shlex.split(line, comments=True, posix=True)
+    except ValueError as error:
+        raise _failure(location, f"invalid quoting: {error}") from error
+
+
+def _add_profile(
+    profiles: dict[str, ExecutionProfile],
+    declared: set[str],
+    remainder: str,
+    line: int,
+    location: str,
+) -> None:
+    parts = remainder.strip().split(None, 1)
+    if len(parts) != 2:
+        raise _failure(location, "PROFILE requires a name and JSON argv array")
+    name, encoded_argv = parts
+    _validate_profile_name(name, location)
+    if name in declared:
+        raise _failure(location, f"PROFILE {name!r} may appear at most once")
+    try:
+        decoded = json.loads(encoded_argv)
+    except json.JSONDecodeError as error:
+        raise _failure(
+            location,
+            f"PROFILE {name!r} argv is invalid JSON at column {error.colno}",
+        ) from error
+    if (
+        not isinstance(decoded, list)
+        or not decoded
+        or any(not isinstance(item, str) or not item for item in decoded)
+    ):
+        raise _failure(
+            location,
+            f"PROFILE {name!r} argv must be a nonempty JSON array of nonempty strings",
+        )
+    if any("\x00" in item for item in decoded):
+        raise _failure(location, f"PROFILE {name!r} argv contains a NUL byte")
+    existing = profiles.get(name)
+    environment = () if existing is None else existing.environment
+    profiles[name] = ExecutionProfile(name, tuple(decoded), environment, line)
+    declared.add(name)
+
+
+def _add_profile_environment(
+    profiles: dict[str, ExecutionProfile],
+    declared: set[str],
+    builtins: set[str],
+    profile_name: str,
+    assignment: str,
+    line: int,
+    location: str,
+) -> None:
+    _validate_profile_name(profile_name, location)
+    if profile_name not in builtins and profile_name not in declared:
+        raise _failure(
+            location,
+            f"PROFILE_ENV references unknown or forward profile {profile_name!r}",
+        )
+    name, value = assignment.split("=", 1)
+    if _ENVIRONMENT_NAME.fullmatch(name) is None:
+        raise _failure(
+            location,
+            f"PROFILE_ENV for {profile_name!r} has an invalid environment name",
+        )
+    if "\x00" in value:
+        raise _failure(
+            location,
+            f"PROFILE_ENV for {profile_name!r} contains a NUL byte",
+        )
+    existing = profiles.get(profile_name)
+    if existing is None:
+        builtin = next(item for item in BUILTIN_PROFILES if item.name == profile_name)
+        existing = ExecutionProfile(profile_name, builtin.argv)
+    if any(item.name == name for item in existing.environment):
+        raise _failure(
+            location,
+            f"PROFILE_ENV duplicates {name!r} for profile {profile_name!r}",
+        )
+    profiles[profile_name] = ExecutionProfile(
+        profile_name,
+        existing.argv,
+        (*existing.environment, ProfileEnvironment(name, value, line)),
+        existing.line,
+    )
+
+
+def _validate_profile_name(name: str, location: str) -> None:
+    if _PROFILE_NAME.fullmatch(name) is None:
+        raise _failure(location, "profile name must match [a-z][a-z0-9_-]*")
 
 
 def _normalize_image(image: str, location: str) -> str:
@@ -477,9 +683,11 @@ def _hash_file(
 def _template_digest(
     image: str | None,
     copies: tuple[_HashedCopy, ...],
+    runs: tuple[TemplateRun, ...],
+    profiles: tuple[ExecutionProfile, ...],
 ) -> str:
     hasher = hashlib.sha256()
-    _frame(hasher, b"libresbx-environment-template-v1")
+    _frame(hasher, b"libresbx-environment-template-v2")
     _frame(hasher, b"" if image is None else image.encode("utf-8"))
     ordered = sorted(copies, key=lambda item: item.value.destination)
     _frame(hasher, len(ordered).to_bytes(8, "big"))
@@ -487,6 +695,21 @@ def _template_digest(
         _frame(hasher, item.value.destination.encode("utf-8"))
         _frame(hasher, item.value.kind.encode("ascii"))
         _frame(hasher, item.artifact_digest)
+    _frame(hasher, len(runs).to_bytes(8, "big"))
+    for instruction in runs:
+        _frame(hasher, instruction.command.encode("utf-8"))
+    ordered_profiles = sorted(profiles, key=lambda item: item.name)
+    _frame(hasher, len(ordered_profiles).to_bytes(8, "big"))
+    for profile in ordered_profiles:
+        _frame(hasher, profile.name.encode("ascii"))
+        _frame(hasher, len(profile.argv).to_bytes(8, "big"))
+        for argument in profile.argv:
+            _frame(hasher, argument.encode("utf-8"))
+        environment = sorted(profile.environment, key=lambda item: item.name)
+        _frame(hasher, len(environment).to_bytes(8, "big"))
+        for item in environment:
+            _frame(hasher, item.name.encode("ascii"))
+            _frame(hasher, item.value.encode("utf-8"))
     return hasher.hexdigest()
 
 

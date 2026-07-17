@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shlex
 import subprocess
@@ -12,7 +13,7 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
-from .environment_templates import ResolvedTemplate
+from .environment_templates import ExecutionProfile, ResolvedTemplate, TemplateRun
 from .errors import InfrastructureFailure, OutputStream
 from .models import CommandOutcome, Invocation, ProjectionMode
 
@@ -28,6 +29,9 @@ CODEX_YOLO_ALIAS = "--yolo"
 CLAUDE_YOLO_FLAG = "--dangerously-skip-permissions"
 _IDENTITY_LABEL = "sbx.identity"
 _MANAGED_LABEL = "sbx.managed"
+_TEMPLATE_STATE_ROOT = "/root/.libresbx"
+_READINESS_READY = "libresbx-template-ready:v1"
+_READINESS_INVALID = "libresbx-template-invalid:v1"
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _MEMORY = re.compile(r"([1-9][0-9]*)([mMgG])\Z")
 _MAX_CPUS = 256
@@ -73,6 +77,8 @@ class MicrosandboxPlan:
     tty: bool
     template_selector: str | None
     template: ResolvedTemplate | None
+    profile_registry: tuple[ExecutionProfile, ...]
+    selected_profile: str | None
 
     @classmethod
     def build(
@@ -91,6 +97,8 @@ class MicrosandboxPlan:
         image: str = DEFAULT_IMAGE,
         template: ResolvedTemplate | None = None,
         template_selector: str | None = None,
+        profile_registry: Sequence[ExecutionProfile] = (),
+        selected_profile: str | None = None,
         canonicalize: Callable[[str], str] = os.path.realpath,
         is_directory: Callable[[str], bool] = os.path.isdir,
         exists: Callable[[str], bool] = os.path.exists,
@@ -187,6 +195,13 @@ class MicrosandboxPlan:
 
         template_projections = _template_projections(template)
         _reject_template_conflicts(template_projections, projections, hidden)
+        if template is not None and template.runs:
+            for projection in template_projections:
+                if _paths_overlap(projection.destination, _TEMPLATE_STATE_ROOT):
+                    raise ValueError(
+                        "environment template destination overlaps internal "
+                        f"readiness state: {projection.destination}"
+                    )
 
         identity_document = {
             "cwd": canonical_cwd,
@@ -232,6 +247,8 @@ class MicrosandboxPlan:
             tty=tty,
             template_selector=template_selector,
             template=template,
+            profile_registry=tuple(profile_registry),
+            selected_profile=selected_profile,
         )
 
     def create_argv(self, executable: str) -> tuple[str, ...]:
@@ -315,6 +332,76 @@ class MicrosandboxPlan:
         argv.extend((self.sandbox_name, "--", *self.invocation.argv))
         return tuple(argv)
 
+    @property
+    def readiness_path(self) -> str | None:
+        if self.template is None or not self.template.runs:
+            return None
+        return f"{_TEMPLATE_STATE_ROOT}/template-ready-{self.template.digest}"
+
+    def preparation_argv(
+        self, executable: str, instruction: TemplateRun
+    ) -> tuple[str, ...]:
+        return (
+            executable,
+            "exec",
+            "--no-tty",
+            "--quiet",
+            "--workdir",
+            self.invocation.cwd,
+            self.sandbox_name,
+            "--",
+            "/bin/sh",
+            "-c",
+            instruction.command,
+        )
+
+    def readiness_probe_argv(self, executable: str) -> tuple[str, ...]:
+        path = self.readiness_path
+        if path is None:
+            raise ValueError("template has no preparation instructions")
+        command = (
+            f'if value=$(cat {path} 2>/dev/null) && '
+            f'test "$value" = "{self.template.digest}"; then '
+            f"printf '%s\\n' {_READINESS_READY}; else "
+            f"printf '%s\\n' {_READINESS_INVALID}; fi"
+        )
+        return (
+            executable,
+            "exec",
+            "--no-tty",
+            "--quiet",
+            self.sandbox_name,
+            "--",
+            "/bin/sh",
+            "-c",
+            command,
+        )
+
+    def readiness_write_argv(self, executable: str) -> tuple[str, ...]:
+        path = self.readiness_path
+        if path is None:
+            raise ValueError("template has no preparation instructions")
+        digest = self.template.digest
+        directory = posixpath.dirname(path)
+        temporary = f"{directory}/.template-ready-{digest}.$$"
+        command = (
+            f"set -eu; mkdir -p {directory}; t={temporary}; "
+            "trap 'rm -f \"$t\"' EXIT HUP INT TERM; "
+            f"printf '%s\\n' {digest} > \"$t\"; "
+            f"mv \"$t\" {path}; trap - EXIT HUP INT TERM"
+        )
+        return (
+            executable,
+            "exec",
+            "--no-tty",
+            "--quiet",
+            self.sandbox_name,
+            "--",
+            "/bin/sh",
+            "-c",
+            command,
+        )
+
 
 @dataclass(frozen=True)
 class MicrosandboxDependencies:
@@ -355,34 +442,11 @@ class MicrosandboxSession:
             None,
         )
         if record is None:
-            self._report(
-                f"Creating persistent Microsandbox '{self.plan.sandbox_name}' "
-                "with the pinned image. First run may take a while."
-            )
-            self._checked(
-                self.plan.create_argv(self.executable),
-                "create sandbox",
-                waiting=(
-                    f"Still preparing Microsandbox '{self.plan.sandbox_name}'; "
-                    "the image may be downloading or materializing"
-                ),
-            )
+            self._create()
             action = "Created"
         else:
             inspected = self._inspect()
-            active_config = inspected.get("active_config")
-            if not isinstance(active_config, dict):
-                raise _failure("Microsandbox inspect JSON has no active config.")
-            labels = active_config.get("labels", {})
-            if not isinstance(labels, dict) or labels.get(_MANAGED_LABEL) != "true":
-                raise _failure(
-                    f"Refusing to reuse unowned Microsandbox '{self.plan.sandbox_name}'."
-                )
-            if labels.get(_IDENTITY_LABEL) != self.plan.identity:
-                raise _failure(
-                    f"Microsandbox '{self.plan.sandbox_name}' does not match its plan. "
-                    "Remove it explicitly with 'msb rm' and retry."
-                )
+            self._validate_owned_identity(inspected, operation="reuse")
             status = inspected.get("status")
             if status == "Stopped":
                 self._report(
@@ -398,7 +462,28 @@ class MicrosandboxSession:
                 )
             action = "Reconnected to"
 
+        if self.plan.readiness_path is not None and record is not None:
+            if not self._readiness_is_valid():
+                self._report_state_loss_warning("readiness marker is missing or invalid")
+                self._guarded_remove()
+                self._create()
+                action = "Recreated"
+
         self._ensure_agent()
+        if self.plan.readiness_path is not None and (
+            record is None or action == "Recreated"
+        ):
+            try:
+                self._prepare_template()
+            except InfrastructureFailure as primary:
+                self._report_state_loss_warning("template preparation failed")
+                try:
+                    self._guarded_remove()
+                except InfrastructureFailure as cleanup:
+                    raise _failure(
+                        f"{primary.message}\nCleanup also failed: {cleanup.message}"
+                    ) from primary
+                raise
         self._report(f"Executing command in Microsandbox '{self.plan.sandbox_name}'.")
         completed = self._run(
             self.plan.exec_argv(self.executable),
@@ -407,9 +492,148 @@ class MicrosandboxSession:
         )
         self.notices = (
             f"{action} persistent Microsandbox '{self.plan.sandbox_name}'. "
-            f"Remove it with 'msb rm {self.plan.sandbox_name}'.",
+            f"Remove it with 'msb rm --force --quiet {self.plan.sandbox_name}'.",
         )
         return CommandOutcome.from_returncode(completed.returncode)
+
+    def _create(self) -> None:
+        self._report(
+            f"Creating persistent Microsandbox '{self.plan.sandbox_name}' "
+            "with the pinned image. First run may take a while."
+        )
+        self._checked(
+            self.plan.create_argv(self.executable),
+            "create sandbox",
+            waiting=(
+                f"Still preparing Microsandbox '{self.plan.sandbox_name}'; "
+                "the image may be downloading or materializing"
+            ),
+        )
+
+    def _readiness_is_valid(self) -> bool:
+        try:
+            argv = self.plan.readiness_probe_argv(self.executable)
+            completed = self._run(
+                argv,
+                env=self._environment,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+        except (OSError, ValueError) as error:
+            raise _failure(
+                f"Could not probe environment template readiness: {error}"
+            ) from error
+        if completed.returncode != 0:
+            raise _failure(
+                "Could not probe environment template readiness; Microsandbox "
+                f"exited with status {completed.returncode}."
+            )
+        if completed.stderr or completed.stdout not in {
+            f"{_READINESS_READY}\n",
+            f"{_READINESS_INVALID}\n",
+        }:
+            raise _failure(
+                "Microsandbox returned an invalid environment template "
+                "readiness response."
+            )
+        return completed.stdout == f"{_READINESS_READY}\n"
+
+    def _prepare_template(self) -> None:
+        assert self.plan.template is not None
+        selector = self.plan.template_selector or self.plan.template.path
+        for instruction in self.plan.template.runs:
+            self._report(
+                f"Running environment template {selector!r} instruction "
+                f"{self.plan.template.path}:{instruction.line} in Microsandbox "
+                f"'{self.plan.sandbox_name}'."
+            )
+            try:
+                argv = self.plan.preparation_argv(self.executable, instruction)
+                completed = self._run(
+                    argv,
+                    env=self._environment,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+            except (OSError, ValueError) as error:
+                raise _failure(
+                    f"Environment template {selector!r} instruction "
+                    f"{self.plan.template.path}:{instruction.line} could not "
+                    f"run: {error}."
+                ) from error
+            if completed.returncode != 0:
+                detail = (completed.stderr or completed.stdout or "").strip()
+                suffix = f": {detail}" if detail else ""
+                raise _failure(
+                    f"Environment template {selector!r} instruction "
+                    f"{self.plan.template.path}:{instruction.line} failed with "
+                    f"status {completed.returncode}{suffix}."
+                )
+        try:
+            readiness_argv = self.plan.readiness_write_argv(self.executable)
+        except (OSError, ValueError) as error:
+            raise _failure(
+                f"Could not write environment template readiness marker: {error}"
+            ) from error
+        self._checked(
+            readiness_argv, "write environment template readiness marker"
+        )
+
+    def _report_state_loss_warning(self, reason: str) -> None:
+        self._report(
+            f"Warning: Microsandbox '{self.plan.sandbox_name}' {reason}; "
+            "removing and recreating it will discard all guest-private state."
+        )
+
+    def _guarded_remove(self) -> None:
+        try:
+            inspected = self._inspect()
+            self._validate_owned_identity(inspected, operation="remove")
+        except InfrastructureFailure as error:
+            raise _failure(
+                f"Refusing automatic removal of Microsandbox "
+                f"'{self.plan.sandbox_name}': {error.message} "
+                "Remove it manually with "
+                f"'msb rm --force --quiet {self.plan.sandbox_name}' "
+                "after verifying ownership."
+            ) from error
+        try:
+            self._checked(
+                (
+                    self.executable,
+                    "rm",
+                    "--force",
+                    "--quiet",
+                    self.plan.sandbox_name,
+                ),
+                "remove incomplete sandbox",
+            )
+        except InfrastructureFailure as error:
+            raise _failure(
+                f"Automatic removal of Microsandbox '{self.plan.sandbox_name}' "
+                f"failed: {error.message} Remove it manually with "
+                f"'msb rm --force --quiet {self.plan.sandbox_name}' and retry."
+            ) from error
+
+    def _validate_owned_identity(
+        self, inspected: Mapping[str, object], *, operation: str
+    ) -> None:
+        active_config = inspected.get("active_config")
+        if not isinstance(active_config, dict):
+            raise _failure("Microsandbox inspect JSON has no active config.")
+        labels = active_config.get("labels")
+        if not isinstance(labels, dict) or labels.get(_MANAGED_LABEL) != "true":
+            raise _failure(
+                f"Refusing to {operation} unowned Microsandbox "
+                f"'{self.plan.sandbox_name}'."
+            )
+        if labels.get(_IDENTITY_LABEL) != self.plan.identity:
+            raise _failure(
+                f"Microsandbox '{self.plan.sandbox_name}' does not match its plan. "
+                "Remove it explicitly with 'msb rm --force --quiet' and retry."
+            )
 
     def close(self) -> None:
         """Persistent Microsandbox state intentionally outlives this invocation."""
@@ -504,13 +728,16 @@ class MicrosandboxSession:
     def _capture(
         self, argv: Sequence[str], operation: str
     ) -> subprocess.CompletedProcess[str]:
-        completed = self._run(
-            tuple(argv),
-            env=self._environment,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
+        try:
+            completed = self._run(
+                tuple(argv),
+                env=self._environment,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+        except (OSError, ValueError) as error:
+            raise _failure(f"Could not {operation}: {error}") from error
         if completed.returncode != 0:
             detail = (completed.stderr or completed.stdout or "unknown error").strip()
             raise _failure(f"Could not {operation}: {detail}")
@@ -537,7 +764,12 @@ class MicrosandboxSession:
             )
             reporter.start()
         try:
-            completed = self._run(tuple(argv), env=self._environment, check=False)
+            try:
+                completed = self._run(
+                    tuple(argv), env=self._environment, check=False
+                )
+            except (OSError, ValueError) as error:
+                raise _failure(f"Could not {operation}: {error}") from error
         finally:
             stopped.set()
             if reporter is not None:
@@ -594,7 +826,29 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
             _dry_run_join(("COPY", item.source, item.destination))
             for item in plan.template.copies
         )
+        template_lines.extend(
+            _dry_run_join(("RUN", item.command)) for item in plan.template.runs
+        )
         blocks.append("\n".join(template_lines))
+    if plan.profile_registry:
+        profile_lines = ["# execution-profiles"]
+        for profile in plan.profile_registry:
+            profile_lines.append(
+                _dry_run_join(
+                    ("PROFILE", profile.name, json.dumps(profile.argv, separators=(",", ":")))
+                )
+            )
+            profile_lines.extend(
+                _dry_run_join(
+                    ("PROFILE_ENV", profile.name, f"{item.name}=<redacted>")
+                )
+                for item in profile.environment
+            )
+        blocks.append("\n".join(profile_lines))
+    if plan.selected_profile is not None:
+        blocks.append(
+            "# selected-profile\n" + _dry_run_quote(plan.selected_profile)
+        )
     blocks.append(
         "# create-if-missing\n" + _dry_run_join(plan.create_argv(executable))
     )
@@ -614,6 +868,18 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
                     package,
                 )
             )
+        )
+    if plan.template is not None and plan.template.runs:
+        for instruction in plan.template.runs:
+            blocks.append(
+                f"# prepare-if-needed {instruction.line}\n"
+                + _dry_run_join(
+                    plan.preparation_argv(executable, instruction)
+                )
+            )
+        blocks.append(
+            "# mark-template-ready\n"
+            + _dry_run_join(plan.readiness_write_argv(executable))
         )
     redacted = list(plan.exec_argv(executable))
     for index, argument in enumerate(redacted[:-1]):

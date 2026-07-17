@@ -39,6 +39,12 @@ def test_man_page_renders_usage_and_template_quick_start():
     assert "sbx --template dev --dry-run git config --list" in prose
     assert "case-sensitive" in prose
     assert "trusted host configuration" in prose
+    assert "RUN command" in prose
+    assert "PROFILE name" in prose
+    assert "sbx run PROFILE" in prose
+    assert "guest-private-state loss warning" in prose
+    assert "msb rm --force --quiet" in prose
+    assert "<redacted>" in prose
 
 
 def test_public_docs_commit_to_an_off_the_shelf_open_source_runtime():
@@ -75,6 +81,9 @@ def test_template_discovery_and_quick_start_stay_aligned_on_public_surfaces():
         "XDG_CONFIG_HOME",
         "HOME/.config/libresbx/templates",
         "COPY",
+        "RUN",
+        "PROFILE",
+        "PROFILE_ENV",
         "template dev",
         "--template dev --dry-run",
         ".libresbx",
@@ -96,6 +105,16 @@ def test_readme_contains_the_complete_template_reference():
         "case-sensitive",
         "FROM",
         "COPY",
+        "RUN",
+        "PROFILE",
+        "PROFILE_ENV",
+        "sbx run PROFILE",
+        "built-in profiles",
+        "unchanged user arguments",
+        "guest-private state will be lost",
+        "fails closed",
+        "msb rm --force --quiet",
+        "<redacted>",
         "empty or comment-only",
         "default image",
         "trusted host configuration",
@@ -108,7 +127,12 @@ def test_readme_contains_the_complete_template_reference():
         assert phrase.casefold() in readme.casefold()
 
     template_section = readme.split("## Environment templates", 1)[-1]
-    unsupported_claims = ("Dockerfile", "RUN instruction", "inheritance", "registry")
+    unsupported_claims = (
+        "ENTRYPOINT",
+        "CMD instruction",
+        "profile inheritance",
+        "trust database",
+    )
     for claim in unsupported_claims:
         assert claim not in template_section
 

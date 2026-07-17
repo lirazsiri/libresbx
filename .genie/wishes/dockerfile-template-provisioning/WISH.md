@@ -546,6 +546,37 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
 - **Gaps:** none.
 - **Disposition:** Plan approved for execution.
 
+### 2026-07-17T10:09:46Z — Group 1 execution review
+
+- **Validation:** exact Group 1 command `184 passed`; `git diff --check`
+  passed; changed files matched the approved group scope.
+- **Verdict:** FIX-FIRST
+- **Gap:** [HIGH] running guests were removed without Microsandbox's required
+  `--force`, so real marker-loss and failed-`RUN` recovery could not succeed.
+- **Advisory gaps:** distinguish semantic marker invalidity from provider
+  failure, reject NUL in `RUN`, contain process-seam errors, and add direct
+  no-`RUN`/built-in/replaced-Claude coverage.
+
+### 2026-07-17T10:19:13Z — Group 1 re-review (fix loop 1)
+
+- **Validation:** exact Group 1 command `196 passed`; `git diff --check`
+  passed.
+- **Verdict:** FIX-FIRST
+- **Gap:** [HIGH] `_capture()` did not translate cleanup-inspection
+  `OSError`/`ValueError`, allowing a raw exception to mask the original failed
+  `RUN` and omit manual-cleanup guidance.
+
+### 2026-07-17T10:21:56Z — Group 1 re-review (fix loop 2)
+
+- **Validation:** exact Group 1 command `198 passed`; full suite `397 passed,
+  1 skipped`; `git diff --check` passed.
+- **Verdict:** SHIP
+- **Gaps:** none.
+- **Evidence:** forced guarded removal, readiness sentinels, fail-closed provider
+  errors, NUL rejection, process-error containment, installed-wheel built-ins,
+  no-`RUN` lifecycle behavior, and replaced-Claude behavior all have direct
+  passing coverage. Architecture/security re-review reported no findings.
+
 ## Files to Create/Modify
 
 ```text

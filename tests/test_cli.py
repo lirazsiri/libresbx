@@ -1,5 +1,6 @@
 """CLI argument parsing and help/usage output."""
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from conftest import run_sandbox
 from libresbx.cli import main, parse_args
 from libresbx.errors import InfrastructureFailure
 from libresbx.microsandbox_backend import MicrosandboxDependencies
+from libresbx.runner import RunSessionDependencies
 
 
 def _microsandbox(home):
@@ -152,6 +154,208 @@ class TestUsage:
         assert result == 0
         assert "# create-if-missing\n" in captured.out
         assert "# execute\n" in captured.out
+
+    def test_template_profile_appends_user_args_and_redacts_environment(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        home = tmp_path / "home"
+        _microsandbox(home)
+        template = _named_template(
+            tmp_path / "xdg",
+            "tooling",
+            'PROFILE codex ["codex", "exec", '
+            '"--dangerously-bypass-hook-trust", "--json"]\n'
+            'PROFILE_ENV codex HOOK_TOKEN=profile-literal\n',
+        )
+        monkeypatch.chdir(project)
+
+        result = main(
+            [
+                "--template",
+                str(template),
+                "--cpus",
+                "2",
+                "--memory",
+                "2G",
+                "--dry-run",
+                "run",
+                "codex",
+                "--model",
+                "gpt-5",
+                "prompt with spaces",
+            ],
+            environment={"HOME": str(home)},
+        )
+        rendered = capsys.readouterr().out
+
+        assert result == 0
+        assert "# selected-profile\ncodex" in rendered
+        assert "HOOK_TOKEN=<redacted>" in rendered
+        assert "profile-literal" not in rendered
+        execute = rendered.split("# execute\n", 1)[1]
+        assert execute.count("--dangerously-bypass-approvals-and-sandbox") == 1
+        assert "--dangerously-bypass-hook-trust" in execute
+        assert "--model gpt-5 'prompt with spaces'" in execute
+
+    def test_profile_environment_precedence_reaches_kvm_exec(
+        self, tmp_path, monkeypatch
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        home = tmp_path / "home"
+        _microsandbox(home)
+        template = _named_template(
+            tmp_path / "xdg",
+            "tooling",
+            'PROFILE tool ["echo", "fixed"]\n'
+            'PROFILE_ENV tool ORDER=profile\n'
+            'PROFILE_ENV tool PROFILE_ONLY=yes\n',
+        )
+        (project / ".libresbx").write_text("env ORDER=project\n")
+        calls = []
+
+        def run(argv, **kwargs):
+            argv = tuple(argv)
+            calls.append(argv)
+            stdout = "[]" if argv[1] == "list" else ""
+            return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+        monkeypatch.chdir(project)
+        result = main(
+            [
+                "--template",
+                str(template),
+                "--env",
+                "ORDER=cli",
+                "run",
+                "tool",
+                "user",
+            ],
+            environment={"HOME": str(home)},
+            microsandbox_dependencies=MicrosandboxDependencies(run=run),
+        )
+
+        assert result == 0
+        workload = calls[-1]
+        assert "ORDER=cli" in workload
+        assert "PROFILE_ONLY=yes" in workload
+        assert "ORDER=profile" not in workload
+        assert "ORDER=project" not in workload
+        assert workload[-3:] == ("echo", "fixed", "user")
+
+    def test_unknown_or_missing_profile_fails_before_backend_acquisition(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        calls = []
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(
+            "libresbx.cli.discover_microsandbox",
+            lambda **kwargs: calls.append(kwargs) or "/usr/bin/msb",
+        )
+
+        unknown = main(["run", "missing"], environment={"HOME": str(tmp_path)})
+        missing = main(["run"], environment={"HOME": str(tmp_path)})
+        captured = capsys.readouterr()
+
+        assert unknown == missing == 1
+        assert calls == []
+        assert "Available profiles: codex, claude" in captured.err
+
+    def test_builtin_profiles_follow_kvm_and_bwrap_direct_behavior(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        home = tmp_path / "home"
+        _microsandbox(home)
+        bwrap = tmp_path / "bwrap"
+        bwrap.write_text("fixture")
+        bwrap.chmod(0o755)
+        monkeypatch.chdir(tmp_path)
+
+        kvm = main(
+            ["--cpus", "2", "--memory", "2G", "--dry-run", "run", "codex", "x"],
+            environment={"HOME": str(home)},
+        )
+        kvm_output = capsys.readouterr().out
+        bwrap_result = main(
+            ["--no-kvm", "--dry-run", "run", "codex", "x"],
+            environment={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+            dependencies=RunSessionDependencies(bwrap_executable=str(bwrap)),
+        )
+        bwrap_output = capsys.readouterr().out
+
+        assert kvm == bwrap_result == 0
+        assert "codex --dangerously-bypass-approvals-and-sandbox x" in kvm_output
+        assert bwrap_output.rstrip().endswith("codex x")
+
+    def test_replaced_claude_profile_retains_agent_behavior(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        home = tmp_path / "home"
+        _microsandbox(home)
+        credentials = home / ".claude" / ".credentials.json"
+        credentials.parent.mkdir(parents=True, exist_ok=True)
+        credentials.write_text("{}\n")
+        template = _named_template(
+            tmp_path / "xdg",
+            "claude-tools",
+            'PROFILE claude ["claude", "--model", "opus"]\n',
+        )
+        monkeypatch.chdir(project)
+
+        result = main(
+            [
+                "--template",
+                str(template),
+                "--cpus",
+                "2",
+                "--memory",
+                "2G",
+                "--dry-run",
+                "run",
+                "claude",
+                "--resume",
+                "session with spaces",
+            ],
+            environment={"HOME": str(home)},
+        )
+        rendered = capsys.readouterr().out
+
+        assert result == 0
+        assert "@anthropic-ai/claude-code@" in rendered
+        assert f"{credentials}:/root/.claude/.credentials.json" in rendered
+        execute = rendered.split("# execute\n", 1)[1]
+        assert execute.count("--dangerously-skip-permissions") == 1
+        assert "claude --dangerously-skip-permissions --model opus" in execute
+        assert "--resume 'session with spaces'" in execute
+
+    def test_absolute_run_path_escapes_reserved_token_in_both_backends(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        home = tmp_path / "home"
+        _microsandbox(home)
+        bwrap = tmp_path / "bwrap"
+        bwrap.write_text("fixture")
+        bwrap.chmod(0o755)
+        monkeypatch.chdir(tmp_path)
+        command = "/absolute/path/to/run"
+
+        assert main(
+            ["--dry-run", command, "argument"], environment={"HOME": str(home)}
+        ) == 0
+        kvm_output = capsys.readouterr().out
+        assert main(
+            ["--no-kvm", "--dry-run", command, "argument"],
+            environment={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+            dependencies=RunSessionDependencies(bwrap_executable=str(bwrap)),
+        ) == 0
+        bwrap_output = capsys.readouterr().out
+
+        assert kvm_output.rstrip().endswith(f"{command} argument")
+        assert bwrap_output.rstrip().endswith(f"{command} argument")
 
     @pytest.mark.parametrize(
         ("stdin_tty", "stdout_tty", "mode"),

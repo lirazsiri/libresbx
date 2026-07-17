@@ -6,8 +6,12 @@ from pathlib import Path
 import pytest
 
 from libresbx.environment_templates import (
+    ExecutionProfile,
+    ProfileEnvironment,
     ResolvedTemplate,
     TemplateCopy,
+    TemplateRun,
+    effective_profiles,
     resolve_template,
 )
 from libresbx.errors import InfrastructureFailure, OutputStream
@@ -74,7 +78,7 @@ def test_shell_quotes_home_expansion_and_relative_sources(tmp_path):
     [
         ('COPY "unterminated /guest\n', "invalid quoting"),
         ("copy source /guest\n", "unknown instruction"),
-        ("RUN echo\n", "unknown instruction"),
+        ("RUN\n", "requires a nonempty"),
         ("FROM\n", "FROM requires exactly one"),
         (f"FROM {IMAGE} extra\n", "FROM requires exactly one"),
         ("COPY one\n", "COPY requires exactly"),
@@ -424,3 +428,108 @@ def test_digest_changes_with_image_destination_bytes_permissions_and_tree(tmp_pa
             changed_image,
         }
     ) == 6
+
+
+def test_run_preserves_exact_shell_payload_and_source_lines(tmp_path):
+    template = write_template(
+        tmp_path / "runs",
+        "  # ignored\n"
+        "\tRUN   printf '%s' \"$HOME\" | sed 's/x/y/' # shell comment  \n"
+        "RUN\techo second\t \n",
+    )
+
+    result = resolve(template)
+
+    assert result.runs == (
+        TemplateRun("printf '%s' \"$HOME\" | sed 's/x/y/' # shell comment  ", 2),
+        TemplateRun("echo second\t ", 3),
+    )
+
+
+def test_run_rejects_nul_with_source_location(tmp_path):
+    template = write_template(tmp_path / "nul-run", "# first\nRUN echo before\0after\n")
+
+    with pytest.raises(InfrastructureFailure, match="NUL byte") as caught:
+        resolve(template)
+
+    assert f"{template}:2" in caught.value.message
+
+
+def test_run_semantic_digest_ignores_indentation_and_separator_only(tmp_path):
+    first = write_template(tmp_path / "first-run", "RUN echo hello  \n")
+    second = write_template(tmp_path / "second-run", "  RUN\t  echo hello  \n")
+    changed = write_template(tmp_path / "changed-run", "RUN echo hello \n")
+
+    assert resolve(first).digest == resolve(second).digest
+    assert resolve(first).digest != resolve(changed).digest
+
+
+def test_profiles_overlay_builtins_and_normalize_environment(tmp_path):
+    template = write_template(
+        tmp_path / "profiles",
+        'PROFILE codex ["/usr/local/bin/codex", "exec", "--json"]\n'
+        'PROFILE_ENV codex EMPTY=\n'
+        'PROFILE diagnostics ["/usr/local/bin/diagnose", "--compact"]\n'
+        'PROFILE_ENV diagnostics "MODE=quick check"\n',
+    )
+
+    result = resolve(template)
+    profiles = {item.name: item for item in effective_profiles(result)}
+
+    assert profiles["codex"] == ExecutionProfile(
+        "codex",
+        ("/usr/local/bin/codex", "exec", "--json"),
+        (ProfileEnvironment("EMPTY", "", 2),),
+        1,
+    )
+    assert profiles["claude"].argv == ("claude",)
+    assert profiles["diagnostics"].environment == (
+        ProfileEnvironment("MODE", "quick check", 4),
+    )
+
+
+@pytest.mark.parametrize(
+    ("contents", "message"),
+    [
+        ('PROFILE Bad ["echo"]\n', "profile name"),
+        ('PROFILE tool []\n', "nonempty JSON array"),
+        ('PROFILE tool ["echo", 1]\n', "nonempty JSON array"),
+        ('PROFILE tool ["echo"] trailing\n', "invalid JSON"),
+        ('PROFILE tool ["echo"]\nPROFILE tool ["other"]\n', "at most once"),
+        ('PROFILE_ENV later KEY=value\nPROFILE later ["echo"]\n', "forward profile"),
+        ('PROFILE tool ["echo"]\nPROFILE_ENV tool 1BAD=value\n', "invalid environment name"),
+        (
+            'PROFILE tool ["echo"]\nPROFILE_ENV tool KEY=one\n'
+            'PROFILE_ENV tool KEY=two\n',
+            "duplicates",
+        ),
+    ],
+)
+def test_profile_validation_is_source_located(tmp_path, contents, message):
+    template = write_template(tmp_path / "bad-profile", contents)
+
+    with pytest.raises(InfrastructureFailure, match=message) as caught:
+        resolve(template)
+
+    assert str(template) in caught.value.message
+
+
+def test_profile_environment_value_is_hashed_but_never_echoed_in_errors(tmp_path):
+    template = write_template(
+        tmp_path / "profile-secret",
+        'PROFILE_ENV codex TOKEN=literal-secret\n',
+    )
+    first = resolve(template)
+    template.write_text('PROFILE_ENV codex TOKEN=other-secret\n')
+    second = resolve(template)
+
+    assert first.digest != second.digest
+
+    template.write_text(
+        'PROFILE_ENV codex TOKEN=literal-secret\n'
+        'PROFILE_ENV codex TOKEN=other-secret\n'
+    )
+    with pytest.raises(InfrastructureFailure) as caught:
+        resolve(template)
+    assert "literal-secret" not in caught.value.message
+    assert "other-secret" not in caught.value.message

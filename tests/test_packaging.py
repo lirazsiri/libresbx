@@ -79,6 +79,8 @@ print((wheel_dir / name).resolve())
         assert result.stdout.startswith("Usage: libresbx [OPTIONS]")
         assert "--no-kvm" in result.stdout
         assert "--template SELECTOR" in result.stdout
+        assert "run PROFILE" in result.stdout
+        assert "shell-form RUN" in result.stdout
         assert "Microsandbox" in result.stdout
 
     fake_msb = smoke_home / ".local" / "bin" / "msb"
@@ -94,6 +96,39 @@ print((wheel_dir / name).resolve())
         )
         assert f":{smoke_cwd / '.libresbx'}:ro" in preview.stdout
 
+        for profile, package, yolo in (
+            (
+                "codex",
+                "@openai/codex@0.144.5",
+                "--dangerously-bypass-approvals-and-sandbox",
+            ),
+            (
+                "claude",
+                "@anthropic-ai/claude-code@2.1.211",
+                "--dangerously-skip-permissions",
+            ),
+        ):
+            profile_preview = _run(
+                [
+                    str(environment / "bin" / entry_point),
+                    "--cpus",
+                    "2",
+                    "--memory",
+                    "2G",
+                    "--dry-run",
+                    "run",
+                    profile,
+                    "argument with spaces",
+                ],
+                cwd=smoke_cwd,
+                env=smoke_env,
+            )
+            assert f"# selected-profile\n{profile}" in profile_preview.stdout
+            assert package in profile_preview.stdout
+            execute_line = profile_preview.stdout.split("# execute\n", 1)[1]
+            execute_argv = shlex.split(execute_line)
+            assert execute_argv[-3:] == [profile, yolo, "argument with spaces"]
+
     xdg = tmp_path / "smoke-xdg"
     copy_source = tmp_path / "packaged source"
     copy_source.write_text("packaged fixture\n")
@@ -103,6 +138,9 @@ print((wheel_dir / name).resolve())
     destination = "/usr/local/libexec/packaged tool"
     template.write_text(
         f'FROM {image}\nCOPY "{copy_source}" "{destination}"\n'
+        "RUN printf '%s\\n' packaged > /tmp/packaged\n"
+        'PROFILE packaged ["true", "--fixed"]\n'
+        "PROFILE_ENV packaged PACKAGE_TOKEN=literal-package-secret\n"
     )
     smoke_env["XDG_CONFIG_HOME"] = str(xdg)
     resolved = _run(
@@ -135,7 +173,9 @@ print((wheel_dir / name).resolve())
                 "--template",
                 "packaged-tools",
                 "--dry-run",
-                "true",
+                "run",
+                "packaged",
+                "argument with spaces",
             ],
             cwd=smoke_cwd,
             env=smoke_env,
@@ -170,6 +210,17 @@ print((wheel_dir / name).resolve())
         assert create_argv[copy_index + 1] == f"{copy_source}:{destination}"
         assert "--copy-dir" not in create_argv
         assert create_argv[-1] == image
+        assert "RUN 'printf" in preview.stdout
+        assert "# execution-profiles" in preview.stdout
+        assert "PROFILE packaged" in preview.stdout
+        assert "PACKAGE_TOKEN=<redacted>" in preview.stdout
+        assert "literal-package-secret" not in preview.stdout
+        assert "# selected-profile\npackaged" in preview.stdout
+        assert "# prepare-if-needed 3" in preview.stdout
+        assert "# mark-template-ready" in preview.stdout
+        execute_line = preview.stdout.split("# execute\n", 1)[1].splitlines()[0]
+        execute_argv = shlex.split(execute_line)
+        assert execute_argv[-3:] == ["true", "--fixed", "argument with spaces"]
 
     assert previews["libresbx"] == previews["sbx"]
 

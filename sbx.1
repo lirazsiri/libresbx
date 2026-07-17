@@ -7,6 +7,9 @@ libresbx, sbx \- run a command with bubblewrap or a Microsandbox microVM
 .br
 .B sbx
 [\fIOPTIONS\fR] \fIcommand\fR [\fIargs\fR...]
+.br
+.B sbx
+[\fIOPTIONS\fR] run \fIPROFILE\fR [\fIargs\fR...]
 .SH DESCRIPTION
 .B LibreSBX
 uses the open-source Microsandbox runtime by default. The
@@ -121,17 +124,62 @@ Template files use a small, case-sensitive instruction format. The optional
 instruction selects an image pinned by a complete SHA-256 digest. Repeatable
 .B COPY
 instructions make initial private copies of host files or directories at
-absolute guest paths:
+absolute guest paths. Repeatable shell-form
+.B RUN
+instructions prepare a new guest in order at the project working directory:
 .PP
 .nf
 FROM image@sha256:<64 hexadecimal digits>
 COPY source /absolute/guest/destination
+RUN command | with "$shell" syntax # passed to /bin/sh -c
+PROFILE name ["executable", "fixed-argument"]
+PROFILE_ENV name KEY=value
 .fi
 .PP
 Relative copy sources are resolved from the template's directory; a
 .B ~/
 source uses the invoking user's home. Copies persist in the guest and are not
 refreshed when reconnecting to an existing sandbox.
+.PP
+After indentation and separating whitespace, a
+.B RUN
+preserves the exact nonempty line remainder, including quotes, pipes,
+.BR $ ,
+inline
+.BR # ,
+and trailing whitespace. It executes through
+.B /bin/sh -c
+after agent bootstrap. All instructions must succeed before the workload.
+.PP
+.B PROFILE
+accepts a name matching
+.B [a-z][a-z0-9_-]*
+and a nonempty JSON string argv array.
+.B PROFILE_ENV
+adds one unique
+.B KEY=value
+to an available profile. Built-in profiles are
+.B codex
+and
+.BR claude ;
+a template may replace either or add another. Launch with
+.BR "sbx run PROFILE [args...]" .
+Fixed profile arguments precede unchanged user arguments, and executable-based
+agent bootstrap, authentication, terminal, and default flags then apply.
+Project
+.B env
+values override profile values; explicit
+.B --env
+overrides both. Dry-run always renders profile values as
+.BR <redacted> .
+.PP
+The exact first command token
+.B run
+is reserved for profile dispatch. Use a path such as
+.B sbx /usr/local/bin/run
+to execute a program with that name. Built-ins follow the selected backend;
+template-defined profiles remain available only with their explicit KVM-only
+template.
 .PP
 For example, create a user-global template that copies a Git configuration,
 preview it, and make it the project default:
@@ -146,10 +194,25 @@ printf 'template dev\en' >> .libresbx
 sbx git config \-\-list
 .fi
 .PP
-Templates are trusted host configuration: they choose the guest image and
-disclose declared sources to it. Review them before use. See the Environment
-templates section of the project README for the complete format, validation
-rules, persistence behavior, and safety notes.
+Templates are trusted host configuration: they choose the guest image,
+disclose declared sources, and run arbitrary shell commands with the live
+writable project, public network, and projected agent authentication available
+to that sandbox. Review them before use.
+.PP
+Templates with
+.B RUN
+receive one digest-keyed readiness marker only after every instruction
+succeeds. A ready reconnect skips preparation. A missing or malformed marker
+causes a guest-private-state loss warning, then a fresh managed-label and exact
+identity inspection immediately before removal and recreation. Unsafe inspect
+data fails closed to manual cleanup. Failed preparation prevents the workload
+and uses the same guarded removal. Microsandbox does not make inspect-and-remove
+atomic, so a concurrent provider-side name replacement remains a residual
+race. After verifying ownership, manual cleanup uses
+.BR "msb rm \-\-force \-\-quiet <sandbox-name>" .
+Dry-run shows preparation, profiles, selected profile, redacted
+environment names, and final argv without executing anything. See the
+Environment templates section of the project README for the complete format.
 .SH KVM IMAGE AND AGENTS
 The workload image is the off-the-shelf Node 22 Bookworm OCI image pinned by
 digest. It is pulled and cached by Microsandbox; sbx does not construct a
@@ -218,7 +281,7 @@ Inspect and remove persistent state explicitly:
 .PP
 .nf
 msb ls
-msb rm sbx\-<project>\-<digest>
+msb rm \-\-force \-\-quiet sbx\-<project>\-<digest>
 .fi
 .PP
 Removal discards guest packages, sessions, and copies but does not undo writes

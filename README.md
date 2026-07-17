@@ -145,6 +145,9 @@ The complete, case-sensitive grammar is:
 FROM image@sha256:<64 hexadecimal digits>
 COPY source /absolute/guest/destination
 COPY "source with spaces" "/absolute/guest/path with spaces"
+RUN command | with "$shell" syntax # passed to /bin/sh -c
+PROFILE name ["executable", "fixed-argument"]
+PROFILE_ENV name KEY=value
 ```
 
 `FROM` is optional and may appear once. It replaces LibreSBX's default image
@@ -158,21 +161,69 @@ resolved from the directory containing the template; sources beginning with
 or special files, and destinations may not overlap each other, a live mount,
 or the hidden `.libresbx` path.
 
-Arguments support shell-like quoting, backslash escaping, and `#` comments.
-They do not perform shell command or variable expansion.
+`FROM`, `COPY`, and `PROFILE_ENV` arguments support shell-like quoting and
+backslash escaping. They do not perform shell command or variable expansion.
+
+`RUN` is optional and repeatable. It is the familiar Dockerfile-style shell
+form: after indentation and the separating whitespace are ignored, the exact
+nonempty remainder of the line—including quotes, pipes, `$`, inline `#`, and
+trailing whitespace—is passed to `/bin/sh -c`. Instructions run in order at
+the project working directory, after any Codex or Claude bootstrap, and must
+all succeed before the requested command starts.
+
+`PROFILE` defines a named fixed command as a nonempty JSON array of nonempty
+strings. Names match `[a-z][a-z0-9_-]*`. `PROFILE_ENV` adds one environment
+value to an already available profile; duplicate keys are rejected. The
+built-in profiles are `codex` and `claude`, and a template can replace either
+or add another profile:
+
+```text
+PROFILE codex ["codex", "exec", "--dangerously-bypass-hook-trust"]
+PROFILE_ENV codex TOOLING_MODE=enabled
+```
+
+Launch a profile with `sbx run PROFILE [args...]`. The profile's fixed argv is
+followed by unchanged user arguments, then the resolved executable goes
+through the same agent detection, authentication, bootstrap, terminal, and
+default agent-flag behavior as a direct command. Project `.libresbx` `env`
+values override profile values, and explicit `--env` values override both.
+Profile environment applies only to profile launches. Dry-run shows every
+profile environment name as `NAME=<redacted>` and never prints its value.
+
+The exact first command token `run` is reserved for profile dispatch. To run a
+program literally named `run`, provide a path such as
+`sbx /usr/local/bin/run args`. Built-in profiles work with either backend like
+their direct equivalents; template-defined profiles require their explicit
+KVM-only template.
 
 ### Persistence and safety
 
 A copied source is mutable inside the guest and persists when LibreSBX
 reconnects to that sandbox. It is not refreshed on reconnect. Changing the
 template or a copied source selects a different sandbox; use `--dry-run` to
-inspect the resolved file, image, copies, and create command before launching.
+inspect the resolved file, image, copies, preparation commands, effective
+profile registry, selected profile, final argv, and create command before
+launching. Dry-run does not create a guest or execute `RUN`.
+
+For a template with `RUN`, LibreSBX writes one digest-keyed readiness marker
+only after all instructions succeed. A ready reconnect skips them. If an
+existing managed guest has no valid marker, LibreSBX warns that all
+guest-private state will be lost, freshly inspects its managed and exact
+identity labels, then removes and recreates it. Unsafe or malformed inspection
+data fails closed and requires manual cleanup. A failed instruction prevents
+later instructions and the workload and uses the same guarded cleanup. The
+provider does not offer atomic inspect-and-remove, so a concurrent name change
+between those adjacent operations remains a residual race.
+After verifying ownership, manual cleanup uses
+`msb rm --force --quiet <sandbox-name>` because prepared guests are running.
 
 Templates are trusted host configuration. A template can select the guest
-image and disclose every declared source to it, so review the file and keep
-its sources stable while the sandbox is being created. Host executables also
-need to match the selected image's CPU and userspace ABI; LibreSBX does not
-bundle their shared-library dependencies.
+image, disclose every declared source, and execute arbitrary shell commands
+with public network access, the live writable project, and any projected agent
+authentication available to that sandbox. Review it and keep template sources stable
+while the sandbox is being created. Host executables also need to match
+the selected image's CPU and userspace ABI; LibreSBX does not bundle their
+shared-library dependencies.
 
 An empty or comment-only template is valid. It keeps the default image and
 adds no copies, while remaining a distinct selected template.
@@ -196,7 +247,7 @@ Inspect or remove persistent VMs with Microsandbox:
 
 ```bash
 msb ls
-msb rm sbx-<project>-<digest>
+msb rm --force --quiet sbx-<project>-<digest>
 ```
 
 Removing a VM discards its guest state but cannot undo writes already made
