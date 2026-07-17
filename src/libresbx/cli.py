@@ -48,14 +48,8 @@ Usage: libresbx [OPTIONS] <command> [args...]
 LibreSBX runs a command in a Microsandbox microVM (the default) or bubblewrap
 (--no-kvm).
 
-The selected backend isolates the process. Public network access is allowed by
-default; --no-net denies it. Bubblewrap additionally auto-detects PATH directories
-and common toolchains (cargo/rustup) and binds them read-only.
-
-When the command name contains "claude", the project session directory
-(~/.claude/projects/<encoded-cwd>/) and ~/.claude.json are bound read-write.
-Shared config (.credentials.json, settings.json, CLAUDE.md, statsig, and
-skills/) is bound read-only. Other projects' sessions are never exposed.
+The current directory is writable inside the sandbox. Public network access is
+allowed by default; --no-net denies it.
 
 Options:
   --no-kvm          Use bubblewrap instead of the default KVM backend
@@ -73,9 +67,8 @@ Options:
   --dry-run          Preview the selected backend without acquiring resources
   --help, -h         Show this help
 
-Config file:
-  If a .libresbx file exists in the current directory, it is read for
-  sandbox defaults. Supported directives (one per line):
+Project configuration:
+  .libresbx in the current directory supplies defaults, one per line:
     bwrap           Use bubblewrap instead of the default KVM backend
     no-net           Block network access
     ptrace           Allow ptrace in bwrap mode
@@ -89,6 +82,24 @@ Config file:
   Blank lines and lines starting with # are ignored. CLI flags
   (including --no-* variants) always override the config file.
   The .libresbx contents are hidden inside both backends.
+
+Environment templates (KVM only):
+  A named template such as "dev" is an extensionless file at:
+    ${XDG_CONFIG_HOME:-$HOME/.config}/libresbx/templates/dev
+  If XDG_CONFIG_HOME is unset, this is $HOME/.config/libresbx/templates/dev.
+  A selector may also be ./FILE relative to the project or an absolute path.
+  Template files accept optional FROM image@sha256:... and repeated
+  COPY source /absolute/guest/destination instructions.
+
+  Example:
+    TEMPLATE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/libresbx/templates"
+    mkdir -p "$TEMPLATE_DIR"
+    printf '[user]\\n  name = Sandbox User\\n' > "$TEMPLATE_DIR/gitconfig.txt"
+    printf 'COPY gitconfig.txt /root/.gitconfig\\n' > "$TEMPLATE_DIR/dev"
+    sbx --template dev --dry-run git config --list
+    printf 'template dev\\n' >> .libresbx  # make it the project default
+
+  See the Environment templates section in README.md for the full format.
 
 Examples:
   sbx codex                       # persistent hardware-isolated agent VM

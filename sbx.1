@@ -89,105 +89,67 @@ The user needs read/write access to
 .IR /dev/kvm .
 No daemon, Docker account, or privileged container socket is required.
 .SH ENVIRONMENT TEMPLATES
-Environment templates are an explicit KVM-only opt-in. Select one for a
-single command with
+Environment templates customize the filesystem and base image of a KVM
+sandbox. Select one for a single command with
 .BI \-\-template " SELECTOR"
 or put
 .BI template " SELECTOR"
 in the project's
 .IR .libresbx .
-The command-line selector takes precedence. Combining a template with
-.B \-\-no\-kvm
-or a configured
-.B bwrap
-backend is rejected before resource acquisition.
+The command-line selector takes precedence. Templates cannot be used with
+.BR \-\-no\-kvm .
 .PP
-A simple extensionless selector such as
-.B local-tools
-resolves to
-.IR $XDG_CONFIG_HOME/libresbx/templates/local-tools ,
-or
-.I $HOME/.config/libresbx/templates/local-tools
-when
-.B XDG_CONFIG_HOME
-is unset or empty. An absolute selector names its file directly. A selector
-beginning with
-.B ./
-is resolved from the project directory. Other slash-containing relative
-selectors,
-.BR .. ,
-and names with extensions are rejected. The template is one regular, flat
-UTF-8 file.
-.PP
-The complete instruction grammar is case-sensitive:
+A named template such as
+.B dev
+is an extensionless UTF-8 file at:
 .PP
 .nf
-# blank lines and comments are ignored
+${XDG_CONFIG_HOME:\-$HOME/.config}/libresbx/templates/dev
+.fi
+.PP
+When
+.B XDG_CONFIG_HOME
+is unset or empty, the path is
+.IR $HOME/.config/libresbx/templates/dev .
+Selectors may also be an absolute path or a
+.B ./
+path relative to the project. Other slash-containing relative selectors and
+filenames with extensions are rejected.
+.PP
+Template files use a small, case-sensitive instruction format. The optional
+.B FROM
+instruction selects an image pinned by a complete SHA-256 digest. Repeatable
+.B COPY
+instructions make initial private copies of host files or directories at
+absolute guest paths:
+.PP
+.nf
 FROM image@sha256:<64 hexadecimal digits>
 COPY source /absolute/guest/destination
-COPY "source with spaces" "/absolute/guest/path with spaces"
 .fi
 .PP
-.B FROM
-is optional and may appear once.
-.B COPY
-is optional and repeatable. Instructions and arguments accept shell-like
-quotes, backslash escaping, and
-.B #
-comments, but perform no shell command or variable expansion. A relative copy
-source is relative to the template file; a source beginning with
+Relative copy sources are resolved from the template's directory; a
 .B ~/
-uses the invoking user's explicit
-.BR HOME .
-Sources must be regular files or directories without symlinks or special
-entries. Destinations must be absolute guest paths and cannot overlap another
-copy, a live mount, or the hidden project configuration path.
+source uses the invoking user's home. Copies persist in the guest and are not
+refreshed when reconnecting to an existing sandbox.
 .PP
-With no selector, LibreSBX uses its pinned default image and no template
-copies. An empty or comment-only selected template has the same image and copy
-defaults, but its digest remains part of the sandbox identity.
-.B FROM
-replaces the default image for that selected plan. Each
-.B COPY
-is a private initial copy made when the named sandbox is first created. It is
-guest-mutable, persists on reconnect, and is not refreshed in an existing
-sandbox.
-.PP
-Templates are trusted host configuration: they choose the guest image and
-disclose their declared host sources to that guest. Review both before use.
-The semantic digest covers the normalized image, destinations, source bytes,
-tree names, source kinds, and permission modes. Resolution detects changes
-while reading, but cannot freeze a source between resolution and the later
-Microsandbox copy; keep sources stable through acquisition. A copied host
-executable works only when its CPU and userspace ABI match the selected image.
-LibreSBX neither translates it nor bundles its dynamic-library dependencies.
-.PP
-.B \-\-dry\-run
-resolves and validates the template without invoking Microsandbox. Its
-.B # environment-template
-block reports the selector, resolved file, semantic digest, effective image,
-normalized copy entries, and exact
-.B \-\-copy\-file
-or
-.B \-\-copy\-dir
-create plan. It reports paths and metadata, not copied file contents.
-.PP
-For example, a user-global template can opt one project into a compatible
-local Genie executable:
+For example, create a user-global template that copies a Git configuration,
+preview it, and make it the project default:
 .PP
 .nf
-GENIE="$(readlink \-f "$(command \-v genie)")"
-GENIE_VERSION_FILE="$(readlink \-f "$(dirname "$GENIE")/VERSION")"
 TEMPLATE_DIR="${XDG_CONFIG_HOME:\-$HOME/.config}/libresbx/templates"
 mkdir \-p "$TEMPLATE_DIR"
-printf 'COPY "%s" /usr/local/bin/genie\enCOPY "%s" /usr/local/bin/VERSION\en' \e
-  "$GENIE" "$GENIE_VERSION_FILE" > "$TEMPLATE_DIR/local\-genie"
-printf 'template local\-genie\en' > .libresbx
-sbx \-\-dry\-run genie \-\-version
-sbx genie \-\-version
+printf '[user]\en  name = Sandbox User\en' > "$TEMPLATE_DIR/gitconfig.txt"
+printf 'COPY gitconfig.txt /root/.gitconfig\en' > "$TEMPLATE_DIR/dev"
+sbx \-\-template dev \-\-dry\-run git config \-\-list
+printf 'template dev\en' >> .libresbx
+sbx git config \-\-list
 .fi
 .PP
-The source-stability and ABI requirements above apply to this example.
+Templates are trusted host configuration: they choose the guest image and
+disclose declared sources to it. Review them before use. See the Environment
+templates section of the project README for the complete format, validation
+rules, persistence behavior, and safety notes.
 .SH KVM IMAGE AND AGENTS
 The workload image is the off-the-shelf Node 22 Bookworm OCI image pinned by
 digest. It is pulled and cached by Microsandbox; sbx does not construct a

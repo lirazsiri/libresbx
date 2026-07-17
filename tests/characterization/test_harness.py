@@ -168,22 +168,18 @@ def test_retained_help_characterizes_only_surviving_interface():
         "--ro-bind PATH",
         "--save",
         "--dry-run",
-        "Config file:",
+        "Project configuration:",
     ):
         assert retained_text in result.stdout
 
 
-def test_live_help_discloses_scoped_claude_projections():
+def test_live_help_prioritizes_actionable_safety_and_template_discovery():
     result = run_sandbox(["--help"])
 
     assert result.returncode == 0
-    assert (
-        "(~/.claude/projects/<encoded-cwd>/) and ~/.claude.json are bound read-write."
-        in result.stdout
-    )
-    assert (
-        "Shared config (.credentials.json, settings.json, CLAUDE.md, statsig, and\n"
-        "skills/) is bound read-only. Other projects' sessions are never exposed."
-    ) in result.stdout
+    assert "The current directory is writable inside the sandbox." in result.stdout
+    assert "$HOME/.config/libresbx/templates/dev" in result.stdout
+    assert "COPY gitconfig.txt /root/.gitconfig" in result.stdout
     assert "claude with this project session writable" in result.stdout
-    assert "claude with real ~/.claude" not in result.stdout
+    assert "<encoded-cwd>" not in result.stdout
+    assert "Shared config" not in result.stdout

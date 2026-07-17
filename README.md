@@ -1,86 +1,71 @@
 # LibreSBX
 
-`libresbx` runs commands through one of two isolation backends. The shorter
-`sbx` command is an equivalent alias:
+LibreSBX runs a command in an isolated environment. The shorter `sbx` command
+is an equivalent alias. By default it uses a persistent, hardware-isolated
+[Microsandbox](https://github.com/superradcompany/microsandbox) microVM; pass
+`--no-kvm` to use bubblewrap instead.
 
-- [Microsandbox](https://github.com/superradcompany/microsandbox), the
-  default persistent, hardware-isolated microVM backend; or
-- bubblewrap (`bwrap`), selected with `--no-kvm`.
+The current project directory is writable from the sandbox so coding tools can
+edit it. Treat sandbox-produced changes as untrusted, including ignored files
+and hooks under `.git/hooks`.
 
-There is no fallback. If the requested backend is unavailable or fails,
-LibreSBX does not run the command through the other backend or directly on the
-host.
+## Install
 
-## Prerequisites
-
-Install bubblewrap only if you plan to run with `--no-kvm`:
-
-```bash
-sudo apt install bubblewrap
-```
-
-The default KVM mode is tested with the open-source Microsandbox CLI v0.6.6 on Linux
-x86-64. Its official installer is rootless and verifies the release bundle:
+KVM mode requires Linux x86-64, read/write access to `/dev/kvm`, and the
+open-source Microsandbox CLI (tested with v0.6.6):
 
 ```bash
 curl -fsSL https://install.microsandbox.dev | sh
 msb doctor
 ```
 
-The invoking user needs read/write access to `/dev/kvm`. No daemon, Docker
-account, or privileged container socket is required.
+The installer is rootless. No daemon, Docker account, or privileged container
+socket is required. Install bubblewrap separately only if you plan to use
+`--no-kvm`.
 
-## Installation
+Install LibreSBX from the repository with pipx:
 
 ```bash
 pipx install .
 ```
 
-This installs both `libresbx` and its `sbx` shortcut.
-
-Or for development:
-
-```bash
-pipx install -e .
-```
+For an editable development install, use `pipx install -e .`.
 
 ## Usage
 
 ```text
-libresbx [OPTIONS] <command> [args...]
-sbx      [OPTIONS] <command> [args...]
+sbx [OPTIONS] <command> [args...]
 ```
 
-| Flag | Description |
-|------|-------------|
-| `--no-kvm` | Use bubblewrap instead of KVM |
-| `--no-net` | Block network access |
-| `--ptrace`, `--no-ptrace` | Allow or deny ptrace in bwrap mode |
-| `--bind PATH` | Expose an existing path read-write |
-| `--ro-bind PATH` | Bind read-only in bwrap; make a private copy in KVM mode |
-| `--cpus COUNT` | Set KVM virtual CPUs; Codex and Claude default to all host CPUs |
-| `--memory SIZE` | Set KVM memory; Codex and Claude default to 50% of host memory, capped at 32 GiB |
-| `--env NAME=VALUE` | Forward one value in KVM mode; repeatable |
-| `--template SELECTOR` | Apply an environment template in KVM mode |
-| `--save` | Amend `.libresbx` with the supplied settings and exit |
-| `--dry-run` | Preview the selected backend without acquiring resources |
-| `--help`, `-h` | Show help |
+Common examples:
 
-Ptrace flags apply only to bwrap. Both backends allow public network access by
-default; `--no-net` blocks it. Bubblewrap selection, network, binds, KVM resources, and KVM
-environment values can be supplied on the command line or in `.libresbx`;
-command-line values take precedence.
+```bash
+sbx codex                              # persistent coding-agent VM
+sbx claude                             # persistent coding-agent VM
+sbx --no-kvm python3 script.py         # bubblewrap instead of KVM
+sbx --no-net npm test                  # deny network access
+sbx --cpus 4 --memory 8G codex         # choose VM resources
+sbx --env NODE_ENV=test npm test       # set a VM environment value
+sbx --bind /data/output make           # add a writable host path
+sbx --ro-bind /data/reference make     # read-only bind or private VM copy
+sbx --dry-run command arg              # preview without running anything
+```
 
-Without an explicit resource setting, Codex and Claude use all available host
-CPUs (up to Microsandbox's 256-vCPU limit) and half of physical host memory,
-capped at 32 GiB. These are the established attached-agent defaults used by
-Docker SBX. The derived values are part of the persistent sandbox identity, so
-changing hosts or changing an explicit override selects a correspondingly
-sized VM instead of reconnecting to an undersized one.
+Unless overridden, Codex and Claude use all host CPUs (up to 256) and half of
+host memory (up to 32 GiB).
 
-For example:
+Both backends allow public network access unless `--no-net` is set. There is
+no fallback: if the selected backend fails, LibreSBX never runs the command on
+the host or silently switches backends. Run `sbx --help` or `man sbx` for the
+complete option reference.
+
+## Project configuration
+
+Put reusable options in `.libresbx` in the project root, one directive per
+line. Command-line options override the file.
 
 ```text
+# .libresbx
 no-net
 cpus 4
 memory 8G
@@ -90,28 +75,68 @@ env NODE_ENV=development
 template local-tools
 ```
 
-The configuration contents are hidden inside both backends. In KVM mode,
-Microsandbox places a read-only empty-file mount over `.libresbx` after the
-live project mount. Ordinary files in the project remain live and writable.
-Avoid putting bearer tokens in `env NAME=VALUE` directives because the host
-configuration file itself may be committed to Git; prefer the automatic API
-key broker or subscription credential mount for agent authentication.
+Supported directives are `kvm`, `bwrap`, `no-net`, `ptrace`, `bind PATH`,
+`ro-bind PATH`, `cpus COUNT`, `memory SIZE`, `env NAME=VALUE`, and
+`template SELECTOR`. `--save` adds explicitly supplied command-line settings
+to the file without replacing settings you did not mention.
+
+Do not put bearer tokens in `.libresbx`: it is a host-side configuration file
+that may be committed to Git. Its contents are hidden inside the sandbox.
 
 ## Environment templates
 
-Environment templates are an explicit KVM-only opt-in. Select one for a
-single command with `--template SELECTOR`, or put `template SELECTOR` in the
-project's `.libresbx`. The command-line selector takes precedence. A template
-combined with `--no-kvm`, or a project that selects both a template and
-`bwrap`, is rejected before either backend acquires resources.
+Templates customize the filesystem and base image of a KVM sandbox. They are
+plain, extensionless UTF-8 files and are used only when explicitly selected.
+They do not apply to bubblewrap.
 
-A simple extensionless name such as `local-tools` resolves to the user-global
-file `$XDG_CONFIG_HOME/libresbx/templates/local-tools`, or
-`$HOME/.config/libresbx/templates/local-tools` when `XDG_CONFIG_HOME` is unset
-or empty. An absolute selector names that file directly. A selector beginning
-with `./` is resolved from the project directory; other slash-containing
-relative selectors, `..`, and filenames with extensions are rejected. The
-template itself is one regular, flat UTF-8 file, not a directory.
+### Where templates live
+
+A simple selector such as `local-tools` loads this user-global file:
+
+```text
+${XDG_CONFIG_HOME:-$HOME/.config}/libresbx/templates/local-tools
+```
+
+When `XDG_CONFIG_HOME` is unset or empty, that is
+`$HOME/.config/libresbx/templates/local-tools`.
+
+The supported selector forms are:
+
+| Selector | Location |
+|---|---|
+| `local-tools` | The user-global template directory above |
+| `./local-tools` | A file relative to the project directory |
+| `/absolute/path/local-tools` | That exact file |
+
+Template filenames must not have an extension. Other slash-containing relative
+paths and `..` are rejected.
+
+### Create and use a template
+
+This example creates a small Git configuration beside the template and copies
+it into the guest:
+
+```bash
+TEMPLATE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/libresbx/templates"
+mkdir -p "$TEMPLATE_DIR"
+printf '[user]\n  name = Sandbox User\n' > "$TEMPLATE_DIR/gitconfig.txt"
+printf 'COPY gitconfig.txt /root/.gitconfig\n' > "$TEMPLATE_DIR/dev"
+
+sbx --template dev --dry-run git config --list
+sbx --template dev git config --list
+```
+
+To select it for every command in the current project, add it to `.libresbx`:
+
+```bash
+printf 'template dev\n' >> .libresbx
+sbx git config --list
+```
+
+Select a template with `--template SELECTOR`. The command-line value takes
+precedence over `template SELECTOR` in `.libresbx`.
+
+### Template format
 
 The complete, case-sensitive grammar is:
 
@@ -122,189 +147,69 @@ COPY source /absolute/guest/destination
 COPY "source with spaces" "/absolute/guest/path with spaces"
 ```
 
-`FROM` is optional and may occur once; `COPY` is optional and repeatable.
-Instructions and arguments use shell-like quoting, backslash escaping, and
-`#` comments, but do not perform shell command or variable expansion. A
-relative `COPY` source is relative to the template file, and `~/` uses the
-invoking user's explicit `HOME`. Each source must be a regular file or
-directory without symlinks or special entries. Each destination must be an
-absolute guest path and may not overlap another copy, a live mount, or the
-hidden `.libresbx` path.
+`FROM` is optional and may appear once. It replaces LibreSBX's default image
+for the selected sandbox and must contain a complete SHA-256 digest. Without
+it, LibreSBX uses its pinned Node 22 Bookworm image.
 
-With no selector, LibreSBX uses its pinned default image and adds no template
-copies. An empty or comment-only selected template also keeps the default
-image and adds no copies, but its template digest remains an explicit part of
-the sandbox identity. `FROM` replaces the default image only for the selected
-plan. `COPY` is an initial private copy made when that named sandbox is first
-created; it is guest-mutable, persists on reconnect, and is not refreshed for
-an existing sandbox.
+`COPY` is optional and repeatable. It accepts a regular file or directory and
+makes an initial private copy at an absolute guest path. Relative sources are
+resolved from the directory containing the template; sources beginning with
+`~/` use the invoking user's home directory. Sources may not contain symlinks
+or special files, and destinations may not overlap each other, a live mount,
+or the hidden `.libresbx` path.
 
-Templates are trusted host configuration. A selected template can choose the
-guest image and disclose each declared host source to that guest, so review
-both the template and its sources before use. Resolution hashes the normalized
-image, destinations, source bytes, tree names, kinds, and permission modes;
-the digest and resulting sandbox name change when those semantics change.
-The resolver detects changes while it reads a source, but it cannot freeze a
-source between resolution and the later Microsandbox copy. Keep sources stable
-through acquisition. A copied host executable is usable only when its CPU and
-userspace ABI match the selected image; LibreSBX does not translate binaries
-or bundle their dynamic-library dependencies.
+Arguments support shell-like quoting, backslash escaping, and `#` comments.
+They do not perform shell command or variable expansion.
 
-`--dry-run` resolves and validates the template without invoking Microsandbox.
-Its `# environment-template` block reports the selector, resolved file,
-semantic digest, effective image, normalized `COPY` entries, and the exact
-`--copy-file` or `--copy-dir` create plan. It reports host paths and metadata,
-not copied file contents.
+### Persistence and safety
 
-For example, a user-global template can opt one project into a compatible
-local Genie executable without changing LibreSBX itself:
+A copied source is mutable inside the guest and persists when LibreSBX
+reconnects to that sandbox. It is not refreshed on reconnect. Changing the
+template or a copied source selects a different sandbox; use `--dry-run` to
+inspect the resolved file, image, copies, and create command before launching.
 
-```bash
-GENIE="$(readlink -f "$(command -v genie)")"
-GENIE_VERSION_FILE="$(readlink -f "$(dirname "$GENIE")/VERSION")"
-TEMPLATE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/libresbx/templates"
-mkdir -p "$TEMPLATE_DIR"
-printf 'COPY "%s" /usr/local/bin/genie\nCOPY "%s" /usr/local/bin/VERSION\n' \
-  "$GENIE" "$GENIE_VERSION_FILE" > "$TEMPLATE_DIR/local-genie"
-printf 'template local-genie\n' > .libresbx
-sbx --dry-run genie --version
-sbx genie --version
-```
+Templates are trusted host configuration. A template can select the guest
+image and disclose every declared source to it, so review the file and keep
+its sources stable while the sandbox is being created. Host executables also
+need to match the selected image's CPU and userspace ABI; LibreSBX does not
+bundle their shared-library dependencies.
 
-The source-stability and ABI requirements above apply to this example.
+An empty or comment-only template is valid. It keeps the default image and
+adds no copies, while remaining a distinct selected template.
 
-### Examples
+## Files, credentials, and persistence
 
-```bash
-# Persistent Microsandbox VM for coding agents.
-sbx codex
-sbx claude
+The project directory and every `--bind` path are live read-write host mounts.
+In KVM mode, each `--ro-bind` is instead an initial private copy at the same
+path. Guest changes to a private copy do not reach the host, but the copy is
+mutable and persists in the VM.
 
-# Bubblewrap isolation.
-sbx --no-kvm python3 script.py
+Codex and Claude each use a separate persistent VM. When the matching
+`OPENAI_API_KEY` or `ANTHROPIC_API_KEY` is present, Microsandbox substitutes it
+only for verified TLS requests to the provider. Otherwise, if a matching host
+login file exists, LibreSBX mounts it into that agent's VM so subscription login
+and token rotation continue to work. That login file contains a bearer
+credential that code in the VM can read and modify; revoke it after a suspected
+compromise.
 
-# Exact arbitrary argv and an explicit environment value.
-sbx --env NODE_ENV=test npm test -- --runInBand
-
-# Live output plus a private initial input copy.
-sbx --bind /data/output --ro-bind /data/reference make
-
-# Select VM resources.
-sbx --cpus 4 --memory 8G codex
-
-# Preview without starting Microsandbox; values are redacted.
-sbx --dry-run --env TOKEN=secret command arg
-```
-
-## KVM image, agents, and first-run behavior
-
-KVM mode uses the off-the-shelf Node 22 Bookworm OCI image pinned at:
-
-```text
-node@sha256:175215a1f306ed5df592434b99cc2019f70624373fe49cb659240a618a846aed
-```
-
-Microsandbox pulls and caches that image. `sbx` never builds a kernel, root
-filesystem, initramfs, appliance, or custom VM image.
-
-During the first pull, an interactive terminal shows Microsandbox's native
-per-layer download and materialization progress. When stderr is redirected or
-captured, `sbx` prints a line-oriented status update every 10 seconds instead.
-An agent launch with terminal input uses the single PTY allocated by
-`msb exec --tty`, including when output is redirected. Piped or otherwise
-nonterminal input uses Microsandbox's non-PTY streaming mode. Setup progress
-does not add a terminal wrapper or a second PTY. Interactive agent sessions set
-`TERM=xterm-256color` and forward
-the host's `COLORTERM`, `TERM_PROGRAM`, `TERM_PROGRAM_VERSION`, and
-`TERM_FEATURES` when present; an explicit `--env` value takes precedence.
-
-On first networked use, `sbx` installs the canonical agent package inside the
-persistent guest if its pinned version is absent:
-
-- `@openai/codex@0.144.5`
-- `@anthropic-ai/claude-code@2.1.211`
-
-Later launches verify and reuse the installed version. Each agent gets a
-separate persistent VM. Codex is launched with
-`--dangerously-bypass-approvals-and-sandbox`; Claude is launched with
-`--dangerously-skip-permissions`. Those defaults rely on Microsandbox as the
-outer isolation boundary. If no matching API key is available, the host's
-existing `~/.codex/auth.json` or `~/.claude/.credentials.json` is mounted as a
-single live file at the matching guest path. OAuth providers rotate refresh
-tokens, so writes must propagate back to the host for the host and persistent
-guest login to remain usable. No other agent-home path is exposed. Other
-guest-local state survives reconnects, and project-local configuration is
-visible through the live project mount.
-
-If `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` exists on the host for the matching
-agent, `sbx` asks Microsandbox to expose only a placeholder in the guest and to
-substitute the real key on a verified TLS connection to `api.openai.com` or
-`api.anthropic.com`. The raw key is not placed in the guest or command line.
-Subscription login files cannot use that API-key protection: their narrow live
-mount contains bearer credentials readable and writable by malware running in
-the same agent VM. Codex and Claude credentials are never mounted into the
-same VM. Revoke the affected login and remove the sandbox after a suspected
-compromise; malicious writes may also require logging in again on the host.
-
-## Persistence and filesystem behavior
-
-The sandbox name is deterministic over the project, pinned image, live and
-copied paths, network mode, CPU, memory, and enabled secret references. The
-same specification reconnects to the same persistent VM. Changing one of
-those inputs selects another VM.
-
-The current directory and each `--bind` path are live read-write mounts. Guest
-changes appear immediately on the host. This is necessary for coding-agent
-work, but a compromised dependency can modify or delete project files,
-ignored files, build scripts, and repository-local hooks under `.git/hooks`.
-Inspect all of them before running sandbox-produced code on the host.
-
-Each `--ro-bind` source is copied into the guest at the same absolute path
-before its VM first boots. The guest receives no live handle to the host
-source. It is an initial private snapshot—not an immutable guest path—and is
-not recopied on reconnect. A read-only source may not overlap the live project
-or another writable mount.
-
-Installed packages, agent state, private copies, and other guest filesystem
-changes persist until the named sandbox is removed:
+Inspect or remove persistent VMs with Microsandbox:
 
 ```bash
 msb ls
 msb rm sbx-<project>-<digest>
 ```
 
-Removing a sandbox discards its guest state but cannot undo writes already
-made through live host mounts.
+Removing a VM discards its guest state but cannot undo writes already made
+through live host mounts.
 
-## Network behavior
-
-Both backends allow public network access by default. Microsandbox retains its
-DNS-rebinding and private-address protections; `--no-net` creates a deny-all
-policy. The Docker/containerd socket and host network namespace are never
-mounted or shared.
-
-## Default bwrap mounts
-
-| Mount | Mode |
-|-------|------|
-| `/usr`, `/lib`, `/lib64`, `/bin`, `/sbin` | read-only |
-| `/etc/alternatives`, `/etc/fonts`, `/etc/ssl`, `/etc/ca-certificates` | read-only |
-| `/proc`, `/dev` | standard |
-| `/tmp` | tmpfs |
-| Current working directory | **read-write** |
-| `~/.cargo`, `~/.rustup` when present | read-only |
-| PATH directories | read-only |
-| current-project Claude session and `~/.claude.json` | read-write |
-| selected shared `~/.claude` configuration | read-only |
-
-## Testing
+## Development
 
 ```bash
 python3 -m pip install -e ".[test]"
 PYTHONPATH="$PWD/src" python3 -m pytest tests/ -v
 ```
 
-To exercise a real installed executable instead:
+To test a separately installed executable:
 
 ```bash
 SANDBOX_BIN=/absolute/path/to/sbx python3 -m pytest tests/ -v

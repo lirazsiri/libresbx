@@ -10,7 +10,7 @@ import pytest
 from libresbx.cli import HELP_TEXT
 
 
-def test_man_page_renders_and_describes_acquisition_free_preview():
+def test_man_page_renders_usage_and_template_quick_start():
     renderer = shutil.which("groff")
     if renderer is None:
         pytest.skip("manual rendering unavailable: groff is not installed")
@@ -34,11 +34,11 @@ def test_man_page_renders_and_describes_acquisition_free_preview():
     assert "configuration contents are hidden" in prose
     assert "--template SELECTOR" in prose
     assert "template SELECTOR" in prose
+    assert "${XDG_CONFIG_HOME:-$HOME/.config}/libresbx/templates/dev" in prose
+    assert "COPY gitconfig.txt /root/.gitconfig" in prose
+    assert "sbx --template dev --dry-run git config --list" in prose
     assert "case-sensitive" in prose
-    assert "empty or comment-only" in prose
     assert "trusted host configuration" in prose
-    assert "userspace ABI" in prose
-    assert "--copy-file" in prose
 
 
 def test_public_docs_commit_to_an_off_the_shelf_open_source_runtime():
@@ -64,40 +64,67 @@ def test_template_option_and_directive_do_not_drift_between_public_surfaces():
     assert '.BI template " SELECTOR"' in manual
 
 
-def test_template_contract_stays_aligned_between_readme_and_manual():
+def test_template_discovery_and_quick_start_stay_aligned_on_public_surfaces():
     root = Path(__file__).parents[1]
     public_docs = (
+        HELP_TEXT,
         (root / "README.md").read_text(),
-        (root / "sbx.1").read_text(),
     )
     shared_contract = (
         "extensionless",
         "XDG_CONFIG_HOME",
         "HOME/.config/libresbx/templates",
+        "COPY",
+        "template dev",
+        "--template dev --dry-run",
+        ".libresbx",
+    )
+    for document in public_docs:
+        for phrase in shared_contract:
+            assert phrase.casefold() in document.casefold()
+
+    manual = (root / "sbx.1").read_text()
+    assert "HOME/.config/libresbx/templates/dev" in manual
+    assert "COPY gitconfig.txt /root/.gitconfig" in manual
+    assert "sbx \\-\\-template dev \\-\\-dry\\-run" in manual
+
+
+def test_readme_contains_the_complete_template_reference():
+    root = Path(__file__).parents[1]
+    readme = (root / "README.md").read_text()
+    full_contract = (
         "case-sensitive",
         "FROM",
         "COPY",
         "empty or comment-only",
         "default image",
         "trusted host configuration",
-        "keep sources stable",
+        "sources stable",
         "userspace ABI",
-        "effective image",
+        "shell command or variable expansion",
+        "not refreshed on reconnect",
     )
-    for document in public_docs:
-        for phrase in shared_contract:
-            assert phrase.casefold() in document.casefold()
+    for phrase in full_contract:
+        assert phrase.casefold() in readme.casefold()
 
-    template_sections = tuple(
-        document.split("Environment templates", 1)[-1]
-        if "Environment templates" in document
-        else document.split("ENVIRONMENT TEMPLATES", 1)[-1]
-        for document in public_docs
-    )
+    template_section = readme.split("## Environment templates", 1)[-1]
     unsupported_claims = ("Dockerfile", "RUN instruction", "inheritance", "registry")
-    for section in template_sections:
-        for claim in unsupported_claims:
-            assert claim not in section
+    for claim in unsupported_claims:
+        assert claim not in template_section
+
+
+def test_readme_omits_runtime_plumbing_from_the_user_guide():
+    readme = (Path(__file__).parents[1] / "README.md").read_text()
+
+    for implementation_detail in (
+        "per-layer download",
+        "semantic digest",
+        "--copy-file",
+        "@openai/codex@",
+        "@anthropic-ai/claude-code@",
+        "Default bwrap mounts",
+    ):
+        assert implementation_detail not in readme
 
 
 def test_external_genie_example_does_not_enter_production_source():
