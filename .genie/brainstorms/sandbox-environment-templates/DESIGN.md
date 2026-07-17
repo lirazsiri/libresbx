@@ -62,6 +62,7 @@ small Dockerfile-inspired subset:
 # Every instruction is optional.
 FROM node@sha256:<digest>
 COPY ~/.genie/bin/genie /usr/local/bin/genie
+COPY ~/.genie/bin/VERSION /usr/local/bin/VERSION
 ```
 
 `FROM` overrides the existing `DEFAULT_IMAGE`; without it the existing pinned
@@ -137,7 +138,7 @@ one overlay satisfy every accepted user story.
 | 4 | Copy destinations may conflict with live mounts or one another. | High | Reject all internal overlaps in template resolution and all template-vs-complete-plan overlaps in `MicrosandboxPlan` before acquisition. |
 | 5 | Symlinks and special entries have unclear portable copy semantics. | Medium | Reject top-level and nested symlinks, devices, sockets, and unsupported types before acquisition. |
 | 6 | A source can mutate after hashing but before Microsandbox reads it. | Medium | Require source stability for one plan/create operation and guarantee later planning detects changes; add no snapshot/staging path without a demonstrated race. |
-| 7 | A negative real test could pass because acquisition failed, or leak persistent guests. | High | Prove the no-template guest first runs `true`, require the missing command's specific 127 result, remove both precomputed guest names in `finally`, and assert both absent afterward. |
+| 7 | A negative real test could pass because acquisition failed, or leak persistent guests. | High | Prove the no-template guest first runs `true`, require Microsandbox's specific missing-executable `NotFound`/`ENOENT` diagnostic rather than a generic nonzero result, remove both precomputed guest names in `finally`, and assert both absent afterward. |
 | 8 | The default image could someday include a `genie` executable, weakening the negative proof. | Low | Treat unexpected no-template Genie success as a test failure that makes the default change explicit. |
 
 ## Success Criteria
@@ -162,13 +163,16 @@ one overlay satisfy every accepted user story.
   workload action.
 - [ ] A capability-gated end-to-end test accepts explicit absolute
   Microsandbox/Genie inputs; uses temporary `HOME`, `XDG_CONFIG_HOME`, template,
-  and two randomly named project paths; copies the resolved local Genie ELF to
-  `/usr/local/bin/genie`; verifies exact normalized host/guest versions with the
-  template; proves the no-template guest runs `true` before `genie --version`
-  specifically returns 127; and in `finally` removes both dry-run-precomputed
-  guest names with `msb rm --force --quiet` and verifies neither remains in
-  `msb list --format json`. Capability skips occur only during preflight, before
-  either guest is acquired.
+  and two randomly named project paths; copies the resolved local Genie ELF and
+  its sibling `VERSION` metadata to `/usr/local/bin/`; verifies exact normalized
+  host/guest versions with the template; proves the no-template guest runs
+  `true` before `genie --version`
+  produces Microsandbox's specific spawn `NotFound`/`ENOENT` diagnostic; and in
+  `finally` removes both dry-run-precomputed guest names with
+  `msb rm --force --quiet` and verifies neither remains in
+  `msb list --format json`. A generic nonzero status is insufficient, while the
+  provider's host exit-code mapping is not rewritten by LibreSBX. Capability
+  skips occur only during preflight, before either guest is acquired.
 - [ ] Installed-wheel coverage uses isolated XDG template/copy fixtures through
   both packaged entry points, asserts the resolved path, digest, image, and
   `--copy-file` dry-run plan, and proves the source checkout was not imported.
@@ -184,7 +188,7 @@ After an independent design review returns SHIP, persist the evidence below and 
 ## Design Review Evidence
 
 - **Verdict:** SHIP
-- **Reviewed content SHA-256:** `9972de398c46cc0aa765f5e220777ab3b2c63ae14c9f821a77d65286e7853297`
+- **Reviewed content SHA-256:** `b0f43d95929418f2140a0315006e07c886a273c191a0a6653b4d8495d448ff4b`
 - **Reviewer:** /root/tooling_injection_design_review
-- **Reviewed at:** 2026-07-17T06:21:04.000Z
+- **Reviewed at:** 2026-07-17T07:53:31.000Z
 <!-- genie-design-review:end -->

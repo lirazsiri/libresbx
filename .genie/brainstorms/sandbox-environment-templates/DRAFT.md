@@ -32,8 +32,9 @@ selected projects without repeating manual guest setup.
 - LibreSBX already derives a managed persistent sandbox identity from the
   effective image, project, projections, policy, agent, and resources.
 - The local Genie installation exposes a real executable at
-  `~/.genie/bin/genie`; copying that executable to `/usr/local/bin/genie` is a
-  generic file injection, not a framework-specific installation path.
+  `~/.genie/bin/genie` and sibling `VERSION` metadata used by that executable;
+  copying both files to `/usr/local/bin/` is generic file injection, not a
+  framework-specific installation path.
 - Actual Dockerfile compatibility would require build context, layers, and
   image-build semantics that do not exist in the thin Microsandbox adapter.
 
@@ -92,6 +93,7 @@ Example user-global file at `~/.config/libresbx/templates/genie`:
 ```text
 # FROM is omitted, so the current Microsandbox image remains the default.
 COPY ~/.genie/bin/genie /usr/local/bin/genie
+COPY ~/.genie/bin/VERSION /usr/local/bin/VERSION
 ```
 
 A project selects it with:
@@ -197,8 +199,9 @@ needed to prove the current local-injection story.
 - [ ] A capability-gated real test uses explicit absolute Microsandbox/Genie
   inputs and isolated temporary user/config/project paths, creates two random
   project names, proves the local host Genie version runs with the template,
-  proves the no-template guest can run `true` before specifically returning 127
-  for missing Genie, and always removes and verifies absence of both guests.
+  proves the no-template guest can run `true` before producing Microsandbox's
+  specific missing-executable `NotFound`/`ENOENT` diagnostic for Genie, and
+  always removes and verifies absence of both guests.
 - [ ] Installed-wheel coverage resolves and dry-runs a template through both
   packaged entry points without importing the source checkout.
 - [ ] Existing test and packaging suites pass, and bwrap behavior is unchanged

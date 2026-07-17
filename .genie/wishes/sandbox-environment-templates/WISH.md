@@ -59,7 +59,7 @@ is available only when that template is selected.
 | 4 | Reject all top-level/nested symlinks and special sources in v1. | Microsandbox has a documented regular file/directory copy contract but no required portable symlink semantics. |
 | 5 | Hash copied input type, permission mode, and content into persistent identity. | Rebuilding a local tool must select a fresh guest instead of reconnecting to stale copied bytes. |
 | 6 | Retain optional digest-pinned `FROM`. | Repository guidance requires a configurable off-the-shelf bootable image; omission still preserves the current default and no builder is introduced. |
-| 7 | Use the real local Genie ELF only as external test data. | It proves generic local framework injection without hardwiring Genie into production. |
+| 7 | Use the real local Genie ELF and its sibling `VERSION` metadata only as external test data. | Together they prove generic local framework injection and the exact installed version without hardwiring Genie into production. |
 
 ## Simplicity Case
 
@@ -101,7 +101,8 @@ is available only when that template is selected.
   under isolated XDG state without importing the checkout.
 - [ ] A real test uses two random project names and isolated temporary state,
   proves the exact local Genie version runs only with the selected template,
-  proves the no-template guest is healthy before missing Genie returns 127, and
+  proves the no-template guest is healthy before Microsandbox reports its
+  specific missing-executable `NotFound`/`ENOENT` diagnostic for Genie, and
   always removes then verifies absence of both persistent guests.
 - [ ] Production code contains no Genie-specific logic; no-template KVM and all
   existing bwrap behavior remain unchanged; the complete suite passes.
@@ -251,15 +252,19 @@ PATH=/usr/bin:/bin PYTHONPATH="$PWD/src" python3 -m pytest -q \
    an isolated XDG template/copy fixture without importing the checkout.
 3. Add a gated real Microsandbox test accepting absolute
    `LIBRESBX_TEST_MSB`/`LIBRESBX_TEST_GENIE`, using isolated temporary
-   `HOME`/`XDG_CONFIG_HOME` and two UUID-named projects, and computing expected
+   `HOME`/`XDG_CONFIG_HOME` and two UUID-named projects, copying the resolved
+   local ELF plus its sibling `VERSION` metadata, and computing the expected
    version from the resolved local ELF.
 4. Precompute both sandbox names by dry-run; prove template-selected exact
-   version success; prove the no-template guest runs `true` then returns 127 for
-   missing Genie. In `finally`, attempt both `msb rm --force --quiet` operations
-   independently and non-throwingly, capture and report each removal's stderr as
-   cleanup diagnostic, then make a successful final `msb list --format json`
-   query and its assertion that both names are absent the authoritative cleanup
-   result. Allow skips only during a preflight before either sandbox is acquired.
+   version success; prove the no-template guest runs `true` then produces
+   Microsandbox's specific spawn `NotFound`/`ENOENT` diagnostic for missing
+   Genie. Do not rewrite the provider's host exit-code mapping, and do not accept
+   a generic nonzero result. In `finally`, attempt both
+   `msb rm --force --quiet` operations independently and non-throwingly, capture
+   and report each removal's stderr as cleanup diagnostic, then make a successful
+   final `msb list --format json` query and its assertion that both names are
+   absent the authoritative cleanup result. Allow skips only during a preflight
+   before either sandbox is acquired.
 
 **Acceptance Criteria:**
 - [ ] README, installed `sbx.1`, and help describe the exact implemented grammar
@@ -268,11 +273,12 @@ PATH=/usr/bin:/bin PYTHONPATH="$PWD/src" python3 -m pytest -q \
 - [ ] Installed-wheel tests cover template resolution/digest/image/copy dry-run
   through both entry points with `PYTHONPATH` absent.
 - [ ] The gated real test fails on arbitrary acquisition/runtime errors, compares
-  normalized host/guest Genie versions exactly, specifically owns exit 127 for
-  the negative case only after `true` proves guest health, and proves
-  deterministic cleanup even after an assertion or workload failure. Cleanup
-  removal failures remain reported diagnostics, while the final successful list
-  response and absence assertion are authoritative.
+  normalized host/guest Genie versions exactly, specifically owns the provider's
+  spawn `NotFound`/`ENOENT` diagnostic for the negative case only after `true`
+  proves guest health, and proves deterministic cleanup even after an assertion
+  or workload failure. Cleanup removal failures remain reported diagnostics,
+  while the final successful list response and absence assertion are
+  authoritative.
 - [ ] No production source names Genie, and the complete checkout plus packaging
   suite passes before the real test is run.
 
@@ -298,7 +304,9 @@ _What must be verified on local `main` after implementation. The QA agent tests 
 - [ ] A real local Genie executable copied by a selected template reports the
   exact host version inside a new randomly named project.
 - [ ] A healthy no-template guest in a different random project specifically
-  lacks Genie, returning 127 rather than an infrastructure failure.
+  lacks Genie, producing Microsandbox's missing-executable
+  `NotFound`/`ENOENT` diagnostic rather than an acquisition failure or an
+  unclassified nonzero status.
 - [ ] Both real persistent guests are removed in all test outcomes and absent
   from Microsandbox afterward.
 - [ ] Empty/no-template KVM and all existing bubblewrap behavior are unchanged.
@@ -317,6 +325,7 @@ _What must be verified on local `main` after implementation. The QA agent tests 
 | Copy destinations overlap other projections. | High | Resolver rejects all internal overlaps; backend rejects all cross-plan overlaps before acquisition. |
 | Source mutates after hashing but before Microsandbox reads it. | Medium | Document source stability for one plan/create operation; subsequent planning detects change; no snapshot machinery without a demonstrated race. |
 | Real test leaks persistent Microsandboxes or passes on infrastructure failure. | High | Precompute names, prove guest health, require exact workload result, attempt both force-removals independently while preserving stderr diagnostics, and use a successful final list plus absence assertion as the cleanup authority. |
+| Microsandbox changes how a missing guest executable maps to the host process status. | Low | Assert the provider's semantic `NotFound`/`ENOENT` diagnostic after a healthy guest command, not a LibreSBX-manufactured numeric status. The observed Microsandbox 0.6.6 mapping is status 1. |
 
 ---
 
@@ -425,6 +434,44 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
 - **Orchestrator validation:** focused gate `121 passed`; complete checkout gate
   `336 passed`; `git diff --check` passed.
 - **Fix budget:** 2 of 3 loops used; both HIGH findings are closed.
+
+### Execution ground-truth correction — 2026-07-17
+
+- A real Microsandbox 0.6.6 run proved that the no-template guest executes
+  `true`, then reports the missing `genie` executable as a provider spawn
+  `NotFound`/`ENOENT` failure while returning host status 1.
+- The prior exact-status-127 criterion was an assistant-authored assumption,
+  not a user requirement. The user requires that Genie work only when the
+  template is selected.
+- The design and plan now require the provider-specific missing-executable
+  diagnostic and reject generic nonzero results. LibreSBX will not add an
+  image-wide shell wrapper solely to rewrite the provider's exit status.
+- Design and plan review evidence is being renewed before Group 3 resumes.
+
+### Corrected design re-review — 2026-07-17T07:53:31Z
+
+- **Reviewer:** `/root/tooling_injection_design_review`
+- **Reviewed content SHA-256:**
+  `b0f43d95929418f2140a0315006e07c886a273c191a0a6653b4d8495d448ff4b`
+- **Verdict:** SHIP; no gaps.
+- **Evidence:** the provider-semantic negative proof, exact local Genie ELF plus
+  sibling `VERSION` inputs, deterministic cleanup authority, framework-neutral
+  production boundary, and `AGENTS.md` scope discipline were independently
+  verified. No stale exit-127 requirement remains in the reviewed design.
+
+### Corrected plan re-review — 2026-07-17T07:55:36Z
+
+- **Reviewer:** `/root/tooling_injection_design_review`
+- **Reviewed WISH SHA-256:**
+  `1afb78f2105cbb2d046d29e52f3c38b8e38a49178d25e2bad5f11db2d7e4b0c8`
+- **Git blob:** `030a5afcc6b6d6bf60693c21d0a227080730b3ab`
+- **Verdict:** SHIP; no gaps.
+- **Questioner:** `/root/tooling_injection_plan_questioner`; SHIP with no
+  severity-tagged findings.
+- **Evidence:** the revised negative proof, exact Genie test inputs, randomized
+  project isolation, cleanup authority, group/task continuity, scoped commands,
+  and absence of a status-rewriting wrapper or new subsystem were independently
+  verified. Group 3 resumes under its existing task after this lifecycle update.
 
 ---
 
