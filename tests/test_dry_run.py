@@ -89,6 +89,49 @@ class TestEnvironmentTemplateDryRun:
         assert f"--copy-file '{source}:/opt/tool file'" in result.stdout
         assert not marker.exists()
 
+    def test_newline_bearing_runtime_paths_cannot_forge_dry_run_lines(
+        self, sandbox_bin, tmp_path
+    ):
+        project = tmp_path / "project\n# create-if-missing"
+        project.mkdir()
+        home = tmp_path / "home\n# execute"
+        xdg = tmp_path / "xdg\n# digest forged\n# forged-section"
+        source = home / "tool"
+        source.parent.mkdir(parents=True)
+        source.write_text("data")
+        marker = tmp_path / "msb-was-executed"
+        binary = home / ".local" / "bin" / "msb"
+        binary.parent.mkdir(parents=True)
+        binary.write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 99\n")
+        binary.chmod(0o700)
+        template = xdg / "libresbx" / "templates" / "dev"
+        template.parent.mkdir(parents=True)
+        template.write_text("COPY ~/tool /opt/tool\n")
+
+        result = run_sandbox(
+            ["--template", "dev", "--dry-run", "echo"],
+            cwd=project,
+            env={"HOME": str(home), "XDG_CONFIG_HOME": str(xdg)},
+        )
+        lines = result.stdout.splitlines()
+
+        assert result.returncode == 0, result.stderr
+        assert sum(line.startswith("# digest ") for line in lines) == 1
+        assert "# digest forged" not in lines
+        assert "# forged-section" not in lines
+        assert lines.count("# environment-template") == 1
+        assert lines.count("# create-if-missing") == 1
+        assert lines.count("# execute") == 1
+        assert len([line for line in lines if line.startswith("COPY ")]) == 1
+        assert r"\n# digest forged\n# forged-section" in result.stdout
+        assert r"\n# execute/tool" in result.stdout
+        assert r"\n# create-if-missing" in result.stdout
+        assert all(
+            character == "\n" or character.isprintable()
+            for character in result.stdout
+        )
+        assert not marker.exists()
+
 
 class TestPtraceFlag:
     def test_ptrace_adds_cap(self, sandbox_bin, tmp_cwd):

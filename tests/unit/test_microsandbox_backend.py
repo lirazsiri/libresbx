@@ -396,6 +396,57 @@ def test_template_dry_run_quotes_diagnostics_and_precedes_exact_create_args(tmp_
     assert f"--copy-file '{source}:/opt/tool file'" in blocks[1]
 
 
+def test_dry_run_escapes_controls_and_backslashes_without_forging_lines(tmp_path):
+    project = tmp_path / "project\n# create-if-missing"
+    project.mkdir()
+    source = tmp_path / "source\n# execute\t\x1b\\artifact"
+    template_path = tmp_path / "xdg\n# forged-section" / "templates" / "dev"
+    image = "python\n# effective-image forged@sha256:" + "c" * 64
+    digest = "d" * 64 + "\n# digest forged"
+    destination = "/opt/tool\r\n# environment-template"
+    template = _template(
+        template_path,
+        TemplateCopy(str(source), destination, "file"),
+        image=image,
+        digest=digest,
+    )
+    plan = _plan(
+        project,
+        command=("echo", "payload\n# execute forged", "tab\tvalue", r"slash\value"),
+        template=template,
+        template_selector="dev\n# selector forged",
+    )
+    executable = "/opt/msb\n# bootstrap-if-needed"
+
+    create_argv = plan.create_argv(executable)
+    exec_argv = plan.exec_argv(executable)
+    rendered = format_dry_run(plan, executable)
+    lines = rendered.splitlines()
+
+    assert "\n" in next(value for value in create_argv if "# execute" in value)
+    assert "\n" in next(value for value in exec_argv if "# execute" in value)
+    assert sum(line.startswith("# digest ") for line in lines) == 1
+    assert "# digest forged" not in lines
+    assert "# forged-section" not in lines
+    assert [
+        line
+        for line in lines
+        if line
+        in {
+            "# environment-template",
+            "# create-if-missing",
+            "# bootstrap-if-needed",
+            "# execute",
+        }
+    ] == ["# environment-template", "# create-if-missing", "# execute"]
+    assert len([line for line in lines if line.startswith("COPY ")]) == 1
+    assert r"\n# execute" in rendered
+    assert r"\r\n# environment-template" in rendered
+    assert r"\t\x1b\\artifact" in rendered
+    assert r"slash\\value" in rendered
+    assert all(character == "\n" or character.isprintable() for character in rendered)
+
+
 def test_discovery_checks_only_conventional_absolute_paths(tmp_path):
     observed = []
     expected = str(tmp_path / ".local" / "bin" / "msb")

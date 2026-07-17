@@ -549,22 +549,24 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
         selector = plan.template_selector or plan.template.path
         template_lines = [
             "# environment-template",
-            f"# selector {shlex.quote(selector)}",
-            f"# resolved-file {shlex.quote(plan.template.path)}",
-            f"# digest {plan.template.digest}",
-            f"# effective-image {shlex.quote(plan.image)}",
+            f"# selector {_dry_run_quote(selector)}",
+            f"# resolved-file {_dry_run_quote(plan.template.path)}",
+            f"# digest {_dry_run_quote(plan.template.digest)}",
+            f"# effective-image {_dry_run_quote(plan.image)}",
         ]
         template_lines.extend(
-            shlex.join(("COPY", item.source, item.destination))
+            _dry_run_join(("COPY", item.source, item.destination))
             for item in plan.template.copies
         )
         blocks.append("\n".join(template_lines))
-    blocks.append("# create-if-missing\n" + shlex.join(plan.create_argv(executable)))
+    blocks.append(
+        "# create-if-missing\n" + _dry_run_join(plan.create_argv(executable))
+    )
     if plan.agent is not None:
         package = CODEX_PACKAGE if plan.agent == "codex" else CLAUDE_PACKAGE
         blocks.append(
             "# bootstrap-if-needed\n"
-            + shlex.join(
+            + _dry_run_join(
                 (
                     executable,
                     "exec",
@@ -582,8 +584,43 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
         if argument == "--env":
             name = redacted[index + 1].split("=", 1)[0]
             redacted[index + 1] = f"{name}=<redacted>"
-    blocks.append("# execute\n" + shlex.join(redacted))
+    blocks.append("# execute\n" + _dry_run_join(redacted))
     return "\n\n".join(blocks)
+
+
+def _dry_run_join(arguments: Sequence[str]) -> str:
+    return " ".join(_dry_run_quote(argument) for argument in arguments)
+
+
+def _dry_run_quote(value: str) -> str:
+    """Quote one argument after escaping anything unsafe in line output."""
+
+    escaped: list[str] = []
+    named_controls = {
+        "\a": r"\a",
+        "\b": r"\b",
+        "\t": r"\t",
+        "\n": r"\n",
+        "\v": r"\v",
+        "\f": r"\f",
+        "\r": r"\r",
+    }
+    for character in value:
+        if character == "\\":
+            escaped.append(r"\\")
+        elif character in named_controls:
+            escaped.append(named_controls[character])
+        elif character.isprintable():
+            escaped.append(character)
+        else:
+            codepoint = ord(character)
+            if codepoint <= 0xFF:
+                escaped.append(f"\\x{codepoint:02x}")
+            elif codepoint <= 0xFFFF:
+                escaped.append(f"\\u{codepoint:04x}")
+            else:
+                escaped.append(f"\\U{codepoint:08x}")
+    return shlex.quote("".join(escaped))
 
 
 def _parse_cpus(value: str | None) -> int | None:
