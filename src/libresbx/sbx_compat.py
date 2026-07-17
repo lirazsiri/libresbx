@@ -94,8 +94,11 @@ Run is managed by LibreSBX. Post-run CPU/memory options must use the split
 forms shown above and precede the profile or --. WORKSPACE is recognized only
 as ., .., ./..., ../..., or an absolute path to an existing directory; use
 ./project instead of Docker's bare project spelling. It becomes the effective
-project cwd for .libresbx, templates, mounts, identity, and execution. With no
-WORKSPACE, the invocation cwd remains effective. Tokens after -- are unchanged.
+project cwd and selects its host-owned project configuration/default-template
+identity under ${XDG_CONFIG_HOME:-$HOME/.config}/libresbx. Repository-local
+.libresbx remains ignored. It also drives relative template paths and sources,
+mounts, identity, and execution. With no WORKSPACE, the invocation cwd remains
+effective. Tokens after -- are unchanged.
 
 Exec ENV is NAME=VALUE or a NAME resolved from the host (an unset name fails
 locally). With neither -i nor -t it is non-TTY; -i streams; -t, -it, and -ti
@@ -127,7 +130,7 @@ _LIFECYCLE_AUTHORITY = (
     "by the caller; they are not limited to LibreSBX-managed resources.\n"
 )
 _COMMAND_HELP = {
-    "run": "Usage: sbx run [--cpus N] [-m SIZE|--memory SIZE] claude|codex [WORKSPACE] [-- ARGS...]\n       sbx run [--cpus N] [-m SIZE|--memory SIZE] -- COMMAND [ARG...]\nCPU/memory options are post-run split forms and precede the profile or --.\nWORKSPACE must be ., .., ./..., ../..., or absolute and an existing directory;\nuse ./project instead of a bare project token. It becomes the effective cwd for\n.libresbx, templates, mounts, identity, and execution. Omission keeps the launch cwd.\nTokens after -- are passed unchanged.\n",
+    "run": "Usage: sbx run [--cpus N] [-m SIZE|--memory SIZE] claude|codex [WORKSPACE] [-- ARGS...]\n       sbx run [--cpus N] [-m SIZE|--memory SIZE] -- COMMAND [ARG...]\nCPU/memory options are post-run split forms and precede the profile or --.\nWORKSPACE must be ., .., ./..., ../..., or absolute and an existing directory;\nuse ./project instead of a bare project token. It becomes the effective cwd and\nselects its host-owned project configuration/default-template identity under\n${XDG_CONFIG_HOME:-$HOME/.config}/libresbx; repository-local .libresbx remains\nignored. It also drives relative template paths and sources, mounts, identity,\nand execution. Omission keeps the launch cwd. Tokens after -- are passed unchanged.\n",
     "ls": "Usage: sbx ls [--json] [-q|--quiet]\nTranslates to 'msb list'; output uses the Microsandbox schema.\n" + _LIFECYCLE_AUTHORITY,
     "exec": "Usage: sbx exec [-i|--interactive] [-t|--tty] [-e ENV|--env ENV] [-w DIR|--workdir DIR] [-u USER|--user USER] NAME [--] COMMAND [ARG...]\nENV is NAME=VALUE or a NAME resolved from the host environment; an unset or malformed\nname fails locally. Neither -i nor -t is non-TTY, -i streams, and -t/-it/-ti uses a TTY.\n" + _LIFECYCLE_AUTHORITY,
     "stop": "Usage: sbx stop NAME [NAME...]\n" + _LIFECYCLE_AUTHORITY,

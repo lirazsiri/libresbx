@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from libresbx.cli import HELP_TEXT
+from libresbx.sbx_compat import help_text as compatibility_help_text
 
 
 def test_man_page_renders_usage_and_template_quick_start():
@@ -51,6 +52,9 @@ def test_man_page_renders_usage_and_template_quick_start():
     assert "not full Docker compatibility" in prose
     assert "./project instead of project" in prose
     assert "effective project cwd" in prose
+    assert "host-owned project configuration" in prose
+    assert "identity under" in prose
+    assert "Repository-local .libresbx remains ignored" in prose
     assert "not Docker output schemas" in prose
     assert "sbx --debug diagnose" in prose
     assert "Unknown operands remain managed workloads" in prose
@@ -79,6 +83,8 @@ def test_compatibility_contract_is_discoverable_on_every_public_surface():
         "not full Docker compatibility",
         "./project",
         ".libresbx",
+        "host-owned project configuration",
+        "default-template identity",
         "effective",
         "--interactive",
         "--tty",
@@ -103,6 +109,8 @@ def test_compatibility_contract_is_discoverable_on_every_public_surface():
         "not full Docker compatibility",
         "./project",
         "effective project cwd",
+        "host-owned project configuration",
+        "default-template identity",
         "NAME=VALUE",
         "NAME:/absolute/path",
         "existing Microsandbox authority",
@@ -124,11 +132,16 @@ def test_compatibility_contract_is_discoverable_on_every_public_surface():
 def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
     root = Path(__file__).parents[1]
     help_text = " ".join(HELP_TEXT.split())
+    run_help = " ".join(compatibility_help_text("run").split())
     readme = " ".join((root / "README.md").read_text().split())
     manual = " ".join((root / "sbx.1").read_text().split())
 
     assert "post-run cpu/memory options must use the split" in help_text.casefold()
     assert "With no WORKSPACE, the invocation cwd remains effective" in help_text
+    assert "host-owned project configuration/default-template identity" in help_text
+    assert "repository-local .libresbx remains ignored" in help_text.casefold()
+    assert "host-owned project configuration/default-template identity" in run_help
+    assert "repository-local .libresbx remains ignored" in run_help.casefold()
     assert "an unset name fails locally" in help_text
     assert "-t, -it, and -ti" in help_text
     assert "Force may appear among the names" in help_text
@@ -140,7 +153,8 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
         "Attached forms",
         "Bare tokens",
         "outer invocation directory",
-        "default and selected templates",
+        "host-owned project configuration and default-template identity",
+        "Repository-local `.libresbx` remains ignored",
         "fails locally if it is malformed or unset",
         "force may appear before, between, or after names",
         "Exactly one endpoint",
@@ -154,7 +168,8 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
         "Attached forms",
         "Bare relative tokens",
         "outer invocation directory",
-        "default and selected template resolution",
+        "host-owned project configuration and default-template identity",
+        "Repository-local",
         "malformed or unset",
         "before, between, or after names",
         "exactly one sandbox endpoint",

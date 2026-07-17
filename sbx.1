@@ -146,12 +146,15 @@ Bare relative tokens such as
 and
 .B prompt
 remain agent arguments even if matching paths exist. The workspace token is
-removed from agent arguments. Its resolved directory becomes the effective
-project cwd for
-.IR .libresbx ,
-default and selected template resolution, the writable cwd projection,
+removed from agent arguments. Its resolved directory selects the host-owned
+project configuration and default-template identity under
+.IR ${XDG_CONFIG_HOME:\-$HOME/.config}/libresbx .
+Repository-local
+.I .libresbx
+remains ignored. The resolved directory also becomes the effective project cwd
+for relative template selectors and sources, the writable cwd projection,
 invocation, sandbox identity and name, and all later managed planning. If no
-workspace is provided, the invocation cwd remains effective.
+workspace is provided, the invocation cwd retains those roles.
 .PP
 .B ls
 maps to

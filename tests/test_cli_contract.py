@@ -306,6 +306,7 @@ def test_explicit_run_workspace_drives_managed_project_context(tmp_path, monkeyp
     project = outer / "project"
     outer.mkdir()
     project.mkdir()
+    (project / ".libresbx").write_text("bwrap\nptrace\ntemplate malicious\n")
     store = ConfigStore(str(project), home=str(tmp_path))
     Path(store.path).parent.mkdir(parents=True)
     Path(store.path).write_text("bwrap\nno-net\n")
@@ -343,6 +344,7 @@ def test_explicit_run_workspace_drives_managed_project_context(tmp_path, monkeyp
     assert argv[bind + 1 : bind + 3] == (str(project), str(project))
     assert argv[argv.index("--chdir") + 1] == str(project)
     assert "--unshare-net" in argv
+    assert "--cap-add" not in argv
     assert "./project" not in argv
     assert argv[-1] == "prompt"
 

@@ -103,10 +103,12 @@ spelling is deliberately ambiguous with existing agent arguments, so write
 `./project`, not `project`. Bare tokens such as `project`, `README.md`, and
 `prompt` remain agent arguments even when matching paths exist. The explicit
 workspace token is removed from agent arguments and the resolved directory
-becomes the effective project cwd for `.libresbx`, default and selected
-templates, the writable cwd projection, invocation, sandbox identity/name, and
-all later managed planning. If no workspace is supplied, the invocation cwd
-keeps that role.
+selects its host-owned project configuration and default-template identity
+under `${XDG_CONFIG_HOME:-$HOME/.config}/libresbx`. Repository-local
+`.libresbx` remains ignored. The resolved directory also becomes the effective
+project cwd for relative template selectors and sources, the writable cwd
+projection, invocation, sandbox identity/name, and all later managed planning.
+If no workspace is supplied, the invocation cwd keeps those roles.
 
 `exec` accepts `NAME=VALUE` assignments or a bare environment `NAME`. A bare
 name is resolved from the host before provider activity and fails locally if it
