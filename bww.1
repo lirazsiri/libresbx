@@ -7,8 +7,6 @@ bww \- run a command with bubblewrap or a Microsandbox microVM
 .SH DESCRIPTION
 .B bww
 uses the open-source Microsandbox runtime by default. The
-.B \-\-kvm
-option makes that selection explicit. The
 .B \-\-no\-kvm
 option uses bubblewrap instead. A backend failure is fatal; there is no
 fallback to the other backend or to direct host execution.
@@ -24,9 +22,6 @@ Microsandbox's default public-egress policy unless
 .B \-\-no\-net
 is supplied.
 .SH OPTIONS
-.TP
-.B \-\-kvm
-Explicitly use the Microsandbox microVM backend.
 .TP
 .B \-\-no\-kvm
 Use bubblewrap instead of KVM.
@@ -144,7 +139,7 @@ Project
 supports these directives:
 .PP
 .nf
-kvm | bwrap
+bwrap
 net
 ptrace
 bind PATH

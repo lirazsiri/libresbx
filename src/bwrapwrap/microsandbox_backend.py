@@ -457,7 +457,7 @@ def discover_microsandbox(
         if is_file(candidate) and is_executable(candidate, os.X_OK):
             return candidate
     raise _failure(
-        "Microsandbox is required for --kvm. Install the open-source 'msb' CLI "
+        "Microsandbox is required. Install the open-source 'msb' CLI "
         "from https://github.com/superradcompany/microsandbox and retry."
     )
 

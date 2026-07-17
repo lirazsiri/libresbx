@@ -75,14 +75,14 @@ print((wheel_dir / name).resolve())
             env=smoke_env,
         )
         assert result.stdout.startswith("Usage: bww [OPTIONS]")
-        assert "--kvm" in result.stdout
+        assert "--no-kvm" in result.stdout
         assert "Microsandbox" in result.stdout
 
     fake_msb = smoke_home / ".local" / "bin" / "msb"
     fake_msb.parent.mkdir(parents=True)
     fake_msb.write_text("fixture")
     fake_msb.chmod(0o700)
-    (smoke_cwd / ".bwrapwrap").write_text("kvm\n")
+    (smoke_cwd / ".bwrapwrap").write_text("")
     preview = _run(
         [str(environment / "bin" / "bww"), "--dry-run", "true"],
         cwd=smoke_cwd,

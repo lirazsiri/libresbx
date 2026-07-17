@@ -18,7 +18,7 @@ def _tree_contents(root):
 
 @pytest.mark.parametrize(
     "option",
-    ["--fork", "--fork=name", "--fork-cleanup", "--bwrap"],
+    ["--fork", "--fork=name", "--fork-cleanup", "--bwrap", "--kvm"],
 )
 def test_removed_option_is_rejected_without_side_effects(
     option, isolated_user_environment, tmp_cwd, fake_command

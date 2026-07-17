@@ -55,7 +55,6 @@ Shared config (.credentials.json, settings.json, CLAUDE.md, statsig, and
 skills/) is bound read-only. Other projects' sessions are never exposed.
 
 Options:
-  --kvm             Explicitly use the open-source Microsandbox microVM backend
   --no-kvm          Use bubblewrap instead of the default KVM backend
   --net, --no-net    Allow/block network access (KVM default: allowed;
                      bwrap default: blocked)
@@ -73,7 +72,7 @@ Options:
 Config file:
   If a .bwrapwrap file exists in the current directory, it is read for
   sandbox defaults. Supported directives (one per line):
-    kvm | bwrap      Select the default backend
+    bwrap           Use bubblewrap instead of the default KVM backend
     net              Allow network access
     ptrace           Allow ptrace in bwrap mode
     bind PATH        Bind-mount PATH read-write
@@ -134,11 +133,8 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
         argument = rest.pop(0)
         if argument in ("--help", "-h"):
             raise _HelpRequested
-        if argument in {"--kvm", "--no-kvm"}:
-            selected = "kvm" if argument == "--kvm" else "bwrap"
-            if backend is not None and backend != selected:
-                raise InfrastructureFailure("--kvm and --no-kvm are mutually exclusive")
-            backend = selected
+        if argument == "--no-kvm":
+            backend = "bwrap"
         elif argument == "--net":
             net = True
         elif argument == "--no-net":
@@ -318,11 +314,13 @@ def _emit_result(result: RunResult) -> int:
 def _validate_bwrap_options(options: ParsedOptions) -> None:
     if options.cpus is not None or options.memory is not None:
         raise InfrastructureFailure(
-            "--cpus and --memory require --kvm.",
+            "--cpus and --memory require KVM mode.",
             stream=OutputStream.STDERR,
         )
     if options.environment:
-        raise InfrastructureFailure("--env requires --kvm.", stream=OutputStream.STDERR)
+        raise InfrastructureFailure(
+            "--env requires KVM mode.", stream=OutputStream.STDERR
+        )
 
 
 def _run_microsandbox(
@@ -353,7 +351,7 @@ def _run_microsandbox(
         )
     except (OSError, ValueError) as error:
         raise InfrastructureFailure(
-            f"Invalid --kvm invocation: {error}", stream=OutputStream.STDERR
+            f"Invalid KVM invocation: {error}", stream=OutputStream.STDERR
         ) from error
 
     home = runtime_environment.get("HOME") or os.environ.get("HOME")

@@ -48,7 +48,6 @@ bww [OPTIONS] <command> [args...]
 
 | Flag | Description |
 |------|-------------|
-| `--kvm` | Explicitly use Microsandbox hardware isolation |
 | `--no-kvm` | Use bubblewrap instead of KVM |
 | `--net` | Allow public network access |
 | `--no-net` | Block network access |
@@ -64,14 +63,13 @@ bww [OPTIONS] <command> [args...]
 
 Ptrace flags apply only to bwrap. Bwrap blocks network access by default; KVM
 mode follows Microsandbox's default public-egress policy unless `--no-net` is
-supplied. Backend selection, network, binds, KVM resources, and KVM environment
-values can be supplied on the command line or in `.bwrapwrap`; command-line
-values take precedence.
+supplied. Bubblewrap selection, network, binds, KVM resources, and KVM
+environment values can be supplied on the command line or in `.bwrapwrap`;
+command-line values take precedence.
 
 For example:
 
 ```text
-kvm
 net
 cpus 4
 memory 8G

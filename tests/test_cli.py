@@ -29,7 +29,6 @@ class TestUsage:
     def test_kvm_options_preserve_exact_command(self):
         options, command = parse_args(
             [
-                "--kvm",
                 "--net",
                 "--cpus=4",
                 "--memory",
@@ -41,7 +40,7 @@ class TestUsage:
             ]
         )
 
-        assert options.kvm is True
+        assert options.kvm is None
         assert options.net is True
         assert options.cpus == "4"
         assert options.memory == "2g"
@@ -57,7 +56,7 @@ class TestUsage:
         binary.chmod(0o755)
 
         result = main(
-            ["--kvm", "--dry-run", "--env", "TOKEN=secret", "echo", "hello"],
+            ["--dry-run", "--env", "TOKEN=secret", "echo", "hello"],
             environment={"HOME": str(tmp_path)},
         )
         captured = capsys.readouterr()
@@ -94,7 +93,7 @@ class TestUsage:
         binary.chmod(0o755)
 
         result = main(
-            ["--kvm", "--no-net", "--dry-run", "echo", "hello"],
+            ["--no-net", "--dry-run", "echo", "hello"],
             environment={"HOME": str(tmp_path)},
         )
         captured = capsys.readouterr()
@@ -102,12 +101,13 @@ class TestUsage:
         assert result == 0
         assert "--no-net" in captured.out
 
-    def test_kvm_save_records_backend_and_resources(self, tmp_path, monkeypatch):
+    def test_save_records_kvm_resources_without_backend_directive(
+        self, tmp_path, monkeypatch
+    ):
         monkeypatch.chdir(tmp_path)
 
         result = main(
             [
-                "--kvm",
                 "--net",
                 "--cpus",
                 "3",
@@ -121,10 +121,10 @@ class TestUsage:
 
         assert result == 0
         assert (tmp_path / ".bwrapwrap").read_text() == (
-            "net\nkvm\ncpus 3\nmemory 2G\nenv MODE=test\n"
+            "net\ncpus 3\nmemory 2G\nenv MODE=test\n"
         )
 
-    def test_kvm_config_selects_backend_and_is_masked_in_dry_run(
+    def test_kvm_config_resources_are_masked_in_dry_run(
         self, tmp_path, monkeypatch, capsys
     ):
         binary = tmp_path / "home" / ".local" / "bin" / "msb"
@@ -135,7 +135,7 @@ class TestUsage:
         writable.mkdir()
         config = tmp_path / ".bwrapwrap"
         config.write_text(
-            f"kvm\nnet\ncpus 3\nmemory 2G\nenv MODE=config\nbind {writable}\n"
+            f"net\ncpus 3\nmemory 2G\nenv MODE=config\nbind {writable}\n"
         )
         monkeypatch.chdir(tmp_path)
 
