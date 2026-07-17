@@ -14,6 +14,7 @@ authors = [
 ]
 
 [project.scripts]
+libresbx = "libresbx.cli:main"
 sbx = "libresbx.cli:main"
 
 [tool.setuptools.package-data]

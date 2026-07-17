@@ -486,5 +486,5 @@ def test_help_does_not_consult_path_for_the_bubblewrap_helper(tmp_path):
     )
 
     assert result.returncode == 0
-    assert result.stdout.startswith("Usage: sbx [OPTIONS]")
+    assert result.stdout.startswith("Usage: libresbx [OPTIONS]")
     assert result.stderr == ""

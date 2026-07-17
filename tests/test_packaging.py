@@ -68,13 +68,13 @@ print((wheel_dir / name).resolve())
     smoke_env["PATH"] = os.pathsep.join(
         (str(environment / "bin"), "/usr/bin", "/bin")
     )
-    for entry_point in ("sbx",):
+    for entry_point in ("libresbx", "sbx"):
         result = _run(
             [str(environment / "bin" / entry_point), "--help"],
             cwd=smoke_cwd,
             env=smoke_env,
         )
-        assert result.stdout.startswith("Usage: sbx [OPTIONS]")
+        assert result.stdout.startswith("Usage: libresbx [OPTIONS]")
         assert "--no-kvm" in result.stdout
         assert "Microsandbox" in result.stdout
 
@@ -83,12 +83,13 @@ print((wheel_dir / name).resolve())
     fake_msb.write_text("fixture")
     fake_msb.chmod(0o700)
     (smoke_cwd / ".libresbx").write_text("")
-    preview = _run(
-        [str(environment / "bin" / "sbx"), "--dry-run", "true"],
-        cwd=smoke_cwd,
-        env=smoke_env,
-    )
-    assert f":{smoke_cwd / '.libresbx'}:ro" in preview.stdout
+    for entry_point in ("libresbx", "sbx"):
+        preview = _run(
+            [str(environment / "bin" / entry_point), "--dry-run", "true"],
+            cwd=smoke_cwd,
+            env=smoke_env,
+        )
+        assert f":{smoke_cwd / '.libresbx'}:ro" in preview.stdout
 
     imported = _run(
         [

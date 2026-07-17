@@ -160,7 +160,8 @@ def test_retained_help_characterizes_only_surviving_interface():
     result = run_sandbox(["--help"])
     assert result.returncode == 0
     for retained_text in (
-        "Usage: sbx [OPTIONS] <command> [args...]",
+        "Usage: libresbx [OPTIONS] <command> [args...]",
+        "sbx [OPTIONS] <command> [args...]",
         "--no-net",
         "--ptrace, --no-ptrace",
         "--bind PATH",

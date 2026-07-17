@@ -1,13 +1,15 @@
 # LibreSBX
 
-`sbx` runs commands through one of two isolation backends:
+`libresbx` runs commands through one of two isolation backends. The shorter
+`sbx` command is an equivalent alias:
 
 - [Microsandbox](https://github.com/superradcompany/microsandbox), the
   default persistent, hardware-isolated microVM backend; or
 - bubblewrap (`bwrap`), selected with `--no-kvm`.
 
-There is no fallback. If the requested backend is unavailable or fails, `sbx`
-does not run the command through the other backend or directly on the host.
+There is no fallback. If the requested backend is unavailable or fails,
+LibreSBX does not run the command through the other backend or directly on the
+host.
 
 ## Prerequisites
 
@@ -34,6 +36,8 @@ account, or privileged container socket is required.
 pipx install .
 ```
 
+This installs both `libresbx` and its `sbx` shortcut.
+
 Or for development:
 
 ```bash
@@ -43,7 +47,8 @@ pipx install -e .
 ## Usage
 
 ```text
-sbx [OPTIONS] <command> [args...]
+libresbx [OPTIONS] <command> [args...]
+sbx      [OPTIONS] <command> [args...]
 ```
 
 | Flag | Description |

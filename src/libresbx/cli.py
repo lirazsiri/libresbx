@@ -40,7 +40,8 @@ from .runner import RunResult, RunSession, RunSessionDependencies
 
 
 HELP_TEXT = """\
-Usage: sbx [OPTIONS] <command> [args...]
+Usage: libresbx [OPTIONS] <command> [args...]
+       sbx [OPTIONS] <command> [args...]
 
 LibreSBX runs a command in a Microsandbox microVM (the default) or bubblewrap
 (--no-kvm).
@@ -425,7 +426,8 @@ def main(
 
         if not command:
             raise InfrastructureFailure(
-                "Usage: sbx [--help] [--no-net] [--ptrace] <command> [args]"
+                "Usage: libresbx (or sbx) [--help] [--no-net] [--ptrace] "
+                "<command> [args]"
             )
 
         invocation = Invocation(command, cwd)
