@@ -42,7 +42,7 @@ instead of being reimplemented.
   managed interpretation unchanged.
 - Resolve the one validated `WORKSPACE` against the outer invocation cwd, then
   use that resolved directory as the effective managed project cwd for
-  `ConfigStore`/`.libresbx` lookup, default or selected template resolution,
+  host-owned `ConfigStore` project lookup, default or selected template resolution,
   `Invocation.cwd`, cwd projection, plan identity/sandbox naming, and every
   subsequent managed planning/session operation. The outer cwd is used only to
   resolve the workspace token; the workspace token is not agent argv. With no
@@ -210,7 +210,7 @@ testable routing and no new sandbox subsystem.
    syntax is intentionally not compatible—use `./project` instead of `project`.
    Resolve the validated workspace against the outer invocation cwd and remove
    its token from agent argv. The resolved directory then replaces the managed
-   project cwd for `ConfigStore`/`.libresbx` lookup, default/selected template
+   project cwd for host-owned `ConfigStore` project lookup, default/selected template
    resolution, `Invocation.cwd`, cwd projection, plan identity/sandbox naming,
    and every later managed planning/session step; the outer cwd has no further
    semantic role. With no workspace, retain the current cwd as today.
@@ -275,7 +275,7 @@ testable routing and no new sandbox subsystem.
   `-- AGENT_ARGS`, and bare `project`/`README.md`/`prompt` tokens even when
   matching entries exist.
 - [ ] A contract test launches from an outer cwd different from the explicit
-  workspace and proves the resolved workspace drives `ConfigStore`/`.libresbx`,
+  workspace and proves the resolved workspace drives the host-owned `ConfigStore`,
   default/selected template lookup, `Invocation.cwd`, cwd projection, plan
   identity/sandbox name, and subsequent planning/session calls; the workspace
   token is absent from agent argv. A paired omitted-workspace case proves the
@@ -568,6 +568,33 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
 - **Scope:** the compatibility module remains a pure translator above the
   existing Microsandbox adapter; no Docker dependency, daemon, registry, state
   store, alternate runtime, image builder, or controller was introduced.
+
+### Post-Rebase Integration Review — 2026-07-18T03:35:18+08:00
+
+- **Reviewed commit:** `468177312bd4927d1caf3413f1526573148c2d46`
+- **Reviewed base:** `29dc2b6aaa2cef804f8698357d115b5033071405`
+- **Verdict:** FIX-FIRST
+- **Validation:** focused integration review `303 passed`; complete
+  deterministic suite `556 passed, 2 skipped`; compile and diff checks passed.
+- **Verified:** runtime conflict resolution correctly selects the resolved
+  workspace before constructing the new host-owned `ConfigStore`.
+- **HIGH:** compatibility help, README, manual, wish criteria, and documentation
+  assertions retained a stale repository-local `.libresbx` claim after main
+  moved project configuration under the host config root. Replace that claim
+  and prove a conflicting repository-local file is ignored.
+
+### Post-Rebase Fix Re-review — 2026-07-18T03:42:28+08:00
+
+- **Reviewed commit:** `fb277a4dd486000a3e4e3929f4489ca4b7ac9bec`
+- **Verdict:** SHIP
+- **Gaps:** none.
+- **Validation:** focused integration/QA suite `303 passed`; complete
+  deterministic suite `556 passed, 2 skipped`; compile and diff checks passed.
+- **Verified:** all active public and wish language now states that workspace
+  selects host-owned project configuration/default-template identity and that
+  repository-local `.libresbx` remains ignored. A conflicting local file test
+  proves the host-owned configuration wins. Runtime functions and provider
+  behavior are unchanged.
 
 ---
 
