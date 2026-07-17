@@ -1071,6 +1071,9 @@ def test_later_run_failure_removes_guest_and_next_attempt_is_fresh(tmp_path):
     )
     assert plan.readiness_write_argv("/usr/bin/msb") not in first_commands
     assert plan.exec_argv("/usr/bin/msb") not in first_commands
+    assert f"# preparing environment template: dev" in progress
+    assert f"RUN {early.command}" in progress
+    assert f"RUN {later.command}" in progress
     assert runner.present is False
 
     second = MicrosandboxSession(

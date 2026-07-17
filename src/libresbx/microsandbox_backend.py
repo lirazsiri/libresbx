@@ -542,12 +542,9 @@ class MicrosandboxSession:
     def _prepare_template(self) -> None:
         assert self.plan.template is not None
         selector = self.plan.template_selector or self.plan.template.path
+        self._report(f"# preparing environment template: {selector}")
         for instruction in self.plan.template.runs:
-            self._report(
-                f"Running environment template {selector!r} instruction "
-                f"{self.plan.template.path}:{instruction.line} in Microsandbox "
-                f"'{self.plan.sandbox_name}'."
-            )
+            self._report(f"RUN {instruction.command}")
             try:
                 argv = self.plan.preparation_argv(self.executable, instruction)
                 completed = self._run(
