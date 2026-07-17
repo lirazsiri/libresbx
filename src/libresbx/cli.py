@@ -581,6 +581,16 @@ def _resolve_profile_command(
     profiles: tuple[ExecutionProfile, ...],
 ) -> tuple[tuple[str, ...], str | None]:
     if command[0] != "run":
+        selected = next(
+            (
+                profile
+                for profile in profiles
+                if profile.name in {"codex", "claude"} and profile.name == command[0]
+            ),
+            None,
+        )
+        if selected is not None:
+            return (*selected.argv, *command[1:]), selected.name
         return command, None
     available = ", ".join(profile.name for profile in profiles)
     if len(command) < 2:

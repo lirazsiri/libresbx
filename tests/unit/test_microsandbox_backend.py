@@ -961,6 +961,38 @@ def test_new_guest_bootstraps_then_runs_in_order_marks_ready_and_executes(tmp_pa
     assert runner.ready is True
 
 
+def test_new_guest_reports_template_copies_as_template_lines(tmp_path):
+    copy = TemplateCopy("/host/tool source", "/opt/tool target", "directory")
+    template = _template(
+        tmp_path / "template",
+        copy,
+        runs=(TemplateRun("true", 2),),
+    )
+    plan = _plan(tmp_path, template=template, template_selector="dev")
+    runner = PreparationRunner(plan)
+    progress = []
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        progress=progress.append,
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    session.execute()
+
+    create_line = (
+        f"Creating persistent Microsandbox '{plan.sandbox_name}' "
+        "with the pinned image. First run may take a while."
+    )
+    template_line = "# environment template: dev"
+    copy_line = "COPY '/host/tool source' '/opt/tool target'"
+    run_line = "RUN true"
+    assert progress.index(create_line) < progress.index(template_line)
+    assert progress.index(template_line) < progress.index(copy_line)
+    assert progress.index(copy_line) < progress.index(run_line)
+
+
 def test_ready_reconnect_probes_and_skips_template_runs(tmp_path):
     instruction = TemplateRun("echo must-not-run", 2)
     plan = _plan(
@@ -1071,7 +1103,7 @@ def test_later_run_failure_removes_guest_and_next_attempt_is_fresh(tmp_path):
     )
     assert plan.readiness_write_argv("/usr/bin/msb") not in first_commands
     assert plan.exec_argv("/usr/bin/msb") not in first_commands
-    assert f"# preparing environment template: dev" in progress
+    assert f"# environment template: dev" in progress
     assert f"RUN {early.command}" in progress
     assert f"RUN {later.command}" in progress
     assert runner.present is False

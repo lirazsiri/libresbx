@@ -199,6 +199,39 @@ class TestUsage:
         assert "--dangerously-bypass-hook-trust" in execute
         assert "--model gpt-5 'prompt with spaces'" in execute
 
+    def test_direct_agent_uses_template_profile_as_transparent_override(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        home = tmp_path / "home"
+        _microsandbox(home)
+        template = _named_template(
+            tmp_path / "xdg",
+            "tooling",
+            'PROFILE codex ["codex", "--dangerously-bypass-hook-trust"]\n',
+        )
+        monkeypatch.chdir(project)
+
+        result = main(
+            [
+                "--template",
+                str(template),
+                "--dry-run",
+                "codex",
+                "--model",
+                "gpt-5",
+            ],
+            environment={"HOME": str(home)},
+        )
+        rendered = capsys.readouterr().out
+
+        assert result == 0
+        assert "# selected-profile\ncodex" in rendered
+        execute = rendered.split("# execute\n", 1)[1]
+        assert "--dangerously-bypass-hook-trust" in execute
+        assert "--model gpt-5" in execute
+
     def test_profile_environment_precedence_reaches_kvm_exec(
         self, tmp_path, monkeypatch
     ):

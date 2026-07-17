@@ -501,6 +501,11 @@ class MicrosandboxSession:
             f"Creating persistent Microsandbox '{self.plan.sandbox_name}' "
             "with the pinned image. First run may take a while."
         )
+        if self.plan.template is not None and self.plan.template.copies:
+            selector = self.plan.template_selector or self.plan.template.path
+            self._report(f"# environment template: {selector}")
+            for item in self.plan.template.copies:
+                self._report(shlex.join(("COPY", item.source, item.destination)))
         self._checked(
             self.plan.create_argv(self.executable),
             "create sandbox",
@@ -542,7 +547,8 @@ class MicrosandboxSession:
     def _prepare_template(self) -> None:
         assert self.plan.template is not None
         selector = self.plan.template_selector or self.plan.template.path
-        self._report(f"# preparing environment template: {selector}")
+        if not self.plan.template.copies:
+            self._report(f"# environment template: {selector}")
         for instruction in self.plan.template.runs:
             self._report(f"RUN {instruction.command}")
             try:
