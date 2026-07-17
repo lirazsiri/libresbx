@@ -9,6 +9,7 @@ PLANNED_MODULES = {
     "__init__",
     "errors",
     "models",
+    "environment_templates",
     "config",
     "projections",
     "preparation",
@@ -22,6 +23,8 @@ LEGAL_IMPORTS = {
     "__init__": set(),
     "errors": set(),
     "models": set(),
+    # Flat template resolution is an independently usable planning boundary.
+    "environment_templates": {"errors"},
     "config": {"errors", "models"},
     "projections": {"errors", "models"},
     # Producers emit model values.  They do not normalize or plan projections.
@@ -40,7 +43,8 @@ LEGAL_IMPORTS = {
         "claude",
         "bwrap_backend",
     },
-    "cli": PLANNED_MODULES - {"__init__", "cli"},
+    # Template selection is intentionally not user-visible yet.
+    "cli": PLANNED_MODULES - {"__init__", "cli", "environment_templates"},
 }
 
 NORMALIZATION_API_ALIASES = {
@@ -50,6 +54,7 @@ NORMALIZATION_API_ALIASES = {
     "os.path.normpath": "os.path.normpath",
     "os.path.realpath": "os.path.realpath",
     "posixpath.realpath": "os.path.realpath",
+    "posixpath.normpath": "posixpath.normpath",
     "pathlib.Path().absolute": "pathlib.Path().absolute",
     "pathlib.Path().expanduser": "pathlib.Path().expanduser",
     "pathlib.Path().resolve": "pathlib.Path().resolve",
@@ -77,6 +82,16 @@ NORMALIZATION_OWNERS = frozenset(
             "projections",
             "ProjectionPlanner.normalize_destination_path",
             "os.path.normpath",
+        ),
+        (
+            "environment_templates",
+            "_normalize_host_path",
+            "os.path.normpath",
+        ),
+        (
+            "environment_templates",
+            "_normalize_destination",
+            "posixpath.normpath",
         ),
         ("projections", "_within", "os.path.commonpath"),
         (
@@ -471,6 +486,37 @@ def test_internal_imports_follow_the_complete_dependency_map():
         illegal = imports - LEGAL_IMPORTS[module]
         assert not illegal, f"{module} has illegal internal imports: {sorted(illegal)}"
         assert "cli" not in imports, f"{module} imports through the CLI"
+
+
+def test_environment_template_resolution_is_a_dormant_isolated_boundary():
+    template_path = PACKAGE / "environment_templates.py"
+    source = template_path.read_text()
+    imports = internal_imports(template_path)
+    uses = _qualified_uses(source)
+    calls = {qualified for _scope, qualified, _node in uses.calls}
+    references = {qualified for _scope, qualified, _node in uses.references}
+
+    assert imports == {"errors"}
+    assert {
+        "hashlib.sha256",
+        "os.lstat",
+        "os.open",
+        "os.scandir",
+        "posixpath.normpath",
+        "shlex.split",
+    } <= calls
+    assert not (calls | references) & {
+        "os.environ",
+        "os.getenv",
+        "os.getcwd",
+        "os.path.expanduser",
+        "pathlib.Path.cwd",
+    }
+
+    for consumer in ("config", "cli", "bwrap_backend", "microsandbox_backend"):
+        assert "environment_templates" not in internal_imports(
+            PACKAGE / f"{consumer}.py"
+        )
 
 
 def test_import_classifier_handles_package_and_relative_alias_forms():

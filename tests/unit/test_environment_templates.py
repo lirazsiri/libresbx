@@ -1,0 +1,426 @@
+import os
+import socket
+from dataclasses import FrozenInstanceError
+from pathlib import Path
+
+import pytest
+
+from libresbx.environment_templates import (
+    ResolvedTemplate,
+    TemplateCopy,
+    resolve_template,
+)
+from libresbx.errors import InfrastructureFailure, OutputStream
+
+
+IMAGE = "ubuntu@sha256:" + "a" * 64
+OTHER_IMAGE = "ubuntu@sha256:" + "b" * 64
+
+
+def resolve(path, *, cwd=None, home=None, xdg_config_home=None):
+    path = Path(path)
+    return resolve_template(
+        str(path),
+        cwd=str(path.parent if cwd is None else cwd),
+        home=str(path.parent if home is None else home),
+        xdg_config_home=(
+            str(path.parent) if xdg_config_home is None else xdg_config_home
+        ),
+    )
+
+
+def write_template(path, contents):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(contents)
+    return path
+
+
+def test_empty_and_comment_only_templates_are_immutable_plans(tmp_path):
+    template = write_template(tmp_path / "empty", "\n# empty\n   # still empty\n")
+
+    result = resolve(template)
+
+    assert result == ResolvedTemplate(str(template), None, (), result.digest)
+    assert len(result.digest) == 64
+    with pytest.raises(FrozenInstanceError):
+        result.image = IMAGE
+
+
+def test_shell_quotes_home_expansion_and_relative_sources(tmp_path):
+    home = tmp_path / "explicit home"
+    home.mkdir()
+    home_source = home / "source file"
+    home_source.write_text("home")
+    template_dir = tmp_path / "templates"
+    relative_source = template_dir / "relative file"
+    relative_source.parent.mkdir()
+    relative_source.write_text("relative")
+    template = write_template(
+        template_dir / "quoted",
+        'COPY "~/source file" "/guest/home file" # comment\n'
+        'COPY "relative file" "/guest/relative file"\n',
+    )
+
+    result = resolve(template, home=home)
+
+    assert result.copies == (
+        TemplateCopy(str(home_source), "/guest/home file", "file"),
+        TemplateCopy(str(relative_source), "/guest/relative file", "file"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("contents", "message"),
+    [
+        ('COPY "unterminated /guest\n', "invalid quoting"),
+        ("copy source /guest\n", "unknown instruction"),
+        ("RUN echo\n", "unknown instruction"),
+        ("FROM\n", "FROM requires exactly one"),
+        (f"FROM {IMAGE} extra\n", "FROM requires exactly one"),
+        ("COPY one\n", "COPY requires exactly"),
+        ("COPY one /two extra\n", "COPY requires exactly"),
+    ],
+)
+def test_malformed_grammar_has_source_located_failures(tmp_path, contents, message):
+    template = write_template(tmp_path / "broken", contents)
+
+    with pytest.raises(InfrastructureFailure, match=message) as caught:
+        resolve(template)
+
+    assert f"{template}:1" in caught.value.message
+    assert caught.value.stream is OutputStream.STDERR
+
+
+def test_from_is_optional_but_may_appear_only_once(tmp_path):
+    template = write_template(tmp_path / "duplicate", f"FROM {IMAGE}\nFROM {IMAGE}\n")
+
+    with pytest.raises(InfrastructureFailure, match="at most once") as caught:
+        resolve(template)
+
+    assert f"{template}:2" in caught.value.message
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        "ubuntu:latest",
+        "ubuntu@sha256:",
+        "ubuntu@sha256:" + "a" * 63,
+        "ubuntu@sha512:" + "a" * 64,
+    ],
+)
+def test_from_requires_a_complete_sha256_pin(tmp_path, image):
+    template = write_template(tmp_path / "unpinned", f"FROM {image}\n")
+
+    with pytest.raises(InfrastructureFailure, match="pinned.*@sha256"):
+        resolve(template)
+
+
+def test_simple_selector_uses_injected_xdg_config_home(tmp_path):
+    xdg = tmp_path / "xdg"
+    template = write_template(xdg / "libresbx" / "templates" / "dev", "")
+
+    result = resolve_template(
+        "dev",
+        cwd=str(tmp_path),
+        home=str(tmp_path / "home"),
+        xdg_config_home=str(xdg),
+    )
+
+    assert result.path == str(template)
+
+
+@pytest.mark.parametrize("absent_xdg", [None, ""])
+def test_simple_selector_falls_back_to_injected_home(tmp_path, absent_xdg):
+    home = tmp_path / "home"
+    template = write_template(
+        home / ".config" / "libresbx" / "templates" / "dev", ""
+    )
+
+    result = resolve_template(
+        "dev",
+        cwd=str(tmp_path),
+        home=str(home),
+        xdg_config_home=absent_xdg,
+    )
+
+    assert result.path == str(template)
+
+
+def test_absolute_and_dot_relative_selectors_resolve_directly(tmp_path):
+    cwd = tmp_path / "work"
+    template = write_template(cwd / "dev", "")
+    arguments = {
+        "cwd": str(cwd),
+        "home": str(tmp_path / "home"),
+        "xdg_config_home": str(tmp_path / "xdg"),
+    }
+
+    absolute = resolve_template(str(template), **arguments)
+    relative = resolve_template("./dev", **arguments)
+
+    assert absolute.path == relative.path == str(template)
+    assert absolute.digest == relative.digest
+
+
+@pytest.mark.parametrize("selector", ["dev.toml", "./dev.toml", "nested/dev", "../dev"])
+def test_suffix_bearing_or_unsupported_selectors_fail_clearly(tmp_path, selector):
+    with pytest.raises(InfrastructureFailure, match="selector"):
+        resolve_template(
+            selector,
+            cwd=str(tmp_path),
+            home=str(tmp_path),
+            xdg_config_home=str(tmp_path),
+        )
+
+
+def test_missing_and_non_file_templates_fail_clearly(tmp_path):
+    directory = tmp_path / "directory"
+    directory.mkdir()
+
+    with pytest.raises(InfrastructureFailure, match="does not exist"):
+        resolve(tmp_path / "missing")
+    with pytest.raises(InfrastructureFailure, match="not a regular file"):
+        resolve(directory)
+
+
+def test_resolution_uses_injected_paths_not_ambient_globals(tmp_path, monkeypatch):
+    explicit_cwd = tmp_path / "explicit-cwd"
+    explicit_home = tmp_path / "explicit-home"
+    explicit_xdg = tmp_path / "explicit-xdg"
+    relative_template = write_template(explicit_cwd / "relative", "")
+    named_template = write_template(
+        explicit_xdg / "libresbx" / "templates" / "named", ""
+    )
+    ambient = tmp_path / "ambient"
+    ambient.mkdir()
+    monkeypatch.chdir(ambient)
+    monkeypatch.setenv("HOME", str(ambient / "home"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(ambient / "xdg"))
+
+    relative = resolve_template(
+        "./relative",
+        cwd=str(explicit_cwd),
+        home=str(explicit_home),
+        xdg_config_home=str(explicit_xdg),
+    )
+    named = resolve_template(
+        "named",
+        cwd=str(explicit_cwd),
+        home=str(explicit_home),
+        xdg_config_home=str(explicit_xdg),
+    )
+
+    assert relative.path == str(relative_template)
+    assert named.path == str(named_template)
+
+
+def test_missing_copy_source_is_source_located(tmp_path):
+    template = write_template(tmp_path / "missing-copy", "COPY absent /guest\n")
+
+    with pytest.raises(InfrastructureFailure, match="does not exist") as caught:
+        resolve(template)
+
+    assert f"{template}:1" in caught.value.message
+
+
+def test_top_level_and_ancestor_source_symlinks_are_rejected(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "file").write_text("data")
+    top_link = tmp_path / "top-link"
+    top_link.symlink_to(real / "file")
+    ancestor_link = tmp_path / "ancestor-link"
+    ancestor_link.symlink_to(real, target_is_directory=True)
+    top_template = write_template(tmp_path / "top", "COPY top-link /top\n")
+    ancestor_template = write_template(
+        tmp_path / "ancestor", "COPY ancestor-link/file /ancestor\n"
+    )
+
+    with pytest.raises(InfrastructureFailure, match="uses a symlink"):
+        resolve(top_template)
+    with pytest.raises(InfrastructureFailure, match="uses a symlink"):
+        resolve(ancestor_template)
+
+
+def test_nested_source_symlinks_are_rejected(tmp_path):
+    source = tmp_path / "tree"
+    source.mkdir()
+    target = tmp_path / "target"
+    target.write_text("target")
+    (source / "nested-link").symlink_to(target)
+    template = write_template(tmp_path / "nested", "COPY tree /tree\n")
+
+    with pytest.raises(InfrastructureFailure, match="tree contains a symlink"):
+        resolve(template)
+
+
+def test_template_and_template_ancestor_symlinks_are_rejected(tmp_path):
+    real_dir = tmp_path / "real-templates"
+    real_template = write_template(real_dir / "dev", "")
+    template_link = tmp_path / "template-link"
+    template_link.symlink_to(real_template)
+    directory_link = tmp_path / "directory-link"
+    directory_link.symlink_to(real_dir, target_is_directory=True)
+
+    with pytest.raises(InfrastructureFailure, match="template uses a symlink"):
+        resolve(template_link)
+    with pytest.raises(InfrastructureFailure, match="template uses a symlink"):
+        resolve(directory_link / "dev")
+
+
+def test_devices_fifos_and_sockets_are_rejected_as_copy_sources(tmp_path):
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    socket_path = tmp_path / "socket"
+    unix_socket = socket.socket(socket.AF_UNIX)
+    unix_socket.bind(str(socket_path))
+    templates = (
+        write_template(tmp_path / "device", "COPY /dev/null /device\n"),
+        write_template(tmp_path / "fifo-template", "COPY fifo /fifo\n"),
+        write_template(tmp_path / "socket-template", "COPY socket /socket\n"),
+    )
+    try:
+        for template in templates:
+            with pytest.raises(InfrastructureFailure, match="regular file or directory"):
+                resolve(template)
+    finally:
+        unix_socket.close()
+
+
+def test_special_entries_nested_in_directories_are_rejected(tmp_path):
+    source = tmp_path / "tree"
+    source.mkdir()
+    os.mkfifo(source / "fifo")
+    template = write_template(tmp_path / "nested-special", "COPY tree /tree\n")
+
+    with pytest.raises(InfrastructureFailure, match="special entry"):
+        resolve(template)
+
+
+def test_copy_destinations_must_be_absolute_and_are_normalized(tmp_path):
+    source = tmp_path / "source"
+    source.write_text("data")
+    relative = write_template(tmp_path / "relative-destination", "COPY source guest\n")
+    normalized = write_template(
+        tmp_path / "normalized-destination", "COPY source /guest/old/../new//file\n"
+    )
+
+    with pytest.raises(InfrastructureFailure, match="absolute guest path"):
+        resolve(relative)
+    assert resolve(normalized).copies[0].destination == "/guest/new/file"
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("/guest", "/guest"),
+        ("/guest", "/guest/child"),
+        ("/guest/child", "/guest"),
+        ("/", "/guest"),
+    ],
+)
+def test_equal_ancestor_and_nested_destinations_conflict(tmp_path, first, second):
+    one = tmp_path / "one"
+    two = tmp_path / "two"
+    one.write_text("one")
+    two.write_text("two")
+    template = write_template(
+        tmp_path / "overlap", f"COPY one {first}\nCOPY two {second}\n"
+    )
+
+    with pytest.raises(InfrastructureFailure, match="overlaps"):
+        resolve(template)
+
+
+def test_file_and_directory_copy_kinds_are_explicit(tmp_path):
+    source_file = tmp_path / "file"
+    source_file.write_text("file")
+    source_directory = tmp_path / "directory"
+    source_directory.mkdir()
+    (source_directory / "child").write_text("child")
+    template = write_template(
+        tmp_path / "kinds", "COPY file /file\nCOPY directory /directory\n"
+    )
+
+    result = resolve(template)
+
+    assert tuple(item.kind for item in result.copies) == ("file", "directory")
+
+
+def test_digest_covers_top_level_source_kind(tmp_path):
+    source = tmp_path / "source"
+    source.write_text("")
+    template = write_template(tmp_path / "source-kind", "COPY source /source\n")
+    file_result = resolve(template)
+    source.unlink()
+    source.mkdir()
+
+    directory_result = resolve(template)
+
+    assert file_result.copies[0].kind == "file"
+    assert directory_result.copies[0].kind == "directory"
+    assert file_result.digest != directory_result.digest
+
+
+def test_equivalent_semantics_reuse_digest_across_format_and_location(tmp_path):
+    first_dir = tmp_path / "first"
+    second_dir = tmp_path / "second"
+    first_dir.mkdir()
+    second_dir.mkdir()
+    for directory in (first_dir, second_dir):
+        (directory / "one").write_text("one")
+        (directory / "two").write_text("two")
+        os.chmod(directory / "one", 0o640)
+        os.chmod(directory / "two", 0o600)
+    first = write_template(
+        first_dir / "template",
+        f"FROM {IMAGE}\nCOPY one /one\nCOPY two /two\n",
+    )
+    second = write_template(
+        second_dir / "template",
+        "# formatting and order do not change semantics\n"
+        'COPY "two" "/two"\n'
+        f"FROM ubuntu@sha256:{'A' * 64}\n"
+        "COPY one /ignored/../one\n",
+    )
+
+    first_result = resolve(first)
+    second_result = resolve(second)
+
+    assert first_result.image == second_result.image == IMAGE
+    assert first_result.digest == second_result.digest
+
+
+def test_digest_changes_with_image_destination_bytes_permissions_and_tree(tmp_path):
+    source = tmp_path / "tree"
+    source.mkdir()
+    child = source / "child"
+    child.write_text("one")
+    template = write_template(tmp_path / "digest", f"FROM {IMAGE}\nCOPY tree /tree\n")
+    baseline = resolve(template).digest
+
+    child.write_text("two")
+    changed_bytes = resolve(template).digest
+    child.write_text("one")
+    os.chmod(child, 0o700)
+    changed_mode = resolve(template).digest
+    os.chmod(child, 0o644)
+    child.rename(source / "renamed")
+    changed_name = resolve(template).digest
+    (source / "renamed").rename(child)
+    template.write_text(f"FROM {IMAGE}\nCOPY tree /elsewhere\n")
+    changed_destination = resolve(template).digest
+    template.write_text(f"FROM {OTHER_IMAGE}\nCOPY tree /tree\n")
+    changed_image = resolve(template).digest
+
+    assert len(
+        {
+            baseline,
+            changed_bytes,
+            changed_mode,
+            changed_name,
+            changed_destination,
+            changed_image,
+        }
+    ) == 6

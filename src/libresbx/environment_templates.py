@@ -1,0 +1,506 @@
+"""Deterministic resolution of flat sandbox environment templates."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import posixpath
+import re
+import shlex
+import stat
+from dataclasses import dataclass
+from typing import Literal
+
+from .errors import InfrastructureFailure, OutputStream
+
+
+_PINNED_IMAGE = re.compile(
+    r"(?P<name>[^@\s]+)@sha256:(?P<digest>[0-9a-fA-F]{64})\Z"
+)
+_HASH_CHUNK_SIZE = 1024 * 1024
+
+__all__ = ["ResolvedTemplate", "TemplateCopy", "resolve_template"]
+
+
+@dataclass(frozen=True)
+class TemplateCopy:
+    """One validated host source and its normalized guest destination."""
+
+    source: str
+    destination: str
+    kind: Literal["file", "directory"]
+
+
+@dataclass(frozen=True)
+class ResolvedTemplate:
+    """An immutable environment plan with a content-derived identity."""
+
+    path: str
+    image: str | None
+    copies: tuple[TemplateCopy, ...]
+    digest: str
+
+
+@dataclass(frozen=True)
+class _ParsedCopy:
+    source: str
+    destination: str
+    line: int
+
+
+@dataclass(frozen=True)
+class _HashedCopy:
+    value: TemplateCopy
+    artifact_digest: bytes
+
+
+def resolve_template(
+    selector: str,
+    *,
+    cwd: str,
+    home: str,
+    xdg_config_home: str | None,
+) -> ResolvedTemplate:
+    """Resolve, validate, and hash one template using only injected paths."""
+
+    normalized_cwd = _require_explicit_directory_path(cwd, "cwd")
+    normalized_home = _require_explicit_directory_path(home, "home")
+    if xdg_config_home is None:
+        normalized_xdg = None
+    else:
+        try:
+            raw_xdg = os.fspath(xdg_config_home)
+        except TypeError:
+            raw_xdg = xdg_config_home
+        normalized_xdg = (
+            None
+            if raw_xdg == ""
+            else _require_explicit_directory_path(raw_xdg, "xdg_config_home")
+        )
+    template_path = _resolve_selector(
+        selector,
+        cwd=normalized_cwd,
+        home=normalized_home,
+        xdg_config_home=normalized_xdg,
+    )
+    template_stat = _lstat_without_symlinks(
+        template_path,
+        location=template_path,
+        subject="template",
+    )
+    if not stat.S_ISREG(template_stat.st_mode):
+        raise _failure(template_path, "template is not a regular file")
+
+    source = _read_template(template_path, template_stat)
+    image, parsed_copies = _parse_template(
+        source,
+        template_path=template_path,
+        home=normalized_home,
+    )
+    _reject_destination_conflicts(parsed_copies, template_path)
+
+    hashed_copies = tuple(
+        _resolve_copy(item, template_path=template_path) for item in parsed_copies
+    )
+    copies = tuple(item.value for item in hashed_copies)
+    digest = _template_digest(image, hashed_copies)
+    return ResolvedTemplate(template_path, image, copies, digest)
+
+
+def _require_explicit_directory_path(value: str, name: str) -> str:
+    try:
+        path = os.fspath(value)
+    except TypeError as error:
+        raise InfrastructureFailure(
+            f"Error: environment template {name} must be an absolute path",
+            stream=OutputStream.STDERR,
+        ) from error
+    if not isinstance(path, str) or not os.path.isabs(path):
+        raise InfrastructureFailure(
+            f"Error: environment template {name} must be an absolute path",
+            stream=OutputStream.STDERR,
+        )
+    return _normalize_host_path(path)
+
+
+def _normalize_host_path(value: str, *, base: str | None = None) -> str:
+    candidate = value if os.path.isabs(value) else os.path.join(base or "", value)
+    normalized = os.path.normpath(candidate)
+    return f"{os.path.sep}{normalized.lstrip(os.path.sep)}"
+
+
+def _resolve_selector(
+    selector: str,
+    *,
+    cwd: str,
+    home: str,
+    xdg_config_home: str | None,
+) -> str:
+    try:
+        value = os.fspath(selector)
+    except TypeError as error:
+        raise InfrastructureFailure(
+            "Error: environment template selector must be a string",
+            stream=OutputStream.STDERR,
+        ) from error
+    if not isinstance(value, str) or not value:
+        raise InfrastructureFailure(
+            "Error: environment template selector must not be empty",
+            stream=OutputStream.STDERR,
+        )
+
+    basename = os.path.basename(value.rstrip(os.sep))
+    if not basename or os.path.splitext(basename)[1]:
+        raise InfrastructureFailure(
+            f"Error: environment template selector must be extensionless: {value}",
+            stream=OutputStream.STDERR,
+        )
+
+    if os.path.isabs(value):
+        return _normalize_host_path(value)
+    if value.startswith(f".{os.sep}"):
+        return _normalize_host_path(value, base=cwd)
+    if os.sep in value or value in {".", ".."}:
+        raise InfrastructureFailure(
+            "Error: environment template selector must be a simple name, an "
+            f"absolute path, or a ./relative path: {value}",
+            stream=OutputStream.STDERR,
+        )
+
+    config_home = xdg_config_home or _normalize_host_path(".config", base=home)
+    return _normalize_host_path(
+        os.path.join("libresbx", "templates", value),
+        base=config_home,
+    )
+
+
+def _read_template(path: str, expected: os.stat_result) -> str:
+    try:
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError as error:
+        raise _failure(path, f"cannot read template: {error.strerror or error}") from error
+    try:
+        observed = os.fstat(descriptor)
+        if not stat.S_ISREG(observed.st_mode) or not _same_file(expected, observed):
+            raise _failure(path, "template changed while it was being resolved")
+        with os.fdopen(descriptor, "rb") as stream:
+            descriptor = -1
+            data = stream.read()
+    except OSError as error:
+        raise _failure(path, f"cannot read template: {error.strerror or error}") from error
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise _failure(path, "template is not valid UTF-8") from error
+
+
+def _parse_template(
+    source: str,
+    *,
+    template_path: str,
+    home: str,
+) -> tuple[str | None, tuple[_ParsedCopy, ...]]:
+    image: str | None = None
+    copies: list[_ParsedCopy] = []
+    parent = os.path.dirname(template_path)
+    for line_number, line in enumerate(source.splitlines(), start=1):
+        location = f"{template_path}:{line_number}"
+        try:
+            words = shlex.split(line, comments=True, posix=True)
+        except ValueError as error:
+            raise _failure(location, f"invalid quoting: {error}") from error
+        if not words:
+            continue
+
+        directive, *arguments = words
+        if directive == "FROM":
+            if len(arguments) != 1:
+                raise _failure(location, "FROM requires exactly one image")
+            if image is not None:
+                raise _failure(location, "FROM may appear at most once")
+            image = _normalize_image(arguments[0], location)
+            continue
+        if directive == "COPY":
+            if len(arguments) != 2:
+                raise _failure(
+                    location,
+                    "COPY requires exactly one source and one destination",
+                )
+            source_path = _resolve_copy_source(
+                arguments[0],
+                parent=parent,
+                home=home,
+                location=location,
+            )
+            destination = _normalize_destination(arguments[1], location)
+            copies.append(_ParsedCopy(source_path, destination, line_number))
+            continue
+        raise _failure(location, f"unknown instruction: {directive}")
+    return image, tuple(copies)
+
+
+def _normalize_image(image: str, location: str) -> str:
+    match = _PINNED_IMAGE.fullmatch(image)
+    if match is None:
+        raise _failure(
+            location,
+            "FROM image must be pinned with a complete @sha256: digest",
+        )
+    return f"{match.group('name')}@sha256:{match.group('digest').lower()}"
+
+
+def _resolve_copy_source(
+    value: str,
+    *,
+    parent: str,
+    home: str,
+    location: str,
+) -> str:
+    if value == "~":
+        return home
+    if value.startswith(f"~{os.sep}"):
+        return _normalize_host_path(value[2:], base=home)
+    if value.startswith("~"):
+        raise _failure(location, "COPY source does not support named-home expansion")
+    return _normalize_host_path(value, base=parent)
+
+
+def _normalize_destination(value: str, location: str) -> str:
+    if not posixpath.isabs(value):
+        raise _failure(location, "COPY destination must be an absolute guest path")
+    normalized = posixpath.normpath(f"/{value.lstrip('/')}")
+    if "\x00" in normalized:
+        raise _failure(location, "COPY destination contains a NUL byte")
+    return normalized
+
+
+def _reject_destination_conflicts(
+    copies: tuple[_ParsedCopy, ...], template_path: str
+) -> None:
+    ordered = sorted(copies, key=lambda item: item.destination)
+    for position, current in enumerate(ordered):
+        for other in ordered[:position]:
+            if _guest_path_contains(other.destination, current.destination):
+                location = f"{template_path}:{current.line}"
+                raise _failure(
+                    location,
+                    "COPY destination overlaps another template destination: "
+                    f"{current.destination} and {other.destination}",
+                )
+
+
+def _guest_path_contains(parent: str, child: str) -> bool:
+    if parent == child or parent == "/":
+        return True
+    return child.startswith(f"{parent.rstrip('/')}/")
+
+
+def _resolve_copy(item: _ParsedCopy, *, template_path: str) -> _HashedCopy:
+    location = f"{template_path}:{item.line}"
+    source_stat = _lstat_without_symlinks(
+        item.source,
+        location=location,
+        subject="COPY source",
+    )
+    if stat.S_ISREG(source_stat.st_mode):
+        kind: Literal["file", "directory"] = "file"
+    elif stat.S_ISDIR(source_stat.st_mode):
+        kind = "directory"
+    else:
+        raise _failure(
+            location,
+            f"COPY source is not a regular file or directory: {item.source}",
+        )
+    artifact_digest = _hash_artifact(
+        item.source,
+        source_stat,
+        location=location,
+    )
+    return _HashedCopy(
+        TemplateCopy(item.source, item.destination, kind),
+        artifact_digest,
+    )
+
+
+def _lstat_without_symlinks(
+    path: str,
+    *,
+    location: str,
+    subject: str,
+) -> os.stat_result:
+    current = os.path.sep
+    final_stat: os.stat_result | None = None
+    components = tuple(part for part in path.split(os.path.sep) if part)
+    for index, component in enumerate(components):
+        current = os.path.join(current, component)
+        try:
+            observed = os.lstat(current)
+        except FileNotFoundError as error:
+            raise _failure(location, f"{subject} does not exist: {path}") from error
+        except ValueError as error:
+            raise _failure(location, f"{subject} has an invalid path: {path}") from error
+        except OSError as error:
+            raise _failure(
+                location,
+                f"cannot inspect {subject} {path}: {error.strerror or error}",
+            ) from error
+        if stat.S_ISLNK(observed.st_mode):
+            raise _failure(location, f"{subject} uses a symlink: {current}")
+        if index < len(components) - 1 and not stat.S_ISDIR(observed.st_mode):
+            raise _failure(location, f"{subject} has a non-directory ancestor: {current}")
+        final_stat = observed
+    if final_stat is None:
+        try:
+            final_stat = os.lstat(os.path.sep)
+        except OSError as error:
+            raise _failure(location, f"cannot inspect {subject}: {error}") from error
+    return final_stat
+
+
+def _hash_artifact(
+    path: str,
+    expected: os.stat_result,
+    *,
+    location: str,
+) -> bytes:
+    hasher = hashlib.sha256()
+    _frame(hasher, b"libresbx-template-artifact-v1")
+    _hash_node(hasher, path, (), expected, location=location)
+    return hasher.digest()
+
+
+def _hash_node(
+    hasher: object,
+    path: str,
+    relative: tuple[str, ...],
+    observed: os.stat_result,
+    *,
+    location: str,
+) -> None:
+    _frame(hasher, b"/".join(os.fsencode(part) for part in relative))
+    if stat.S_ISREG(observed.st_mode):
+        _frame(hasher, b"file")
+        _hash_mode(hasher, observed.st_mode)
+        _hash_file(hasher, path, observed, location=location)
+        return
+    if not stat.S_ISDIR(observed.st_mode):
+        raise _failure(
+            location,
+            f"COPY source tree contains a special entry: {path}",
+        )
+
+    _frame(hasher, b"directory")
+    _hash_mode(hasher, observed.st_mode)
+    try:
+        with os.scandir(path) as iterator:
+            entries = sorted(iterator, key=lambda entry: os.fsencode(entry.name))
+    except OSError as error:
+        raise _failure(
+            location,
+            f"cannot read COPY source directory {path}: {error.strerror or error}",
+        ) from error
+    _frame(hasher, len(entries).to_bytes(8, "big"))
+    for entry in entries:
+        entry_path = os.path.join(path, entry.name)
+        try:
+            entry_stat = entry.stat(follow_symlinks=False)
+        except OSError as error:
+            raise _failure(
+                location,
+                f"cannot inspect COPY source entry {entry_path}: "
+                f"{error.strerror or error}",
+            ) from error
+        if stat.S_ISLNK(entry_stat.st_mode):
+            raise _failure(
+                location,
+                f"COPY source tree contains a symlink: {entry_path}",
+            )
+        _hash_node(
+            hasher,
+            entry_path,
+            (*relative, entry.name),
+            entry_stat,
+            location=location,
+        )
+
+
+def _hash_mode(hasher: object, mode: int) -> None:
+    _frame(hasher, stat.S_IMODE(mode).to_bytes(4, "big"))
+
+
+def _hash_file(
+    hasher: object,
+    path: str,
+    expected: os.stat_result,
+    *,
+    location: str,
+) -> None:
+    try:
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError as error:
+        raise _failure(
+            location,
+            f"cannot read COPY source file {path}: {error.strerror or error}",
+        ) from error
+    try:
+        before = os.fstat(descriptor)
+        if not stat.S_ISREG(before.st_mode) or not _same_file(expected, before):
+            raise _failure(location, f"COPY source changed while reading: {path}")
+        _frame(hasher, before.st_size.to_bytes(8, "big"))
+        total = 0
+        while True:
+            chunk = os.read(descriptor, _HASH_CHUNK_SIZE)
+            if not chunk:
+                break
+            hasher.update(chunk)
+            total += len(chunk)
+        after = os.fstat(descriptor)
+        if (
+            total != before.st_size
+            or before.st_size != after.st_size
+            or stat.S_IMODE(before.st_mode) != stat.S_IMODE(after.st_mode)
+            or before.st_mtime_ns != after.st_mtime_ns
+        ):
+            raise _failure(location, f"COPY source changed while reading: {path}")
+    except OSError as error:
+        raise _failure(
+            location,
+            f"cannot read COPY source file {path}: {error.strerror or error}",
+        ) from error
+    finally:
+        os.close(descriptor)
+
+
+def _template_digest(
+    image: str | None,
+    copies: tuple[_HashedCopy, ...],
+) -> str:
+    hasher = hashlib.sha256()
+    _frame(hasher, b"libresbx-environment-template-v1")
+    _frame(hasher, b"" if image is None else image.encode("utf-8"))
+    ordered = sorted(copies, key=lambda item: item.value.destination)
+    _frame(hasher, len(ordered).to_bytes(8, "big"))
+    for item in ordered:
+        _frame(hasher, item.value.destination.encode("utf-8"))
+        _frame(hasher, item.value.kind.encode("ascii"))
+        _frame(hasher, item.artifact_digest)
+    return hasher.hexdigest()
+
+
+def _frame(hasher: object, value: bytes) -> None:
+    hasher.update(len(value).to_bytes(8, "big"))
+    hasher.update(value)
+
+
+def _same_file(left: os.stat_result, right: os.stat_result) -> bool:
+    return left.st_dev == right.st_dev and left.st_ino == right.st_ino
+
+
+def _failure(location: str, message: str) -> InfrastructureFailure:
+    return InfrastructureFailure(
+        f"Error: environment template {location}: {message}",
+        stream=OutputStream.STDERR,
+    )
