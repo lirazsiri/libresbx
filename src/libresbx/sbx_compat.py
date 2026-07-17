@@ -1,20 +1,16 @@
 """Pure Docker Sandbox-style argv translation for the Microsandbox CLI.
 
-This module deliberately owns no sandbox state.  It classifies argv into the
-existing LibreSBX managed path or a small set of direct provider operations.
+This module deliberately owns no provider process or sandbox state.  It
+classifies argv into the existing LibreSBX managed path or immutable requests
+for the backend to execute.
 """
 
 from __future__ import annotations
 
-import json
 import os
 import re
-import subprocess
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-
-from .errors import InfrastructureFailure, OutputStream
-from .models import CommandOutcome
 
 
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
@@ -73,7 +69,6 @@ class ManagedRequest:
 class ProviderRequest:
     argv: tuple[str, ...]
     inspect_target: str | None = None
-    debug: bool = False
 
 
 @dataclass(frozen=True)
@@ -82,13 +77,6 @@ class HelpRequest:
 
 
 CompatibilityRequest = ManagedRequest | ProviderRequest | HelpRequest
-
-
-@dataclass(frozen=True)
-class CompatibilityDependencies:
-    """Fixture seam around the compatibility layer's one process boundary."""
-
-    run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run
 
 
 TOP_LEVEL_HELP = """\
@@ -101,6 +89,11 @@ Docker Sandbox-style compatibility (translated to Microsandbox):
   sbx rm --force NAME [NAME...]
   sbx cp SRC DST
   sbx version
+
+Lifecycle resource names may target any Microsandbox resource permitted by the
+caller; they are not limited to sandboxes created or managed by LibreSBX.
+
+LibreSBX/Microsandbox provider health:
   sbx diagnose                 Provider health alias for 'msb doctor'
 
 Use 'sbx help COMMAND' or 'sbx COMMAND --help' for local, provider-free help.
@@ -108,15 +101,19 @@ Only direct Microsandbox operations are translated; Docker lifecycle state,
 templates, ports, secrets, policy, login, setup, and daemon features are deferred.
 """
 
+_LIFECYCLE_AUTHORITY = (
+    "Lifecycle resource names may target any Microsandbox resource permitted "
+    "by the caller; they are not limited to LibreSBX-managed resources.\n"
+)
 _COMMAND_HELP = {
     "run": "Usage: sbx run [--cpus N] [-m SIZE|--memory SIZE] claude|codex [WORKSPACE] [-- ARGS...]\n       sbx run [--cpus N] [-m SIZE|--memory SIZE] -- COMMAND [ARG...]\nWORKSPACE must be ., .., ./..., ../..., or absolute and an existing directory.\n",
-    "ls": "Usage: sbx ls [--json] [-q|--quiet]\nTranslates to 'msb list'; output uses the Microsandbox schema.\n",
-    "exec": "Usage: sbx exec [-i|--interactive] [-t|--tty] [-e ENV|--env ENV] [-w DIR|--workdir DIR] [-u USER|--user USER] NAME [--] COMMAND [ARG...]\nENV is NAME=VALUE or a NAME resolved from the host environment.\n",
-    "stop": "Usage: sbx stop NAME [NAME...]\n",
-    "rm": "Usage: sbx rm -f|--force NAME [NAME...]\nForce is required and may appear before or after names.\n",
-    "cp": "Usage: sbx cp LOCAL NAME:/absolute/path\n       sbx cp NAME:/absolute/path LOCAL\nExactly one endpoint must be inside a sandbox; --follow-link is deferred.\n",
-    "version": "Usage: sbx version\nReports the Microsandbox provider version.\n",
-    "diagnose": "Usage: sbx [-D|--debug] diagnose\nRead-only provider health alias for 'msb doctor'. Repair/output/upload flags are not supported.\n",
+    "ls": "Usage: sbx ls [--json] [-q|--quiet]\nTranslates to 'msb list'; output uses the Microsandbox schema.\n" + _LIFECYCLE_AUTHORITY,
+    "exec": "Usage: sbx exec [-i|--interactive] [-t|--tty] [-e ENV|--env ENV] [-w DIR|--workdir DIR] [-u USER|--user USER] NAME [--] COMMAND [ARG...]\nENV is NAME=VALUE or a NAME resolved from the host environment.\n" + _LIFECYCLE_AUTHORITY,
+    "stop": "Usage: sbx stop NAME [NAME...]\n" + _LIFECYCLE_AUTHORITY,
+    "rm": "Usage: sbx rm -f|--force NAME [NAME...]\nForce is required and may appear before or after names.\n" + _LIFECYCLE_AUTHORITY,
+    "cp": "Usage: sbx cp LOCAL NAME:/absolute/path\n       sbx cp NAME:/absolute/path LOCAL\nExactly one endpoint must be inside a sandbox; --follow-link is deferred.\n" + _LIFECYCLE_AUTHORITY,
+    "version": "Usage: sbx version\nReports the Microsandbox provider version.\n" + _LIFECYCLE_AUTHORITY,
+    "diagnose": "Usage: sbx [-D|--debug] diagnose\nLibreSBX/Microsandbox provider health alias for read-only 'msb doctor'.\nUse plain 'sbx diagnose'; repair, output, and upload flags are not supported.\n",
 }
 
 
@@ -148,6 +145,10 @@ def classify(
     operands = arguments[1:]
 
     if command == "help":
+        if debug and operands == ("diagnose",):
+            raise CompatibilityError(
+                "diagnose help is local-only; use 'sbx diagnose --help' without --debug"
+            )
         if not operands:
             return HelpRequest()
         if len(operands) == 1 and operands[0] in (*_LIFECYCLE_COMMANDS, "run"):
@@ -155,6 +156,10 @@ def classify(
         raise CompatibilityError("help requires one supported command name")
 
     if command in (*_LIFECYCLE_COMMANDS, "run") and operands in {("--help",), ("-h",)}:
+        if command == "diagnose" and debug:
+            raise CompatibilityError(
+                "diagnose help is local-only; use 'sbx diagnose --help' without --debug"
+            )
         return HelpRequest(command)
 
     if command == "run":
@@ -162,10 +167,7 @@ def classify(
             raise CompatibilityError("--debug is not supported for managed run")
         return _parse_run(arguments)
     if command in _UNSUPPORTED_COMMANDS:
-        raise CompatibilityError(
-            f"Docker Sandbox command {command!r} is not available as translation-only glue; "
-            "use the managed run path or the Microsandbox CLI directly"
-        )
+        raise CompatibilityError(_unsupported_command_message(command))
     if command not in _LIFECYCLE_COMMANDS:
         if debug:
             raise CompatibilityError(
@@ -191,7 +193,6 @@ def classify(
     return ProviderRequest(
         (*prefix, *request.argv),
         inspect_target=request.inspect_target,
-        debug=debug,
     )
 
 
@@ -206,54 +207,6 @@ def resolve_workspace(request: ManagedRequest, *, outer_cwd: str) -> ManagedRequ
             f"run workspace must resolve to an existing directory: {request.workspace}"
         )
     return ManagedRequest(request.argv, resolved)
-
-
-def execute_provider(
-    request: ProviderRequest,
-    *,
-    executable: str,
-    environment: Mapping[str, str],
-    dependencies: CompatibilityDependencies | None = None,
-) -> CommandOutcome:
-    """Execute one translated provider operation, preserving inherited I/O."""
-
-    run = (dependencies or CompatibilityDependencies()).run
-    prefix = (executable, "--debug") if request.debug else (executable,)
-    operation = request.argv[1:] if request.debug else request.argv
-    if request.inspect_target is not None:
-        target = request.inspect_target
-        inspected = _run_captured(
-            run,
-            (*prefix, "inspect", "--format", "json", target),
-            environment,
-            "inspect sandbox",
-        )
-        try:
-            document = json.loads(inspected.stdout)
-        except (TypeError, json.JSONDecodeError) as error:
-            raise _failure("Microsandbox returned invalid inspect JSON") from error
-        if not isinstance(document, dict) or not isinstance(document.get("status"), str):
-            raise _failure("Microsandbox inspect JSON has no valid status")
-        status = document["status"]
-        if status == "Stopped":
-            _run_checked(
-                run,
-                (*prefix, "start", "--quiet", target),
-                environment,
-                "start sandbox",
-            )
-        elif status != "Running":
-            raise _failure(f"Microsandbox {target!r} is {status!r}, not runnable")
-
-    try:
-        completed = run(
-            (*prefix, *operation),
-            env=dict(environment),
-            check=False,
-        )
-    except (OSError, ValueError) as error:
-        raise _failure(f"Could not run Microsandbox: {error}") from error
-    return CommandOutcome.from_returncode(completed.returncode)
 
 
 def _managed_global_wins(argument: str) -> bool:
@@ -278,19 +231,24 @@ def _parse_run(arguments: tuple[str, ...]) -> ManagedRequest:
             used_new_option = True
             continue
         if operands[0].startswith(("--cpus=", "--memory=")):
-            option, value = operands.pop(0).split("=", 1)
-            if not value:
-                raise CompatibilityError(f"run {option} requires a value")
-            normalized_globals.append(f"{option}={value}")
-            used_new_option = True
-            continue
+            option, _separator, value = operands[0].partition("=")
+            guidance = f"{option} {value or 'VALUE'}"
+            raise CompatibilityError(
+                f"Docker run option {operands[0]!r} is outside LibreSBX's "
+                f"translation-only post-run grammar; use split form {guidance!r}"
+            )
         break
     if not operands:
         if used_new_option:
             raise CompatibilityError("run requires claude, codex, or -- COMMAND")
         return ManagedRequest(arguments)
     if operands[0].startswith("-") and operands[0] != "--":
-        raise CompatibilityError(f"unsupported Docker run option: {operands[0]}")
+        raise _unsupported_option(
+            "run",
+            operands[0],
+            "sbx run [--cpus N] [-m SIZE|--memory SIZE] claude|codex "
+            "[WORKSPACE] [-- ARGS...] or sbx run [OPTIONS] -- COMMAND [ARG...]",
+        )
     if operands[0] == "--":
         command = tuple(operands[1:])
         if not command:
@@ -340,7 +298,7 @@ def _parse_ls(operands: tuple[str, ...]) -> ProviderRequest:
         elif token in {"-q", "--quiet"}:
             translated.append("--quiet")
         else:
-            raise CompatibilityError(f"unsupported ls option or operand: {token}")
+            raise _unsupported_option("ls", token, "sbx ls [--json] [-q|--quiet]")
     return ProviderRequest(tuple(translated))
 
 
@@ -390,7 +348,13 @@ def _parse_exec(
         elif token.startswith("--user="):
             translated.extend(("--user", token.split("=", 1)[1]))
         else:
-            raise CompatibilityError(f"unsupported exec option: {token}")
+            raise _unsupported_option(
+                "exec",
+                token,
+                "sbx exec [-i|--interactive] [-t|--tty] "
+                "[-e ENV|--env ENV] [-w DIR|--workdir DIR] "
+                "[-u USER|--user USER] NAME [--] COMMAND [ARG...]",
+            )
     if target is None:
         raise CompatibilityError("exec requires a sandbox NAME")
     if not target:
@@ -426,7 +390,7 @@ def _parse_stop(operands: tuple[str, ...]) -> ProviderRequest:
         raise CompatibilityError("stop requires at least one sandbox NAME")
     flag = next((token for token in operands if token.startswith("-")), None)
     if flag is not None:
-        raise CompatibilityError(f"unsupported stop option: {flag}")
+        raise _unsupported_option("stop", flag, "sbx stop NAME [NAME...]")
     if any(not name for name in operands):
         raise CompatibilityError("stop sandbox NAME must not be empty")
     return ProviderRequest(("stop", *operands))
@@ -439,7 +403,9 @@ def _parse_rm(operands: tuple[str, ...]) -> ProviderRequest:
         if token in {"-f", "--force"}:
             force = True
         elif token.startswith("-"):
-            raise CompatibilityError(f"unsupported rm option: {token}")
+            raise _unsupported_option(
+                "rm", token, "sbx rm -f|--force NAME [NAME...]"
+            )
         else:
             if not token:
                 raise CompatibilityError("rm sandbox NAME must not be empty")
@@ -454,7 +420,7 @@ def _parse_rm(operands: tuple[str, ...]) -> ProviderRequest:
 def _parse_cp(operands: tuple[str, ...]) -> ProviderRequest:
     if any(token.startswith("-") for token in operands):
         flag = next(token for token in operands if token.startswith("-"))
-        raise CompatibilityError(f"unsupported cp option: {flag}")
+        raise _unsupported_option("cp", flag, "sbx cp SRC DST")
     if len(operands) != 2:
         raise CompatibilityError("cp requires exactly SRC and DST")
     endpoints = [_sandbox_endpoint(token) for token in operands]
@@ -482,37 +448,44 @@ def _parse_version(operands: tuple[str, ...]) -> ProviderRequest:
 
 def _parse_diagnose(operands: tuple[str, ...]) -> ProviderRequest:
     if operands:
-        raise CompatibilityError("diagnose accepts no options; repair, output, and upload are deferred")
+        raise CompatibilityError(
+            "diagnose accepts no options or operands; use plain 'sbx diagnose' "
+            "for read-only LibreSBX/Microsandbox provider health; repair, output, "
+            "and upload are deferred"
+        )
     return ProviderRequest(("doctor",))
 
 
-def _run_captured(run, argv, environment, operation):
-    try:
-        completed = run(
-            argv,
-            env=dict(environment),
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-    except (OSError, ValueError) as error:
-        raise _failure(f"Could not {operation}: {error}") from error
-    if completed.returncode != 0:
-        detail = (completed.stderr or completed.stdout or "unknown error").strip()
-        raise _failure(f"Could not {operation}: {detail}")
-    return completed
+def _unsupported_option(command: str, option: str, syntax: str) -> CompatibilityError:
+    return CompatibilityError(
+        f"Docker {command} option or operand {option!r} is outside LibreSBX's "
+        f"translation-only boundary; supported syntax: {syntax}. This form is "
+        "deferred; use the Microsandbox CLI directly if it provides the needed primitive."
+    )
 
 
-def _run_checked(run, argv, environment, operation):
-    try:
-        completed = run(argv, env=dict(environment), check=False)
-    except (OSError, ValueError) as error:
-        raise _failure(f"Could not {operation}: {error}") from error
-    if completed.returncode != 0:
-        raise _failure(
-            f"Could not {operation}; Microsandbox exited with status {completed.returncode}"
-        )
-
-
-def _failure(message: str) -> InfrastructureFailure:
-    return InfrastructureFailure(message, stream=OutputStream.STDERR)
+def _unsupported_command_message(command: str) -> str:
+    alternatives = {
+        "create": "use 'sbx run ...' to acquire and execute a managed sandbox",
+        "clone": "use 'sbx run ...'; clone identity/state is deferred",
+        "templates": "use LibreSBX environment template files with 'sbx --template SELECTOR ...'",
+        "template": "use LibreSBX environment template files with 'sbx --template SELECTOR ...'",
+        "kits": "kit management is deferred",
+        "kit": "kit management is deferred",
+        "policy": "policy management is deferred",
+        "policies": "policy management is deferred",
+        "secrets": "stored-secret management is deferred",
+        "secret": "stored-secret management is deferred",
+        "ports": "port publishing is deferred",
+        "reset": "reset semantics are deferred",
+        "tui": "the Docker Sandbox TUI is deferred",
+        "completion": "Docker Sandbox completion is deferred",
+        "setup": "install/configure Microsandbox directly; Docker setup is deferred",
+        "login": "authenticate the selected agent through the existing managed run path",
+        "logout": "manage agent credentials directly; Docker account state is not emulated",
+        "daemon": "use the Microsandbox CLI directly for provider administration",
+    }
+    return (
+        f"Docker Sandbox command {command!r} is outside LibreSBX's translation-only "
+        f"boundary; {alternatives[command]}."
+    )

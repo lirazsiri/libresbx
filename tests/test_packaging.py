@@ -111,7 +111,8 @@ print((wheel_dir / name).resolve())
             env=smoke_env,
         )
         assert unsupported.returncode == 1
-        assert "translation-only glue" in unsupported.stderr
+        assert "translation-only boundary" in unsupported.stderr
+        assert "use 'sbx run ...'" in unsupported.stderr
 
         preview = _run(
             [str(environment / "bin" / entry_point), "--dry-run", "true"],

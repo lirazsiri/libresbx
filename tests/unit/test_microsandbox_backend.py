@@ -26,6 +26,7 @@ from libresbx.microsandbox_backend import (
     MicrosandboxPlan,
     MicrosandboxSession,
     discover_microsandbox,
+    execute_provider_command,
     format_dry_run,
 )
 from libresbx.models import Invocation, ProjectionMode
@@ -49,6 +50,80 @@ def _template(
     return ResolvedTemplate(
         str(path), image, tuple(copies), digest, tuple(runs), tuple(profiles)
     )
+
+
+def test_provider_command_inspects_then_executes_with_inherited_io():
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        if "inspect" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"status":"Running"}', "")
+        return subprocess.CompletedProcess(argv, 23, "", "")
+
+    outcome = execute_provider_command(
+        ("exec", "--no-tty", "box", "--", "echo", "hi"),
+        executable="/usr/bin/msb",
+        inspect_target="box",
+        environment={"TOKEN": "value"},
+        dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    assert calls[0][0] == ("/usr/bin/msb", "inspect", "--format", "json", "box")
+    assert calls[0][1]["capture_output"] is True
+    assert calls[1][0] == (
+        "/usr/bin/msb",
+        "exec",
+        "--no-tty",
+        "box",
+        "--",
+        "echo",
+        "hi",
+    )
+    assert "capture_output" not in calls[1][1]
+    assert outcome.exit_code == 23
+
+
+def test_debug_provider_command_starts_stopped_target_before_exact_argv():
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        stdout = '{"status":"Stopped"}' if "inspect" in argv else ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    execute_provider_command(
+        ("--debug", "exec", "--no-tty", "box", "--", "true"),
+        executable="/opt/msb",
+        inspect_target="box",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    assert calls == [
+        ("/opt/msb", "--debug", "inspect", "--format", "json", "box"),
+        ("/opt/msb", "--debug", "start", "--quiet", "box"),
+        ("/opt/msb", "--debug", "exec", "--no-tty", "box", "--", "true"),
+    ]
+
+
+@pytest.mark.parametrize("stdout", ["not-json", "[]", "{}", '{"status":"Paused"}'])
+def test_provider_exec_rejects_malformed_or_unrunnable_state(stdout):
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    with pytest.raises(InfrastructureFailure):
+        execute_provider_command(
+            ("exec", "--no-tty", "box", "--", "true"),
+            executable="/opt/msb",
+            inspect_target="box",
+            environment={},
+            dependencies=MicrosandboxDependencies(run=run),
+        )
+    assert len(calls) == 1
 
 
 def test_plan_maps_live_writes_private_copies_resources_and_network(tmp_path):

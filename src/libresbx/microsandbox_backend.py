@@ -410,6 +410,94 @@ class MicrosandboxDependencies:
     run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run
 
 
+def execute_provider_command(
+    provider_argv: Sequence[str],
+    *,
+    executable: str,
+    inspect_target: str | None = None,
+    environment: Mapping[str, str] | None = None,
+    dependencies: MicrosandboxDependencies | None = None,
+) -> CommandOutcome:
+    """Execute exact translated provider argv through the backend process seam."""
+
+    operation = tuple(provider_argv)
+    if not operation:
+        raise ValueError("Microsandbox provider argv must not be empty")
+    if not os.path.isabs(executable):
+        raise ValueError("Microsandbox executable must be an absolute path")
+
+    run = (dependencies or MicrosandboxDependencies()).run
+    runtime_environment = dict(os.environ if environment is None else environment)
+    debug_prefix = ("--debug",) if operation[0] == "--debug" else ()
+    prefix = (executable, *debug_prefix)
+    if inspect_target is not None:
+        inspected = _run_provider_captured(
+            run,
+            (*prefix, "inspect", "--format", "json", inspect_target),
+            runtime_environment,
+            "inspect sandbox",
+        )
+        try:
+            document = json.loads(inspected.stdout)
+        except (TypeError, json.JSONDecodeError) as error:
+            raise _failure("Microsandbox returned invalid inspect JSON") from error
+        if not isinstance(document, dict) or not isinstance(
+            document.get("status"), str
+        ):
+            raise _failure("Microsandbox inspect JSON has no valid status")
+        status = document["status"]
+        if status == "Stopped":
+            _run_provider_checked(
+                run,
+                (*prefix, "start", "--quiet", inspect_target),
+                runtime_environment,
+                "start sandbox",
+            )
+        elif status != "Running":
+            raise _failure(
+                f"Microsandbox {inspect_target!r} is {status!r}, not runnable"
+            )
+
+    try:
+        completed = run(
+            (executable, *operation),
+            env=runtime_environment,
+            check=False,
+        )
+    except (OSError, ValueError) as error:
+        raise _failure(f"Could not run Microsandbox: {error}") from error
+    return CommandOutcome.from_returncode(completed.returncode)
+
+
+def _run_provider_captured(run, argv, environment, operation):
+    try:
+        completed = run(
+            argv,
+            env=environment,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, ValueError) as error:
+        raise _failure(f"Could not {operation}: {error}") from error
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "unknown error").strip()
+        raise _failure(f"Could not {operation}: {detail}")
+    return completed
+
+
+def _run_provider_checked(run, argv, environment, operation):
+    try:
+        completed = run(argv, env=environment, check=False)
+    except (OSError, ValueError) as error:
+        raise _failure(f"Could not {operation}: {error}") from error
+    if completed.returncode != 0:
+        raise _failure(
+            f"Could not {operation}; Microsandbox exited with status "
+            f"{completed.returncode}"
+        )
+
+
 class MicrosandboxSession:
     """Create or reconnect one persistent VM and execute a command in it."""
 

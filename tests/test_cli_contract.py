@@ -11,7 +11,6 @@ from libresbx.config import ConfigStore
 from libresbx.microsandbox_backend import MicrosandboxDependencies
 from libresbx.models import CommandOutcome
 from libresbx.runner import RunSessionDependencies
-from libresbx.sbx_compat import CompatibilityDependencies
 
 
 def _executable(path):
@@ -143,7 +142,7 @@ def test_compatibility_lifecycle_exec_starts_stopped_target(tmp_path):
     result = main(
         ["exec", "-i", "--env", "TOKEN", "box", "--", "echo", "hello"],
         environment={"HOME": str(home), "TOKEN": "secret"},
-        compatibility_dependencies=CompatibilityDependencies(run=run),
+        microsandbox_dependencies=MicrosandboxDependencies(run=run),
     )
 
     assert result == 0
@@ -170,7 +169,7 @@ def test_compatibility_local_error_never_discovers_or_calls_provider(
     result = main(
         ["rm", "box"],
         environment={"HOME": str(tmp_path)},
-        compatibility_dependencies=CompatibilityDependencies(
+        microsandbox_dependencies=MicrosandboxDependencies(
             run=lambda *_args, **_kwargs: called.append("run")
         ),
     )
@@ -178,6 +177,74 @@ def test_compatibility_local_error_never_discovers_or_calls_provider(
     assert result == 1
     assert called == []
     assert "requires -f or --force" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["run", "--detach", "codex"],
+        ["ls", "--all"],
+        ["exec", "--detach", "box", "true"],
+        ["stop", "--all"],
+        ["rm", "--all", "--force"],
+        ["cp", "--follow-link", "local", "box:/x"],
+    ],
+)
+def test_unsupported_compatibility_options_never_reach_provider(
+    argv, tmp_path, monkeypatch, capsys
+):
+    called = []
+    monkeypatch.setattr(
+        "libresbx.cli.discover_microsandbox",
+        lambda **_kwargs: called.append("discover"),
+    )
+
+    result = main(
+        argv,
+        environment={"HOME": str(tmp_path)},
+        microsandbox_dependencies=MicrosandboxDependencies(
+            run=lambda *_args, **_kwargs: called.append("run")
+        ),
+    )
+
+    assert result == 1
+    assert called == []
+    error = capsys.readouterr().err
+    assert "translation-only" in error
+    assert "supported syntax:" in error
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["-D", "diagnose", "--help"],
+        ["--debug", "diagnose", "-h"],
+        ["-D", "help", "diagnose"],
+        ["-D", "-D", "diagnose"],
+        ["diagnose", "--debug"],
+        ["diagnose", "extra"],
+    ],
+)
+def test_closed_diagnose_grammar_rejects_before_provider(
+    argv, tmp_path, monkeypatch, capsys
+):
+    called = []
+    monkeypatch.setattr(
+        "libresbx.cli.discover_microsandbox",
+        lambda **_kwargs: called.append("discover"),
+    )
+
+    result = main(
+        argv,
+        environment={"HOME": str(tmp_path)},
+        microsandbox_dependencies=MicrosandboxDependencies(
+            run=lambda *_args, **_kwargs: called.append("run")
+        ),
+    )
+
+    assert result == 1
+    assert called == []
+    assert capsys.readouterr().err
 
 
 def test_explicit_run_workspace_drives_managed_project_context(tmp_path, monkeypatch):
@@ -291,9 +358,6 @@ def test_unknown_operand_remains_managed_and_preserves_outcome(tmp_path):
         ["--no-kvm", "provider-looking-unknown", "exact arg"],
         environment={"HOME": str(tmp_path), "PATH": f"{commands}:/usr/bin:/bin"},
         dependencies=_dependencies(tmp_path, CommandOutcome(exit_code=31)),
-        compatibility_dependencies=CompatibilityDependencies(
-            run=lambda *_args, **_kwargs: pytest.fail("provider must not run")
-        ),
     )
 
     assert result == 31
@@ -310,7 +374,7 @@ def test_provider_signal_is_replayed(monkeypatch, tmp_path):
     result = main(
         ["version"],
         environment={"HOME": str(home)},
-        compatibility_dependencies=CompatibilityDependencies(
+        microsandbox_dependencies=MicrosandboxDependencies(
             run=lambda argv, **_kwargs: subprocess.CompletedProcess(argv, -15, "", "")
         ),
     )

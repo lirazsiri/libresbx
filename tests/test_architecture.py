@@ -44,9 +44,9 @@ LEGAL_IMPORTS = {
         "claude",
         "bwrap_backend",
     },
-    # Compatibility is argv glue plus one provider subprocess seam.  It does
-    # not compose either managed backend or own sandbox state.
-    "sbx_compat": {"errors", "models"},
+    # Compatibility owns only argv/help records and local workspace validation.
+    # Provider processes and state inspection stay in microsandbox_backend.
+    "sbx_compat": set(),
     "cli": PLANNED_MODULES - {"__init__", "cli"},
 }
 
@@ -637,6 +637,47 @@ def test_cli_has_no_runtime_resource_or_backend_implementation_ownership():
         "libresbx.bwrap_backend.BwrapSession",
     }
     assert not calls & prohibited, f"CLI owns runtime machinery: {calls & prohibited}"
+
+
+def test_sbx_compat_is_translation_only_and_owns_no_provider_runtime_or_state():
+    path = PACKAGE / "sbx_compat.py"
+    source = path.read_text()
+    tree = ast.parse(source)
+    imported_roots = {
+        alias.name.split(".", 1)[0]
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import)
+        for alias in node.names
+    }
+    imported_roots.update(
+        node.module.split(".", 1)[0]
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module
+    )
+    prohibited = {
+        "docker",
+        "json",
+        "multiprocessing",
+        "sqlite3",
+        "subprocess",
+        "threading",
+    }
+
+    assert internal_imports(path) == set()
+    assert not imported_roots & prohibited
+    assert "execute_provider" not in {
+        node.name for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)
+    }
+
+    backend = PACKAGE / "microsandbox_backend.py"
+    assert "sbx_compat" not in internal_imports(backend)
+    cli_calls = {
+        qualified
+        for _scope, qualified, _node in _qualified_uses(
+            (PACKAGE / "cli.py").read_text()
+        ).calls
+    }
+    assert "libresbx.microsandbox_backend.execute_provider_command" in cli_calls
 
 
 def test_normalization_classifier_resolves_import_and_assignment_aliases():

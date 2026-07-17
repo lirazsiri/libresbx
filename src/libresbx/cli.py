@@ -39,18 +39,17 @@ from .microsandbox_backend import (
     MicrosandboxPlan,
     MicrosandboxSession,
     discover_microsandbox,
+    execute_provider_command,
     format_dry_run as format_microsandbox_dry_run,
 )
 from .runner import RunResult, RunSession, RunSessionDependencies
 from .sbx_compat import (
-    CompatibilityDependencies,
     CompatibilityError,
     HelpRequest,
     ManagedRequest,
     ProviderRequest,
     TOP_LEVEL_HELP,
     classify as classify_compatibility,
-    execute_provider,
     help_text as compatibility_help_text,
     resolve_workspace,
 )
@@ -504,7 +503,6 @@ def main(
     environment: Mapping[str, str] | None = None,
     dependencies: RunSessionDependencies | None = None,
     microsandbox_dependencies: MicrosandboxDependencies | None = None,
-    compatibility_dependencies: CompatibilityDependencies | None = None,
 ) -> int:
     """Run the CLI; dependency injection is reserved for test fixtures."""
 
@@ -531,11 +529,12 @@ def main(
                     stream=OutputStream.STDERR,
                 )
             executable = discover_microsandbox(home=home)
-            outcome = execute_provider(
-                route,
+            outcome = execute_provider_command(
+                route.argv,
                 executable=executable,
+                inspect_target=route.inspect_target,
                 environment=runtime_environment,
-                dependencies=compatibility_dependencies,
+                dependencies=microsandbox_dependencies,
             )
             return _emit_components(outcome=outcome)
 

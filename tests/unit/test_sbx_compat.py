@@ -1,18 +1,14 @@
-"""Pure argv and process contracts for Docker-style compatibility glue."""
-
-import subprocess
+"""Pure argv contracts for Docker-style compatibility glue."""
 
 import pytest
 
-from libresbx.errors import InfrastructureFailure
 from libresbx.sbx_compat import (
-    CompatibilityDependencies,
     CompatibilityError,
     HelpRequest,
     ManagedRequest,
     ProviderRequest,
     classify,
-    execute_provider,
+    help_text,
     resolve_workspace,
 )
 
@@ -72,6 +68,8 @@ def test_workspace_must_be_an_existing_directory(tmp_path, path_kind):
         ["run", "codex", "arg", "./workspace"],
         ["run", "--detach", "codex"],
         ["run", "--name", "named", "codex"],
+        ["run", "--cpus=2", "codex"],
+        ["run", "--memory=4G", "codex"],
         ["run", "--"],
     ],
 )
@@ -174,6 +172,11 @@ def test_exec_options_preserve_order_and_resolve_host_environment():
         ["diagnose", "--fix"],
         ["diagnose", "-y"],
         ["-D", "-D", "diagnose"],
+        ["-D", "diagnose", "--help"],
+        ["--debug", "diagnose", "-h"],
+        ["-D", "help", "diagnose"],
+        ["diagnose", "--debug"],
+        ["diagnose", "extra"],
     ],
 )
 def test_unsupported_lifecycle_forms_fail_before_execution(argv):
@@ -184,11 +187,41 @@ def test_unsupported_lifecycle_forms_fail_before_execution(argv):
 @pytest.mark.parametrize(
     "argv",
     [
-        ["--no-kvm", "ls"],
-        ["--dry-run", "exec", "box", "cmd"],
-        ["--template", "dev", "stop", "box"],
-        ["--bind=/tmp", "rm", "--force", "box"],
-        ["--env", "A=B", "cp", "one", "two"],
+        *(
+            [option, "exec", "box", "cmd"]
+            for option in (
+                "--no-kvm",
+                "--no-net",
+                "--ptrace",
+                "--no-ptrace",
+                "--save",
+                "--dry-run",
+                "--help",
+                "-h",
+            )
+        ),
+        *(
+            [option, value, "stop", "box"]
+            for option, value in (
+                ("--bind", "/tmp"),
+                ("--ro-bind", "/tmp"),
+                ("--cpus", "2"),
+                ("--memory", "4G"),
+                ("--env", "A=B"),
+                ("--template", "dev"),
+            )
+        ),
+        *(
+            [f"{option}={value}", "rm", "--force", "box"]
+            for option, value in (
+                ("--bind", "/tmp"),
+                ("--ro-bind", "/tmp"),
+                ("--cpus", "2"),
+                ("--memory", "4G"),
+                ("--env", "A=B"),
+                ("--template", "dev"),
+            )
+        ),
     ],
 )
 def test_libresbx_global_prefix_keeps_whole_invocation_managed(argv):
@@ -199,6 +232,73 @@ def test_libresbx_global_prefix_keeps_whole_invocation_managed(argv):
 def test_known_docker_commands_are_actionably_unsupported(command):
     with pytest.raises(CompatibilityError, match="translation-only"):
         classify([command])
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (
+            ["run", "--detach", "codex"],
+            "Docker run option or operand '--detach' is outside LibreSBX's "
+            "translation-only boundary; supported syntax: sbx run [--cpus N] "
+            "[-m SIZE|--memory SIZE] claude|codex [WORKSPACE] [-- ARGS...] or "
+            "sbx run [OPTIONS] -- COMMAND [ARG...]. This form is deferred; use "
+            "the Microsandbox CLI directly if it provides the needed primitive.",
+        ),
+        (
+            ["ls", "--all"],
+            "Docker ls option or operand '--all' is outside LibreSBX's "
+            "translation-only boundary; supported syntax: sbx ls [--json] "
+            "[-q|--quiet]. This form is deferred; use the Microsandbox CLI "
+            "directly if it provides the needed primitive.",
+        ),
+        (
+            ["exec", "--detach", "box", "true"],
+            "Docker exec option or operand '--detach' is outside LibreSBX's "
+            "translation-only boundary; supported syntax: sbx exec "
+            "[-i|--interactive] [-t|--tty] [-e ENV|--env ENV] "
+            "[-w DIR|--workdir DIR] [-u USER|--user USER] NAME [--] COMMAND "
+            "[ARG...]. This form is deferred; use the Microsandbox CLI directly "
+            "if it provides the needed primitive.",
+        ),
+        (
+            ["stop", "--all"],
+            "Docker stop option or operand '--all' is outside LibreSBX's "
+            "translation-only boundary; supported syntax: sbx stop NAME "
+            "[NAME...]. This form is deferred; use the Microsandbox CLI directly "
+            "if it provides the needed primitive.",
+        ),
+        (
+            ["rm", "--all", "--force"],
+            "Docker rm option or operand '--all' is outside LibreSBX's "
+            "translation-only boundary; supported syntax: sbx rm -f|--force "
+            "NAME [NAME...]. This form is deferred; use the Microsandbox CLI "
+            "directly if it provides the needed primitive.",
+        ),
+        (
+            ["cp", "--follow-link", "local", "box:/x"],
+            "Docker cp option or operand '--follow-link' is outside LibreSBX's "
+            "translation-only boundary; supported syntax: sbx cp SRC DST. This "
+            "form is deferred; use the Microsandbox CLI directly if it provides "
+            "the needed primitive.",
+        ),
+    ],
+)
+def test_unsupported_options_lock_actionable_translation_boundary(argv, message):
+    with pytest.raises(CompatibilityError) as caught:
+        classify(argv)
+    assert str(caught.value) == message
+
+
+@pytest.mark.parametrize("option", ["--cpus=2", "--memory=4G"])
+def test_post_run_attached_resource_option_suggests_split_form(option):
+    split = option.replace("=", " ")
+    with pytest.raises(CompatibilityError) as caught:
+        classify(["run", option, "codex"])
+    assert str(caught.value) == (
+        f"Docker run option {option!r} is outside LibreSBX's translation-only "
+        f"post-run grammar; use split form {split!r}"
+    )
 
 
 @pytest.mark.parametrize(
@@ -214,72 +314,21 @@ def test_per_command_help_is_local(argv):
     assert isinstance(classify(argv), HelpRequest)
 
 
-def test_running_exec_inspects_then_executes_with_inherited_io():
-    calls = []
-
-    def run(argv, **kwargs):
-        calls.append((tuple(argv), kwargs))
-        if "inspect" in argv:
-            return subprocess.CompletedProcess(argv, 0, '{"status":"Running"}', "")
-        return subprocess.CompletedProcess(argv, 23, "", "")
-
-    outcome = execute_provider(
-        classify(["exec", "box", "echo", "hi"]),
-        executable="/usr/bin/msb",
-        environment={"TOKEN": "value"},
-        dependencies=CompatibilityDependencies(run=run),
+def test_help_separates_provider_health_and_states_lifecycle_authority():
+    top_level = help_text(None)
+    assert "LibreSBX/Microsandbox provider health:" in top_level
+    assert "any Microsandbox resource permitted by the\ncaller" in top_level
+    assert top_level.index("sbx version") < top_level.index(
+        "LibreSBX/Microsandbox provider health:"
     )
 
-    assert calls[0][0] == ("/usr/bin/msb", "inspect", "--format", "json", "box")
-    assert calls[0][1]["capture_output"] is True
-    assert calls[1][0] == (
-        "/usr/bin/msb",
-        "exec",
-        "--no-tty",
-        "box",
-        "--",
-        "echo",
-        "hi",
-    )
-    assert "capture_output" not in calls[1][1]
-    assert outcome.exit_code == 23
+    for command in ("ls", "exec", "stop", "rm", "cp", "version"):
+        local = help_text(command)
+        assert "any Microsandbox resource permitted by the caller" in local
+        assert "not limited to LibreSBX-managed resources" in local
 
 
-def test_stopped_exec_starts_before_exec():
-    calls = []
-
-    def run(argv, **kwargs):
-        calls.append(tuple(argv))
-        stdout = '{"status":"Stopped"}' if "inspect" in argv else ""
-        return subprocess.CompletedProcess(argv, 0, stdout, "")
-
-    execute_provider(
-        classify(["--debug", "exec", "box", "true"]),
-        executable="/opt/msb",
-        environment={},
-        dependencies=CompatibilityDependencies(run=run),
-    )
-
-    assert calls == [
-        ("/opt/msb", "--debug", "inspect", "--format", "json", "box"),
-        ("/opt/msb", "--debug", "start", "--quiet", "box"),
-        ("/opt/msb", "--debug", "exec", "--no-tty", "box", "--", "true"),
-    ]
-
-
-@pytest.mark.parametrize("stdout", ["not-json", "[]", "{}", '{"status":"Paused"}'])
-def test_exec_rejects_malformed_or_unrunnable_state_before_workload(stdout):
-    calls = []
-
-    def run(argv, **kwargs):
-        calls.append(tuple(argv))
-        return subprocess.CompletedProcess(argv, 0, stdout, "")
-
-    with pytest.raises(InfrastructureFailure):
-        execute_provider(
-            classify(["exec", "box", "true"]),
-            executable="/opt/msb",
-            environment={},
-            dependencies=CompatibilityDependencies(run=run),
-        )
-    assert len(calls) == 1
+def test_diagnose_repair_rejection_points_to_read_only_form():
+    with pytest.raises(CompatibilityError) as caught:
+        classify(["diagnose", "--fix"])
+    assert "use plain 'sbx diagnose'" in str(caught.value)
