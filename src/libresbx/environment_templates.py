@@ -31,6 +31,7 @@ __all__ = [
     "TemplateRun",
     "effective_profiles",
     "resolve_template",
+    "template_exists",
 ]
 
 
@@ -152,6 +153,48 @@ def resolve_template(
     copies = tuple(item.value for item in hashed_copies)
     digest = _template_digest(image, hashed_copies, runs, profiles)
     return ResolvedTemplate(template_path, image, copies, digest, runs, profiles)
+
+
+def template_exists(
+    selector: str,
+    *,
+    cwd: str,
+    home: str,
+    xdg_config_home: str | None,
+) -> bool:
+    """Return whether one injected-path selector exists without reading it."""
+
+    normalized_cwd = _require_explicit_directory_path(cwd, "cwd")
+    normalized_home = _require_explicit_directory_path(home, "home")
+    if xdg_config_home is None:
+        normalized_xdg = None
+    else:
+        try:
+            raw_xdg = os.fspath(xdg_config_home)
+        except TypeError:
+            raw_xdg = xdg_config_home
+        normalized_xdg = (
+            None
+            if raw_xdg == ""
+            else _require_explicit_directory_path(raw_xdg, "xdg_config_home")
+        )
+    template_path = _resolve_selector(
+        selector,
+        cwd=normalized_cwd,
+        home=normalized_home,
+        xdg_config_home=normalized_xdg,
+    )
+    try:
+        _lstat_without_symlinks(
+            template_path,
+            location=template_path,
+            subject="template",
+        )
+    except InfrastructureFailure as error:
+        if isinstance(error.__cause__, FileNotFoundError):
+            return False
+        raise
+    return True
 
 
 def effective_profiles(

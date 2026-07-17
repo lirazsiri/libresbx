@@ -114,6 +114,12 @@ When
 .B XDG_CONFIG_HOME
 is unset or empty, the path is
 .IR $HOME/.config/libresbx/templates/dev .
+If this directory contains a template named
+.BR default ,
+LibreSBX applies it to KVM commands when neither the command line nor the
+project configuration selects another template. Precedence is command line,
+then project configuration, then the conventional default. When the file does
+not exist, the ordinary no-template behavior is unchanged.
 Selectors may also be an absolute path or a
 .B ./
 path relative to the project. Other slash-containing relative selectors and

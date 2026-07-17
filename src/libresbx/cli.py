@@ -25,6 +25,7 @@ from .environment_templates import (
     ResolvedTemplate,
     effective_profiles,
     resolve_template,
+    template_exists,
 )
 from .models import (
     CommandOutcome,
@@ -93,6 +94,8 @@ Environment templates (KVM only):
   A named template such as "dev" is an extensionless file at:
     ${XDG_CONFIG_HOME:-$HOME/.config}/libresbx/templates/dev
   If XDG_CONFIG_HOME is unset, this is $HOME/.config/libresbx/templates/dev.
+  A file named "default" applies automatically in KVM mode when neither the
+  command line nor .libresbx selects another template.
   A selector may also be ./FILE relative to the project or an absolute path.
   Template files accept optional FROM image@sha256:... and repeated
   COPY source /absolute/guest/destination and shell-form RUN instructions.
@@ -515,6 +518,21 @@ def main(
             )
 
         resolved_template = None
+        if template_selector is None and use_kvm:
+            home = runtime_environment.get("HOME")
+            xdg_config_home = runtime_environment.get("XDG_CONFIG_HOME")
+            if (
+                home
+                and os.path.isabs(home)
+                and (not xdg_config_home or os.path.isabs(xdg_config_home))
+                and template_exists(
+                    "default",
+                    cwd=cwd,
+                    home=home,
+                    xdg_config_home=xdg_config_home,
+                )
+            ):
+                template_selector = "default"
         if template_selector is not None:
             home = runtime_environment.get("HOME")
             if not home:

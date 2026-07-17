@@ -527,6 +527,116 @@ class TestUsage:
         assert result == 1
         assert "HOME is required to resolve" in capsys.readouterr().err
 
+    def test_existing_default_template_is_selected_for_kvm_profile(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        home = tmp_path / "home"
+        xdg = tmp_path / "xdg"
+        _microsandbox(home)
+        template = _named_template(
+            xdg,
+            "default",
+            'PROFILE codex ["codex", "exec", "--default-template-flag"]\n',
+        )
+        monkeypatch.chdir(project)
+
+        result = main(
+            ["--dry-run", "run", "codex", "user-argument"],
+            environment={"HOME": str(home), "XDG_CONFIG_HOME": str(xdg)},
+        )
+        rendered = capsys.readouterr().out
+
+        assert result == 0
+        assert "# selector default" in rendered
+        assert str(template) in rendered
+        assert "--default-template-flag user-argument" in rendered
+
+    def test_project_template_takes_precedence_over_existing_default(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        home = tmp_path / "home"
+        xdg = tmp_path / "xdg"
+        _microsandbox(home)
+        default = _named_template(xdg, "default")
+        configured = _named_template(xdg, "configured")
+        (project / ".libresbx").write_text("template configured\n")
+        monkeypatch.chdir(project)
+
+        result = main(
+            ["--dry-run", "true"],
+            environment={"HOME": str(home), "XDG_CONFIG_HOME": str(xdg)},
+        )
+        rendered = capsys.readouterr().out
+
+        assert result == 0
+        assert "# selector configured" in rendered
+        assert str(configured) in rendered
+        assert str(default) not in rendered
+
+    def test_missing_default_preserves_no_template_kvm_plan(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        home = tmp_path / "home"
+        _microsandbox(home)
+        monkeypatch.chdir(project)
+
+        result = main(
+            ["--dry-run", "true"],
+            environment={
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(tmp_path / "empty-xdg"),
+            },
+        )
+        rendered = capsys.readouterr().out
+
+        assert result == 0
+        assert "# environment-template" not in rendered
+
+    def test_optional_default_does_not_activate_invalid_xdg_for_no_template_plan(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        home = tmp_path / "home"
+        _microsandbox(home)
+        monkeypatch.chdir(tmp_path)
+
+        result = main(
+            ["--dry-run", "true"],
+            environment={"HOME": str(home), "XDG_CONFIG_HOME": "relative"},
+        )
+
+        assert result == 0
+        assert "# environment-template" not in capsys.readouterr().out
+
+    def test_existing_default_is_ignored_in_explicit_bwrap_mode(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        home = tmp_path / "home"
+        xdg = tmp_path / "xdg"
+        _named_template(xdg, "default", "RUN exit 99\n")
+        bwrap = tmp_path / "bwrap"
+        bwrap.write_text("fixture")
+        bwrap.chmod(0o755)
+        monkeypatch.chdir(project)
+
+        result = main(
+            ["--no-kvm", "--dry-run", "true"],
+            environment={"HOME": str(home), "XDG_CONFIG_HOME": str(xdg)},
+            dependencies=RunSessionDependencies(bwrap_executable=str(bwrap)),
+        )
+        rendered = capsys.readouterr().out
+
+        assert result == 0
+        assert "environment-template" not in rendered
+        assert "RUN exit 99" not in rendered
+
     def test_no_template_discovery_never_falls_back_to_ambient_home(
         self, tmp_path, monkeypatch, capsys
     ):
@@ -560,6 +670,7 @@ class TestUsage:
         xdg = tmp_path / "xdg"
         config_template = _named_template(xdg, "configured")
         cli_template = _named_template(xdg, "selected")
+        default_template = _named_template(xdg, "default")
         (project / ".libresbx").write_text("template configured\n")
         _microsandbox(home)
         monkeypatch.chdir(project)
@@ -574,6 +685,7 @@ class TestUsage:
         assert "# selector selected" in rendered
         assert str(cli_template) in rendered
         assert str(config_template) not in rendered
+        assert str(default_template) not in rendered
 
     def test_save_persists_only_explicit_cli_template(
         self, tmp_path, monkeypatch, capsys

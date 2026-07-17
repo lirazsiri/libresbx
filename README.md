@@ -86,8 +86,7 @@ that may be committed to Git. Its contents are hidden inside the sandbox.
 ## Environment templates
 
 Templates customize the filesystem and base image of a KVM sandbox. They are
-plain, extensionless UTF-8 files and are used only when explicitly selected.
-They do not apply to bubblewrap.
+plain, extensionless UTF-8 files. They do not apply to bubblewrap.
 
 ### Where templates live
 
@@ -99,6 +98,12 @@ ${XDG_CONFIG_HOME:-$HOME/.config}/libresbx/templates/local-tools
 
 When `XDG_CONFIG_HOME` is unset or empty, that is
 `$HOME/.config/libresbx/templates/local-tools`.
+
+If that directory contains a template named `default`, LibreSBX applies it to
+KVM commands when neither `--template` nor the project's `.libresbx` selects a
+template. Precedence is command line, then project configuration, then this
+conventional default. If the file does not exist, commands keep the ordinary
+no-template behavior.
 
 The supported selector forms are:
 
@@ -134,7 +139,8 @@ sbx git config --list
 ```
 
 Select a template with `--template SELECTOR`. The command-line value takes
-precedence over `template SELECTOR` in `.libresbx`.
+precedence over `template SELECTOR` in `.libresbx`, which takes precedence over
+the optional user-global `default` template.
 
 ### Template format
 

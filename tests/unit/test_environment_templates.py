@@ -13,6 +13,7 @@ from libresbx.environment_templates import (
     TemplateRun,
     effective_profiles,
     resolve_template,
+    template_exists,
 )
 from libresbx.errors import InfrastructureFailure, OutputStream
 
@@ -132,6 +133,24 @@ def test_simple_selector_uses_injected_xdg_config_home(tmp_path):
     )
 
     assert result.path == str(template)
+
+
+def test_template_exists_uses_injected_paths_and_only_suppresses_absence(tmp_path):
+    xdg = tmp_path / "xdg"
+    template = write_template(xdg / "libresbx" / "templates" / "default", "")
+    arguments = {
+        "cwd": str(tmp_path),
+        "home": str(tmp_path / "home"),
+        "xdg_config_home": str(xdg),
+    }
+
+    assert template_exists("default", **arguments)
+    template.unlink()
+    assert not template_exists("default", **arguments)
+
+    template.symlink_to(tmp_path / "missing")
+    with pytest.raises(InfrastructureFailure, match="uses a symlink"):
+        template_exists("default", **arguments)
 
 
 @pytest.mark.parametrize("absent_xdg", [None, ""])
