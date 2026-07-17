@@ -473,6 +473,26 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   and absence of a status-rewriting wrapper or new subsystem were independently
   verified. Group 3 resumes under its existing task after this lifecycle update.
 
+### Group 3 execution review, loop 0 — 2026-07-17T08:05:23Z
+
+- **Target commit:** `bbff63a00aec12c4b4429a0837cded46d10cceb9`
+- **Base:** `fb4ff1254254eeadfa3c90f2b0208939fdf4164c`
+- **Target tree:** `a212fba1c632227861c2a87fc7b655a81270c92b`
+- **Acceptance reviewer:** `/root/tooling_injection_design_review`
+- **Acceptance verdict:** FIX-FIRST.
+- **HIGH:** the real test reintroduced an exact `returncode == 1` contract even
+  though the corrected design makes `ExecFailed`/`NotFound`/`ENOENT` the
+  authority and records status 1 only as observed Microsandbox 0.6.6 behavior.
+- **Required resolution:** retain nonzero plus the exact provider diagnostic
+  tokens, but remove the numeric equality assertion.
+- **Quality reviewer:** `/root/tooling_injection_plan_review`
+- **Quality verdict:** SHIP; no gaps. The real-test failure/cleanup behavior,
+  adapter mkdir/workdir corrections, installed-wheel isolation, public docs,
+  framework-neutral production boundary, and thin-adapter scope passed review.
+- **Validation evidence:** complete checkout `341 passed, 1 expected opt-in
+  skip`; explicit real gate `1 passed`; both randomized sandboxes removed with
+  status 0 and absent from a successful final JSON list.
+
 ---
 
 ## Files to Create/Modify
