@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | IN_PROGRESS |
+| **Status** | SHIPPED |
 | **Slug** | `dockerfile-template-provisioning` |
 | **Date** | 2026-07-17 |
 | **Author** | Codex |
@@ -631,6 +631,20 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   `genie setup --quick --codex`. Codex `0.144.5` reports the requested command
   through a Bash `-c`/`-lc` wrapper and emits an informational bypass-enabled
   status; neither behavior introduces an interactive trust step.
+
+### 2026-07-17T11:17:24Z — Final whole-branch execution review
+
+- **Target:** `feature/template-provisioning` at `7d50e41`, based on `b89c276`.
+- **Validation:** reviewer non-real gate `4 passed, 1 skipped`; provided live
+  proof `5 passed in 53.07s`; full suite `401 passed, 2 skipped`; exact Group 1
+  suite `198 passed`; clean status and diff hygiene.
+- **Verdict:** SHIP
+- **Gaps:** none.
+- **Evidence:** Named profiles, ordered `RUN`, lifecycle recovery, public docs,
+  installed-wheel behavior, secret-safe real proof, cleanup, and review history
+  satisfy the Wish. Production remains framework-neutral and adds no builder,
+  daemon, cache framework, trust database, snapshot system, or tool-specific
+  branch.
 
 ## Files to Create/Modify
 
