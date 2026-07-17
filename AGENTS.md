@@ -28,6 +28,22 @@ Do not reintroduce Docker Sandbox/SBX, Kata, a custom VMM/controller, or
 home-grown kernel and root-filesystem machinery unless the user explicitly
 reopens that architectural decision.
 
-This repository is currently developed directly on the local `main` branch.
-Commit completed work there; do not create pull requests unless the user asks
-to resume a PR workflow.
+## Genie worktree workflow
+
+All repository-mutating work in progress managed by Genie must happen in a
+dedicated external `git gtr` worktree. This includes lifecycle documents and
+implementation work produced by brainstorm, wish, work, fix, docs, and related
+stages. Read-only inspection, review, and status commands may run from `main`,
+but Genie must not edit tracked files there while work is in progress.
+
+Create a fresh topic branch from the current committed `main` with
+`git gtr new <branch> --from-current --no-fetch --no-copy --yes`, then verify
+it with both `git gtr list --porcelain` and `git worktree list --porcelain`.
+Do not reuse another topic's worktree or copy uncommitted `main` state into the
+new worktree. If the task depends on uncommitted changes, stop and get explicit
+direction instead of stashing, resetting, or silently carrying them over.
+
+After the work passes its required checks, commit it on the topic branch. If
+local `main` advanced, rebase the topic branch onto it and rerun affected
+checks, then fast-forward local `main`. Preserve unrelated `main` changes and
+do not create a pull request unless the user explicitly asks for one.
