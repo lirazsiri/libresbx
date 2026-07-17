@@ -356,6 +356,22 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   interface checks all passed. The questioner lens reported no remaining
   severity-tagged findings.
 
+### Group 1 execution reviews — 2026-07-17T06:44:51Z
+
+- **Target commit:** `f9ca86f60be45d41929b64a006e7f6a2de22d009`
+- **Base:** `0675caff97902e68e34d2c72af889a6fa5a07c75`
+- **Acceptance reviewer:** `/root/tooling_injection_design_review`
+- **Acceptance verdict:** SHIP; no gaps. The authorized three-file diff,
+  immutable resolver API, explicit runtime inputs, selector/grammar/error
+  contract, symlink/special rejection, overlap checks, and deterministic digest
+  behavior were verified.
+- **Quality reviewer:** `/root/tooling_injection_plan_review`
+- **Quality verdict:** SHIP; no gaps. Path traversal, descriptor safety,
+  stability checks, hashing framing/order, error quality, module depth, and
+  absence of speculative/framework-specific machinery were verified.
+- **Orchestrator validation:** focused gate `55 passed`; `git diff --check`
+  passed. Both reviewers independently ran the complete suite with `296 passed`.
+
 ---
 
 ## Files to Create/Modify
