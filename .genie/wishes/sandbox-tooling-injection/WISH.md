@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | APPROVED |
+| **Status** | BLOCKED |
 | **Slug** | `sandbox-tooling-injection` |
 | **Date** | 2026-07-17 |
 | **Author** | Codex with user direction |
@@ -297,6 +297,17 @@ _What must be verified on main after the implementation commit._
 ---
 
 ## Review Results
+
+### User Scope Rejection — 2026-07-17
+
+- **Decision:** The user rejected this plan after approval because it hardwires
+  Genie instead of solving reusable skills/framework provisioning.
+- **Specification blocker:** Genie must be example template content, not a
+  LibreSBX flag, directive, installer contract, or production integration.
+- **Corrective route:** Do not execute this wish. Resume discovery in
+  [Sandbox environment templates](../../brainstorms/sandbox-environment-templates/DRAFT.md),
+  then replace this plan only after a new reviewed design captures generic
+  cross-project template selection and inheritance.
 
 ### Plan Review — 2026-07-17T05:34:31Z
 
