@@ -244,6 +244,32 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
 - **Severity-tagged gaps:** none.
 - **Verdict:** **SHIP** — approved for isolated parallel implementation.
 
+### Group 1 execution review — 2026-07-18T17:15:52Z
+
+- **Reviewed commit:** `e73d9f6f09f08219b04c789b7c36e64c2c941a60`
+- **Context:** detached, clean, read-only worktree; reviewer was not the
+  engineer or fixer.
+- **Fix loop:** 1/3. The initial candidate was FIX-FIRST because the declared
+  test extra omitted `setuptools`, which its packaging test imports. The fixer
+  added the dependency and closed all tagged QA/architecture/editorial gaps.
+- **Validation:** clean Python 3.13 `.[test]` install; full suite `431 passed,
+  2 skipped`; offline wheel/installed-entry-point gate `3 passed`; forbidden
+  term scan, `compileall`, and `git diff --check` passed. Both skips are explicit
+  real-Microsandbox opt-ins.
+- **Security/quality evidence:** missing/non-executable provider and provider KVM
+  denial never execute the hostile host workload; exact provider calls are
+  bounded; legacy flags/config directives fail before provider activity; only
+  `microsandbox_backend.py` owns production subprocess execution; wheel and CI
+  contain no deleted backend.
+- **Scope:** Git-return integration was intentionally not assessed and remains
+  deferred to later conflict resolution and combined validation.
+- **Severity-tagged gaps:** none. One LOW editorial observation remains:
+  “By default”/“Microsandbox mode” faintly imply alternatives despite the rest
+  of the public contract being unambiguously KVM-only.
+- **Execution verdict:** **SHIP**.
+- **QA verdict:** **SHIP**.
+- **Quality verdict:** **SHIP**.
+
 ---
 
 ## Files to Create/Modify
