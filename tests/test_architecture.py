@@ -110,6 +110,16 @@ NORMALIZATION_OWNERS = frozenset(
         ),
         (
             "microsandbox_backend",
+            "execute_provider_command",
+            "os.path.realpath",
+        ),
+        (
+            "microsandbox_backend",
+            "_resolve_selector",
+            "os.path.realpath",
+        ),
+        (
+            "microsandbox_backend",
             "_path_is_within",
             "os.path.commonpath",
         ),

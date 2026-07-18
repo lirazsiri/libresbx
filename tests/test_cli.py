@@ -216,17 +216,16 @@ class TestUsage:
 
         assert result == 0
         assert captured.out == "command output\n"
-        if not verbose:
+        if verbose:
+            assert "# Creating persistent Microsandbox" in captured.err
+            assert "# Executing command in Microsandbox" in captured.err
+            assert "# Created persistent Microsandbox" in captured.err
+            assert "\n\n# Created persistent Microsandbox" in captured.err
+            assert all(
+                not line or line.startswith("# ") for line in captured.err.splitlines()
+            )
+        else:
             assert captured.err == ""
-            return
-
-        assert "# Creating persistent Microsandbox" in captured.err
-        assert "# Executing command in Microsandbox" in captured.err
-        assert "# Created persistent Microsandbox" in captured.err
-        assert "\n\n# Created persistent Microsandbox" in captured.err
-        assert all(
-            not line or line.startswith("# ") for line in captured.err.splitlines()
-        )
 
     def test_named_template_entrypoint_appends_args_and_redacts_environment(
         self, tmp_path, monkeypatch, capsys
