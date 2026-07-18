@@ -42,6 +42,23 @@ def test_absent_document_loads_empty(tmp_path):
     assert store_for(tmp_path, tmp_path).load() == ConfigDocument()
 
 
+def test_absolute_xdg_config_home_supports_load_and_save_without_home(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    store = ConfigStore(
+        str(project), home=None, xdg_config_home=str(tmp_path / "xdg")
+    )
+    Path(store.global_path).parent.mkdir(parents=True)
+    Path(store.global_path).write_text("no-net\n")
+
+    assert store.load().net is False
+
+    saved = store.amend(ConfigAmendment(cpus="2"))
+
+    assert saved == store.path
+    assert Path(saved).read_text() == "cpus 2\n"
+
+
 def test_load_preserves_order_duplicates_and_document_relative_identity(tmp_path):
     project = tmp_path / "project"
     project.mkdir()

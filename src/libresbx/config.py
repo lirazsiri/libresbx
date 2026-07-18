@@ -89,13 +89,13 @@ class ConfigStore:
         if not os.path.isabs(cwd):
             raise ValueError("config cwd must be absolute")
         self._cwd = cwd
-        if not home or not os.path.isabs(home):
-            raise ValueError("config home must be an absolute path")
         if xdg_config_home is not None and xdg_config_home != "":
             if not os.path.isabs(xdg_config_home):
                 raise ValueError("xdg_config_home must be an absolute path")
             base = xdg_config_home
         else:
+            if not home or not os.path.isabs(home):
+                raise ValueError("config home must be an absolute path")
             base = os.path.join(home, ".config")
         self._root = os.path.realpath(os.path.join(base, CONFIG_DIR))
         self._global_path = os.path.join(self._root, filename)
