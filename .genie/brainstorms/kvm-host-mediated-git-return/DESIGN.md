@@ -6,165 +6,299 @@
 | **Date** | 2026-07-18 |
 | **WRS** | 100/100 |
 
-<!-- Sections cover the five WRS dimensions plus the chosen approach. -->
-
 ## Problem
 
-LibreSBX currently gives the guest a live writable project mount, allowing
-untrusted guest code to alter host-consumed MCP/configuration files, agent
-settings, or Git hooks. Git repositories provide a natural boundary for a
-private guest workspace and a standard, reviewable return path without granting
-the guest write access to the host checkout.
+LibreSBX currently gives a KVM guest a live writable project mount. Untrusted
+guest code can therefore alter files the host later invokes as control plane:
+Git hooks/config, MCP declarations, agent settings, editor tasks, or any other
+project-local executable configuration. A Git repository supplies a conventional
+commit/ref boundary that lets the guest work privately and lets the host recover
+reviewable results without sharing mutable Git state.
 
-## Scope
+## Chosen Architecture
 
-### IN
-- Detect Git worktree context before KVM workspace projection and default
-  supported repositories to private-copy mode.
-- Preserve the current live writable behavior for non-Git directories, with a
-  warning, and provide an explicit `--live-workspace` opt-out for Git users.
-- Apply the fixed known control-plane masks in live mode as defense in depth.
-- Capture a creation-time branch/OID seed manifest for each private sandbox.
-- Discover guest branch tips with `ls-remote`, fetch only branches changed from
-  the seed into a host-owned per-sandbox bare landing repository, and expose
-  them under `refs/remotes/sbx-<session>/*`.
-- Automatically attempt final synchronization after foreground commands and
-  support on-demand synchronization while the runtime permits a concurrent
-  stream.
-- Keep original host refs, working tree, Git config, hooks, and object database
-  untouched until explicit promotion/review.
+For a supported Git worktree, copy the repository root into Microsandbox with
+the runtime's existing private `--copy-dir` primitive and preserve the relative
+launch cwd. Capture an immutable host seed snapshot and manifest before allowing
+templates or the workload to run. The persistent guest is a creation snapshot;
+later host changes do not flow into it.
 
-### OUT
-- No automatic merge, cherry-pick, checkout, or working-tree update.
-- No guest-writable host bare repository, shared Git object store, alternates,
-  refs directory, or `.git` subtree.
-- No import of tags, notes, replacement refs, stashes, guest remotes,
-  pseudo-refs, dangling commits, or uncommitted state.
-- No continuous background polling in the first version; defer until measured
-  latency demand justifies a lifecycle process.
-- No bubblewrap workspace-policy change in this KVM-focused wish.
-- No support for linked worktrees/submodules whose Git metadata lives outside
-  the copied root; fail closed and require the explicit live override until a
-  standalone materialization design is approved.
-- No custom VCS, artifact format, resident Git daemon, external Git service, or
-  bespoke VM/filesystem machinery.
+For return, treat the guest as an untrusted Git remote. A generated
+`git-remote-ext` endpoint runs one fixed LibreSBX byte proxy, which launches
+`msb exec --quiet --stream ... -- /usr/bin/git-upload-pack <guest-root>`. The
+host first advertises `refs/heads/*`. It creates a disposable bare staging
+repository, fetches every immutable seed head locally into an internal namespace,
+then fetches only provisional guest candidates. This produces one standard Git
+object view without alternates. It rechecks the advertised snapshot and classifies
+branch reachability locally against the staged seed graph.
 
-## Approach
+The persistent bare landing is not the fetch target. After staging validation,
+LibreSBX performs a local `git push --atomic` of the complete desired changed set
+into `refs/remotes/sbx-<session>/*`, with explicit deletions and force updates.
+`git-receive-pack` provides the quarantine boundary that fetch lacks. Any failure
+discards staging and leaves the prior landing ref namespace unchanged;
+fsck-rejected objects do not migrate, although a late receive failure may leave
+validated objects unreachable.
 
-Use Microsandbox's existing private directory-copy behavior for a Git worktree.
-The guest receives a private copy of the repository root and starts in the
-relative launch directory; the host records branch tips at creation time. A
-host-owned transport runs `git-upload-pack` inside the sandbox through
-`msb exec --quiet --stream`, preserving Git's bidirectional packet stream
-without a guest-to-host path or network listener.
+The original checkout is never an automatic transport target. Users inspect the
+separate landing repo and explicitly fetch a selected sandbox ref when ready.
 
-On sync, host Git first performs ref discovery (`ls-remote --heads`) and
-compares advertised branch OIDs with the immutable seed manifest. Existing
-branches with changed tips and new branches containing commits not reachable
-from seed history are candidates. If there are none, no landing repository is
-retained. Otherwise, LibreSBX creates a host-owned bare landing repository,
-fetches only concrete candidate refs, and maps them to
-`refs/remotes/sbx-<session>/*`. Existing seeded branches that rewind count as
-changed; branches returning to seed are pruned from the sandbox namespace.
+For paths proven not to be Git worktrees, keep today's live writable behavior
+with a warning. `--live-workspace` explicitly opts a Git worktree into the same
+unsafe mode. A fixed typed denylist is overlaid read-only as defense in depth,
+without claiming that arbitrary host-invoked project files are safe.
 
-Users inspect the landing repository with normal Git and explicitly promote
-selected refs into the original checkout. The original repository is never
-the automatic fetch target.
+## Why This Is the Smallest Complete Design
 
-The alternatives rejected were: a live writable project mount (the original
-guest-to-host persistence flaw), a shared writable bare repository (raw Git
-control-plane authority), copying `.git` back (config/hooks/lock/alternates
-leakage and inconsistent state), guest-side push/receive-pack (unnecessary
-service lifecycle), and seed/result bundles as the primary transport (extra
-pack/copy lifecycle when the standard upload-pack stream is available). A
-multi-branch bundle remains a fallback if the runtime stream is not byte-clean.
+- Microsandbox already supplies the private directory copy and byte-faithful
+  full-duplex stream; no new VM, filesystem, daemon, or bundle path is needed.
+- `git-upload-pack`, `git-remote-ext`, a disposable bare repo, and local atomic
+  push are standard Git pieces. The only adapter is a bounded transparent byte
+  proxy between Git and `msb`.
+- A retained seed graph is necessary because an OID advertisement cannot prove
+  that a new branch is merely an alias of seed history.
+- Staging is necessary because Git fetch does not quarantine rejected objects.
+- A separate landing is necessary to keep untrusted objects and refs out of the
+  original repository until explicit promotion.
+- One `git_return.py` module owns Git discovery, state, transport, classification,
+  and publication. `microsandbox_backend.py` stays a thin runtime adapter.
 
-## Simplicity Case
+Deferred: background polling, bidirectional host-to-guest refresh, linked
+worktrees, shallow/partial repos, submodules, tags/non-head refs, cross-sandbox
+object pools, immutable result generations, bundle transport, persistent live
+policy, and automatic promotion.
 
-- **Simplest complete design:** Git-aware private copy plus one heads-only,
-  changed-only fetch into one per-sandbox bare landing repo. Non-Git paths keep
-  the existing live behavior; Git users can explicitly opt out.
-- **Added machinery:** Git worktree discovery and the seed manifest are needed
-  to choose the mode and distinguish copied input from guest output. Ref
-  discovery avoids pack transfer when no branch changed. A per-sandbox bare
-  repo is justified by the requested safe host landing area and prevents
-  untrusted objects entering the original repo before review. The final-sync
-  hook is needed to avoid losing commits when a command exits.
-- **Deferred until measured:** periodic polling requires evidence that users
-  need branch visibility during long-running commands; linked-worktree
-  materialization requires evidence that fail-closed handling is insufficient;
-  immutable sync generations require evidence that current changed-set refs do
-  not provide enough recovery.
-- **Complexity removed:** no shared mutable Git state, push service, custom
-  protocol, merge automation, global object pool, tag/ref mirror, or recovery
-  database.
+## Official Git Semantics Used
 
-## Decisions
+This design targets the installed Git 2.43 command surface and was checked
+against the matching official manuals.
 
-| # | Decision | Rationale |
-|---|----------|-----------|
-| 1 | Git worktrees default to private mode in KVM; non-Git paths retain live compatibility mode. | Git supplies a commit/ref boundary; non-Git paths lack an equivalent return model. |
-| 2 | `--live-workspace` is an explicit Git opt-out. | Restoring a host write channel must be visible and deliberate. |
-| 3 | Broken or unsupported Git shapes fail closed. | Detection failure must not be a downgrade oracle to live writes. |
-| 4 | Compare guest refs to a creation-time seed manifest, not current host refs. | Host branches may advance independently while the sandbox runs. |
-| 5 | Import only changed `refs/heads/*` into a per-sandbox bare landing repo. | Keeps the host quiet, avoids unnecessary packs, and isolates untrusted objects. |
-| 6 | Use upload-pack over streaming exec; bundles are fallback. | Standard Git incremental transport avoids a new service and artifact lifecycle. |
-| 7 | Final sync is automatic; periodic polling is deferred. | Final command completion is a concrete loss boundary; continuous polling is not yet evidenced. |
-| 8 | No automatic promotion into the original checkout. | Review and merge remain explicit host decisions. |
+1. `ls-remote --heads --refs` returns `<oid><TAB><ref>` advertisements; it
+   does not provide objects needed for graph traversal.
+2. Fetch refspecs map source refs to destination refs. Pruning follows those
+   refspecs, so changed-only candidate refspecs cannot also reconcile every stale
+   sandbox ref.
+3. `fetch --atomic` makes the fetch's ref changes atomic, but `fetch.fsckObjects`
+   is not quarantined and can leave rejected objects in the target object store.
+4. `push --atomic` requests all-or-none receive-side ref updates. Receive-pack
+   runs incoming objects in quarantine before promotion.
+5. Remote-ext connects Git's smart protocol to an external command over stdin and
+   stdout. Git classifies `ext` as dangerous, so it is enabled only on generated
+   invocations.
+6. Bare means no working tree, not no config/hooks. Empty templates, disabled
+   hooks, sanitized inherited config, and ownership validation remain required.
+7. SHA-1 and SHA-256 repositories cannot interoperate; every generated repository
+   uses the discovered source object format.
 
-## Risks & Assumptions
+References:
 
-| # | Risk | Severity | Mitigation |
-|---|------|----------|------------|
-| 1 | Git parses untrusted pack/object data. | High | Maintained Git, fsck/object verification, atomic refs, disabled hooks/maintenance, and resource limits. |
-| 2 | Dirty/untracked/ignored files copied into private mode may contain secrets. | High | State the boundary in dry-run/docs; add clean-seed mode only as a separately justified follow-up. |
-| 3 | Ref tips can change between discovery and fetch. | Medium | Final sync after foreground exit, bounded retries/validation, and never promote automatically. |
-| 4 | Nested launch copies the repository root, broadening guest read scope. | Medium | Report root and guest cwd; make scope explicit in dry-run. |
-| 5 | Linked worktree metadata points outside the copied root. | High | Detect and fail closed; do not follow host Git pointers from the guest. |
-| 6 | Runtime stream may add banners or fail concurrent exec. | Medium | Narrow byte-clean/concurrency compatibility tests; use multi-branch bundle fallback for transport failure. |
-| 7 | Guest can force-update/delete branches. | Low | Allow updates only in sandbox namespace; prune only sandbox refs; never mutate host refs. |
+- https://git-scm.com/docs/git-fetch/2.43.0
+- https://git-scm.com/docs/git-ls-remote/2.43.0
+- https://git-scm.com/docs/git-remote-ext/2.43.0
+- https://git-scm.com/docs/git-upload-pack/2.43.0
+- https://git-scm.com/docs/git-push/2.43.0
+- https://git-scm.com/docs/git-receive-pack/2.43.0
+- https://git-scm.com/docs/git-config/2.43.0
+- https://git-scm.com/docs/git-init/2.43.0
+- https://git-scm.com/docs/git-check-ref-format/2.43.0
+- https://git-scm.com/docs/gitrepository-layout/2.43.0
+
+## Repository Compatibility Boundary
+
+V1 supports a conventional complete worktree with a real in-root `.git`
+directory, no shallow or partial/promisor boundary, no gitlinks/submodules, no
+external common or object directory, and no alternates. Local config must contain
+no `extensions.partialClone`, promisor remote, or partial-clone filter, and the
+complete-object integrity check must not tolerate promised missing objects. Git
+discovery and realpaths must remain inside the copied root. The source format may
+be SHA-1 or SHA-256 and is recorded.
+
+A resolved HEAD commit is retained as an immutable internal seed root even when
+HEAD is detached; an unborn repository may have no HEAD root. New-head
+reachability excludes all seed branch tips plus this HEAD root, so an unchanged
+branch alias of a detached creation commit is suppressed while a descendant
+commit is returned.
+
+Discovery is revalidated immediately before copy. Host seed refs are checked for
+stability across materialization, and the private guest copy is integrity-checked
+before any workload. A guest image must contain compatible Git and an absolute
+upload-pack executable. Unsupported or ambiguous shapes fail closed with an
+actionable live-mode compatibility message.
+
+Microsandbox must preserve rather than dereference ordinary source symlinks. A
+runtime test with an outside-root target is a release gate; inability to prove the
+contract blocks private mode rather than risking host disclosure.
+
+## State Model
+
+Host state lives under a private XDG state root:
+
+```text
+.../libresbx/
+  sandboxes/<identity>/<generation>/
+    manifest.json
+    seed.git/
+    locks/
+    tmp/
+  landings/<session-id>/
+    manifest.json
+    landing.git/     # absent while the current result set is empty
+```
+
+The root, active generation, and landing session directories are `0700`; files are
+`0600`. The active manifest is fsync/rename atomic and binds a random
+generation/session token to managed Microsandbox labels. It records the immutable
+source/guest paths, relative cwd, object format, seed heads/roots, and landing
+namespace. Every reuse or mutation validates `lstat`, uid, modes, non-symlink
+components, ownership marker, and matching runtime labels.
+
+The state and landing roots must be outside the source repo and every guest-writable
+projection. Cleanup can remove only a validated generation/session directory.
+Managed removal deletes active seed/tmp state but freezes and retains a non-empty
+landing session; the printed landing path remains valid. A new sandbox gets a new
+session ID and never overwrites an older landing. External/native removal leaves
+stale active state that is detected; guarded recovery preserves its last-good
+non-empty landing before a later fresh creation and never silently rebinds it.
+
+`seed.git` is an independent host-only seed graph without alternates. The guest
+cannot access it. Its immutable refs include branch tips and the resolved HEAD
+root. It remains for the sandbox lifetime so new-head reachability is deterministic
+even if the original repository advances and prunes old objects.
+
+## Live Mask Model
+
+V1 masks these workspace-relative paths:
+
+- Files: `.mcp.json`, `.git/config`, `.git/config.worktree`
+- Directories: `.git/hooks`, `.codex`, `.claude`, `.cursor`, `.warp`, `.vscode`
+
+After the live root mount, typed nested read-only mounts cover each destination
+with a host-owned empty file/directory. They must cover absent paths without
+creating a placeholder in or deleting from the host workspace. Symlinked
+destinations/ancestors are rejected. If the runtime cannot supply the whole mask
+set, launch fails rather than reporting false protection.
+
+This is deliberately a denylist. It cannot protect against `.envrc`, task/build
+files, tool installers, generated binaries, or other future host consumers. Live
+mode remains explicitly unsafe.
+
+## Synchronization Flow
+
+```text
+validated manifest + managed sandbox
+              |
+              v
+ bounded ls-remote --heads --refs advertisement
+              |
+    exact seed set? ---- yes ----> no pack; remove absent landing
+              |
+              no
+              v
+ disposable staging.git
+ local-fetch seed branches + internal HEAD root into refs/libresbx/seed/*
+ guest-fetch provisional heads via remote-ext/msb/upload-pack
+              |
+ stable re-advertisement + strict fsck + resource limits
+              |
+ host rev-list against immutable seed.git
+              |
+ complete desired changed ref set
+              |
+ local git push --atomic (receive quarantine)
+              |
+ landing.git:refs/remotes/sbx-<session>/*
+```
+
+Existing seeded branch names publish any changed OID, including rewinds. New
+names publish only when their tip reaches at least one commit outside the union of
+all seed roots (branch tips plus resolved HEAD). Deleted branches and branches
+returned to seed are explicit receive-side deletions. If the final desired set is
+empty, the active session landing directory is removed.
+
+All advertised refs require exact heads prefix, full-format OIDs, ref-format
+validation, and bounded count/name/output. Staging first fetches all trusted seed
+heads locally into `refs/libresbx/seed/*`, then guest candidates into
+`refs/libresbx/staging/*`; `rev-list` therefore sees both graphs in one repository.
+The proxy is binary, shell-free, fixed-argv, absolute-path, stderr-separated, and
+subject to wall, idle, byte, CPU, memory/file, and cleanup limits. Git runs with no
+system/global config, an empty template, disabled hooks/maintenance/submodules/
+tags/FETCH_HEAD, and explicit fsck settings. Public limit tuning is deferred.
+
+Publication is an atomic delta: landing refs already validated at the desired OID
+need no push and no staging object hydration. Every new or updated desired ref is
+present in staging, and every stale landing ref is an explicit deletion in the
+same atomic push.
+
+Discovery and fetch are separate protocol sessions, so the guest can race them.
+After fetching, re-advertise and require the relevant snapshot to match the fetched
+tips. Retry a disposable attempt once; persistent churn fails without publication.
+
+## Lifecycle
+
+- `sbx sync SELECTOR` syncs on demand and prints the landing path plus commands.
+- Managed `run` and `exec` sync after success or failure.
+- Managed `stop` syncs first; managed `rm` starts if required, syncs, then removes.
+  A sync failure refuses destructive lifecycle actions. Successful removal freezes
+  and retains a non-empty landing, then removes only active seed/tmp state.
+- If workload and sync both fail, the workload status wins and sync is reported.
+  If only sync fails, the command returns infrastructure failure.
+- A stopped sandbox is temporarily started for explicit sync and restored stopped.
+- Native `msb` lifecycle commands are documented bypasses.
+- Reuse keeps the old private snapshot. Refresh is `sync`, managed remove, relaunch;
+  the relaunch uses a new session and preserves the prior landing.
+
+Landing refs exist only in the landing repository. The CLI never claims they are
+already visible from the original repo. Promotion is a user-issued explicit fetch
+of one `refs/remotes/sbx-<session>/<branch>` ref.
+
+## Security Boundaries
+
+| Boundary | Control |
+|----------|---------|
+| Guest workspace -> original checkout | Private copy; no writable host projection in Git mode. |
+| Guest Git server -> host parser | Fixed upload-pack endpoint, bounded byte proxy, disposable staging. |
+| Advertised names -> host refs/argv | Exact prefix/OID/ref validation; no shell; manifest-derived endpoints. |
+| Fetched objects -> persistent landing | Strict validation, receive-pack quarantine, atomic push. |
+| Landing -> original repo | Separate object/ref store; no automatic checkout or promotion. |
+| Guest -> host state | 0700 non-overlapping state, generation labels, lstat/uid/mode checks. |
+| Live workspace -> known control plane | Typed denylist masks plus explicit unsafe warning. |
+
+Known residual risks: Git's parser remains an attack surface; the guest sees all
+dirty/ignored files copied from the repository root; live mode can persist through
+unlisted files; current writable agent-login projections are a separate existing
+credential boundary; a first changed publication may transfer full history.
 
 ## Success Criteria
 
-- [ ] A normal KVM launch from a Git worktree selects private mode; the original
-  worktree and `.git` metadata remain unchanged after guest writes.
-- [ ] A non-Git launch selects live compatibility mode with a warning, and
-  `--live-workspace` selects it explicitly inside Git; mode affects sandbox
-  identity.
-- [ ] Git discovery or preparation failures and unsupported linked-worktree
-  shapes fail closed without silently selecting live mode.
-- [ ] Dry-run reports detected repository root, guest relative cwd, mode, and
-  applied masks.
-- [ ] Creation records seeded branch names/OIDs and does not compare against
-  later-moving host refs.
-- [ ] Ref discovery transfers no pack when all guest branches match the seed;
-  no landing repo or sandbox remote refs remain in that case.
-- [ ] Only changed/new deterministic guest branches are fetched into
-  `refs/remotes/sbx-<session>/*`; existing heads publish any OID change, while
-  a new head publishes only when `git rev-list <tip> --not <all-seed-heads>`
-  returns at least one commit.
-- [ ] Existing branch rewinds are imported; branches returning to seed or
-  disappearing are pruned only from the sandbox namespace.
-- [ ] Automatic final sync runs after successful and failed foreground guest
-  commands; failed sync preserves the sandbox and last good landing state.
-- [ ] On-demand sync works when concurrent streaming exec is supported; the
-  byte stream carries Git protocol data without TTY translation or banners.
-- [ ] Landing fetch uses `--no-write-fetch-head`, `--no-tags`,
-  `--no-recurse-submodules`, disabled hooks/maintenance, and never updates
-  original local branches, working tree, tags, replacement refs, notes, stash,
-  or guest remotes.
-- [ ] User can inspect landed refs with normal Git and explicitly promote a
-  selected ref; no code is checked out or merged automatically.
+- Supported Git roots run from a private persistent snapshot and cannot write the
+  original worktree or `.git`.
+- Private state, seed graph, generation binding, and guarded cleanup survive
+  reconnects without stale/corrupt rebinding; non-empty landings survive managed
+  removal and later relaunch under unique session IDs.
+- Non-Git and explicit live behavior is compatible, warned, identity-distinct, and
+  receives every typed mask without host mutation.
+- Exact seed state causes no pack/landing; changed/current heads alone appear in
+  the landing namespace; aliases, returns-to-seed, and deletions do not.
+- Races, malformed objects, excessive streams, and failed publication preserve
+  the last-good landing ref namespace and sandbox; fsck-rejected objects remain in
+  disposable/quarantined storage and do not migrate.
+- Receive quarantine and atomic push reconcile all sandbox refs or none.
+- `sync`, run/exec finalization, stop, and rm enforce the documented loss boundary.
+- Users receive truthful landing inspection/promotion guidance; the original repo
+  remains unchanged until their explicit Git command.
+- Full repository tests, runtime copy/mask contracts, docs, and architecture gates
+  pass from a green committed baseline.
 
 ## Next Step
 
-After an independent design review returns SHIP, persist the evidence below and verify its content digest before running `wish`.
+Run an independent design review against this revision, persist new bounded design
+evidence, then re-run the wish plan review before execution.
 
 <!-- genie-design-review:start -->
 ## Design Review Evidence
 
 - **Verdict:** SHIP
-- **Reviewed content SHA-256:** `db7155f3d8bdf74b95992bd230ab52dcd42ab6f4c9fafe13e3da979d44b8e6c6`
-- **Reviewer:** /root/design_review_git_return
-- **Reviewed at:** 2026-07-18T10:24:11.000Z
+- **Reviewed content SHA-256:** `b399abe97aa7f2f050ed418a9cbcbc41c0309f27a028ca8700d173d9fb5bf921`
+- **Reviewer:** /root/revised_design_review
+- **Reviewed at:** 2026-07-18T11:43:24.000Z
 <!-- genie-design-review:end -->
