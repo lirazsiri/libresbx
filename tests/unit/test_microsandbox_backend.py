@@ -9,32 +9,27 @@ import threading
 import pytest
 
 from libresbx.environment_templates import (
-    ExecutionProfile,
-    ProfileEnvironment,
     ResolvedTemplate,
     TemplateCopy,
     TemplateRun,
 )
 from libresbx.errors import InfrastructureFailure
 from libresbx.microsandbox_backend import (
-    CLAUDE_YOLO_FLAG,
-    CODEX_YOLO_ALIAS,
-    CODEX_YOLO_FLAG,
-    CODEX_PACKAGE,
-    DEFAULT_IMAGE,
     MicrosandboxDependencies,
     MicrosandboxPlan,
     MicrosandboxSession,
+    default_image,
     discover_microsandbox,
     execute_provider_command,
     format_dry_run,
 )
-from libresbx.models import Invocation, ProjectionMode
+from libresbx.models import ProjectionMode
 
 
 def _plan(tmp_path, command=("python3", "-V"), **kwargs):
     return MicrosandboxPlan.build(
-        Invocation(command, str(tmp_path)),
+        str(tmp_path),
+        command,
         **kwargs,
     )
 
@@ -45,10 +40,17 @@ def _template(
     image=None,
     digest="1" * 64,
     runs=(),
-    profiles=(),
+    environment=(),
+    entrypoint=None,
 ):
     return ResolvedTemplate(
-        str(path), image, tuple(copies), digest, tuple(runs), tuple(profiles)
+        str(path),
+        image,
+        tuple(copies),
+        digest,
+        tuple(runs),
+        tuple(environment),
+        entrypoint,
     )
 
 
@@ -197,7 +199,7 @@ def test_plan_maps_live_writes_private_copies_resources_and_network(tmp_path):
     )
     argv = plan.create_argv("/usr/bin/msb")
 
-    assert plan.image == DEFAULT_IMAGE
+    assert plan.image == default_image({})
     assert plan.cpus == 4
     assert plan.memory == "2048M"
     assert "--no-net" not in argv
@@ -220,7 +222,7 @@ def test_agent_defaults_use_host_cpus_and_half_memory_before_identity(
     monkeypatch.setattr(os, "cpu_count", lambda: 8)
     monkeypatch.setattr(os, "sysconf", host.__getitem__)
 
-    first = _plan(tmp_path, command=("codex",))
+    first = _plan(tmp_path, command=("codex",), agent="codex")
     first_create = first.create_argv("/usr/bin/msb")
 
     assert first.cpus == 8
@@ -229,7 +231,7 @@ def test_agent_defaults_use_host_cpus_and_half_memory_before_identity(
     assert first_create[first_create.index("--memory") + 1] == "8192M"
 
     host["SC_PHYS_PAGES"] = 8 * gib // page_size
-    second = _plan(tmp_path, command=("codex",))
+    second = _plan(tmp_path, command=("codex",), agent="codex")
 
     assert second.memory == "4096M"
     assert second.identity != first.identity
@@ -243,7 +245,7 @@ def test_agent_default_memory_is_capped_at_32_gib(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "cpu_count", lambda: 4)
     monkeypatch.setattr(os, "sysconf", host.__getitem__)
 
-    plan = _plan(tmp_path, command=("claude",))
+    plan = _plan(tmp_path, command=("claude",), agent="claude")
 
     assert plan.cpus == 4
     assert plan.memory == "32768M"
@@ -266,6 +268,7 @@ def test_explicit_agent_resources_override_host_defaults(tmp_path, monkeypatch):
     plan = _plan(
         tmp_path,
         command=("codex",),
+        agent="codex",
         cpus="3",
         memory="2G",
     )
@@ -284,6 +287,7 @@ def test_agent_exec_uses_one_native_microsandbox_terminal_mode(
     plan = _plan(
         tmp_path,
         command=("codex",),
+        agent="codex",
         cpus="2",
         memory="2G",
         tty=tty,
@@ -302,6 +306,7 @@ def test_interactive_agent_gets_attached_terminal_environment_with_overrides(
     plan = _plan(
         tmp_path,
         command=("claude",),
+        agent="claude",
         cpus="2",
         memory="2G",
         tty=True,
@@ -337,6 +342,7 @@ def test_redirected_agent_does_not_add_terminal_environment(tmp_path):
     plan = _plan(
         tmp_path,
         command=("codex",),
+        agent="codex",
         cpus="2",
         memory="2G",
         tty=False,
@@ -349,6 +355,7 @@ def test_redirected_agent_does_not_add_terminal_environment(tmp_path):
 def test_terminal_metadata_does_not_change_persistent_identity(tmp_path):
     common = {
         "command": ("codex",),
+        "agent": "codex",
         "cpus": "2",
         "memory": "2G",
         "tty": True,
@@ -419,12 +426,11 @@ def test_equivalent_inputs_reuse_identity_and_policy_changes_do_not(tmp_path):
     assert first.sandbox_name != offline.sandbox_name
 
 
-def test_plan_rejects_unpinned_images_and_read_only_overlap(tmp_path):
+def test_plan_accepts_image_tags_and_rejects_read_only_overlap(tmp_path):
     child = tmp_path / "child"
     child.mkdir()
 
-    with pytest.raises(ValueError, match="pinned"):
-        _plan(tmp_path, image="node:22")
+    assert _plan(tmp_path, image="node:22").image == "node:22"
     with pytest.raises(ValueError, match="overlap"):
         _plan(tmp_path, ro_binds=(str(child),))
 
@@ -495,7 +501,7 @@ def test_no_template_identity_preserves_the_pre_template_document(tmp_path):
     plan = _plan(tmp_path)
     identity_document = {
         "cwd": str(tmp_path),
-        "image": DEFAULT_IMAGE,
+        "image": default_image({}),
         "network": True,
         "cpus": None,
         "memory": None,
@@ -579,6 +585,7 @@ def test_template_destination_rejects_agent_auth_overlap(tmp_path):
         _plan(
             tmp_path,
             command=("codex",),
+            agent="codex",
             host_environment={"HOME": str(home)},
             template=template,
         )
@@ -587,7 +594,7 @@ def test_template_destination_rejects_agent_auth_overlap(tmp_path):
 def test_run_template_copy_cannot_overlap_internal_readiness_state(tmp_path):
     template = _template(
         tmp_path / "template",
-        TemplateCopy("/host/source", "/root/.libresbx/input", "file"),
+        TemplateCopy("/host/source", "/tmp/.libresbx/input", "file"),
         runs=(TemplateRun("echo prepare", 2),),
     )
 
@@ -597,11 +604,12 @@ def test_run_template_copy_cannot_overlap_internal_readiness_state(tmp_path):
 
 def test_agent_plan_requires_network_and_uses_host_side_secret_reference(tmp_path):
     with pytest.raises(ValueError, match="requires network access"):
-        _plan(tmp_path, command=("codex",), network=False)
+        _plan(tmp_path, command=("codex",), agent="codex", network=False)
 
     plan = _plan(
         tmp_path,
         command=("codex",),
+        agent="codex",
         host_environment={"OPENAI_API_KEY": "must-not-appear"},
     )
     rendered = " ".join(plan.create_argv("/usr/bin/msb"))
@@ -611,21 +619,12 @@ def test_agent_plan_requires_network_and_uses_host_side_secret_reference(tmp_pat
     assert "must-not-appear" not in rendered
 
 
-def test_agent_commands_default_to_yolo_mode_without_duplicates(tmp_path):
-    codex = _plan(tmp_path, command=("codex", "implement this"))
-    codex_explicit = _plan(tmp_path, command=("codex", CODEX_YOLO_FLAG, "status"))
-    codex_alias = _plan(tmp_path, command=("codex", CODEX_YOLO_ALIAS, "status"))
-    claude = _plan(tmp_path, command=("claude", "--resume", "abc"))
-    claude_explicit = _plan(
-        tmp_path,
-        command=("claude", "--permission-mode", "bypassPermissions"),
-    )
+def test_agent_plan_preserves_the_resolved_command(tmp_path):
+    command = ("codex", "--dangerously-bypass-approvals-and-sandbox", "status")
 
-    assert codex.invocation.argv == ("codex", CODEX_YOLO_FLAG, "implement this")
-    assert codex_explicit.invocation.argv.count(CODEX_YOLO_FLAG) == 1
-    assert codex_alias.invocation.argv == ("codex", CODEX_YOLO_ALIAS, "status")
-    assert claude.invocation.argv == ("claude", CLAUDE_YOLO_FLAG, "--resume", "abc")
-    assert CLAUDE_YOLO_FLAG not in claude_explicit.invocation.argv
+    plan = _plan(tmp_path, command=command, agent="codex")
+
+    assert plan.command == command
 
 
 def test_subscription_auth_is_narrowly_shared_with_agent_specific_vm(tmp_path):
@@ -637,12 +636,14 @@ def test_subscription_auth_is_narrowly_shared_with_agent_specific_vm(tmp_path):
     codex = _plan(
         tmp_path,
         command=("codex",),
+        agent="codex",
         network=True,
         host_environment={"HOME": str(home)},
     )
     claude = _plan(
         tmp_path,
         command=("claude",),
+        agent="claude",
         network=True,
         host_environment={"HOME": str(home)},
     )
@@ -662,6 +663,7 @@ def test_live_auth_file_parent_is_created_before_mount(tmp_path):
     plan = _plan(
         tmp_path,
         command=("codex",),
+        agent="codex",
         host_environment={"HOME": str(home)},
     )
 
@@ -690,6 +692,7 @@ def test_brokered_api_key_takes_precedence_over_subscription_auth(tmp_path):
     plan = _plan(
         tmp_path,
         command=("codex",),
+        agent="codex",
         network=True,
         host_environment={
             "HOME": str(home),
@@ -702,12 +705,6 @@ def test_brokered_api_key_takes_precedence_over_subscription_auth(tmp_path):
     assert "/root/.codex/auth.json" not in rendered
 
 
-def test_only_canonical_agent_executable_triggers_guest_bootstrap(tmp_path):
-    plan = _plan(tmp_path, command=("claude-code",))
-
-    assert plan.agent is None
-
-
 def test_dry_run_redacts_environment_values(tmp_path):
     plan = _plan(tmp_path, environment=(("TOKEN", "very-secret"),))
 
@@ -717,41 +714,36 @@ def test_dry_run_redacts_environment_values(tmp_path):
     assert "very-secret" not in rendered
 
 
-def test_profile_dry_run_shows_registry_preparation_and_redacts_values(tmp_path):
+def test_template_dry_run_shows_preparation_entrypoint_and_redacts_values(tmp_path):
     secret = "profile-literal-must-not-render"
-    profile = ExecutionProfile(
-        "codex",
-        ("codex", "exec", "--dangerously-bypass-hook-trust"),
-        (ProfileEnvironment("HOOK_MODE", secret, 3),),
-        2,
-    )
+    entrypoint = ("codex", "exec", "--dangerously-bypass-hook-trust")
     template = _template(
         tmp_path / "template",
         runs=(TemplateRun("echo '$HOME' | tee /tmp/home # shell", 1),),
-        profiles=(profile,),
+        environment=(("HOOK_MODE", secret),),
+        entrypoint=entrypoint,
     )
     plan = _plan(
         tmp_path,
-        command=(*profile.argv, "prompt"),
+        command=(*entrypoint, "prompt"),
         cpus="2",
         memory="2G",
         environment=(("HOOK_MODE", secret),),
         template=template,
         template_selector="tooling",
-        profile_registry=(profile,),
-        selected_profile="codex",
+        agent="codex",
     )
 
     rendered = format_dry_run(plan, "/usr/bin/msb")
 
-    assert "# execution-profiles" in rendered
-    assert "PROFILE codex" in rendered
-    assert "HOOK_MODE=<redacted>" in rendered
-    assert "# selected-profile\ncodex" in rendered
+    assert "# environment-template" in rendered
+    assert "ENTRYPOINT" not in rendered
+    assert "# entrypoint" in rendered
+    assert "ENV HOOK_MODE '<redacted>'" in rendered
     assert "# prepare-if-needed 1" in rendered
     assert "/bin/sh -c" in rendered
     assert "# mark-template-ready" in rendered
-    assert rendered.count(CODEX_YOLO_FLAG) == 1
+    assert rendered.count("--dangerously-bypass-approvals-and-sandbox") == 0
     assert "--dangerously-bypass-hook-trust" in rendered
     assert secret not in rendered
 
@@ -764,7 +756,6 @@ def test_dry_run_uses_comment_labels_and_blank_lines_between_commands(tmp_path):
 
     assert [block.splitlines()[0] for block in blocks] == [
         "# create-if-missing",
-        "# bootstrap-if-needed",
         "# execute",
     ]
     assert all(len(block.splitlines()) == 2 for block in blocks)
@@ -822,7 +813,7 @@ def test_dry_run_escapes_controls_and_backslashes_without_forging_lines(tmp_path
         template=template,
         template_selector="dev\n# selector forged",
     )
-    executable = "/opt/msb\n# bootstrap-if-needed"
+    executable = "/opt/msb\n# create-forged"
 
     create_argv = plan.create_argv(executable)
     exec_argv = plan.exec_argv(executable)
@@ -841,7 +832,6 @@ def test_dry_run_escapes_controls_and_backslashes_without_forging_lines(tmp_path
         in {
             "# environment-template",
             "# create-if-missing",
-            "# bootstrap-if-needed",
             "# execute",
         }
     ] == ["# environment-template", "# create-if-missing", "# execute"]
@@ -1026,8 +1016,13 @@ class PreparationRunner:
         return subprocess.CompletedProcess(argv, 0, "", "")
 
 
-def test_session_creates_bootstraps_agent_and_preserves_workload_exit(tmp_path):
-    plan = _plan(tmp_path, command=("codex", "--version"), network=True)
+def test_session_creates_agent_sandbox_and_preserves_workload_exit(tmp_path):
+    plan = _plan(
+        tmp_path,
+        command=("codex", "--version"),
+        agent="codex",
+        network=True,
+    )
     runner = FakeRunner(plan, exit_code=23)
     progress = []
     session = MicrosandboxSession(
@@ -1043,18 +1038,16 @@ def test_session_creates_bootstraps_agent_and_preserves_workload_exit(tmp_path):
 
     assert outcome.exit_code == 23
     assert any(command[1] == "create" for command in commands)
-    assert any(CODEX_PACKAGE in command for command in commands)
     assert commands[-1] == plan.exec_argv("/usr/bin/msb")
     assert progress == [
-        f"Creating persistent Microsandbox '{plan.sandbox_name}' "
-        "with the pinned image. First run may take a while.",
-        f"Installing pinned codex in Microsandbox '{plan.sandbox_name}'.",
+        f"Creating persistent Microsandbox '{plan.sandbox_name}'. "
+        "First run may take a while.",
         f"Executing command in Microsandbox '{plan.sandbox_name}'.",
     ]
     assert plan.sandbox_name in session.notices[0]
 
 
-def test_new_guest_bootstraps_then_runs_in_order_marks_ready_and_executes(tmp_path):
+def test_new_guest_runs_template_in_order_marks_ready_and_executes(tmp_path):
     template = _template(
         tmp_path / "template",
         runs=(TemplateRun("echo first", 4), TemplateRun("echo second", 9)),
@@ -1079,7 +1072,7 @@ def test_new_guest_bootstraps_then_runs_in_order_marks_ready_and_executes(tmp_pa
     commands = [call[0] for call in runner.calls]
 
     assert commands.index(plan.preparation_argv("/usr/bin/msb", template.runs[0])) > next(
-        index for index, command in enumerate(commands) if "--version" in command
+        index for index, command in enumerate(commands) if command[1] == "create"
     )
     assert commands.index(plan.preparation_argv("/usr/bin/msb", template.runs[0])) < commands.index(
         plan.preparation_argv("/usr/bin/msb", template.runs[1])
@@ -1113,8 +1106,8 @@ def test_new_guest_reports_template_copies_as_template_lines(tmp_path):
     session.execute()
 
     create_line = (
-        f"Creating persistent Microsandbox '{plan.sandbox_name}' "
-        "with the pinned image. First run may take a while."
+        f"Creating persistent Microsandbox '{plan.sandbox_name}'. "
+        "First run may take a while."
     )
     template_line = "# environment template: dev"
     copy_line = "COPY '/host/tool source' '/opt/tool target'"

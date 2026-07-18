@@ -506,7 +506,7 @@ def test_run_workspace_drives_kvm_template_projection_identity_and_session(
     asset.write_text("workspace asset")
     (project / "environment").write_text(
         f'COPY "{asset}" /opt/workspace-asset\n'
-        'PROFILE codex ["codex", "--workspace-profile"]\n'
+        'ENV WORKSPACE_TEMPLATE=enabled\n'
     )
     store = ConfigStore(str(project), home=str(home))
     Path(store.path).parent.mkdir(parents=True)
@@ -521,8 +521,6 @@ def test_run_workspace_drives_kvm_template_projection_identity_and_session(
         calls.append(argv)
         if argv[1] == "list":
             return subprocess.CompletedProcess(argv, 0, "[]", "")
-        if argv[1] == "exec" and argv[-2:] == ("codex", "--version"):
-            return subprocess.CompletedProcess(argv, 0, "codex 0.144.5\n", "")
         return subprocess.CompletedProcess(argv, 0, "", "")
 
     monkeypatch.chdir(outer)
@@ -545,12 +543,8 @@ def test_run_workspace_drives_kvm_template_projection_identity_and_session(
     assert execute[0] == str(binary)
     assert sandbox_name in execute
     assert execute[execute.index("--workdir") + 1] == str(project)
-    assert execute[-4:] == (
-        "codex",
-        "--dangerously-bypass-approvals-and-sandbox",
-        "--workspace-profile",
-        "prompt",
-    )
+    assert "WORKSPACE_TEMPLATE=enabled" in execute
+    assert execute[-2:] == ("codex", "prompt")
     assert "./project" not in execute
 
 

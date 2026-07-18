@@ -218,7 +218,7 @@ def test_direct_claude_projection_is_complete_ordered_and_session_scoped(tmp_pat
         "--ro-bind", str(rustup), str(rustup),
         "--setenv", "HOME", str(home),
         "--setenv", "PATH", f"{cwd}/bin:{cargo}/bin:/usr/local/bin:/usr/bin:/bin",
-        "claude", "--resume", "session with spaces",
+        "claude", "--dangerously-skip-permissions", "--resume", "session with spaces",
     ]
     assert str(unrelated_project) not in argv
 
@@ -260,7 +260,7 @@ def test_direct_claude_omits_every_supported_projection_that_is_missing(tmp_path
         "--ro-bind", str(rustup), str(rustup),
         "--setenv", "HOME", str(home),
         "--setenv", "PATH", f"{cwd}/bin:{cargo}/bin:/usr/local/bin:/usr/bin:/bin",
-        "claude",
+        "claude", "--dangerously-skip-permissions",
     ]
     for missing in (
         home / ".claude.json",
@@ -309,7 +309,7 @@ def test_direct_claude_with_absent_state_root_projects_no_claude_paths(tmp_path)
         "--ro-bind", str(rustup), str(rustup),
         "--setenv", "HOME", str(home),
         "--setenv", "PATH", f"{cwd}/bin:{cargo}/bin:/usr/local/bin:/usr/bin:/bin",
-        "claude",
+        "claude", "--dangerously-skip-permissions",
     ]
     assert not claude.exists()
     assert not missing_current_project.exists()

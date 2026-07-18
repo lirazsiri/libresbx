@@ -44,7 +44,7 @@ def test_man_page_renders_user_configuration_template_format_and_examples():
     assert "COMMANDS" in prose
     assert "COMMAND MODEL" in prose
     assert "sbx codex = sbx run codex" in prose
-    assert "built-in run profiles, not additional top-level commands" in prose
+    assert "built-in template names, not additional top-level commands" in prose
     assert "SANDBOX REUSE" in prose
     assert "Changing one of those settings selects a fresh sandbox" in prose
     assert "CONFIGURATION" in prose
@@ -53,21 +53,21 @@ def test_man_page_renders_user_configuration_template_format_and_examples():
     assert "prints the file it updated" in prose
     assert "bwrap no-net ptrace bind PATH ro-bind PATH" in prose
     assert "TEMPLATES" in prose
-    assert "small Dockerfile-like syntax" in prose
+    assert "named, Dockerfile-like recipe" in prose
     assert "~/.config/libresbx/templates/" in prose
-    assert "Every file in this directory is a template" in prose
+    assert "Template names may contain a colon" in prose
     assert "complete instruction set" in prose
-    assert "FROM image@sha256:<64-hex-digit-digest>" in prose
+    assert "FROM image[:tag][@sha256:<64-hex-digit-digest>]" in prose
     assert "COPY /absolute/host/path /absolute/guest/path" in prose
-    assert "PROFILE name" in prose
-    assert "PROFILE_ENV name KEY=value" in prose
+    assert "ENV NAME=value" in prose
+    assert 'ENTRYPOINT ["executable", "fixed-argument"]' in prose
     assert "shell-like quoting and backslash" in prose
     assert "do not perform shell or variable expansion" in prose
     assert "source must be an absolute host path" in prose
     assert "source beginning with ~/ is resolved" in prose
     assert "COPY ~/projects/shared/settings.json /workspace/settings.json" in prose
     assert "sbx --template dev --dry-run true" in prose
-    assert "sbx --template dev run npm-version" in prose
+    assert "sbx --template dev /bin/sh" in prose
     assert "Templates are trusted host configuration" in prose
     assert "EXAMPLES" in prose
     assert "sbx --cpus 4 --memory 8G --no-net --save" in prose
@@ -154,7 +154,7 @@ def test_compatibility_contract_is_discoverable_without_bloating_top_level_help(
         "NAME=VALUE",
         "NAME:/absolute/path",
         "treats the whole line as a workload to run",
-        "built-in run profiles, not additional top-level commands",
+        "built-in template names, not additional top-level commands",
         "Changing one of those settings selects a fresh sandbox",
         "Configuration format",
         "Template format",
@@ -238,8 +238,8 @@ def test_template_discovery_and_quick_start_stay_aligned_on_public_surfaces():
         "~/.config/libresbx/templates",
         "COPY",
         "RUN",
-        "PROFILE",
-        "PROFILE_ENV",
+        "ENV",
+        "ENTRYPOINT",
         "template dev",
         "--template dev --dry-run",
         "default",
@@ -284,27 +284,27 @@ def test_readme_contains_the_complete_template_reference():
         "FROM",
         "COPY",
         "RUN",
-        "PROFILE",
-        "PROFILE_ENV",
-        "sbx --template dev run npm-version",
-        "built-in `codex` and `claude` profiles",
+        "ENV",
+        "ENTRYPOINT",
+        "sbx --template dev /bin/sh",
+        "built-in `claude`/`codex` templates",
         "default image",
         "trusted configuration",
         "do not expand shell commands or variables",
         "not refreshed when LibreSBX reconnects",
         "Everything after `RUN` is passed to `/bin/sh -c`",
-        "For a custom profile, put `PROFILE_ENV` after",
+        "One `NAME=value` assignment per `ENV` line",
         "source must be an absolute host path or begin with `~/`",
         "template directory contains templates only",
     )
     for phrase in full_contract:
         assert phrase.casefold() in readme_prose.casefold()
 
-    template_section = readme.split("## Environment templates", 1)[-1]
+    template_section = readme.split("## Templates", 1)[-1]
     unsupported_claims = (
-        "ENTRYPOINT",
         "CMD instruction",
         "profile inheritance",
+        "PROFILE_ENV",
         "trust database",
     )
     for claim in unsupported_claims:
@@ -323,7 +323,7 @@ def test_public_docs_explain_implicit_run_and_configuration_specific_reuse():
         assert "sbx claude" in document
         assert "sbx run claude" in document
 
-    assert "built-in run profiles, not additional top-level" in readme
+    assert "built-in template names, not additional top-level" in readme
     assert "Changing one of those settings selects a fresh sandbox" in readme
     assert "With those settings unchanged, changing an ordinary command" in " ".join(
         readme.split()

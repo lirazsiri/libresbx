@@ -567,6 +567,7 @@ def main(
             ) = _resolve_execution(
                 command,
                 options,
+                template_selector=template_selector,
                 store=store,
                 cwd=cwd,
                 home=runtime_environment.get("HOME"),
@@ -666,6 +667,7 @@ def _resolve_execution(
     command: tuple[str, ...],
     options: ParsedOptions,
     *,
+    template_selector: str | None,
     store: ConfigStore,
     cwd: str,
     home: str | None,
@@ -675,16 +677,16 @@ def _resolve_execution(
 
     if command and command[0] == "run":
         command = command[1:]
-        if not command and options.template is None:
+        if not command and template_selector is None:
             raise InfrastructureFailure(
                 "'run' requires a command.", stream=OutputStream.STDERR
             )
 
-    if options.template is not None:
+    if template_selector is not None:
         template = None
-        if not options.template.startswith("docker/") and home is not None:
+        if not template_selector.startswith("docker/") and home is not None:
             template = _lookup_named_template(
-                options.template,
+                template_selector,
                 store=store,
                 cwd=cwd,
                 home=home,
@@ -695,10 +697,11 @@ def _resolve_execution(
                 "HOME is required to resolve an environment template.",
                 stream=OutputStream.STDERR,
             )
-        image_override = None if template is not None else options.template
+        image_override = None if template is not None else template_selector
         agent = (
-            options.template
-            if template is not None and options.template in BUILTIN_TEMPLATE_ENTRYPOINTS
+            template_selector
+            if template is not None
+            and template_selector in BUILTIN_TEMPLATE_ENTRYPOINTS
             else None
         )
         if command:

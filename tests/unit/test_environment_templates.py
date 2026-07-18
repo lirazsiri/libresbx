@@ -6,12 +6,9 @@ from pathlib import Path
 import pytest
 
 from libresbx.environment_templates import (
-    ExecutionProfile,
-    ProfileEnvironment,
     ResolvedTemplate,
     TemplateCopy,
     TemplateRun,
-    effective_profiles,
     resolve_template,
     template_exists,
 )
@@ -126,17 +123,22 @@ def test_from_is_optional_but_may_appear_only_once(tmp_path):
 @pytest.mark.parametrize(
     "image",
     [
-        "ubuntu:latest",
         "ubuntu@sha256:",
         "ubuntu@sha256:" + "a" * 63,
         "ubuntu@sha512:" + "a" * 64,
     ],
 )
-def test_from_requires_a_complete_sha256_pin(tmp_path, image):
+def test_from_rejects_incomplete_or_unsupported_digests(tmp_path, image):
     template = write_template(tmp_path / "unpinned", f"FROM {image}\n")
 
-    with pytest.raises(InfrastructureFailure, match="pinned.*@sha256"):
+    with pytest.raises(InfrastructureFailure, match="complete @sha256"):
         resolve(template)
+
+
+def test_from_accepts_an_image_tag(tmp_path):
+    template = write_template(tmp_path / "tagged", "FROM ubuntu:latest\n")
+
+    assert resolve(template).image == "ubuntu:latest"
 
 
 def test_simple_selector_uses_injected_xdg_config_home(tmp_path):
@@ -516,49 +518,38 @@ def test_run_semantic_digest_ignores_indentation_and_separator_only(tmp_path):
     assert resolve(first).digest != resolve(changed).digest
 
 
-def test_profiles_overlay_builtins_and_normalize_environment(tmp_path):
+def test_environment_and_entrypoint_are_normalized(tmp_path):
     template = write_template(
-        tmp_path / "profiles",
-        'PROFILE codex ["/usr/local/bin/codex", "exec", "--json"]\n'
-        'PROFILE_ENV codex EMPTY=\n'
-        'PROFILE diagnostics ["/usr/local/bin/diagnose", "--compact"]\n'
-        'PROFILE_ENV diagnostics "MODE=quick check"\n',
+        tmp_path / "tooling",
+        'ENV EMPTY=\n'
+        'ENV "MODE=quick check"\n'
+        'ENTRYPOINT ["/usr/local/bin/codex", "exec", "--json"]\n',
     )
 
     result = resolve(template)
-    profiles = {item.name: item for item in effective_profiles(result)}
-
-    assert profiles["codex"] == ExecutionProfile(
-        "codex",
-        ("/usr/local/bin/codex", "exec", "--json"),
-        (ProfileEnvironment("EMPTY", "", 2),),
-        1,
-    )
-    assert profiles["claude"].argv == ("claude",)
-    assert profiles["diagnostics"].environment == (
-        ProfileEnvironment("MODE", "quick check", 4),
+    assert result.environment == (("EMPTY", ""), ("MODE", "quick check"))
+    assert result.entrypoint == (
+        "/usr/local/bin/codex",
+        "exec",
+        "--json",
     )
 
 
 @pytest.mark.parametrize(
     ("contents", "message"),
     [
-        ('PROFILE Bad ["echo"]\n', "profile name"),
-        ('PROFILE tool []\n', "nonempty JSON array"),
-        ('PROFILE tool ["echo", 1]\n', "nonempty JSON array"),
-        ('PROFILE tool ["echo"] trailing\n', "invalid JSON"),
-        ('PROFILE tool ["echo"]\nPROFILE tool ["other"]\n', "at most once"),
-        ('PROFILE_ENV later KEY=value\nPROFILE later ["echo"]\n', "forward profile"),
-        ('PROFILE tool ["echo"]\nPROFILE_ENV tool 1BAD=value\n', "invalid environment name"),
-        (
-            'PROFILE tool ["echo"]\nPROFILE_ENV tool KEY=one\n'
-            'PROFILE_ENV tool KEY=two\n',
-            "duplicates",
-        ),
+        ('ENTRYPOINT []\n', "nonempty JSON array"),
+        ('ENTRYPOINT ["echo", 1]\n', "nonempty JSON array"),
+        ('ENTRYPOINT ["echo"] trailing\n', "invalid JSON"),
+        ('ENTRYPOINT ["echo"]\nENTRYPOINT ["other"]\n', "at most once"),
+        ('ENV 1BAD=value\n', "invalid environment name"),
+        ('ENV KEY=one\nENV KEY=two\n', "duplicates"),
     ],
 )
-def test_profile_validation_is_source_located(tmp_path, contents, message):
-    template = write_template(tmp_path / "bad-profile", contents)
+def test_environment_and_entrypoint_validation_is_source_located(
+    tmp_path, contents, message
+):
+    template = write_template(tmp_path / "bad-template", contents)
 
     with pytest.raises(InfrastructureFailure, match=message) as caught:
         resolve(template)
@@ -566,20 +557,20 @@ def test_profile_validation_is_source_located(tmp_path, contents, message):
     assert str(template) in caught.value.message
 
 
-def test_profile_environment_value_is_hashed_but_never_echoed_in_errors(tmp_path):
+def test_environment_value_is_hashed_but_never_echoed_in_errors(tmp_path):
     template = write_template(
-        tmp_path / "profile-secret",
-        'PROFILE_ENV codex TOKEN=literal-secret\n',
+        tmp_path / "environment-secret",
+        'ENV TOKEN=literal-secret\n',
     )
     first = resolve(template)
-    template.write_text('PROFILE_ENV codex TOKEN=other-secret\n')
+    template.write_text('ENV TOKEN=other-secret\n')
     second = resolve(template)
 
     assert first.digest != second.digest
 
     template.write_text(
-        'PROFILE_ENV codex TOKEN=literal-secret\n'
-        'PROFILE_ENV codex TOKEN=other-secret\n'
+        'ENV TOKEN=literal-secret\n'
+        'ENV TOKEN=other-secret\n'
     )
     with pytest.raises(InfrastructureFailure) as caught:
         resolve(template)

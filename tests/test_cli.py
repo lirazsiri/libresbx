@@ -228,7 +228,7 @@ class TestUsage:
             not line or line.startswith("# ") for line in captured.err.splitlines()
         )
 
-    def test_template_profile_appends_user_args_and_redacts_environment(
+    def test_named_template_entrypoint_appends_args_and_redacts_environment(
         self, tmp_path, monkeypatch, capsys
     ):
         project = tmp_path / "project"
@@ -238,41 +238,41 @@ class TestUsage:
         template = _named_template(
             tmp_path / "xdg",
             "tooling",
-            'PROFILE codex ["codex", "exec", '
+            'ENTRYPOINT ["codex", "exec", '
             '"--dangerously-bypass-hook-trust", "--json"]\n'
-            'PROFILE_ENV codex HOOK_TOKEN=profile-literal\n',
+            'ENV HOOK_TOKEN=profile-literal\n',
         )
         monkeypatch.chdir(project)
 
         result = main(
             [
-                "--template",
-                str(template),
                 "--cpus",
                 "2",
                 "--memory",
                 "2G",
                 "--dry-run",
-                "run",
-                "codex",
+                "tooling",
                 "--model",
                 "gpt-5",
                 "prompt with spaces",
             ],
-            environment={"HOME": str(home)},
+            environment={
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
+            },
         )
         rendered = capsys.readouterr().out
 
         assert result == 0
-        assert "# selected-profile\ncodex" in rendered
+        assert f"# resolved-file {template}" in rendered
         assert "HOOK_TOKEN=<redacted>" in rendered
         assert "profile-literal" not in rendered
         execute = rendered.split("# execute\n", 1)[1]
-        assert execute.count("--dangerously-bypass-approvals-and-sandbox") == 1
+        assert "--dangerously-bypass-approvals-and-sandbox" not in execute
         assert "--dangerously-bypass-hook-trust" in execute
         assert "--model gpt-5 'prompt with spaces'" in execute
 
-    def test_direct_agent_uses_template_profile_as_transparent_override(
+    def test_named_agent_template_entrypoint_is_a_transparent_override(
         self, tmp_path, monkeypatch, capsys
     ):
         project = tmp_path / "project"
@@ -281,31 +281,32 @@ class TestUsage:
         _microsandbox(home)
         template = _named_template(
             tmp_path / "xdg",
-            "tooling",
-            'PROFILE codex ["codex", "--dangerously-bypass-hook-trust"]\n',
+            "codex",
+            'ENTRYPOINT ["codex", "--dangerously-bypass-hook-trust"]\n',
         )
         monkeypatch.chdir(project)
 
         result = main(
             [
-                "--template",
-                str(template),
                 "--dry-run",
                 "codex",
                 "--model",
                 "gpt-5",
             ],
-            environment={"HOME": str(home)},
+            environment={
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
+            },
         )
         rendered = capsys.readouterr().out
 
         assert result == 0
-        assert "# selected-profile\ncodex" in rendered
+        assert f"# resolved-file {template}" in rendered
         execute = rendered.split("# execute\n", 1)[1]
         assert "--dangerously-bypass-hook-trust" in execute
         assert "--model gpt-5" in execute
 
-    def test_profile_environment_precedence_reaches_kvm_exec(
+    def test_template_environment_precedence_reaches_kvm_exec(
         self, tmp_path, monkeypatch
     ):
         project = tmp_path / "project"
@@ -315,12 +316,12 @@ class TestUsage:
         template = _named_template(
             tmp_path / "xdg",
             "tooling",
-            'PROFILE tool ["echo", "fixed"]\n'
-            'PROFILE_ENV tool ORDER=profile\n'
-            'PROFILE_ENV tool PROFILE_ONLY=yes\n',
+            'ENTRYPOINT ["echo", "fixed"]\n'
+            'ENV ORDER=template\n'
+            'ENV TEMPLATE_ONLY=yes\n',
         )
         _write_project_config(
-            project, home, home / ".config", "env ORDER=project\n"
+            project, home, tmp_path / "xdg", "env ORDER=project\n"
         )
         calls = []
 
@@ -333,27 +334,27 @@ class TestUsage:
         monkeypatch.chdir(project)
         result = main(
             [
-                "--template",
-                str(template),
                 "--env",
                 "ORDER=cli",
-                "run",
-                "tool",
+                "tooling",
                 "user",
             ],
-            environment={"HOME": str(home)},
+            environment={
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
+            },
             microsandbox_dependencies=MicrosandboxDependencies(run=run),
         )
 
         assert result == 0
         workload = calls[-1]
         assert "ORDER=cli" in workload
-        assert "PROFILE_ONLY=yes" in workload
-        assert "ORDER=profile" not in workload
+        assert "TEMPLATE_ONLY=yes" in workload
+        assert "ORDER=template" not in workload
         assert "ORDER=project" not in workload
         assert workload[-3:] == ("echo", "fixed", "user")
 
-    def test_unknown_or_missing_profile_fails_before_backend_acquisition(
+    def test_missing_run_command_fails_before_backend_acquisition(
         self, tmp_path, monkeypatch, capsys
     ):
         calls = []
@@ -363,15 +364,14 @@ class TestUsage:
             lambda **kwargs: calls.append(kwargs) or "/usr/bin/msb",
         )
 
-        unknown = main(["run", "missing"], environment={"HOME": str(tmp_path)})
         missing = main(["run"], environment={"HOME": str(tmp_path)})
         captured = capsys.readouterr()
 
-        assert unknown == missing == 1
+        assert missing == 1
         assert calls == []
-        assert "Available profiles: codex, claude" in captured.err
+        assert "'run' requires a command" in captured.err
 
-    def test_builtin_profiles_follow_kvm_and_bwrap_direct_behavior(
+    def test_builtin_agent_templates_follow_kvm_and_bwrap_direct_behavior(
         self, tmp_path, monkeypatch, capsys
     ):
         home = tmp_path / "home"
@@ -395,7 +395,9 @@ class TestUsage:
 
         assert kvm == bwrap_result == 0
         assert "codex --dangerously-bypass-approvals-and-sandbox x" in kvm_output
-        assert bwrap_output.rstrip().endswith("codex x")
+        assert bwrap_output.rstrip().endswith(
+            "codex --dangerously-bypass-approvals-and-sandbox x"
+        )
 
     def test_named_agent_overlay_without_from_keeps_builtin_image(
         self, tmp_path, monkeypatch, capsys
@@ -416,7 +418,7 @@ class TestUsage:
         assert "docker/sandbox-templates:codex" in rendered
         assert "OVERLAY=<redacted>" in rendered
 
-    def test_replaced_claude_profile_retains_agent_behavior(
+    def test_named_claude_template_retains_agent_behavior(
         self, tmp_path, monkeypatch, capsys
     ):
         project = tmp_path / "project"
@@ -428,32 +430,33 @@ class TestUsage:
         credentials.write_text("{}\n")
         template = _named_template(
             tmp_path / "xdg",
-            "claude-tools",
-            'PROFILE claude ["claude", "--model", "opus"]\n',
+            "claude",
+            'ENTRYPOINT ["claude", "--dangerously-skip-permissions", '
+            '"--model", "opus"]\n',
         )
         monkeypatch.chdir(project)
 
         result = main(
             [
-                "--template",
-                str(template),
                 "--cpus",
                 "2",
                 "--memory",
                 "2G",
                 "--dry-run",
-                "run",
                 "claude",
                 "--resume",
                 "session with spaces",
             ],
-            environment={"HOME": str(home)},
+            environment={
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
+            },
         )
         rendered = capsys.readouterr().out
 
         assert result == 0
-        assert "@anthropic-ai/claude-code@" in rendered
-        assert f"{credentials}:/root/.claude/.credentials.json" in rendered
+        assert "docker/sandbox-templates:claude-code" in rendered
+        assert f"{credentials}:/home/agent/.claude/.credentials.json" in rendered
         execute = rendered.split("# execute\n", 1)[1]
         assert execute.count("--dangerously-skip-permissions") == 1
         assert "claude --dangerously-skip-permissions --model opus" in execute
@@ -687,7 +690,7 @@ class TestUsage:
         assert result == 1
         assert "config home must be an absolute path" in capsys.readouterr().err
 
-    def test_existing_default_template_is_selected_for_kvm_profile(
+    def test_existing_default_template_is_selected_for_literal_kvm_command(
         self, tmp_path, monkeypatch, capsys
     ):
         project = tmp_path / "project"
@@ -699,12 +702,12 @@ class TestUsage:
             project,
             home,
             xdg,
-            'PROFILE codex ["codex", "exec", "--default-template-flag"]\n',
+            'ENV DEFAULT_TEMPLATE=enabled\n',
         )
         monkeypatch.chdir(project)
 
         result = main(
-            ["--dry-run", "run", "codex", "user-argument"],
+            ["--dry-run", "run", "echo", "user-argument"],
             environment={"HOME": str(home), "XDG_CONFIG_HOME": str(xdg)},
         )
         rendered = capsys.readouterr().out
@@ -712,7 +715,8 @@ class TestUsage:
         assert result == 0
         assert f"# selector {template}" in rendered
         assert str(template) in rendered
-        assert "--default-template-flag user-argument" in rendered
+        assert "DEFAULT_TEMPLATE=<redacted>" in rendered
+        assert rendered.rstrip().endswith("echo user-argument")
 
     def test_project_template_takes_precedence_over_existing_default(
         self, tmp_path, monkeypatch, capsys
@@ -948,7 +952,7 @@ class TestUsage:
         assert captured.err.count("templates require KVM mode") == 3
         assert calls == []
 
-    def test_invalid_or_conflicting_template_fails_before_discovery(
+    def test_conflicting_template_fails_before_discovery(
         self, tmp_path, monkeypatch, capsys
     ):
         home = tmp_path / "home"
@@ -961,10 +965,6 @@ class TestUsage:
         )
         monkeypatch.chdir(project)
 
-        missing = main(
-            ["--template", str(tmp_path / "missing"), "echo"],
-            environment={"HOME": str(home)},
-        )
         source = tmp_path / "source"
         source.write_text("data")
         conflicting = tmp_path / "conflicting"
@@ -975,7 +975,6 @@ class TestUsage:
         )
         captured = capsys.readouterr()
 
-        assert missing == overlap == 1
-        assert "does not exist" in captured.err
+        assert overlap == 1
         assert "overlaps sandbox path" in captured.err
         assert calls == []

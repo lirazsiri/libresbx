@@ -190,15 +190,13 @@ print((wheel_dir / name).resolve())
         assert provider_log.read_text().splitlines() == calls_after_lifecycle
         unknown_previews[entry_point] = preview.stdout
 
-        for profile, package, yolo in (
+        for template_name, yolo in (
             (
                 "codex",
-                "@openai/codex@0.144.5",
                 "--dangerously-bypass-approvals-and-sandbox",
             ),
             (
                 "claude",
-                "@anthropic-ai/claude-code@2.1.211",
                 "--dangerously-skip-permissions",
             ),
         ):
@@ -211,17 +209,21 @@ print((wheel_dir / name).resolve())
                     "2G",
                     "--dry-run",
                     "run",
-                    profile,
+                    template_name,
                     "argument with spaces",
                 ],
                 cwd=smoke_cwd,
                 env=smoke_env,
             )
-            assert f"# selected-profile\n{profile}" in profile_preview.stdout
-            assert package in profile_preview.stdout
+            assert "# environment-template" in profile_preview.stdout
+            assert "# resolved-file '<builtin>'" in profile_preview.stdout
             execute_line = profile_preview.stdout.split("# execute\n", 1)[1]
             execute_argv = shlex.split(execute_line)
-            assert execute_argv[-3:] == [profile, yolo, "argument with spaces"]
+            assert execute_argv[-3:] == [
+                template_name,
+                yolo,
+                "argument with spaces",
+            ]
             assert provider_log.read_text().splitlines() == calls_after_lifecycle
 
     assert lifecycle_outputs["libresbx"] == lifecycle_outputs["sbx"]
@@ -239,8 +241,8 @@ print((wheel_dir / name).resolve())
     template.write_text(
         f'FROM {image}\nCOPY "{copy_source}" "{destination}"\n'
         "RUN printf '%s\\n' packaged > /tmp/packaged\n"
-        'PROFILE packaged ["true", "--fixed"]\n'
-        "PROFILE_ENV packaged PACKAGE_TOKEN=literal-package-secret\n"
+        'ENTRYPOINT ["true", "--fixed"]\n'
+        "ENV PACKAGE_TOKEN=literal-package-secret\n"
     )
     smoke_env["XDG_CONFIG_HOME"] = str(xdg)
     resolved = _run(
@@ -270,11 +272,8 @@ print((wheel_dir / name).resolve())
         preview = _run(
             [
                 str(environment / "bin" / entry_point),
-                "--template",
-                "packaged-tools",
                 "--dry-run",
-                "run",
-                "packaged",
+                "packaged-tools",
                 "argument with spaces",
             ],
             cwd=smoke_cwd,
@@ -311,11 +310,10 @@ print((wheel_dir / name).resolve())
         assert "--copy-dir" not in create_argv
         assert create_argv[-1] == image
         assert "RUN 'printf" in preview.stdout
-        assert "# execution-profiles" in preview.stdout
-        assert "PROFILE packaged" in preview.stdout
-        assert "PACKAGE_TOKEN=<redacted>" in preview.stdout
+        assert "# environment-template" in preview.stdout
+        assert "# entrypoint" in preview.stdout
+        assert "ENV PACKAGE_TOKEN '<redacted>'" in preview.stdout
         assert "literal-package-secret" not in preview.stdout
-        assert "# selected-profile\npackaged" in preview.stdout
         assert "# prepare-if-needed 3" in preview.stdout
         assert "# mark-template-ready" in preview.stdout
         execute_line = preview.stdout.split("# execute\n", 1)[1].splitlines()[0]
