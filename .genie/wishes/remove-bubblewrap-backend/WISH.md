@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | APPROVED |
+| **Status** | DRAFT |
 | **Slug** | `remove-bubblewrap-backend` |
 | **Date** | 2026-07-18 |
 | **Author** | Codex + user |
@@ -36,8 +36,8 @@ isolation backend.
   tests so the supported runtime is unambiguously Microsandbox/KVM.
 - Preserve Microsandbox executable discovery and provider-error surfacing,
   dry-run acquisition safety, command exit/signal behavior, configuration
-  precedence, templates, mounts, lifecycle commands, and the Git-return safety
-  contract.
+  precedence, templates, mounts, and lifecycle commands present at execution
+  base `2d3ae83`.
 
 ### OUT
 
@@ -59,7 +59,7 @@ isolation backend.
 | 3 | Delete `bwrap` selection syntax instead of deprecating it indefinitely | The project is pre-1.0, the user explicitly chose removal, and retaining dead syntax preserves the conceptual cost. |
 | 4 | Retain `kvm` as an accepted config assertion, not a selector | The user authorized Bubblewrap removal; existing explicit KVM configuration is harmless and need not break. |
 | 5 | Delete the proven Bubblewrap-only dependency closure | `runner` is the sole production consumer of `preparation`, `projections`, and the Claude projection producer; conditional retention would leave dead architecture. |
-| 6 | Execute after Git-return integration | Both changes touch CLI, configuration, documentation, architecture tests, and Microsandbox contracts; rebasing onto updated `main` avoids validating obsolete behavior. |
+| 6 | Implement in parallel from base `2d3ae83` | The user explicitly chose parallel progress. Keep the removal isolated and validated against this committed mainline base; resolve overlap only during later integration after Git-return lands. |
 
 ## Simplicity Case
 
@@ -77,7 +77,7 @@ isolation backend.
 
 ## Dependencies
 
-**depends-on:** kvm-host-mediated-git-return
+**depends-on:** none
 **blocks:** none
 
 ## Success Criteria
@@ -93,10 +93,11 @@ isolation backend.
   launch the requested command directly on the host.
 - [ ] Public help, README, manual, configuration docs, and package smoke tests
   describe one KVM backend consistently.
-- [ ] The complete automated suite and offline built-wheel smoke tests pass after
-  rebasing onto the shipped Git-return work; wheel metadata, both installed
-  entry-point help outputs, and installed manuals consistently describe KVM as
-  the sole runtime.
+- [ ] The complete automated suite and offline built-wheel smoke tests pass on
+  the isolated removal branch; wheel metadata, both installed entry-point help
+  outputs, and installed manuals consistently describe KVM as the sole runtime.
+- [ ] Later integration onto Git-return is explicitly deferred: no claim of
+  compatibility with that unmerged branch is made by this execution group.
 
 ## Execution Strategy
 
@@ -104,7 +105,7 @@ isolation backend.
 
 | Group | Agent | Complexity | Model | Description |
 |-------|-------|------------|-------|-------------|
-| 1 | engineer | 3 — cross-cutting public-contract deletion, current branch overlap, and final integration validation | `engineer-standard` / high | Delete Bubblewrap coherently, simplify the surviving KVM path, update all contracts, and run the full gate. |
+| 1 | engineer | 3 — cross-cutting public-contract deletion, current branch overlap, and branch-local full validation | `engineer-standard` / high | Delete Bubblewrap coherently, simplify the surviving KVM path, update all contracts, and run the branch-local full gate. |
 
 Complexity scoring rubric: score each group independently and record the total plus a short rationale in **Complexity**. Add:
 
@@ -132,9 +133,10 @@ Microsandbox/KVM execution path.
    architecture rules, and runtime orchestration.
 2. Update documentation and tests, retaining focused removal contracts and
    proving missing KVM prerequisites cannot execute the workload on the host.
-3. After `kvm-host-mediated-git-return` is integrated, rebase onto updated
-   `main`, resolve only removal-related conflicts, and validate source, package,
-   docs, and real-test skip behavior from the resulting tree.
+3. Validate source, package, docs, CI, and real-test skip behavior on the
+   isolated branch rebased to execution base `2d3ae83`. Preserve a clean commit
+   for later rebase and conflict resolution; do not merge the sibling Git-return
+   branch here.
 
 **Acceptance Criteria:**
 - [ ] `bwrap_backend.py`, `runner.py`, `preparation.py`, `projections.py`, and
@@ -145,7 +147,8 @@ Microsandbox/KVM execution path.
   fail before provider activity, and `bwrap`/`ptrace` config directives fail
   rather than being ignored.
 - [ ] Microsandbox dry-run, execution, lifecycle, templates, configuration,
-  mounts, credentials, and Git-return behavior retain their tests and pass.
+  mounts, and credentials present at execution base `2d3ae83` retain their tests
+  and pass.
 - [ ] README, manual, wheel metadata, and both installed entry-point help outputs
   positively identify Microsandbox/KVM as the sole runtime and contain no claim
   that Bubblewrap or `--no-kvm` is supported.
@@ -156,7 +159,7 @@ if rg -n -i -- 'bubblewrap|bwrap|--no-kvm|--ptrace|--no-ptrace' src/libresbx REA
 PYTHONPATH="$PWD/src" python3 -m pytest tests/ -q -ra
 ```
 
-**depends-on:** kvm-host-mediated-git-return
+**depends-on:** none
 
 ---
 
@@ -179,6 +182,9 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 - [ ] The offline wheel contains no deleted backend/orchestration modules; its
   metadata and both installed entry-point help outputs are KVM-only, and the
   installed manual matches the source manual.
+- [ ] The wish is not marked `SHIPPED` from branch-local validation alone;
+  later integration must preserve the Git-return safety contract, resolve the
+  known overlapping files, and rerun affected and full checks.
 
 ---
 
@@ -186,7 +192,7 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 | Risk | Severity | Mitigation |
 |------|----------|------------|
-| Git-return changes overlap the same public surface | High | Depend on its shipped result, rebase before implementation validation, and rerun the full suite. |
+| Git-return changes overlap the same public surface | High | User explicitly accepted parallel implementation; keep a clean isolated commit and defer rebase/conflict resolution plus full revalidation to integration. |
 | Existing pre-1.0 users rely on `--no-kvm` | Medium | Record the breaking removal in this wish and commit history; old spellings fail deterministically instead of selecting a weaker backend. |
 | Shared code is mistaken for Bubblewrap-only code | Medium | Trace imports from the KVM entry path and delete only modules with no surviving consumer. |
 | Test environments lack `/dev/kvm` | Low | Keep deterministic fake-provider coverage and explicit real-test skips; do not retain a production backend for test convenience. |
@@ -215,6 +221,13 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
 - **Severity-tagged gaps:** none.
 - **Verdict:** **SHIP** — approved for execution after
   `kvm-host-mediated-git-return` is integrated into `main`.
+
+### User sequencing amendment — 2026-07-18
+
+- The user explicitly directed implementation to start in parallel and accepted
+  that Git-return overlap will be resolved later.
+- This changes the dependency DAG and invalidates the preceding plan approval.
+- Status returned to `DRAFT` pending a fresh plan review of the parallel lane.
 
 ---
 
