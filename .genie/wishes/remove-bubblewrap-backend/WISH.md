@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | APPROVED |
+| **Status** | IN_PROGRESS |
 | **Slug** | `remove-bubblewrap-backend` |
 | **Date** | 2026-07-18 |
 | **Author** | Codex + user |

@@ -10,7 +10,7 @@
 
 ## Ready
 
-- [Remove the Bubblewrap backend](wishes/remove-bubblewrap-backend/WISH.md) — APPROVED KVM-only simplification for isolated parallel implementation; later Git-return integration is deferred.
+- [Remove the Bubblewrap backend](wishes/remove-bubblewrap-backend/WISH.md) — IN_PROGRESS KVM-only simplification in an isolated parallel lane; later Git-return integration is deferred.
 
 ## Poured
 
