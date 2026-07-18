@@ -1053,9 +1053,12 @@ class MicrosandboxSession:
         else:
             inspected = self._inspect()
             self._validate_owned_identity(inspected, operation="reuse")
+            if self.plan.masks:
+                self._validate_mask_mounts(inspected)
             if self._workspace_hooks is not None:
                 self._workspace_hooks.validate_reuse(self._runtime_labels(inspected))
             status = inspected.get("status")
+            started_for_readiness = False
             if status == "Stopped":
                 self._report(
                     f"Starting persistent Microsandbox '{self.plan.sandbox_name}'."
@@ -1064,10 +1067,32 @@ class MicrosandboxSession:
                     (self.executable, "start", "--quiet", self.plan.sandbox_name),
                     "start sandbox",
                 )
+                started_for_readiness = True
             elif status != "Running":
                 raise _failure(
                     f"Microsandbox '{self.plan.sandbox_name}' is {status!r}, not running."
                 )
+            if self.plan.masks:
+                try:
+                    self._validate_mask_readiness()
+                except InfrastructureFailure as primary:
+                    if started_for_readiness:
+                        try:
+                            self._checked(
+                                (
+                                    self.executable,
+                                    "stop",
+                                    "--quiet",
+                                    self.plan.sandbox_name,
+                                ),
+                                "restore stopped sandbox after mask readiness failure",
+                            )
+                        except InfrastructureFailure as restoration:
+                            raise _failure(
+                                f"{primary.message}\nState restoration also failed: "
+                                f"{restoration.message}"
+                            ) from primary
+                    raise
             action = "Reconnected to"
 
         if self.plan.readiness_path is not None and record is not None:
@@ -1135,6 +1160,9 @@ class MicrosandboxSession:
                 ),
             )
             created = True
+            if self.plan.masks:
+                self._validate_mask_mounts(self._inspect())
+                self._validate_mask_readiness()
             if self._workspace_hooks is not None:
                 self._workspace_hooks.validate_created(self._execute_workspace_probe)
         except BaseException as primary:
@@ -1161,6 +1189,87 @@ class MicrosandboxSession:
                     f"{primary}\nCleanup also failed: {cleanup_error.message}"
                 ) from primary
             raise
+
+    def _validate_mask_mounts(self, inspected: Mapping[str, object]) -> None:
+        """Require every planned mask in the runtime's active mount table."""
+
+        active_config = inspected.get("active_config")
+        mounts = (
+            active_config.get("mounts")
+            if isinstance(active_config, dict)
+            else None
+        )
+        if not isinstance(mounts, list):
+            raise _failure(
+                "Microsandbox live-mask compatibility check returned no mount table."
+            )
+        for mask in self.plan.masks:
+            destinations = [
+                item
+                for item in mounts
+                if isinstance(item, dict)
+                and item.get("guest") == mask.destination
+            ]
+            if len(destinations) != 1:
+                raise _failure(
+                    "Microsandbox did not realize exactly one mount at required "
+                    f"read-only {mask.kind.value} mask destination "
+                    f"{mask.destination}."
+                )
+            mounted = destinations[0]
+            options = mounted.get("options")
+            if (
+                mounted.get("type") != "Bind"
+                or mounted.get("host") != mask.source
+                or mounted.get("guest") != mask.destination
+                or not isinstance(options, dict)
+                or options.get("readonly") is not True
+            ):
+                raise _failure(
+                    "Microsandbox did not realize the required read-only "
+                    f"{mask.kind.value} mask at {mask.destination}."
+                )
+
+    def _validate_mask_readiness(self) -> None:
+        """Retry only a harmless probe before a masked live workload."""
+
+        diagnostics = "Microsandbox readiness probe did not run"
+        for _attempt in range(3):
+            try:
+                completed = self._run(
+                    (
+                        self.executable,
+                        "exec",
+                        "--quiet",
+                        "--stream",
+                        "--timeout",
+                        "5s",
+                        "--workdir",
+                        self.plan.cwd,
+                        self.plan.sandbox_name,
+                        "--",
+                        "/bin/sh",
+                        "-c",
+                        "true",
+                    ),
+                    env=self._environment,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                diagnostics = str(error)
+                continue
+            if completed.returncode == 0:
+                return
+            diagnostics = (
+                completed.stderr or completed.stdout or f"status {completed.returncode}"
+            ).strip()
+        raise _failure(
+            "Microsandbox live-mask readiness check failed before workload: "
+            f"{diagnostics}"
+        )
 
     def _execute_workspace_probe(
         self, arguments: Sequence[str], operation: str

@@ -421,7 +421,13 @@ def discard_generation(state: GenerationState, layout: StateLayout) -> None:
     _validate_state_directory_chain(layout, state.directory)
     if os.path.basename(state.directory) != state.manifest.generation:
         raise GitWorkspaceError("refusing cleanup of a mismatched private generation")
+    if os.listdir(expected_parent) != [state.manifest.generation]:
+        raise GitWorkspaceError(
+            "refusing cleanup of a private identity with unexpected entries"
+        )
     shutil.rmtree(state.directory)
+    os.rmdir(expected_parent)
+    _fsync_directory(layout.sandboxes)
 
 
 def recover_stale_generation(
@@ -1446,7 +1452,7 @@ def _run_bounded_command(
 
 
 def _sanitized_git_environment() -> dict[str, str]:
-    return {
+    environment = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "HOME": os.environ.get("HOME", "/nonexistent"),
         "LC_ALL": "C",
@@ -1456,6 +1462,13 @@ def _sanitized_git_environment() -> dict[str, str]:
         "GIT_TERMINAL_PROMPT": "0",
         "GIT_PROTOCOL_FROM_USER": "1",
     }
+    msb_home = os.environ.get("MSB_HOME")
+    if msb_home:
+        # The fixed msb executable and its state root jointly identify the
+        # running Microsandbox instance.  Dropping a configured state root
+        # makes the remote helper address a different instance.
+        environment["MSB_HOME"] = msb_home
+    return environment
 
 
 def _object_is_commit(

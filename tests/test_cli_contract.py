@@ -3,6 +3,7 @@
 import os
 import json
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -48,7 +49,11 @@ def _microsandbox_dependencies(run):
 def _preview_live_policy(monkeypatch):
     monkeypatch.setattr(
         "libresbx.cli.plan_workspace",
-        lambda cwd, **kwargs: real_plan_workspace(cwd, preview=True),
+        lambda cwd, **kwargs: replace(
+            real_plan_workspace(cwd, preview=True),
+            masks=(),
+            live_mask_error=None,
+        ),
     )
 
 
@@ -783,6 +788,139 @@ def test_managed_run_post_sync_obeys_the_same_exit_precedence(
         )
     else:
         assert "no landing repository retained" in captured.out
+
+
+@pytest.mark.parametrize(
+    ("guest_failure", "diagnostic"),
+    [
+        ("missing-git", "probe guest Git object format failed: git not found"),
+        (
+            "missing-upload-pack",
+            "probe guest git-upload-pack failed: git-upload-pack not found",
+        ),
+        (
+            "nonexecutable-upload-pack",
+            "probe guest git-upload-pack failed: git-upload-pack is not executable",
+        ),
+        (
+            "object-format",
+            "guest Git object format does not match the immutable seed",
+        ),
+    ],
+)
+def test_new_private_sandbox_rejects_incompatible_guest_git_and_cleans_up(
+    tmp_path, monkeypatch, capsys, guest_failure, diagnostic
+):
+    project = tmp_path / "project"
+    project.mkdir()
+    subprocess.run(("git", "init", "-q", "-b", "main", str(project)), check=True)
+    (project / "tracked").write_text("seed\n")
+    subprocess.run(("git", "-C", str(project), "add", "tracked"), check=True)
+    subprocess.run(
+        (
+            "git",
+            "-C",
+            str(project),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "seed",
+        ),
+        check=True,
+    )
+    policy = real_plan_workspace(str(project))
+    assert policy.repository is not None
+
+    home = tmp_path / "home"
+    local = home / ".local"
+    (local / "bin").mkdir(parents=True)
+    home.chmod(0o700)
+    local.chmod(0o700)
+    _executable(local / "bin" / "msb")
+    state_home = tmp_path / "state"
+    state_home.mkdir(mode=0o700)
+
+    present = False
+    sandbox_name = ""
+    labels = {}
+    workload_calls = []
+    removal_calls = []
+
+    def run(argv, **kwargs):
+        nonlocal present, sandbox_name, labels
+        argv = tuple(argv)
+        operation = argv[1]
+        if operation == "list":
+            records = [{"name": sandbox_name}] if present else []
+            return subprocess.CompletedProcess(argv, 0, json.dumps(records), "")
+        if operation == "create":
+            present = True
+            sandbox_name = argv[argv.index("--name") + 1]
+            labels = {
+                value.split("=", 1)[0]: value.split("=", 1)[1]
+                for index, value in enumerate(argv)
+                if index > 0 and argv[index - 1] == "--label"
+            }
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if operation == "inspect":
+            document = {
+                "status": "Running",
+                "active_config": {"labels": labels},
+            }
+            return subprocess.CompletedProcess(argv, 0, json.dumps(document), "")
+        if operation == "exec":
+            command = argv[argv.index("--") + 1 :]
+            if "--show-object-format=storage" in command:
+                if guest_failure == "missing-git":
+                    return subprocess.CompletedProcess(argv, 127, "", "git not found\n")
+                guest_format = (
+                    "sha256"
+                    if guest_failure == "object-format"
+                    else policy.repository.object_format
+                )
+                return subprocess.CompletedProcess(argv, 0, guest_format + "\n", "")
+            if command[:2] == ("/usr/bin/test", "-x"):
+                if guest_failure == "missing-upload-pack":
+                    return subprocess.CompletedProcess(
+                        argv, 1, "", "git-upload-pack not found\n"
+                    )
+                if guest_failure == "nonexecutable-upload-pack":
+                    return subprocess.CompletedProcess(
+                        argv, 1, "", "git-upload-pack is not executable\n"
+                    )
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            workload_calls.append(command)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if operation == "rm":
+            present = False
+            removal_calls.append(argv)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        raise AssertionError(f"unexpected provider call: {argv}")
+
+    monkeypatch.chdir(project)
+    result = main(
+        ["/bin/true"],
+        environment={
+            "HOME": str(home),
+            "XDG_STATE_HOME": str(state_home),
+            "PATH": "/usr/bin:/bin",
+        },
+        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    assert result == 1
+    assert workload_calls == []
+    assert len(removal_calls) == 1
+    assert not present
+    active_root = state_home / "libresbx" / "sandboxes"
+    assert not active_root.exists() or not any(active_root.iterdir())
+    error = capsys.readouterr().err
+    assert "Private Git copy validation failed" in error
+    assert diagnostic in error
+    assert "Use --live-workspace only after reviewing the risk" in error
 
 
 def test_compatibility_version_preserves_nonzero_provider_exit(tmp_path):

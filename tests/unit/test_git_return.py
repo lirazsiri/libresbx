@@ -443,6 +443,7 @@ def test_stale_generation_recovery_requires_absent_runtime_labels(tmp_path):
         runtime_labels=(),
     )
     assert not Path(state.directory).exists()
+    assert not Path(state.directory).parent.exists()
 
 
 @pytest.mark.parametrize("operation", ["load", "recover", "discard"])
@@ -643,6 +644,24 @@ def test_host_git_subprocess_receives_resource_bounds_and_private_umask():
         "open": [64, 64],
         "umask": 0o077,
     }
+
+
+def test_sanitized_git_environment_preserves_only_the_microsandbox_state_selector(
+    monkeypatch,
+):
+    import libresbx.git_return as git_return
+
+    monkeypatch.setenv("MSB_HOME", "/private/msb-state")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "protocol.ext.allow")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "always")
+
+    environment = git_return._sanitized_git_environment()
+
+    assert environment["MSB_HOME"] == "/private/msb-state"
+    assert "GIT_CONFIG_COUNT" not in environment
+    assert "GIT_CONFIG_KEY_0" not in environment
+    assert "GIT_CONFIG_VALUE_0" not in environment
 
 
 def test_host_git_idle_detection_allows_quiet_cpu_activity():

@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -39,7 +40,11 @@ def _preview_live_policy(monkeypatch):
 
     monkeypatch.setattr(
         "libresbx.cli.plan_workspace",
-        lambda cwd, **kwargs: real_plan_workspace(cwd, preview=True),
+        lambda cwd, **kwargs: replace(
+            real_plan_workspace(cwd, preview=True),
+            masks=(),
+            live_mask_error=None,
+        ),
     )
 
 

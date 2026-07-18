@@ -534,6 +534,341 @@ def test_failed_new_sandbox_removal_preserves_host_workspace_state(tmp_path):
     assert creation_failed == []
 
 
+def test_live_mask_mount_mismatch_fails_before_workload_and_removes_new_sandbox(
+    tmp_path,
+):
+    masked = tmp_path / ".mcp.json"
+    masked.write_text("host\n")
+    plan = _plan(tmp_path, command=("workload",), hidden_paths=(str(masked),))
+    calls = []
+    present = False
+
+    def run(argv, **kwargs):
+        nonlocal present
+        argv = tuple(argv)
+        calls.append(argv)
+        if argv[1] == "list":
+            records = [{"name": plan.sandbox_name}] if present else []
+            return subprocess.CompletedProcess(argv, 0, json.dumps(records), "")
+        if argv[1] == "create":
+            present = True
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[1] == "inspect":
+            document = {
+                "status": "Running",
+                "active_config": {
+                    "labels": {
+                        "sbx.managed": "true",
+                        "sbx.identity": plan.identity,
+                    },
+                    "mounts": [],
+                },
+            }
+            return subprocess.CompletedProcess(argv, 0, json.dumps(document), "")
+        if argv[1] == "rm":
+            present = False
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        raise AssertionError(f"workload reached provider after mask mismatch: {argv}")
+
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    with pytest.raises(InfrastructureFailure, match="required read-only file mask"):
+        session.execute()
+
+    assert present is False
+    assert [argv[1] for argv in calls].count("create") == 1
+    assert [argv[1] for argv in calls].count("rm") == 1
+    assert plan.exec_argv("/usr/bin/msb") not in calls
+
+
+def test_live_mask_readiness_retries_only_probe_and_runs_workload_once(tmp_path):
+    masked = tmp_path / ".mcp.json"
+    masked.write_text("host\n")
+    plan = _plan(tmp_path, command=("workload",), hidden_paths=(str(masked),))
+    calls = []
+    present = False
+    readiness_attempts = 0
+
+    def run(argv, **kwargs):
+        nonlocal present, readiness_attempts
+        argv = tuple(argv)
+        calls.append(argv)
+        if argv[1] == "list":
+            records = [{"name": plan.sandbox_name}] if present else []
+            return subprocess.CompletedProcess(argv, 0, json.dumps(records), "")
+        if argv[1] == "create":
+            present = True
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[1] == "inspect":
+            mask = plan.masks[0]
+            document = {
+                "status": "Running",
+                "active_config": {
+                    "labels": {
+                        "sbx.managed": "true",
+                        "sbx.identity": plan.identity,
+                    },
+                    "mounts": [
+                        {
+                            "type": "Bind",
+                            "host": mask.source,
+                            "guest": mask.destination,
+                            "options": {"readonly": True},
+                        }
+                    ],
+                },
+            }
+            return subprocess.CompletedProcess(argv, 0, json.dumps(document), "")
+        if argv == plan.exec_argv("/usr/bin/msb"):
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[1] == "exec" and "/bin/sh" in argv and "--timeout" in argv:
+            readiness_attempts += 1
+            if readiness_attempts == 1:
+                return subprocess.CompletedProcess(argv, 127, "", "not ready")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        raise AssertionError(f"unexpected provider command: {argv}")
+
+    outcome = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+    ).execute()
+
+    assert outcome.exit_code == 0
+    assert readiness_attempts == 2
+    assert calls.count(plan.exec_argv("/usr/bin/msb")) == 1
+
+
+class MaskedRuntimeRunner:
+    def __init__(
+        self,
+        plan,
+        *,
+        present,
+        status="Running",
+        mounts=(),
+        readiness_results=((0, "", ""),),
+        stop_returncode=0,
+    ):
+        self.plan = plan
+        self.present = present
+        self.status = status
+        self.mounts = list(mounts)
+        self.readiness_results = list(readiness_results)
+        self.stop_returncode = stop_returncode
+        self.calls = []
+        self.workloads = 0
+        self.removals = 0
+
+    def __call__(self, argv, **kwargs):
+        argv = tuple(argv)
+        self.calls.append(argv)
+        operation = argv[1]
+        if operation == "list":
+            records = [{"name": self.plan.sandbox_name}] if self.present else []
+            return subprocess.CompletedProcess(argv, 0, json.dumps(records), "")
+        if operation == "create":
+            self.present = True
+            self.status = "Running"
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if operation == "inspect":
+            document = {
+                "status": self.status,
+                "active_config": {
+                    "labels": {
+                        "sbx.managed": "true",
+                        "sbx.identity": self.plan.identity,
+                    },
+                    "mounts": self.mounts,
+                },
+            }
+            return subprocess.CompletedProcess(argv, 0, json.dumps(document), "")
+        if operation == "start":
+            self.status = "Running"
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if operation == "stop":
+            if self.stop_returncode == 0:
+                self.status = "Stopped"
+            return subprocess.CompletedProcess(
+                argv,
+                self.stop_returncode,
+                "",
+                "restore stop failed" if self.stop_returncode else "",
+            )
+        if operation == "rm":
+            self.removals += 1
+            self.present = False
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv == self.plan.exec_argv("/usr/bin/msb"):
+            self.workloads += 1
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if operation == "exec" and "--timeout" in argv:
+            result = (
+                self.readiness_results.pop(0)
+                if len(self.readiness_results) > 1
+                else self.readiness_results[0]
+            )
+            return subprocess.CompletedProcess(argv, *result)
+        raise AssertionError(f"unexpected provider command: {argv}")
+
+
+def _valid_mask_mount(mask):
+    return {
+        "type": "Bind",
+        "host": mask.source,
+        "guest": mask.destination,
+        "options": {"readonly": True},
+    }
+
+
+def test_new_sandbox_conflicting_duplicate_mask_destination_is_removed(tmp_path):
+    masked = tmp_path / ".mcp.json"
+    masked.write_text("host\n")
+    plan = _plan(tmp_path, command=("workload",), hidden_paths=(str(masked),))
+    valid = _valid_mask_mount(plan.masks[0])
+    conflicting = {
+        **valid,
+        "host": str(tmp_path / "attacker-controlled"),
+        "options": {"readonly": False},
+    }
+    runner = MaskedRuntimeRunner(
+        plan,
+        present=False,
+        mounts=(valid, conflicting),
+    )
+
+    with pytest.raises(InfrastructureFailure, match="exactly one mount"):
+        MicrosandboxSession(
+            plan,
+            executable="/usr/bin/msb",
+            host_environment={},
+            dependencies=MicrosandboxDependencies(run=runner),
+        ).execute()
+
+    assert runner.present is False
+    assert runner.removals == 1
+    assert runner.workloads == 0
+
+
+def test_reused_sandbox_conflicting_duplicate_mask_stays_stopped(tmp_path):
+    masked = tmp_path / ".mcp.json"
+    masked.write_text("host\n")
+    plan = _plan(tmp_path, command=("workload",), hidden_paths=(str(masked),))
+    valid = _valid_mask_mount(plan.masks[0])
+    conflicting = {**valid, "type": "Tmpfs", "host": None}
+    runner = MaskedRuntimeRunner(
+        plan,
+        present=True,
+        status="Stopped",
+        mounts=(valid, conflicting),
+    )
+
+    with pytest.raises(InfrastructureFailure, match="exactly one mount"):
+        MicrosandboxSession(
+            plan,
+            executable="/usr/bin/msb",
+            host_environment={},
+            dependencies=MicrosandboxDependencies(run=runner),
+        ).execute()
+
+    assert runner.present is True
+    assert runner.status == "Stopped"
+    assert runner.removals == 0
+    assert runner.workloads == 0
+    assert all(call[1] != "start" for call in runner.calls)
+
+
+def test_stopped_reuse_readiness_success_runs_workload_once(tmp_path):
+    masked = tmp_path / ".mcp.json"
+    masked.write_text("host\n")
+    plan = _plan(tmp_path, command=("workload",), hidden_paths=(str(masked),))
+    runner = MaskedRuntimeRunner(
+        plan,
+        present=True,
+        status="Stopped",
+        mounts=(_valid_mask_mount(plan.masks[0]),),
+        readiness_results=((127, "", "not ready"), (0, "", "")),
+    )
+
+    outcome = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    ).execute()
+
+    assert outcome.exit_code == 0
+    assert runner.status == "Running"
+    assert runner.workloads == 1
+    assert runner.removals == 0
+    assert [call[1] for call in runner.calls].count("stop") == 0
+
+
+def test_stopped_reuse_readiness_failure_restores_stopped_without_workload(tmp_path):
+    masked = tmp_path / ".mcp.json"
+    masked.write_text("host\n")
+    plan = _plan(tmp_path, command=("workload",), hidden_paths=(str(masked),))
+    runner = MaskedRuntimeRunner(
+        plan,
+        present=True,
+        status="Stopped",
+        mounts=(_valid_mask_mount(plan.masks[0]),),
+        readiness_results=((127, "", "guest not ready"),),
+    )
+
+    with pytest.raises(InfrastructureFailure, match="guest not ready"):
+        MicrosandboxSession(
+            plan,
+            executable="/usr/bin/msb",
+            host_environment={},
+            dependencies=MicrosandboxDependencies(run=runner),
+        ).execute()
+
+    assert runner.present is True
+    assert runner.status == "Stopped"
+    assert runner.workloads == 0
+    assert runner.removals == 0
+    assert [call[1] for call in runner.calls].count("stop") == 1
+
+
+def test_stopped_reuse_readiness_and_restore_failures_preserve_both_diagnostics(
+    tmp_path,
+):
+    masked = tmp_path / ".mcp.json"
+    masked.write_text("host\n")
+    plan = _plan(tmp_path, command=("workload",), hidden_paths=(str(masked),))
+    runner = MaskedRuntimeRunner(
+        plan,
+        present=True,
+        status="Stopped",
+        mounts=(_valid_mask_mount(plan.masks[0]),),
+        readiness_results=((127, "", "guest not ready"),),
+        stop_returncode=9,
+    )
+
+    with pytest.raises(InfrastructureFailure) as caught:
+        MicrosandboxSession(
+            plan,
+            executable="/usr/bin/msb",
+            host_environment={},
+            dependencies=MicrosandboxDependencies(run=runner),
+        ).execute()
+
+    assert "guest not ready" in caught.value.message
+    assert "State restoration also failed" in caught.value.message
+    assert "status 9" in caught.value.message
+    assert runner.present is True
+    assert runner.status == "Running"
+    assert runner.workloads == 0
+    assert runner.removals == 0
+
+
 def test_equivalent_inputs_reuse_identity_and_policy_changes_do_not(tmp_path):
     first = _plan(tmp_path, memory="1024m", cpus="2")
     equivalent = _plan(tmp_path, memory="1024M", cpus="02")

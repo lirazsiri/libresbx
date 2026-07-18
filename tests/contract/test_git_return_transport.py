@@ -214,6 +214,38 @@ def test_aliases_are_suppressed_descendants_import_and_return_to_seed_cleans(
     assert not Path(state.manifest.landing_path).exists()
 
 
+def test_detached_seed_alias_is_suppressed_but_its_descendant_is_returned(tmp_path):
+    root = _seed_repository(tmp_path)
+    detached = _git(root, "rev-parse", "HEAD")
+    _git(root, "checkout", "--detach", "-q")
+    _git(root, "branch", "-D", "main")
+    state, guest = _private_state(tmp_path, root)
+    transport = _transport(tmp_path, guest)
+    _git(guest, "branch", "alias", detached)
+
+    alias = synchronize_generation(state, transport)
+
+    assert state.manifest.seed_heads == ()
+    assert state.manifest.seed_roots == (detached,)
+    assert alias.desired_heads == ()
+    assert not Path(state.manifest.landing_path).exists()
+
+    _git(guest, "checkout", "-q", "alias")
+    (guest / "descendant").write_text("guest descendant\n")
+    _git(guest, "add", "descendant")
+    _git(guest, "commit", "-qm", "descendant")
+    descendant = _git(guest, "rev-parse", "HEAD")
+
+    imported = synchronize_generation(state, transport)
+
+    assert imported.desired_heads == (SeedHead("refs/heads/alias", descendant),)
+    assert _git(
+        state.manifest.landing_path,
+        "rev-parse",
+        _landing_ref(state, "alias"),
+    ) == descendant
+
+
 def test_failed_atomic_publication_preserves_last_good_landing(tmp_path, monkeypatch):
     root = _seed_repository(tmp_path)
     state, guest = _private_state(tmp_path, root)
@@ -335,6 +367,38 @@ def test_non_commit_branch_tip_is_rejected_and_last_good_ref_survives(tmp_path):
         "rev-parse",
         _landing_ref(state, "main"),
     ) == good
+
+
+def test_corrupt_guest_commit_object_is_disposable_and_last_good_ref_survives(
+    tmp_path,
+):
+    root = _seed_repository(tmp_path)
+    state, guest = _private_state(tmp_path, root)
+    transport = _transport(tmp_path, guest)
+    (guest / "tracked").write_text("good\n")
+    _git(guest, "commit", "-qam", "good")
+    good = _git(guest, "rev-parse", "HEAD")
+    synchronize_generation(state, transport)
+
+    (guest / "tracked").write_text("corrupt\n")
+    _git(guest, "commit", "-qam", "corrupt")
+    corrupt = _git(guest, "rev-parse", "HEAD")
+    corrupt_object = guest / ".git" / "objects" / corrupt[:2] / corrupt[2:]
+    assert corrupt_object.is_file(), "fixture expects a loose commit object"
+    corrupt_object.chmod(0o600)
+    corrupt_object.write_bytes(b"not a zlib-compressed Git object\n")
+
+    with pytest.raises(GitWorkspaceError):
+        synchronize_generation(state, transport)
+
+    assert _git(
+        state.manifest.landing_path,
+        "rev-parse",
+        _landing_ref(state, "main"),
+    ) == good
+    assert not (
+        Path(state.manifest.landing_path) / "objects" / corrupt[:2] / corrupt[2:]
+    ).exists()
 
 
 def test_sync_rejects_replaced_symlinked_landing_ancestor(tmp_path):
