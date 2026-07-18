@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | APPROVED |
+| **Status** | IN_PROGRESS |
 | **Slug** | `kvm-host-mediated-git-return` |
 | **Date** | 2026-07-18 |
 | **Author** | Codex + user |
@@ -502,6 +502,14 @@ PYTHONPATH="$PWD/src" python3 -m pytest -q
   quarantine, atomic push, repository layout, and object-format behavior.
 - **Gaps:** None at CRITICAL or HIGH severity. Execution remains gated on the
   separately reviewed green-baseline prerequisite and rebase.
+
+### Execution prerequisite — satisfied
+
+- Reviewed baseline migration commits through `e0f0e798` were fast-forwarded
+  into `main`.
+- Reviewed convention repair `f015d5b` was fast-forwarded into `main`.
+- This wish branch was rebased onto `main` and
+  `PYTHONPATH="$PWD/src" python3 -m pytest -q` passed: 590 passed, 2 skipped.
 
 ## Files to Create/Modify
 
