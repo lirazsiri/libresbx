@@ -355,6 +355,15 @@ is always treated as an image reference, skipping local lookup entirely.
 Template names may contain a colon; other slash-containing relative paths and
 selectors ending in an extension are rejected.
 .PP
+A project-local or global template named
+.B claude
+or
+.B codex
+overlays the corresponding built-in template. If it omits
+.BR FROM ,
+it retains that built-in agent image while applying its own preparation,
+environment, and entrypoint instructions.
+.PP
 Use
 .B "\--template name \--save"
 to make a name the project default. A file at
@@ -418,6 +427,17 @@ template was resolved by name with no
 flag, in which case trailing arguments are appended. A template with no
 .B ENTRYPOINT
 and no command falls back to an interactive shell.
+.PP
+Because it changes only the command used to launch an existing sandbox,
+changing
+.B ENTRYPOINT
+alone does not create a new sandbox; changes to
+.BR FROM ,
+.BR COPY ,
+.BR RUN ,
+or
+.B ENV
+do.
 .SS Quoting and comments
 .BR FROM ,
 .BR COPY ,

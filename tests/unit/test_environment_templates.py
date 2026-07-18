@@ -51,6 +51,18 @@ def test_empty_and_comment_only_templates_are_immutable_plans(tmp_path):
         result.image = IMAGE
 
 
+def test_entrypoint_does_not_change_structural_digest(tmp_path):
+    first = write_template(tmp_path / "first", 'ENTRYPOINT ["one"]\n')
+    second = write_template(tmp_path / "second", 'ENTRYPOINT ["two"]\n')
+
+    first_result = resolve(first)
+    second_result = resolve(second)
+
+    assert first_result.entrypoint == ("one",)
+    assert second_result.entrypoint == ("two",)
+    assert first_result.digest == second_result.digest
+
+
 def test_shell_quotes_and_home_expansion(tmp_path):
     home = tmp_path / "explicit home"
     home.mkdir()

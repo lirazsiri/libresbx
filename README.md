@@ -201,6 +201,11 @@ Named templates are looked up in this order:
    `$XDG_CONFIG_HOME` if set)
 3. The two built-in `claude`/`codex` templates
 
+A project-local or global template named `claude` or `codex` overlays that
+built-in template. If it omits `FROM`, it keeps the corresponding built-in
+agent image while applying its own `COPY`, `RUN`, `ENV`, and `ENTRYPOINT`
+instructions.
+
 You can also select a file explicitly:
 
 | Selector | Meaning |
@@ -311,7 +316,9 @@ entirely rather than extending it, except when the template was resolved by
 name with no `--template` flag, in which case trailing arguments are appended
 (`sbx dev --json` runs `npm --version --json`). A template with no
 `ENTRYPOINT` and no command falls back to an interactive shell. `ENTRYPOINT`
-may appear at most once.
+may appear at most once. Because it changes only the command used to launch an
+existing sandbox, changing `ENTRYPOINT` alone does not create a new sandbox;
+changes to `FROM`, `COPY`, `RUN`, or `ENV` do.
 
 ### Quoting and safety
 

@@ -133,7 +133,7 @@ def resolve_template(
         _resolve_copy(item, template_path=template_path) for item in parsed_copies
     )
     copies = tuple(item.value for item in hashed_copies)
-    digest = _template_digest(image, hashed_copies, runs, environment, entrypoint)
+    digest = _template_digest(image, hashed_copies, runs, environment)
     return ResolvedTemplate(
         template_path, image, copies, digest, runs, environment, entrypoint
     )
@@ -188,7 +188,7 @@ def builtin_template(name: str) -> ResolvedTemplate | None:
     if image is None:
         return None
     entrypoint = BUILTIN_TEMPLATE_ENTRYPOINTS[name]
-    digest = _template_digest(image, (), (), (), entrypoint)
+    digest = _template_digest(image, (), (), ())
     return ResolvedTemplate(None, image, (), digest, (), (), entrypoint)
 
 
@@ -638,10 +638,11 @@ def _template_digest(
     copies: tuple[_HashedCopy, ...],
     runs: tuple[TemplateRun, ...],
     environment: tuple[tuple[str, str], ...],
-    entrypoint: tuple[str, ...] | None,
 ) -> str:
+    # v4: ENTRYPOINT chooses launch argv but does not change the prepared
+    # sandbox, so it is deliberately excluded from structural identity.
     hasher = hashlib.sha256()
-    _frame(hasher, b"libresbx-environment-template-v3")
+    _frame(hasher, b"libresbx-environment-template-v4")
     _frame(hasher, b"" if image is None else image.encode("utf-8"))
     ordered = sorted(copies, key=lambda item: item.value.destination)
     _frame(hasher, len(ordered).to_bytes(8, "big"))
@@ -657,9 +658,6 @@ def _template_digest(
     for name, value in ordered_environment:
         _frame(hasher, name.encode("ascii"))
         _frame(hasher, value.encode("utf-8"))
-    _frame(hasher, b"" if entrypoint is None else b"\x00".join(
-        argument.encode("utf-8") for argument in entrypoint
-    ))
     return hasher.hexdigest()
 
 

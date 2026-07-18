@@ -397,6 +397,25 @@ class TestUsage:
         assert "codex --dangerously-bypass-approvals-and-sandbox x" in kvm_output
         assert bwrap_output.rstrip().endswith("codex x")
 
+    def test_named_agent_overlay_without_from_keeps_builtin_image(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        home = tmp_path / "home"
+        xdg = tmp_path / "xdg"
+        _microsandbox(home)
+        _named_template(xdg, "codex", "ENV OVERLAY=enabled\n")
+        monkeypatch.chdir(tmp_path)
+
+        result = main(
+            ["--dry-run", "codex"],
+            environment={"HOME": str(home), "XDG_CONFIG_HOME": str(xdg)},
+        )
+        rendered = capsys.readouterr().out
+
+        assert result == 0
+        assert "docker/sandbox-templates:codex" in rendered
+        assert "OVERLAY=<redacted>" in rendered
+
     def test_replaced_claude_profile_retains_agent_behavior(
         self, tmp_path, monkeypatch, capsys
     ):

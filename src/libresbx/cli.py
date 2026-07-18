@@ -641,9 +641,22 @@ def _lookup_named_template(
         except InfrastructureFailure:
             continue
         if found:
-            return resolve_template(
+            template = resolve_template(
                 selector, cwd=cwd, home=home, xdg_config_home=xdg_config_home
             )
+            if template.image is None:
+                base = builtin_template(name)
+                if base is not None and base.image is not None:
+                    template = ResolvedTemplate(
+                        template.path,
+                        base.image,
+                        template.copies,
+                        template.digest,
+                        template.runs,
+                        template.environment,
+                        template.entrypoint,
+                    )
+            return template
     return builtin_template(name)
 
 

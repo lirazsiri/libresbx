@@ -8,6 +8,19 @@ from pathlib import Path
 import pytest
 
 from libresbx.cli import HELP_TEXT
+
+
+def test_agent_template_overlay_and_entrypoint_identity_are_documented():
+    root = Path(__file__).parents[1]
+    readme = (root / "README.md").read_text()
+    manual = (root / "sbx.1").read_text()
+    readme_prose = " ".join(readme.split())
+    manual_prose = " ".join(manual.split())
+
+    assert "keeps the corresponding built-in agent image" in readme_prose
+    assert "changing `ENTRYPOINT` alone does not create a new sandbox" in readme_prose
+    assert "retains that built-in agent image" in manual_prose
+    assert "alone does not create a new sandbox" in manual_prose
 from libresbx.sbx_compat import help_text as compatibility_help_text
 
 
