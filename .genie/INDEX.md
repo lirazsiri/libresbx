@@ -10,6 +10,8 @@
 
 ## Ready
 
+- [Remove the Bubblewrap backend](wishes/remove-bubblewrap-backend/WISH.md) — APPROVED KVM-only simplification; executes after `kvm-host-mediated-git-return` is shipped.
+
 ## Poured
 
 - [Git-aware private KVM workspaces with host-mediated return](wishes/kvm-host-mediated-git-return/WISH.md) — APPROVED; 4 execution groups ready.
