@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | IN_PROGRESS |
+| **Status** | SHIPPED |
 | **Slug** | `kvm-host-mediated-git-return` |
 | **Date** | 2026-07-18 |
 | **Author** | Codex + user |
@@ -462,12 +462,12 @@ PYTHONPATH="$PWD/src" python3 -m pytest -q
 
 ## QA Criteria
 
-- [ ] The committed baseline is green before feature work starts; unrelated
+- [x] The committed baseline is green before feature work starts; unrelated
   baseline repair is performed and reviewed separately.
-- [ ] All success criteria have automated or explicit runtime evidence.
-- [ ] Existing Bubblewrap, templates, selectors, agents, and non-Git behavior stay
+- [x] All success criteria have automated or explicit runtime evidence.
+- [x] Existing Bubblewrap, templates, selectors, agents, and non-Git behavior stay
   green except for the intentional live-mode warning/masks.
-- [ ] `git diff --check`, documentation checks, architecture gates, and full pytest
+- [x] `git diff --check`, documentation checks, architecture gates, and full pytest
   pass from the topic worktree.
 
 ## Assumptions / Risks
@@ -542,6 +542,16 @@ PYTHONPATH="$PWD/src" python3 -m pytest -q
   denylist targets are type-checked and mounted read-only; absent targets are
   enumerated as unprotected; symlink and wrong-type targets fail closed.
 - **Gaps:** None at CRITICAL or HIGH severity.
+
+### Delivery verification — 2026-07-18
+
+- The topic branch was rebased onto current `main` (`2d3ae83`) after `main`
+  advanced, preserving the Microsandbox ownership/version gate.
+- Post-rebase full suite: 711 passed, 6 skipped.
+- Post-rebase real Microsandbox 0.6.6 proofs: 4 passed.
+- Design evidence and `git diff --check` verified successfully.
+- The reviewed implementation was fast-forwarded to local `main` at `3fd27b4`;
+  this lifecycle update marks the completed wish shipped.
 
 ## Files to Create/Modify
 
