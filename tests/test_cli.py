@@ -10,6 +10,7 @@ from conftest import run_sandbox
 from libresbx.cli import main, parse_args
 from libresbx.config import ConfigStore
 from libresbx.errors import InfrastructureFailure
+from libresbx.git_return import plan_workspace as real_plan_workspace
 from libresbx.microsandbox_backend import MicrosandboxDependencies
 from libresbx.runner import RunSessionDependencies
 
@@ -17,6 +18,8 @@ from libresbx.runner import RunSessionDependencies
 def _microsandbox(home):
     binary = Path(home) / ".local" / "bin" / "msb"
     binary.parent.mkdir(parents=True, exist_ok=True)
+    Path(home).chmod(0o700)
+    (Path(home) / ".local").chmod(0o700)
     binary.write_text("fixture")
     binary.chmod(0o755)
     return binary
@@ -29,6 +32,15 @@ def _microsandbox_dependencies(run):
         return run(argv, **kwargs)
 
     return MicrosandboxDependencies(run=supported_run)
+
+
+def _preview_live_policy(monkeypatch):
+    """Keep unrelated CLI execution tests independent of the real-msb mask gate."""
+
+    monkeypatch.setattr(
+        "libresbx.cli.plan_workspace",
+        lambda cwd, **kwargs: real_plan_workspace(cwd, preview=True),
+    )
 
 
 def _named_template(xdg, name, contents=""):
@@ -169,6 +181,7 @@ class TestUsage:
         binary.parent.mkdir(parents=True)
         binary.write_text("fixture")
         binary.chmod(0o755)
+        monkeypatch.chdir(tmp_path)
 
         result = main(
             ["--dry-run", "--env", "TOKEN=secret", "echo", "hello"],
@@ -188,6 +201,7 @@ class TestUsage:
         binary.parent.mkdir(parents=True)
         binary.write_text("fixture")
         binary.chmod(0o755)
+        monkeypatch.chdir(tmp_path)
 
         result = main(
             ["--dry-run", "echo", "hello"],
@@ -205,6 +219,7 @@ class TestUsage:
     ):
         home = tmp_path / "home"
         _microsandbox(home)
+        _preview_live_policy(monkeypatch)
         monkeypatch.chdir(tmp_path)
 
         def run(argv, **kwargs):
@@ -234,7 +249,8 @@ class TestUsage:
                 not line or line.startswith("# ") for line in captured.err.splitlines()
             )
         else:
-            assert captured.err == ""
+            assert "not a Git worktree" in captured.err
+            assert "live mode is not a security boundary" in captured.err
 
     def test_named_template_entrypoint_appends_args_and_redacts_environment(
         self, tmp_path, monkeypatch, capsys
@@ -321,6 +337,7 @@ class TestUsage:
         project.mkdir()
         home = tmp_path / "home"
         _microsandbox(home)
+        _preview_live_policy(monkeypatch)
         template = _named_template(
             tmp_path / "xdg",
             "tooling",
@@ -512,6 +529,7 @@ class TestUsage:
         mode,
     ):
         _microsandbox(tmp_path)
+        monkeypatch.chdir(tmp_path)
         monkeypatch.setattr(sys.stdin, "isatty", lambda: stdin_tty)
         monkeypatch.setattr(sys.stdout, "isatty", lambda: stdout_tty)
 
@@ -532,6 +550,7 @@ class TestUsage:
         binary.parent.mkdir(parents=True)
         binary.write_text("fixture")
         binary.chmod(0o755)
+        monkeypatch.chdir(tmp_path)
 
         result = main(
             ["--no-net", "--dry-run", "echo", "hello"],
@@ -971,6 +990,7 @@ class TestUsage:
             "libresbx.cli.discover_microsandbox",
             lambda **kwargs: calls.append(kwargs) or "/usr/bin/msb",
         )
+        _preview_live_policy(monkeypatch)
         monkeypatch.chdir(project)
 
         source = tmp_path / "source"

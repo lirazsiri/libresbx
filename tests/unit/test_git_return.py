@@ -1,0 +1,425 @@
+"""Git workspace policy and private-state contracts."""
+
+import json
+import os
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from libresbx.git_return import (
+    GENERATION_LABEL,
+    GitWorkspaceError,
+    MaskKind,
+    StateLayout,
+    WorkspaceMode,
+    create_generation,
+    discard_generation,
+    discover_repository,
+    initialize_state_layout,
+    load_generation,
+    plan_workspace,
+    recover_stale_generation,
+    validate_guest_repository_copy,
+)
+
+
+def _git(path, *arguments):
+    return subprocess.run(
+        ("git", "-C", str(path), *arguments),
+        check=True,
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": os.environ["PATH"],
+            "HOME": str(path),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+        },
+    ).stdout.strip()
+
+
+def _repository(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    _git(root, "init", "-q")
+    _git(root, "config", "user.name", "Test User")
+    _git(root, "config", "user.email", "test@example.invalid")
+    (root / "tracked").write_text("seed\n")
+    _git(root, "add", "tracked")
+    _git(root, "commit", "-qm", "seed")
+    return root
+
+
+def test_non_git_path_selects_warned_live_policy_and_exact_typed_masks(tmp_path):
+    policy = plan_workspace(str(tmp_path), preview=True)
+
+    assert policy.mode is WorkspaceMode.LIVE_NON_GIT
+    assert policy.warning is not None
+    assert "cannot mask an absent" in policy.live_mask_error
+    assert [(mask.relative_path, mask.kind) for mask in policy.masks] == [
+        (".mcp.json", MaskKind.FILE),
+        (".git/config", MaskKind.FILE),
+        (".git/config.worktree", MaskKind.FILE),
+        (".git/hooks", MaskKind.DIRECTORY),
+        (".codex", MaskKind.DIRECTORY),
+        (".claude", MaskKind.DIRECTORY),
+        (".cursor", MaskKind.DIRECTORY),
+        (".warp", MaskKind.DIRECTORY),
+        (".vscode", MaskKind.DIRECTORY),
+    ]
+
+
+def test_supported_repository_selects_private_root_and_relative_guest_cwd(tmp_path):
+    root = _repository(tmp_path)
+    nested = root / "src" / "pkg"
+    nested.mkdir(parents=True)
+
+    policy = plan_workspace(str(nested))
+
+    assert policy.mode is WorkspaceMode.PRIVATE_GIT
+    assert policy.source_root == str(root)
+    assert policy.guest_root == "/workspace"
+    assert policy.guest_cwd == "/workspace/src/pkg"
+    assert policy.masks == ()
+    assert policy.repository is not None
+    assert policy.repository.seed_roots == (_git(root, "rev-parse", "HEAD"),)
+
+
+def test_live_opt_out_uses_repository_root_and_has_distinct_policy(tmp_path):
+    root = _repository(tmp_path)
+    nested = root / "nested"
+    nested.mkdir()
+
+    policy = plan_workspace(str(nested), live_workspace=True, preview=True)
+
+    assert policy.mode is WorkspaceMode.LIVE_GIT
+    assert policy.source_root == str(root)
+    assert policy.guest_cwd == str(nested)
+    assert policy.warning is not None
+
+
+def test_detached_head_is_retained_as_a_seed_root(tmp_path):
+    root = _repository(tmp_path)
+    detached = _git(root, "rev-parse", "HEAD")
+    _git(root, "checkout", "--detach", "-q")
+    for name in _git(root, "for-each-ref", "--format=%(refname)", "refs/heads").splitlines():
+        _git(root, "branch", "-D", name.removeprefix("refs/heads/"))
+
+    repository = discover_repository(str(root))
+
+    assert repository is not None
+    assert repository.seed_heads == ()
+    assert repository.head_oid == detached
+    assert repository.seed_roots == (detached,)
+
+
+def test_unborn_repository_has_no_seed_roots(tmp_path):
+    root = tmp_path / "empty"
+    root.mkdir()
+    _git(root, "init", "-q")
+
+    repository = discover_repository(str(root))
+
+    assert repository is not None
+    assert repository.seed_heads == ()
+    assert repository.head_oid is None
+    assert repository.seed_roots == ()
+
+
+@pytest.mark.parametrize("name", ["alternates", "http-alternates"])
+def test_external_object_sources_are_rejected(tmp_path, name):
+    root = _repository(tmp_path)
+    path = root / ".git" / "objects" / "info" / name
+    path.write_text("/outside/objects\n")
+
+    with pytest.raises(GitWorkspaceError, match="alternates"):
+        discover_repository(str(root))
+
+
+def test_partial_promisor_configuration_is_rejected(tmp_path):
+    root = _repository(tmp_path)
+    _git(root, "config", "remote.origin.promisor", "true")
+
+    with pytest.raises(GitWorkspaceError, match="partial/promisor"):
+        discover_repository(str(root))
+
+
+def test_shallow_repository_is_rejected(tmp_path):
+    source = _repository(tmp_path)
+    shallow = tmp_path / "shallow"
+    subprocess.run(
+        ("git", "clone", "-q", "--depth=1", f"file://{source}", str(shallow)),
+        check=True,
+    )
+
+    with pytest.raises(GitWorkspaceError, match="shallow"):
+        discover_repository(str(shallow))
+
+
+def test_gitlink_index_entry_is_rejected(tmp_path):
+    root = _repository(tmp_path)
+    oid = _git(root, "rev-parse", "HEAD")
+    _git(root, "update-index", "--add", "--cacheinfo", f"160000,{oid},vendor/sub")
+
+    with pytest.raises(GitWorkspaceError, match="submodules/gitlink"):
+        discover_repository(str(root))
+
+
+def test_linked_worktree_is_rejected(tmp_path):
+    root = _repository(tmp_path)
+    linked = tmp_path / "linked"
+    _git(root, "worktree", "add", "-q", "-b", "linked", str(linked))
+
+    with pytest.raises(GitWorkspaceError, match="real directory"):
+        discover_repository(str(linked))
+
+
+def test_bare_repository_is_explicitly_rejected(tmp_path):
+    bare = tmp_path / "bare.git"
+    subprocess.run(("git", "init", "--bare", "-q", str(bare)), check=True)
+
+    with pytest.raises(GitWorkspaceError, match="bare Git repositories"):
+        discover_repository(str(bare))
+
+
+def test_effective_worktree_promisor_configuration_is_rejected(tmp_path):
+    root = _repository(tmp_path)
+    _git(root, "config", "extensions.worktreeConfig", "true")
+    _git(root, "config", "--worktree", "remote.cache.promisor", "true")
+
+    with pytest.raises(GitWorkspaceError, match="partial/promisor"):
+        discover_repository(str(root))
+
+
+def test_broken_git_shape_fails_closed_instead_of_becoming_non_git(tmp_path):
+    (tmp_path / ".git").write_text("gitdir: /does/not/exist\n")
+
+    with pytest.raises(GitWorkspaceError, match="metadata is present"):
+        discover_repository(str(tmp_path))
+
+
+def test_live_mask_rejects_existing_symlink_ancestor(tmp_path):
+    root = _repository(tmp_path)
+    (root / ".mcp.json").touch()
+    (root / ".git" / "config.worktree").touch()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (root / ".codex").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(GitWorkspaceError, match="crosses a symlink"):
+        plan_workspace(str(root), live_workspace=True)
+
+
+def test_absent_live_file_fails_closed_without_creating_it(tmp_path):
+    target = tmp_path / ".mcp.json"
+
+    with pytest.raises(GitWorkspaceError, match="absent live-workspace file"):
+        plan_workspace(str(tmp_path))
+
+    assert not target.exists()
+
+
+def test_absent_live_directory_fails_closed_without_creating_it(tmp_path):
+    root = _repository(tmp_path)
+    (root / ".mcp.json").touch()
+    (root / ".git" / "config.worktree").touch()
+    target = root / ".codex"
+
+    with pytest.raises(GitWorkspaceError, match="absent live-workspace directory"):
+        plan_workspace(str(root), live_workspace=True)
+
+    assert not target.exists()
+
+
+def test_state_layout_is_private_and_generation_has_independent_seed(tmp_path):
+    root = _repository(tmp_path)
+    policy = plan_workspace(str(root))
+    layout = StateLayout(str(tmp_path / "state" / "libresbx"))
+    initialize_state_layout(layout)
+
+    state = create_generation(
+        layout,
+        sandbox_name="sbx-project-test",
+        identity="a" * 64,
+        policy=policy,
+        created_at="2026-07-18T00:00:00Z",
+    )
+
+    document = json.loads(open(state.manifest_path, encoding="utf-8").read())
+    assert document["schema_version"] == 1
+    assert document["seed_roots"] == list(policy.repository.seed_roots)
+    assert dict(state.labels)[GENERATION_LABEL] == document["generation"]
+    assert stat.S_IMODE(os.stat(state.directory).st_mode) == 0o700
+    assert stat.S_IMODE(os.stat(state.manifest_path).st_mode) == 0o600
+    assert not os.path.exists(os.path.join(state.seed_git_dir, "objects", "info", "alternates"))
+    assert _git(state.seed_git_dir, "rev-parse", "refs/heads/master") == _git(root, "rev-parse", "HEAD")
+
+
+def test_state_root_rejects_unsafe_existing_mode(tmp_path):
+    root = tmp_path / "state"
+    root.mkdir(mode=0o755)
+
+    with pytest.raises(GitWorkspaceError, match="unsafe ownership or mode"):
+        initialize_state_layout(StateLayout(str(root)))
+
+
+def test_state_path_rejects_symlink_component(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir(mode=0o700)
+    link = tmp_path / "state-link"
+    link.symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(GitWorkspaceError, match="not a real directory"):
+        initialize_state_layout(StateLayout(str(link / "libresbx")))
+
+
+def test_reuse_validates_seed_refs_fsck_and_alternates(tmp_path):
+    root = _repository(tmp_path)
+    policy = plan_workspace(str(root))
+    layout = StateLayout(str(tmp_path / "state"))
+    state = create_generation(
+        layout,
+        sandbox_name="box",
+        identity="b" * 64,
+        policy=policy,
+        created_at="2026-07-18T00:00:00Z",
+    )
+
+    loaded = load_generation(
+        layout, sandbox_name="box", identity="b" * 64, policy=policy
+    )
+    assert loaded.manifest.seed_heads == policy.repository.seed_heads
+
+    alternates = Path(state.seed_git_dir) / "objects" / "info" / "alternates"
+    alternates.write_text("/untrusted/objects\n")
+    with pytest.raises(GitWorkspaceError, match="alternates"):
+        load_generation(
+            layout, sandbox_name="box", identity="b" * 64, policy=policy
+        )
+
+
+def test_reuse_rejects_manifest_derivation_tampering(tmp_path):
+    root = _repository(tmp_path)
+    policy = plan_workspace(str(root))
+    layout = StateLayout(str(tmp_path / "state"))
+    state = create_generation(
+        layout,
+        sandbox_name="box",
+        identity="c" * 64,
+        policy=policy,
+        created_at="2026-07-18T00:00:00Z",
+    )
+    document = json.loads(Path(state.manifest_path).read_text())
+    document["landing_namespace"] = "refs/remotes/attacker"
+    Path(state.manifest_path).write_text(json.dumps(document))
+    Path(state.manifest_path).chmod(0o600)
+
+    with pytest.raises(GitWorkspaceError, match="invalid namespace"):
+        load_generation(
+            layout, sandbox_name="box", identity="c" * 64, policy=policy
+        )
+
+
+def test_stale_generation_recovery_requires_absent_runtime_labels(tmp_path):
+    root = _repository(tmp_path)
+    policy = plan_workspace(str(root))
+    layout = StateLayout(str(tmp_path / "state"))
+    state = create_generation(
+        layout,
+        sandbox_name="box",
+        identity="d" * 64,
+        policy=policy,
+        created_at="2026-07-18T00:00:00Z",
+    )
+
+    with pytest.raises(GitWorkspaceError, match="matching labeled sandbox"):
+        recover_stale_generation(
+            layout,
+            sandbox_name="box",
+            identity="d" * 64,
+            policy=policy,
+            runtime_labels=({GENERATION_LABEL: state.manifest.generation},),
+        )
+    assert Path(state.directory).is_dir()
+
+    recover_stale_generation(
+        layout,
+        sandbox_name="box",
+        identity="d" * 64,
+        policy=policy,
+        runtime_labels=(),
+    )
+    assert not Path(state.directory).exists()
+
+
+@pytest.mark.parametrize("operation", ["load", "recover", "discard"])
+def test_state_operations_reject_replaced_symlink_ancestor(tmp_path, operation):
+    root = _repository(tmp_path)
+    policy = plan_workspace(str(root))
+    layout = StateLayout(str(tmp_path / "state"))
+    state = create_generation(
+        layout,
+        sandbox_name="box",
+        identity="e" * 64,
+        policy=policy,
+        created_at="2026-07-18T00:00:00Z",
+    )
+    sandboxes = Path(layout.sandboxes)
+    saved = sandboxes.with_name("sandboxes-saved")
+    sandboxes.rename(saved)
+    sandboxes.symlink_to(saved, target_is_directory=True)
+
+    with pytest.raises(GitWorkspaceError, match="not a real directory"):
+        if operation == "load":
+            load_generation(
+                layout,
+                sandbox_name="box",
+                identity="e" * 64,
+                policy=policy,
+            )
+        elif operation == "recover":
+            recover_stale_generation(
+                layout,
+                sandbox_name="box",
+                identity="e" * 64,
+                policy=policy,
+                runtime_labels=(),
+            )
+        else:
+            discard_generation(state, layout)
+
+    retained = saved / ("e" * 64) / state.manifest.generation
+    assert retained.is_dir()
+
+
+def test_guest_copy_must_match_seed_heads_and_head(tmp_path):
+    root = _repository(tmp_path)
+    repository = discover_repository(str(root))
+    assert repository is not None
+
+    def execute(arguments, _operation):
+        command = tuple(arguments)
+        if "--show-object-format=storage" in command:
+            stdout = repository.object_format + "\n"
+        elif "for-each-ref" in command:
+            stdout = "".join(
+                f"{head.name}\0{head.oid}\n" for head in repository.seed_heads
+            )
+        elif "HEAD^{commit}" in command:
+            stdout = repository.head_oid + "\n"
+        else:
+            stdout = ""
+        return subprocess.CompletedProcess(command, 0, stdout, "")
+
+    validate_guest_repository_copy(repository, "/workspace", execute)
+
+    def changed_heads(arguments, operation):
+        result = execute(arguments, operation)
+        if "for-each-ref" in arguments:
+            return subprocess.CompletedProcess(arguments, 0, "", "")
+        return result
+
+    with pytest.raises(GitWorkspaceError, match="branches do not match"):
+        validate_guest_repository_copy(repository, "/workspace", changed_heads)

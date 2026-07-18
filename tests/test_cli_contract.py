@@ -9,6 +9,7 @@ import pytest
 
 from libresbx.cli import main
 from libresbx.config import ConfigStore
+from libresbx.git_return import plan_workspace as real_plan_workspace
 from libresbx.microsandbox_backend import MicrosandboxDependencies
 from libresbx.models import CommandOutcome
 from libresbx.runner import RunSessionDependencies
@@ -27,6 +28,13 @@ def _microsandbox_dependencies(run):
         return run(argv, **kwargs)
 
     return MicrosandboxDependencies(run=supported_run)
+
+
+def _preview_live_policy(monkeypatch):
+    monkeypatch.setattr(
+        "libresbx.cli.plan_workspace",
+        lambda cwd, **kwargs: real_plan_workspace(cwd, preview=True),
+    )
 
 
 def _dependencies(tmp_path, outcome):
@@ -94,8 +102,11 @@ def test_config_template_is_applied_to_the_created_microsandbox(
 ):
     project = tmp_path / "project"
     project.mkdir()
+    _preview_live_policy(monkeypatch)
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
+    home.chmod(0o700)
+    (home / ".local").chmod(0o700)
     binary = _executable(home / ".local" / "bin" / "msb")
     source_file = tmp_path / "tool file"
     source_file.write_text("tool")
@@ -531,8 +542,11 @@ def test_run_workspace_drives_kvm_template_projection_identity_and_session(
     project = outer / "project"
     home = tmp_path / "home-kvm"
     (home / ".local" / "bin").mkdir(parents=True)
+    home.chmod(0o700)
+    (home / ".local").chmod(0o700)
     binary = _executable(home / ".local" / "bin" / "msb")
     outer.mkdir()
+    _preview_live_policy(monkeypatch)
     project.mkdir()
     asset = project / "asset"
     asset.write_text("workspace asset")

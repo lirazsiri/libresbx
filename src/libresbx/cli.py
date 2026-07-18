@@ -8,6 +8,7 @@ import signal
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 from .claude import encode_project_path
 from .config import (
@@ -24,6 +25,19 @@ from .environment_templates import (
     resolve_template,
     template_exists,
 )
+from .git_return import (
+    GenerationState,
+    GitWorkspaceError,
+    StateLayout,
+    WorkspacePolicy,
+    create_generation,
+    discard_generation,
+    initialize_state_layout,
+    load_generation,
+    plan_workspace,
+    recover_stale_generation,
+    validate_guest_repository_copy,
+)
 from .models import (
     CommandOutcome,
     ExistenceBehavior,
@@ -38,6 +52,7 @@ from .microsandbox_backend import (
     MicrosandboxDependencies,
     MicrosandboxPlan,
     MicrosandboxSession,
+    MicrosandboxWorkspaceHooks,
     discover_microsandbox,
     execute_provider_command,
     format_dry_run as format_microsandbox_dry_run,
@@ -72,6 +87,7 @@ Options:
   --ro-bind PATH        Bind or copy PATH read-only
   --cpus COUNT          Set virtual CPUs
   --memory SIZE         Set memory
+  --live-workspace      Keep a live writable workspace (unsafe)
   --env NAME=VALUE      Forward an environment variable
   --template SELECTOR   Apply an environment template
   -v, --verbose         Show template preparation progress
@@ -107,6 +123,7 @@ class ParsedOptions:
     environment: tuple[tuple[str, str], ...] = ()
     template: str | None = None
     verbose: bool = False
+    live_workspace: bool = False
 
 
 class _HelpRequested(Exception):
@@ -128,6 +145,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
     environment: list[tuple[str, str]] = []
     template: str | None = None
     verbose = False
+    live_workspace = False
     rest = list(argv)
 
     while rest and (rest[0].startswith("--") or rest[0] in {"-h", "-v"}):
@@ -166,6 +184,8 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             save = True
         elif argument == "--dry-run":
             dry_run = True
+        elif argument == "--live-workspace":
+            live_workspace = True
         elif argument.startswith("--cpus="):
             cpus = argument.split("=", 1)[1]
         elif argument == "--cpus":
@@ -207,6 +227,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             environment=tuple(environment),
             template=template,
             verbose=verbose,
+            live_workspace=live_workspace,
         ),
         tuple(rest),
     )
@@ -398,6 +419,12 @@ def _run_microsandbox(
             stream=OutputStream.STDERR,
         )
     try:
+        workspace_policy = plan_workspace(
+            cwd,
+            live_workspace=options.live_workspace,
+            preview=options.dry_run,
+        )
+        state_layout = StateLayout.from_environment(runtime_environment)
         plan = MicrosandboxPlan.build(
             cwd,
             command,
@@ -418,8 +445,10 @@ def _run_microsandbox(
             template=resolved_template,
             template_selector=template_selector,
             agent=agent,
+            workspace_policy=workspace_policy,
+            state_layout=state_layout,
         )
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, GitWorkspaceError) as error:
         raise InfrastructureFailure(
             f"Invalid KVM invocation: {error}", stream=OutputStream.STDERR
         ) from error
@@ -431,9 +460,25 @@ def _run_microsandbox(
         probe_version=not options.dry_run,
     )
     if options.dry_run:
+        preview_notices = []
+        if workspace_policy.warning:
+            preview_notices.append(f"\n# {workspace_policy.warning}\n")
+        if workspace_policy.live_mask_error:
+            preview_notices.append(
+                "\n# launch-blocked: " + workspace_policy.live_mask_error + "\n"
+            )
         return _emit_components(
-            presentation=format_microsandbox_dry_run(plan, executable)
+            presentation=format_microsandbox_dry_run(plan, executable),
+            notices=tuple(preview_notices),
         )
+
+    if workspace_policy.masks:
+        initialize_state_layout(state_layout)
+    hooks = _private_workspace_hooks(
+        plan,
+        workspace_policy,
+        state_layout,
+    )
 
     session = MicrosandboxSession(
         plan,
@@ -443,17 +488,92 @@ def _run_microsandbox(
         progress_interval=None if sys.stderr.isatty() else 10.0,
         verbose=options.verbose,
         dependencies=dependencies,
+        workspace_hooks=hooks,
     )
     try:
         outcome = session.execute()
     finally:
         session.close()
-    notices = (
+    policy_notices = (
+        (f"\n# {workspace_policy.warning}\n",)
+        if workspace_policy.warning
+        else (
+            "\n# This persistent Microsandbox is a private creation snapshot. "
+            "Host repository changes do not refresh it; sync and remove/relaunch "
+            "to refresh.\n",
+        )
+    )
+    notices = policy_notices + (
         tuple(f"\n# {notice}\n" for notice in session.notices)
         if options.verbose
         else ()
     )
     return _emit_components(outcome=outcome, notices=notices)
+
+
+def _private_workspace_hooks(
+    plan: MicrosandboxPlan,
+    policy: WorkspacePolicy,
+    layout: StateLayout,
+) -> MicrosandboxWorkspaceHooks | None:
+    if not policy.private:
+        return None
+    active: list[GenerationState] = []
+
+    def before_create(
+        runtime_labels: Sequence[Mapping[str, object]],
+    ) -> Sequence[tuple[str, str]]:
+        initialize_state_layout(layout)
+        recover_stale_generation(
+            layout,
+            sandbox_name=plan.sandbox_name,
+            identity=plan.identity,
+            policy=policy,
+            runtime_labels=runtime_labels,
+        )
+        state = create_generation(
+            layout,
+            sandbox_name=plan.sandbox_name,
+            identity=plan.identity,
+            policy=policy,
+            created_at=datetime.now(timezone.utc).isoformat(),
+        )
+        active[:] = [state]
+        return state.labels
+
+    def validate_created(execute) -> None:
+        assert policy.repository is not None
+        try:
+            validate_guest_repository_copy(
+                policy.repository, policy.guest_root, execute
+            )
+        except GitWorkspaceError as error:
+            raise InfrastructureFailure(
+                f"Private Git copy validation failed: {error}. "
+                "Use --live-workspace only after reviewing the risk.",
+                stream=OutputStream.STDERR,
+            ) from error
+
+    def validate_reuse(labels: Mapping[str, object]) -> None:
+        state = load_generation(
+            layout,
+            sandbox_name=plan.sandbox_name,
+            identity=plan.identity,
+            policy=policy,
+        )
+        state.validate_runtime_labels(labels)
+        active[:] = [state]
+
+    def creation_failed() -> None:
+        if active:
+            discard_generation(active.pop(), layout)
+
+    return MicrosandboxWorkspaceHooks(
+        before_create=before_create,
+        validate_created=validate_created,
+        validate_reuse=validate_reuse,
+        creation_failed=creation_failed,
+    )
 
 
 def main(

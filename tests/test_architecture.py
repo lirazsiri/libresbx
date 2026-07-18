@@ -14,6 +14,7 @@ PLANNED_MODULES = {
     "projections",
     "preparation",
     "claude",
+    "git_return",
     "bwrap_backend",
     "microsandbox_backend",
     "runner",
@@ -31,10 +32,17 @@ LEGAL_IMPORTS = {
     # Producers emit model values.  They do not normalize or plan projections.
     "preparation": {"errors", "models"},
     "claude": {"errors", "models"},
+    # Git return owns discovery/state policy and has no runtime-adapter dependency.
+    "git_return": set(),
     # The concrete backend consumes a ProjectionPlan model, not its planner.
     "bwrap_backend": {"errors", "models"},
     # The optional microVM adapter consumes resolved templates as immutable plans.
-    "microsandbox_backend": {"environment_templates", "errors", "models"},
+    "microsandbox_backend": {
+        "environment_templates",
+        "errors",
+        "git_return",
+        "models",
+    },
     # The application runner is the sole composition/planner consumer.
     "runner": {
         "errors",
@@ -103,6 +111,13 @@ NORMALIZATION_OWNERS = frozenset(
             "_paths_overlap",
             "os.path.commonpath",
         ),
+        ("git_return", "plan_workspace", "os.path.realpath"),
+        ("git_return", "discover_repository", "os.path.realpath"),
+        ("git_return", "StateLayout.from_environment", "os.path.normpath"),
+        ("git_return", "_validate_state_directory_chain", "os.path.normpath"),
+        ("git_return", "_has_git_marker", "os.path.realpath"),
+        ("git_return", "_resolved_git_path", "os.path.realpath"),
+        ("git_return", "_within", "os.path.commonpath"),
         (
             "microsandbox_backend",
             "MicrosandboxPlan.build",

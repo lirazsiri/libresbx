@@ -14,10 +14,12 @@ from libresbx.environment_templates import (
     TemplateRun,
 )
 from libresbx.errors import InfrastructureFailure
+from libresbx.git_return import StateLayout, WorkspaceMode, plan_workspace
 from libresbx.microsandbox_backend import (
     MicrosandboxDependencies,
     MicrosandboxPlan,
     MicrosandboxSession,
+    MicrosandboxWorkspaceHooks,
     default_image,
     discover_microsandbox,
     execute_provider_command,
@@ -415,6 +417,116 @@ def test_plan_masks_hidden_project_file_after_live_directory_mount(tmp_path):
 
     assert mount_directory < mask
     assert argv[mask + 1].endswith(f":{config}:ro")
+
+
+def test_git_workspace_plan_copies_private_root_and_preserves_relative_cwd(tmp_path):
+    root = tmp_path / "project"
+    nested = root / "src" / "pkg"
+    nested.mkdir(parents=True)
+    subprocess.run(("git", "-C", str(root), "init", "-q"), check=True)
+    policy = plan_workspace(str(nested))
+
+    plan = MicrosandboxPlan.build(
+        str(nested),
+        ("pwd",),
+        workspace_policy=policy,
+        state_layout=StateLayout(str(tmp_path / "state")),
+    )
+    argv = plan.create_argv("/usr/bin/msb")
+
+    assert policy.mode is WorkspaceMode.PRIVATE_GIT
+    assert plan.cwd == "/workspace/src/pkg"
+    assert f"{root}:/workspace" in argv
+    assert argv[argv.index(f"{root}:/workspace") - 1] == "--copy-dir"
+    assert f"{root}:{root}" not in argv
+    assert plan.exec_argv("/usr/bin/msb")[5:7] == (
+        "/workspace/src/pkg",
+        plan.sandbox_name,
+    )
+
+
+def test_live_workspace_plan_renders_exact_file_and_directory_masks(tmp_path):
+    policy = plan_workspace(str(tmp_path), preview=True)
+    layout = StateLayout(str(tmp_path.parent / "state"))
+
+    plan = MicrosandboxPlan.build(
+        str(tmp_path),
+        workspace_policy=policy,
+        state_layout=layout,
+    )
+    argv = plan.create_argv("/usr/bin/msb")
+
+    file_spec = f"{os.path.dirname(__import__('libresbx').__file__)}/_empty:{tmp_path}/.mcp.json:ro"
+    directory_spec = f"{layout.mask_directory}:{tmp_path}/.codex:ro"
+    assert file_spec in argv
+    assert argv[argv.index(file_spec) - 1] == "--mount-file"
+    assert directory_spec in argv
+    assert argv[argv.index(directory_spec) - 1] == "--mount-dir"
+    assert argv.index(f"{tmp_path}:{tmp_path}") < argv.index(file_spec)
+
+
+def test_workspace_mode_changes_persistent_identity(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    subprocess.run(("git", "-C", str(root), "init", "-q"), check=True)
+    private_policy = plan_workspace(str(root))
+    live_policy = plan_workspace(str(root), live_workspace=True, preview=True)
+    layout = StateLayout(str(tmp_path / "state"))
+
+    private = MicrosandboxPlan.build(
+        str(root), workspace_policy=private_policy, state_layout=layout
+    )
+    live = MicrosandboxPlan.build(
+        str(root), workspace_policy=live_policy, state_layout=layout
+    )
+
+    assert private.identity != live.identity
+    assert private.sandbox_name != live.sandbox_name
+
+
+def test_failed_new_sandbox_removal_preserves_host_workspace_state(tmp_path):
+    plan = _plan(tmp_path)
+    creation_failed = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        if argv[1] == "list":
+            return subprocess.CompletedProcess(argv, 0, "[]", "")
+        if argv[1] == "inspect":
+            document = {
+                "active_config": {
+                    "labels": {
+                        "sbx.managed": "true",
+                        "sbx.identity": plan.identity,
+                    }
+                },
+                "status": "Running",
+            }
+            return subprocess.CompletedProcess(argv, 0, json.dumps(document), "")
+        if argv[1] == "rm":
+            return subprocess.CompletedProcess(argv, 9, "", "")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    hooks = MicrosandboxWorkspaceHooks(
+        before_create=lambda _labels: (("sbx.generation", "1" * 32),),
+        validate_created=lambda _execute: (_ for _ in ()).throw(
+            InfrastructureFailure("guest copy rejected")
+        ),
+        validate_reuse=lambda _labels: None,
+        creation_failed=lambda: creation_failed.append(True),
+    )
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+        workspace_hooks=hooks,
+    )
+
+    with pytest.raises(InfrastructureFailure, match="Cleanup also failed"):
+        session.execute()
+
+    assert creation_failed == []
 
 
 def test_equivalent_inputs_reuse_identity_and_policy_changes_do_not(tmp_path):

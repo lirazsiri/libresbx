@@ -16,6 +16,13 @@ from dataclasses import dataclass
 
 from .environment_templates import BUILTIN_TEMPLATE_IMAGES, ResolvedTemplate, TemplateRun
 from .errors import InfrastructureFailure, OutputStream
+from .git_return import (
+    MaskKind,
+    StateLayout,
+    WorkspacePolicy,
+    mask_source,
+    private_identity_fragment,
+)
 from .models import CommandOutcome, ProjectionMode
 
 
@@ -77,6 +84,15 @@ class MicrosandboxProjection:
 
 
 @dataclass(frozen=True)
+class MicrosandboxMask:
+    """One typed, read-only live-workspace mask."""
+
+    source: str
+    destination: str
+    kind: MaskKind
+
+
+@dataclass(frozen=True)
 class MicrosandboxPlan:
     """Complete immutable translation of one invocation to Microsandbox."""
 
@@ -87,6 +103,8 @@ class MicrosandboxPlan:
     image: str
     projections: tuple[MicrosandboxProjection, ...]
     hidden_paths: tuple[str, ...]
+    masks: tuple[MicrosandboxMask, ...]
+    workspace_policy: WorkspacePolicy | None
     network: bool
     cpus: int | None
     memory: str | None
@@ -116,6 +134,8 @@ class MicrosandboxPlan:
         template: ResolvedTemplate | None = None,
         template_selector: str | None = None,
         agent: str | None = None,
+        workspace_policy: WorkspacePolicy | None = None,
+        state_layout: StateLayout | None = None,
         canonicalize: Callable[[str], str] = os.path.realpath,
         is_directory: Callable[[str], bool] = os.path.isdir,
         exists: Callable[[str], bool] = os.path.exists,
@@ -131,11 +151,28 @@ class MicrosandboxPlan:
         if not os.path.isabs(canonical_cwd) or not exists(canonical_cwd):
             raise ValueError("working directory must be an existing absolute path")
 
+        workspace_cwd = canonical_cwd
+        workspace_source = canonical_cwd
+        workspace_destination = canonical_cwd
+        workspace_mode = ProjectionMode.READ_WRITE
+        if workspace_policy is not None:
+            if canonical_cwd != canonicalize(workspace_policy.guest_cwd) and not workspace_policy.private:
+                # Live guest paths are host paths and should canonicalize exactly.
+                raise ValueError("workspace policy does not match the working directory")
+            workspace_cwd = workspace_policy.guest_cwd
+            workspace_source = workspace_policy.source_root
+            workspace_destination = workspace_policy.guest_root
+            workspace_mode = (
+                ProjectionMode.READ_ONLY
+                if workspace_policy.private
+                else ProjectionMode.READ_WRITE
+            )
+
         projections = [
             MicrosandboxProjection(
-                canonical_cwd,
-                canonical_cwd,
-                ProjectionMode.READ_WRITE,
+                workspace_source,
+                workspace_destination,
+                workspace_mode,
                 True,
             )
         ]
@@ -170,6 +207,25 @@ class MicrosandboxPlan:
             if not _path_is_within(destination, canonical_cwd):
                 raise ValueError(
                     f"hidden sandbox path is outside the working directory: {destination}"
+                )
+
+        masks = [
+            MicrosandboxMask(EMPTY_MASK_FILE, destination, MaskKind.FILE)
+            for destination in hidden
+        ]
+        if workspace_policy is not None and workspace_policy.masks:
+            if state_layout is None:
+                raise ValueError("live workspace masks require a private state layout")
+            for item in workspace_policy.masks:
+                destination = os.path.join(
+                    workspace_policy.guest_root, *item.relative_path.split("/")
+                )
+                masks.append(
+                    MicrosandboxMask(
+                        mask_source(state_layout, item.kind, EMPTY_MASK_FILE),
+                        destination,
+                        item.kind,
+                    )
                 )
 
         cpu_count = _parse_cpus(cpus)
@@ -213,7 +269,10 @@ class MicrosandboxPlan:
                     _reject_projection_conflicts(projections)
 
         template_projections = _template_projections(template)
-        _reject_template_conflicts(template_projections, projections, hidden)
+        mask_destinations = tuple(mask.destination for mask in masks)
+        _reject_template_conflicts(
+            template_projections, projections, mask_destinations
+        )
         if template is not None and template.runs:
             for projection in template_projections:
                 if _paths_overlap(projection.destination, _TEMPLATE_STATE_ROOT):
@@ -223,7 +282,7 @@ class MicrosandboxPlan:
                     )
 
         identity_document = {
-            "cwd": canonical_cwd,
+            "cwd": workspace_cwd,
             "image": effective_image,
             "network": network,
             "cpus": cpu_count,
@@ -241,23 +300,37 @@ class MicrosandboxPlan:
             "hidden_paths": hidden,
             "secrets": [name for name, _host in secrets],
         }
+        if workspace_policy is not None:
+            identity_document["workspace"] = private_identity_fragment(
+                workspace_policy
+            )
+            identity_document["masks"] = [
+                {"destination": mask.destination, "kind": mask.kind.value}
+                for mask in masks
+            ]
         if template is not None:
             identity_document["template_digest"] = template.digest
         encoded = json.dumps(
             identity_document, sort_keys=True, separators=(",", ":")
         ).encode()
         identity = hashlib.sha256(encoded).hexdigest()
-        project = re.sub(r"[^a-z0-9]+", "-", os.path.basename(canonical_cwd).lower())
+        project = re.sub(
+            r"[^a-z0-9]+",
+            "-",
+            os.path.basename(workspace_source).lower(),
+        )
         project = project.strip("-")[:32] or "project"
 
         return cls(
-            cwd=canonical_cwd,
+            cwd=workspace_cwd,
             command=tuple(command),
             sandbox_name=f"sbx-{project}-{identity[:12]}",
             identity=identity,
             image=effective_image,
             projections=(*projections, *template_projections),
             hidden_paths=hidden,
+            masks=tuple(masks),
+            workspace_policy=workspace_policy,
             network=network,
             cpus=cpu_count,
             memory=memory_size,
@@ -269,7 +342,12 @@ class MicrosandboxPlan:
             template=template,
         )
 
-    def create_argv(self, executable: str) -> tuple[str, ...]:
+    def create_argv(
+        self,
+        executable: str,
+        *,
+        runtime_labels: Sequence[tuple[str, str]] = (),
+    ) -> tuple[str, ...]:
         argv = [
             executable,
             "create",
@@ -284,6 +362,8 @@ class MicrosandboxPlan:
             "--pull",
             "if-missing",
         ]
+        for name, value in runtime_labels:
+            argv.extend(("--label", f"{name}={value}"))
         if self.cpus is not None:
             argv.extend(("--cpus", str(self.cpus)))
         if self.memory is not None:
@@ -338,10 +418,20 @@ class MicrosandboxPlan:
                         specification,
                     )
                 )
-        for destination in self.hidden_paths:
-            argv.extend(
-                ("--mount-file", f"{EMPTY_MASK_FILE}:{destination}:ro")
-            )
+        for mask in self.masks:
+            parent = os.path.dirname(mask.destination)
+            if (
+                parent
+                and parent != os.path.sep
+                and parent not in created_directories
+            ):
+                argv.extend(("--mkdir", parent))
+                created_directories.add(parent)
+            if mask.kind is MaskKind.DIRECTORY and mask.destination not in created_directories:
+                argv.extend(("--mkdir", mask.destination))
+                created_directories.add(mask.destination)
+            option = "--mount-dir" if mask.kind is MaskKind.DIRECTORY else "--mount-file"
+            argv.extend((option, f"{mask.source}:{mask.destination}:ro"))
         argv.append(self.image)
         return tuple(argv)
 
@@ -445,6 +535,24 @@ class MicrosandboxDependencies:
     """Fixture seam around the single external process boundary."""
 
     run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run
+
+
+@dataclass(frozen=True)
+class MicrosandboxWorkspaceHooks:
+    """Host-state callbacks around creation and reuse.
+
+    The adapter knows only labels and lifecycle moments; Git state ownership
+    remains in ``git_return``.
+    """
+
+    before_create: Callable[
+        [Sequence[Mapping[str, object]]], Sequence[tuple[str, str]]
+    ]
+    validate_created: Callable[
+        [Callable[[Sequence[str], str], subprocess.CompletedProcess[str]]], None
+    ]
+    validate_reuse: Callable[[Mapping[str, object]], None]
+    creation_failed: Callable[[], None]
 
 
 def execute_provider_command(
@@ -656,6 +764,7 @@ class MicrosandboxSession:
         progress_interval: float | None = None,
         verbose: bool = False,
         dependencies: MicrosandboxDependencies | None = None,
+        workspace_hooks: MicrosandboxWorkspaceHooks | None = None,
     ) -> None:
         if not os.path.isabs(executable):
             raise ValueError("Microsandbox executable must be an absolute path")
@@ -668,6 +777,7 @@ class MicrosandboxSession:
         self._progress = progress
         self._progress_interval = progress_interval
         self._verbose = verbose
+        self._workspace_hooks = workspace_hooks
         self.notices: tuple[str, ...] = ()
 
     def execute(self) -> CommandOutcome:
@@ -682,6 +792,8 @@ class MicrosandboxSession:
         else:
             inspected = self._inspect()
             self._validate_owned_identity(inspected, operation="reuse")
+            if self._workspace_hooks is not None:
+                self._workspace_hooks.validate_reuse(self._runtime_labels(inspected))
             status = inspected.get("status")
             if status == "Stopped":
                 self._report(
@@ -744,14 +856,81 @@ class MicrosandboxSession:
             self._report(f"# environment template: {selector}")
             for item in self.plan.template.copies:
                 self._report(shlex.join(("COPY", item.source, item.destination)))
-        self._checked(
-            self.plan.create_argv(self.executable),
-            "create sandbox",
-            waiting=(
-                f"Still preparing Microsandbox '{self.plan.sandbox_name}'; "
-                "the image may be downloading or materializing"
-            ),
+        labels = (
+            tuple(
+                self._workspace_hooks.before_create(self._all_runtime_labels())
+            )
+            if self._workspace_hooks is not None
+            else ()
         )
+        created = False
+        try:
+            self._checked(
+                self.plan.create_argv(self.executable, runtime_labels=labels),
+                "create sandbox",
+                waiting=(
+                    f"Still preparing Microsandbox '{self.plan.sandbox_name}'; "
+                    "the image may be downloading or materializing"
+                ),
+            )
+            created = True
+            if self._workspace_hooks is not None:
+                self._workspace_hooks.validate_created(self._execute_workspace_probe)
+        except BaseException as primary:
+            cleanup_error = None
+            sandbox_may_exist = created
+            if not sandbox_may_exist:
+                try:
+                    sandbox_may_exist = any(
+                        record.get("name") == self.plan.sandbox_name
+                        for record in self._list()
+                    )
+                except InfrastructureFailure as error:
+                    cleanup_error = error
+                    sandbox_may_exist = True
+            if sandbox_may_exist and cleanup_error is None:
+                try:
+                    self._guarded_remove()
+                except InfrastructureFailure as error:
+                    cleanup_error = error
+            if self._workspace_hooks is not None and cleanup_error is None:
+                self._workspace_hooks.creation_failed()
+            if cleanup_error is not None:
+                raise _failure(
+                    f"{primary}\nCleanup also failed: {cleanup_error.message}"
+                ) from primary
+            raise
+
+    def _execute_workspace_probe(
+        self, arguments: Sequence[str], operation: str
+    ) -> subprocess.CompletedProcess[str]:
+        try:
+            return self._run(
+                (
+                    self.executable,
+                    "exec",
+                    "--quiet",
+                    "--stream",
+                    self.plan.sandbox_name,
+                    "--",
+                    *arguments,
+                ),
+                env=self._environment,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+        except (OSError, ValueError) as error:
+            raise _failure(f"Could not {operation}: {error}") from error
+
+    def _all_runtime_labels(self) -> tuple[Mapping[str, object], ...]:
+        labels = []
+        for record in self._list():
+            name = record.get("name")
+            if not isinstance(name, str):
+                continue
+            labels.append(self._runtime_labels(self._inspect_named(name)))
+        return tuple(labels)
 
     def _readiness_is_valid(self) -> bool:
         try:
@@ -877,6 +1056,14 @@ class MicrosandboxSession:
                 "Remove it explicitly with 'msb rm --force --quiet' and retry."
             )
 
+    @staticmethod
+    def _runtime_labels(inspected: Mapping[str, object]) -> Mapping[str, object]:
+        active_config = inspected.get("active_config")
+        if not isinstance(active_config, dict):
+            return {}
+        labels = active_config.get("labels")
+        return labels if isinstance(labels, dict) else {}
+
     def close(self) -> None:
         """Persistent Microsandbox state intentionally outlives this invocation."""
 
@@ -899,13 +1086,16 @@ class MicrosandboxSession:
         return document
 
     def _inspect(self) -> dict[str, object]:
+        return self._inspect_named(self.plan.sandbox_name)
+
+    def _inspect_named(self, sandbox_name: str) -> dict[str, object]:
         completed = self._capture(
             (
                 self.executable,
                 "inspect",
                 "--format",
                 "json",
-                self.plan.sandbox_name,
+                sandbox_name,
             ),
             "inspect sandbox",
         )
@@ -1262,7 +1452,7 @@ def _reject_template_conflicts(
                     f"{left.destination} and {right.destination}"
                 )
         for destination in hidden_paths:
-            if _paths_overlap(left.destination, destination):
+            if left.destination == destination:
                 raise ValueError(
                     "environment template destination overlaps hidden path: "
                     f"{left.destination} and {destination}"
@@ -1272,6 +1462,12 @@ def _reject_template_conflicts(
                 raise ValueError(
                     "environment template destination overlaps sandbox path: "
                     f"{left.destination} and {right.destination}"
+                )
+        for destination in hidden_paths:
+            if _paths_overlap(left.destination, destination):
+                raise ValueError(
+                    "environment template destination overlaps hidden path: "
+                    f"{left.destination} and {destination}"
                 )
 
 
