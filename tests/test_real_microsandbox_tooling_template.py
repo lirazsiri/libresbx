@@ -27,8 +27,8 @@ GENIE_INSTALL_URL = (
     "https://raw.githubusercontent.com/automagik-dev/genie/"
     f"{GENIE_INSTALL_COMMIT}/install.sh"
 )
-PROFILE_ENV_NAME = "LIBRESBX_TOOLING_PROFILE"
-PROFILE_ENV_VALUE = "1"
+TEMPLATE_ENV_NAME = "LIBRESBX_TOOLING_TEMPLATE"
+TEMPLATE_ENV_VALUE = "1"
 PROOF_BRANCH = "libresbx-tooling-proof"
 PROOF_COMMAND = "/usr/local/bin/libresbx-tooling-proof"
 PROOF_ARTIFACT = ".libresbx-tooling-proof.json"
@@ -237,7 +237,7 @@ artifact={shlex.quote(PROOF_ARTIFACT)}
 temporary="${{artifact}}.tmp.$$"
 trap 'rm -f "$temporary"' EXIT HUP INT TERM
 
-[ "${{{PROFILE_ENV_NAME}:-}}" = {shlex.quote(PROFILE_ENV_VALUE)} ]
+[ "${{{TEMPLATE_ENV_NAME}:-}}" = {shlex.quote(TEMPLATE_ENV_VALUE)} ]
 genie_output="$(genie --version)"
 gtr_output="$(git gtr version)"
 git config --local gtr.worktrees.dir ./.gtr-worktrees
@@ -264,7 +264,7 @@ LIST_OUTPUT="$list_output" \
 WORKTREE_PATH="$worktree_path" \
 ARTIFACT_TEMP="$temporary" \
 ARTIFACT_FINAL="$artifact" \
-PROFILE_VALUE="${{{PROFILE_ENV_NAME}}}" \
+TEMPLATE_VALUE="${{{TEMPLATE_ENV_NAME}}}" \
 node <<'LIBRESBX_NODE'
 const fs = require("fs");
 const artifact = {{
@@ -272,7 +272,7 @@ const artifact = {{
   genie_version_output: process.env.GENIE_OUTPUT,
   git_gtr_version_output: process.env.GTR_OUTPUT,
   git_gtr_list_output: process.env.LIST_OUTPUT,
-  profile_env: process.env.PROFILE_VALUE,
+  template_env: process.env.TEMPLATE_VALUE,
   branch: "{PROOF_BRANCH}",
   worktree_path: process.env.WORKTREE_PATH,
   created: true,
@@ -294,14 +294,16 @@ trap - EXIT HUP INT TERM
 
 def _write_template(path: Path, *, gtr_source: Path, proof_script: Path) -> None:
     installer = "/tmp/libresbx-genie-install.sh"
-    profile = json.dumps(
+    entrypoint = json.dumps(
         [
             "codex",
+            "--dangerously-bypass-approvals-and-sandbox",
             "exec",
             "--dangerously-bypass-hook-trust",
             "--json",
             "--output-last-message",
             LAST_MESSAGE,
+            FIXED_PROMPT,
         ],
         separators=(",", ":"),
     )
@@ -317,8 +319,8 @@ def _write_template(path: Path, *, gtr_source: Path, proof_script: Path) -> None
         'RUN "$HOME/.genie/bin/genie" init\n'
         'RUN ln -sfn "$HOME/.genie/bin/genie" /usr/local/bin/genie && '
         'ln -sfn "$HOME/bin/git-gtr" /usr/local/bin/git-gtr\n'
-        f"PROFILE codex {profile}\n"
-        f"PROFILE_ENV codex {PROFILE_ENV_NAME}={PROFILE_ENV_VALUE}\n"
+        f"ENTRYPOINT {entrypoint}\n"
+        f"ENV {TEMPLATE_ENV_NAME}={TEMPLATE_ENV_VALUE}\n"
     )
 
 
@@ -937,7 +939,7 @@ def test_fresh_microsandbox_provisions_genie_gtr_and_seamless_codex(
     _write_template(template, gtr_source=gtr_source, proof_script=proof_script)
 
     auth_mode = _stage_codex_auth(home)
-    arguments = ("--template", str(template), "run", "codex", FIXED_PROMPT)
+    arguments = ("--template", str(template))
     preview = _run(
         _sbx_command("--dry-run", *arguments),
         cwd=project,
@@ -959,7 +961,8 @@ def test_fresh_microsandbox_provisions_genie_gtr_and_seamless_codex(
         FIXED_PROMPT,
     ]
     assert guest_argv.count("--dangerously-bypass-approvals-and-sandbox") == 1
-    assert f"{PROFILE_ENV_NAME}=<redacted>" in preview.stdout
+    assert f"ENV {TEMPLATE_ENV_NAME} '<redacted>'" in preview.stdout
+    assert f"{TEMPLATE_ENV_NAME}=<redacted>" in preview.stdout
 
     assert sandbox_name not in initial_sandbox_names, (
         f"derived test sandbox already exists: {sandbox_name}"
@@ -1031,7 +1034,7 @@ def test_fresh_microsandbox_provisions_genie_gtr_and_seamless_codex(
             "genie_version_output",
             "git_gtr_version_output",
             "git_gtr_list_output",
-            "profile_env",
+            "template_env",
             "branch",
             "worktree_path",
             "created",
@@ -1043,7 +1046,7 @@ def test_fresh_microsandbox_provisions_genie_gtr_and_seamless_codex(
             "genie_version_output": artifact["genie_version_output"],
             "git_gtr_version_output": expected_gtr_version,
             "git_gtr_list_output": artifact["git_gtr_list_output"],
-            "profile_env": PROFILE_ENV_VALUE,
+            "template_env": TEMPLATE_ENV_VALUE,
             "branch": PROOF_BRANCH,
             "worktree_path": expected_worktree,
             "created": True,

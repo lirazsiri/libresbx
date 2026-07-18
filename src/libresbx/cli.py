@@ -566,7 +566,6 @@ def main(
                 agent,
             ) = _resolve_execution(
                 command,
-                options,
                 template_selector=template_selector,
                 store=store,
                 cwd=cwd,
@@ -665,7 +664,6 @@ def _lookup_named_template(
 
 def _resolve_execution(
     command: tuple[str, ...],
-    options: ParsedOptions,
     *,
     template_selector: str | None,
     store: ConfigStore,
