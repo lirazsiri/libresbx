@@ -82,21 +82,21 @@ isolation backend.
 
 ## Success Criteria
 
-- [ ] Every supported run routes through Microsandbox; no Bubblewrap or direct
+- [x] Every supported run routes through Microsandbox; no Bubblewrap or direct
   host subprocess path, import, executable discovery, or backend branch remains.
-- [ ] `--no-kvm`, `--ptrace`, and `--no-ptrace`, including value forms, fail
+- [x] `--no-kvm`, `--ptrace`, and `--no-ptrace`, including value forms, fail
   before config/provider activity; the same strings after `--` remain workload
   arguments; `bwrap` and `ptrace` config directives fail with path/line-aware
   invalid-configuration errors while `kvm` remains accepted.
-- [ ] Missing/non-executable Microsandbox and provider-reported KVM failures
+- [x] Missing/non-executable Microsandbox and provider-reported KVM failures
   return nonzero, surface the existing discovery/provider diagnostic, and never
   launch the requested command directly on the host.
-- [ ] Public help, README, manual, configuration docs, and package smoke tests
+- [x] Public help, README, manual, configuration docs, and package smoke tests
   describe one KVM backend consistently.
-- [ ] The complete automated suite and offline built-wheel smoke tests pass on
+- [x] The complete automated suite and offline built-wheel smoke tests pass on
   the isolated removal branch; wheel metadata, both installed entry-point help
   outputs, and installed manuals consistently describe KVM as the sole runtime.
-- [ ] Later integration onto Git-return is explicitly deferred: no claim of
+- [x] Later integration onto Git-return is explicitly deferred: no claim of
   compatibility with that unmerged branch is made by this execution group.
 
 ## Execution Strategy
@@ -139,17 +139,17 @@ Microsandbox/KVM execution path.
    branch here.
 
 **Acceptance Criteria:**
-- [ ] `bwrap_backend.py`, `runner.py`, `preparation.py`, `projections.py`, and
+- [x] `bwrap_backend.py`, `runner.py`, `preparation.py`, `projections.py`, and
   their exclusive types/tests are absent, with no production import or
   subprocess reference to Bubblewrap.
-- [ ] The CLI and config expose no alternative-backend selector or ptrace
+- [x] The CLI and config expose no alternative-backend selector or ptrace
   policy; the explicit `kvm` config assertion remains accepted, old CLI flags
   fail before provider activity, and `bwrap`/`ptrace` config directives fail
   rather than being ignored.
-- [ ] Microsandbox dry-run, execution, lifecycle, templates, configuration,
+- [x] Microsandbox dry-run, execution, lifecycle, templates, configuration,
   mounts, and credentials present at execution base `2d3ae83` retain their tests
   and pass.
-- [ ] README, manual, wheel metadata, and both installed entry-point help outputs
+- [x] README, manual, wheel metadata, and both installed entry-point help outputs
   positively identify Microsandbox/KVM as the sole runtime and contain no claim
   that Bubblewrap or `--no-kvm` is supported.
 
@@ -269,6 +269,17 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
 - **Execution verdict:** **SHIP**.
 - **QA verdict:** **SHIP**.
 - **Quality verdict:** **SHIP**.
+
+### Group 1 integrated validation — 2026-07-18
+
+- **Integrated commit:** `a3c6356` contains reviewed group tip `e73d9f6`.
+- **Static gate:** forbidden-term scan and `git diff --check` passed.
+- **Full gate:** Python 3.13 declared-test environment, `431 passed, 2
+  skipped in 8.11s`; both skips are explicit real-Microsandbox opt-ins.
+- **Environment notes:** a fresh-cache attempt was blocked by DNS, and a first
+  `/var/tmp` run used an overlong Unix-socket path. The unchanged suite passed
+  in one run with short task-owned `TMPDIR=/var/tmp/lbxv` and the validated
+  task-populated Python 3.13 environment.
 
 ---
 
