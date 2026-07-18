@@ -290,6 +290,8 @@ class MicrosandboxPlan:
         for projection in self.projections:
             if projection.mode is not ProjectionMode.READ_WRITE:
                 continue
+            if self._uses_builtin_agent_auth_parent(projection):
+                continue
             directory = (
                 projection.destination
                 if projection.directory
@@ -333,6 +335,19 @@ class MicrosandboxPlan:
             )
         argv.append(self.image)
         return tuple(argv)
+
+    def _uses_builtin_agent_auth_parent(
+        self, projection: MicrosandboxProjection
+    ) -> bool:
+        """Leave the built-in image's agent-owned auth directory untouched."""
+
+        return (
+            self.agent is not None
+            and self.image == BUILTIN_TEMPLATE_IMAGES.get(self.agent)
+            and not projection.directory
+            and projection.destination
+            == _agent_credential_destination(self.agent, self.image)
+        )
 
     def exec_argv(self, executable: str) -> tuple[str, ...]:
         argv = [executable, "exec", "--quiet"]
