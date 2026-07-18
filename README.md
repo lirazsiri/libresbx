@@ -14,13 +14,16 @@ back to running a command directly on the host.
 
 ## Install
 
-Microsandbox mode requires Linux x86-64, access to `/dev/kvm`, and the
-Microsandbox CLI:
+Microsandbox mode requires Linux x86-64, access to `/dev/kvm`, and
+Microsandbox CLI 0.5.3 or newer:
 
 ```bash
 curl -fsSL https://install.microsandbox.dev | sh
 msb doctor
 ```
+
+Earlier versions have a host-bind ownership bug that can make mounted project
+directories appear owned by root to non-root image users.
 
 Install LibreSBX and its manual from this repository:
 

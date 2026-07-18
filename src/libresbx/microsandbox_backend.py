@@ -32,6 +32,10 @@ _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _MEMORY = re.compile(r"([1-9][0-9]*)([mMgG])\Z")
 _MAX_CPUS = 256
 _MAX_DEFAULT_MEMORY_MIB = 32 * 1024
+_MINIMUM_MICROSANDBOX_VERSION = (0, 5, 3)
+_MICROSANDBOX_VERSION = re.compile(
+    r"(?:^|\s)v?(\d+)\.(\d+)\.(\d+)([-+][0-9A-Za-z.-]+)?(?:\s|$)"
+)
 _TERMINAL_ENVIRONMENT = (
     "COLORTERM",
     "TERM_PROGRAM",
@@ -979,8 +983,11 @@ def discover_microsandbox(
     home: str,
     is_file: Callable[[str], bool] = os.path.isfile,
     is_executable: Callable[[str, int], bool] = os.access,
+    environment: Mapping[str, str] | None = None,
+    dependencies: MicrosandboxDependencies | None = None,
+    probe_version: bool = True,
 ) -> str:
-    """Find only conventional, absolute Microsandbox installation paths."""
+    """Find a supported Microsandbox at a conventional absolute path."""
 
     candidates = (
         os.path.join(home, ".local", "bin", "msb"),
@@ -990,11 +997,57 @@ def discover_microsandbox(
     )
     for candidate in candidates:
         if is_file(candidate) and is_executable(candidate, os.X_OK):
+            if probe_version:
+                _require_supported_microsandbox(
+                    candidate,
+                    environment=environment,
+                    dependencies=dependencies,
+                )
             return candidate
     raise _failure(
         "Microsandbox is required. Install the open-source 'msb' CLI "
         "from https://github.com/superradcompany/microsandbox and retry."
     )
+
+
+def _require_supported_microsandbox(
+    executable: str,
+    *,
+    environment: Mapping[str, str] | None,
+    dependencies: MicrosandboxDependencies | None,
+) -> None:
+    run = (dependencies or MicrosandboxDependencies()).run
+    try:
+        completed = run(
+            (executable, "--version"),
+            env=dict(os.environ if environment is None else environment),
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, ValueError) as error:
+        raise _failure(f"Could not determine Microsandbox version: {error}") from error
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "unknown error").strip()
+        raise _failure(f"Could not determine Microsandbox version: {detail}")
+
+    output = (completed.stdout or completed.stderr or "").strip()
+    match = _MICROSANDBOX_VERSION.search(output)
+    if match is None:
+        raise _failure(
+            "Could not determine Microsandbox version from 'msb --version' output: "
+            f"{output!r}. Install Microsandbox 0.5.3 or newer and retry."
+        )
+    version = tuple(int(part) for part in match.group(1, 2, 3))
+    prerelease = (match.group(4) or "").startswith("-")
+    if version < _MINIMUM_MICROSANDBOX_VERSION or (
+        version == _MINIMUM_MICROSANDBOX_VERSION and prerelease
+    ):
+        rendered = ".".join(str(part) for part in version) + (match.group(4) or "")
+        raise _failure(
+            f"Microsandbox {rendered} is too old; LibreSBX requires "
+            "Microsandbox 0.5.3 or newer. Upgrade Microsandbox and retry."
+        )
 
 
 def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:

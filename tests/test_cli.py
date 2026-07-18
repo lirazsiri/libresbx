@@ -22,6 +22,15 @@ def _microsandbox(home):
     return binary
 
 
+def _microsandbox_dependencies(run):
+    def supported_run(argv, **kwargs):
+        if tuple(argv)[1:] == ("--version",):
+            return subprocess.CompletedProcess(argv, 0, "microsandbox 0.5.3\n", "")
+        return run(argv, **kwargs)
+
+    return MicrosandboxDependencies(run=supported_run)
+
+
 def _named_template(xdg, name, contents=""):
     path = Path(xdg) / "libresbx" / "templates" / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -210,7 +219,7 @@ class TestUsage:
         result = main(
             arguments,
             environment={"HOME": str(home)},
-            microsandbox_dependencies=MicrosandboxDependencies(run=run),
+            microsandbox_dependencies=_microsandbox_dependencies(run),
         )
         captured = capsys.readouterr()
 
@@ -342,7 +351,7 @@ class TestUsage:
                 "HOME": str(home),
                 "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
             },
-            microsandbox_dependencies=MicrosandboxDependencies(run=run),
+            microsandbox_dependencies=_microsandbox_dependencies(run),
         )
 
         assert result == 0

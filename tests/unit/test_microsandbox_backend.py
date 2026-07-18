@@ -851,10 +851,81 @@ def test_discovery_checks_only_conventional_absolute_paths(tmp_path):
         home=str(tmp_path),
         is_file=lambda path: observed.append(path) or path == expected,
         is_executable=lambda path, mode: path == expected and mode == os.X_OK,
+        dependencies=MicrosandboxDependencies(
+            run=lambda argv, **kwargs: subprocess.CompletedProcess(
+                argv, 0, "microsandbox 0.5.3\n", ""
+            )
+        ),
     )
 
     assert result == expected
     assert observed == [expected]
+
+
+@pytest.mark.parametrize("version", ("0.5.3", "0.6.0", "1.0.0", "12.4.1"))
+def test_discovery_accepts_supported_microsandbox_versions(tmp_path, version):
+    executable = str(tmp_path / ".local" / "bin" / "msb")
+
+    result = discover_microsandbox(
+        home=str(tmp_path),
+        is_file=lambda path: path == executable,
+        is_executable=lambda path, mode: path == executable and mode == os.X_OK,
+        dependencies=MicrosandboxDependencies(
+            run=lambda argv, **kwargs: subprocess.CompletedProcess(
+                argv, 0, f"microsandbox {version}\n", ""
+            )
+        ),
+    )
+
+    assert result == executable
+
+
+def test_discovery_rejects_microsandbox_before_0_5_3(tmp_path):
+    executable = str(tmp_path / ".local" / "bin" / "msb")
+
+    with pytest.raises(InfrastructureFailure, match=r"0\.5\.2 is too old.*0\.5\.3"):
+        discover_microsandbox(
+            home=str(tmp_path),
+            is_file=lambda path: path == executable,
+            is_executable=lambda path, mode: True,
+            dependencies=MicrosandboxDependencies(
+                run=lambda argv, **kwargs: subprocess.CompletedProcess(
+                    argv, 0, "microsandbox 0.5.2\n", ""
+                )
+            ),
+        )
+
+
+def test_discovery_rejects_malformed_microsandbox_version(tmp_path):
+    executable = str(tmp_path / ".local" / "bin" / "msb")
+
+    with pytest.raises(InfrastructureFailure, match=r"Could not determine.*0\.5\.3"):
+        discover_microsandbox(
+            home=str(tmp_path),
+            is_file=lambda path: path == executable,
+            is_executable=lambda path, mode: True,
+            dependencies=MicrosandboxDependencies(
+                run=lambda argv, **kwargs: subprocess.CompletedProcess(
+                    argv, 0, "microsandbox development build\n", ""
+                )
+            ),
+        )
+
+
+def test_discovery_reports_microsandbox_version_probe_failure(tmp_path):
+    executable = str(tmp_path / ".local" / "bin" / "msb")
+
+    with pytest.raises(InfrastructureFailure, match="version: probe failed"):
+        discover_microsandbox(
+            home=str(tmp_path),
+            is_file=lambda path: path == executable,
+            is_executable=lambda path, mode: True,
+            dependencies=MicrosandboxDependencies(
+                run=lambda argv, **kwargs: subprocess.CompletedProcess(
+                    argv, 1, "", "probe failed"
+                )
+            ),
+        )
 
 
 class FakeRunner:

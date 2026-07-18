@@ -20,6 +20,15 @@ def _executable(path):
     return path
 
 
+def _microsandbox_dependencies(run):
+    def supported_run(argv, **kwargs):
+        if tuple(argv)[1:] == ("--version",):
+            return subprocess.CompletedProcess(argv, 0, "microsandbox 0.5.3\n", "")
+        return run(argv, **kwargs)
+
+    return MicrosandboxDependencies(run=supported_run)
+
+
 def _dependencies(tmp_path, outcome):
     helper = _executable(tmp_path / "trusted-bwrap")
 
@@ -115,7 +124,7 @@ def test_config_template_is_applied_to_the_created_microsandbox(
     result = main(
         ["true"],
         environment={"HOME": str(home)},
-        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+        microsandbox_dependencies=_microsandbox_dependencies(run),
     )
     create = next(argv for argv in calls if argv[1] == "create")
 
@@ -143,7 +152,7 @@ def test_compatibility_lifecycle_exec_starts_stopped_target(tmp_path):
     result = main(
         ["exec", "-i", "--env", "TOKEN", "box", "--", "echo", "hello"],
         environment={"HOME": str(home), "TOKEN": "secret"},
-        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+        microsandbox_dependencies=_microsandbox_dependencies(run),
     )
 
     assert result == 0
@@ -195,7 +204,7 @@ def test_ls_name_selector_filters_json_inventory(tmp_path, capsys):
     result = main(
         ["ls", "alpha", "--json"],
         environment={"HOME": str(home)},
-        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+        microsandbox_dependencies=_microsandbox_dependencies(run),
     )
 
     assert result == 0
@@ -220,7 +229,7 @@ def test_ls_name_selector_preserves_native_colored_table(tmp_path, capsys):
     result = main(
         ["ls", "alpha"],
         environment={"HOME": str(home)},
-        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+        microsandbox_dependencies=_microsandbox_dependencies(run),
     )
 
     output = capsys.readouterr().out
@@ -246,7 +255,7 @@ def test_ls_directory_selector_uses_native_label_filter(tmp_path, capsys):
     result = main(
         ["ls", str(project)],
         environment={"HOME": str(home)},
-        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+        microsandbox_dependencies=_microsandbox_dependencies(run),
     )
 
     assert result == 0
@@ -296,7 +305,7 @@ def test_directory_selector_stops_every_sandbox_launched_there(tmp_path, monkeyp
     result = main(
         ["stop", "./project"],
         environment={"HOME": str(home)},
-        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+        microsandbox_dependencies=_microsandbox_dependencies(run),
     )
 
     assert result == 0
@@ -317,7 +326,7 @@ def test_rm_rejects_ambiguous_name_without_force(tmp_path, capsys):
     result = main(
         ["rm", "dev"],
         environment={"HOME": str(home)},
-        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+        microsandbox_dependencies=_microsandbox_dependencies(run),
     )
 
     assert result == 1
@@ -527,7 +536,7 @@ def test_run_workspace_drives_kvm_template_projection_identity_and_session(
     result = main(
         ["run", "codex", "./project", "--", "prompt"],
         environment={"HOME": str(home)},
-        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+        microsandbox_dependencies=_microsandbox_dependencies(run),
     )
 
     assert result == 0

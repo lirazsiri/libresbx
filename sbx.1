@@ -24,6 +24,13 @@ The
 and
 .B libresbx
 commands are equivalent.
+.SH REQUIREMENTS
+Microsandbox mode requires Linux x86-64, access to
+.IR /dev/kvm ,
+and Microsandbox CLI 0.5.3 or newer.
+.PP
+Earlier versions have a host-bind ownership bug that can make mounted project
+directories appear owned by root to non-root image users.
 .SH COMMANDS
 .TP
 .B run

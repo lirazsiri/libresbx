@@ -424,7 +424,12 @@ def _run_microsandbox(
             f"Invalid KVM invocation: {error}", stream=OutputStream.STDERR
         ) from error
 
-    executable = discover_microsandbox(home=home)
+    executable = discover_microsandbox(
+        home=home,
+        environment=runtime_environment,
+        dependencies=dependencies,
+        probe_version=not options.dry_run,
+    )
     if options.dry_run:
         return _emit_components(
             presentation=format_microsandbox_dry_run(plan, executable)
@@ -482,7 +487,12 @@ def main(
                     "HOME is required to locate Microsandbox.",
                     stream=OutputStream.STDERR,
                 )
-            executable = discover_microsandbox(home=home)
+            executable = discover_microsandbox(
+                home=home,
+                environment=runtime_environment,
+                dependencies=microsandbox_dependencies,
+                probe_version=route.argv[-1:] != ("--version",),
+            )
             outcome = execute_provider_command(
                 route.argv,
                 executable=executable,
