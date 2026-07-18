@@ -281,6 +281,24 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   in one run with short task-owned `TMPDIR=/var/tmp/lbxv` and the validated
   task-populated Python 3.13 environment.
 
+### Final isolated-candidate gate — 2026-07-18T17:34:01Z
+
+- **Base:** `2d3ae83fb104dfa0e28ed187360b6c7881c1849b`
+- **Candidate:** `66ee8b3454ee4fdfa16305b6693e4e3992cdb7f8`
+- **Reviewed group tip:** `e73d9f6f09f08219b04c789b7c36e64c2c941a60`
+- **Ancestry/cleanliness:** merge-base equals the execution base; reviewed tip is
+  an ancestor; detached worktree was clean; post-review delta contained only
+  persisted wish evidence.
+- **Validation:** forbidden-term/deleted-import scans, `git diff --check`,
+  `compileall`, and full Python 3.13 suite passed (`431 passed, 2 skipped in
+  8.29s`).
+- **Scope/lifecycle:** no replacement backend, KVM probe, new subsystem, or
+  unrelated feature; wish and index remain `IN_PROGRESS`; Git-return
+  compatibility and mainline integration remain explicitly deferred.
+- **Severity-tagged gaps:** none.
+- **Verdict:** **SHIP** for isolated-candidate handoff only; this is not a
+  Git-return compatibility or mainline-shipment verdict.
+
 ---
 
 ## Files to Create/Modify
