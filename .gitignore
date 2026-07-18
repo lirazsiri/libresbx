@@ -12,6 +12,9 @@ __pycache__/
 # pytest
 .pytest_cache/
 
+# Agent worktrees
+.claude/worktrees/
+
 # Editor
 *.swp
 *.swo
