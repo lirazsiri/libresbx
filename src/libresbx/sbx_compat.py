@@ -53,6 +53,7 @@ _UNSUPPORTED_COMMANDS = {
     "daemon",
 }
 _LIFECYCLE_COMMANDS = {"ls", "exec", "stop", "rm", "cp", "version", "diagnose"}
+_COMMAND_ALIASES = {"doctor": "diagnose"}
 
 
 class CompatibilityError(ValueError):
@@ -88,7 +89,7 @@ Commands:
   rm        Force-remove one or more sandboxes
   cp        Copy between the host and a sandbox
   version   Show version information
-  diagnose  Check sandbox prerequisites
+  diagnose  Check sandbox prerequisites (alias: doctor)
   help      Show help for a command
 
 Any other first word is a workload, so 'sbx python3 script.py' is an implicit
@@ -156,8 +157,10 @@ must be inside a sandbox, and its path must be absolute.
 Show version information.
 """,
     "diagnose": """Usage: sbx diagnose
+       sbx doctor
 
-Check local sandbox prerequisites. This command is read-only.
+Check local sandbox prerequisites. This command is read-only. 'doctor' is an
+alias for 'diagnose'.
 
 Global options:
   -D, --debug     Enable debug logging
@@ -189,18 +192,21 @@ def classify(
         if arguments[0] in {"-D", "--debug"}:
             raise CompatibilityError("--debug may be specified only once")
 
-    command = arguments[0]
+    command = _COMMAND_ALIASES.get(arguments[0], arguments[0])
     operands = arguments[1:]
 
     if command == "help":
-        if debug and operands == ("diagnose",):
+        help_target = (
+            _COMMAND_ALIASES.get(operands[0], operands[0]) if operands else None
+        )
+        if debug and help_target == "diagnose":
             raise CompatibilityError(
                 "diagnose help is local-only; use 'sbx diagnose --help' without --debug"
             )
         if not operands:
             return HelpRequest()
-        if len(operands) == 1 and operands[0] in (*_LIFECYCLE_COMMANDS, "run"):
-            return HelpRequest(operands[0])
+        if len(operands) == 1 and help_target in (*_LIFECYCLE_COMMANDS, "run"):
+            return HelpRequest(help_target)
         raise CompatibilityError("help requires one supported command name")
 
     if command in (*_LIFECYCLE_COMMANDS, "run") and operands in {("--help",), ("-h",)}:

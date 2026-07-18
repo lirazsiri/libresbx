@@ -67,7 +67,7 @@ reference.
 ## Command model
 
 LibreSBX has a small set of explicit commands: `run`, `ls`, `exec`, `stop`,
-`rm`, `cp`, `version`, `diagnose`, and `help`.
+`rm`, `cp`, `version`, `diagnose` (alias: `doctor`), and `help`.
 
 If the first word is not one of those commands, LibreSBX treats the whole line
 as a workload to run. These pairs are equivalent:
@@ -327,7 +327,7 @@ requiring Docker:
 | `sbx rm --force ...` | Remove sandboxes |
 | `sbx cp ...` | Copy between the host and a sandbox |
 | `sbx version` | Show version information |
-| `sbx diagnose` | Check local prerequisites |
+| `sbx diagnose` (alias: `sbx doctor`) | Check local prerequisites |
 
 Examples:
 

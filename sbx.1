@@ -63,6 +63,9 @@ Check local sandbox prerequisites. This command is read-only; use
 or
 .B \--debug
 for diagnostic logging.
+.B doctor
+is an alias for
+.BR diagnose .
 .TP
 .BI "help " COMMAND
 Show local help for a command without starting a sandbox.
@@ -79,6 +82,7 @@ If the first word is not
 .BR cp ,
 .BR version ,
 .BR diagnose ,
+.BR doctor ,
 or
 .BR help ,
 LibreSBX treats the whole line as a workload to run. For example:
@@ -108,6 +112,7 @@ sbx cp LOCAL NAME:/absolute/path
 sbx cp NAME:/absolute/path LOCAL
 sbx version
 sbx diagnose
+sbx doctor
 .fi
 .PP
 For

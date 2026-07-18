@@ -90,6 +90,8 @@ def test_invalid_new_run_forms_fail_locally(argv):
         (["version"], ("--version",)),
         (["diagnose"], ("doctor",)),
         (["-D", "diagnose"], ("--debug", "doctor")),
+        (["doctor"], ("doctor",)),
+        (["-D", "doctor"], ("--debug", "doctor")),
         (["--debug", "ls"], ("--debug", "list")),
     ],
 )
@@ -177,6 +179,11 @@ def test_exec_options_preserve_order_and_resolve_host_environment():
         ["-D", "help", "diagnose"],
         ["diagnose", "--debug"],
         ["diagnose", "extra"],
+        ["doctor", "--fix"],
+        ["doctor", "--debug"],
+        ["doctor", "extra"],
+        ["-D", "-D", "doctor"],
+        ["-D", "doctor", "--help"],
     ],
 )
 def test_unsupported_lifecycle_forms_fail_before_execution(argv):
@@ -308,10 +315,18 @@ def test_post_run_attached_resource_option_suggests_split_form(option):
         ["exec", "--help"],
         ["diagnose", "-h"],
         ["--debug", "exec", "--help"],
+        ["doctor", "-h"],
+        ["doctor", "--help"],
+        ["help", "doctor"],
     ],
 )
 def test_per_command_help_is_local(argv):
     assert isinstance(classify(argv), HelpRequest)
+
+
+def test_doctor_help_resolves_to_diagnose():
+    assert classify(["doctor", "-h"]) == classify(["diagnose", "-h"])
+    assert classify(["help", "doctor"]) == classify(["help", "diagnose"])
 
 
 def test_help_is_command_oriented_without_implementation_details():
@@ -345,3 +360,8 @@ def test_diagnose_repair_rejection_points_to_read_only_form():
     with pytest.raises(CompatibilityError) as caught:
         classify(["diagnose", "--fix"])
     assert "use plain 'sbx diagnose'" in str(caught.value)
+
+
+def test_doctor_is_an_alias_for_diagnose():
+    assert classify(["doctor"]) == classify(["diagnose"])
+    assert classify(["-D", "doctor"]) == classify(["-D", "diagnose"])
