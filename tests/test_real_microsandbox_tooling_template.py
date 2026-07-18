@@ -303,7 +303,6 @@ def _write_template(path: Path, *, gtr_source: Path, proof_script: Path) -> None
             "--json",
             "--output-last-message",
             LAST_MESSAGE,
-            FIXED_PROMPT,
         ],
         separators=(",", ":"),
     )
@@ -336,6 +335,61 @@ def _sandbox_name(preview: subprocess.CompletedProcess[str]) -> str:
         pytest.fail(f"dry-run has no managed sandbox name: {error}")
     assert name.startswith("sbx-")
     return name
+
+
+def test_tooling_template_dry_run_preserves_named_codex_agent_contract(tmp_path):
+    home = tmp_path / "home"
+    project = tmp_path / "project"
+    xdg_config_home = tmp_path / "xdg-config"
+    template_dir = xdg_config_home / "libresbx" / "templates"
+    gtr_source = tmp_path / "git-worktree-runner"
+    proof_script = tmp_path / "libresbx-tooling-proof"
+    for directory in (home / ".local" / "bin", project, template_dir, gtr_source):
+        directory.mkdir(parents=True)
+    (home / ".local" / "bin" / "msb").write_text("fixture\n")
+    (home / ".local" / "bin" / "msb").chmod(0o755)
+    auth = home / ".codex" / "auth.json"
+    auth.parent.mkdir(parents=True)
+    auth.write_text("fixture-token\n")
+    (gtr_source / "install.sh").write_text("fixture\n")
+    proof_script.write_text("fixture\n")
+    template = template_dir / "codex"
+    _write_template(template, gtr_source=gtr_source, proof_script=proof_script)
+
+    environment = _credential_stripped_environment(os.environ.copy())
+    environment.update(
+        {
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(xdg_config_home),
+            "PATH": "/usr/bin:/bin",
+        }
+    )
+    preview = _run(
+        _sbx_command("--dry-run", "codex", FIXED_PROMPT),
+        cwd=project,
+        environment=environment,
+        timeout=30,
+    )
+
+    _require_success(preview, "named Codex tooling template dry-run")
+    assert "docker/sandbox-templates:codex" in preview.stdout
+    assert f"{auth}:/home/agent/.codex/auth.json" in preview.stdout
+    assert "fixture-token" not in preview.stdout
+    execute_line = preview.stdout.split("# execute\n", 1)[1].splitlines()[0]
+    execute_arguments = shlex.split(execute_line)
+    guest_argv = execute_arguments[execute_arguments.index("--") + 1 :]
+    assert guest_argv == [
+        "codex",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "exec",
+        "--dangerously-bypass-hook-trust",
+        "--json",
+        "--output-last-message",
+        LAST_MESSAGE,
+        FIXED_PROMPT,
+    ]
+    assert f"ENV {TEMPLATE_ENV_NAME} '<redacted>'" in preview.stdout
+    assert f"{TEMPLATE_ENV_NAME}=<redacted>" in preview.stdout
 
 
 def _list_sandbox_names(
@@ -852,8 +906,9 @@ def test_fresh_microsandbox_provisions_genie_gtr_and_seamless_codex(
     root = tmp_path
     home = root / "tooling-home"
     project = live_mounted_hello_project
-    template_dir = root / "templates"
-    for directory in (home, template_dir):
+    template_dir = root / "xdg-config" / "libresbx" / "templates"
+    template_assets = root / "template-assets"
+    for directory in (home, template_dir, template_assets):
         directory.mkdir(parents=True)
 
     environment = os.environ.copy()
@@ -933,13 +988,13 @@ def test_fresh_microsandbox_provisions_genie_gtr_and_seamless_codex(
     _require_success(commit, "hello repository initial commit")
     assert not (project / ".libresbx").exists()
 
-    proof_script = template_dir / "libresbx-tooling-proof"
-    template = template_dir / "tooling"
+    proof_script = template_assets / "libresbx-tooling-proof"
+    template = template_dir / "codex"
     _write_proof_script(proof_script)
     _write_template(template, gtr_source=gtr_source, proof_script=proof_script)
 
     auth_mode = _stage_codex_auth(home)
-    arguments = ("--template", str(template))
+    arguments = ("codex", FIXED_PROMPT)
     preview = _run(
         _sbx_command("--dry-run", *arguments),
         cwd=project,
