@@ -4,12 +4,27 @@ import os
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from libresbx.cli import main
 from libresbx.config import ConfigStore
-from libresbx.git_return import plan_workspace as real_plan_workspace
+from libresbx.git_return import (
+    CWD_LABEL,
+    GENERATION_LABEL,
+    GitWorkspaceError,
+    HOST_CWD_LABEL,
+    IDENTITY_LABEL,
+    MANAGED_LABEL,
+    SESSION_LABEL,
+    SeedHead,
+    StateLayout,
+    SyncResult,
+    WORKSPACE_MODE_LABEL,
+    create_generation,
+    plan_workspace as real_plan_workspace,
+)
 from libresbx.microsandbox_backend import MicrosandboxDependencies
 from libresbx.models import CommandOutcome
 from libresbx.runner import RunSessionDependencies
@@ -54,6 +69,81 @@ def _dependencies(tmp_path, outcome):
         bwrap_executable=str(helper),
         session_factory=Session,
     )
+
+
+def _private_runtime(tmp_path, *, status="Running"):
+    session = "2" * 32
+    generation = "1" * 32
+    identity = "a" * 64
+    landing = tmp_path / "state" / "landings" / session / "landing.git"
+    manifest = SimpleNamespace(
+        sandbox_name="box",
+        identity=identity,
+        generation=generation,
+        session_id=session,
+        source_root=str(tmp_path / "source repo"),
+        guest_root="/workspace",
+        relative_cwd=".",
+        landing_namespace=f"refs/remotes/sbx-{session}",
+        landing_path=str(landing),
+    )
+    state = SimpleNamespace(manifest=manifest)
+    labels = {
+        "sbx.managed": "true",
+        "sbx.identity": identity,
+        "sbx.workspace-mode": "private-git",
+        "sbx.cwd": "/workspace",
+        "sbx.host-cwd": str(tmp_path / "source repo"),
+        "sbx.generation": generation,
+        "sbx.git-session": session,
+    }
+    document = {
+        "status": status,
+        "active_config": {"labels": labels},
+    }
+    return state, document, landing
+
+
+def _real_private_runtime(tmp_path, home, *, cwd_label="/workspace"):
+    root = tmp_path / "real-source"
+    root.mkdir()
+    subprocess.run(("git", "init", "-q", str(root)), check=True)
+    (root / "tracked").write_text("seed\n")
+    subprocess.run(("git", "-C", str(root), "add", "tracked"), check=True)
+    subprocess.run(
+        (
+            "git",
+            "-C",
+            str(root),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "seed",
+        ),
+        check=True,
+    )
+    policy = real_plan_workspace(str(root))
+    layout = StateLayout(str(home / ".local" / "state" / "libresbx"))
+    state = create_generation(
+        layout,
+        sandbox_name="box",
+        identity="c" * 64,
+        policy=policy,
+        created_at="2026-07-18T00:00:00Z",
+    )
+    labels = {
+        MANAGED_LABEL: "true",
+        IDENTITY_LABEL: "c" * 64,
+        WORKSPACE_MODE_LABEL: "private-git",
+        CWD_LABEL: cwd_label,
+        HOST_CWD_LABEL: str(root),
+        GENERATION_LABEL: state.manifest.generation,
+        SESSION_LABEL: state.manifest.session_id,
+    }
+    return root, state, {"status": "Running", "active_config": {"labels": labels}}
 
 
 def test_cli_returns_normal_workload_exit_code(tmp_path):
@@ -176,6 +266,523 @@ def test_compatibility_lifecycle_exec_starts_stopped_target(tmp_path):
         ),
     ]
     assert "capture_output" not in calls[-1][1]
+
+
+def test_sync_temporarily_starts_stopped_private_sandbox_and_prints_exact_git_commands(
+    tmp_path, monkeypatch, capsys
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    state, document, landing = _private_runtime(tmp_path, status="Stopped")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
+        if argv[1] == "inspect":
+            stdout = json.dumps(document)
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation",
+        lambda loaded, transport: SyncResult(
+            True,
+            (SeedHead("refs/heads/topic", "b" * 40),),
+            str(landing),
+            True,
+        ),
+    )
+
+    result = main(
+        ["sync", "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+    )
+    output = capsys.readouterr().out
+
+    assert result == 0
+    assert calls == [
+        (str(binary), "list", "--format", "json"),
+        (str(binary), "inspect", "--format", "json", "box"),
+        (str(binary), "start", "--quiet", "box"),
+        (str(binary), "stop", "box"),
+    ]
+    assert f"Git landing updated: {landing}" in output
+    assert f"git --git-dir={landing} branch -r" in output
+    assert f"sbx-{state.manifest.session_id}/topic" in output
+    assert f"git -C '{state.manifest.source_root}' fetch {landing}" in output
+
+
+def test_successful_sync_reports_landing_before_stopped_state_restore_failure(
+    tmp_path, monkeypatch, capsys
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    state, document, landing = _private_runtime(tmp_path, status="Stopped")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
+        if argv[1] == "inspect":
+            stdout = json.dumps(document)
+        returncode = 9 if argv[1] == "stop" else 0
+        return subprocess.CompletedProcess(argv, returncode, stdout, "")
+
+    monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation",
+        lambda *a, **k: SyncResult(
+            True,
+            (SeedHead("refs/heads/topic", "b" * 40),),
+            str(landing),
+            True,
+        ),
+    )
+
+    result = main(
+        ["sync", "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+    )
+    captured = capsys.readouterr()
+
+    assert result == 1
+    assert f"Git landing updated: {landing}" in captured.out
+    assert "restore stopped sandbox" in captured.err
+    assert calls[-2:] == [
+        (str(home / ".local" / "bin" / "msb"), "start", "--quiet", "box"),
+        (str(home / ".local" / "bin" / "msb"), "stop", "box"),
+    ]
+
+
+def test_sync_and_restore_failures_preserve_both_diagnostics_and_running_state(
+    tmp_path, monkeypatch, capsys
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    state, document, _landing = _private_runtime(tmp_path, status="Stopped")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
+        if argv[1] == "inspect":
+            stdout = json.dumps(document)
+        returncode = 8 if argv[1] == "stop" else 0
+        return subprocess.CompletedProcess(argv, returncode, stdout, "")
+
+    monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation",
+        lambda *a, **k: (_ for _ in ()).throw(GitWorkspaceError("sync primary")),
+    )
+
+    result = main(
+        ["sync", "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+    )
+    error = capsys.readouterr().err
+
+    assert result == 1
+    assert "sync primary" in error
+    assert "Could not restore stopped sandbox" in error
+    assert calls[-2:] == [
+        (str(binary), "start", "--quiet", "box"),
+        (str(binary), "stop", "box"),
+    ]
+
+
+def test_failed_pre_stop_sync_refuses_stop_and_restores_stopped_target(
+    tmp_path, monkeypatch, capsys
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    state, document, _landing = _private_runtime(tmp_path, status="Stopped")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
+        if argv[1] == "inspect":
+            stdout = json.dumps(document)
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation",
+        lambda *a, **k: (_ for _ in ()).throw(GitWorkspaceError("guest raced")),
+    )
+
+    result = main(
+        ["stop", "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    assert result == 1
+    assert calls[-2:] == [
+        (str(binary), "start", "--quiet", "box"),
+        (str(binary), "stop", "box"),
+    ]
+    assert calls.count((str(binary), "stop", "box")) == 1
+    assert "guest raced" in capsys.readouterr().err
+
+
+def test_successful_pre_stop_sync_does_not_stop_originally_stopped_target_twice(
+    tmp_path, monkeypatch
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    state, document, _landing = _private_runtime(tmp_path, status="Stopped")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
+        if argv[1] == "inspect":
+            stdout = json.dumps(document)
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation",
+        lambda *a, **k: SyncResult(False, (), None, False),
+    )
+
+    result = main(
+        ["stop", "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    assert result == 0
+    assert calls[-2:] == [
+        (str(binary), "start", "--quiet", "box"),
+        (str(binary), "stop", "box"),
+    ]
+    assert calls.count((str(binary), "stop", "box")) == 1
+
+
+def test_multi_target_stop_filters_only_originally_stopped_private_target(
+    tmp_path, monkeypatch
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    state, private_document, _landing = _private_runtime(
+        tmp_path, status="Stopped"
+    )
+    private_document["name"] = "target-private"
+    live_labels = {
+        MANAGED_LABEL: "true",
+        IDENTITY_LABEL: "d" * 64,
+        WORKSPACE_MODE_LABEL: "live-non-git",
+        CWD_LABEL: "/host/live",
+        HOST_CWD_LABEL: "/host/live",
+    }
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        if argv[1] == "list":
+            stdout = json.dumps(
+                [{"name": "target-private"}, {"name": "target-live"}]
+            )
+        elif argv[1] == "inspect":
+            document = (
+                private_document
+                if argv[-1] == "target-private"
+                else {
+                    "status": "Running",
+                    "active_config": {"labels": live_labels},
+                }
+            )
+            stdout = json.dumps(document)
+        else:
+            stdout = ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    def load_runtime(_layout, *, sandbox_name, labels):
+        return state if labels.get(WORKSPACE_MODE_LABEL) == "private-git" else None
+
+    monkeypatch.setattr("libresbx.cli.load_runtime_generation", load_runtime)
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation",
+        lambda *a, **k: SyncResult(False, (), None, False),
+    )
+
+    result = main(
+        ["stop", "target"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    assert result == 0
+    assert calls[-1] == (str(binary), "stop", "target-live")
+    assert calls.count((str(binary), "stop", "target-private")) == 1
+
+
+@pytest.mark.parametrize("command", ["stop", "rm"])
+@pytest.mark.parametrize("state_case", ["stripped-private-markers", "missing-state"])
+def test_destructive_lifecycle_fails_closed_for_incomplete_private_binding(
+    tmp_path, capsys, command, state_case
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    generation = "1" * 32
+    session = "2" * 32
+    labels = {
+        MANAGED_LABEL: "true",
+        IDENTITY_LABEL: "e" * 64,
+        WORKSPACE_MODE_LABEL: "private-git",
+        CWD_LABEL: "/workspace",
+        HOST_CWD_LABEL: str(tmp_path / "source"),
+        GENERATION_LABEL: generation,
+        SESSION_LABEL: session,
+    }
+    if state_case == "stripped-private-markers":
+        labels.pop(GENERATION_LABEL)
+        labels.pop(SESSION_LABEL)
+    document = {"status": "Running", "active_config": {"labels": labels}}
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
+        if argv[1] == "inspect":
+            stdout = json.dumps(document)
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    result = main(
+        [command, "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    assert result == 1
+    assert not any(call[1] == command for call in calls)
+    error = capsys.readouterr().err
+    assert (
+        "incomplete or invalid" in error
+        if state_case == "stripped-private-markers"
+        else "Private Git state validation failed" in error
+    )
+
+
+@pytest.mark.parametrize("command", ["stop", "rm"])
+def test_destructive_lifecycle_rejects_legacy_managed_sandbox_without_mode(
+    tmp_path, capsys, command
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    home.chmod(0o700)
+    _executable(home / ".local" / "bin" / "msb")
+    labels = {
+        MANAGED_LABEL: "true",
+        IDENTITY_LABEL: "f" * 64,
+        CWD_LABEL: "/workspace",
+        HOST_CWD_LABEL: str(tmp_path),
+    }
+
+    def run(argv, **kwargs):
+        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
+        if argv[1] == "inspect":
+            stdout = json.dumps(
+                {"status": "Running", "active_config": {"labels": labels}}
+            )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    result = main(
+        [command, "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    assert result == 1
+    assert "no workspace-mode label" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("selector_kind", ["name", "directory"])
+@pytest.mark.parametrize("cwd_label", [None, "/tampered"])
+def test_private_cwd_binding_fails_closed_for_name_and_directory_selectors(
+    tmp_path, capsys, selector_kind, cwd_label
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    home.chmod(0o700)
+    (home / ".local").chmod(0o700)
+    _executable(home / ".local" / "bin" / "msb")
+    root, _state, document = _real_private_runtime(
+        tmp_path, home, cwd_label=cwd_label or "/workspace"
+    )
+    if cwd_label is None:
+        del document["active_config"]["labels"][CWD_LABEL]
+
+    def run(argv, **kwargs):
+        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
+        if argv[1] == "inspect":
+            stdout = json.dumps(document)
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    selector = "box" if selector_kind == "name" else str(root)
+    result = main(
+        ["sync", selector],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    assert result == 1
+    assert "workspace labels" in capsys.readouterr().err
+
+
+def test_managed_rm_syncs_stops_retains_landing_and_discards_active_generation(
+    tmp_path, monkeypatch, capsys
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    state, document, landing = _private_runtime(tmp_path)
+    calls = []
+    discarded = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
+        if argv[1] == "inspect":
+            stdout = json.dumps(document)
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation",
+        lambda *a, **k: SyncResult(
+            False,
+            (SeedHead("refs/heads/topic", "b" * 40),),
+            str(landing),
+            False,
+        ),
+    )
+    monkeypatch.setattr(
+        "libresbx.cli.discard_generation",
+        lambda loaded, layout: discarded.append((loaded, layout)),
+    )
+
+    result = main(
+        ["rm", "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    assert result == 0
+    assert calls[-2:] == [
+        (str(binary), "stop", "box"),
+        (str(binary), "rm", "box"),
+    ]
+    assert discarded and discarded[0][0] is state
+    assert f"Retained Git landing after removal: {landing}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("workload_status", "expected"),
+    [(0, 1), (23, 23)],
+)
+def test_post_exec_sync_failure_obeys_workload_exit_precedence(
+    tmp_path, monkeypatch, capsys, workload_status, expected
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    state, document, _landing = _private_runtime(tmp_path)
+
+    def run(argv, **kwargs):
+        stdout = json.dumps(document) if argv[1] == "inspect" else ""
+        returncode = workload_status if argv[1] == "exec" else 0
+        return subprocess.CompletedProcess(argv, returncode, stdout, "")
+
+    monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation",
+        lambda *a, **k: (_ for _ in ()).throw(GitWorkspaceError("sync broke")),
+    )
+
+    result = main(
+        ["exec", "box", "false"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    assert result == expected
+    error = capsys.readouterr().err
+    assert "sync broke" in error
+    assert "private creation snapshot" in error
+    assert "'sbx sync box'" in error
+    assert "'sbx rm box'" in error
+    assert "relaunch to refresh" in error
+    assert ("also failed after workload failure" in error) is (workload_status != 0)
+
+
+@pytest.mark.parametrize(
+    ("workload_status", "sync_fails", "expected"),
+    [(0, False, 0), (0, True, 1), (19, True, 19)],
+)
+def test_managed_run_post_sync_obeys_the_same_exit_precedence(
+    tmp_path, monkeypatch, capsys, workload_status, sync_fails, expected
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    state, _document, _landing = _private_runtime(tmp_path)
+    policy = SimpleNamespace(private=True, masks=(), warning=None)
+    plan = SimpleNamespace(sandbox_name="box", identity="a" * 64)
+
+    class Session:
+        notices = ()
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def execute(self):
+            return CommandOutcome(exit_code=workload_status)
+
+        def close(self):
+            pass
+
+    def hooks(_plan, _policy, _layout, *, active):
+        active.append(state)
+        return None
+
+    def synchronize(*args, **kwargs):
+        if sync_fails:
+            raise GitWorkspaceError("run sync broke")
+        return SyncResult(False, (), None, False)
+
+    monkeypatch.setattr("libresbx.cli.plan_workspace", lambda *a, **k: policy)
+    monkeypatch.setattr("libresbx.cli.MicrosandboxPlan.build", lambda *a, **k: plan)
+    monkeypatch.setattr("libresbx.cli.MicrosandboxSession", Session)
+    monkeypatch.setattr("libresbx.cli._private_workspace_hooks", hooks)
+    monkeypatch.setattr("libresbx.cli.synchronize_generation", synchronize)
+    monkeypatch.chdir(tmp_path)
+
+    result = main(["true"], environment={"HOME": str(home)})
+
+    assert result == expected
+    captured = capsys.readouterr()
+    if sync_fails:
+        assert "run sync broke" in captured.err
+        assert ("also failed after workload failure" in captured.err) is (
+            workload_status != 0
+        )
+    else:
+        assert "no landing repository retained" in captured.out
 
 
 def test_compatibility_version_preserves_nonzero_provider_exit(tmp_path):
@@ -301,7 +908,7 @@ def test_ls_directory_selector_uses_native_label_filter(tmp_path, capsys):
                 "--label",
                 "sbx.managed=true",
                 "--label",
-                f"sbx.cwd={project}",
+                f"sbx.host-cwd={project}",
             ),
             {"env": {"HOME": str(home)}, "check": False},
         )
@@ -327,7 +934,13 @@ def test_directory_selector_stops_every_sandbox_launched_there(tmp_path, monkeyp
             stdout = json.dumps(
                 {
                     "active_config": {
-                        "labels": {"sbx.managed": "true", "sbx.cwd": cwd}
+                        "labels": {
+                            "sbx.managed": "true",
+                            "sbx.workspace-mode": "live-non-git",
+                            "sbx.identity": "a" * 64,
+                            "sbx.cwd": cwd,
+                            "sbx.host-cwd": cwd,
+                        }
                     }
                 }
             )

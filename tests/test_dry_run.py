@@ -2,6 +2,7 @@
 
 import os
 import pathlib
+import subprocess
 
 from conftest import run_sandbox
 
@@ -14,6 +15,97 @@ def dry_run(args, cwd=None):
 
 def encode_claude_path(path):
     return path.replace("/", "-").replace(".", "-")
+
+
+def _git_project(path):
+    path.mkdir()
+    subprocess.run(("git", "init", "-q", str(path)), check=True)
+    (path / "tracked").write_text("seed\n")
+    subprocess.run(("git", "-C", str(path), "add", "tracked"), check=True)
+    subprocess.run(
+        (
+            "git",
+            "-C",
+            str(path),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "seed",
+        ),
+        check=True,
+    )
+
+
+class TestKvmWorkspacePolicyDryRun:
+    def test_private_git_preview_reports_snapshot_paths_and_state_without_provider(
+        self, sandbox_bin, tmp_path
+    ):
+        project = tmp_path / "project"
+        _git_project(project)
+        home = tmp_path / "home"
+        state = tmp_path / "state"
+        marker = tmp_path / "msb-ran"
+        binary = home / ".local" / "bin" / "msb"
+        binary.parent.mkdir(parents=True)
+        binary.write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 99\n")
+        binary.chmod(0o700)
+
+        result = run_sandbox(
+            ["--dry-run", "true"],
+            cwd=project,
+            env={"HOME": str(home), "XDG_STATE_HOME": str(state)},
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert "# workspace-policy" in result.stdout
+        assert "# mode private-git" in result.stdout
+        assert f"# source-root {project}" in result.stdout
+        assert "# guest-root /workspace" in result.stdout
+        assert "# guest-cwd /workspace" in result.stdout
+        assert "# snapshot private persistent creation copy" in result.stdout
+        assert "# active-state " in result.stdout
+        assert f"{state}/libresbx/sandboxes/" in result.stdout
+        assert "<generation>" in result.stdout
+        assert "# mask " not in result.stdout
+        assert not marker.exists()
+
+    def test_live_git_preview_reports_every_typed_mask_and_symlink_block(
+        self, sandbox_bin, tmp_path
+    ):
+        project = tmp_path / "project"
+        _git_project(project)
+        home = tmp_path / "home"
+        binary = home / ".local" / "bin" / "msb"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("fixture")
+        binary.chmod(0o700)
+        (project / ".codex").symlink_to(tmp_path)
+
+        result = run_sandbox(
+            ["--live-workspace", "--dry-run", "true"],
+            cwd=project,
+            env={"HOME": str(home)},
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert "# mode live-git" in result.stdout
+        assert "# snapshot live writable host workspace" in result.stdout
+        for kind, relative in (
+            ("file", ".mcp.json"),
+            ("file", ".git/config"),
+            ("file", ".git/config.worktree"),
+            ("directory", ".git/hooks"),
+            ("directory", ".codex"),
+            ("directory", ".claude"),
+            ("directory", ".cursor"),
+            ("directory", ".warp"),
+            ("directory", ".vscode"),
+        ):
+            assert f"# mask {kind} {project / relative}" in result.stdout
+        assert "launch-blocked:" in result.stderr
 
 
 class TestDefaultBinds:

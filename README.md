@@ -8,9 +8,11 @@ also use bubblewrap for lightweight local isolation.
 The installed `sbx` command is a convenience alias for `libresbx`. The examples
 below use the shorter command.
 
-The current project is writable from the sandbox so coding agents can edit it.
-Treat those changes as untrusted until you review them. LibreSBX never falls
-back to running a command directly on the host.
+In KVM mode, a conventional Git worktree is copied into a private persistent
+workspace by default. Coding agents can edit and commit there without a live
+write path into the host checkout. Treat returned commits as untrusted until
+you review them. LibreSBX never falls back to running a command directly on
+the host.
 
 ## Install
 
@@ -48,8 +50,10 @@ sbx --no-kvm python3 script.py    # use bubblewrap instead of a microVM
 sbx --dry-run command arg         # preview without starting anything
 ```
 
-The project directory is writable. Network access is allowed unless
-`--no-net` is set.
+The guest workspace is writable. For a supported Git worktree in KVM mode it
+is a private creation snapshot; for non-Git directories, explicit
+`--live-workspace`, and bubblewrap it is a live host mount. Network access is
+allowed unless `--no-net` is set.
 
 Useful options:
 
@@ -61,6 +65,7 @@ Useful options:
 | `--memory SIZE` | Set memory, such as `4G` |
 | `--env NAME=VALUE` | Set an environment value |
 | `--template NAME` | Prepare the sandbox with a template |
+| `--live-workspace` | Opt a Git launch into an unsafe live host mount for this invocation |
 | `--save` | Save the supplied options for this project |
 | `--verbose` | Show template preparation commands |
 
@@ -69,8 +74,8 @@ reference.
 
 ## Command model
 
-LibreSBX has a small set of explicit commands: `run`, `ls`, `exec`, `stop`,
-`rm`, `cp`, `version`, `diagnose` (alias: `doctor`), and `help`.
+LibreSBX has a small set of explicit commands: `run`, `ls`, `exec`, `sync`,
+`stop`, `rm`, `cp`, `version`, `diagnose` (alias: `doctor`), and `help`.
 
 If the first word is not one of those commands, LibreSBX treats the whole line
 as a workload to run. These pairs are equivalent:
@@ -94,6 +99,81 @@ Changing one of those settings selects a fresh sandbox. The previous sandbox
 remains available until you remove it. With those settings unchanged, changing
 an ordinary command or its arguments reuses the existing sandbox, so repeated
 commands keep installed tools and other private sandbox state.
+
+A reused private Git workspace remains the snapshot taken when that sandbox was
+created, even if the host checkout advances. Run `sbx sync SELECTOR`, remove it
+with managed `sbx rm SELECTOR`, and relaunch to take a fresh snapshot. The new
+sandbox receives a new Git landing session and cannot overwrite an older
+retained landing.
+
+## Private Git workspaces and return
+
+KVM launches default to private mode for complete, ordinary, non-bare Git
+worktrees whose `.git` is a real directory inside the worktree. Version 1 does
+not support linked worktrees, shallow or partial/promisor repositories,
+submodules/gitlinks, alternates or external object directories, bare launch
+roots, or external common directories. Ambiguous or unsupported Git-shaped
+directories fail closed. Use `--live-workspace` only after reviewing why the
+private compatibility check failed.
+
+The initial copy includes tracked, dirty, untracked, and ignored files beneath
+the repository root. It can therefore copy source-root secrets into the guest.
+The guest cannot write the original worktree or its `.git`, but any explicitly
+supplied `--bind` remains a live writable host path.
+
+After managed `run` and `exec`, LibreSBX asks the guest's `git-upload-pack` for
+its current branches. It imports only the current branch set that differs from
+the creation seed into a separate bare host landing. It never changes the
+original repository automatically. Synchronization also runs before managed
+`stop` and `rm`; a failed sync refuses either destructive action. Use the
+explicit form at any time:
+
+```bash
+sbx sync SELECTOR
+```
+
+If a stopped sandbox is synchronized, LibreSBX starts it temporarily and
+restores the stopped state. A successful managed removal deletes active private
+seed and temporary state but retains a non-empty landing. Native `msb stop` and
+`msb rm` bypass these safeguards and are expert escape hatches.
+Managed lifecycle commands refuse legacy sandboxes that have no explicit
+workspace-mode label; use native `msb` only as a deliberate bypass, or remove
+and relaunch the sandbox under the current LibreSBX.
+
+The command prints the actual landing path and exact commands. Landing refs are
+not visible in the original repository's `git branch -r` until explicitly
+fetched. The ordinary Git workflow is:
+
+```bash
+git --git-dir=/actual/landing.git branch -r
+git --git-dir=/actual/landing.git log sbx-SESSION/BRANCH
+git -C /original/repository fetch /actual/landing.git \
+  refs/remotes/sbx-SESSION/BRANCH:refs/remotes/sbx-SESSION/BRANCH
+```
+
+Active state lives below
+`${XDG_STATE_HOME:-$HOME/.local/state}/libresbx/sandboxes/`; retained landings
+live below the adjacent `landings/` directory. Synchronization has fixed
+internal limits for ref advertisements, protocol/stderr bytes, time, process
+resources, and staging/landing disk use. They are intentionally not a public
+configuration surface in version 1. The first changed result may transfer the
+branch's full reachable history; unchanged seed-equivalent branches transfer no
+pack.
+
+`--live-workspace` is invocation-only, affects sandbox identity, and cannot be
+combined with `--save`. Non-Git KVM launches also remain live for compatibility.
+Both live modes mask these known control-plane paths read-only:
+
+- files: `.mcp.json`, `.git/config`, `.git/config.worktree`
+- directories: `.git/hooks`, `.codex`, `.claude`, `.cursor`, `.warp`, `.vscode`
+
+These masks are defense in depth, not a security boundary. Unlisted files such
+as shell startup files, build/task configuration, tool-version files, generated
+binaries, and future host-consumed project configuration remain writable. A
+destination or ancestor symlink, or a Microsandbox version unable to realize
+every typed mask without touching the host, blocks the live launch. `--dry-run`
+prints each typed mask and reports a `launch-blocked` notice without starting
+anything.
 
 ## Configuration
 
@@ -343,6 +423,7 @@ requiring Docker:
 | `sbx run ...` | Run a named template or arbitrary command |
 | `sbx ls [SELECTOR]` | List sandboxes, optionally filtered |
 | `sbx exec ...` | Execute a command in a sandbox |
+| `sbx sync SELECTOR` | Return changed private Git branches to an isolated landing |
 | `sbx stop SELECTOR` | Stop selected sandboxes |
 | `sbx rm [--force] SELECTOR` | Remove selected sandboxes |
 | `sbx cp ...` | Copy between the host and a sandbox |
@@ -356,12 +437,13 @@ sbx run codex ./project -- --model gpt-5
 sbx run -- python3 -m pytest -q
 sbx ls --json
 sbx exec -it -e TERM -w /workspace devbox -- bash
+sbx sync devbox
 sbx stop devbox
 sbx rm --force devbox
 sbx cp ./report.txt devbox:/workspace/report.txt
 ```
 
-For `ls`, `stop`, and `rm`, a selector is either a name fragment or an existing
+For `ls`, `sync`, `stop`, and `rm`, a selector is either a name fragment or an existing
 directory. A directory selects sandboxes launched from that directory. `rm`
 rejects selectors with multiple matches unless `--force` is supplied.
 
@@ -374,9 +456,10 @@ state or services are not emulated.
 
 ## Files, credentials, and persistence
 
-The project directory and every `--bind` path are live writable host mounts.
-Sandbox code can modify project files, ignored files, build configuration, and
-hooks under `.git/hooks`.
+Supported KVM Git worktrees are private creation snapshots as described above.
+Non-Git KVM workspaces, explicit `--live-workspace`, bubblewrap workspaces, and
+every `--bind` path are live writable host mounts. Sandbox code can modify any
+unmasked project file through a live mount.
 
 In Microsandbox mode, `--ro-bind` and template `COPY` create private copies.
 Changes to those copies do not reach the source, but the copies persist in the
@@ -387,8 +470,8 @@ provided, LibreSBX may mount the agent's existing login file so subscription
 authentication continues to work. Code inside that agent sandbox can read and
 modify the mounted credential. Revoke it after a suspected compromise.
 
-Removing a sandbox discards its private state but cannot undo writes already
-made through live mounts.
+Managed removal retains a non-empty private Git landing but discards active
+guest and seed state. It cannot undo writes already made through live mounts.
 
 ## Development
 

@@ -436,6 +436,9 @@ def test_git_workspace_plan_copies_private_root_and_preserves_relative_cwd(tmp_p
 
     assert policy.mode is WorkspaceMode.PRIVATE_GIT
     assert plan.cwd == "/workspace/src/pkg"
+    assert "sbx.cwd=/workspace/src/pkg" in argv
+    assert f"sbx.host-cwd={nested}" in argv
+    assert "sbx.workspace-mode=private-git" in argv
     assert f"{root}:/workspace" in argv
     assert argv[argv.index(f"{root}:/workspace") - 1] == "--copy-dir"
     assert f"{root}:{root}" not in argv
@@ -463,6 +466,7 @@ def test_live_workspace_plan_renders_exact_file_and_directory_masks(tmp_path):
     assert directory_spec in argv
     assert argv[argv.index(directory_spec) - 1] == "--mount-dir"
     assert argv.index(f"{tmp_path}:{tmp_path}") < argv.index(file_spec)
+    assert "sbx.workspace-mode=live-non-git" in argv
 
 
 def test_workspace_mode_changes_persistent_identity(tmp_path):
@@ -482,6 +486,7 @@ def test_workspace_mode_changes_persistent_identity(tmp_path):
 
     assert private.identity != live.identity
     assert private.sandbox_name != live.sandbox_name
+    assert "sbx.workspace-mode=live-git" in live.create_argv("/usr/bin/msb")
 
 
 def test_failed_new_sandbox_removal_preserves_host_workspace_state(tmp_path):

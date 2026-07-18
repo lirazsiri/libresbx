@@ -12,6 +12,12 @@ import pytest
 
 from libresbx.git_return import (
     GENERATION_LABEL,
+    CWD_LABEL,
+    HOST_CWD_LABEL,
+    IDENTITY_LABEL,
+    MANAGED_LABEL,
+    SESSION_LABEL,
+    WORKSPACE_MODE_LABEL,
     GitWorkspaceError,
     GuestGitTransport,
     MaskKind,
@@ -24,6 +30,7 @@ from libresbx.git_return import (
     discover_repository,
     initialize_state_layout,
     load_generation,
+    load_runtime_generation,
     plan_workspace,
     parse_advertised_heads,
     recover_stale_generation,
@@ -305,6 +312,82 @@ def test_reuse_validates_seed_refs_fsck_and_alternates(tmp_path):
     with pytest.raises(GitWorkspaceError, match="alternates"):
         load_generation(
             layout, sandbox_name="box", identity="b" * 64, policy=policy
+        )
+
+
+def test_runtime_labels_load_private_generation_without_rediscovering_source(
+    tmp_path,
+):
+    root = _repository(tmp_path)
+    policy = plan_workspace(str(root))
+    layout = StateLayout(str(tmp_path / "state"))
+    state = create_generation(
+        layout,
+        sandbox_name="box",
+        identity="f" * 64,
+        policy=policy,
+        created_at="2026-07-18T00:00:00Z",
+    )
+    labels = {
+        MANAGED_LABEL: "true",
+        IDENTITY_LABEL: "f" * 64,
+        WORKSPACE_MODE_LABEL: "private-git",
+        CWD_LABEL: "/workspace",
+        HOST_CWD_LABEL: str(root),
+        GENERATION_LABEL: state.manifest.generation,
+        SESSION_LABEL: state.manifest.session_id,
+    }
+    (root / "tracked").write_text("host moved\n")
+
+    loaded = load_runtime_generation(layout, sandbox_name="box", labels=labels)
+
+    assert loaded is not None
+    assert loaded.manifest.seed_heads == state.manifest.seed_heads
+    with pytest.raises(GitWorkspaceError, match="no workspace-mode"):
+        load_runtime_generation(
+            layout,
+            sandbox_name="box",
+            labels={
+                MANAGED_LABEL: "true",
+                IDENTITY_LABEL: "f" * 64,
+                CWD_LABEL: "/workspace",
+                HOST_CWD_LABEL: str(root),
+            },
+        )
+    with pytest.raises(GitWorkspaceError, match="incomplete or invalid"):
+        load_runtime_generation(
+            layout,
+            sandbox_name="box",
+            labels={**labels, SESSION_LABEL: None},
+        )
+    with pytest.raises(GitWorkspaceError, match="incomplete or invalid"):
+        load_runtime_generation(
+            layout,
+            sandbox_name="box",
+            labels={name: value for name, value in labels.items() if name != CWD_LABEL},
+        )
+    with pytest.raises(GitWorkspaceError, match="do not match"):
+        load_runtime_generation(
+            layout,
+            sandbox_name="box",
+            labels={**labels, CWD_LABEL: "/tampered"},
+        )
+    with pytest.raises(GitWorkspaceError, match="unknown workspace mode"):
+        load_runtime_generation(
+            layout,
+            sandbox_name="box",
+            labels={**labels, WORKSPACE_MODE_LABEL: "future-mode"},
+        )
+    with pytest.raises(GitWorkspaceError, match="inconsistent with private state"):
+        load_runtime_generation(
+            layout,
+            sandbox_name="box",
+            labels={
+                **labels,
+                WORKSPACE_MODE_LABEL: "live-git",
+                GENERATION_LABEL: None,
+                SESSION_LABEL: None,
+            },
         )
 
 

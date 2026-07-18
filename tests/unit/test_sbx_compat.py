@@ -84,6 +84,7 @@ def test_invalid_new_run_forms_fail_locally(argv):
         (["ls"], ("list",)),
         (["ls", "--json", "-q"], ("list", "--format", "json", "--quiet")),
         (["stop", "box"], ("stop",)),
+        (["sync", "box"], ("sync",)),
         (["rm", "box", "--force"], ("rm", "--force")),
         (["cp", "local", "box:/tmp/x"], ("copy", "local", "box:/tmp/x")),
         (["cp", "box:/tmp/x", "local"], ("copy", "box:/tmp/x", "local")),
@@ -106,6 +107,7 @@ def test_direct_provider_argv(argv, provider):
     [
         (["ls", "project"], "project", False),
         (["stop", "./project"], "./project", False),
+        (["sync", "./project"], "./project", False),
         (["rm", "project"], "project", False),
         (["rm", "--force", "project"], "project", True),
     ],
@@ -177,6 +179,9 @@ def test_exec_options_preserve_order_and_resolve_host_environment():
         ["exec", "--detach", "box", "cmd"],
         ["exec", "--env", "MISSING", "box", "cmd"],
         ["stop"],
+        ["sync"],
+        ["sync", "one", "two"],
+        ["sync", "--all"],
         ["stop", "--all"],
         ["rm", "one", "two"],
         ["rm", "--all", "--force"],
@@ -356,7 +361,17 @@ def test_help_is_command_oriented_without_implementation_details():
     assert "\n  codex " not in command_list
     assert "\n  claude " not in command_list
 
-    for command in ("run", "ls", "exec", "stop", "rm", "cp", "version", "diagnose"):
+    for command in (
+        "run",
+        "ls",
+        "exec",
+        "sync",
+        "stop",
+        "rm",
+        "cp",
+        "version",
+        "diagnose",
+    ):
         local = help_text(command)
         assert local.startswith("Usage: sbx ")
         for implementation_detail in (

@@ -21,6 +21,7 @@ _MANAGED_GLOBALS = {
     "--no-ptrace",
     "--save",
     "--dry-run",
+    "--live-workspace",
     "--help",
     "-h",
 }
@@ -52,7 +53,16 @@ _UNSUPPORTED_COMMANDS = {
     "logout",
     "daemon",
 }
-_LIFECYCLE_COMMANDS = {"ls", "exec", "stop", "rm", "cp", "version", "diagnose"}
+_LIFECYCLE_COMMANDS = {
+    "ls",
+    "exec",
+    "sync",
+    "stop",
+    "rm",
+    "cp",
+    "version",
+    "diagnose",
+}
 _COMMAND_ALIASES = {"doctor": "diagnose"}
 
 
@@ -87,6 +97,7 @@ Commands:
   run       Run a managed profile or command
   ls        List sandboxes
   exec      Run a command in a sandbox
+  sync      Return changed Git branches from a private sandbox
   stop      Stop one or more sandboxes
   rm        Remove selected sandboxes
   cp        Copy between the host and a sandbox
@@ -136,6 +147,11 @@ Options:
   -u, --user USER         Run as a user
 
 Short flags -it and -ti may be combined.
+""",
+    "sync": """Usage: sbx sync SELECTOR
+
+Return the current changed branch set from a managed private Git sandbox into
+its isolated host landing repository. No original-repository ref is changed.
 """,
     "stop": """Usage: sbx stop SELECTOR
 
@@ -235,6 +251,7 @@ def classify(
     parser = {
         "ls": _parse_ls,
         "exec": _parse_exec,
+        "sync": _parse_sync,
         "stop": _parse_stop,
         "rm": _parse_rm,
         "cp": _parse_cp,
@@ -460,6 +477,19 @@ def _parse_stop(operands: tuple[str, ...]) -> ProviderRequest:
     if not operands[0]:
         raise CompatibilityError("stop SELECTOR must not be empty")
     return ProviderRequest(("stop",), selector=operands[0])
+
+
+def _parse_sync(operands: tuple[str, ...]) -> ProviderRequest:
+    if not operands:
+        raise CompatibilityError("sync requires a SELECTOR")
+    flag = next((token for token in operands if token.startswith("-")), None)
+    if flag is not None:
+        raise _unsupported_option("sync", flag, "sbx sync SELECTOR")
+    if len(operands) != 1:
+        raise CompatibilityError("sync accepts exactly one SELECTOR")
+    if not operands[0]:
+        raise CompatibilityError("sync SELECTOR must not be empty")
+    return ProviderRequest(("sync",), selector=operands[0])
 
 
 def _parse_rm(operands: tuple[str, ...]) -> ProviderRequest:

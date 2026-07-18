@@ -35,6 +35,11 @@ SCHEMA_VERSION = 1
 PRIVATE_GUEST_ROOT = "/workspace"
 GENERATION_LABEL = "sbx.generation"
 SESSION_LABEL = "sbx.git-session"
+IDENTITY_LABEL = "sbx.identity"
+MANAGED_LABEL = "sbx.managed"
+WORKSPACE_MODE_LABEL = "sbx.workspace-mode"
+CWD_LABEL = "sbx.cwd"
+HOST_CWD_LABEL = "sbx.host-cwd"
 _SAFE_REMOTE_COMMAND = re.compile(r"\A/[A-Za-z0-9_+./-]+\Z")
 _SAFE_SANDBOX_NAME = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,254}\Z")
 
@@ -239,22 +244,13 @@ def load_generation(
     generation = entries[0]
     if not _valid_token(generation):
         raise GitWorkspaceError("private generation name is invalid")
-    directory = os.path.join(identity_dir, generation)
-    _validate_state_directory_chain(layout, directory)
-    manifest_path = os.path.join(directory, "manifest.json")
-    info = os.lstat(manifest_path)
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
-        raise GitWorkspaceError("private generation manifest has unsafe ownership or type")
-    if stat.S_IMODE(info.st_mode) & 0o077:
-        raise GitWorkspaceError("private generation manifest has unsafe mode")
-    try:
-        with open(manifest_path, encoding="utf-8") as stream:
-            document = json.load(stream)
-    except (OSError, json.JSONDecodeError) as error:
-        raise GitWorkspaceError("private generation manifest is unreadable") from error
-    manifest = _manifest_from_document(document)
-    if not _valid_token(manifest.generation) or not _valid_token(manifest.session_id):
-        raise GitWorkspaceError("private generation manifest has invalid tokens")
+    state = _load_generation_at(
+        layout,
+        identity=identity,
+        generation=generation,
+        dependencies=dependencies,
+    )
+    manifest = state.manifest
     expected = {
         "sandbox_name": sandbox_name,
         "identity": identity,
@@ -279,6 +275,129 @@ def load_generation(
     }
     if actual != expected:
         raise GitWorkspaceError("private generation manifest does not match this launch")
+    return state
+
+
+def load_runtime_generation(
+    layout: StateLayout,
+    *,
+    sandbox_name: str,
+    labels: Mapping[str, object],
+    dependencies: GitDependencies | None = None,
+) -> GenerationState | None:
+    """Resolve private state from one inspected managed Microsandbox.
+
+    An explicitly labeled live or unmanaged sandbox returns ``None``.  Missing,
+    partial, unknown, or mismatched managed bindings fail closed so lifecycle
+    commands cannot accidentally bypass synchronization.
+    """
+
+    managed = labels.get(MANAGED_LABEL)
+    mode = labels.get(WORKSPACE_MODE_LABEL)
+    generation = labels.get(GENERATION_LABEL)
+    session_id = labels.get(SESSION_LABEL)
+    private_markers = generation is not None or session_id is not None
+    if managed != "true":
+        if mode is not None or private_markers:
+            raise GitWorkspaceError(
+                "workspace-policy labels appear on an unmanaged sandbox"
+            )
+        return None
+    if mode is None:
+        raise GitWorkspaceError(
+            "managed sandbox has no workspace-mode label; use native msb only "
+            "to bypass managed lifecycle safeguards"
+        )
+    if mode not in {item.value for item in WorkspaceMode}:
+        raise GitWorkspaceError("managed sandbox has an unknown workspace mode")
+    identity = labels.get(IDENTITY_LABEL)
+    if (
+        not isinstance(identity, str)
+        or len(identity) != 64
+        or any(character not in "0123456789abcdef" for character in identity)
+        or not isinstance(labels.get(CWD_LABEL), str)
+        or not str(labels[CWD_LABEL]).startswith("/")
+        or not isinstance(labels.get(HOST_CWD_LABEL), str)
+        or not str(labels[HOST_CWD_LABEL]).startswith("/")
+    ):
+        raise GitWorkspaceError("managed workspace labels are incomplete or invalid")
+    identity_state = os.path.join(layout.sandboxes, identity)
+    if mode != WorkspaceMode.PRIVATE_GIT.value:
+        if private_markers or os.path.lexists(identity_state):
+            raise GitWorkspaceError(
+                "live workspace labels are inconsistent with private state"
+            )
+        return None
+    if (
+        not isinstance(generation, str)
+        or not _valid_token(generation)
+        or not isinstance(session_id, str)
+        or not _valid_token(session_id)
+    ):
+        raise GitWorkspaceError("private Microsandbox labels are incomplete or invalid")
+    state = _load_generation_at(
+        layout,
+        identity=identity,
+        generation=generation,
+        dependencies=dependencies,
+    )
+    manifest = state.manifest
+    if (
+        manifest.sandbox_name != sandbox_name
+        or manifest.identity != identity
+        or manifest.generation != generation
+        or manifest.session_id != session_id
+    ):
+        raise GitWorkspaceError(
+            "Microsandbox labels do not match the private generation manifest"
+        )
+    expected_guest_cwd = posix_join(manifest.guest_root, manifest.relative_cwd)
+    expected_host_cwd = (
+        manifest.source_root
+        if manifest.relative_cwd in {"", "."}
+        else os.path.join(manifest.source_root, manifest.relative_cwd)
+    )
+    if (
+        labels.get(CWD_LABEL) != expected_guest_cwd
+        or labels.get(HOST_CWD_LABEL) != expected_host_cwd
+    ):
+        raise GitWorkspaceError(
+            "Microsandbox workspace labels do not match the private manifest"
+        )
+    state.validate_runtime_labels(labels)
+    return state
+
+
+def _load_generation_at(
+    layout: StateLayout,
+    *,
+    identity: str,
+    generation: str,
+    dependencies: GitDependencies | None,
+) -> GenerationState:
+    identity_dir = os.path.join(layout.sandboxes, identity)
+    directory = os.path.join(identity_dir, generation)
+    _validate_state_directory_chain(layout, identity_dir)
+    entries = [name for name in os.listdir(identity_dir) if not name.startswith(".")]
+    if entries != [generation]:
+        raise GitWorkspaceError("private sandbox identity has no unique active generation")
+    _validate_state_directory_chain(layout, directory)
+    manifest_path = os.path.join(directory, "manifest.json")
+    info = os.lstat(manifest_path)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+        raise GitWorkspaceError("private generation manifest has unsafe ownership or type")
+    if stat.S_IMODE(info.st_mode) & 0o077:
+        raise GitWorkspaceError("private generation manifest has unsafe mode")
+    try:
+        with open(manifest_path, encoding="utf-8") as stream:
+            document = json.load(stream)
+    except (OSError, json.JSONDecodeError) as error:
+        raise GitWorkspaceError("private generation manifest is unreadable") from error
+    manifest = _manifest_from_document(document)
+    if not _valid_token(manifest.generation) or not _valid_token(manifest.session_id):
+        raise GitWorkspaceError("private generation manifest has invalid tokens")
+    if manifest.identity != identity or manifest.generation != generation:
+        raise GitWorkspaceError("private generation manifest does not match its path")
     if manifest.landing_namespace != f"refs/remotes/sbx-{manifest.session_id}":
         raise GitWorkspaceError("private generation manifest has an invalid namespace")
     if manifest.landing_path != os.path.join(

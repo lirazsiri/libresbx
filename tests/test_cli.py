@@ -174,6 +174,20 @@ class TestUsage:
         with pytest.raises(InfrastructureFailure, match="requires a SELECTOR"):
             parse_args(["--template"])
 
+    def test_live_workspace_is_invocation_only_and_cannot_be_saved(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        monkeypatch.chdir(tmp_path)
+
+        result = main(
+            ["--live-workspace", "--save"],
+            environment={"HOME": str(tmp_path)},
+        )
+
+        assert result == 1
+        assert "invocation-only" in capsys.readouterr().err
+        assert not (tmp_path / ".config" / "libresbx" / "config").exists()
+
     def test_kvm_dry_run_is_provider_free_and_redacts_environment(
         self, tmp_path, monkeypatch, capsys
     ):

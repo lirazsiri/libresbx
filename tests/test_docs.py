@@ -133,6 +133,7 @@ def test_compatibility_contract_is_discoverable_without_bloating_top_level_help(
         "run",
         "ls",
         "exec",
+        "sync",
         "stop",
         "rm",
         "cp",
@@ -211,10 +212,45 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
         "selected workspace becomes the project directory",
         "bare environment name copied from the host",
         "short flags may be combined",
-        "required and may appear before or after names",
+        "allows a selector with multiple matches and may appear before or after",
         "exactly one endpoint must be inside a sandbox",
     ):
         assert phrase.casefold() in manual.casefold(), phrase
+
+
+def test_public_docs_define_private_git_return_and_live_mask_boundaries():
+    root = Path(__file__).parents[1]
+    readme = " ".join((root / "README.md").read_text().split())
+    manual = " ".join((root / "sbx.1").read_text().split())
+    sync_help = " ".join(compatibility_help_text("sync").split())
+
+    assert "sbx sync SELECTOR" in sync_help
+    assert "No original-repository ref is changed" in sync_help
+    for document in (readme, manual):
+        for phrase in (
+            "private creation snapshot",
+            "linked worktrees",
+            "partial/promisor",
+            "submodules",
+            "sbx sync SELECTOR",
+            "Native `msb stop`" if document is readme else "msb stop",
+            "landing refs",
+            "first changed result may transfer",
+            ".mcp.json",
+            ".git/config.worktree",
+            ".git/hooks",
+            ".codex",
+            ".claude",
+            ".cursor",
+            ".warp",
+            ".vscode",
+            "defense in depth",
+            "launch-blocked" if document is readme else "blocks launch",
+        ):
+            assert phrase.casefold() in document.casefold(), phrase
+
+    assert "invocation-only" in readme
+    assert "cannot be combined" in manual
 
 
 def test_template_option_and_directive_do_not_drift_between_public_surfaces():

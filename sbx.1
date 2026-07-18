@@ -13,8 +13,9 @@ runs commands in a persistent Microsandbox microVM by default. Use
 .B \--no\-kvm
 to select bubblewrap instead.
 .PP
-The project directory is writable from the sandbox. Public network access is
-allowed unless
+For a supported Git worktree in KVM mode, the writable guest workspace is a
+private creation snapshot by default. Non-Git, explicit live-workspace, and
+bubblewrap launches use a live host workspace. Public network access is allowed unless
 .B \--no\-net
 is set. A selected backend failure is fatal: LibreSBX never falls back to host
 execution or silently changes backends.
@@ -48,13 +49,17 @@ Execute a command in a sandbox. Supports interactive input, a terminal,
 environment values, a working directory, and a user. See
 .BR "sbx help exec" .
 .TP
+.B sync
+Return changed branches from a managed private Git sandbox into its isolated
+host landing repository.
+.TP
 .B stop
 Stop one or more sandboxes.
 .TP
 .B rm
 Remove one or more sandboxes. The
 .BR \-f / \--force
-flag is required.
+flag permits a selector that matches more than one sandbox.
 .TP
 .B cp
 Copy files or directories between the host and a sandbox. Exactly one endpoint
@@ -84,6 +89,7 @@ If the first word is not
 .BR run ,
 .BR ls ,
 .BR exec ,
+.BR sync ,
 .BR stop ,
 .BR rm ,
 .BR cp ,
@@ -113,6 +119,7 @@ sbx ls [\--json] [\-q|\--quiet] [SELECTOR]
 sbx exec [\-i|\--interactive] [\-t|\--tty] [\-e ENV|\--env ENV]
          [\-w DIR|\--workdir DIR] [\-u USER|\--user USER]
          NAME [\--] COMMAND [ARG...]
+sbx sync SELECTOR
 sbx stop SELECTOR
 sbx rm [\-f|\--force] SELECTOR
 sbx cp LOCAL NAME:/absolute/path
@@ -124,6 +131,7 @@ sbx doctor
 .PP
 For
 .BR ls ,
+.BR sync ,
 .BR stop ,
 and
 .BR rm ,
@@ -172,7 +180,8 @@ or
 For
 .BR rm ,
 .BR \-f / \--force
-is required and may appear before or after names. For
+allows a selector with multiple matches and may appear before or after the
+selector. For
 .BR cp ,
 exactly one endpoint must be inside a sandbox and its path must be absolute.
 .SH SANDBOX REUSE
@@ -221,6 +230,12 @@ Set one KVM environment value. May be repeated.
 .BI \--template " SELECTOR"
 Apply an environment template in KVM mode. See
 .BR TEMPLATES .
+.TP
+.B \--live\-workspace
+Use an unsafe live writable host workspace for this invocation instead of a
+private Git snapshot. This affects sandbox identity, cannot be saved, and
+cannot be combined with
+.BR \--save .
 .TP
 .BR \-v ", " \--verbose
 Show
@@ -517,12 +532,104 @@ run arbitrary commands with the writable project, network access unless
 .B \--no\-net
 is set, and any credentials projected into that sandbox. Review templates and
 their sources before use.
+.SH PRIVATE GIT WORKSPACES AND RETURN
+KVM launches default to a private persistent copy when the launch path is a
+complete conventional non-bare Git worktree whose
+.I .git
+is a real directory inside the worktree. The guest may edit and commit in
+.I /workspace
+without a live write path into the original checkout or Git metadata.
+.PP
+Version 1 does not support linked worktrees, shallow or partial/promisor
+repositories, submodules or gitlinks, alternates or external object directories,
+bare launch roots, or external common directories. Unsupported or ambiguous
+Git-shaped paths fail closed. The initial private copy includes tracked, dirty,
+untracked, and ignored files below the repository root, so source-root secrets
+may be disclosed to the guest.
+.PP
+The private workspace is the creation snapshot. Reconnecting does not import
+later host changes. To refresh, run:
+.PP
+.nf
+sbx sync SELECTOR
+sbx rm SELECTOR
+# relaunch from the host worktree
+.fi
+.PP
+A relaunch creates a new session and cannot overwrite an older retained landing.
+Managed
+.B run
+and
+.B exec
+synchronize after successful or failed workloads. Managed
+.B stop
+and
+.B rm
+synchronize first; a failed sync refuses the stop or removal. Explicit sync of
+a stopped sandbox starts it temporarily and restores its prior stopped state.
+Native
+.B msb stop
+and
+.B msb rm
+bypass these safeguards and are expert escape hatches.
+.PP
+Managed lifecycle commands refuse legacy sandboxes without an explicit
+workspace-mode label. Use native
+.B msb
+only as a deliberate bypass, or remove and relaunch under the current LibreSBX.
+.PP
+Synchronization imports the guest's current changed branch set through standard
+Git upload-pack into disposable staging, then atomically publishes it to a
+separate bare landing. It never updates, checks out, or fetches into the original
+repository. The CLI prints the actual landing and exact commands equivalent to:
+.PP
+.nf
+git \--git\-dir=/actual/landing.git branch \-r
+git \--git\-dir=/actual/landing.git log sbx\-SESSION/BRANCH
+git \-C /original/repository fetch /actual/landing.git \\
+  refs/remotes/sbx\-SESSION/BRANCH:refs/remotes/sbx\-SESSION/BRANCH
+.fi
+.PP
+Landing refs exist only in that bare repository until the explicit fetch. They
+do not automatically appear in the original repository's
+.BR "git branch \-r" .
+Active generation state is stored below
+.IR ${XDG_STATE_HOME:\-$HOME/.local/state}/libresbx/sandboxes/ ;
+retained results are stored below the adjacent
+.IR landings/ .
+A successful managed removal retains a non-empty landing and removes active
+seed and temporary state.
+.PP
+Synchronization uses fixed internal bounds for advertisements, refs, protocol
+and stderr bytes, elapsed and idle time, child resources, and staging/landing
+disk use. They are not configurable in version 1. An unchanged seed-equivalent
+branch transfers no pack; the first changed result may transfer its full
+reachable history.
+.SS Live compatibility mode and masks
+Paths proven not to be Git worktrees stay live writable in KVM mode for
+compatibility. A Git worktree may opt in with
+.BR \--live\-workspace .
+Both live cases mask these known paths read-only:
+.PP
+.nf
+files:       .mcp.json .git/config .git/config.worktree
+directories: .git/hooks .codex .claude .cursor .warp .vscode
+.fi
+.PP
+The denylist is defense in depth, not a security boundary. Shell startup files,
+build and task configuration, tool-version files, generated binaries, and other
+unlisted host-consumed project files remain writable. A destination or ancestor
+symlink, or a Microsandbox version unable to apply every typed mask without host
+mutation, blocks launch. Dry-run prints every mask and a launch-blocked notice
+without starting Microsandbox.
 .SH FILES, NETWORK, AND PERSISTENCE
-The project directory and every
+Supported KVM Git worktrees use private copies. Non-Git KVM workspaces,
+explicit
+.BR \--live\-workspace ,
+bubblewrap workspaces, and every
 .B \--bind
-path are live read-write host mounts. Sandbox code can modify project files,
-ignored files, build configuration, and hooks under
-.IR .git/hooks .
+path are live read-write host mounts. Sandbox code can modify every unmasked
+project file through a live mount.
 .PP
 In KVM mode,
 .B \--ro\-bind
@@ -556,6 +663,7 @@ sbx \--verbose dev
 sbx run codex ./project \-- \--model gpt-5
 sbx ls \--json
 sbx exec \-it devbox \-- bash
+sbx sync devbox
 sbx stop devbox
 sbx rm \--force devbox
 sbx cp ./report.txt devbox:/workspace/report.txt

@@ -17,8 +17,11 @@ from dataclasses import dataclass
 from .environment_templates import BUILTIN_TEMPLATE_IMAGES, ResolvedTemplate, TemplateRun
 from .errors import InfrastructureFailure, OutputStream
 from .git_return import (
+    CWD_LABEL,
+    HOST_CWD_LABEL,
     MaskKind,
     StateLayout,
+    WORKSPACE_MODE_LABEL,
     WorkspacePolicy,
     mask_source,
     private_identity_fragment,
@@ -30,7 +33,8 @@ _HARDWIRED_DEFAULT_IMAGE = "node:22-bookworm"
 EMPTY_MASK_FILE = os.path.join(os.path.dirname(__file__), "_empty")
 _IDENTITY_LABEL = "sbx.identity"
 _MANAGED_LABEL = "sbx.managed"
-_CWD_LABEL = "sbx.cwd"
+_CWD_LABEL = CWD_LABEL
+_HOST_CWD_LABEL = HOST_CWD_LABEL
 _TEMPLATE_STATE_ROOT = "/tmp/.libresbx"
 _READINESS_READY = "libresbx-template-ready:v1"
 _READINESS_INVALID = "libresbx-template-invalid:v1"
@@ -97,6 +101,7 @@ class MicrosandboxPlan:
     """Complete immutable translation of one invocation to Microsandbox."""
 
     cwd: str
+    host_cwd: str
     command: tuple[str, ...]
     sandbox_name: str
     identity: str
@@ -105,6 +110,7 @@ class MicrosandboxPlan:
     hidden_paths: tuple[str, ...]
     masks: tuple[MicrosandboxMask, ...]
     workspace_policy: WorkspacePolicy | None
+    state_root: str | None
     network: bool
     cpus: int | None
     memory: str | None
@@ -323,6 +329,7 @@ class MicrosandboxPlan:
 
         return cls(
             cwd=workspace_cwd,
+            host_cwd=canonical_cwd,
             command=tuple(command),
             sandbox_name=f"sbx-{project}-{identity[:12]}",
             identity=identity,
@@ -331,6 +338,7 @@ class MicrosandboxPlan:
             hidden_paths=hidden,
             masks=tuple(masks),
             workspace_policy=workspace_policy,
+            state_root=state_layout.root if state_layout is not None else None,
             network=network,
             cpus=cpu_count,
             memory=memory_size,
@@ -359,9 +367,18 @@ class MicrosandboxPlan:
             f"{_IDENTITY_LABEL}={self.identity}",
             "--label",
             f"{_CWD_LABEL}={self.cwd}",
+            "--label",
+            f"{_HOST_CWD_LABEL}={self.host_cwd}",
             "--pull",
             "if-missing",
         ]
+        if self.workspace_policy is not None:
+            argv.extend(
+                (
+                    "--label",
+                    f"{WORKSPACE_MODE_LABEL}={self.workspace_policy.mode.value}",
+                )
+            )
         for name, value in runtime_labels:
             argv.extend(("--label", f"{name}={value}"))
         if self.cpus is not None:
@@ -555,6 +572,24 @@ class MicrosandboxWorkspaceHooks:
     creation_failed: Callable[[], None]
 
 
+@dataclass(frozen=True)
+class MicrosandboxLifecycleHooks:
+    """Opaque private-state callbacks at provider lifecycle boundaries."""
+
+    load_private: Callable[[str, Mapping[str, object]], object | None]
+    synchronize: Callable[[object], object]
+    report_sync: Callable[[str, object], None]
+    report_stale_snapshot: Callable[[str, object], None]
+    removed: Callable[[object, object], None]
+
+
+@dataclass(frozen=True)
+class _InspectedSandbox:
+    name: str
+    status: str | None
+    labels: Mapping[str, object]
+
+
 def execute_provider_command(
     provider_argv: Sequence[str],
     *,
@@ -564,6 +599,7 @@ def execute_provider_command(
     selector_force: bool = False,
     environment: Mapping[str, str] | None = None,
     dependencies: MicrosandboxDependencies | None = None,
+    lifecycle_hooks: MicrosandboxLifecycleHooks | None = None,
 ) -> CommandOutcome:
     """Execute exact translated provider argv through the backend process seam."""
 
@@ -577,15 +613,16 @@ def execute_provider_command(
     runtime_environment = dict(os.environ if environment is None else environment)
     debug_prefix = ("--debug",) if operation[0] == "--debug" else ()
     prefix = (executable, *debug_prefix)
+    selected_names: tuple[str, ...] = ()
+    command = operation[len(debug_prefix)]
     if selector is not None:
-        command = operation[len(debug_prefix)]
         if command == "list" and os.path.isdir(selector):
             operation = (
                 *operation,
                 "--label",
                 f"{_MANAGED_LABEL}=true",
                 "--label",
-                f"{_CWD_LABEL}={os.path.realpath(selector)}",
+                f"{_HOST_CWD_LABEL}={os.path.realpath(selector)}",
             )
             selector = None
         else:
@@ -619,7 +656,28 @@ def execute_provider_command(
                 "use --force to remove all matches"
             )
         if selector is not None:
+            selected_names = tuple(names)
             operation = (*debug_prefix, *operation[len(debug_prefix) :], *names)
+    if lifecycle_hooks is not None and command in {"sync", "stop", "rm"}:
+        return _execute_lifecycle_operation(
+            command,
+            operation,
+            selected_names,
+            run=run,
+            executable=executable,
+            environment=runtime_environment,
+            hooks=lifecycle_hooks,
+        )
+    if lifecycle_hooks is not None and command == "exec":
+        assert inspect_target is not None
+        return _execute_lifecycle_exec(
+            operation,
+            inspect_target,
+            run=run,
+            executable=executable,
+            environment=runtime_environment,
+            hooks=lifecycle_hooks,
+        )
     if inspect_target is not None:
         inspected = _run_provider_captured(
             run,
@@ -659,6 +717,209 @@ def execute_provider_command(
     return CommandOutcome.from_returncode(completed.returncode)
 
 
+def _execute_lifecycle_operation(
+    command: str,
+    operation: tuple[str, ...],
+    names: tuple[str, ...],
+    *,
+    run,
+    executable: str,
+    environment: Mapping[str, str],
+    hooks: MicrosandboxLifecycleHooks,
+) -> CommandOutcome:
+    if not names:
+        raise _failure(f"{command} requires at least one resolved sandbox")
+    synchronized: list[tuple[_InspectedSandbox, object, object]] = []
+    for name in names:
+        inspected = _inspect_lifecycle_target(run, executable, environment, name)
+        private = hooks.load_private(name, inspected.labels)
+        if private is None:
+            if command == "sync":
+                raise _failure(
+                    f"Microsandbox {name!r} is not a managed private Git sandbox"
+                )
+            continue
+        result = _synchronize_lifecycle_target(
+            inspected,
+            private,
+            run=run,
+            executable=executable,
+            environment=environment,
+            hooks=hooks,
+        )
+        synchronized.append((inspected, private, result))
+
+    if command == "sync":
+        return CommandOutcome(exit_code=0)
+
+    if command == "stop":
+        already_stopped = {
+            inspected.name
+            for inspected, _private, _result in synchronized
+            if inspected.status == "Stopped"
+        }
+        remaining = tuple(name for name in names if name not in already_stopped)
+        if not remaining:
+            return CommandOutcome(exit_code=0)
+        command_index = operation.index("stop")
+        operation = (*operation[: command_index + 1], *remaining)
+
+    if command == "rm":
+        running_private = [
+            inspected.name
+            for inspected, _private, _result in synchronized
+            if inspected.status == "Running"
+        ]
+        if running_private:
+            _run_provider_checked(
+                run,
+                (executable, "stop", *running_private),
+                environment,
+                "stop sandbox before removal",
+            )
+
+    completed = _run_provider(
+        run, (executable, *operation), environment, f"{command} sandbox"
+    )
+    outcome = CommandOutcome.from_returncode(completed.returncode)
+    if command == "rm" and completed.returncode == 0:
+        for _inspected, private, result in synchronized:
+            hooks.removed(private, result)
+    return outcome
+
+
+def _execute_lifecycle_exec(
+    operation: tuple[str, ...],
+    name: str,
+    *,
+    run,
+    executable: str,
+    environment: Mapping[str, str],
+    hooks: MicrosandboxLifecycleHooks,
+) -> CommandOutcome:
+    inspected = _inspect_lifecycle_target(run, executable, environment, name)
+    private = hooks.load_private(name, inspected.labels)
+    status = inspected.status
+    if status == "Stopped":
+        _run_provider_checked(
+            run,
+            (executable, "start", "--quiet", name),
+            environment,
+            "start sandbox",
+        )
+    elif status != "Running":
+        raise _failure(f"Microsandbox {name!r} is {status!r}, not runnable")
+
+    completed = _run_provider(
+        run, (executable, *operation), environment, "run Microsandbox"
+    )
+    outcome = CommandOutcome.from_returncode(completed.returncode)
+    if private is None:
+        return outcome
+    try:
+        refreshed = _inspect_lifecycle_target(run, executable, environment, name)
+        current_private = hooks.load_private(name, refreshed.labels)
+        if current_private is None:
+            raise _failure("private Git labels disappeared after sandbox execution")
+        hooks.report_stale_snapshot(name, current_private)
+        result = _synchronize_lifecycle_target(
+            refreshed,
+            current_private,
+            run=run,
+            executable=executable,
+            environment=environment,
+            hooks=hooks,
+        )
+    except InfrastructureFailure as error:
+        if completed.returncode != 0:
+            print(
+                f"Git synchronization also failed after workload failure: {error.message}",
+                file=sys.stderr,
+            )
+            return outcome
+        raise
+    return outcome
+
+
+def _synchronize_lifecycle_target(
+    inspected: _InspectedSandbox,
+    private: object,
+    *,
+    run,
+    executable: str,
+    environment: Mapping[str, str],
+    hooks: MicrosandboxLifecycleHooks,
+) -> object:
+    status = inspected.status
+    temporarily_started = status == "Stopped"
+    if temporarily_started:
+        _run_provider_checked(
+            run,
+            (executable, "start", "--quiet", inspected.name),
+            environment,
+            "temporarily start sandbox for Git synchronization",
+        )
+    elif status != "Running":
+        raise _failure(
+            f"Microsandbox {inspected.name!r} is {status!r}, not synchronizable"
+        )
+    try:
+        result = hooks.synchronize(private)
+    except InfrastructureFailure as primary:
+        if temporarily_started:
+            try:
+                _run_provider_checked(
+                    run,
+                    (executable, "stop", inspected.name),
+                    environment,
+                    "restore stopped sandbox after failed Git synchronization",
+                )
+            except InfrastructureFailure as cleanup:
+                raise _failure(
+                    f"{primary.message}\nCould not restore stopped sandbox: "
+                    f"{cleanup.message}"
+                ) from primary
+        raise
+    hooks.report_sync(inspected.name, result)
+    if temporarily_started:
+        _run_provider_checked(
+            run,
+            (executable, "stop", inspected.name),
+            environment,
+            "restore stopped sandbox after Git synchronization",
+        )
+    return result
+
+
+def _inspect_lifecycle_target(run, executable, environment, name) -> _InspectedSandbox:
+    completed = _run_provider_captured(
+        run,
+        (executable, "inspect", "--format", "json", name),
+        environment,
+        "inspect sandbox",
+    )
+    try:
+        document = json.loads(completed.stdout)
+    except (TypeError, json.JSONDecodeError) as error:
+        raise _failure("Microsandbox returned invalid inspect JSON") from error
+    if not isinstance(document, dict):
+        raise _failure("Microsandbox inspect JSON is not an object")
+    active = document.get("active_config")
+    labels = active.get("labels") if isinstance(active, dict) else None
+    return _InspectedSandbox(
+        name=name,
+        status=document.get("status") if isinstance(document.get("status"), str) else None,
+        labels=labels if isinstance(labels, dict) else {},
+    )
+
+
+def _run_provider(run, argv, environment, operation):
+    try:
+        return run(argv, env=environment, check=False)
+    except (OSError, ValueError) as error:
+        raise _failure(f"Could not {operation}: {error}") from error
+
+
 def _resolve_selector(run, prefix, environment, selector):
     listed = _run_provider_captured(
         run,
@@ -695,7 +956,7 @@ def _resolve_selector(run, prefix, environment, selector):
         if (
             isinstance(labels, dict)
             and labels.get(_MANAGED_LABEL) == "true"
-            and labels.get(_CWD_LABEL) == directory
+            and labels.get(_HOST_CWD_LABEL) == directory
         ):
             matches.append(item["name"])
     return records, matches
@@ -1244,6 +1505,36 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
     """Render create/bootstrap/exec intent without exposing environment values."""
 
     blocks = []
+    if plan.workspace_policy is not None:
+        policy = plan.workspace_policy
+        workspace_lines = [
+            "# workspace-policy",
+            f"# mode {_dry_run_quote(policy.mode.value)}",
+            f"# source-root {_dry_run_quote(policy.source_root)}",
+            f"# guest-root {_dry_run_quote(policy.guest_root)}",
+            f"# guest-cwd {_dry_run_quote(policy.guest_cwd)}",
+        ]
+        if policy.private:
+            workspace_lines.append("# snapshot private persistent creation copy")
+            if plan.state_root is not None:
+                workspace_lines.append(
+                    "# active-state "
+                    + _dry_run_quote(
+                        os.path.join(
+                            plan.state_root,
+                            "sandboxes",
+                            plan.identity,
+                            "<generation>",
+                        )
+                    )
+                )
+        else:
+            workspace_lines.append("# snapshot live writable host workspace")
+        workspace_lines.extend(
+            f"# mask {mask.kind.value} {_dry_run_quote(mask.destination)}"
+            for mask in plan.masks
+        )
+        blocks.append("\n".join(workspace_lines))
     if plan.template is not None:
         selector = plan.template_selector or plan.template.path or "<builtin>"
         template_lines = [
