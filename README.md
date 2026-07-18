@@ -78,7 +78,7 @@ sbx codex                 = sbx run codex
 sbx claude                = sbx run claude
 ```
 
-`codex` and `claude` are built-in run profiles, not additional top-level
+`codex` and `claude` are built-in template names, not additional top-level
 commands.
 
 ## Sandbox reuse
@@ -147,15 +147,17 @@ other secrets in configuration files.
 
 ## Templates
 
-Templates prepare a Microsandbox before the requested command starts. They use
-a small Dockerfile-like syntax and can:
-
-- choose a pinned base image;
-- copy files or directories into the sandbox;
-- run setup commands;
-- define reusable command profiles.
-
+A template is a named, Dockerfile-like recipe for a Microsandbox: which image
+to boot, what to copy or run while preparing it, and what to run by default.
 Templates apply only to Microsandbox mode.
+
+The first word of a command is looked up as a template name before anything
+else. `sbx claude` looks up a template named `claude`; if found, its
+`ENTRYPOINT` runs (with any trailing arguments appended). Two templates ship
+built in, `claude` and `codex`, so this works with no configuration at all.
+If the first word isn't a known template name, it's treated as a literal
+command instead, run against whatever template your project or global config
+selects by default (or a plain fallback image if none is configured).
 
 ### Create your first template
 
@@ -164,9 +166,10 @@ Create a template named `dev`:
 ```bash
 mkdir -p ~/.config/libresbx/templates
 cat > ~/.config/libresbx/templates/dev <<'EOF'
+FROM node:22-bookworm
 RUN corepack enable
-PROFILE npm-version ["npm", "--version"]
-PROFILE_ENV npm-version NO_UPDATE_NOTIFIER=1
+ENV NO_UPDATE_NOTIFIER=1
+ENTRYPOINT ["npm", "--version"]
 EOF
 ```
 
@@ -176,11 +179,11 @@ Preview it before running anything:
 sbx --template dev --dry-run true
 ```
 
-Then use the template:
+Then use it:
 
 ```bash
-sbx --verbose --template dev codex
-sbx --template dev run npm-version
+sbx dev              # runs npm --version, per its ENTRYPOINT
+sbx --template dev /bin/sh   # same image/setup, but /bin/sh replaces ENTRYPOINT
 ```
 
 Save it as the default for the current project:
@@ -191,22 +194,27 @@ sbx --template dev --save
 
 ### Where templates live
 
-Named templates live in:
+Named templates are looked up in this order:
 
-```text
-~/.config/libresbx/templates/
-```
-
-If `XDG_CONFIG_HOME` is set, replace `~/.config` with its value. For example,
-`--template dev` selects `$XDG_CONFIG_HOME/libresbx/templates/dev`.
+1. `<project config dir>/templates/<name>` (project-local)
+2. `~/.config/libresbx/templates/<name>` (global; replace `~/.config` with
+   `$XDG_CONFIG_HOME` if set)
+3. The two built-in `claude`/`codex` templates
 
 You can also select a file explicitly:
 
 | Selector | Meaning |
 |---|---|
-| `dev` | The named template `dev` in the template directory |
+| `dev` | The named template `dev`, resolved through the lookup order above |
 | `./dev` | A template file in the current project |
 | `/opt/libresbx/dev` | A template at an absolute path |
+
+Template names do not use filename extensions, but they may contain a colon
+(`claude:variant` is a valid name). If `--template NAME` doesn't match any
+local template, and `NAME` isn't already unambiguous (containing `docker/`
+always means an image), it's tried as a raw OCI image reference instead —
+handed straight to Microsandbox, which pulls it as needed. This mirrors how
+Docker Sandboxes' own `--template` flag works.
 
 Template names do not use filename extensions.
 
@@ -214,21 +222,22 @@ The template directory contains templates only. Keep files used by `COPY`
 elsewhere and refer to them with an absolute path or a path beginning with
 `~/`.
 
-LibreSBX also supports default template files. A project default takes
-precedence over the global default. Use `--template NAME --save` instead of
-editing the project default path by hand. The complete location and precedence
-reference is in `man sbx`.
+LibreSBX also supports default template files, used when a command's first
+word isn't a recognized template name. A project default takes precedence
+over the global default. Use `--template NAME --save` instead of editing the
+project default path by hand. The complete location and precedence reference
+is in `man sbx`.
 
 ### Template instructions
 
-Templates support five instructions:
+Templates support five instructions, mirroring Dockerfile directives:
 
 ```text
-FROM image@sha256:<64-hex-digit-digest>
+FROM image[:tag][@sha256:<64-hex-digit-digest>]
 COPY /absolute/host/path /absolute/guest/path
 RUN shell command
-PROFILE name ["executable", "fixed-argument"]
-PROFILE_ENV name KEY=value
+ENV NAME=value
+ENTRYPOINT ["executable", "fixed-argument"]
 ```
 
 Blank lines and lines beginning with `#` are ignored. Instruction names are
@@ -236,14 +245,16 @@ case-sensitive.
 
 #### `FROM`
 
-Selects the sandbox image. The image must include a complete SHA-256 digest:
+Selects the sandbox image:
 
 ```text
+FROM node:22-bookworm
 FROM node@sha256:175215a1f306ed5df592434b99cc2019f70624373fe49cb659240a618a846aed
 ```
 
-`FROM` is optional and may appear once. Omit it to use LibreSBX's default
-image.
+A digest is optional; give one for a reproducible pin, or a bare tag to track
+upstream. `FROM` may appear at most once. Omit it to use LibreSBX's default
+image, `$SBX_DEFAULT_IMAGE` if set, else a plain `node:22-bookworm`.
 
 #### `COPY`
 
@@ -275,38 +286,37 @@ Everything after `RUN` is passed to `/bin/sh -c`. Commands run in order and
 must all succeed before the requested workload starts. Completed setup is
 reused when LibreSBX reconnects to the same sandbox.
 
-#### `PROFILE`
+#### `ENV`
 
-Defines a reusable command. The command is a JSON array:
-
-```text
-PROFILE npm-version ["npm", "--version"]
-```
-
-Run it with:
-
-```bash
-sbx --template dev run npm-version
-```
-
-Profile names use lowercase letters, numbers, `_`, and `-`, and must start with
-a letter. A template may add profiles or replace the built-in `codex` and
-`claude` profiles.
-
-#### `PROFILE_ENV`
-
-Adds an environment value to a profile:
+Sets one environment value for every command run against this template:
 
 ```text
-PROFILE_ENV npm-version NO_UPDATE_NOTIFIER=1
+ENV NO_UPDATE_NOTIFIER=1
 ```
 
-For a custom profile, put `PROFILE_ENV` after its `PROFILE` instruction.
+One `NAME=value` assignment per `ENV` line; repeat the instruction for more
+than one value. A name may not be set twice in the same template.
+
+#### `ENTRYPOINT`
+
+Defines the default command, as a JSON array:
+
+```text
+ENTRYPOINT ["npm", "--version"]
+```
+
+Used whenever the template is selected with no command of its own (`sbx dev`,
+or bare `sbx --template dev`). Any command given on the line replaces it
+entirely rather than extending it, except when the template was resolved by
+name with no `--template` flag, in which case trailing arguments are appended
+(`sbx dev --json` runs `npm --version --json`). A template with no
+`ENTRYPOINT` and no command falls back to an interactive shell. `ENTRYPOINT`
+may appear at most once.
 
 ### Quoting and safety
 
-`FROM`, `COPY`, and `PROFILE_ENV` support shell-like quoting for spaces, but do
-not expand shell commands or variables. `PROFILE` uses JSON. `RUN` uses shell
+`FROM`, `COPY`, and `ENV` support shell-like quoting for spaces, but do not
+expand shell commands or variables. `ENTRYPOINT` uses JSON. `RUN` uses shell
 syntax.
 
 Templates are trusted configuration. `COPY` can disclose host files, and `RUN`
@@ -320,7 +330,7 @@ requiring Docker:
 
 | Command | Purpose |
 |---|---|
-| `sbx run ...` | Run an agent profile or arbitrary command |
+| `sbx run ...` | Run a named template or arbitrary command |
 | `sbx ls` | List sandboxes |
 | `sbx exec ...` | Execute a command in a sandbox |
 | `sbx stop ...` | Stop sandboxes |

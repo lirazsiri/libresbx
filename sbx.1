@@ -27,7 +27,7 @@ commands are equivalent.
 .SH COMMANDS
 .TP
 .B run
-Run a managed profile or an arbitrary command. See
+Run a named template or an arbitrary command. See
 .BR "sbx help run" .
 .TP
 .B ls
@@ -96,7 +96,7 @@ sbx claude                = sbx run claude
 .B codex
 and
 .B claude
-are built-in run profiles, not additional top-level commands.
+are built-in template names, not additional top-level commands.
 .SH COMMAND SYNTAX
 .PP
 .nf
@@ -119,7 +119,7 @@ For
 .BR run ,
 CPU and memory options must appear after
 .B run
-and before the profile or
+and before the agent name or
 .BR \-- .
 Arguments after
 .B \--
@@ -304,70 +304,88 @@ Do not store bearer tokens in configuration. Values set with
 .B env
 are passed to KVM workloads.
 .SH TEMPLATES
-Environment templates use a small Dockerfile-like syntax to prepare KVM
-sandboxes. They can select a pinned image, copy files, run setup commands, and
-define named command profiles. Templates do not apply to bubblewrap.
+A template is a named, Dockerfile-like recipe for a KVM sandbox: which image
+to boot, what to copy or run while preparing it, and what to run by default.
+Templates do not apply to bubblewrap.
+.PP
+The first word of a command is looked up as a template name before anything
+else. A match runs that template's
+.B ENTRYPOINT
+(with trailing arguments appended); no match falls back to treating the whole
+line as a literal command. Two templates,
+.B claude
+and
+.BR codex ,
+ship built in, so this works with no configuration at all.
 .SS Selecting a template
-Named templates live in:
-.PP
-.nf
-~/.config/libresbx/templates/
-.fi
-.PP
-If
+A name is resolved in this order:
+.TP
+.I <project config dir>/templates/name
+Project-local.
+.TP
+.I ~/.config/libresbx/templates/name
+Global. If
 .B XDG_CONFIG_HOME
 is set, use
-.I $XDG_CONFIG_HOME/libresbx/templates/
-instead. Every file in this directory is a template; keep files used by
-.B COPY
-elsewhere.
-.PP
-A selector may be:
+.I $XDG_CONFIG_HOME/libresbx/templates/name
+instead.
 .TP
-.I name
-An extensionless file in the template directory.
+built-in
+.B claude
+or
+.B codex
+Used only if no project or global template of that name exists.
+.PP
+A selector passed to
+.B \--template
+may also be:
 .TP
 .I ./path
 An extensionless file relative to the project directory.
 .TP
 .I /absolute/path
 An extensionless file at that exact path.
+.TP
+a raw image reference
+Tried only if the name does not match any local template. Handed directly to
+Microsandbox, which pulls it as needed. A name containing
+.B docker/
+is always treated as an image reference, skipping local lookup entirely.
 .PP
-Other slash-containing relative paths, selectors ending in an extension, and
-the bare selectors
-.B .
-and
-.B ..
-are rejected.
+Template names may contain a colon; other slash-containing relative paths and
+selectors ending in an extension are rejected.
 .PP
-Select a template with
-.BR "\--template name" .
 Use
 .B "\--template name \--save"
-to make it the project default. A file at
+to make a name the project default. A file at
 .I ~/.config/libresbx/template
-is the global default template. An explicitly selected template wins over a
-saved project default, which wins over the global default.
+is the global default template, used when a command's first word is not a
+recognized template name. A project default at the project's config
+location wins over the global default.
 .SS Template format
 The complete instruction set is:
 .PP
 .nf
 # comments and blank lines are ignored
-FROM image@sha256:<64-hex-digit-digest>
+FROM image[:tag][@sha256:<64-hex-digit-digest>]
 COPY /absolute/host/path /absolute/guest/path
 RUN shell command
-PROFILE name ["executable", "fixed-argument"]
-PROFILE_ENV name KEY=value
+ENV NAME=value
+ENTRYPOINT ["executable", "fixed-argument"]
 .fi
 .PP
 Instruction names are case-sensitive. Unknown instructions fail before the
 workload starts.
 .TP
-.BI FROM " image@sha256:digest"
-Optional; may appear once. Select an OCI image pinned by a complete SHA-256
-digest. Without
+.BI FROM " image[:tag][@sha256:digest]"
+Optional; may appear once. Select an OCI image, with an optional pinned
+SHA-256 digest. Without
 .BR FROM ,
-LibreSBX uses its pinned default image.
+LibreSBX uses
+.BR SBX_DEFAULT_IMAGE ,
+or a plain
+.B node:22-bookworm
+if that is unset.
 .TP
 .BI COPY " /host/source /absolute/guest/path"
 Optional; repeatable. Copy one regular file or directory into the sandbox.
@@ -387,33 +405,30 @@ characters, and trailing whitespace belong to the shell command. Every
 .B RUN
 must succeed.
 .TP
-.B PROFILE
-Define or replace a named command profile. The name must match
-.BR [a-z][a-z0-9_-]* ,
-and the remainder must be a nonempty JSON array of nonempty strings. Launch it
-with
-.BR "sbx run name [args...]" .
-The built-in profiles are
-.B codex
-and
-.BR claude .
+.BI ENV " NAME=value"
+Optional; repeatable. Set one environment value for every command run against
+this template. A name may not be set twice in the same template.
 .TP
-.B PROFILE_ENV
-Add an environment value to a built-in or previously declared profile. A
-custom profile must appear before its
-.B PROFILE_ENV
-line. A key may appear only once per profile.
+.B ENTRYPOINT
+Optional; may appear once. A nonempty JSON array of nonempty strings, the
+default command run when this template is selected with no command of its
+own. A command given on the line replaces it entirely, except when the
+template was resolved by name with no
+.B \--template
+flag, in which case trailing arguments are appended. A template with no
+.B ENTRYPOINT
+and no command falls back to an interactive shell.
 .SS Quoting and comments
 .BR FROM ,
 .BR COPY ,
 and
-.B PROFILE_ENV
+.B ENV
 use shell-like quoting and backslash escaping. For these instructions, an
 unquoted
 .B #
 starts a comment. They do not perform shell or variable expansion.
 .PP
-.B PROFILE
+.B ENTRYPOINT
 uses JSON for its argv array.
 .B RUN
 is different: everything after
@@ -425,9 +440,10 @@ Create a named template:
 .nf
 mkdir \-p ~/.config/libresbx/templates
 cat > ~/.config/libresbx/templates/dev <<'EOF'
-RUN corepack enable && npm --version
-PROFILE npm-version ["npm", "--version"]
-PROFILE_ENV npm-version NO_UPDATE_NOTIFIER=1
+FROM node:22-bookworm
+RUN corepack enable
+ENV NO_UPDATE_NOTIFIER=1
+ENTRYPOINT ["npm", "--version"]
 EOF
 .fi
 .PP
@@ -435,16 +451,10 @@ Preview and use it:
 .PP
 .nf
 sbx \--template dev \--dry\-run true
-sbx \--verbose \--template dev true
-sbx \--template dev run npm-version
+sbx \--verbose dev
+sbx \--template dev /bin/sh
 sbx \--template dev \--save
 .fi
-.PP
-This example omits
-.B FROM
-and uses LibreSBX's default image. Add a real digest-pinned
-.B FROM
-line when a different image is required.
 .PP
 To copy an existing host file, add an explicit source path such as:
 .PP
@@ -461,7 +471,8 @@ different sandbox.
 commands execute only while preparing a fresh sandbox. A completed preparation
 is reused on reconnect. Use
 .B \--dry\-run
-to inspect the selected template, copies, commands, profiles, and final argv.
+to inspect the selected template, copies, commands, entrypoint, and final
+argv.
 .PP
 Templates are trusted host configuration. They may disclose copied data and
 run arbitrary commands with the writable project, network access unless
@@ -483,11 +494,11 @@ make private copies. Guest changes do not reach the source, but the copies are
 mutable and persist with the sandbox.
 .PP
 Codex and Claude use separate persistent sandboxes. Removing a sandbox discards
-guest-private packages, sessions, and copies but cannot undo writes already
-made through live mounts.
+guest-private sessions and copies but cannot undo writes already made through
+live mounts.
 .SH EXAMPLES
 .nf
-# Built-in profile shortcuts
+# Built-in template shortcuts
 sbx codex
 sbx claude
 
@@ -501,7 +512,7 @@ sbx \--cpus 4 \--memory 8G \--no\-net \--save
 
 # Use a template
 sbx \--template dev \--dry\-run true
-sbx \--verbose \--template dev codex
+sbx \--verbose dev
 
 # Docker-style lifecycle commands
 sbx run codex ./project \-- \--model gpt-5

@@ -18,9 +18,9 @@ from .config import (
 )
 from .errors import InfrastructureFailure, OutputStream
 from .environment_templates import (
-    ExecutionProfile,
+    BUILTIN_TEMPLATE_ENTRYPOINTS,
     ResolvedTemplate,
-    effective_profiles,
+    builtin_template,
     resolve_template,
     template_exists,
 )
@@ -361,14 +361,15 @@ def _host_config_home(environment: Mapping[str, str]) -> str | None:
 
 
 def _run_microsandbox(
-    invocation: Invocation,
+    cwd: str,
+    command: tuple[str, ...],
     options: ParsedOptions,
     document: ConfigDocument,
     store: ConfigStore,
     template_selector: str | None,
     resolved_template: ResolvedTemplate | None,
-    profiles: tuple[ExecutionProfile, ...],
-    selected_profile: str | None,
+    image_override: str | None,
+    agent: str | None,
     runtime_environment: Mapping[str, str],
     dependencies: MicrosandboxDependencies | None,
 ) -> int:
@@ -389,33 +390,26 @@ def _run_microsandbox(
             stream=OutputStream.STDERR,
         )
     try:
-        profile_environment: tuple[tuple[str, str], ...] = ()
-        if selected_profile is not None:
-            selected = next(
-                profile for profile in profiles if profile.name == selected_profile
-            )
-            profile_environment = tuple(
-                (item.name, item.value) for item in selected.environment
-            )
         plan = MicrosandboxPlan.build(
-            invocation,
+            cwd,
+            command,
             binds=(*options.binds, *document.binds),
             ro_binds=(*options.ro_binds, *document.ro_binds),
             network=_microsandbox_network(options, document),
             cpus=options.cpus if options.cpus is not None else document.cpus,
             memory=options.memory if options.memory is not None else document.memory,
             environment=(
-                *profile_environment,
+                *(resolved_template.environment if resolved_template else ()),
                 *document.environment,
                 *options.environment,
             ),
             hidden_paths=(),
             host_environment=runtime_environment,
             tty=sys.stdin.isatty(),
+            image=image_override,
             template=resolved_template,
             template_selector=template_selector,
-            profile_registry=profiles,
-            selected_profile=selected_profile,
+            agent=agent,
         )
     except (OSError, ValueError) as error:
         raise InfrastructureFailure(
@@ -543,50 +537,46 @@ def main(
             print(f"Wrote {path}")
             return 0
 
-        if not command:
+        if not command and options.template is None:
             raise InfrastructureFailure(
                 "Usage: libresbx (or sbx) [--help] [--no-net] [--ptrace] "
                 "<command> [args]"
             )
 
-        resolved_template = None
-        if template_selector is None and use_kvm:
-            template_selector = _automatic_template_selector(
+        if use_kvm:
+            (
+                resolved_template,
+                image_override,
+                resolved_command,
+                agent,
+            ) = _resolve_execution(
+                command,
+                options,
                 store=store,
                 cwd=cwd,
                 home=runtime_environment.get("HOME"),
                 xdg_config_home=_host_config_home(runtime_environment),
             )
-        if template_selector is not None:
-            home = runtime_environment.get("HOME")
-            if not home:
-                raise InfrastructureFailure(
-                    "HOME is required to resolve an environment template.",
-                    stream=OutputStream.STDERR,
-                )
-            resolved_template = resolve_template(
-                template_selector,
-                cwd=cwd,
-                home=home,
-                xdg_config_home=runtime_environment.get("XDG_CONFIG_HOME"),
-            )
-        profiles = effective_profiles(resolved_template)
-        command, selected_profile = _resolve_profile_command(command, profiles)
-        invocation = Invocation(command, cwd)
-        if use_kvm:
             return _run_microsandbox(
-                invocation,
+                cwd,
+                resolved_command,
                 options,
                 document,
                 store,
                 template_selector,
                 resolved_template,
-                profiles,
-                selected_profile,
+                image_override,
+                agent,
                 runtime_environment,
                 microsandbox_dependencies,
             )
 
+        if not command:
+            raise InfrastructureFailure(
+                "Usage: libresbx (or sbx) [--help] [--no-net] [--ptrace] "
+                "<command> [args]"
+            )
+        invocation = Invocation(_resolve_bwrap_command(command), cwd)
         _validate_bwrap_options(options)
         session = RunSession.from_environment(
             invocation,
@@ -600,36 +590,120 @@ def main(
         return _write_failure(error)
 
 
-def _resolve_profile_command(
+def _resolve_bwrap_command(command: tuple[str, ...]) -> tuple[str, ...]:
+    """Strip a leading Docker-style 'run' and expand bare agent shorthands.
+
+    Bubblewrap has no OCI image, so the general template lookup never applies
+    here; only the fixed claude/codex argv shorthand is preserved.
+    """
+
+    if command and command[0] == "run":
+        command = command[1:]
+        if not command:
+            raise InfrastructureFailure(
+                "'run' requires a command.", stream=OutputStream.STDERR
+            )
+    entrypoint = BUILTIN_TEMPLATE_ENTRYPOINTS.get(command[0])
+    if entrypoint is not None:
+        return (*entrypoint, *command[1:])
+    return command
+
+
+def _lookup_named_template(
+    name: str,
+    *,
+    store: ConfigStore,
+    cwd: str,
+    home: str,
+    xdg_config_home: str | None,
+) -> ResolvedTemplate | None:
+    """Try the project-local template, then the global one, then built-ins."""
+
+    project_selector = os.path.join(store.project_dir, "templates", name)
+    for selector in (project_selector, name):
+        try:
+            found = template_exists(
+                selector, cwd=cwd, home=home, xdg_config_home=xdg_config_home
+            )
+        except InfrastructureFailure:
+            continue
+        if found:
+            return resolve_template(
+                selector, cwd=cwd, home=home, xdg_config_home=xdg_config_home
+            )
+    return builtin_template(name)
+
+
+def _resolve_execution(
     command: tuple[str, ...],
-    profiles: tuple[ExecutionProfile, ...],
-) -> tuple[tuple[str, ...], str | None]:
-    if command[0] != "run":
-        selected = next(
-            (
-                profile
-                for profile in profiles
-                if profile.name in {"codex", "claude"} and profile.name == command[0]
-            ),
-            None,
+    options: ParsedOptions,
+    *,
+    store: ConfigStore,
+    cwd: str,
+    home: str | None,
+    xdg_config_home: str | None,
+) -> tuple[ResolvedTemplate | None, str | None, tuple[str, ...], str | None]:
+    """Resolve (template, image override, argv, agent) for the KVM path."""
+
+    if command and command[0] == "run":
+        command = command[1:]
+        if not command and options.template is None:
+            raise InfrastructureFailure(
+                "'run' requires a command.", stream=OutputStream.STDERR
+            )
+
+    if options.template is not None:
+        template = None
+        if not options.template.startswith("docker/") and home is not None:
+            template = _lookup_named_template(
+                options.template,
+                store=store,
+                cwd=cwd,
+                home=home,
+                xdg_config_home=xdg_config_home,
+            )
+        elif home is None:
+            raise InfrastructureFailure(
+                "HOME is required to resolve an environment template.",
+                stream=OutputStream.STDERR,
+            )
+        image_override = None if template is not None else options.template
+        agent = (
+            options.template
+            if template is not None and options.template in BUILTIN_TEMPLATE_ENTRYPOINTS
+            else None
         )
-        if selected is not None:
-            return (*selected.argv, *command[1:]), selected.name
-        return command, None
-    available = ", ".join(profile.name for profile in profiles)
-    if len(command) < 2:
-        raise InfrastructureFailure(
-            f"'run' requires a PROFILE. Available profiles: {available}.",
-            stream=OutputStream.STDERR,
+        if command:
+            return template, image_override, command, agent
+        if template is not None and template.entrypoint is not None:
+            return template, image_override, template.entrypoint, agent
+        return template, image_override, (), agent
+
+    token, *rest = command
+    if "/" not in token and home is not None:
+        found = _lookup_named_template(
+            token, store=store, cwd=cwd, home=home, xdg_config_home=xdg_config_home
         )
-    name = command[1]
-    selected = next((profile for profile in profiles if profile.name == name), None)
-    if selected is None:
-        raise InfrastructureFailure(
-            f"Unknown execution profile {name!r}. Available profiles: {available}.",
-            stream=OutputStream.STDERR,
+        if found is not None:
+            agent = token if token in BUILTIN_TEMPLATE_ENTRYPOINTS else None
+            if found.entrypoint is not None:
+                return found, None, (*found.entrypoint, *rest), agent
+            return found, None, tuple(rest), agent
+
+    if home is not None:
+        default_selector = _automatic_template_selector(
+            store=store,
+            cwd=cwd,
+            home=home,
+            xdg_config_home=xdg_config_home,
         )
-    return (*selected.argv, *command[2:]), name
+        if default_selector is not None:
+            default_template = resolve_template(
+                default_selector, cwd=cwd, home=home, xdg_config_home=xdg_config_home
+            )
+            return default_template, None, command, None
+
+    return None, None, command, None
 
 
 if __name__ == "__main__":

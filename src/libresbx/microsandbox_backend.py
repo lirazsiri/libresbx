@@ -13,23 +13,16 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
-from .environment_templates import ExecutionProfile, ResolvedTemplate, TemplateRun
+from .environment_templates import BUILTIN_TEMPLATE_IMAGES, ResolvedTemplate, TemplateRun
 from .errors import InfrastructureFailure, OutputStream
-from .models import CommandOutcome, Invocation, ProjectionMode
+from .models import CommandOutcome, ProjectionMode
 
 
-DEFAULT_IMAGE = (
-    "node@sha256:175215a1f306ed5df592434b99cc2019f70624373fe49cb659240a618a846aed"
-)
+_HARDWIRED_DEFAULT_IMAGE = "node:22-bookworm"
 EMPTY_MASK_FILE = os.path.join(os.path.dirname(__file__), "_empty")
-CODEX_PACKAGE = "@openai/codex@0.144.5"
-CLAUDE_PACKAGE = "@anthropic-ai/claude-code@2.1.211"
-CODEX_YOLO_FLAG = "--dangerously-bypass-approvals-and-sandbox"
-CODEX_YOLO_ALIAS = "--yolo"
-CLAUDE_YOLO_FLAG = "--dangerously-skip-permissions"
 _IDENTITY_LABEL = "sbx.identity"
 _MANAGED_LABEL = "sbx.managed"
-_TEMPLATE_STATE_ROOT = "/root/.libresbx"
+_TEMPLATE_STATE_ROOT = "/tmp/.libresbx"
 _READINESS_READY = "libresbx-template-ready:v1"
 _READINESS_INVALID = "libresbx-template-invalid:v1"
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
@@ -42,10 +35,28 @@ _TERMINAL_ENVIRONMENT = (
     "TERM_PROGRAM_VERSION",
     "TERM_FEATURES",
 )
-_AGENT_AUTH_PATHS = {
-    "codex": (".codex/auth.json", "/root/.codex/auth.json"),
-    "claude": (".claude/.credentials.json", "/root/.claude/.credentials.json"),
+_BUILTIN_AGENT_HOME = "/home/agent"
+_DEFAULT_AGENT_HOME = "/root"
+_AGENT_AUTH_RELATIVE = {
+    "codex": ".codex/auth.json",
+    "claude": ".claude/.credentials.json",
 }
+
+
+def default_image(environment: Mapping[str, str] | None = None) -> str:
+    """Read the fallback KVM image from SBX_DEFAULT_IMAGE, or use the hardwired one."""
+
+    values = {} if environment is None else environment
+    return values.get("SBX_DEFAULT_IMAGE") or _HARDWIRED_DEFAULT_IMAGE
+
+
+def _agent_credential_destination(agent: str, effective_image: str) -> str:
+    home = (
+        _BUILTIN_AGENT_HOME
+        if effective_image in BUILTIN_TEMPLATE_IMAGES.values()
+        else _DEFAULT_AGENT_HOME
+    )
+    return f"{home}/{_AGENT_AUTH_RELATIVE[agent]}"
 
 
 @dataclass(frozen=True)
@@ -62,7 +73,8 @@ class MicrosandboxProjection:
 class MicrosandboxPlan:
     """Complete immutable translation of one invocation to Microsandbox."""
 
-    invocation: Invocation
+    cwd: str
+    command: tuple[str, ...]
     sandbox_name: str
     identity: str
     image: str
@@ -77,13 +89,12 @@ class MicrosandboxPlan:
     tty: bool
     template_selector: str | None
     template: ResolvedTemplate | None
-    profile_registry: tuple[ExecutionProfile, ...]
-    selected_profile: str | None
 
     @classmethod
     def build(
         cls,
-        invocation: Invocation,
+        cwd: str,
+        command: Sequence[str] = (),
         *,
         binds: Sequence[str] = (),
         ro_binds: Sequence[str] = (),
@@ -94,20 +105,22 @@ class MicrosandboxPlan:
         hidden_paths: Sequence[str] = (),
         host_environment: Mapping[str, str] | None = None,
         tty: bool = False,
-        image: str = DEFAULT_IMAGE,
+        image: str | None = None,
         template: ResolvedTemplate | None = None,
         template_selector: str | None = None,
-        profile_registry: Sequence[ExecutionProfile] = (),
-        selected_profile: str | None = None,
+        agent: str | None = None,
         canonicalize: Callable[[str], str] = os.path.realpath,
         is_directory: Callable[[str], bool] = os.path.isdir,
         exists: Callable[[str], bool] = os.path.exists,
     ) -> "MicrosandboxPlan":
-        effective_image = template.image if template and template.image else image
-        if "@sha256:" not in effective_image or effective_image.endswith("@sha256:"):
-            raise ValueError("Microsandbox image must be pinned by sha256 digest")
+        resolved_image = image if image is not None else default_image(host_environment)
+        effective_image = (
+            template.image if template and template.image else resolved_image
+        )
+        if not effective_image:
+            raise ValueError("Microsandbox image must not be empty")
 
-        canonical_cwd = canonicalize(invocation.cwd)
+        canonical_cwd = canonicalize(cwd)
         if not os.path.isabs(canonical_cwd) or not exists(canonical_cwd):
             raise ValueError("working directory must be an existing absolute path")
 
@@ -152,7 +165,6 @@ class MicrosandboxPlan:
                     f"hidden sandbox path is outside the working directory: {destination}"
                 )
 
-        agent = _agent_kind(invocation.argv[0])
         cpu_count = _parse_cpus(cpus)
         memory_size = _parse_memory(memory)
         if agent is not None:
@@ -161,7 +173,6 @@ class MicrosandboxPlan:
             if memory_size is None:
                 memory_size = _agent_default_memory()
         forwarded = _validate_environment(environment)
-        normalized_argv = _agent_yolo_argv(invocation.argv, agent)
         if agent is not None and not network:
             raise ValueError(
                 f"{agent} requires network access for authentication and model access"
@@ -179,7 +190,8 @@ class MicrosandboxPlan:
         if agent is not None and not secrets:
             home = host_values.get("HOME")
             if home:
-                relative_source, destination = _AGENT_AUTH_PATHS[agent]
+                relative_source = _AGENT_AUTH_RELATIVE[agent]
+                destination = _agent_credential_destination(agent, effective_image)
                 source = canonicalize(os.path.join(home, relative_source))
                 if exists(source):
                     projections.append(
@@ -232,7 +244,8 @@ class MicrosandboxPlan:
         project = project.strip("-")[:32] or "project"
 
         return cls(
-            invocation=Invocation(normalized_argv, canonical_cwd),
+            cwd=canonical_cwd,
+            command=tuple(command),
             sandbox_name=f"sbx-{project}-{identity[:12]}",
             identity=identity,
             image=effective_image,
@@ -247,8 +260,6 @@ class MicrosandboxPlan:
             tty=tty,
             template_selector=template_selector,
             template=template,
-            profile_registry=tuple(profile_registry),
-            selected_profile=selected_profile,
         )
 
     def create_argv(self, executable: str) -> tuple[str, ...]:
@@ -326,10 +337,12 @@ class MicrosandboxPlan:
     def exec_argv(self, executable: str) -> tuple[str, ...]:
         argv = [executable, "exec", "--quiet"]
         argv.append("--tty" if self.tty else "--stream")
-        argv.extend(("--workdir", self.invocation.cwd))
+        argv.extend(("--workdir", self.cwd))
         for name, value in self.environment:
             argv.extend(("--env", f"{name}={value}"))
-        argv.extend((self.sandbox_name, "--", *self.invocation.argv))
+        argv.append(self.sandbox_name)
+        if self.command:
+            argv.extend(("--", *self.command))
         return tuple(argv)
 
     @property
@@ -347,7 +360,7 @@ class MicrosandboxPlan:
             "--no-tty",
             "--quiet",
             "--workdir",
-            self.invocation.cwd,
+            self.cwd,
             self.sandbox_name,
             "--",
             "/bin/sh",
@@ -559,7 +572,6 @@ class MicrosandboxSession:
                 self._create()
                 action = "Recreated"
 
-        self._ensure_agent()
         if self.plan.readiness_path is not None and (
             record is None or action == "Recreated"
         ):
@@ -588,8 +600,8 @@ class MicrosandboxSession:
 
     def _create(self) -> None:
         self._report(
-            f"Creating persistent Microsandbox '{self.plan.sandbox_name}' "
-            "with the pinned image. First run may take a while."
+            f"Creating persistent Microsandbox '{self.plan.sandbox_name}'. "
+            "First run may take a while."
         )
         if (
             self._verbose
@@ -773,56 +785,6 @@ class MicrosandboxSession:
             raise _failure("Microsandbox inspect JSON has an unsupported shape.")
         return document
 
-    def _ensure_agent(self) -> None:
-        if self.plan.agent is None:
-            return
-        executable, package, expected = {
-            "codex": ("codex", CODEX_PACKAGE, "0.144.5"),
-            "claude": ("claude", CLAUDE_PACKAGE, "2.1.211"),
-        }[self.plan.agent]
-        probe = self._run(
-            (
-                self.executable,
-                "exec",
-                "--no-tty",
-                "--quiet",
-                self.plan.sandbox_name,
-                "--",
-                executable,
-                "--version",
-            ),
-            env=self._environment,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if probe.returncode == 0 and expected in probe.stdout:
-            return
-        self._report(
-            f"Installing pinned {self.plan.agent} in Microsandbox "
-            f"'{self.plan.sandbox_name}'."
-        )
-        self._checked(
-            (
-                self.executable,
-                "exec",
-                "--no-tty",
-                self.plan.sandbox_name,
-                "--",
-                "npm",
-                "install",
-                "--global",
-                "--no-audit",
-                "--no-fund",
-                package,
-            ),
-            f"install pinned {self.plan.agent}",
-            waiting=(
-                f"Still installing pinned {self.plan.agent} in Microsandbox "
-                f"'{self.plan.sandbox_name}'"
-            ),
-        )
-
     def _capture(
         self, argv: Sequence[str], operation: str
     ) -> subprocess.CompletedProcess[str]:
@@ -912,14 +874,19 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
 
     blocks = []
     if plan.template is not None:
-        selector = plan.template_selector or plan.template.path
+        selector = plan.template_selector or plan.template.path or "<builtin>"
         template_lines = [
             "# environment-template",
             f"# selector {_dry_run_quote(selector)}",
-            f"# resolved-file {_dry_run_quote(plan.template.path)}",
+            f"# resolved-file {_dry_run_quote(plan.template.path or '<builtin>')}",
             f"# digest {_dry_run_quote(plan.template.digest)}",
             f"# effective-image {_dry_run_quote(plan.image)}",
         ]
+        if plan.template.entrypoint is not None:
+            template_lines.append(
+                "# entrypoint "
+                + _dry_run_quote(json.dumps(plan.template.entrypoint))
+            )
         template_lines.extend(
             _dry_run_join(("COPY", item.source, item.destination))
             for item in plan.template.copies
@@ -927,46 +894,14 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
         template_lines.extend(
             _dry_run_join(("RUN", item.command)) for item in plan.template.runs
         )
-        blocks.append("\n".join(template_lines))
-    if plan.profile_registry:
-        profile_lines = ["# execution-profiles"]
-        for profile in plan.profile_registry:
-            profile_lines.append(
-                _dry_run_join(
-                    ("PROFILE", profile.name, json.dumps(profile.argv, separators=(",", ":")))
-                )
-            )
-            profile_lines.extend(
-                _dry_run_join(
-                    ("PROFILE_ENV", profile.name, f"{item.name}=<redacted>")
-                )
-                for item in profile.environment
-            )
-        blocks.append("\n".join(profile_lines))
-    if plan.selected_profile is not None:
-        blocks.append(
-            "# selected-profile\n" + _dry_run_quote(plan.selected_profile)
+        template_lines.extend(
+            _dry_run_join(("ENV", name, "<redacted>"))
+            for name, _value in plan.template.environment
         )
+        blocks.append("\n".join(template_lines))
     blocks.append(
         "# create-if-missing\n" + _dry_run_join(plan.create_argv(executable))
     )
-    if plan.agent is not None:
-        package = CODEX_PACKAGE if plan.agent == "codex" else CLAUDE_PACKAGE
-        blocks.append(
-            "# bootstrap-if-needed\n"
-            + _dry_run_join(
-                (
-                    executable,
-                    "exec",
-                    plan.sandbox_name,
-                    "--",
-                    "npm",
-                    "install",
-                    "--global",
-                    package,
-                )
-            )
-        )
     if plan.template is not None and plan.template.runs:
         for instruction in plan.template.runs:
             blocks.append(
@@ -1087,39 +1022,6 @@ def _validate_environment(
             raise ValueError(f"invalid environment variable name: {name!r}")
         observed[name] = value
     return tuple(observed.items())
-
-
-def _agent_kind(command: str) -> str | None:
-    executable = os.path.basename(command).lower()
-    if executable == "codex":
-        return "codex"
-    if executable == "claude":
-        return "claude"
-    return None
-
-
-def _agent_yolo_argv(argv: Sequence[str], agent: str | None) -> tuple[str, ...]:
-    if agent == "codex":
-        if CODEX_YOLO_FLAG in argv or CODEX_YOLO_ALIAS in argv:
-            return tuple(argv)
-        return (argv[0], CODEX_YOLO_FLAG, *argv[1:])
-    if agent == "claude":
-        if (
-            CLAUDE_YOLO_FLAG in argv
-            or _claude_permission_mode(argv) == "bypassPermissions"
-        ):
-            return tuple(argv)
-        return (argv[0], CLAUDE_YOLO_FLAG, *argv[1:])
-    return tuple(argv)
-
-
-def _claude_permission_mode(argv: Sequence[str]) -> str | None:
-    for index, argument in enumerate(argv):
-        if argument.startswith("--permission-mode="):
-            return argument.split("=", 1)[1]
-        if argument == "--permission-mode" and index + 1 < len(argv):
-            return argv[index + 1]
-    return None
 
 
 def _deduplicate_projections(

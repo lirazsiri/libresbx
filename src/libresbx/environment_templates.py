@@ -19,17 +19,23 @@ _PINNED_IMAGE = re.compile(
     r"(?P<name>[^@\s]+)@sha256:(?P<digest>[0-9a-fA-F]{64})\Z"
 )
 _HASH_CHUNK_SIZE = 1024 * 1024
-_PROFILE_NAME = re.compile(r"[a-z][a-z0-9_-]*\Z")
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 
+BUILTIN_TEMPLATE_IMAGES = {
+    "claude": "docker/sandbox-templates:claude-code",
+    "codex": "docker/sandbox-templates:codex",
+}
+BUILTIN_TEMPLATE_ENTRYPOINTS: dict[str, tuple[str, ...]] = {
+    "claude": ("claude", "--dangerously-skip-permissions"),
+    "codex": ("codex", "--dangerously-bypass-approvals-and-sandbox"),
+}
+
 __all__ = [
-    "BUILTIN_PROFILES",
-    "ExecutionProfile",
-    "ProfileEnvironment",
+    "BUILTIN_TEMPLATE_IMAGES",
     "ResolvedTemplate",
     "TemplateCopy",
     "TemplateRun",
-    "effective_profiles",
+    "builtin_template",
     "resolve_template",
     "template_exists",
 ]
@@ -53,40 +59,16 @@ class TemplateRun:
 
 
 @dataclass(frozen=True)
-class ProfileEnvironment:
-    """One profile environment assignment with diagnostic provenance."""
-
-    name: str
-    value: str
-    line: int
-
-
-@dataclass(frozen=True)
-class ExecutionProfile:
-    """One normalized fixed argv and its optional environment."""
-
-    name: str
-    argv: tuple[str, ...]
-    environment: tuple[ProfileEnvironment, ...] = ()
-    line: int | None = None
-
-
-BUILTIN_PROFILES = (
-    ExecutionProfile("codex", ("codex",)),
-    ExecutionProfile("claude", ("claude",)),
-)
-
-
-@dataclass(frozen=True)
 class ResolvedTemplate:
     """An immutable environment plan with a content-derived identity."""
 
-    path: str
+    path: str | None
     image: str | None
     copies: tuple[TemplateCopy, ...]
     digest: str
     runs: tuple[TemplateRun, ...] = ()
-    profiles: tuple[ExecutionProfile, ...] = ()
+    environment: tuple[tuple[str, str], ...] = ()
+    entrypoint: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -140,7 +122,7 @@ def resolve_template(
         raise _failure(template_path, "template is not a regular file")
 
     source = _read_template(template_path, template_stat)
-    image, parsed_copies, runs, profiles = _parse_template(
+    image, parsed_copies, runs, environment, entrypoint = _parse_template(
         source,
         template_path=template_path,
         home=normalized_home,
@@ -151,8 +133,10 @@ def resolve_template(
         _resolve_copy(item, template_path=template_path) for item in parsed_copies
     )
     copies = tuple(item.value for item in hashed_copies)
-    digest = _template_digest(image, hashed_copies, runs, profiles)
-    return ResolvedTemplate(template_path, image, copies, digest, runs, profiles)
+    digest = _template_digest(image, hashed_copies, runs, environment, entrypoint)
+    return ResolvedTemplate(
+        template_path, image, copies, digest, runs, environment, entrypoint
+    )
 
 
 def template_exists(
@@ -197,16 +181,15 @@ def template_exists(
     return True
 
 
-def effective_profiles(
-    template: ResolvedTemplate | None,
-) -> tuple[ExecutionProfile, ...]:
-    """Return built-ins overlaid by one explicitly selected template."""
+def builtin_template(name: str) -> ResolvedTemplate | None:
+    """Return the shipped default template for a known agent name, if any."""
 
-    ordered = {profile.name: profile for profile in BUILTIN_PROFILES}
-    if template is not None:
-        for profile in template.profiles:
-            ordered[profile.name] = profile
-    return tuple(ordered.values())
+    image = BUILTIN_TEMPLATE_IMAGES.get(name)
+    if image is None:
+        return None
+    entrypoint = BUILTIN_TEMPLATE_ENTRYPOINTS[name]
+    digest = _template_digest(image, (), (), (), entrypoint)
+    return ResolvedTemplate(None, image, (), digest, (), (), entrypoint)
 
 
 def _require_explicit_directory_path(value: str, name: str) -> str:
@@ -308,14 +291,14 @@ def _parse_template(
     str | None,
     tuple[_ParsedCopy, ...],
     tuple[TemplateRun, ...],
-    tuple[ExecutionProfile, ...],
+    tuple[tuple[str, str], ...],
+    tuple[str, ...] | None,
 ]:
     image: str | None = None
     copies: list[_ParsedCopy] = []
     runs: list[TemplateRun] = []
-    profiles: dict[str, ExecutionProfile] = {}
-    declared_profiles: set[str] = set()
-    builtin_names = {profile.name for profile in BUILTIN_PROFILES}
+    environment: dict[str, str] = {}
+    entrypoint: tuple[str, ...] | None = None
     for line_number, line in enumerate(source.splitlines(), start=1):
         location = f"{template_path}:{line_number}"
         leading_stripped = line.lstrip()
@@ -333,35 +316,12 @@ def _parse_template(
                     raise _failure(location, "RUN command contains a NUL byte")
                 runs.append(TemplateRun(payload, line_number))
                 continue
-        if leading_stripped.startswith("PROFILE_ENV") and (
-            len(leading_stripped) == 11 or leading_stripped[11].isspace()
+        if leading_stripped.startswith("ENTRYPOINT") and (
+            len(leading_stripped) == 10 or leading_stripped[10].isspace()
         ):
-            words = _shell_words(line, location)
-            if len(words) != 3 or "=" not in words[2]:
-                raise _failure(
-                    location,
-                    "PROFILE_ENV requires a profile and one KEY=value assignment",
-                )
-            _add_profile_environment(
-                profiles,
-                declared_profiles,
-                builtin_names,
-                words[1],
-                words[2],
-                line_number,
-                location,
-            )
-            continue
-        if leading_stripped.startswith("PROFILE") and (
-            len(leading_stripped) == 7 or leading_stripped[7].isspace()
-        ):
-            _add_profile(
-                profiles,
-                declared_profiles,
-                leading_stripped[7:],
-                line_number,
-                location,
-            )
+            if entrypoint is not None:
+                raise _failure(location, "ENTRYPOINT may appear at most once")
+            entrypoint = _parse_entrypoint(leading_stripped[10:], location)
             continue
         try:
             words = shlex.split(line, comments=True, posix=True)
@@ -392,37 +352,32 @@ def _parse_template(
             destination = _normalize_destination(arguments[1], location)
             copies.append(_ParsedCopy(source_path, destination, line_number))
             continue
+        if directive == "ENV":
+            if len(arguments) != 1 or "=" not in arguments[0]:
+                raise _failure(location, "ENV requires one NAME=value assignment")
+            name, value = arguments[0].split("=", 1)
+            if _ENVIRONMENT_NAME.fullmatch(name) is None:
+                raise _failure(location, "ENV has an invalid environment name")
+            if "\x00" in value:
+                raise _failure(location, "ENV contains a NUL byte")
+            if name in environment:
+                raise _failure(location, f"ENV duplicates {name!r}")
+            environment[name] = value
+            continue
         raise _failure(location, f"unknown instruction: {directive}")
-    return image, tuple(copies), tuple(runs), tuple(profiles.values())
+    return image, tuple(copies), tuple(runs), tuple(environment.items()), entrypoint
 
 
-def _shell_words(line: str, location: str) -> list[str]:
+def _parse_entrypoint(remainder: str, location: str) -> tuple[str, ...]:
+    payload = remainder.strip()
+    if not payload:
+        raise _failure(location, "ENTRYPOINT requires a JSON argv array")
     try:
-        return shlex.split(line, comments=True, posix=True)
-    except ValueError as error:
-        raise _failure(location, f"invalid quoting: {error}") from error
-
-
-def _add_profile(
-    profiles: dict[str, ExecutionProfile],
-    declared: set[str],
-    remainder: str,
-    line: int,
-    location: str,
-) -> None:
-    parts = remainder.strip().split(None, 1)
-    if len(parts) != 2:
-        raise _failure(location, "PROFILE requires a name and JSON argv array")
-    name, encoded_argv = parts
-    _validate_profile_name(name, location)
-    if name in declared:
-        raise _failure(location, f"PROFILE {name!r} may appear at most once")
-    try:
-        decoded = json.loads(encoded_argv)
+        decoded = json.loads(payload)
     except json.JSONDecodeError as error:
         raise _failure(
             location,
-            f"PROFILE {name!r} argv is invalid JSON at column {error.colno}",
+            f"ENTRYPOINT argv is invalid JSON at column {error.colno}",
         ) from error
     if (
         not isinstance(decoded, list)
@@ -431,72 +386,25 @@ def _add_profile(
     ):
         raise _failure(
             location,
-            f"PROFILE {name!r} argv must be a nonempty JSON array of nonempty strings",
+            "ENTRYPOINT argv must be a nonempty JSON array of nonempty strings",
         )
     if any("\x00" in item for item in decoded):
-        raise _failure(location, f"PROFILE {name!r} argv contains a NUL byte")
-    existing = profiles.get(name)
-    environment = () if existing is None else existing.environment
-    profiles[name] = ExecutionProfile(name, tuple(decoded), environment, line)
-    declared.add(name)
-
-
-def _add_profile_environment(
-    profiles: dict[str, ExecutionProfile],
-    declared: set[str],
-    builtins: set[str],
-    profile_name: str,
-    assignment: str,
-    line: int,
-    location: str,
-) -> None:
-    _validate_profile_name(profile_name, location)
-    if profile_name not in builtins and profile_name not in declared:
-        raise _failure(
-            location,
-            f"PROFILE_ENV references unknown or forward profile {profile_name!r}",
-        )
-    name, value = assignment.split("=", 1)
-    if _ENVIRONMENT_NAME.fullmatch(name) is None:
-        raise _failure(
-            location,
-            f"PROFILE_ENV for {profile_name!r} has an invalid environment name",
-        )
-    if "\x00" in value:
-        raise _failure(
-            location,
-            f"PROFILE_ENV for {profile_name!r} contains a NUL byte",
-        )
-    existing = profiles.get(profile_name)
-    if existing is None:
-        builtin = next(item for item in BUILTIN_PROFILES if item.name == profile_name)
-        existing = ExecutionProfile(profile_name, builtin.argv)
-    if any(item.name == name for item in existing.environment):
-        raise _failure(
-            location,
-            f"PROFILE_ENV duplicates {name!r} for profile {profile_name!r}",
-        )
-    profiles[profile_name] = ExecutionProfile(
-        profile_name,
-        existing.argv,
-        (*existing.environment, ProfileEnvironment(name, value, line)),
-        existing.line,
-    )
-
-
-def _validate_profile_name(name: str, location: str) -> None:
-    if _PROFILE_NAME.fullmatch(name) is None:
-        raise _failure(location, "profile name must match [a-z][a-z0-9_-]*")
+        raise _failure(location, "ENTRYPOINT argv contains a NUL byte")
+    return tuple(decoded)
 
 
 def _normalize_image(image: str, location: str) -> str:
-    match = _PINNED_IMAGE.fullmatch(image)
-    if match is None:
+    if not image or any(character.isspace() for character in image) or "\x00" in image:
+        raise _failure(location, "FROM image must not be empty or contain whitespace")
+    pinned = _PINNED_IMAGE.fullmatch(image)
+    if pinned is not None:
+        return f"{pinned.group('name')}@sha256:{pinned.group('digest').lower()}"
+    if "@" in image:
         raise _failure(
             location,
-            "FROM image must be pinned with a complete @sha256: digest",
+            "FROM image digest must be a complete @sha256: digest",
         )
-    return f"{match.group('name')}@sha256:{match.group('digest').lower()}"
+    return image
 
 
 def _resolve_copy_source(
@@ -729,10 +637,11 @@ def _template_digest(
     image: str | None,
     copies: tuple[_HashedCopy, ...],
     runs: tuple[TemplateRun, ...],
-    profiles: tuple[ExecutionProfile, ...],
+    environment: tuple[tuple[str, str], ...],
+    entrypoint: tuple[str, ...] | None,
 ) -> str:
     hasher = hashlib.sha256()
-    _frame(hasher, b"libresbx-environment-template-v2")
+    _frame(hasher, b"libresbx-environment-template-v3")
     _frame(hasher, b"" if image is None else image.encode("utf-8"))
     ordered = sorted(copies, key=lambda item: item.value.destination)
     _frame(hasher, len(ordered).to_bytes(8, "big"))
@@ -743,18 +652,14 @@ def _template_digest(
     _frame(hasher, len(runs).to_bytes(8, "big"))
     for instruction in runs:
         _frame(hasher, instruction.command.encode("utf-8"))
-    ordered_profiles = sorted(profiles, key=lambda item: item.name)
-    _frame(hasher, len(ordered_profiles).to_bytes(8, "big"))
-    for profile in ordered_profiles:
-        _frame(hasher, profile.name.encode("ascii"))
-        _frame(hasher, len(profile.argv).to_bytes(8, "big"))
-        for argument in profile.argv:
-            _frame(hasher, argument.encode("utf-8"))
-        environment = sorted(profile.environment, key=lambda item: item.name)
-        _frame(hasher, len(environment).to_bytes(8, "big"))
-        for item in environment:
-            _frame(hasher, item.name.encode("ascii"))
-            _frame(hasher, item.value.encode("utf-8"))
+    ordered_environment = sorted(environment, key=lambda item: item[0])
+    _frame(hasher, len(ordered_environment).to_bytes(8, "big"))
+    for name, value in ordered_environment:
+        _frame(hasher, name.encode("ascii"))
+        _frame(hasher, value.encode("utf-8"))
+    _frame(hasher, b"" if entrypoint is None else b"\x00".join(
+        argument.encode("utf-8") for argument in entrypoint
+    ))
     return hasher.hexdigest()
 
 
