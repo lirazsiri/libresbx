@@ -1,7 +1,7 @@
 # LibreSBX
 
 LibreSBX runs coding agents and ordinary commands in isolated sandboxes. By
-it uses a persistent, hardware-isolated
+default, it uses a persistent, hardware-isolated
 [Microsandbox](https://github.com/superradcompany/microsandbox) microVM.
 
 The installed `sbx` command is a convenience alias for `libresbx`. The examples

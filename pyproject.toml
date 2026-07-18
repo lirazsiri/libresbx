@@ -21,4 +21,4 @@ sbx = "libresbx.cli:main"
 libresbx = ["_empty"]
 
 [project.optional-dependencies]
-test = ["pytest", "wheel"]
+test = ["pytest", "setuptools>=64", "wheel"]

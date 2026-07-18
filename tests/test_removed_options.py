@@ -129,9 +129,11 @@ def test_provider_kvm_failure_is_surfaced_without_host_fallback(
     tmp_cwd, isolated_user_environment
 ):
     marker = Path(tmp_cwd) / "host-workload-ran"
+    recorder = Path(tmp_cwd) / "provider-argv"
     _microsandbox(
         isolated_user_environment,
         "#!/bin/sh\n"
+        f"printf '%s\\n' \"$*\" >> {recorder}\n"
         "if [ \"$1\" = --version ]; then echo 'microsandbox 0.5.3'; exit 0; fi\n"
         "echo 'KVM unavailable from provider' >&2\n"
         "exit 42\n",
@@ -141,4 +143,5 @@ def test_provider_kvm_failure_is_surfaced_without_host_fallback(
 
     assert result.returncode != 0
     assert "KVM unavailable from provider" in result.stderr
+    assert recorder.read_text().splitlines() == ["--version", "list --format json"]
     assert not marker.exists()
