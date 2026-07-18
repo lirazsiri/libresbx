@@ -1,0 +1,565 @@
+"""Real Git 2.43 transport/publication contracts for guest return."""
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from libresbx.git_return import (
+    GitWorkspaceError,
+    GuestGitTransport,
+    SeedHead,
+    StateLayout,
+    SyncLimits,
+    create_generation,
+    plan_workspace,
+    remote_ext_url,
+    synchronize_generation,
+)
+
+
+def _git(path, *arguments, check=True):
+    completed = subprocess.run(
+        ("git", "-C", str(path), *arguments),
+        check=False,
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": os.environ["PATH"],
+            "HOME": str(path),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+        },
+    )
+    if check and completed.returncode != 0:
+        raise AssertionError(completed.stderr)
+    return completed.stdout.strip()
+
+
+def _seed_repository(tmp_path):
+    root = tmp_path / "host"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "config", "user.name", "Test User")
+    _git(root, "config", "user.email", "test@example.invalid")
+    (root / "tracked").write_text("seed\n")
+    _git(root, "add", "tracked")
+    _git(root, "commit", "-qm", "seed")
+    return root
+
+
+def _private_state(tmp_path, root):
+    policy = plan_workspace(str(root))
+    state = create_generation(
+        StateLayout(str(tmp_path / "state" / "libresbx")),
+        sandbox_name="sbx-test",
+        identity="a" * 64,
+        policy=policy,
+        created_at="2026-07-18T00:00:00Z",
+    )
+    guest = tmp_path / "guest"
+    shutil.copytree(root, guest, symlinks=True)
+    _git(guest, "config", "user.name", "Guest User")
+    _git(guest, "config", "user.email", "guest@example.invalid")
+    return state, guest
+
+
+def _fake_msb(tmp_path, guest, expected_guest_root="/workspace", directory=None):
+    tool_directory = tmp_path if directory is None else directory
+    tool_directory.mkdir(parents=True, exist_ok=True)
+    executable = tool_directory / "fake-msb%tool"
+    executable.write_text(
+        "#!/usr/bin/python3\n"
+        "import os, sys\n"
+        f"assert sys.argv == [sys.argv[0], 'exec', '--quiet', '--stream', "
+        f"'sbx-test', '--', '/usr/bin/git-upload-pack', {expected_guest_root!r}]\n"
+        f"os.execv('/usr/bin/git-upload-pack', "
+        f"['git-upload-pack', {str(guest)!r}])\n"
+    )
+    executable.chmod(0o700)
+    return str(executable)
+
+
+def _transport(tmp_path, guest, guest_root="/workspace"):
+    return GuestGitTransport(
+        _fake_msb(tmp_path, guest, guest_root),
+        "sbx-test",
+        guest_root,
+        python_executable=sys.executable,
+    )
+
+
+def _landing_ref(state, branch):
+    return f"{state.manifest.landing_namespace}/{branch}"
+
+
+class _RaceBeforePush:
+    def __init__(self, mutation):
+        self.mutation = mutation
+        self.mutated = False
+
+    def __call__(self, argv, **kwargs):
+        if "push" in argv and not self.mutated:
+            self.mutated = True
+            self.mutation()
+        return subprocess.run(argv, **kwargs)
+
+
+def test_real_remote_ext_stream_preserves_spaces_and_percent_in_arguments(tmp_path):
+    root = _seed_repository(tmp_path)
+    _state, guest = _private_state(tmp_path, root)
+    guest_root = "/workspace/a path/100%"
+    tools = tmp_path / "tools with 100% coverage"
+    proxy_module = tools / "git return%proxy.py"
+    tools.mkdir()
+    import libresbx.git_return as git_return
+
+    shutil.copy2(git_return.__file__, proxy_module)
+    transport = GuestGitTransport(
+        _fake_msb(tmp_path, guest, guest_root, directory=tools),
+        "sbx-test",
+        guest_root,
+        python_executable=sys.executable,
+        proxy_module=str(proxy_module),
+    )
+
+    completed = subprocess.run(
+        (
+            "git",
+            "-c",
+            "protocol.ext.allow=always",
+            "ls-remote",
+            "--heads",
+            "--refs",
+            remote_ext_url(transport),
+        ),
+        check=True,
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": os.environ["PATH"],
+            "HOME": str(tmp_path),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+        },
+    )
+
+    assert "refs/heads/main" in completed.stdout
+
+
+def test_changed_heads_publish_to_isolated_landing_and_reuse_unchanged_result(
+    tmp_path,
+):
+    root = _seed_repository(tmp_path)
+    seed = _git(root, "rev-parse", "HEAD")
+    state, guest = _private_state(tmp_path, root)
+    transport = _transport(tmp_path, guest)
+    (guest / "tracked").write_text("guest\n")
+    _git(guest, "commit", "-qam", "guest")
+    changed = _git(guest, "rev-parse", "HEAD")
+
+    first = synchronize_generation(state, transport)
+    second = synchronize_generation(state, transport)
+
+    assert first.changed is True
+    assert first.transferred_guest_pack is True
+    assert second.changed is False
+    assert second.transferred_guest_pack is False
+    assert _git(
+        state.manifest.landing_path,
+        "rev-parse",
+        _landing_ref(state, "main"),
+    ) == changed
+    assert _git(root, "rev-parse", "HEAD") == seed
+    assert (root / "tracked").read_text() == "seed\n"
+
+
+def test_aliases_are_suppressed_descendants_import_and_return_to_seed_cleans(
+    tmp_path,
+):
+    root = _seed_repository(tmp_path)
+    state, guest = _private_state(tmp_path, root)
+    transport = _transport(tmp_path, guest)
+    _git(guest, "branch", "alias")
+
+    alias = synchronize_generation(state, transport)
+
+    assert alias.desired_heads == ()
+    assert not Path(state.manifest.landing_path).exists()
+
+    _git(guest, "checkout", "-qb", "feature")
+    (guest / "feature").write_text("feature\n")
+    _git(guest, "add", "feature")
+    _git(guest, "commit", "-qm", "feature")
+    feature = _git(guest, "rev-parse", "HEAD")
+
+    imported = synchronize_generation(state, transport)
+
+    assert [head.name for head in imported.desired_heads] == ["refs/heads/feature"]
+    assert _git(
+        state.manifest.landing_path,
+        "rev-parse",
+        _landing_ref(state, "feature"),
+    ) == feature
+
+    _git(guest, "checkout", "-q", "main")
+    _git(guest, "branch", "-f", "feature", "main")
+    cleaned = synchronize_generation(state, transport)
+
+    assert cleaned.changed is True
+    assert cleaned.desired_heads == ()
+    assert not Path(state.manifest.landing_path).exists()
+
+
+def test_failed_atomic_publication_preserves_last_good_landing(tmp_path, monkeypatch):
+    root = _seed_repository(tmp_path)
+    state, guest = _private_state(tmp_path, root)
+    transport = _transport(tmp_path, guest)
+    (guest / "tracked").write_text("first\n")
+    _git(guest, "commit", "-qam", "first")
+    first_oid = _git(guest, "rev-parse", "HEAD")
+    synchronize_generation(state, transport)
+    (guest / "tracked").write_text("second\n")
+    _git(guest, "commit", "-qam", "second")
+
+    import libresbx.git_return as git_return
+
+    original = git_return._sync_git
+
+    def fail_push(deps, cwd, arguments, limits, operation, **kwargs):
+        if operation == "atomically publish guest branches":
+            raise GitWorkspaceError("injected receive failure")
+        return original(deps, cwd, arguments, limits, operation, **kwargs)
+
+    monkeypatch.setattr(git_return, "_sync_git", fail_push)
+
+    with pytest.raises(GitWorkspaceError, match="injected receive failure"):
+        synchronize_generation(state, transport)
+
+    assert _git(
+        state.manifest.landing_path,
+        "rev-parse",
+        _landing_ref(state, "main"),
+    ) == first_oid
+
+
+def test_active_receive_limit_mismatch_retains_last_good_landing(tmp_path):
+    root = _seed_repository(tmp_path)
+    state, guest = _private_state(tmp_path, root)
+    transport = _transport(tmp_path, guest)
+    (guest / "tracked").write_text("first\n")
+    _git(guest, "commit", "-qam", "first")
+    first_oid = _git(guest, "rev-parse", "HEAD")
+    synchronize_generation(state, transport)
+    (guest / "tracked").write_text("second\n")
+    _git(guest, "commit", "-qam", "second")
+
+    with pytest.raises(GitWorkspaceError, match="receive protections"):
+        synchronize_generation(
+            state,
+            transport,
+            limits=SyncLimits(protocol_bytes=32, advertisement_bytes=1024),
+        )
+
+    assert _git(
+        state.manifest.landing_path,
+        "rev-parse",
+        _landing_ref(state, "main"),
+    ) == first_oid
+
+
+def test_existing_branch_rewind_is_published_even_when_tip_is_seed_history(tmp_path):
+    root = _seed_repository(tmp_path)
+    first = _git(root, "rev-parse", "HEAD")
+    (root / "tracked").write_text("second seed\n")
+    _git(root, "commit", "-qam", "second seed")
+    state, guest = _private_state(tmp_path, root)
+    transport = _transport(tmp_path, guest)
+    _git(guest, "reset", "--hard", first)
+
+    result = synchronize_generation(state, transport)
+
+    assert result.transferred_guest_pack is False
+    assert _git(
+        state.manifest.landing_path,
+        "rev-parse",
+        _landing_ref(state, "main"),
+    ) == first
+
+
+def test_deletion_is_reconciled_atomically_with_remaining_changed_heads(tmp_path):
+    root = _seed_repository(tmp_path)
+    state, guest = _private_state(tmp_path, root)
+    transport = _transport(tmp_path, guest)
+    (guest / "tracked").write_text("changed main\n")
+    _git(guest, "commit", "-qam", "changed main")
+    _git(guest, "checkout", "-qb", "feature")
+    (guest / "feature").write_text("feature\n")
+    _git(guest, "add", "feature")
+    _git(guest, "commit", "-qm", "feature")
+    _git(guest, "checkout", "-q", "main")
+    synchronize_generation(state, transport)
+    _git(guest, "branch", "-D", "feature")
+
+    result = synchronize_generation(state, transport)
+
+    refs = _git(
+        state.manifest.landing_path,
+        "for-each-ref",
+        "--format=%(refname)",
+        state.manifest.landing_namespace,
+    ).splitlines()
+    assert result.changed is True
+    assert refs == [_landing_ref(state, "main")]
+
+
+def test_non_commit_branch_tip_is_rejected_and_last_good_ref_survives(tmp_path):
+    root = _seed_repository(tmp_path)
+    state, guest = _private_state(tmp_path, root)
+    transport = _transport(tmp_path, guest)
+    (guest / "tracked").write_text("good\n")
+    _git(guest, "commit", "-qam", "good")
+    good = _git(guest, "rev-parse", "HEAD")
+    synchronize_generation(state, transport)
+    blob = _git(guest, "hash-object", "-w", "tracked")
+    (guest / ".git" / "refs" / "heads" / "main").write_text(blob + "\n")
+
+    with pytest.raises(GitWorkspaceError, match="not a complete fetched commit"):
+        synchronize_generation(state, transport)
+
+    assert _git(
+        state.manifest.landing_path,
+        "rev-parse",
+        _landing_ref(state, "main"),
+    ) == good
+
+
+def test_sync_rejects_replaced_symlinked_landing_ancestor(tmp_path):
+    root = _seed_repository(tmp_path)
+    state, guest = _private_state(tmp_path, root)
+    transport = _transport(tmp_path, guest)
+    (guest / "tracked").write_text("good\n")
+    _git(guest, "commit", "-qam", "good")
+    synchronize_generation(state, transport)
+    landings = Path(state.manifest.landing_path).parents[1]
+    saved = landings.with_name("landings-saved")
+    landings.rename(saved)
+    landings.symlink_to(saved, target_is_directory=True)
+
+    with pytest.raises(GitWorkspaceError, match="not a real directory"):
+        synchronize_generation(state, transport)
+
+    retained = saved / state.manifest.session_id / "landing.git"
+    assert retained.is_dir()
+
+
+def test_staging_cleanup_rejects_replaced_tmp_ancestor(tmp_path):
+    root = _seed_repository(tmp_path)
+    state, _guest = _private_state(tmp_path, root)
+    temporary = Path(state.directory) / "tmp"
+    staging = temporary / "sync-owned"
+    staging.mkdir()
+    saved = temporary.with_name("tmp-saved")
+    temporary.rename(saved)
+    temporary.symlink_to(saved, target_is_directory=True)
+
+    import libresbx.git_return as git_return
+
+    with pytest.raises(GitWorkspaceError, match="not a real directory"):
+        git_return._guarded_remove_staging(state, str(staging))
+
+    assert (saved / staging.name).is_dir()
+
+
+def test_stale_update_lease_blocks_real_atomic_rewind(tmp_path):
+    root = _seed_repository(tmp_path)
+    seed = _git(root, "rev-parse", "HEAD")
+    state, guest = _private_state(tmp_path, root)
+    transport = _transport(tmp_path, guest)
+    (guest / "tracked").write_text("first\n")
+    _git(guest, "commit", "-qam", "first")
+    synchronize_generation(state, transport)
+    (guest / "tracked").write_text("second\n")
+    _git(guest, "commit", "-qam", "second")
+    destination = _landing_ref(state, "main")
+
+    from libresbx.git_return import SyncDependencies
+
+    racing = _RaceBeforePush(
+        lambda: _git(state.manifest.landing_path, "update-ref", destination, seed)
+    )
+    with pytest.raises(GitWorkspaceError, match="stale info|atomic|push"):
+        synchronize_generation(
+            state, transport, dependencies=SyncDependencies(run=racing)
+        )
+
+    assert racing.mutated is True
+    assert _git(state.manifest.landing_path, "rev-parse", destination) == seed
+
+
+def test_stale_create_lease_blocks_real_atomic_publication(tmp_path):
+    root = _seed_repository(tmp_path)
+    state, guest = _private_state(tmp_path, root)
+    transport = _transport(tmp_path, guest)
+    (guest / "tracked").write_text("main changed\n")
+    _git(guest, "commit", "-qam", "main changed")
+    synchronize_generation(state, transport)
+    _git(guest, "checkout", "-qb", "feature")
+    (guest / "feature").write_text("feature\n")
+    _git(guest, "add", "feature")
+    _git(guest, "commit", "-qm", "feature")
+    destination = _landing_ref(state, "feature")
+    existing = _git(
+        state.manifest.landing_path, "rev-parse", _landing_ref(state, "main")
+    )
+
+    from libresbx.git_return import SyncDependencies
+
+    racing = _RaceBeforePush(
+        lambda: _git(state.manifest.landing_path, "update-ref", destination, existing)
+    )
+    with pytest.raises(GitWorkspaceError, match="stale info|atomic|push"):
+        synchronize_generation(
+            state, transport, dependencies=SyncDependencies(run=racing)
+        )
+
+    assert _git(state.manifest.landing_path, "rev-parse", destination) == existing
+
+
+def test_stale_deletion_lease_blocks_real_atomic_publication(tmp_path):
+    root = _seed_repository(tmp_path)
+    state, guest = _private_state(tmp_path, root)
+    transport = _transport(tmp_path, guest)
+    (guest / "tracked").write_text("main changed\n")
+    _git(guest, "commit", "-qam", "main changed")
+    _git(guest, "checkout", "-qb", "feature")
+    (guest / "feature").write_text("feature\n")
+    _git(guest, "add", "feature")
+    _git(guest, "commit", "-qm", "feature")
+    _git(guest, "checkout", "-q", "main")
+    synchronize_generation(state, transport)
+    _git(guest, "branch", "-D", "feature")
+    destination = _landing_ref(state, "feature")
+    external = _git(
+        state.manifest.landing_path, "rev-parse", _landing_ref(state, "main")
+    )
+
+    from libresbx.git_return import SyncDependencies
+
+    racing = _RaceBeforePush(
+        lambda: _git(state.manifest.landing_path, "update-ref", destination, external)
+    )
+    with pytest.raises(GitWorkspaceError, match="stale info|atomic|push"):
+        synchronize_generation(
+            state, transport, dependencies=SyncDependencies(run=racing)
+        )
+
+    assert _git(state.manifest.landing_path, "rev-parse", destination) == external
+
+
+def test_existing_landing_has_no_fallible_step_after_receive_commit(tmp_path, monkeypatch):
+    root = _seed_repository(tmp_path)
+    state, guest = _private_state(tmp_path, root)
+    transport = _transport(tmp_path, guest)
+    (guest / "tracked").write_text("first\n")
+    _git(guest, "commit", "-qam", "first")
+    synchronize_generation(state, transport)
+    (guest / "tracked").write_text("second\n")
+    _git(guest, "commit", "-qam", "second")
+    second = _git(guest, "rev-parse", "HEAD")
+
+    import libresbx.git_return as git_return
+
+    original = git_return._harden_tree
+
+    def reject_post_receive_hardening(path):
+        if path == state.manifest.landing_path:
+            raise AssertionError("fallible hardening ran after receive commit")
+        return original(path)
+
+    monkeypatch.setattr(git_return, "_harden_tree", reject_post_receive_hardening)
+
+    result = synchronize_generation(state, transport)
+
+    assert result.changed is True
+    assert _git(
+        state.manifest.landing_path, "rev-parse", _landing_ref(state, "main")
+    ) == second
+
+
+def test_lock_open_rejects_symlinked_state_ancestor_without_creating_lock(tmp_path):
+    root = _seed_repository(tmp_path)
+    state, guest = _private_state(tmp_path, root)
+    transport = _transport(tmp_path, guest)
+    sandboxes = Path(state.directory).parents[1]
+    saved = sandboxes.with_name("sandboxes-saved-before-lock")
+    sandboxes.rename(saved)
+    sandboxes.symlink_to(saved, target_is_directory=True)
+    retained_generation = saved / state.manifest.identity / state.manifest.generation
+
+    with pytest.raises(GitWorkspaceError, match="not a real directory"):
+        synchronize_generation(state, transport)
+
+    assert not (retained_generation / "locks" / "sync.lock").exists()
+
+
+def test_exact_seed_fast_path_retries_then_deletes_only_after_stable_second_read(
+    tmp_path, monkeypatch
+):
+    root = _seed_repository(tmp_path)
+    state, guest = _private_state(tmp_path, root)
+    transport = _transport(tmp_path, guest)
+    (guest / "tracked").write_text("changed\n")
+    _git(guest, "commit", "-qam", "changed")
+    changed_oid = _git(guest, "rev-parse", "HEAD")
+    synchronize_generation(state, transport)
+    seed = state.manifest.seed_heads
+    changed = (SeedHead("refs/heads/main", changed_oid),)
+    advertisements = iter((seed, changed, seed, seed))
+
+    import libresbx.git_return as git_return
+
+    monkeypatch.setattr(
+        git_return,
+        "_advertise",
+        lambda *_args, **_kwargs: next(advertisements),
+    )
+
+    result = synchronize_generation(state, transport)
+
+    assert result.changed is True
+    assert not Path(state.manifest.landing_path).exists()
+
+
+def test_persistently_racing_exact_seed_fast_path_preserves_landing(
+    tmp_path, monkeypatch
+):
+    root = _seed_repository(tmp_path)
+    state, guest = _private_state(tmp_path, root)
+    transport = _transport(tmp_path, guest)
+    (guest / "tracked").write_text("changed\n")
+    _git(guest, "commit", "-qam", "changed")
+    changed_oid = _git(guest, "rev-parse", "HEAD")
+    synchronize_generation(state, transport)
+    seed = state.manifest.seed_heads
+    changed = (SeedHead("refs/heads/main", changed_oid),)
+    advertisements = iter((seed, changed, seed, changed))
+
+    import libresbx.git_return as git_return
+
+    monkeypatch.setattr(
+        git_return,
+        "_advertise",
+        lambda *_args, **_kwargs: next(advertisements),
+    )
+
+    with pytest.raises(GitWorkspaceError, match="kept changing"):
+        synchronize_generation(state, transport)
+
+    assert Path(state.manifest.landing_path).is_dir()
+    assert _git(
+        state.manifest.landing_path, "rev-parse", _landing_ref(state, "main")
+    ) == changed_oid

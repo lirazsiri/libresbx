@@ -4,6 +4,8 @@ import json
 import os
 import stat
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -11,8 +13,11 @@ import pytest
 from libresbx.git_return import (
     GENERATION_LABEL,
     GitWorkspaceError,
+    GuestGitTransport,
     MaskKind,
+    SeedHead,
     StateLayout,
+    SyncLimits,
     WorkspaceMode,
     create_generation,
     discard_generation,
@@ -20,7 +25,10 @@ from libresbx.git_return import (
     initialize_state_layout,
     load_generation,
     plan_workspace,
+    parse_advertised_heads,
     recover_stale_generation,
+    remote_ext_url,
+    run_byte_proxy,
     validate_guest_repository_copy,
 )
 
@@ -423,3 +431,242 @@ def test_guest_copy_must_match_seed_heads_and_head(tmp_path):
 
     with pytest.raises(GitWorkspaceError, match="branches do not match"):
         validate_guest_repository_copy(repository, "/workspace", changed_heads)
+
+
+def test_remote_ext_url_escapes_argument_spaces_and_percent_without_a_shell():
+    transport = GuestGitTransport(
+        "/usr/bin/msb",
+        "sbx-project-abc",
+        "/workspace/path with 100% coverage",
+        python_executable="/usr/bin/python3",
+        proxy_module="/opt/libresbx/git_return.py",
+    )
+
+    url = remote_ext_url(transport)
+
+    assert "/workspace/path% with% 100%%% coverage" in url
+    assert url.startswith("ext::/usr/bin/python3 /opt/libresbx/git_return.py proxy ")
+    assert not any(character in url.split(" ", 1)[0] for character in ";$`|'\"")
+
+
+@pytest.mark.parametrize(
+    "executable",
+    (
+        "/tmp/python with-space",
+        "/tmp/python%percent",
+        "/tmp/python;command",
+        "/tmp/python$(command)",
+        "/tmp/python`command`",
+        "/tmp/python|command",
+    ),
+)
+def test_remote_ext_rejects_command_paths_that_git_might_run_through_a_shell(
+    executable,
+):
+    transport = GuestGitTransport(
+        "/usr/bin/msb",
+        "box",
+        "/workspace",
+        python_executable=executable,
+        proxy_module="/opt/libresbx/git_return.py",
+    )
+
+    with pytest.raises(GitWorkspaceError, match="shell-free"):
+        remote_ext_url(transport)
+
+
+def test_byte_proxy_rejects_non_upload_pack_service_before_spawning():
+    def unexpected_spawn(*_args, **_kwargs):
+        raise AssertionError("proxy spawned a child for receive-pack")
+
+    with pytest.raises(GitWorkspaceError, match="other than upload-pack"):
+        run_byte_proxy(
+            GuestGitTransport(
+                "/usr/bin/msb",
+                "box",
+                "/workspace",
+                python_executable="/usr/bin/python3",
+                proxy_module="/opt/libresbx/git_return.py",
+            ),
+            SyncLimits(),
+            popen=unexpected_spawn,
+            environment={
+                "GIT_EXT_SERVICE": "git-receive-pack",
+                "GIT_EXT_SERVICE_NOPREFIX": "receive-pack",
+            },
+        )
+
+
+def test_advertisement_parser_canonicalizes_and_requires_unique_valid_bounded_heads():
+    oid = "a" * 40
+    assert parse_advertised_heads(
+        f"{oid}\trefs/heads/main\n", object_format="sha1"
+    ) == (SeedHead("refs/heads/main", oid),)
+
+    assert [
+        head.name
+        for head in parse_advertised_heads(
+            f"{oid}\trefs/heads/z\n{oid}\trefs/heads/a\n",
+            object_format="sha1",
+        )
+    ] == ["refs/heads/a", "refs/heads/z"]
+    with pytest.raises(GitWorkspaceError, match="duplicate"):
+        parse_advertised_heads(
+            f"{oid}\trefs/heads/a\n{oid}\trefs/heads/a\n",
+            object_format="sha1",
+        )
+    with pytest.raises(GitWorkspaceError, match="byte limit"):
+        parse_advertised_heads(
+            f"{oid}\trefs/heads/main\n",
+            object_format="sha1",
+            limits=SyncLimits(advertisement_bytes=8),
+        )
+
+
+def test_host_git_subprocess_receives_resource_bounds_and_private_umask():
+    import libresbx.git_return as git_return
+
+    limits = SyncLimits(
+        child_cpu_seconds=5,
+        child_memory_bytes=512 * 1024 * 1024,
+        child_file_bytes=1_234_567,
+        child_open_files=64,
+        idle_seconds=1.0,
+        wall_seconds=3.0,
+    )
+    script = (
+        "import json, os, resource; "
+        "old=os.umask(0o077); os.umask(old); "
+        "print(json.dumps({'cpu':resource.getrlimit(resource.RLIMIT_CPU),"
+        "'as':resource.getrlimit(resource.RLIMIT_AS),"
+        "'file':resource.getrlimit(resource.RLIMIT_FSIZE),"
+        "'open':resource.getrlimit(resource.RLIMIT_NOFILE),'umask':old}))"
+    )
+
+    result = git_return._run_bounded_command(
+        (sys.executable, "-c", script),
+        {"PATH": os.environ["PATH"]},
+        stdout_limit=4096,
+        stderr_limit=4096,
+        limits=limits,
+        operation="probe host Git bounds",
+    )
+    values = json.loads(result.stdout)
+
+    assert values == {
+        "cpu": [5, 5],
+        "as": [512 * 1024 * 1024, 512 * 1024 * 1024],
+        "file": [1_234_567, 1_234_567],
+        "open": [64, 64],
+        "umask": 0o077,
+    }
+
+
+def test_host_git_idle_detection_allows_quiet_cpu_activity():
+    import libresbx.git_return as git_return
+
+    result = git_return._run_bounded_command(
+        (
+            sys.executable,
+            "-c",
+            "import time; end=time.process_time()+0.5\n"
+            "while time.process_time()<end: pass",
+        ),
+        {"PATH": os.environ["PATH"]},
+        stdout_limit=1024,
+        stderr_limit=1024,
+        limits=SyncLimits(idle_seconds=0.15, wall_seconds=2.0),
+        operation="run quiet active Git process",
+    )
+
+    assert result.returncode == 0
+    assert result.stdout == ""
+
+
+def test_host_git_idle_detection_kills_the_whole_inactive_process_group(tmp_path):
+    import libresbx.git_return as git_return
+
+    child_pid = tmp_path / "child.pid"
+    script = (
+        "import pathlib, subprocess, time; "
+        "child=subprocess.Popen(['/bin/sleep','5']); "
+        f"pathlib.Path({str(child_pid)!r}).write_text(str(child.pid)); "
+        "time.sleep(5)"
+    )
+
+    with pytest.raises(GitWorkspaceError, match="idle-time limit"):
+        git_return._run_bounded_command(
+            (sys.executable, "-c", script),
+            {"PATH": os.environ["PATH"]},
+            stdout_limit=1024,
+            stderr_limit=1024,
+            limits=SyncLimits(idle_seconds=0.2, wall_seconds=2.0),
+            operation="run inactive Git process group",
+        )
+
+    descendant = int(child_pid.read_text())
+    deadline = time.monotonic() + 1.0
+    while Path(f"/proc/{descendant}").exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert not Path(f"/proc/{descendant}").exists()
+
+
+def test_host_git_waits_for_real_pipe_hup_after_leader_exits_and_kills_descendant(
+    tmp_path,
+):
+    import libresbx.git_return as git_return
+
+    child_pid = tmp_path / "orphan-child.pid"
+    script = (
+        "import pathlib, subprocess; "
+        "child=subprocess.Popen(['/bin/sleep','5']); "
+        f"pathlib.Path({str(child_pid)!r}).write_text(str(child.pid))"
+    )
+
+    with pytest.raises(GitWorkspaceError, match="idle-time limit"):
+        git_return._run_bounded_command(
+            (sys.executable, "-c", script),
+            {"PATH": os.environ["PATH"]},
+            stdout_limit=1024,
+            stderr_limit=1024,
+            limits=SyncLimits(idle_seconds=0.2, wall_seconds=2.0),
+            operation="run exited leader with inherited pipes",
+        )
+
+    descendant = int(child_pid.read_text())
+    deadline = time.monotonic() + 1.0
+    while Path(f"/proc/{descendant}").exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert not Path(f"/proc/{descendant}").exists()
+
+
+def test_exited_leader_descendant_ignoring_sigterm_is_escalated_and_gone(tmp_path):
+    import libresbx.git_return as git_return
+
+    child_pid = tmp_path / "sigterm-ignoring-child.pid"
+    child_script = (
+        "import os, pathlib, signal, time; "
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        f"pathlib.Path({str(child_pid)!r}).write_text(str(os.getpid())); "
+        "time.sleep(5)"
+    )
+    leader_script = (
+        "import subprocess, sys; "
+        f"subprocess.Popen([sys.executable, '-c', {child_script!r}])"
+    )
+
+    with pytest.raises(GitWorkspaceError, match="idle-time limit"):
+        git_return._run_bounded_command(
+            (sys.executable, "-c", leader_script),
+            {"PATH": os.environ["PATH"]},
+            stdout_limit=1024,
+            stderr_limit=1024,
+            limits=SyncLimits(idle_seconds=0.3, wall_seconds=3.0),
+            operation="run exited leader with SIGTERM-ignoring descendant",
+        )
+
+    descendant = int(child_pid.read_text())
+    deadline = time.monotonic() + 1.0
+    while Path(f"/proc/{descendant}").exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert not Path(f"/proc/{descendant}").exists()
