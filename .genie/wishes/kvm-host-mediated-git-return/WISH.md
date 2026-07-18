@@ -312,45 +312,45 @@ limit tuning is deferred; this wish does not add another config surface.
 
 ## Success Criteria
 
-- [ ] Supported Git launches default to a persistent private snapshot; guest writes
+- [x] Supported Git launches default to a persistent private snapshot; guest writes
   cannot alter the original worktree or Git metadata.
-- [ ] Definitively non-Git launches retain warned live behavior;
+- [x] Definitively non-Git launches retain warned live behavior;
   `--live-workspace` explicitly selects it for Git and changes sandbox identity.
-- [ ] Unsupported private Git shapes fail closed by default but a recognizable
+- [x] Unsupported private Git shapes fail closed by default but a recognizable
   non-bare worktree can explicitly select live mode without private eligibility;
   broken/ambiguous discovery, copy-symlink contract failure, missing guest Git,
   and state mismatch still fail closed before workload execution.
-- [ ] Host state uses validated private ownership/modes, atomic manifests,
+- [x] Host state uses validated private ownership/modes, atomic manifests,
   generation labels, non-overlap checks, and guarded cleanup; non-empty landings
   survive managed rm and later relaunch under unique session IDs.
-- [ ] Seed graph, branch/OID manifest, and detached/resolved HEAD root are captured
+- [x] Seed graph, branch/OID manifest, and detached/resolved HEAD root are captured
   once from a stable creation state and remain independent of later host movement;
   partial/promisor/incomplete repositories fail closed.
-- [ ] Dry-run reports source root, guest cwd, mode, snapshot behavior, state path,
+- [x] Dry-run reports source root, guest cwd, mode, snapshot behavior, state path,
   every active typed mask, and every skipped absent denylist path. Active masks
   block guest writes without host mutation; skipped paths are explicitly
   unprotected and no absent host entry is created during setup.
-- [ ] Exact seed-equivalent advertisements transfer no pack and retain no landing;
+- [x] Exact seed-equivalent advertisements transfer no pack and retain no landing;
   unchanged already-landed results avoid redundant transfer.
-- [ ] Only current changed existing heads and new heads with commits outside seed
+- [x] Only current changed existing heads and new heads with commits outside seed
   history appear under `refs/remotes/sbx-<session>/*`; aliases are suppressed.
-- [ ] Rewinds import; deletions and returns-to-seed remove only sandbox landing refs.
-- [ ] Discovery/fetch races cannot publish a mixed snapshot; bounded retry failure
+- [x] Rewinds import; deletions and returns-to-seed remove only sandbox landing refs.
+- [x] Discovery/fetch races cannot publish a mixed snapshot; bounded retry failure
   preserves the last-good landing ref namespace.
-- [ ] Fetch uses disposable staging, explicit heads-only refspecs, no tags,
+- [x] Fetch uses disposable staging, explicit heads-only refspecs, no tags,
   `FETCH_HEAD`, submodules, hooks, maintenance, inherited Git config, or alternates.
-- [ ] Strict object/closure checks and transfer/resource limits reject malformed or
+- [x] Strict object/closure checks and transfer/resource limits reject malformed or
   excessive input; rejected objects remain disposable and last-good landing refs
   remain unchanged.
-- [ ] Atomic local push publishes all additions/updates/deletions or none, using
+- [x] Atomic local push publishes all additions/updates/deletions or none, using
   receive-pack quarantine and matching object format.
-- [ ] `sbx sync`, post-run/post-exec, pre-stop, and pre-rm semantics work; failed
+- [x] `sbx sync`, post-run/post-exec, pre-stop, and pre-rm semantics work; failed
   pre-rm sync refuses removal, successful rm retains inspectable/promotable
   results, later relaunch preserves them, and dual-failure exit precedence is
   deterministic.
-- [ ] CLI output gives the actual landing path and exact inspection/promotion
+- [x] CLI output gives the actual landing path and exact inspection/promotion
   commands; no result appears in the original repository before explicit fetch.
-- [ ] Reconnect messaging documents stale snapshot semantics and refresh workflow.
+- [x] Reconnect messaging documents stale snapshot semantics and refresh workflow.
 
 ## Execution Groups
 
