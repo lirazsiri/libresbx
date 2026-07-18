@@ -63,10 +63,10 @@ without claiming that arbitrary host-invoked project files are safe.
 - One `git_return.py` module owns Git discovery, state, transport, classification,
   and publication. `microsandbox_backend.py` stays a thin runtime adapter.
 
-Deferred: background polling, bidirectional host-to-guest refresh, linked
-worktrees, shallow/partial repos, submodules, tags/non-head refs, cross-sandbox
-object pools, immutable result generations, bundle transport, persistent live
-policy, and automatic promotion.
+Deferred: background polling, bidirectional host-to-guest refresh, private mode
+for linked worktrees, shallow/partial repos, and submodules, tags/non-head refs,
+cross-sandbox object pools, immutable result generations, bundle transport,
+persistent live policy, and automatic promotion.
 
 ## Official Git Semantics Used
 
@@ -119,7 +119,14 @@ reachability excludes all seed branch tips plus this HEAD root, so an unchanged
 branch alias of a detached creation commit is suppressed while a descendant
 commit is returned.
 
-Discovery is revalidated immediately before copy. Host seed refs are checked for
+These checks define private-copy eligibility, not worktree recognition for the
+explicit live fallback. With `--live-workspace`, discovery stops after Git
+reports a contained non-bare worktree root. Recognizable linked, shallow,
+partial/promisor, gitlink, alternate, and external-metadata worktrees can
+therefore run live without satisfying private checks; genuinely broken or
+ambiguous Git discovery remains an error.
+
+Private discovery is revalidated immediately before copy. Host seed refs are checked for
 stability across materialization, and the private guest copy is integrity-checked
 before any workload. A guest image must contain compatible Git and an absolute
 upload-pack executable. Unsupported or ambiguous shapes fail closed with an
@@ -172,11 +179,14 @@ V1 masks these workspace-relative paths:
 - Files: `.mcp.json`, `.git/config`, `.git/config.worktree`
 - Directories: `.git/hooks`, `.codex`, `.claude`, `.cursor`, `.warp`, `.vscode`
 
-After the live root mount, typed nested read-only mounts cover each destination
-with a host-owned empty file/directory. They must cover absent paths without
-creating a placeholder in or deleting from the host workspace. Symlinked
-destinations/ancestors are rejected. If the runtime cannot supply the whole mask
-set, launch fails rather than reporting false protection.
+After the live root mount, a typed nested read-only mount covers each denylisted
+target that already exists with its expected type. Absent targets are skipped
+without creating host placeholders and are explicitly reported as unprotected;
+guest code may create them through the live mount. Symlinked destinations or
+ancestors and wrong-typed existing targets are rejected. The runtime must report
+exactly one matching read-only bind for every active mask or launch fails rather
+than reporting false protection. Dry-run and the live warning enumerate skipped
+absent entries separately from active masks.
 
 This is deliberately a denylist. It cannot protect against `.envrc`, task/build
 files, tool installers, generated binaries, or other future host consumers. Live
@@ -261,7 +271,7 @@ of one `refs/remotes/sbx-<session>/<branch>` ref.
 | Fetched objects -> persistent landing | Strict validation, receive-pack quarantine, atomic push. |
 | Landing -> original repo | Separate object/ref store; no automatic checkout or promotion. |
 | Guest -> host state | 0700 non-overlapping state, generation labels, lstat/uid/mode checks. |
-| Live workspace -> known control plane | Typed denylist masks plus explicit unsafe warning. |
+| Live workspace -> existing known control plane | Exact typed denylist masks plus explicit skipped-absent risk and unsafe warning. |
 
 Known residual risks: Git's parser remains an attack surface; the guest sees all
 dirty/ignored files copied from the repository root; live mode can persist through
@@ -275,8 +285,9 @@ credential boundary; a first changed publication may transfer full history.
 - Private state, seed graph, generation binding, and guarded cleanup survive
   reconnects without stale/corrupt rebinding; non-empty landings survive managed
   removal and later relaunch under unique session IDs.
-- Non-Git and explicit live behavior is compatible, warned, identity-distinct, and
-  receives every typed mask without host mutation.
+- Non-Git and explicit live behavior is compatible, warned, identity-distinct,
+  and masks every existing exact-typed denylist target without host mutation;
+  absent targets are skipped and truthfully listed as unprotected.
 - Exact seed state causes no pack/landing; changed/current heads alone appear in
   the landing namespace; aliases, returns-to-seed, and deletions do not.
 - Races, malformed objects, excessive streams, and failed publication preserve
@@ -298,7 +309,7 @@ evidence, then re-run the wish plan review before execution.
 ## Design Review Evidence
 
 - **Verdict:** SHIP
-- **Reviewed content SHA-256:** `b399abe97aa7f2f050ed418a9cbcbc41c0309f27a028ca8700d173d9fb5bf921`
-- **Reviewer:** /root/revised_design_review
-- **Reviewed at:** 2026-07-18T11:43:24.000Z
+- **Reviewed content SHA-256:** `1987cd958082c563aba576e73183088faf0581310f19e932e6ae9d215036941d`
+- **Reviewer:** /root/git_return_final_review
+- **Reviewed at:** 2026-07-18T16:28:57.000Z
 <!-- genie-design-review:end -->

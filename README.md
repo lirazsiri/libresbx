@@ -113,8 +113,11 @@ worktrees whose `.git` is a real directory inside the worktree. Version 1 does
 not support linked worktrees, shallow or partial/promisor repositories,
 submodules/gitlinks, alternates or external object directories, bare launch
 roots, or external common directories. Ambiguous or unsupported Git-shaped
-directories fail closed. Use `--live-workspace` only after reviewing why the
-private compatibility check failed.
+directories fail closed in private mode. `--live-workspace` first recognizes
+only a non-bare worktree root and therefore remains available for recognizable
+linked, shallow, partial/promisor, gitlink, alternate, or external-metadata
+worktrees after you review why private copying is unsupported. Genuinely broken
+or ambiguous Git discovery still fails closed.
 
 The initial copy includes tracked, dirty, untracked, and ignored files beneath
 the repository root. It can therefore copy source-root secrets into the guest.
@@ -162,18 +165,21 @@ pack.
 
 `--live-workspace` is invocation-only, affects sandbox identity, and cannot be
 combined with `--save`. Non-Git KVM launches also remain live for compatibility.
-Both live modes mask these known control-plane paths read-only:
+Both live modes mask an entry from this denylist read-only only when that host
+path already exists with the expected file or directory type:
 
 - files: `.mcp.json`, `.git/config`, `.git/config.worktree`
 - directories: `.git/hooks`, `.codex`, `.claude`, `.cursor`, `.warp`, `.vscode`
 
-These masks are defense in depth, not a security boundary. Unlisted files such
-as shell startup files, build/task configuration, tool-version files, generated
-binaries, and future host-consumed project configuration remain writable. A
-destination or ancestor symlink, or a Microsandbox version unable to realize
-every typed mask without touching the host, blocks the live launch. `--dry-run`
-prints each typed mask and reports a `launch-blocked` notice without starting
-anything.
+These masks are defense in depth, not a security boundary. Absent denylist paths
+are skipped without creating host placeholders and are not protected: guest code
+may create them through the live mount. The warning lists every skipped path, and
+`--dry-run` distinguishes active `mask` entries from `mask-skipped absent`
+entries. Unlisted files such as shell startup files, build/task configuration,
+tool-version files, generated binaries, and future host-consumed project
+configuration remain writable. An existing destination or ancestor symlink, a
+wrong-typed existing target, or a runtime mount that does not exactly realize an
+active read-only mask blocks launch; dry-run reports that as `launch-blocked`.
 
 ## Configuration
 
@@ -459,7 +465,8 @@ state or services are not emulated.
 Supported KVM Git worktrees are private creation snapshots as described above.
 Non-Git KVM workspaces, explicit `--live-workspace`, bubblewrap workspaces, and
 every `--bind` path are live writable host mounts. Sandbox code can modify any
-unmasked project file through a live mount.
+unmasked project file through a live mount, including creating a denylist path
+that was absent and explicitly reported as skipped at launch.
 
 In Microsandbox mode, `--ro-bind` and template `COPY` create private copies.
 Changes to those copies do not reach the source, but the copies persist in the

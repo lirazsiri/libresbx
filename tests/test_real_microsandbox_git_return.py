@@ -42,6 +42,14 @@ def real_live_project():
         yield Path(directory)
 
 
+@pytest.fixture
+def real_non_git_project():
+    with tempfile.TemporaryDirectory(
+        prefix=".lbx-live-nongit-", dir=Path(__file__).resolve().parents[2]
+    ) as directory:
+        yield Path(directory)
+
+
 def _git(path: Path, *arguments: str) -> str:
     completed = subprocess.run(
         ("git", "-C", str(path), *arguments),
@@ -377,6 +385,70 @@ def test_real_live_masks_block_writes_without_host_mutation(
             MASK_DIRECTORIES
         )
         assert "guest can modify host files directly" in executed.stderr
+    finally:
+        _cleanup_exact_sandbox(
+            msb,
+            cwd=tmp_path,
+            environment=environment,
+            sandbox_name=sandbox_name,
+        )
+
+
+@pytest.mark.parametrize("git_worktree", [False, True])
+def test_real_live_launch_skips_absent_masks_without_host_creation(
+    tmp_path, real_live_project, real_non_git_project, git_worktree
+):
+    msb, msb_home, image = _runtime_inputs()
+    environment = _environment(tmp_path, msb, msb_home, image)
+    project = real_live_project if git_worktree else real_non_git_project
+    arguments = []
+    if git_worktree:
+        _git(project, "init", "-q", "-b", "main")
+        arguments.append("--live-workspace")
+    absent = (project / ".mcp.json", project / ".codex")
+    script = "test ! -e .mcp.json && test ! -e .codex"
+    preview = _cli(
+        project,
+        environment,
+        "--dry-run",
+        *arguments,
+        "--no-net",
+        "/bin/sh",
+        "-c",
+        script,
+    )
+    sandbox_name = _sandbox_name(preview)
+    assert preview.returncode == 0, (preview.stdout, preview.stderr)
+    assert f"# mask-skipped absent file {absent[0]}" in preview.stdout
+    assert f"# mask-skipped absent directory {absent[1]}" in preview.stdout
+    assert "Absent denylist paths are not protected" in preview.stderr
+    _preflight(msb, cwd=tmp_path, environment=environment, sandbox_name=sandbox_name)
+
+    try:
+        executed = _cli(
+            project,
+            environment,
+            *arguments,
+            "--no-net",
+            "/bin/sh",
+            "-c",
+            script,
+        )
+        assert executed.returncode == 0, (executed.stdout, executed.stderr)
+        assert all(not path.exists() for path in absent)
+
+        written = _cli(
+            project,
+            environment,
+            *arguments,
+            "--no-net",
+            "/bin/sh",
+            "-c",
+            "mkdir .codex && printf guest >.mcp.json && printf guest >.codex/proof",
+        )
+        assert written.returncode == 0, (written.stdout, written.stderr)
+        assert (project / ".mcp.json").read_text() == "guest"
+        assert (project / ".codex" / "proof").read_text() == "guest"
     finally:
         _cleanup_exact_sandbox(
             msb,

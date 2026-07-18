@@ -72,7 +72,48 @@ class TestKvmWorkspacePolicyDryRun:
         assert "# mask " not in result.stdout
         assert not marker.exists()
 
-    def test_live_git_preview_reports_every_typed_mask_and_symlink_block(
+    def test_live_git_preview_distinguishes_active_and_skipped_absent_masks(
+        self, sandbox_bin, tmp_path
+    ):
+        project = tmp_path / "project"
+        _git_project(project)
+        home = tmp_path / "home"
+        binary = home / ".local" / "bin" / "msb"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("fixture")
+        binary.chmod(0o700)
+
+        result = run_sandbox(
+            ["--live-workspace", "--dry-run", "true"],
+            cwd=project,
+            env={"HOME": str(home)},
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert "# mode live-git" in result.stdout
+        assert "# snapshot live writable host workspace" in result.stdout
+        for kind, relative in (
+            ("file", ".git/config"),
+            ("directory", ".git/hooks"),
+        ):
+            assert f"# mask {kind} {project / relative}" in result.stdout
+        for kind, relative in (
+            ("file", ".mcp.json"),
+            ("file", ".git/config.worktree"),
+            ("directory", ".codex"),
+            ("directory", ".claude"),
+            ("directory", ".cursor"),
+            ("directory", ".warp"),
+            ("directory", ".vscode"),
+        ):
+            assert (
+                f"# mask-skipped absent {kind} {project / relative}"
+                in result.stdout
+            )
+        assert "Absent denylist paths are not protected" in result.stderr
+        assert "launch-blocked:" not in result.stderr
+
+    def test_live_git_preview_reports_existing_symlink_as_launch_blocked(
         self, sandbox_bin, tmp_path
     ):
         project = tmp_path / "project"
@@ -91,21 +132,9 @@ class TestKvmWorkspacePolicyDryRun:
         )
 
         assert result.returncode == 0, result.stderr
-        assert "# mode live-git" in result.stdout
-        assert "# snapshot live writable host workspace" in result.stdout
-        for kind, relative in (
-            ("file", ".mcp.json"),
-            ("file", ".git/config"),
-            ("file", ".git/config.worktree"),
-            ("directory", ".git/hooks"),
-            ("directory", ".codex"),
-            ("directory", ".claude"),
-            ("directory", ".cursor"),
-            ("directory", ".warp"),
-            ("directory", ".vscode"),
-        ):
-            assert f"# mask {kind} {project / relative}" in result.stdout
         assert "launch-blocked:" in result.stderr
+        assert "crosses a symlink" in result.stderr
+        assert f"# mask directory {project / '.codex'}" not in result.stdout
 
 
 class TestDefaultBinds:

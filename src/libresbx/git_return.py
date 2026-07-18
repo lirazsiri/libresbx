@@ -112,6 +112,7 @@ class WorkspacePolicy:
     repository: GitRepository | None
     masks: tuple[LiveMask, ...]
     live_mask_error: str | None = None
+    skipped_masks: tuple[LiveMask, ...] = ()
 
     @property
     def private(self) -> bool:
@@ -126,10 +127,19 @@ class WorkspacePolicy:
             if self.mode is WorkspaceMode.LIVE_GIT
             else "the launch directory is not a Git worktree"
         )
+        protection = (
+            "Existing known control-plane paths are masked"
+            if self.masks
+            else "No known control-plane paths currently exist to mask"
+        )
+        skipped = ""
+        if self.skipped_masks:
+            paths = ", ".join(mask.relative_path for mask in self.skipped_masks)
+            skipped = f" Absent denylist paths are not protected: {paths}."
         return (
             f"Warning: {reason}; the guest can modify host files directly. "
-            "Known control-plane paths are masked, but live mode is not a "
-            "security boundary."
+            f"{protection}, but live mode is not a security boundary."
+            f"{skipped}"
         )
 
 
@@ -2164,9 +2174,28 @@ def plan_workspace(
     canonical_cwd = os.path.realpath(cwd)
     if not os.path.isabs(canonical_cwd) or not os.path.isdir(canonical_cwd):
         raise GitWorkspaceError("working directory must be an existing directory")
-    repository = discover_repository(canonical_cwd, dependencies=dependencies)
+    deps = dependencies or GitDependencies()
+    if live_workspace:
+        location = _discover_worktree_location(canonical_cwd, deps)
+        if location is not None:
+            root, relative_cwd = location
+            masks, skipped, mask_error = _plan_live_masks(root, LIVE_MASKS)
+            if mask_error and not preview:
+                raise GitWorkspaceError(mask_error)
+            return WorkspacePolicy(
+                WorkspaceMode.LIVE_GIT,
+                root,
+                root,
+                posix_join(root, relative_cwd),
+                None,
+                masks,
+                mask_error,
+                skipped,
+            )
+
+    repository = discover_repository(canonical_cwd, dependencies=deps)
     if repository is None:
-        mask_error = _live_mask_error(canonical_cwd, LIVE_MASKS)
+        masks, skipped, mask_error = _plan_live_masks(canonical_cwd, LIVE_MASKS)
         if mask_error and not preview:
             raise GitWorkspaceError(mask_error)
         return WorkspacePolicy(
@@ -2175,21 +2204,9 @@ def plan_workspace(
             canonical_cwd,
             canonical_cwd,
             None,
-            LIVE_MASKS,
+            masks,
             mask_error,
-        )
-    if live_workspace:
-        mask_error = _live_mask_error(repository.root, LIVE_MASKS)
-        if mask_error and not preview:
-            raise GitWorkspaceError(mask_error)
-        return WorkspacePolicy(
-            WorkspaceMode.LIVE_GIT,
-            repository.root,
-            repository.root,
-            canonical_cwd,
-            repository,
-            LIVE_MASKS,
-            mask_error,
+            skipped,
         )
     guest_cwd = posix_join(PRIVATE_GUEST_ROOT, repository.launch_relative_cwd)
     return WorkspacePolicy(
@@ -2213,29 +2230,13 @@ def discover_repository(
     """
 
     deps = dependencies or GitDependencies()
-    root_result = _git(deps, cwd, ("rev-parse", "--show-toplevel"), check=False)
-    if root_result.returncode != 0:
-        bare_result = _git(
-            deps, cwd, ("rev-parse", "--is-bare-repository"), check=False
-        )
-        if bare_result.returncode == 0 and bare_result.stdout.strip() == "true":
-            raise GitWorkspaceError("bare Git repositories are unsupported launch roots")
-        if _has_git_marker(cwd):
-            raise GitWorkspaceError(
-                "Git metadata is present but the repository could not be read; "
-                "use --live-workspace only after reviewing the risk"
-            )
+    location = _discover_worktree_location(cwd, deps)
+    if location is None:
         return None
+    root, relative_cwd = location
 
-    root = os.path.realpath(root_result.stdout.strip())
-    launch = os.path.realpath(cwd)
-    if not _within(launch, root):
-        raise GitWorkspaceError("Git reported a worktree root outside the launch path")
     dot_git = os.path.join(root, ".git")
     _require_real_directory(dot_git, "repository .git directory")
-    if _git_text(deps, root, ("rev-parse", "--is-bare-repository")) != "false":
-        raise GitWorkspaceError("bare Git repositories are unsupported launch roots")
-
     git_dir = _resolved_git_path(deps, root, ("rev-parse", "--absolute-git-dir"))
     common_dir = _resolved_git_path(deps, root, ("rev-parse", "--git-common-dir"))
     object_dir = _resolved_git_path(deps, root, ("rev-parse", "--git-path", "objects"))
@@ -2278,7 +2279,7 @@ def discover_repository(
     )
     return GitRepository(
         root=root,
-        launch_relative_cwd=os.path.relpath(launch, root),
+        launch_relative_cwd=relative_cwd,
         git_dir=git_dir,
         common_dir=common_dir,
         object_dir=object_dir,
@@ -2286,6 +2287,34 @@ def discover_repository(
         seed_heads=seed_heads,
         head_oid=head_oid,
     )
+
+
+def _discover_worktree_location(
+    cwd: str, deps: GitDependencies
+) -> tuple[str, str] | None:
+    """Recognize a non-bare worktree without applying private-copy eligibility."""
+
+    root_result = _git(deps, cwd, ("rev-parse", "--show-toplevel"), check=False)
+    if root_result.returncode != 0:
+        bare_result = _git(
+            deps, cwd, ("rev-parse", "--is-bare-repository"), check=False
+        )
+        if bare_result.returncode == 0 and bare_result.stdout.strip() == "true":
+            raise GitWorkspaceError("bare Git repositories are unsupported launch roots")
+        if _has_git_marker(cwd):
+            raise GitWorkspaceError(
+                "Git metadata is present but the repository could not be read; "
+                "use --live-workspace only after reviewing the risk"
+            )
+        return None
+
+    root = os.path.realpath(root_result.stdout.strip())
+    launch = os.path.realpath(cwd)
+    if not _within(launch, root):
+        raise GitWorkspaceError("Git reported a worktree root outside the launch path")
+    if _git_text(deps, root, ("rev-parse", "--is-bare-repository")) != "false":
+        raise GitWorkspaceError("bare Git repositories are unsupported launch roots")
+    return root, os.path.relpath(launch, root)
 
 
 def initialize_state_layout(layout: StateLayout) -> None:
@@ -2801,24 +2830,42 @@ def _require_real_directory(path: str, label: str) -> None:
         raise GitWorkspaceError(f"{label} must be a real directory")
 
 
-def _live_mask_error(root: str, masks: Sequence[LiveMask]) -> str | None:
+def _plan_live_masks(
+    root: str, masks: Sequence[LiveMask]
+) -> tuple[tuple[LiveMask, ...], tuple[LiveMask, ...], str | None]:
+    active = []
+    skipped = []
+    error = None
     for mask in masks:
         current = root
-        for component in Path(mask.relative_path).parts:
+        absent = False
+        unsafe = False
+        parts = Path(mask.relative_path).parts
+        for index, component in enumerate(parts):
             current = os.path.join(current, component)
             try:
                 info = os.lstat(current)
-            except FileNotFoundError:
-                return (
-                    "installed Microsandbox cannot mask an absent live-workspace "
-                    f"{mask.kind.value} without mutating the host: {current}"
-                )
+            except (FileNotFoundError, NotADirectoryError):
+                absent = True
+                break
             if stat.S_ISLNK(info.st_mode):
-                return f"live control-plane mask crosses a symlink: {current}"
+                error = error or f"live control-plane mask crosses a symlink: {current}"
+                unsafe = True
+                break
+            if index < len(parts) - 1 and not stat.S_ISDIR(info.st_mode):
+                absent = True
+                break
+        if absent:
+            skipped.append(mask)
+            continue
+        if unsafe:
+            continue
         expected = stat.S_ISREG if mask.kind is MaskKind.FILE else stat.S_ISDIR
         if not expected(info.st_mode):
-            return f"live control-plane mask has the wrong host type: {current}"
-    return None
+            error = error or f"live control-plane mask has the wrong host type: {current}"
+            continue
+        active.append(mask)
+    return tuple(active), tuple(skipped), error
 
 
 def _has_git_marker(cwd: str) -> bool:

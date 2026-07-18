@@ -59,8 +59,9 @@ unsafe because arbitrary project files can still be host-invoked.
   commits, or uncommitted guest state in the return channel.
 - No bidirectional refresh/merge from a moving host checkout into an existing
   private sandbox. Sync, remove, and relaunch creates a fresh snapshot.
-- No linked worktrees, shallow repositories, submodules, external common dirs,
-  external object dirs/alternates, or bare launch roots in v1.
+- No private mode for linked worktrees, shallow repositories, submodules,
+  external common dirs, external object dirs/alternates, or bare launch roots in
+  v1. Recognizable non-bare worktrees may use the explicit live escape hatch.
 - No Bubblewrap workspace-policy change. This wish covers KVM/Microsandbox.
 - No persistent config directive for live mode in v1; `--live-workspace` is an
   invocation flag and cannot be saved.
@@ -129,8 +130,13 @@ the private copy:
    empty. Detached HEAD is therefore supported without misclassifying an
    unchanged alias branch as guest output.
 
-Unsupported or ambiguous Git discovery fails closed. A path proven to be outside
-any Git worktree retains non-Git compatibility mode.
+Unsupported private eligibility fails closed by default. With
+`--live-workspace`, worktree recognition intentionally stops after a trustworthy
+non-bare root and containment check, so recognizable linked, shallow,
+partial/promisor, gitlink, alternate, and external-metadata worktrees may use the
+unsafe live fallback without satisfying private-copy checks. Genuinely broken or
+ambiguous Git discovery still fails closed. A path proven to be outside any Git
+worktree retains non-Git compatibility mode.
 
 ## Host State and Trust Boundary
 
@@ -186,17 +192,20 @@ Git live mode, launch root for non-Git mode):
 | file | `.mcp.json`, `.git/config`, `.git/config.worktree` |
 | directory | `.git/hooks`, `.codex`, `.claude`, `.cursor`, `.warp`, `.vscode` |
 
-Typed masks overlay a host-owned empty regular file or empty directory read-only
-at the destination after the live workspace mount. They cover existing and absent
-destinations without creating or deleting entries in the host workspace. Before
-launch, LibreSBX rejects a destination or ancestor symlink that could redirect the
-mask. If the installed Microsandbox cannot realize every typed mask without host
-mutation, the live launch fails rather than claiming the denylist is active.
+For each denylist entry, LibreSBX uses a typed read-only overlay only when the
+host target already exists with the expected regular-file or real-directory
+type. An absent target is skipped without creating a placeholder and is not
+protected; guest code may create it through the live mount. A destination or
+ancestor symlink and a wrong-typed existing target are rejected. The runtime
+must realize every active mask as exactly one matching read-only bind or the
+launch fails rather than claiming protection.
 
-Dry-run prints every mask and its type. Documentation must call this defense in
-depth: unlisted project files such as shell startup, build, tool-version, and task
-configuration can still be executed by the host, so live mode is not a secure
-boundary.
+The live warning explicitly lists every skipped absent entry. Dry-run prints
+active masks by type, prints each absent entry as `mask-skipped absent`, and
+reports unsafe existing targets as launch-blocked. Documentation must call this
+defense in depth: skipped and unlisted project files such as shell startup,
+build, tool-version, and task configuration can still be created or changed and
+executed by the host, so live mode is not a secure boundary.
 
 ## Synchronization Contract
 
@@ -299,6 +308,7 @@ limit tuning is deferred; this wish does not add another config surface.
 | 6 | Streaming upload-pack only; no bundle fallback. | Supported Microsandbox `--stream` is byte-faithful, so a second artifact path is unjustified. |
 | 7 | Final/on-demand/lifecycle sync; no polling daemon. | Covers loss boundaries and explicit demand without background coordination. |
 | 8 | No automatic original-repo promotion. | Untrusted objects remain isolated until an explicit host decision. |
+| 9 | Live worktree recognition precedes private eligibility; only existing exact-typed denylist paths are masked. | Keeps the explicit compatibility escape hatch usable without creating host placeholders or claiming absent paths are protected. |
 
 ## Success Criteria
 
@@ -306,8 +316,10 @@ limit tuning is deferred; this wish does not add another config surface.
   cannot alter the original worktree or Git metadata.
 - [ ] Definitively non-Git launches retain warned live behavior;
   `--live-workspace` explicitly selects it for Git and changes sandbox identity.
-- [ ] Unsupported/broken Git shapes, copy-symlink contract failure, missing guest
-  Git, and state mismatch fail closed before workload execution.
+- [ ] Unsupported private Git shapes fail closed by default but a recognizable
+  non-bare worktree can explicitly select live mode without private eligibility;
+  broken/ambiguous discovery, copy-symlink contract failure, missing guest Git,
+  and state mismatch still fail closed before workload execution.
 - [ ] Host state uses validated private ownership/modes, atomic manifests,
   generation labels, non-overlap checks, and guarded cleanup; non-empty landings
   survive managed rm and later relaunch under unique session IDs.
@@ -315,7 +327,9 @@ limit tuning is deferred; this wish does not add another config surface.
   once from a stable creation state and remain independent of later host movement;
   partial/promisor/incomplete repositories fail closed.
 - [ ] Dry-run reports source root, guest cwd, mode, snapshot behavior, state path,
-  and every typed mask; every mask blocks guest writes without mutating the host.
+  every active typed mask, and every skipped absent denylist path. Active masks
+  block guest writes without host mutation; skipped paths are explicitly
+  unprotected and no absent host entry is created during setup.
 - [ ] Exact seed-equivalent advertisements transfer no pack and retain no landing;
   unchanged already-landed results avoid redundant transfer.
 - [ ] Only current changed existing heads and new heads with commits outside seed
@@ -466,7 +480,7 @@ PYTHONPATH="$PWD/src" python3 -m pytest -q
 | Existing Codex/Claude login projections remain guest-writable when API-key secret projection is unavailable. | High | Explicitly document as an existing credential boundary; this wish does not claim to solve it. |
 | Persistent snapshots become stale relative to host. | Medium | Clear reconnect notice; sync, managed remove, relaunch refresh workflow. |
 | First changed publication can transfer full reachable history into an empty landing. | Medium | Document cost; unchanged preflight avoids common no-change transfer; no shared pool/alternates. |
-| Microsandbox stream or nested typed masks differ by runtime version. | Medium | Version/runtime contract tests; fail closed rather than silently weakening behavior. |
+| Microsandbox stream or active nested typed masks differ by runtime version. | Medium | Version/runtime contract tests; require exact active mounts and fail closed rather than silently claiming protection. |
 
 ## Review Results
 
@@ -510,6 +524,24 @@ PYTHONPATH="$PWD/src" python3 -m pytest -q
 - Reviewed convention repair `f015d5b` was fast-forwarded into `main`.
 - This wish branch was rebased onto `main` and
   `PYTHONPATH="$PWD/src" python3 -m pytest -q` passed: 590 passed, 2 skipped.
+
+### Final implementation review — 2026-07-18T16:28:57Z
+
+- **Verdict:** SHIP
+- **Reviewer:** `/root/git_return_final_review`
+- **Reviewed target:** implementation through `6e6eaf5` plus the final live-mode
+  fallback remediation in this worktree.
+- **Reviewed WISH SHA-256:**
+  `6bcbf15fcc9554f338dea67da7166b2a33094f6506e8ff7722b7f7e11b55abb5`
+- **Design evidence:** verified SHIP digest
+  `1987cd958082c563aba576e73183088faf0581310f19e932e6ae9d215036941d`
+- **Evidence:** focused suite 235 passed; full suite 703 passed, 6 skipped;
+  real Microsandbox 0.6.6 proofs 4 passed; `git diff --check` passed.
+- **Resolution:** Ordinary non-Git directories and explicit live mode preserve
+  their warned live fallback without creating host control-plane paths. Existing
+  denylist targets are type-checked and mounted read-only; absent targets are
+  enumerated as unprotected; symlink and wrong-type targets fail closed.
+- **Gaps:** None at CRITICAL or HIGH severity.
 
 ## Files to Create/Modify
 

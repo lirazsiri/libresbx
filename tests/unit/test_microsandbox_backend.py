@@ -449,7 +449,9 @@ def test_git_workspace_plan_copies_private_root_and_preserves_relative_cwd(tmp_p
 
 
 def test_live_workspace_plan_renders_exact_file_and_directory_masks(tmp_path):
-    policy = plan_workspace(str(tmp_path), preview=True)
+    (tmp_path / ".mcp.json").touch()
+    (tmp_path / ".codex").mkdir()
+    policy = plan_workspace(str(tmp_path))
     layout = StateLayout(str(tmp_path.parent / "state"))
 
     plan = MicrosandboxPlan.build(

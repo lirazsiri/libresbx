@@ -67,13 +67,16 @@ def _repository(tmp_path):
     return root
 
 
-def test_non_git_path_selects_warned_live_policy_and_exact_typed_masks(tmp_path):
-    policy = plan_workspace(str(tmp_path), preview=True)
+def test_empty_non_git_path_selects_warned_live_policy_and_skips_absent_masks(
+    tmp_path,
+):
+    policy = plan_workspace(str(tmp_path))
 
     assert policy.mode is WorkspaceMode.LIVE_NON_GIT
     assert policy.warning is not None
-    assert "cannot mask an absent" in policy.live_mask_error
-    assert [(mask.relative_path, mask.kind) for mask in policy.masks] == [
+    assert policy.live_mask_error is None
+    assert policy.masks == ()
+    assert [(mask.relative_path, mask.kind) for mask in policy.skipped_masks] == [
         (".mcp.json", MaskKind.FILE),
         (".git/config", MaskKind.FILE),
         (".git/config.worktree", MaskKind.FILE),
@@ -84,6 +87,33 @@ def test_non_git_path_selects_warned_live_policy_and_exact_typed_masks(tmp_path)
         (".warp", MaskKind.DIRECTORY),
         (".vscode", MaskKind.DIRECTORY),
     ]
+    assert "Absent denylist paths are not protected" in policy.warning
+    assert ".mcp.json" in policy.warning
+    assert ".vscode" in policy.warning
+    assert not (tmp_path / ".mcp.json").exists()
+    assert not (tmp_path / ".codex").exists()
+    assert not (tmp_path / ".git").exists()
+
+
+def test_live_policy_masks_only_existing_exact_typed_targets(tmp_path):
+    (tmp_path / ".mcp.json").touch()
+    (tmp_path / ".codex").mkdir()
+
+    policy = plan_workspace(str(tmp_path))
+
+    assert [(mask.relative_path, mask.kind) for mask in policy.masks] == [
+        (".mcp.json", MaskKind.FILE),
+        (".codex", MaskKind.DIRECTORY),
+    ]
+    assert {mask.relative_path for mask in policy.skipped_masks} == {
+        ".git/config",
+        ".git/config.worktree",
+        ".git/hooks",
+        ".claude",
+        ".cursor",
+        ".warp",
+        ".vscode",
+    }
 
 
 def test_supported_repository_selects_private_root_and_relative_guest_cwd(tmp_path):
@@ -113,6 +143,34 @@ def test_live_opt_out_uses_repository_root_and_has_distinct_policy(tmp_path):
     assert policy.source_root == str(root)
     assert policy.guest_cwd == str(nested)
     assert policy.warning is not None
+    assert policy.repository is None
+    assert {mask.relative_path for mask in policy.masks} == {
+        ".git/config",
+        ".git/hooks",
+    }
+    assert ".mcp.json" in {mask.relative_path for mask in policy.skipped_masks}
+
+
+def test_live_opt_out_bypasses_private_eligibility_but_preserves_nested_root(tmp_path):
+    source = _repository(tmp_path)
+    shallow = tmp_path / "shallow"
+    subprocess.run(
+        ("git", "clone", "-q", "--depth=1", f"file://{source}", str(shallow)),
+        check=True,
+    )
+    nested = shallow / "src" / "pkg"
+    nested.mkdir(parents=True)
+
+    with pytest.raises(GitWorkspaceError, match="shallow"):
+        plan_workspace(str(nested))
+
+    policy = plan_workspace(str(nested), live_workspace=True)
+
+    assert policy.mode is WorkspaceMode.LIVE_GIT
+    assert policy.source_root == str(shallow)
+    assert policy.guest_root == str(shallow)
+    assert policy.guest_cwd == str(nested)
+    assert policy.repository is None
 
 
 def test_detached_head_is_retained_as_a_seed_root(tmp_path):
@@ -190,6 +248,18 @@ def test_linked_worktree_is_rejected(tmp_path):
     with pytest.raises(GitWorkspaceError, match="real directory"):
         discover_repository(str(linked))
 
+    nested = linked / "nested"
+    nested.mkdir()
+    policy = plan_workspace(str(nested), live_workspace=True)
+
+    assert policy.mode is WorkspaceMode.LIVE_GIT
+    assert policy.source_root == str(linked)
+    assert policy.guest_cwd == str(nested)
+    assert policy.repository is None
+    assert ".git/config" in {
+        mask.relative_path for mask in policy.skipped_masks
+    }
+
 
 def test_bare_repository_is_explicitly_rejected(tmp_path):
     bare = tmp_path / "bare.git"
@@ -227,25 +297,44 @@ def test_live_mask_rejects_existing_symlink_ancestor(tmp_path):
         plan_workspace(str(root), live_workspace=True)
 
 
-def test_absent_live_file_fails_closed_without_creating_it(tmp_path):
-    target = tmp_path / ".mcp.json"
+@pytest.mark.parametrize(
+    ("relative", "make_target"),
+    [
+        (".mcp.json", lambda path: path.mkdir()),
+        (".codex", lambda path: path.write_text("not a directory\n")),
+    ],
+)
+def test_live_mask_rejects_existing_wrong_typed_target(
+    tmp_path, relative, make_target
+):
+    target = tmp_path / relative
+    make_target(target)
 
-    with pytest.raises(GitWorkspaceError, match="absent live-workspace file"):
+    with pytest.raises(GitWorkspaceError, match="wrong host type"):
         plan_workspace(str(tmp_path))
 
+
+def test_absent_live_file_is_skipped_without_creating_it(tmp_path):
+    target = tmp_path / ".mcp.json"
+
+    policy = plan_workspace(str(tmp_path))
+
     assert not target.exists()
+    assert ".mcp.json" in {mask.relative_path for mask in policy.skipped_masks}
+    assert ".mcp.json" not in {mask.relative_path for mask in policy.masks}
 
 
-def test_absent_live_directory_fails_closed_without_creating_it(tmp_path):
+def test_absent_live_directory_is_skipped_without_creating_it(tmp_path):
     root = _repository(tmp_path)
     (root / ".mcp.json").touch()
     (root / ".git" / "config.worktree").touch()
     target = root / ".codex"
 
-    with pytest.raises(GitWorkspaceError, match="absent live-workspace directory"):
-        plan_workspace(str(root), live_workspace=True)
+    policy = plan_workspace(str(root), live_workspace=True)
 
     assert not target.exists()
+    assert ".codex" in {mask.relative_path for mask in policy.skipped_masks}
+    assert ".codex" not in {mask.relative_path for mask in policy.masks}
 
 
 def test_state_layout_is_private_and_generation_has_independent_seed(tmp_path):

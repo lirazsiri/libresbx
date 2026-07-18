@@ -238,7 +238,6 @@ class TestUsage:
     ):
         home = tmp_path / "home"
         _microsandbox(home)
-        _preview_live_policy(monkeypatch)
         monkeypatch.chdir(tmp_path)
 
         def run(argv, **kwargs):
@@ -259,6 +258,9 @@ class TestUsage:
 
         assert result == 0
         assert captured.out == "command output\n"
+        assert not (tmp_path / ".mcp.json").exists()
+        assert not (tmp_path / ".codex").exists()
+        assert not (tmp_path / ".git").exists()
         if verbose:
             assert "# Creating persistent Microsandbox" in captured.err
             assert "# Executing command in Microsandbox" in captured.err
@@ -270,6 +272,7 @@ class TestUsage:
         else:
             assert "not a Git worktree" in captured.err
             assert "live mode is not a security boundary" in captured.err
+            assert "Absent denylist paths are not protected" in captured.err
 
     def test_named_template_entrypoint_appends_args_and_redacts_environment(
         self, tmp_path, monkeypatch, capsys

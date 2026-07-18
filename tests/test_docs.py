@@ -245,6 +245,9 @@ def test_public_docs_define_private_git_return_and_live_mask_boundaries():
             ".warp",
             ".vscode",
             "defense in depth",
+            "mask-skipped absent",
+            "not protected",
+            "recognizable",
             "launch-blocked" if document is readme else "blocks launch",
         ):
             assert phrase.casefold() in document.casefold(), phrase

@@ -1643,6 +1643,14 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
             f"# mask {mask.kind.value} {_dry_run_quote(mask.destination)}"
             for mask in plan.masks
         )
+        workspace_lines.extend(
+            "# mask-skipped absent "
+            f"{mask.kind.value} "
+            + _dry_run_quote(
+                os.path.join(policy.guest_root, *mask.relative_path.split("/"))
+            )
+            for mask in policy.skipped_masks
+        )
         blocks.append("\n".join(workspace_lines))
     if plan.template is not None:
         selector = plan.template_selector or plan.template.path or "<builtin>"
