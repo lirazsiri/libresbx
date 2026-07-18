@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | DRAFT |
+| **Status** | APPROVED |
 | **Slug** | `remove-bubblewrap-backend` |
 | **Date** | 2026-07-18 |
 | **Author** | Codex + user |
@@ -228,6 +228,21 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   that Git-return overlap will be resolved later.
 - This changes the dependency DAG and invalidates the preceding plan approval.
 - Status returned to `DRAFT` pending a fresh plan review of the parallel lane.
+
+### Parallel plan re-review — 2026-07-18T16:34:37Z
+
+- **Context:** mandatory read-only Genie plan re-review
+- **Target commit:** `c581574f80400347f5010d3da6add4d898d6fe53`
+- **Reviewed SHA-256:** `3a4c425e90122142c59d060ef8cfac154745322f4ec703eeefdd723a1cfb2cca`
+- **Base and merge-base:** `2d3ae83fb104dfa0e28ed187360b6c7881c1849b`
+- **Evidence:** verified clean worktree, complete wish, amendment diff,
+  repository guidance, CLI/config routing, packaging, CI, documentation,
+  deletion/import surface, branch-local criteria, and deferred Git-return
+  integration responsibility.
+- **Prior gaps:** stale execution base and impossible branch-local Git-return
+  criteria are fixed.
+- **Severity-tagged gaps:** none.
+- **Verdict:** **SHIP** — approved for isolated parallel implementation.
 
 ---
 
