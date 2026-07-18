@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | APPROVED |
+| **Status** | SHIPPED |
 | **Slug** | `global-config-store` |
 | **Date** | 2026-07-18 |
 | **Author** | Codex |
@@ -130,7 +130,27 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
-Direct user-approved change. Review performed by focused implementation validation in this branch.
+### Execution review — 2026-07-18T09:15:55Z
+
+- Target: `6c6f50093cd68cd240e1bf431818c3aa744162d7`
+- Verdict: **FIX-FIRST**
+- HIGH: an absolute `XDG_CONFIG_HOME` incorrectly required `HOME`, contrary
+  to the documented fallback contract.
+- Product coverage: 131 focused tests passed. Packaging and full-suite checks
+  also exposed host limitations (`ensurepip` and `/etc/fonts`) unrelated to
+  this feature.
+
+### Fix loop 1 re-review — 2026-07-18T09:24:07Z
+
+- Target: `4e96fb508fa108d9a537b73109eb6b7855fcd3a9`
+- Verdict: **SHIP**
+- The XDG-only defect is fixed; `HOME` is now required only for the fallback.
+- Evidence: 26 config tests and 14 focused CLI trust-boundary tests passed;
+  `git diff --check` passed; no scope creep or remaining product gaps found.
+- Validation limitation: the complete wish commands cannot currently collect
+  cleanly on committed `main` because of pre-existing `ExecutionProfile`
+  source/test drift. The host also lacks `ensurepip`; these failures are not
+  caused by the reviewed two-file fix and remain separate repository debt.
 
 ---
 
