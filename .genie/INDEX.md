@@ -11,6 +11,8 @@
 
 ## Ready
 
+- [Docker SBX interface compatibility](brainstorms/docker-sbx-interface-compatibility/DESIGN.md) — reviewed stable 80/20 Docker-style CLI surface over existing LibreSBX/Microsandbox contracts while preserving prioritized wrapper shorthand.
+
 ## Poured
 
 - [Backend policy foundation](wishes/backend-policy-foundation/WISH.md) — SHIPPED locally to `main` without a pull request; unblocks `kvm-runtime-core`.

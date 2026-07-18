@@ -51,27 +51,33 @@ def test_empty_and_comment_only_templates_are_immutable_plans(tmp_path):
         result.image = IMAGE
 
 
-def test_shell_quotes_home_expansion_and_relative_sources(tmp_path):
+def test_shell_quotes_and_home_expansion(tmp_path):
     home = tmp_path / "explicit home"
     home.mkdir()
     home_source = home / "source file"
     home_source.write_text("home")
-    template_dir = tmp_path / "templates"
-    relative_source = template_dir / "relative file"
-    relative_source.parent.mkdir()
-    relative_source.write_text("relative")
     template = write_template(
-        template_dir / "quoted",
-        'COPY "~/source file" "/guest/home file" # comment\n'
-        'COPY "relative file" "/guest/relative file"\n',
+        tmp_path / "templates" / "quoted",
+        'COPY "~/source file" "/guest/home file" # comment\n',
     )
 
     result = resolve(template, home=home)
 
     assert result.copies == (
         TemplateCopy(str(home_source), "/guest/home file", "file"),
-        TemplateCopy(str(relative_source), "/guest/relative file", "file"),
     )
+
+
+def test_relative_copy_sources_are_rejected_without_using_template_directory(tmp_path):
+    template = write_template(tmp_path / "templates" / "dev", "COPY asset /guest\n")
+
+    with pytest.raises(
+        InfrastructureFailure,
+        match=r"absolute host path or start with ~/",
+    ) as caught:
+        resolve(template)
+
+    assert f"{template}:1" in caught.value.message
 
 
 @pytest.mark.parametrize(
@@ -239,7 +245,10 @@ def test_resolution_uses_injected_paths_not_ambient_globals(tmp_path, monkeypatc
 
 
 def test_missing_copy_source_is_source_located(tmp_path):
-    template = write_template(tmp_path / "missing-copy", "COPY absent /guest\n")
+    missing = tmp_path / "absent"
+    template = write_template(
+        tmp_path / "missing-copy", f'COPY "{missing}" /guest\n'
+    )
 
     with pytest.raises(InfrastructureFailure, match="does not exist") as caught:
         resolve(template)
@@ -255,9 +264,9 @@ def test_top_level_and_ancestor_source_symlinks_are_rejected(tmp_path):
     top_link.symlink_to(real / "file")
     ancestor_link = tmp_path / "ancestor-link"
     ancestor_link.symlink_to(real, target_is_directory=True)
-    top_template = write_template(tmp_path / "top", "COPY top-link /top\n")
+    top_template = write_template(tmp_path / "top", f'COPY "{top_link}" /top\n')
     ancestor_template = write_template(
-        tmp_path / "ancestor", "COPY ancestor-link/file /ancestor\n"
+        tmp_path / "ancestor", f'COPY "{ancestor_link / "file"}" /ancestor\n'
     )
 
     with pytest.raises(InfrastructureFailure, match="uses a symlink"):
@@ -272,7 +281,7 @@ def test_nested_source_symlinks_are_rejected(tmp_path):
     target = tmp_path / "target"
     target.write_text("target")
     (source / "nested-link").symlink_to(target)
-    template = write_template(tmp_path / "nested", "COPY tree /tree\n")
+    template = write_template(tmp_path / "nested", f'COPY "{source}" /tree\n')
 
     with pytest.raises(InfrastructureFailure, match="tree contains a symlink"):
         resolve(template)
@@ -300,8 +309,8 @@ def test_devices_fifos_and_sockets_are_rejected_as_copy_sources(tmp_path):
     unix_socket.bind(str(socket_path))
     templates = (
         write_template(tmp_path / "device", "COPY /dev/null /device\n"),
-        write_template(tmp_path / "fifo-template", "COPY fifo /fifo\n"),
-        write_template(tmp_path / "socket-template", "COPY socket /socket\n"),
+        write_template(tmp_path / "fifo-template", f'COPY "{fifo}" /fifo\n'),
+        write_template(tmp_path / "socket-template", f'COPY "{socket_path}" /socket\n'),
     )
     try:
         for template in templates:
@@ -315,7 +324,9 @@ def test_special_entries_nested_in_directories_are_rejected(tmp_path):
     source = tmp_path / "tree"
     source.mkdir()
     os.mkfifo(source / "fifo")
-    template = write_template(tmp_path / "nested-special", "COPY tree /tree\n")
+    template = write_template(
+        tmp_path / "nested-special", f'COPY "{source}" /tree\n'
+    )
 
     with pytest.raises(InfrastructureFailure, match="special entry"):
         resolve(template)
@@ -324,9 +335,12 @@ def test_special_entries_nested_in_directories_are_rejected(tmp_path):
 def test_copy_destinations_must_be_absolute_and_are_normalized(tmp_path):
     source = tmp_path / "source"
     source.write_text("data")
-    relative = write_template(tmp_path / "relative-destination", "COPY source guest\n")
+    relative = write_template(
+        tmp_path / "relative-destination", f'COPY "{source}" guest\n'
+    )
     normalized = write_template(
-        tmp_path / "normalized-destination", "COPY source /guest/old/../new//file\n"
+        tmp_path / "normalized-destination",
+        f'COPY "{source}" /guest/old/../new//file\n',
     )
 
     with pytest.raises(InfrastructureFailure, match="absolute guest path"):
@@ -349,7 +363,8 @@ def test_equal_ancestor_and_nested_destinations_conflict(tmp_path, first, second
     one.write_text("one")
     two.write_text("two")
     template = write_template(
-        tmp_path / "overlap", f"COPY one {first}\nCOPY two {second}\n"
+        tmp_path / "overlap",
+        f'COPY "{one}" {first}\nCOPY "{two}" {second}\n',
     )
 
     with pytest.raises(InfrastructureFailure, match="overlaps"):
@@ -363,7 +378,8 @@ def test_file_and_directory_copy_kinds_are_explicit(tmp_path):
     source_directory.mkdir()
     (source_directory / "child").write_text("child")
     template = write_template(
-        tmp_path / "kinds", "COPY file /file\nCOPY directory /directory\n"
+        tmp_path / "kinds",
+        f'COPY "{source_file}" /file\nCOPY "{source_directory}" /directory\n',
     )
 
     result = resolve(template)
@@ -374,7 +390,9 @@ def test_file_and_directory_copy_kinds_are_explicit(tmp_path):
 def test_digest_covers_top_level_source_kind(tmp_path):
     source = tmp_path / "source"
     source.write_text("")
-    template = write_template(tmp_path / "source-kind", "COPY source /source\n")
+    template = write_template(
+        tmp_path / "source-kind", f'COPY "{source}" /source\n'
+    )
     file_result = resolve(template)
     source.unlink()
     source.mkdir()
@@ -398,14 +416,15 @@ def test_equivalent_semantics_reuse_digest_across_format_and_location(tmp_path):
         os.chmod(directory / "two", 0o600)
     first = write_template(
         first_dir / "template",
-        f"FROM {IMAGE}\nCOPY one /one\nCOPY two /two\n",
+        f'FROM {IMAGE}\nCOPY "{first_dir / "one"}" /one\n'
+        f'COPY "{first_dir / "two"}" /two\n',
     )
     second = write_template(
         second_dir / "template",
         "# formatting and order do not change semantics\n"
-        'COPY "two" "/two"\n'
+        f'COPY "{second_dir / "two"}" "/two"\n'
         f"FROM ubuntu@sha256:{'A' * 64}\n"
-        "COPY one /ignored/../one\n",
+        f'COPY "{second_dir / "one"}" /ignored/../one\n',
     )
 
     first_result = resolve(first)
@@ -420,7 +439,9 @@ def test_digest_changes_with_image_destination_bytes_permissions_and_tree(tmp_pa
     source.mkdir()
     child = source / "child"
     child.write_text("one")
-    template = write_template(tmp_path / "digest", f"FROM {IMAGE}\nCOPY tree /tree\n")
+    template = write_template(
+        tmp_path / "digest", f'FROM {IMAGE}\nCOPY "{source}" /tree\n'
+    )
     baseline = resolve(template).digest
 
     child.write_text("two")
@@ -432,9 +453,9 @@ def test_digest_changes_with_image_destination_bytes_permissions_and_tree(tmp_pa
     child.rename(source / "renamed")
     changed_name = resolve(template).digest
     (source / "renamed").rename(child)
-    template.write_text(f"FROM {IMAGE}\nCOPY tree /elsewhere\n")
+    template.write_text(f'FROM {IMAGE}\nCOPY "{source}" /elsewhere\n')
     changed_destination = resolve(template).digest
-    template.write_text(f"FROM {OTHER_IMAGE}\nCOPY tree /tree\n")
+    template.write_text(f'FROM {OTHER_IMAGE}\nCOPY "{source}" /tree\n')
     changed_image = resolve(template).digest
 
     assert len(

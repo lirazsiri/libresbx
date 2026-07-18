@@ -316,7 +316,6 @@ def _parse_template(
     profiles: dict[str, ExecutionProfile] = {}
     declared_profiles: set[str] = set()
     builtin_names = {profile.name for profile in BUILTIN_PROFILES}
-    parent = os.path.dirname(template_path)
     for line_number, line in enumerate(source.splitlines(), start=1):
         location = f"{template_path}:{line_number}"
         leading_stripped = line.lstrip()
@@ -387,7 +386,6 @@ def _parse_template(
                 )
             source_path = _resolve_copy_source(
                 arguments[0],
-                parent=parent,
                 home=home,
                 location=location,
             )
@@ -504,7 +502,6 @@ def _normalize_image(image: str, location: str) -> str:
 def _resolve_copy_source(
     value: str,
     *,
-    parent: str,
     home: str,
     location: str,
 ) -> str:
@@ -514,7 +511,12 @@ def _resolve_copy_source(
         return _normalize_host_path(value[2:], base=home)
     if value.startswith("~"):
         raise _failure(location, "COPY source does not support named-home expansion")
-    return _normalize_host_path(value, base=parent)
+    if not os.path.isabs(value):
+        raise _failure(
+            location,
+            "COPY source must be an absolute host path or start with ~/",
+        )
+    return _normalize_host_path(value)
 
 
 def _normalize_destination(value: str, location: str) -> str:

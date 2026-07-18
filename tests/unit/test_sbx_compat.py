@@ -314,18 +314,31 @@ def test_per_command_help_is_local(argv):
     assert isinstance(classify(argv), HelpRequest)
 
 
-def test_help_separates_provider_health_and_states_lifecycle_authority():
+def test_help_is_command_oriented_without_implementation_details():
     top_level = help_text(None)
-    assert "LibreSBX/Microsandbox provider health:" in top_level
-    assert "any Microsandbox resource permitted by the\ncaller" in top_level
-    assert top_level.index("sbx version") < top_level.index(
-        "LibreSBX/Microsandbox provider health:"
-    )
+    assert top_level.startswith("Commands:\n")
+    assert "diagnose  Check sandbox prerequisites" in top_level
+    assert "Lifecycle commands operate on sandboxes" in top_level
+    assert "'sbx python3 script.py' is an implicit" in top_level
+    assert "'sbx codex' and 'sbx claude' are shortcuts" in top_level
+    assert "Run 'sbx help COMMAND' for syntax" in top_level
+    command_list = top_level.split("\n\n", 1)[0]
+    assert "\n  codex " not in command_list
+    assert "\n  claude " not in command_list
 
-    for command in ("ls", "exec", "stop", "rm", "cp", "version"):
+    for command in ("run", "ls", "exec", "stop", "rm", "cp", "version", "diagnose"):
         local = help_text(command)
-        assert "any Microsandbox resource permitted by the caller" in local
-        assert "not limited to LibreSBX-managed resources" in local
+        assert local.startswith("Usage: sbx ")
+        for implementation_detail in (
+            "Microsandbox",
+            "msb",
+            "provider",
+            "schema",
+            "XDG_CONFIG_HOME",
+            ".libresbx",
+            "translation",
+        ):
+            assert implementation_detail.casefold() not in local.casefold()
 
 
 def test_diagnose_repair_rejection_points_to_read_only_form():

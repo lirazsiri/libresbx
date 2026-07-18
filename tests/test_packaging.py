@@ -17,6 +17,31 @@ def _run(command, **kwargs):
     return subprocess.run(command, capture_output=True, text=True, check=True, **kwargs)
 
 
+def test_install_man_refreshes_both_manual_names(tmp_path):
+    man_dir = tmp_path / "share" / "man" / "man1"
+
+    _run(
+        ["make", "install-man", f"MANDIR={man_dir}"],
+        cwd=REPO_ROOT,
+        env={"PATH": "/usr/bin:/bin"},
+    )
+
+    source = (REPO_ROOT / "sbx.1").read_bytes()
+    assert (man_dir / "sbx.1").read_bytes() == source
+    assert (man_dir / "libresbx.1").read_bytes() == source
+
+
+def test_install_docs_do_not_promise_that_pipx_installs_the_manual():
+    readme = (REPO_ROOT / "README.md").read_text()
+    makefile = (REPO_ROOT / "Makefile").read_text()
+
+    assert "make install" in readme
+    assert "install the command directly with `pipx install .`" in readme
+    assert "run `make install-man`" in readme
+    assert "install: install-cli install-man" in makefile
+    assert "pipx install --force ." in makefile
+
+
 def test_wheel_installs_entry_points_without_network(tmp_path):
     source = tmp_path / "source"
     wheelhouse = tmp_path / "wheelhouse"
@@ -84,15 +109,16 @@ print((wheel_dir / name).resolve())
             cwd=smoke_cwd,
             env=smoke_env,
         )
-        assert result.stdout.startswith("Usage: libresbx [OPTIONS]")
+        assert result.stdout.startswith("Usage: sbx [OPTIONS] COMMAND")
+        assert "Commands:" in result.stdout
+        assert "Options:" in result.stdout
         assert "--no-kvm" in result.stdout
         assert "--template SELECTOR" in result.stdout
-        assert "run PROFILE" in result.stdout
-        assert "shell-form RUN" in result.stdout
+        assert "run       Run a managed profile or command" in result.stdout
         assert "Microsandbox" in result.stdout
-        assert "Docker Sandbox-style compatibility" in result.stdout
         assert "not full Docker compatibility" in result.stdout
-        assert "./project" in result.stdout
+        assert "sbx help COMMAND" in result.stdout
+        assert len(result.stdout.splitlines()) <= 50
         top_level_help[entry_point] = result.stdout
     assert top_level_help["libresbx"] == top_level_help["sbx"]
 

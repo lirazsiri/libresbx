@@ -1,374 +1,370 @@
 # LibreSBX
 
-LibreSBX runs a command in an isolated environment. The shorter `sbx` command
-is an equivalent alias. By default it uses a persistent, hardware-isolated
-[Microsandbox](https://github.com/superradcompany/microsandbox) microVM; pass
-`--no-kvm` to use bubblewrap instead.
+LibreSBX runs coding agents and ordinary commands in isolated sandboxes. By
+default it uses a persistent, hardware-isolated
+[Microsandbox](https://github.com/superradcompany/microsandbox) microVM. It can
+also use bubblewrap for lightweight local isolation.
 
-The current project directory is writable from the sandbox so coding tools can
-edit it. Treat sandbox-produced changes as untrusted, including ignored files
-and hooks under `.git/hooks`.
+The installed `sbx` command is a convenience alias for `libresbx`. The examples
+below use the shorter command.
+
+The current project is writable from the sandbox so coding agents can edit it.
+Treat those changes as untrusted until you review them. LibreSBX never falls
+back to running a command directly on the host.
 
 ## Install
 
-KVM mode requires Linux x86-64, read/write access to `/dev/kvm`, and the
-open-source Microsandbox CLI (tested with v0.6.6):
+Microsandbox mode requires Linux x86-64, access to `/dev/kvm`, and the
+Microsandbox CLI:
 
 ```bash
 curl -fsSL https://install.microsandbox.dev | sh
 msb doctor
 ```
 
-The installer is rootless. No daemon, Docker account, or privileged container
-socket is required. Install bubblewrap separately only if you plan to use
-`--no-kvm`.
-
-Install LibreSBX from the repository with pipx:
+Install LibreSBX and its manual from this repository:
 
 ```bash
-pipx install .
+make install
 ```
 
-For an editable development install, use `pipx install -e .`.
+This installs the commands and refreshes `man sbx` under `~/.local`. If you
+install the command directly with `pipx install .`, run `make install-man` as
+well.
 
-## Usage
+Install bubblewrap separately only if you intend to use `--no-kvm`.
+
+## Quick start
+
+```bash
+sbx codex                         # shorthand for: sbx run codex
+sbx claude                        # shorthand for: sbx run claude
+sbx python3 script.py             # run an ordinary command
+sbx --no-net npm test             # run without network access
+sbx --no-kvm python3 script.py    # use bubblewrap instead of a microVM
+sbx --dry-run command arg         # preview without starting anything
+```
+
+The project directory is writable. Network access is allowed unless
+`--no-net` is set.
+
+Useful options:
+
+| Option | Purpose |
+|---|---|
+| `--bind PATH` | Add another writable host path |
+| `--ro-bind PATH` | Add a read-only bind or private microVM copy |
+| `--cpus COUNT` | Set virtual CPUs |
+| `--memory SIZE` | Set memory, such as `4G` |
+| `--env NAME=VALUE` | Set an environment value |
+| `--template NAME` | Prepare the sandbox with a template |
+| `--save` | Save the supplied options for this project |
+| `--verbose` | Show template preparation commands |
+
+Run `sbx --help`, `sbx help COMMAND`, or `man sbx` for the full command
+reference.
+
+## Command model
+
+LibreSBX has a small set of explicit commands: `run`, `ls`, `exec`, `stop`,
+`rm`, `cp`, `version`, `diagnose`, and `help`.
+
+If the first word is not one of those commands, LibreSBX treats the whole line
+as a workload to run. These pairs are equivalent:
 
 ```text
-sbx [OPTIONS] <command> [args...]
+sbx python3 script.py     = sbx run -- python3 script.py
+sbx codex                 = sbx run codex
+sbx claude                = sbx run claude
 ```
 
-Common examples:
+`codex` and `claude` are built-in run profiles, not additional top-level
+commands.
+
+## Sandbox reuse
+
+LibreSBX reuses a persistent sandbox when the project and its effective
+sandbox settings match. The selected agent, image or template, network policy,
+CPU and memory, mounts, and exposed credentials all help identify the sandbox.
+
+Changing one of those settings selects a fresh sandbox. The previous sandbox
+remains available until you remove it. With those settings unchanged, changing
+an ordinary command or its arguments reuses the existing sandbox, so repeated
+commands keep installed tools and other private sandbox state.
+
+## Configuration
+
+The simplest way to keep settings for the current project is `--save`:
 
 ```bash
-sbx codex                              # persistent coding-agent VM
-sbx claude                             # persistent coding-agent VM
-sbx --no-kvm python3 script.py         # bubblewrap instead of KVM
-sbx --no-net npm test                  # deny network access
-sbx --cpus 4 --memory 8G codex         # choose VM resources
-sbx --env NODE_ENV=test npm test       # set a VM environment value
-sbx --bind /data/output make           # add a writable host path
-sbx --ro-bind /data/reference make     # read-only bind or private VM copy
-sbx --dry-run command arg              # preview without running anything
-sbx --verbose codex                    # show template COPY/RUN preparation
+sbx --cpus 4 --memory 8G --no-net --save
 ```
 
-Unless overridden, Codex and Claude use all host CPUs (up to 256) and half of
-host memory (up to 32 GiB).
+LibreSBX prints the file it updated. Later commands in the same project use
+those defaults. Options supplied on the command line still win.
 
-Both backends allow public network access unless `--no-net` is set. There is
-no fallback: if the selected backend fails, LibreSBX never runs the command on
-the host or silently switches backends. Run `sbx --help` or `man sbx` for the
-complete option reference.
-
-## Docker Sandbox-style command translation
-
-`sbx` and `libresbx` expose the same translation-only command dispatcher for a
-practical subset of the Docker Sandbox CLI. This is not full Docker
-compatibility and does not install, invoke, or depend on Docker. Managed runs
-still use LibreSBX; direct lifecycle operations translate to the installed
-Microsandbox CLI. Output follows LibreSBX or Microsandbox semantics and schemas,
-not Docker output schemas.
-
-| Command | Supported interface | Behavior |
-|---|---|---|
-| `run` | `run [--cpus N] [-m SIZE\|--memory SIZE] claude\|codex [WORKSPACE] [-- ARGS...]` | Uses the existing managed profile path. |
-| `run --` | `run [--cpus N] [-m SIZE\|--memory SIZE] -- COMMAND [ARG...]` | Runs an arbitrary command through the existing managed path. |
-| `ls` | `ls [--json] [-q\|--quiet]` | Translates to `msb list`; JSON is the Microsandbox schema. |
-| `exec` | `exec [-i\|--interactive] [-t\|--tty] [-e ENV\|--env ENV] [-w DIR\|--workdir DIR] [-u USER\|--user USER] NAME [--] COMMAND [ARG...]` | Inspects and starts a stopped target before `msb exec`. |
-| `stop` | `stop NAME [NAME...]` | Translates to `msb stop`, preserving name order. |
-| `rm` | `rm -f\|--force NAME [NAME...]` | Only forced removal is supported; force may appear before, between, or after names. |
-| `cp` | `cp LOCAL NAME:/absolute/path` or the reverse | Exactly one endpoint must be a sandbox and its path must be absolute. |
-| `version` | `version` | Reports `msb --version`. |
-
-For example:
-
-```bash
-sbx run --cpus 4 -m 8G codex ./project -- --model gpt-5
-sbx run -- python3 -m pytest -q
-sbx ls --json
-sbx exec -it -e TERM -w /workspace devbox -- bash
-sbx rm first --force second
-sbx cp ./report.txt devbox:/workspace/report.txt
-```
-
-The `run` CPU and memory flags above are post-`run`, split-token forms and must
-appear before the agent name or `--`. Attached forms and Docker-only run flags
-such as names, ports, detach, and secrets are rejected locally. Everything
-after `--` is passed unchanged.
-
-For an agent run, a workspace is recognized only when its token is `.`, `..`,
-starts with `./` or `../`, or is absolute. It must resolve from the outer
-invocation directory to one existing directory. Docker's bare workspace
-spelling is deliberately ambiguous with existing agent arguments, so write
-`./project`, not `project`. Bare tokens such as `project`, `README.md`, and
-`prompt` remain agent arguments even when matching paths exist. The explicit
-workspace token is removed from agent arguments and the resolved directory
-selects its host-owned project configuration and default-template identity
-under `${XDG_CONFIG_HOME:-$HOME/.config}/libresbx`. Repository-local
-`.libresbx` remains ignored. The resolved directory also becomes the effective
-project cwd for relative template selectors and sources, the writable cwd
-projection, invocation, sandbox identity/name, and all later managed planning.
-If no workspace is supplied, the invocation cwd keeps those roles.
-
-`exec` accepts `NAME=VALUE` assignments or a bare environment `NAME`. A bare
-name is resolved from the host before provider activity and fails locally if it
-is malformed or unset. With neither interactive nor TTY flags, execution is
-non-TTY; `-i`/`--interactive` selects streaming; `-t`/`--tty`, `-it`, or `-ti`
-selects a TTY. Detach, privileged mode, env files, and unsupported flag clusters
-are deferred.
-
-Lifecycle names are Microsandbox resource names under the caller's existing
-Microsandbox authority. They are not restricted to resources created by
-LibreSBX, and this layer does not broaden that authority. `cp` does not support
-link-following flags, and unforced or all-resource removal is not translated.
-
-Provider health is intentionally separate from the compatibility table:
-
-```bash
-sbx diagnose          # msb doctor, read-only
-sbx -D diagnose       # msb --debug doctor
-sbx --debug diagnose  # same debug form
-```
-
-`sbx diagnose --help` is local and provider-free. No other diagnose tokens are
-accepted: Docker output/upload options and Microsandbox repair options such as
-`--fix` and `-y` fail before any provider process or host mutation.
-
-LibreSBX global options placed before the first command—backend, network,
-ptrace, binds, CPU/memory/environment, template, save, dry-run, and help—take
-precedence and keep the entire invocation on the existing managed route. Only
-a leading `-D`/`--debug` may prefix a recognized provider command. Unknown or
-otherwise unrecognized commands remain managed workloads; provider control is
-never inferred from an unknown operand.
-
-Local, provider-free help through `sbx help COMMAND` and `sbx COMMAND --help`
-is available for every supported command without invoking `msb`. Docker create/clone state,
-templates/kits, ports, stored secrets, policy, reset, TUI, completion, account
-login, setup, and daemon behavior are deferred. Use LibreSBX environment
-templates or the Microsandbox CLI directly when they supply the required
-primitive.
-
-## Project configuration
-
-LibreSBX does not read configuration from the project checkout. Put reusable
-options in the host-owned config tree instead:
+To set defaults for every project, create:
 
 ```text
-${XDG_CONFIG_HOME:-$HOME/.config}/libresbx/config
-${XDG_CONFIG_HOME:-$HOME/.config}/libresbx/projects/<encoded-project>/config
+~/.config/libresbx/config
 ```
 
-The project directory name is one flat path-encoded string, so the config tree
-does not mirror deeply nested source paths. Command-line options override the
-project config, which overrides the global config.
+If you have set `XDG_CONFIG_HOME`, LibreSBX uses
+`$XDG_CONFIG_HOME/libresbx/config` instead.
+
+A configuration file contains one setting per line:
 
 ```text
-# config
+# Defaults for every project
 no-net
 cpus 4
 memory 8G
-bind /data/output
 ro-bind /data/reference
 env NODE_ENV=development
-template local-tools
+template dev
 ```
 
-Supported directives are `kvm`, `bwrap`, `no-net`, `ptrace`, `bind PATH`,
-`ro-bind PATH`, `cpus COUNT`, `memory SIZE`, `env NAME=VALUE`, and
-`template SELECTOR`. `--save` adds explicitly supplied command-line settings
-to the current project's host config without replacing settings you did not
-mention.
+Available settings:
 
-Repository-local `.libresbx` files are ignored. Do not put bearer tokens in
-config files: they are host-side files and are not projected into the sandbox.
-
-## Environment templates
-
-Templates customize the filesystem and base image of a KVM sandbox. They are
-plain, extensionless UTF-8 files. They do not apply to bubblewrap.
-
-### Where templates live
-
-A simple selector such as `local-tools` loads this user-global file:
-
-```text
-${XDG_CONFIG_HOME:-$HOME/.config}/libresbx/templates/local-tools
-```
-
-When `XDG_CONFIG_HOME` is unset or empty, that is
-`$HOME/.config/libresbx/templates/local-tools`.
-
-The global default template is:
-
-```text
-${XDG_CONFIG_HOME:-$HOME/.config}/libresbx/template
-```
-
-The per-project default template is:
-
-```text
-${XDG_CONFIG_HOME:-$HOME/.config}/libresbx/projects/<encoded-project>/template
-```
-
-LibreSBX applies the project default template, then the global default
-template, when neither `--template` nor a config file selects another template.
-Precedence is command line, then project config, then global config, then
-project default template, then global default template. If none exists,
-commands keep the ordinary no-template behavior.
-
-The supported selector forms are:
-
-| Selector | Location |
+| Setting | Purpose |
 |---|---|
-| `local-tools` | The user-global template directory above |
-| `./local-tools` | A file relative to the project directory |
-| `/absolute/path/local-tools` | That exact file |
+| `kvm` | Use a Microsandbox microVM |
+| `bwrap` | Use bubblewrap |
+| `no-net` | Block network access |
+| `ptrace` | Allow ptrace with bubblewrap |
+| `bind PATH` | Add a writable host path |
+| `ro-bind PATH` | Add a read-only bind or private microVM copy |
+| `cpus COUNT` | Set virtual CPUs |
+| `memory SIZE` | Set memory |
+| `env NAME=VALUE` | Set an environment value |
+| `template NAME` | Select a template from the next section |
 
-Template filenames must not have an extension. Other slash-containing relative
-paths and `..` are rejected.
+Project settings saved with `--save` override global settings. Command-line
+options override both.
 
-### Create and use a template
+Environment values are stored as plain text. Do not save bearer tokens or
+other secrets in configuration files.
 
-This example creates a small Git configuration beside the template and copies
-it into the guest:
+## Templates
+
+Templates prepare a Microsandbox before the requested command starts. They use
+a small Dockerfile-like syntax and can:
+
+- choose a pinned base image;
+- copy files or directories into the sandbox;
+- run setup commands;
+- define reusable command profiles.
+
+Templates apply only to Microsandbox mode.
+
+### Create your first template
+
+Create a template named `dev`:
 
 ```bash
-TEMPLATE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/libresbx/templates"
-mkdir -p "$TEMPLATE_DIR"
-printf '[user]\n  name = Sandbox User\n' > "$TEMPLATE_DIR/gitconfig.txt"
-printf 'COPY gitconfig.txt /root/.gitconfig\n' > "$TEMPLATE_DIR/dev"
-
-sbx --template dev --dry-run git config --list
-sbx --verbose --template dev git config --list
+mkdir -p ~/.config/libresbx/templates
+cat > ~/.config/libresbx/templates/dev <<'EOF'
+RUN corepack enable
+PROFILE npm-version ["npm", "--version"]
+PROFILE_ENV npm-version NO_UPDATE_NOTIFIER=1
+EOF
 ```
 
-To select it for every command in the current project, save it into the
-host-owned project config:
+Preview it before running anything:
+
+```bash
+sbx --template dev --dry-run true
+```
+
+Then use the template:
+
+```bash
+sbx --verbose --template dev codex
+sbx --template dev run npm-version
+```
+
+Save it as the default for the current project:
 
 ```bash
 sbx --template dev --save
-sbx git config --list
 ```
 
-Select a template with `--template SELECTOR`. The command-line value takes
-precedence over `template SELECTOR` in config, which takes precedence over the
-optional host-owned default template files.
+### Where templates live
 
-### Template format
-
-The complete, case-sensitive grammar is:
+Named templates live in:
 
 ```text
-# blank lines and comments are ignored
-FROM image@sha256:<64 hexadecimal digits>
-COPY source /absolute/guest/destination
-COPY "source with spaces" "/absolute/guest/path with spaces"
-RUN command | with "$shell" syntax # passed to /bin/sh -c
+~/.config/libresbx/templates/
+```
+
+If `XDG_CONFIG_HOME` is set, replace `~/.config` with its value. For example,
+`--template dev` selects `$XDG_CONFIG_HOME/libresbx/templates/dev`.
+
+You can also select a file explicitly:
+
+| Selector | Meaning |
+|---|---|
+| `dev` | The named template `dev` in the template directory |
+| `./dev` | A template file in the current project |
+| `/opt/libresbx/dev` | A template at an absolute path |
+
+Template names do not use filename extensions.
+
+The template directory contains templates only. Keep files used by `COPY`
+elsewhere and refer to them with an absolute path or a path beginning with
+`~/`.
+
+LibreSBX also supports default template files. A project default takes
+precedence over the global default. Use `--template NAME --save` instead of
+editing the project default path by hand. The complete location and precedence
+reference is in `man sbx`.
+
+### Template instructions
+
+Templates support five instructions:
+
+```text
+FROM image@sha256:<64-hex-digit-digest>
+COPY /absolute/host/path /absolute/guest/path
+RUN shell command
 PROFILE name ["executable", "fixed-argument"]
 PROFILE_ENV name KEY=value
 ```
 
-`FROM` is optional and may appear once. It replaces LibreSBX's default image
-for the selected sandbox and must contain a complete SHA-256 digest. Without
-it, LibreSBX uses its pinned Node 22 Bookworm image.
+Blank lines and lines beginning with `#` are ignored. Instruction names are
+case-sensitive.
 
-`COPY` is optional and repeatable. It accepts a regular file or directory and
-makes an initial private copy at an absolute guest path. Relative sources are
-resolved from the directory containing the template; sources beginning with
-`~/` use the invoking user's home directory. Sources may not contain symlinks
-or special files, and destinations may not overlap each other or a live mount.
+#### `FROM`
 
-`FROM`, `COPY`, and `PROFILE_ENV` arguments support shell-like quoting and
-backslash escaping. They do not perform shell command or variable expansion.
-
-`RUN` is optional and repeatable. It is the familiar Dockerfile-style shell
-form: after indentation and the separating whitespace are ignored, the exact
-nonempty remainder of the line—including quotes, pipes, `$`, inline `#`, and
-trailing whitespace—is passed to `/bin/sh -c`. Instructions run in order at
-the project working directory, after any Codex or Claude bootstrap, and must
-all succeed before the requested command starts.
-
-`PROFILE` defines a named fixed command as a nonempty JSON array of nonempty
-strings. Names match `[a-z][a-z0-9_-]*`. `PROFILE_ENV` adds one environment
-value to an already available profile; duplicate keys are rejected. The
-built-in profiles are `codex` and `claude`, and a template can replace either
-or add another profile:
+Selects the sandbox image. The image must include a complete SHA-256 digest:
 
 ```text
-PROFILE codex ["codex", "exec", "--dangerously-bypass-hook-trust"]
-PROFILE_ENV codex TOOLING_MODE=enabled
+FROM node@sha256:175215a1f306ed5df592434b99cc2019f70624373fe49cb659240a618a846aed
 ```
 
-Launch a profile with `sbx run PROFILE [args...]`. The profile's fixed argv is
-followed by unchanged user arguments, then the resolved executable goes
-through the same agent detection, authentication, bootstrap, terminal, and
-default agent-flag behavior as a direct command. Config `env` values override
-profile values, and explicit `--env` values override both.
-Profile environment applies only to profile launches. Dry-run shows every
-profile environment name as `NAME=<redacted>` and never prints its value.
+`FROM` is optional and may appear once. Omit it to use LibreSBX's default
+image.
 
-The exact first command token `run` is reserved for profile dispatch. To run a
-program literally named `run`, provide a path such as
-`sbx /usr/local/bin/run args`. Built-in profiles work with either backend like
-their direct equivalents; template-defined profiles require their explicit
-KVM-only template.
+#### `COPY`
 
-### Persistence and safety
+Copies a file or directory into the sandbox:
 
-A copied source is mutable inside the guest and persists when LibreSBX
-reconnects to that sandbox. It is not refreshed on reconnect. Changing the
-template or a copied source selects a different sandbox; use `--dry-run` to
-inspect the resolved file, image, copies, preparation commands, effective
-profile registry, selected profile, final argv, and create command before
-launching. Dry-run does not create a guest or execute `RUN`.
+```text
+COPY ~/projects/shared/settings.json /workspace/settings.json
+COPY "/home/alice/reference data" "/opt/reference data"
+```
 
-For a template with `RUN`, LibreSBX writes one digest-keyed readiness marker
-only after all instructions succeed. A ready reconnect skips them. If an
-existing managed guest has no valid marker, LibreSBX warns that all
-guest-private state will be lost, freshly inspects its managed and exact
-identity labels, then removes and recreates it. Unsafe or malformed inspection
-data fails closed and requires manual cleanup. A failed instruction prevents
-later instructions and the workload and uses the same guarded cleanup. The
-provider does not offer atomic inspect-and-remove, so a concurrent name change
-between those adjacent operations remains a residual race.
-After verifying ownership, manual cleanup uses
-`msb rm --force --quiet <sandbox-name>` because prepared guests are running.
+The source must be an absolute host path or begin with `~/`. The destination
+must be absolute inside the sandbox. Symlinks and overlapping destinations are
+rejected.
 
-Templates are trusted host configuration. A template can select the guest
-image, disclose every declared source, and execute arbitrary shell commands
-with public network access, the live writable project, and any projected agent
-authentication available to that sandbox. Review it and keep template sources stable
-while the sandbox is being created. Host executables also need to match
-the selected image's CPU and userspace ABI; LibreSBX does not bundle their
-shared-library dependencies.
+The copy is made when a sandbox is first prepared. It is not refreshed when
+LibreSBX reconnects to that sandbox. Changing the template or copied source
+selects a new sandbox.
 
-An empty or comment-only template is valid. It keeps the default image and
-adds no copies, while remaining a distinct selected template.
+#### `RUN`
+
+Runs a shell command while preparing a new sandbox:
+
+```text
+RUN apt-get update && apt-get install -y ripgrep
+RUN printf '%s\n' "setup complete"
+```
+
+Everything after `RUN` is passed to `/bin/sh -c`. Commands run in order and
+must all succeed before the requested workload starts. Completed setup is
+reused when LibreSBX reconnects to the same sandbox.
+
+#### `PROFILE`
+
+Defines a reusable command. The command is a JSON array:
+
+```text
+PROFILE npm-version ["npm", "--version"]
+```
+
+Run it with:
+
+```bash
+sbx --template dev run npm-version
+```
+
+Profile names use lowercase letters, numbers, `_`, and `-`, and must start with
+a letter. A template may add profiles or replace the built-in `codex` and
+`claude` profiles.
+
+#### `PROFILE_ENV`
+
+Adds an environment value to a profile:
+
+```text
+PROFILE_ENV npm-version NO_UPDATE_NOTIFIER=1
+```
+
+For a custom profile, put `PROFILE_ENV` after its `PROFILE` instruction.
+
+### Quoting and safety
+
+`FROM`, `COPY`, and `PROFILE_ENV` support shell-like quoting for spaces, but do
+not expand shell commands or variables. `PROFILE` uses JSON. `RUN` uses shell
+syntax.
+
+Templates are trusted configuration. `COPY` can disclose host files, and `RUN`
+can execute arbitrary commands with the writable project, available network,
+and credentials exposed to that sandbox. Review a template before using it.
+
+## Docker Sandbox-style commands
+
+LibreSBX supports a practical subset of Docker Sandbox commands without
+requiring Docker:
+
+| Command | Purpose |
+|---|---|
+| `sbx run ...` | Run an agent profile or arbitrary command |
+| `sbx ls` | List sandboxes |
+| `sbx exec ...` | Execute a command in a sandbox |
+| `sbx stop ...` | Stop sandboxes |
+| `sbx rm --force ...` | Remove sandboxes |
+| `sbx cp ...` | Copy between the host and a sandbox |
+| `sbx version` | Show version information |
+| `sbx diagnose` | Check local prerequisites |
+
+Examples:
+
+```bash
+sbx run codex ./project -- --model gpt-5
+sbx run -- python3 -m pytest -q
+sbx ls --json
+sbx exec -it -e TERM -w /workspace devbox -- bash
+sbx stop devbox
+sbx rm --force devbox
+sbx cp ./report.txt devbox:/workspace/report.txt
+```
+
+For `run`, write a relative workspace as `./project`, not `project`. Arguments
+after `--` are passed unchanged. Run `sbx help COMMAND` for each command's
+supported options.
+
+This is not full Docker compatibility. Features that require Docker-specific
+state or services are not emulated.
 
 ## Files, credentials, and persistence
 
-The project directory and every `--bind` path are live read-write host mounts.
-In KVM mode, each `--ro-bind` is instead an initial private copy at the same
-path. Guest changes to a private copy do not reach the host, but the copy is
-mutable and persists in the VM.
+The project directory and every `--bind` path are live writable host mounts.
+Sandbox code can modify project files, ignored files, build configuration, and
+hooks under `.git/hooks`.
 
-Codex and Claude each use a separate persistent VM. When the matching
-`OPENAI_API_KEY` or `ANTHROPIC_API_KEY` is present, Microsandbox substitutes it
-only for verified TLS requests to the provider. Otherwise, if a matching host
-login file exists, LibreSBX mounts it into that agent's VM so subscription login
-and token rotation continue to work. That login file contains a bearer
-credential that code in the VM can read and modify; revoke it after a suspected
-compromise.
+In Microsandbox mode, `--ro-bind` and template `COPY` create private copies.
+Changes to those copies do not reach the source, but the copies persist in the
+sandbox.
 
-Inspect or remove persistent VMs with Microsandbox:
+Codex and Claude use separate persistent sandboxes. When an API key is not
+provided, LibreSBX may mount the agent's existing login file so subscription
+authentication continues to work. Code inside that agent sandbox can read and
+modify the mounted credential. Revoke it after a suspected compromise.
 
-```bash
-msb ls
-msb rm --force --quiet sbx-<project>-<digest>
-```
-
-Removing a VM discards its guest state but cannot undo writes already made
-through live host mounts.
+Removing a sandbox discards its private state but cannot undo writes already
+made through live mounts.
 
 ## Development
 

@@ -160,26 +160,28 @@ def test_retained_help_characterizes_only_surviving_interface():
     result = run_sandbox(["--help"])
     assert result.returncode == 0
     for retained_text in (
-        "Usage: libresbx [OPTIONS] <command> [args...]",
-        "sbx [OPTIONS] <command> [args...]",
+        "Usage: sbx [OPTIONS] COMMAND [ARG...]",
+        "Commands:",
+        "Options:",
         "--no-net",
-        "--ptrace, --no-ptrace",
+        "--ptrace",
         "--bind PATH",
         "--ro-bind PATH",
         "--save",
         "--dry-run",
-        "Project configuration:",
+        "Global configuration: ~/.config/libresbx/config",
+        "See 'man sbx'",
     ):
         assert retained_text in result.stdout
 
 
-def test_live_help_prioritizes_actionable_safety_and_template_discovery():
+def test_live_help_prioritizes_safety_and_points_to_full_reference():
     result = run_sandbox(["--help"])
 
     assert result.returncode == 0
-    assert "The current directory is writable inside the sandbox." in result.stdout
-    assert "$HOME/.config/libresbx/templates/dev" in result.stdout
-    assert "COPY gitconfig.txt /root/.gitconfig" in result.stdout
-    assert "claude with this project session writable" in result.stdout
+    assert "The project directory is writable" in result.stdout
+    assert "network is allowed unless --no-net is set" in result.stdout
+    assert "README.md for configuration and template formats" in result.stdout
+    assert "sbx run codex ./project -- --continue" in result.stdout
     assert "<encoded-cwd>" not in result.stdout
     assert "Shared config" not in result.stdout

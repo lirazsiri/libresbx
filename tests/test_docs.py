@@ -11,114 +11,141 @@ from libresbx.cli import HELP_TEXT
 from libresbx.sbx_compat import help_text as compatibility_help_text
 
 
-def test_man_page_renders_usage_and_template_quick_start():
+def test_man_page_renders_user_configuration_template_format_and_examples():
     renderer = shutil.which("groff")
     if renderer is None:
         pytest.skip("manual rendering unavailable: groff is not installed")
     manual = Path(__file__).parents[1] / "sbx.1"
 
-    rendered = subprocess.run(
+    result = subprocess.run(
         [renderer, "-man", "-Tutf8", str(manual)],
         check=True,
         capture_output=True,
         text=True,
-    ).stdout
+    )
+    assert result.stderr == ""
+    rendered = result.stdout
     rendered = re.sub(r"\x1b\[[0-9;]*m", "", rendered)
     prose = " ".join(rendered.split())
 
-    assert "without acquiring resources" in prose
-    assert "command is run" in prose
-    assert "Microsandbox v0.6.6" in prose
-    assert "msb doctor" in prose
-    assert "initial private copy" in prose
-    assert "live read-write host mounts" in prose
-    assert "host-owned config files are not projected" in prose
-    assert "--template SELECTOR" in prose
-    assert "template SELECTOR" in prose
-    assert "${XDG_CONFIG_HOME:-$HOME/.config}/libresbx/templates/dev" in prose
-    assert "global default template" in prose
-    assert "COPY gitconfig.txt /root/.gitconfig" in prose
-    assert "sbx --template dev --dry-run git config --list" in prose
-    assert "case-sensitive" in prose
-    assert "trusted host configuration" in prose
-    assert "RUN command" in prose
-    assert "--verbose" in prose
-    assert "COPY and RUN progress" in prose
+    assert "COMMANDS" in prose
+    assert "COMMAND MODEL" in prose
+    assert "sbx codex = sbx run codex" in prose
+    assert "built-in run profiles, not additional top-level commands" in prose
+    assert "SANDBOX REUSE" in prose
+    assert "Changing one of those settings selects a fresh sandbox" in prose
+    assert "CONFIGURATION" in prose
+    assert "Configuration format" in prose
+    assert "~/.config/libresbx/config" in prose
+    assert "prints the file it updated" in prose
+    assert "bwrap no-net ptrace bind PATH ro-bind PATH" in prose
+    assert "TEMPLATES" in prose
+    assert "small Dockerfile-like syntax" in prose
+    assert "~/.config/libresbx/templates/" in prose
+    assert "Every file in this directory is a template" in prose
+    assert "complete instruction set" in prose
+    assert "FROM image@sha256:<64-hex-digit-digest>" in prose
+    assert "COPY /absolute/host/path /absolute/guest/path" in prose
     assert "PROFILE name" in prose
-    assert "sbx run PROFILE" in prose
-    assert "guest-private-state loss warning" in prose
-    assert "msb rm --force --quiet" in prose
-    assert "<redacted>" in prose
+    assert "PROFILE_ENV name KEY=value" in prose
+    assert "shell-like quoting and backslash" in prose
+    assert "do not perform shell or variable expansion" in prose
+    assert "source must be an absolute host path" in prose
+    assert "source beginning with ~/ is resolved" in prose
+    assert "COPY ~/projects/shared/settings.json /workspace/settings.json" in prose
+    assert "sbx --template dev --dry-run true" in prose
+    assert "sbx --template dev run npm-version" in prose
+    assert "Templates are trusted host configuration" in prose
+    assert "EXAMPLES" in prose
+    assert "sbx --cpus 4 --memory 8G --no-net --save" in prose
+    assert "sbx exec -it devbox -- bash" in prose
     assert "not full Docker compatibility" in prose
-    assert "./project instead of project" in prose
-    assert "effective project cwd" in prose
-    assert "host-owned project configuration" in prose
-    assert "identity under" in prose
-    assert "Repository-local .libresbx remains ignored" in prose
-    assert "not Docker output schemas" in prose
-    assert "sbx --debug diagnose" in prose
-    assert "Unknown operands remain managed workloads" in prose
-    assert "create and clone state" in prose
+
+
+def test_man_page_does_not_restore_checkout_configuration_or_runtime_plumbing():
+    manual = (Path(__file__).parents[1] / "sbx.1").read_text()
+
+    for stale_claim in (
+        "Amend .libresbx",
+        "Project .libresbx supports",
+        "configuration contents are hidden",
+        "read-only empty file",
+        "@openai/codex@",
+        "@anthropic-ai/claude-code@",
+        "semantic digest",
+        "inspect-and-remove",
+        "readiness marker",
+        "relative sources are resolved",
+        "projects/<encoded-project>",
+        "UTF-8",
+    ):
+        assert stale_claim not in manual
 
 
 def test_public_docs_commit_to_an_off_the_shelf_open_source_runtime():
     root = Path(__file__).parents[1]
     public_docs = (root / "README.md").read_text() + (root / "sbx.1").read_text()
+    public_prose = " ".join(public_docs.split())
 
     assert "github.com/superradcompany/microsandbox" in public_docs
-    assert "does not construct a" in public_docs
-    assert "No daemon, Docker account" in public_docs
-    assert "not full Docker compatibility" in public_docs
-    assert "translation-only" in public_docs
+    assert "not full Docker compatibility" in public_prose
     for abandoned_design in ("docker-sbx", "Kata Containers"):
         assert abandoned_design not in public_docs
 
 
-def test_compatibility_contract_is_discoverable_on_every_public_surface():
+def test_compatibility_contract_is_discoverable_without_bloating_top_level_help():
     root = Path(__file__).parents[1]
     readme = (root / "README.md").read_text()
     manual = (root / "sbx.1").read_text()
 
     shared_plain_contract = (
+        "LibreSBX",
+        "convenience alias",
         "not full Docker compatibility",
         "./project",
-        ".libresbx",
-        "host-owned project configuration",
-        "default-template identity",
-        "effective",
-        "--interactive",
-        "--tty",
-        "--workdir",
-        "--user",
-        "NAME=VALUE",
         "--force",
-        "NAME:/absolute/path",
         "Microsandbox",
         "diagnose",
-        "provider-free help",
-        "Unknown",
-        "managed",
-        "deferred",
+        "sbx help COMMAND",
+        "Features that require Docker-specific state",
     )
-    for document in (HELP_TEXT, readme):
-        document = " ".join(document.split())
-        for phrase in shared_plain_contract:
-            assert phrase.casefold() in document.casefold(), phrase
+    readme_prose = " ".join(readme.split())
+    for phrase in shared_plain_contract:
+        assert phrase.casefold() in readme_prose.casefold(), phrase
+
+    compact_help = " ".join(HELP_TEXT.split())
+    for phrase in (
+        "Commands:",
+        "Options:",
+        "run",
+        "ls",
+        "exec",
+        "stop",
+        "rm",
+        "cp",
+        "version",
+        "diagnose",
+        "not full Docker compatibility",
+        "Any other first word is a workload",
+        "sbx codex' and 'sbx claude' are shortcuts",
+        "sbx help COMMAND",
+        "man sbx",
+    ):
+        assert phrase.casefold() in compact_help.casefold(), phrase
+    assert len(HELP_TEXT.splitlines()) <= 50
 
     manual_contract = (
         "not full Docker compatibility",
         "./project",
-        "effective project cwd",
-        "host-owned project configuration",
-        "default-template identity",
+        "becomes the project directory",
         "NAME=VALUE",
         "NAME:/absolute/path",
-        "existing Microsandbox authority",
-        "Unknown operands remain managed",
-        "output/upload flags",
-        "\\-\\-fix",
-        "\\-y",
-        "create and clone state",
+        "treats the whole line as a workload to run",
+        "built-in run profiles, not additional top-level commands",
+        "Changing one of those settings selects a fresh sandbox",
+        "Configuration format",
+        "Template format",
+        "Working example",
     )
     manual_prose = " ".join(manual.split())
     for phrase in manual_contract:
@@ -133,49 +160,46 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
     root = Path(__file__).parents[1]
     help_text = " ".join(HELP_TEXT.split())
     run_help = " ".join(compatibility_help_text("run").split())
+    exec_help = " ".join(compatibility_help_text("exec").split())
+    rm_help = " ".join(compatibility_help_text("rm").split())
+    diagnose_help = " ".join(compatibility_help_text("diagnose").split())
     readme = " ".join((root / "README.md").read_text().split())
     manual = " ".join((root / "sbx.1").read_text().split())
 
-    assert "post-run cpu/memory options must use the split" in help_text.casefold()
-    assert "With no WORKSPACE, the invocation cwd remains effective" in help_text
-    assert "host-owned project configuration/default-template identity" in help_text
-    assert "repository-local .libresbx remains ignored" in help_text.casefold()
-    assert "host-owned project configuration/default-template identity" in run_help
-    assert "repository-local .libresbx remains ignored" in run_help.casefold()
-    assert "an unset name fails locally" in help_text
-    assert "-t, -it, and -ti" in help_text
-    assert "Force may appear among the names" in help_text
-    assert "semantic" in help_text.casefold()
-    assert "LibreSBX global options before the command" in help_text
-    assert "repair flags (--fix/-y)" in help_text
+    assert help_text.startswith("Usage: sbx [OPTIONS] COMMAND")
+    assert "Commands:" in help_text
+    assert "Options:" in help_text
+    assert "Run an agent or command in a sandbox" in run_help
+    assert "Use ./project instead of project" in run_help
+    assert "Arguments after -- are passed unchanged" in run_help
+    assert "-m, --memory SIZE" in run_help
+    assert "copy NAME from the host" in exec_help
+    assert "Short flags -it and -ti may be combined" in exec_help
+    assert "Required; may appear before or after names" in rm_help
+    assert "Check local sandbox prerequisites" in diagnose_help
+    assert "This command is read-only" in diagnose_help
 
     for phrase in (
-        "Attached forms",
-        "Bare tokens",
-        "outer invocation directory",
-        "host-owned project configuration and default-template identity",
-        "Repository-local `.libresbx` remains ignored",
-        "fails locally if it is malformed or unset",
-        "force may appear before, between, or after names",
-        "Exactly one endpoint",
-        "existing Microsandbox authority",
-        "output/upload options",
-        "unrecognized commands remain managed workloads",
+        "sbx run codex ./project -- --model gpt-5",
+        "Arguments after `--` are passed unchanged",
+        "sbx exec -it",
+        "sbx rm --force",
+        "sbx cp ./report.txt",
+        "Run `sbx help COMMAND`",
+        "not full Docker compatibility",
     ):
         assert phrase.casefold() in readme.casefold(), phrase
 
     for phrase in (
-        "Attached forms",
-        "Bare relative tokens",
-        "outer invocation directory",
-        "host-owned project configuration and default-template identity",
-        "Repository-local",
-        "malformed or unset",
-        "before, between, or after names",
-        "exactly one sandbox endpoint",
-        "existing Microsandbox authority",
-        "output/upload flags",
-        "global option before the first operand",
+        "CPU and memory options must appear after",
+        "Arguments after",
+        "Use",
+        "instead of a bare",
+        "selected workspace becomes the project directory",
+        "bare environment name copied from the host",
+        "short flags may be combined",
+        "required and may appear before or after names",
+        "exactly one endpoint must be inside a sandbox",
     ):
         assert phrase.casefold() in manual.casefold(), phrase
 
@@ -185,70 +209,83 @@ def test_template_option_and_directive_do_not_drift_between_public_surfaces():
     readme = (root / "README.md").read_text()
     manual = (root / "sbx.1").read_text()
 
-    for spelling in ("--template SELECTOR", "template SELECTOR"):
-        assert spelling in HELP_TEXT
-        assert spelling in readme
-    assert '.BI \\-\\-template " SELECTOR"' in manual
+    assert "--template SELECTOR" in HELP_TEXT
+    assert "--template NAME" in readme
+    assert "template NAME" in readme
+    assert '.BI \\--template " SELECTOR"' in manual
     assert '.BI template " SELECTOR"' in manual
 
 
 def test_template_discovery_and_quick_start_stay_aligned_on_public_surfaces():
     root = Path(__file__).parents[1]
-    public_docs = (
-        HELP_TEXT,
-        (root / "README.md").read_text(),
-    )
+    readme = (root / "README.md").read_text()
     shared_contract = (
-        "extensionless",
+        "do not use filename extensions",
         "XDG_CONFIG_HOME",
-        "HOME/.config/libresbx/templates",
+        "~/.config/libresbx/templates",
         "COPY",
         "RUN",
         "PROFILE",
         "PROFILE_ENV",
         "template dev",
         "--template dev --dry-run",
-        "projects/",
         "default",
     )
-    for document in public_docs:
-        for phrase in shared_contract:
-            assert phrase.casefold() in document.casefold()
+    for phrase in shared_contract:
+        assert phrase.casefold() in readme.casefold()
+
+    assert "--template SELECTOR" in HELP_TEXT
+    assert "See 'man sbx' or README.md" in HELP_TEXT
 
     manual = (root / "sbx.1").read_text()
-    assert "HOME/.config/libresbx/templates/dev" in manual
-    assert "COPY gitconfig.txt /root/.gitconfig" in manual
-    assert "sbx \\-\\-template dev \\-\\-dry\\-run" in manual
-    assert "\\-\\-verbose" in manual
+    assert "~/.config/libresbx/templates/" in manual
+    assert "COPY ~/projects/shared/settings.json /workspace/settings.json" in manual
+    assert "Relative sources are resolved" not in manual
+    assert "sbx \\--template dev \\--dry\\-run" in manual
+    assert "\\--verbose" in manual
+
+
+def test_readme_uses_plain_user_paths_and_separates_configuration_from_templates():
+    readme = (Path(__file__).parents[1] / "README.md").read_text()
+
+    assert "The installed `sbx` command is a convenience alias" in readme
+    assert re.search(r"\bSBX\b", readme) is None
+    assert "~/.config/libresbx/config" in readme
+    assert "If you have set `XDG_CONFIG_HOME`" in readme
+    assert "${XDG_CONFIG_HOME:-$HOME/.config}" not in readme
+    assert ".libresbx" not in readme
+    assert "UTF-8" not in readme
+    assert readme.index("## Configuration") < readme.index("## Templates")
+    configuration = readme.split("## Configuration", 1)[1].split("## Templates", 1)[0]
+    assert "templates/" not in configuration
+    assert "encoded-project" not in configuration
 
 
 def test_readme_contains_the_complete_template_reference():
     root = Path(__file__).parents[1]
     readme = (root / "README.md").read_text()
+    readme_prose = " ".join(readme.split())
     full_contract = (
+        "Dockerfile-like",
         "case-sensitive",
         "FROM",
         "COPY",
         "RUN",
         "PROFILE",
         "PROFILE_ENV",
-        "sbx run PROFILE",
-        "built-in profiles",
-        "unchanged user arguments",
-        "guest-private state will be lost",
-        "fails closed",
-        "msb rm --force --quiet",
-        "<redacted>",
-        "empty or comment-only",
+        "sbx --template dev run npm-version",
+        "built-in `codex` and `claude` profiles",
         "default image",
-        "trusted host configuration",
-        "sources stable",
-        "userspace ABI",
-        "shell command or variable expansion",
-        "not refreshed on reconnect",
+        "trusted configuration",
+        "do not expand shell commands or variables",
+        "not refreshed when LibreSBX reconnects",
+        "Everything after `RUN` is passed to `/bin/sh -c`",
+        "For a custom profile, put `PROFILE_ENV` after",
+        "source must be an absolute host path or begin with `~/`",
+        "template directory contains templates only",
     )
     for phrase in full_contract:
-        assert phrase.casefold() in readme.casefold()
+        assert phrase.casefold() in readme_prose.casefold()
 
     template_section = readme.split("## Environment templates", 1)[-1]
     unsupported_claims = (
@@ -261,6 +298,29 @@ def test_readme_contains_the_complete_template_reference():
         assert claim not in template_section
 
 
+def test_public_docs_explain_implicit_run_and_configuration_specific_reuse():
+    root = Path(__file__).parents[1]
+    readme = (root / "README.md").read_text()
+    manual = (root / "sbx.1").read_text()
+    help_text = HELP_TEXT
+
+    for document in (readme, manual, help_text):
+        assert "sbx codex" in document
+        assert "sbx run codex" in document
+        assert "sbx claude" in document
+        assert "sbx run claude" in document
+
+    assert "built-in run profiles, not additional top-level" in readme
+    assert "Changing one of those settings selects a fresh sandbox" in readme
+    assert "With those settings unchanged, changing an ordinary command" in " ".join(
+        readme.split()
+    )
+
+    readme_template = readme.split("## Templates", 1)[1]
+    assert "gitconfig" not in readme_template.casefold()
+    assert "relative source" not in readme_template.casefold()
+
+
 def test_readme_omits_runtime_plumbing_from_the_user_guide():
     readme = (Path(__file__).parents[1] / "README.md").read_text()
 
@@ -271,6 +331,10 @@ def test_readme_omits_runtime_plumbing_from_the_user_guide():
         "@openai/codex@",
         "@anthropic-ai/claude-code@",
         "Default bwrap mounts",
+        "readiness marker",
+        "inspect-and-remove",
+        "encoded-project",
+        "semantic digest",
     ):
         assert implementation_detail not in readme
 

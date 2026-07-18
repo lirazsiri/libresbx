@@ -56,90 +56,37 @@ from .sbx_compat import (
 
 
 HELP_TEXT = """\
-Usage: libresbx [OPTIONS] <command> [args...]
-       sbx [OPTIONS] <command> [args...]
-       sbx [OPTIONS] run PROFILE [args...]
+Usage: sbx [OPTIONS] COMMAND [ARG...]
+       libresbx [OPTIONS] COMMAND [ARG...]
 
-LibreSBX runs a command in a Microsandbox microVM (the default) or bubblewrap
-(--no-kvm).
+Run coding agents and commands in Microsandbox microVMs, or use bubblewrap
+with --no-kvm.
+The project directory is writable; network is allowed unless --no-net is set.
 
-The current directory is writable inside the sandbox. Public network access is
-allowed by default; --no-net denies it.
-
+""" + TOP_LEVEL_HELP + """
 Options:
-  --no-kvm          Use bubblewrap instead of the default KVM backend
-  --no-net           Block network access
-  --ptrace, --no-ptrace
-                     Allow/deny ptrace (default: denied)
-  --bind PATH        Bind-mount PATH read-write inside the sandbox
-  --ro-bind PATH     Bind read-only in bwrap; privately copy in KVM mode
-  --cpus COUNT       KVM virtual CPU count (agents default to all host CPUs)
-  --memory SIZE      KVM memory (agents default to 50% of host, capped at 32G)
-  --env NAME=VALUE   Forward one environment variable in KVM mode
-  --template SELECTOR
-                     Apply an environment template in KVM mode
-  -v, --verbose      Show template COPY/RUN progress while preparing KVM guests
-  --save             Amend the host-owned project config with current flags and exit
-  --dry-run          Preview the selected backend without acquiring resources
-  --help, -h         Show this help
-
-Project configuration:
-  Configuration lives under ${XDG_CONFIG_HOME:-$HOME/.config}/libresbx.
-  The global config file is "config"; each project gets one flat encoded
-  directory under "projects/" containing its own "config" and "template".
-  Config files supply defaults, one per line:
-    bwrap           Use bubblewrap instead of the default KVM backend
-    no-net           Block network access
-    ptrace           Allow ptrace in bwrap mode
-    bind PATH        Bind-mount PATH read-write
-    ro-bind PATH     Bind read-only or privately copy in KVM mode
-    cpus COUNT       Set KVM virtual CPUs
-    memory SIZE      Set KVM memory
-    env NAME=VALUE   Forward one KVM environment value
-    template SELECTOR
-                     Apply an environment template in KVM mode
-  Blank lines and lines starting with # are ignored. CLI flags
-  (including --no-* variants) always override the config file.
-  Repository-local .libresbx files are ignored.
-
-Environment templates (KVM only):
-  A named template such as "dev" is an extensionless file at:
-    ${XDG_CONFIG_HOME:-$HOME/.config}/libresbx/templates/dev
-  If XDG_CONFIG_HOME is unset, this is $HOME/.config/libresbx/templates/dev.
-  A file named "template" at the config root applies automatically in KVM mode
-  when neither the command line nor config selects another template. The
-  project's encoded "template" file overrides the global one.
-  A selector may also be ./FILE relative to the project or an absolute path.
-  Template files accept optional FROM image@sha256:... and repeated
-  COPY source /absolute/guest/destination and shell-form RUN instructions.
-  PROFILE name ["executable", "fixed-flag"] defines a named command and
-  PROFILE_ENV name KEY=value adds its environment. Values are redacted.
-  Built-in profiles are "codex" and "claude". The exact first token "run" is
-  reserved; use an absolute path such as /usr/local/bin/run to execute it.
-  RUN executes only while preparing a fresh guest. An invalid readiness marker
-  warns that guest-private state will be lost before guarded recreation.
-  Templates are trusted: RUN can access the network, writable project, and
-  projected agent authentication available inside the guest.
-
-  Example:
-    TEMPLATE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/libresbx/templates"
-    mkdir -p "$TEMPLATE_DIR"
-    printf '[user]\\n  name = Sandbox User\\n' > "$TEMPLATE_DIR/gitconfig.txt"
-    printf 'COPY gitconfig.txt /root/.gitconfig\\n' > "$TEMPLATE_DIR/dev"
-    sbx --template dev --dry-run git config --list
-    sbx --template dev --save       # make it the project default
-
-  See the Environment templates section in README.md for the full format.
+  --no-kvm             Use bubblewrap instead of Microsandbox
+  --no-net             Block network access
+  --ptrace              Allow ptrace (default: denied)
+  --bind PATH           Bind PATH read-write
+  --ro-bind PATH        Bind or copy PATH read-only
+  --cpus COUNT          Set virtual CPUs
+  --memory SIZE         Set memory
+  --env NAME=VALUE      Forward an environment variable
+  --template SELECTOR   Apply an environment template
+  -v, --verbose         Show template preparation progress
+  --save                Save options to the host-owned project config
+  --dry-run             Preview without acquiring resources
+  -h, --help            Show this help
 
 Examples:
-  sbx codex                       # persistent hardware-isolated agent VM
-  sbx run codex --model gpt-5     # built-in profile plus unchanged user args
-  sbx claude                      # persistent hardware-isolated agent VM
-  sbx --no-kvm python3 script.py  # bubblewrap isolation
-  sbx --no-kvm claude             # claude with this project session writable
-  sbx --no-kvm --no-net command   # bubblewrap with no network
+  sbx codex                       Shortcut for: sbx run codex
+  sbx run codex ./project -- --continue
+  sbx exec -it NAME sh
 
-""" + TOP_LEVEL_HELP
+Global configuration: ~/.config/libresbx/config
+See 'man sbx' or README.md for configuration and template formats.
+"""
 
 
 # Inexpensive compatibility aliases retained for callers of the old module.

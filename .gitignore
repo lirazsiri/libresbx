@@ -20,3 +20,9 @@ __pycache__/
 # Research (not for distribution)
 research/
 .venv/
+.genie/genie.db
+.genie/genie.db-wal
+.genie/genie.db-shm
+.genie/launch/
+.warp
+.mcp.json

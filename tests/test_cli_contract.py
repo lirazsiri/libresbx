@@ -359,9 +359,10 @@ def test_run_workspace_drives_kvm_template_projection_identity_and_session(
     binary = _executable(home / ".local" / "bin" / "msb")
     outer.mkdir()
     project.mkdir()
-    (project / "asset").write_text("workspace asset")
+    asset = project / "asset"
+    asset.write_text("workspace asset")
     (project / "environment").write_text(
-        "COPY asset /opt/workspace-asset\n"
+        f'COPY "{asset}" /opt/workspace-asset\n'
         'PROFILE codex ["codex", "--workspace-profile"]\n'
     )
     store = ConfigStore(str(project), home=str(home))

@@ -80,64 +80,88 @@ CompatibilityRequest = ManagedRequest | ProviderRequest | HelpRequest
 
 
 TOP_LEVEL_HELP = """\
-Docker Sandbox-style compatibility (translation-only; no Docker runtime):
-  sbx run [--cpus N] [-m SIZE|--memory SIZE] claude|codex [WORKSPACE] [-- ARGS...]
-  sbx run [--cpus N] [-m SIZE|--memory SIZE] -- COMMAND [ARG...]
-  sbx ls [--json] [-q|--quiet]
-  sbx exec [-i|-t|-it] [-e ENV] [-w DIR] [-u USER] NAME [--] COMMAND [ARG...]
-  sbx stop NAME [NAME...]
-  sbx rm (-f|--force) NAME [NAME...]       Force may appear among the names
-  sbx cp LOCAL NAME:/absolute/path         Either direction; one remote end
-  sbx version
+Commands:
+  run       Run a managed profile or command
+  ls        List sandboxes
+  exec      Run a command in a sandbox
+  stop      Stop one or more sandboxes
+  rm        Force-remove one or more sandboxes
+  cp        Copy between the host and a sandbox
+  version   Show version information
+  diagnose  Check sandbox prerequisites
+  help      Show help for a command
 
-Run is managed by LibreSBX. Post-run CPU/memory options must use the split
-forms shown above and precede the profile or --. WORKSPACE is recognized only
-as ., .., ./..., ../..., or an absolute path to an existing directory; use
-./project instead of Docker's bare project spelling. It becomes the effective
-project cwd and selects its host-owned project configuration/default-template
-identity under ${XDG_CONFIG_HOME:-$HOME/.config}/libresbx. Repository-local
-.libresbx remains ignored. It also drives relative template paths and sources,
-mounts, identity, and execution. With no WORKSPACE, the invocation cwd remains
-effective. Tokens after -- are unchanged.
+Any other first word is a workload, so 'sbx python3 script.py' is an implicit
+'sbx run -- python3 script.py'. 'sbx codex' and 'sbx claude' are shortcuts for
+'sbx run codex' and 'sbx run claude'.
 
-Exec ENV is NAME=VALUE or a NAME resolved from the host (an unset name fails
-locally). With neither -i nor -t it is non-TTY; -i streams; -t, -it, and -ti
-allocate a TTY. Long aliases are --interactive, --tty, --env, --workdir, and
---user. List and provider-command output uses Microsandbox semantics and schema,
-not Docker output schemas.
-
-Lifecycle resource names may target any Microsandbox resource permitted by the
-caller; they are not limited to sandboxes created or managed by LibreSBX.
-
-LibreSBX/Microsandbox provider health:
-  sbx diagnose                    Read-only alias for 'msb doctor'
-  sbx -D diagnose | --debug diagnose Alias for 'msb --debug doctor'
-
-Use 'sbx help COMMAND' or 'sbx COMMAND --help' for local, provider-free help.
-LibreSBX global options before the command keep the whole invocation managed;
-only leading -D/--debug prefixes compatibility provider commands. Unknown or
-otherwise unrecognized commands remain managed workloads. Diagnose accepts no
-other tokens: its output/upload and repair flags (--fix/-y) are rejected locally.
-
-This is a named subset, not full Docker compatibility. Only direct Microsandbox
-operations are translated. Create/clone state, Docker templates/kits, ports,
-secrets, policy, reset, TUI, completion, login, setup, and daemon features are
-deferred; use LibreSBX templates or the Microsandbox CLI where applicable.
+Lifecycle commands operate on sandboxes; no Docker runtime is used. This is
+not full Docker compatibility.
+Run 'sbx help COMMAND' for syntax.
 """
 
-_LIFECYCLE_AUTHORITY = (
-    "Lifecycle resource names may target any Microsandbox resource permitted "
-    "by the caller; they are not limited to LibreSBX-managed resources.\n"
-)
 _COMMAND_HELP = {
-    "run": "Usage: sbx run [--cpus N] [-m SIZE|--memory SIZE] claude|codex [WORKSPACE] [-- ARGS...]\n       sbx run [--cpus N] [-m SIZE|--memory SIZE] -- COMMAND [ARG...]\nCPU/memory options are post-run split forms and precede the profile or --.\nWORKSPACE must be ., .., ./..., ../..., or absolute and an existing directory;\nuse ./project instead of a bare project token. It becomes the effective cwd and\nselects its host-owned project configuration/default-template identity under\n${XDG_CONFIG_HOME:-$HOME/.config}/libresbx; repository-local .libresbx remains\nignored. It also drives relative template paths and sources, mounts, identity,\nand execution. Omission keeps the launch cwd. Tokens after -- are passed unchanged.\n",
-    "ls": "Usage: sbx ls [--json] [-q|--quiet]\nTranslates to 'msb list'; output uses the Microsandbox schema.\n" + _LIFECYCLE_AUTHORITY,
-    "exec": "Usage: sbx exec [-i|--interactive] [-t|--tty] [-e ENV|--env ENV] [-w DIR|--workdir DIR] [-u USER|--user USER] NAME [--] COMMAND [ARG...]\nENV is NAME=VALUE or a NAME resolved from the host environment; an unset or malformed\nname fails locally. Neither -i nor -t is non-TTY, -i streams, and -t/-it/-ti uses a TTY.\n" + _LIFECYCLE_AUTHORITY,
-    "stop": "Usage: sbx stop NAME [NAME...]\n" + _LIFECYCLE_AUTHORITY,
-    "rm": "Usage: sbx rm -f|--force NAME [NAME...]\nForce is required and may appear before or after names.\n" + _LIFECYCLE_AUTHORITY,
-    "cp": "Usage: sbx cp LOCAL NAME:/absolute/path\n       sbx cp NAME:/absolute/path LOCAL\nExactly one endpoint must be inside a sandbox; --follow-link is deferred.\n" + _LIFECYCLE_AUTHORITY,
-    "version": "Usage: sbx version\nReports the Microsandbox provider version.\n" + _LIFECYCLE_AUTHORITY,
-    "diagnose": "Usage: sbx diagnose\n       sbx -D diagnose\n       sbx --debug diagnose\nLibreSBX/Microsandbox provider health alias for read-only 'msb doctor'.\nNo other tokens are accepted: repair (--fix/-y), output, and upload flags fail locally.\n",
+    "run": """Usage: sbx run [--cpus N] [-m SIZE|--memory SIZE] claude|codex [WORKSPACE] [-- ARGS...]
+       sbx run [--cpus N] [-m SIZE|--memory SIZE] -- COMMAND [ARG...]
+
+Run an agent or command in a sandbox.
+WORKSPACE must be an existing directory written as ., .., ./..., ../..., or an
+absolute path. Use ./project instead of project. Arguments after -- are passed
+unchanged.
+
+Options:
+  --cpus N             Number of virtual CPUs
+  -m, --memory SIZE    Memory limit
+""",
+    "ls": """Usage: sbx ls [OPTIONS]
+
+List sandboxes.
+
+Options:
+  --json          Print JSON
+  -q, --quiet     Print names only
+""",
+    "exec": """Usage: sbx exec [OPTIONS] NAME [--] COMMAND [ARG...]
+
+Execute a command in a sandbox.
+
+Options:
+  -i, --interactive       Keep input open
+  -t, --tty               Allocate a terminal
+  -e, --env ENV           Set NAME=VALUE or copy NAME from the host
+  -w, --workdir DIR       Set the working directory
+  -u, --user USER         Run as a user
+
+Short flags -it and -ti may be combined.
+""",
+    "stop": """Usage: sbx stop NAME [NAME...]
+
+Stop one or more sandboxes.
+""",
+    "rm": """Usage: sbx rm [OPTIONS] NAME [NAME...]
+
+Remove one or more sandboxes.
+
+Options:
+  -f, --force     Required; may appear before or after names
+""",
+    "cp": """Usage: sbx cp LOCAL NAME:/absolute/path
+       sbx cp NAME:/absolute/path LOCAL
+
+Copy files or directories between the host and a sandbox. Exactly one endpoint
+must be inside a sandbox, and its path must be absolute.
+""",
+    "version": """Usage: sbx version
+
+Show version information.
+""",
+    "diagnose": """Usage: sbx diagnose
+
+Check local sandbox prerequisites. This command is read-only.
+
+Global options:
+  -D, --debug     Enable debug logging
+""",
 }
 
 

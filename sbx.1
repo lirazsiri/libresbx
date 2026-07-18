@@ -1,474 +1,246 @@
 .TH LIBRESBX 1 "2026-07-18" "LibreSBX 0.2.0" "User Commands"
 .SH NAME
-libresbx, sbx \- run a command with bubblewrap or a Microsandbox microVM
+libresbx, sbx \- run coding agents and commands in isolated sandboxes
 .SH SYNOPSIS
+.B sbx
+[\fIOPTIONS\fR] \fICOMMAND\fR [\fIARG\fR...]
+.br
 .B libresbx
-[\fIOPTIONS\fR] \fIcommand\fR [\fIargs\fR...]
-.br
-.B sbx
-[\fIOPTIONS\fR] \fIcommand\fR [\fIargs\fR...]
-.br
-.B sbx
-[\fIOPTIONS\fR] run \fIPROFILE\fR [\fIargs\fR...]
+[\fIOPTIONS\fR] \fICOMMAND\fR [\fIARG\fR...]
 .SH DESCRIPTION
 .B LibreSBX
-uses the open-source Microsandbox runtime by default. The
-.B \-\-no\-kvm
-option uses bubblewrap instead. A backend failure is fatal; there is no
-fallback to the other backend or to direct host execution.
+runs commands in a persistent Microsandbox microVM by default. Use
+.B \--no\-kvm
+to select bubblewrap instead.
 .PP
-Bubblewrap exposes a read-only filesystem except for the current directory and
-explicit writable paths. Public network access is allowed by default.
+The project directory is writable from the sandbox. Public network access is
+allowed unless
+.B \--no\-net
+is set. A selected backend failure is fatal: LibreSBX never falls back to host
+execution or silently changes backends.
 .PP
-Microsandbox mode uses a deterministic name derived from the project, pinned
-OCI image, projections, network, resources, and enabled secret references.
-The same specification reconnects to the same guest state. It follows
-Microsandbox's default public-egress policy unless
-.B \-\-no\-net
-is supplied.
-.SH OPTIONS
-.TP
-.B \-\-no\-kvm
-Use bubblewrap instead of KVM.
-.TP
-.B \-\-no\-net
-Deny all network access. Microsandbox otherwise retains DNS-rebinding and
-private-address protection for its default public egress.
-.TP
-.BR \-\-ptrace ", " \-\-no\-ptrace
-Allow or deny ptrace in bwrap mode. Rejected by KVM mode.
-.TP
-.BI \-\-bind " PATH"
-Expose an existing path read-write. In KVM mode it is a live Microsandbox
-mount, so changes appear immediately on the host.
-.TP
-.BI \-\-ro\-bind " PATH"
-Bind read-only with bubblewrap. In KVM mode, copy the source privately into the
-guest before its first boot without retaining a live host handle.
-.TP
-.BI \-\-cpus " COUNT"
-Set KVM virtual CPUs. Codex and Claude default to all available host CPUs,
-subject to Microsandbox's 256-vCPU limit. Rejected by bwrap mode.
-.TP
-.BI \-\-memory " SIZE"
-Set KVM memory with an integer
-.B M
-or
-.B G
-suffix, for example
-.BR 2G .
-Codex and Claude default to half of physical host memory, capped at 32 GiB.
-.TP
-.BI \-\-env " NAME=VALUE"
-Forward one environment variable to a KVM command. May be repeated. Dry-run
-redacts the value.
-.TP
-.BI \-\-template " SELECTOR"
-Apply an environment template in KVM mode. The command-line selector overrides
-the project configuration selector. Rejected by bwrap mode.
-.TP
-.BR \-v ", " \-\-verbose
-Show template
-.B COPY
-and
-.B RUN
-progress while preparing KVM guests. By default, first-run output only reports
-the higher-level sandbox lifecycle.
-.TP
-.B \-\-save
-Amend
-the host-owned project config with the supplied backend, network, bind,
-resource, environment, and template settings, then exit.
-.TP
-.B \-\-dry\-run
-Preview the selected backend without acquiring resources. No executable is
-copied, VM is created, image is pulled, mount is opened, or command is run.
-.TP
-.BR \-\-help ", " \-h
-Show help and exit.
-.SH DOCKER SANDBOX-STYLE COMMAND TRANSLATION
 The
 .B sbx
 and
 .B libresbx
-entry points expose the same translation-only subset of the Docker Sandbox
-command interface. This is not full Docker compatibility. Docker is neither
-installed nor invoked and is not a dependency. Managed commands continue
-through LibreSBX; direct lifecycle operations are translated to the installed
-Microsandbox CLI. Output retains LibreSBX or Microsandbox semantics and schemas,
-not Docker output schemas.
+commands are equivalent.
+.SH COMMANDS
+.TP
+.B run
+Run a managed profile or an arbitrary command. See
+.BR "sbx help run" .
+.TP
+.B ls
+List sandboxes. Supports
+.B \--json
+and
+.BR \-q / \--quiet .
+.TP
+.B exec
+Execute a command in a sandbox. Supports interactive input, a terminal,
+environment values, a working directory, and a user. See
+.BR "sbx help exec" .
+.TP
+.B stop
+Stop one or more sandboxes.
+.TP
+.B rm
+Remove one or more sandboxes. The
+.BR \-f / \--force
+flag is required.
+.TP
+.B cp
+Copy files or directories between the host and a sandbox. Exactly one endpoint
+must use
+.IR NAME:/absolute/path .
+.TP
+.B version
+Show version information.
+.TP
+.B diagnose
+Check local sandbox prerequisites. This command is read-only; use
+.B \-D
+or
+.B \--debug
+for diagnostic logging.
+.TP
+.BI "help " COMMAND
+Show local help for a command without starting a sandbox.
 .PP
-The complete supported command matrix is:
+These lifecycle commands form a practical Docker Sandbox-style subset, not
+full Docker compatibility. Docker is not required.
+.SH COMMAND MODEL
+If the first word is not
+.BR run ,
+.BR ls ,
+.BR exec ,
+.BR stop ,
+.BR rm ,
+.BR cp ,
+.BR version ,
+.BR diagnose ,
+or
+.BR help ,
+LibreSBX treats the whole line as a workload to run. For example:
 .PP
 .nf
-sbx run [\-\-cpus N] [\-m SIZE|\-\-memory SIZE] claude|codex [WORKSPACE] [\-\- ARGS...]
-sbx run [\-\-cpus N] [\-m SIZE|\-\-memory SIZE] \-\- COMMAND [ARG...]
-sbx ls [\-\-json] [\-q|\-\-quiet]
-sbx exec [\-i|\-\-interactive] [\-t|\-\-tty] [\-e ENV|\-\-env ENV]
-         [\-w DIR|\-\-workdir DIR] [\-u USER|\-\-user USER]
-         NAME [\-\-] COMMAND [ARG...]
+sbx python3 script.py     = sbx run -- python3 script.py
+sbx codex                 = sbx run codex
+sbx claude                = sbx run claude
+.fi
+.PP
+.B codex
+and
+.B claude
+are built-in run profiles, not additional top-level commands.
+.SH COMMAND SYNTAX
+.PP
+.nf
+sbx run [\--cpus N] [\-m SIZE|\--memory SIZE] claude|codex [WORKSPACE] [\-- ARGS...]
+sbx run [\--cpus N] [\-m SIZE|\--memory SIZE] \-- COMMAND [ARG...]
+sbx ls [\--json] [\-q|\--quiet]
+sbx exec [\-i|\--interactive] [\-t|\--tty] [\-e ENV|\--env ENV]
+         [\-w DIR|\--workdir DIR] [\-u USER|\--user USER]
+         NAME [\--] COMMAND [ARG...]
 sbx stop NAME [NAME...]
-sbx rm \-f|\-\-force NAME [NAME...]
+sbx rm \-f|\--force NAME [NAME...]
 sbx cp LOCAL NAME:/absolute/path
 sbx cp NAME:/absolute/path LOCAL
 sbx version
+sbx diagnose
 .fi
 .PP
-.B run
-uses the existing managed LibreSBX path. Its CPU and memory options are
-post-
+For
 .BR run ,
-split-token forms and must precede the profile or
-.BR \-\- .
-Attached forms and Docker-only options for detach, names, ports, and secrets
-fail locally. Tokens after
-.B \-\-
-are preserved exactly.
-.PP
-An agent
-.I WORKSPACE
-is recognized lexically only as
+CPU and memory options must appear after
+.B run
+and before the profile or
+.BR \-- .
+Arguments after
+.B \--
+are passed unchanged. An agent workspace must be
 .BR . ,
 .BR .. ,
-a token beginning
+an existing absolute directory, or begin with
 .B ./
 or
-.BR ../ ,
-or an absolute path. It is resolved against the outer invocation directory and
-must be one existing directory. Docker's bare workspace spelling collides with
-existing agent arguments; use
-.B ./project
-instead of
-.BR project .
-Bare relative tokens such as
-.BR project ,
-.BR README.md ,
-and
-.B prompt
-remain agent arguments even if matching paths exist. The workspace token is
-removed from agent arguments. Its resolved directory selects the host-owned
-project configuration and default-template identity under
-.IR ${XDG_CONFIG_HOME:\-$HOME/.config}/libresbx .
-Repository-local
-.I .libresbx
-remains ignored. The resolved directory also becomes the effective project cwd
-for relative template selectors and sources, the writable cwd projection,
-invocation, sandbox identity and name, and all later managed planning. If no
-workspace is provided, the invocation cwd retains those roles.
-.PP
-.B ls
-maps to
-.BR "msb list" ;
-its JSON form is the Microsandbox schema.
-.B exec
-accepts an
-.I ENV
-as a literal
-.B NAME=VALUE
-or a bare
-.BR NAME .
-A bare name is resolved from the host environment before provider activity and
-fails locally when malformed or unset. With neither interactive nor TTY flags,
-execution is non-TTY;
-.B \-i
-or
-.B \-\-interactive
-selects streaming; and
-.BR \-t ,
-.BR \-\-tty ,
-.BR \-it ,
-or
-.B \-ti
-selects a TTY. A stopped target is inspected and started before execution.
-Detach, privileged mode, environment files, and unsupported option clusters
-are deferred.
-.PP
-.B rm
-requires
-.B \-f
-or
-.BR \-\-force ;
-the force token may appear before, between, or after names. Unforced and
-all-resource removal are not translated.
-.B cp
-requires exactly one sandbox endpoint in
-.B NAME:/absolute/path
-form and one local endpoint. Relative sandbox paths, two sandbox endpoints,
-extra operands, and link-following flags fail locally.
-.PP
-Lifecycle names may designate any Microsandbox resource allowed by the
-caller's existing Microsandbox authority. They are not limited to
-LibreSBX-created resources, and this translation layer does not broaden that
-authority.
-.PP
-Provider health is separate from Docker-style compatibility and has this closed,
-read-only grammar:
-.PP
-.nf
-sbx diagnose
-sbx \-D diagnose
-sbx \-\-debug diagnose
-.fi
-.PP
-These forms map to
-.B msb doctor
-and
-.BR "msb \-\-debug doctor" .
-.B "sbx diagnose \-\-help"
-is local and provider-free. Every other diagnose token is rejected before any
-provider process or host mutation, including Docker output/upload flags and
-Microsandbox repair flags
-.B \-\-fix
-and
-.BR \-y .
-.PP
-Any LibreSBX global option before the first operand takes precedence and keeps
-the complete invocation on the managed route. This includes backend, network,
-ptrace, bind, resource, environment, template, save, dry-run, and help options,
-including split and attached value forms. Only a leading
-.B \-D
-or
-.B \-\-debug
-may prefix a recognized provider command. Unknown operands remain managed
-workloads and never imply provider control.
-.PP
+.BR ../ .
 Use
-.B "sbx help COMMAND"
+.B ./project
+instead of a bare
+.BR project .
+The selected workspace becomes the project directory for configuration,
+templates, mounts, identity, and execution.
+.PP
+For
+.BR exec ,
+.I ENV
+may be
+.B NAME=VALUE
+or a bare environment name copied from the host. Use
+.BR \-i / \--interactive
+to keep input open and
+.BR \-t / \--tty
+to allocate a terminal; the short flags may be combined as
+.B \-it
 or
-.B "sbx COMMAND \-\-help"
-for local, provider-free help. Docker create and clone state, templates and
-kits, ports, stored secrets, policy, reset, TUI, completion, account login,
-setup, and daemon behavior are deferred. Use LibreSBX environment templates or
-the Microsandbox CLI directly when they provide the required primitive.
-.SH MICROSANDBOX PREREQUISITES
-KVM mode is tested with Microsandbox v0.6.6 on Linux x86-64. Install its
-official rootless release and validate the host with:
+.BR \-ti .
 .PP
-.nf
-curl \-fsSL https://install.microsandbox.dev | sh
-msb doctor
-.fi
+For
+.BR rm ,
+.BR \-f / \--force
+is required and may appear before or after names. For
+.BR cp ,
+exactly one endpoint must be inside a sandbox and its path must be absolute.
+.SH SANDBOX REUSE
+LibreSBX reuses a persistent sandbox when the project and its effective
+sandbox settings match. The selected agent, image or template, network policy,
+CPU and memory, mounts, and exposed credentials help identify the sandbox.
 .PP
-The user needs read/write access to
-.IR /dev/kvm .
-No daemon, Docker account, or privileged container socket is required.
-.SH ENVIRONMENT TEMPLATES
-Environment templates customize the filesystem and base image of a KVM
-sandbox. Select one for a single command with
-.BI \-\-template " SELECTOR"
-or put
-.BI template " SELECTOR"
-in host-owned configuration.
-The command-line selector takes precedence. Templates cannot be used with
-.BR \-\-no\-kvm .
-.PP
-A named template such as
-.B dev
-is an extensionless UTF-8 file at:
-.PP
-.nf
-${XDG_CONFIG_HOME:\-$HOME/.config}/libresbx/templates/dev
-.fi
-.PP
-When
-.B XDG_CONFIG_HOME
-is unset or empty, the path is
-.IR $HOME/.config/libresbx/templates/dev .
-The global default template is
-.IR ${XDG_CONFIG_HOME:\-$HOME/.config}/libresbx/template .
-The project default template is
-.IR ${XDG_CONFIG_HOME:\-$HOME/.config}/libresbx/projects/<encoded-project>/template .
-LibreSBX applies the project default, then the global default, when neither
-the command line nor configuration selects another template. Precedence is
-command line, then project config, then global config, then project default
-template, then global default template. When no default file exists, the
-ordinary no-template behavior is unchanged.
-Selectors may also be an absolute path or a
-.B ./
-path relative to the project. Other slash-containing relative selectors and
-filenames with extensions are rejected.
-.PP
-Template files use a small, case-sensitive instruction format. The optional
-.B FROM
-instruction selects an image pinned by a complete SHA-256 digest. Repeatable
+Changing one of those settings selects a fresh sandbox. The previous sandbox
+remains available until it is removed. With those settings unchanged, changing
+an ordinary command or its arguments reuses the existing sandbox and its
+private state.
+.SH OPTIONS
+.TP
+.B \--no\-kvm
+Use bubblewrap instead of Microsandbox.
+.TP
+.B \--no\-net
+Block network access.
+.TP
+.BR \--ptrace ", " \--no\-ptrace
+Allow or deny ptrace in bubblewrap mode. Ptrace is unavailable in KVM mode.
+.TP
+.BI \--bind " PATH"
+Expose an existing host path read-write. May be repeated.
+.TP
+.BI \--ro\-bind " PATH"
+Bind read-only with bubblewrap. KVM mode makes an initial private copy. May be
+repeated.
+.TP
+.BI \--cpus " COUNT"
+Set KVM virtual CPUs.
+.TP
+.BI \--memory " SIZE"
+Set KVM memory. Use an integer
+.B M
+or
+.B G
+suffix, such as
+.BR 2048M
+or
+.BR 8G .
+.TP
+.BI \--env " NAME=VALUE"
+Set one KVM environment value. May be repeated.
+.TP
+.BI \--template " SELECTOR"
+Apply an environment template in KVM mode. See
+.BR TEMPLATES .
+.TP
+.BR \-v ", " \--verbose
+Show
 .B COPY
-instructions make initial private copies of host files or directories at
-absolute guest paths. Repeatable shell-form
-.B RUN
-instructions prepare a new guest in order at the project working directory:
-.PP
-.nf
-FROM image@sha256:<64 hexadecimal digits>
-COPY source /absolute/guest/destination
-RUN command | with "$shell" syntax # passed to /bin/sh -c
-PROFILE name ["executable", "fixed-argument"]
-PROFILE_ENV name KEY=value
-.fi
-.PP
-Relative copy sources are resolved from the template's directory; a
-.B ~/
-source uses the invoking user's home. Copies persist in the guest and are not
-refreshed when reconnecting to an existing sandbox.
-.PP
-After indentation and separating whitespace, a
-.B RUN
-preserves the exact nonempty line remainder, including quotes, pipes,
-.BR $ ,
-inline
-.BR # ,
-and trailing whitespace. It executes through
-.B /bin/sh -c
-after agent bootstrap. All instructions must succeed before the workload.
-.PP
-.B PROFILE
-accepts a name matching
-.B [a-z][a-z0-9_-]*
-and a nonempty JSON string argv array.
-.B PROFILE_ENV
-adds one unique
-.B KEY=value
-to an available profile. Built-in profiles are
-.B codex
 and
-.BR claude ;
-a template may replace either or add another. Launch with
-.BR "sbx run PROFILE [args...]" .
-Fixed profile arguments precede unchanged user arguments, and executable-based
-agent bootstrap, authentication, terminal, and default flags then apply.
-Project
-.B env
-values override profile values; explicit
-.B --env
-overrides both. Dry-run always renders profile values as
-.BR <redacted> .
-.PP
-The exact first command token
-.B run
-is reserved for profile dispatch. Use a path such as
-.B sbx /usr/local/bin/run
-to execute a program with that name. Built-ins follow the selected backend;
-template-defined profiles remain available only with their explicit KVM-only
-template.
-.PP
-For example, create a user-global template that copies a Git configuration,
-preview it, and make it the project default:
-.PP
-.nf
-TEMPLATE_DIR="${XDG_CONFIG_HOME:\-$HOME/.config}/libresbx/templates"
-mkdir \-p "$TEMPLATE_DIR"
-printf '[user]\en  name = Sandbox User\en' > "$TEMPLATE_DIR/gitconfig.txt"
-printf 'COPY gitconfig.txt /root/.gitconfig\en' > "$TEMPLATE_DIR/dev"
-sbx \-\-template dev \-\-dry\-run git config \-\-list
-sbx \-\-template dev \-\-save
-sbx git config \-\-list
-.fi
-.PP
-Templates are trusted host configuration: they choose the guest image,
-disclose declared sources, and run arbitrary shell commands with the live
-writable project, public network, and projected agent authentication available
-to that sandbox. Review them before use.
-.PP
-Templates with
 .B RUN
-receive one digest-keyed readiness marker only after every instruction
-succeeds. A ready reconnect skips preparation. A missing or malformed marker
-causes a guest-private-state loss warning, then a fresh managed-label and exact
-identity inspection immediately before removal and recreation. Unsafe inspect
-data fails closed to manual cleanup. Failed preparation prevents the workload
-and uses the same guarded removal. Microsandbox does not make inspect-and-remove
-atomic, so a concurrent provider-side name replacement remains a residual
-race. After verifying ownership, manual cleanup uses
-.BR "msb rm \-\-force \-\-quiet <sandbox-name>" .
-Dry-run shows preparation, profiles, selected profile, redacted
-environment names, and final argv without executing anything. See the
-Environment templates section of the project README for the complete format.
-.SH KVM IMAGE AND AGENTS
-The workload image is the off-the-shelf Node 22 Bookworm OCI image pinned by
-digest. It is pulled and cached by Microsandbox; sbx does not construct a
-kernel, root filesystem, initramfs, appliance, or VM image.
-.PP
-During the first pull, an interactive terminal shows Microsandbox's native
-per-layer download and materialization progress. When standard error is
-redirected or captured, sbx prints a line-oriented status update every 10
-seconds instead.
-.PP
-An agent launch with terminal input uses the single PTY allocated by
-.BR "msb exec \-\-tty" .
-This remains true when output is redirected. Piped or otherwise nonterminal
-input uses Microsandbox's non-PTY streaming mode. Setup progress adds neither a
-terminal wrapper nor a second PTY. Interactive agent sessions set
-.B TERM=xterm-256color
-and forward
-.BR COLORTERM ,
-.BR TERM_PROGRAM ,
-.BR TERM_PROGRAM_VERSION ,
-and
-.B TERM_FEATURES
-when present. An explicit
-.B \-\-env
-value takes precedence.
-.PP
-On first networked use, KVM mode installs and subsequently verifies these
-pinned packages inside the persistent guest:
-.PP
-.nf
-@openai/codex@0.144.5
-@anthropic-ai/claude-code@2.1.211
-.fi
-.PP
-Codex and Claude use separate persistent VMs. Without a matching API key, sbx
-launches Codex with
-.B \-\-dangerously\-bypass\-approvals\-and\-sandbox
-and Claude with
-.B \-\-dangerously\-skip\-permissions
-inside the Microsandbox boundary. Without a matching API key, sbx mounts only
-the agent's existing host subscription credential file into its guest. The
-narrow mount is live so OAuth token rotation remains synchronized, but its
-bearer credential is readable and writable by code in that agent VM.
-.PP
-When the matching
-.B OPENAI_API_KEY
-or
-.B ANTHROPIC_API_KEY
-exists on the host, Microsandbox exposes only a placeholder and substitutes
-the real key on a verified TLS connection to the matching provider host.
-.SH KVM FILESYSTEM AND PERSISTENCE
-The current directory and explicit
-.B \-\-bind
-paths are live read-write host mounts. Untrusted code may alter project files,
-ignored files, build configuration, and hooks under
-.IR .git/hooks .
-Review them before executing guest-produced code on the host.
-.PP
-Each
-.B \-\-ro\-bind
-is an initial private copy at the same absolute path. It is mutable inside the
-guest, is not refreshed on reconnect, and cannot overlap a live writable
-mount.
-.PP
-Inspect and remove persistent state explicitly:
-.PP
-.nf
-msb ls
-msb rm \-\-force \-\-quiet sbx\-<project>\-<digest>
-.fi
-.PP
-Removal discards guest packages, sessions, and copies but does not undo writes
-already made through live mounts.
+progress while preparing a sandbox from a template.
+.TP
+.B \--save
+Save explicitly supplied options to the current project's host-owned
+configuration, then exit.
+.TP
+.B \--dry\-run
+Show the selected backend, mounts, resources, template, and command without
+acquiring or modifying a sandbox.
+.TP
+.BR \-h ", " \--help
+Show top-level help and exit.
 .SH CONFIGURATION
-Configuration lives under
-.IR ${XDG_CONFIG_HOME:\-$HOME/.config}/libresbx .
-The global file is
-.IR config .
-Each project uses one flat path-encoded directory under
-.IR projects/
-containing its own
-.IR config
-and
-.IR template .
-Config files support these directives:
+Use
+.B \--save
+to keep the supplied options for the current project. LibreSBX prints the file
+it updated. To set defaults for every project, edit:
 .PP
 .nf
+~/.config/libresbx/config
+.fi
+.PP
+If
+.B XDG_CONFIG_HOME
+is set, the global file is
+.IR $XDG_CONFIG_HOME/libresbx/config .
+.SS Precedence
+Command-line options override per-project configuration, which overrides global
+configuration.
+.SS Configuration format
+Write one setting per line. Blank lines and lines whose first non-whitespace
+character is
+.B #
+are ignored. The supported directives are:
+.PP
+.nf
+kvm
 bwrap
 no-net
 ptrace
@@ -479,55 +251,288 @@ memory SIZE
 env NAME=VALUE
 template SELECTOR
 .fi
+.TP
+.B kvm
+Use Microsandbox.
+.TP
+.B bwrap
+Use bubblewrap. It is mutually exclusive with
+.BR kvm .
+.TP
+.B no-net
+Block network access.
+.TP
+.B ptrace
+Allow ptrace in bubblewrap mode.
+.TP
+.BI bind " PATH"
+Add a read-write host path.
+.TP
+.BI ro-bind " PATH"
+Add a read-only bind or KVM private copy.
+.TP
+.BI cpus " COUNT"
+Set KVM virtual CPUs.
+.TP
+.BI memory " SIZE"
+Set KVM memory.
+.TP
+.BI env " NAME=VALUE"
+Set one KVM environment value. May be repeated.
+.TP
+.BI template " SELECTOR"
+Select an environment template.
 .PP
-Command-line settings take precedence over project config, which takes
-precedence over global config. Ptrace is bwrap-only; CPU, memory, and
-environment settings are KVM-only. Repository-local
-.I .libresbx
-files are ignored, and host-owned config files are not projected into the
-sandbox. Do not store bearer credentials in environment directives.
-.SH DEFAULT BWRAP MOUNTS
+For example:
+.PP
+.nf
+# ~/.config/libresbx/config
+no-net
+cpus 4
+memory 8G
+ro-bind /data/reference
+env NODE_ENV=development
+template dev
+.fi
+.PP
+Do not store bearer tokens in configuration. Values set with
+.B env
+are passed to KVM workloads.
+.SH TEMPLATES
+Environment templates use a small Dockerfile-like syntax to prepare KVM
+sandboxes. They can select a pinned image, copy files, run setup commands, and
+define named command profiles. Templates do not apply to bubblewrap.
+.SS Selecting a template
+Named templates live in:
+.PP
+.nf
+~/.config/libresbx/templates/
+.fi
+.PP
+If
+.B XDG_CONFIG_HOME
+is set, use
+.I $XDG_CONFIG_HOME/libresbx/templates/
+instead. Every file in this directory is a template; keep files used by
+.B COPY
+elsewhere.
+.PP
+A selector may be:
 .TP
-.I /usr, /lib, /lib64, /bin, /sbin
-Read-only.
+.I name
+An extensionless file in the template directory.
 .TP
-.I /etc/alternatives, /etc/fonts, /etc/ssl, /etc/ca-certificates
-Read-only.
+.I ./path
+An extensionless file relative to the project directory.
 .TP
-.I /proc, /dev
-Standard virtual filesystems.
+.I /absolute/path
+An extensionless file at that exact path.
+.PP
+Other slash-containing relative paths, selectors ending in an extension, and
+the bare selectors
+.B .
+and
+.B ..
+are rejected.
+.PP
+Select a template with
+.BR "\--template name" .
+Use
+.B "\--template name \--save"
+to make it the project default. A file at
+.I ~/.config/libresbx/template
+is the global default template. An explicitly selected template wins over a
+saved project default, which wins over the global default.
+.SS Template format
+The complete instruction set is:
+.PP
+.nf
+# comments and blank lines are ignored
+FROM image@sha256:<64-hex-digit-digest>
+COPY /absolute/host/path /absolute/guest/path
+RUN shell command
+PROFILE name ["executable", "fixed-argument"]
+PROFILE_ENV name KEY=value
+.fi
+.PP
+Instruction names are case-sensitive. Unknown instructions fail before the
+workload starts.
 .TP
-.I /tmp
-Temporary filesystem.
+.BI FROM " image@sha256:digest"
+Optional; may appear once. Select an OCI image pinned by a complete SHA-256
+digest. Without
+.BR FROM ,
+LibreSBX uses its pinned default image.
 .TP
-Current working directory
-Read-write.
+.BI COPY " /host/source /absolute/guest/path"
+Optional; repeatable. Copy one regular file or directory into the sandbox.
+The source must be an absolute host path. A source beginning with
+.B ~/
+is resolved from the invoking user's home. The destination must be absolute
+inside the sandbox. Sources and their ancestors may not be symlinks, and copy
+destinations may not overlap.
 .TP
-.I ~/.cargo, ~/.rustup, PATH directories
-Read-only when present.
+.BI RUN " shell command"
+Optional; repeatable. Run the exact nonempty remainder of the line with
+.BR "/bin/sh -c"
+after agent setup and before the requested workload. Quotes, pipes, dollar
+signs, inline
+.B #
+characters, and trailing whitespace belong to the shell command. Every
+.B RUN
+must succeed.
 .TP
-Current-project Claude session and selected shared configuration
-Project session data is writable; selected shared configuration is read-only.
+.B PROFILE
+Define or replace a named command profile. The name must match
+.BR [a-z][a-z0-9_-]* ,
+and the remainder must be a nonempty JSON array of nonempty strings. Launch it
+with
+.BR "sbx run name [args...]" .
+The built-in profiles are
+.B codex
+and
+.BR claude .
+.TP
+.B PROFILE_ENV
+Add an environment value to a built-in or previously declared profile. A
+custom profile must appear before its
+.B PROFILE_ENV
+line. A key may appear only once per profile.
+.SS Quoting and comments
+.BR FROM ,
+.BR COPY ,
+and
+.B PROFILE_ENV
+use shell-like quoting and backslash escaping. For these instructions, an
+unquoted
+.B #
+starts a comment. They do not perform shell or variable expansion.
+.PP
+.B PROFILE
+uses JSON for its argv array.
+.B RUN
+is different: everything after
+.B RUN
+and its separating whitespace is passed unchanged to the shell.
+.SS Working example
+Create a named template:
+.PP
+.nf
+mkdir \-p ~/.config/libresbx/templates
+cat > ~/.config/libresbx/templates/dev <<'EOF'
+RUN corepack enable && npm --version
+PROFILE npm-version ["npm", "--version"]
+PROFILE_ENV npm-version NO_UPDATE_NOTIFIER=1
+EOF
+.fi
+.PP
+Preview and use it:
+.PP
+.nf
+sbx \--template dev \--dry\-run true
+sbx \--verbose \--template dev true
+sbx \--template dev run npm-version
+sbx \--template dev \--save
+.fi
+.PP
+This example omits
+.B FROM
+and uses LibreSBX's default image. Add a real digest-pinned
+.B FROM
+line when a different image is required.
+.PP
+To copy an existing host file, add an explicit source path such as:
+.PP
+.nf
+COPY ~/projects/shared/settings.json /workspace/settings.json
+.fi
+.SS Persistence and trust
+.B COPY
+creates an initial private copy. It is mutable inside the sandbox and is not
+refreshed when reconnecting. Changing the template or copied source selects a
+different sandbox.
+.PP
+.B RUN
+commands execute only while preparing a fresh sandbox. A completed preparation
+is reused on reconnect. Use
+.B \--dry\-run
+to inspect the selected template, copies, commands, profiles, and final argv.
+.PP
+Templates are trusted host configuration. They may disclose copied data and
+run arbitrary commands with the writable project, network access unless
+.B \--no\-net
+is set, and any credentials projected into that sandbox. Review templates and
+their sources before use.
+.SH FILES, NETWORK, AND PERSISTENCE
+The project directory and every
+.B \--bind
+path are live read-write host mounts. Sandbox code can modify project files,
+ignored files, build configuration, and hooks under
+.IR .git/hooks .
+.PP
+In KVM mode,
+.B \--ro\-bind
+and
+.B COPY
+make private copies. Guest changes do not reach the source, but the copies are
+mutable and persist with the sandbox.
+.PP
+Codex and Claude use separate persistent sandboxes. Removing a sandbox discards
+guest-private packages, sessions, and copies but cannot undo writes already
+made through live mounts.
 .SH EXAMPLES
 .nf
-sbx python3 script.py
+# Built-in profile shortcuts
 sbx codex
 sbx claude
-sbx \-\-no\-kvm python3 script.py
-sbx \-\-bind /data/output \-\-ro\-bind /data/reference make
-sbx \-\-cpus 4 \-\-memory 8G codex
-sbx \-\-template local\-tools \-\-dry\-run true
-sbx run \-\-cpus 4 \-m 8G codex ./project \-\- \-\-model gpt\-5
-sbx run \-\- python3 \-m pytest \-q
-sbx ls \-\-json
-sbx exec \-it \-e TERM \-w /workspace devbox \-\- bash
-sbx rm first \-\-force second
+
+# Run ordinary commands
+sbx python3 script.py
+sbx \--no\-kvm \--no\-net npm test
+sbx \--bind /data/output \--ro\-bind /data/reference make
+
+# Save defaults for the current project
+sbx \--cpus 4 \--memory 8G \--no\-net \--save
+
+# Use a template
+sbx \--template dev \--dry\-run true
+sbx \--verbose \--template dev codex
+
+# Docker-style lifecycle commands
+sbx run codex ./project \-- \--model gpt-5
+sbx ls \--json
+sbx exec \-it devbox \-- bash
+sbx stop devbox
+sbx rm \--force devbox
 sbx cp ./report.txt devbox:/workspace/report.txt
 .fi
 .SH DEPENDENCIES
-The default backend requires the open-source Microsandbox
+The default backend requires Linux x86-64, read/write access to
+.IR /dev/kvm ,
+and the open-source Microsandbox
 .B msb
-CLI and KVM access. Bubblewrap is required only for
-.BR \-\-no\-kvm .
+CLI. Validate it with
+.BR "msb doctor" .
+Bubblewrap is required only for
+.BR \--no\-kvm .
+.SH FILES
+.TP
+.I ~/.config/libresbx/config
+Global configuration.
+.TP
+.I ~/.config/libresbx/templates/
+Named environment templates.
+.PP
+When
+.B XDG_CONFIG_HOME
+is set, replace
+.I ~/.config
+with its value. LibreSBX prints the host-owned per-project configuration path
+when
+.B \--save
+updates it.
+.SH SEE ALSO
+.BR bwrap (1),
+.BR msb (1)
 .SH AUTHORS
 Liraz Siri <liraz@liraz.org>

@@ -73,10 +73,10 @@ class TestUsage:
         assert "Options" in r.stdout
         assert "Examples" in r.stdout
         assert "--template SELECTOR" in r.stdout
-        assert "template SELECTOR" in r.stdout
-        assert "${XDG_CONFIG_HOME:-$HOME/.config}/libresbx/templates/dev" in r.stdout
-        assert "COPY gitconfig.txt /root/.gitconfig" in r.stdout
-        assert "sbx --template dev --dry-run git config --list" in r.stdout
+        assert "Commands:" in r.stdout
+        assert "sbx help COMMAND" in r.stdout
+        assert "See 'man sbx' or README.md" in r.stdout
+        assert len(r.stdout.splitlines()) <= 50
 
     def test_help_short_flag(self, sandbox_bin):
         r = run_sandbox(["-h"])
