@@ -303,7 +303,7 @@ def test_sync_temporarily_starts_stopped_private_sandbox_and_prints_exact_git_co
     result = main(
         ["sync", "box"],
         environment={"HOME": str(home)},
-        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+        microsandbox_dependencies=_microsandbox_dependencies(run),
     )
     output = capsys.readouterr().out
 
@@ -351,7 +351,7 @@ def test_successful_sync_reports_landing_before_stopped_state_restore_failure(
     result = main(
         ["sync", "box"],
         environment={"HOME": str(home)},
-        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+        microsandbox_dependencies=_microsandbox_dependencies(run),
     )
     captured = capsys.readouterr()
 
@@ -390,7 +390,7 @@ def test_sync_and_restore_failures_preserve_both_diagnostics_and_running_state(
     result = main(
         ["sync", "box"],
         environment={"HOME": str(home)},
-        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+        microsandbox_dependencies=_microsandbox_dependencies(run),
     )
     error = capsys.readouterr().err
 
@@ -428,7 +428,7 @@ def test_failed_pre_stop_sync_refuses_stop_and_restores_stopped_target(
     result = main(
         ["stop", "box"],
         environment={"HOME": str(home)},
-        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+        microsandbox_dependencies=_microsandbox_dependencies(run),
     )
 
     assert result == 1
@@ -465,7 +465,7 @@ def test_successful_pre_stop_sync_does_not_stop_originally_stopped_target_twice(
     result = main(
         ["stop", "box"],
         environment={"HOME": str(home)},
-        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+        microsandbox_dependencies=_microsandbox_dependencies(run),
     )
 
     assert result == 0
@@ -527,7 +527,7 @@ def test_multi_target_stop_filters_only_originally_stopped_private_target(
     result = main(
         ["stop", "target"],
         environment={"HOME": str(home)},
-        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+        microsandbox_dependencies=_microsandbox_dependencies(run),
     )
 
     assert result == 0
@@ -570,7 +570,7 @@ def test_destructive_lifecycle_fails_closed_for_incomplete_private_binding(
     result = main(
         [command, "box"],
         environment={"HOME": str(home)},
-        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+        microsandbox_dependencies=_microsandbox_dependencies(run),
     )
 
     assert result == 1
@@ -609,7 +609,7 @@ def test_destructive_lifecycle_rejects_legacy_managed_sandbox_without_mode(
     result = main(
         [command, "box"],
         environment={"HOME": str(home)},
-        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+        microsandbox_dependencies=_microsandbox_dependencies(run),
     )
 
     assert result == 1
@@ -642,7 +642,7 @@ def test_private_cwd_binding_fails_closed_for_name_and_directory_selectors(
     result = main(
         ["sync", selector],
         environment={"HOME": str(home)},
-        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+        microsandbox_dependencies=_microsandbox_dependencies(run),
     )
 
     assert result == 1
@@ -684,7 +684,7 @@ def test_managed_rm_syncs_stops_retains_landing_and_discards_active_generation(
     result = main(
         ["rm", "box"],
         environment={"HOME": str(home)},
-        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+        microsandbox_dependencies=_microsandbox_dependencies(run),
     )
 
     assert result == 0
@@ -722,7 +722,7 @@ def test_post_exec_sync_failure_obeys_workload_exit_precedence(
     result = main(
         ["exec", "box", "false"],
         environment={"HOME": str(home)},
-        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+        microsandbox_dependencies=_microsandbox_dependencies(run),
     )
 
     assert result == expected
@@ -777,7 +777,11 @@ def test_managed_run_post_sync_obeys_the_same_exit_precedence(
     monkeypatch.setattr("libresbx.cli.synchronize_generation", synchronize)
     monkeypatch.chdir(tmp_path)
 
-    result = main(["true"], environment={"HOME": str(home)})
+    result = main(
+        ["true"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(subprocess.run),
+    )
 
     assert result == expected
     captured = capsys.readouterr()
@@ -908,7 +912,7 @@ def test_new_private_sandbox_rejects_incompatible_guest_git_and_cleans_up(
             "XDG_STATE_HOME": str(state_home),
             "PATH": "/usr/bin:/bin",
         },
-        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+        microsandbox_dependencies=_microsandbox_dependencies(run),
     )
 
     assert result == 1
