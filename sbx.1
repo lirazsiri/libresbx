@@ -102,18 +102,29 @@ are built-in template names, not additional top-level commands.
 .nf
 sbx run [\--cpus N] [\-m SIZE|\--memory SIZE] claude|codex [WORKSPACE] [\-- ARGS...]
 sbx run [\--cpus N] [\-m SIZE|\--memory SIZE] \-- COMMAND [ARG...]
-sbx ls [\--json] [\-q|\--quiet]
+sbx ls [\--json] [\-q|\--quiet] [SELECTOR]
 sbx exec [\-i|\--interactive] [\-t|\--tty] [\-e ENV|\--env ENV]
          [\-w DIR|\--workdir DIR] [\-u USER|\--user USER]
          NAME [\--] COMMAND [ARG...]
-sbx stop NAME [NAME...]
-sbx rm \-f|\--force NAME [NAME...]
+sbx stop SELECTOR
+sbx rm [\-f|\--force] SELECTOR
 sbx cp LOCAL NAME:/absolute/path
 sbx cp NAME:/absolute/path LOCAL
 sbx version
 sbx diagnose
 sbx doctor
 .fi
+.PP
+For
+.BR ls ,
+.BR stop ,
+and
+.BR rm ,
+a selector is either a sandbox name fragment or an existing directory. A
+directory selects sandboxes launched from that directory. Removal rejects a
+selector with multiple matches unless
+.B \--force
+is supplied.
 .PP
 For
 .BR run ,

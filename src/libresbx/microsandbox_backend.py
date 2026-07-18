@@ -9,6 +9,7 @@ import posixpath
 import re
 import shlex
 import subprocess
+import sys
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -22,10 +23,12 @@ _HARDWIRED_DEFAULT_IMAGE = "node:22-bookworm"
 EMPTY_MASK_FILE = os.path.join(os.path.dirname(__file__), "_empty")
 _IDENTITY_LABEL = "sbx.identity"
 _MANAGED_LABEL = "sbx.managed"
+_CWD_LABEL = "sbx.cwd"
 _TEMPLATE_STATE_ROOT = "/tmp/.libresbx"
 _READINESS_READY = "libresbx-template-ready:v1"
 _READINESS_INVALID = "libresbx-template-invalid:v1"
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _MEMORY = re.compile(r"([1-9][0-9]*)([mMgG])\Z")
 _MAX_CPUS = 256
 _MAX_DEFAULT_MEMORY_MIB = 32 * 1024
@@ -272,6 +275,8 @@ class MicrosandboxPlan:
             f"{_MANAGED_LABEL}=true",
             "--label",
             f"{_IDENTITY_LABEL}={self.identity}",
+            "--label",
+            f"{_CWD_LABEL}={self.cwd}",
             "--pull",
             "if-missing",
         ]
@@ -443,6 +448,8 @@ def execute_provider_command(
     *,
     executable: str,
     inspect_target: str | None = None,
+    selector: str | None = None,
+    selector_force: bool = False,
     environment: Mapping[str, str] | None = None,
     dependencies: MicrosandboxDependencies | None = None,
 ) -> CommandOutcome:
@@ -458,6 +465,49 @@ def execute_provider_command(
     runtime_environment = dict(os.environ if environment is None else environment)
     debug_prefix = ("--debug",) if operation[0] == "--debug" else ()
     prefix = (executable, *debug_prefix)
+    if selector is not None:
+        command = operation[len(debug_prefix)]
+        if command == "list" and os.path.isdir(selector):
+            operation = (
+                *operation,
+                "--label",
+                f"{_MANAGED_LABEL}=true",
+                "--label",
+                f"{_CWD_LABEL}={os.path.realpath(selector)}",
+            )
+            selector = None
+        else:
+            records, names = _resolve_selector(
+                run, prefix, runtime_environment, selector
+            )
+        if selector is not None and command == "list":
+            selected = [record for record in records if record.get("name") in names]
+            if "--format" in operation and "json" in operation:
+                sys.stdout.write(json.dumps(selected) + "\n")
+            elif "--quiet" in operation:
+                for name in names:
+                    sys.stdout.write(f"{name}\n")
+            else:
+                sys.stdout.write(
+                    _render_native_selected_list(
+                        run, prefix, runtime_environment, names
+                    )
+                )
+            return CommandOutcome(exit_code=0)
+        if selector is not None and not names:
+            raise _failure(f"No sandboxes match selector {selector!r}")
+        if (
+            selector is not None
+            and command == "rm"
+            and len(names) > 1
+            and not selector_force
+        ):
+            raise _failure(
+                f"Selector {selector!r} matches {len(names)} sandboxes; "
+                "use --force to remove all matches"
+            )
+        if selector is not None:
+            operation = (*debug_prefix, *operation[len(debug_prefix) :], *names)
     if inspect_target is not None:
         inspected = _run_provider_captured(
             run,
@@ -495,6 +545,69 @@ def execute_provider_command(
     except (OSError, ValueError) as error:
         raise _failure(f"Could not run Microsandbox: {error}") from error
     return CommandOutcome.from_returncode(completed.returncode)
+
+
+def _resolve_selector(run, prefix, environment, selector):
+    listed = _run_provider_captured(
+        run,
+        (*prefix, "list", "--format", "json"),
+        environment,
+        "list sandboxes",
+    )
+    try:
+        records = json.loads(listed.stdout)
+    except (TypeError, json.JSONDecodeError) as error:
+        raise _failure("Microsandbox returned invalid list JSON") from error
+    if not isinstance(records, list) or any(not isinstance(item, dict) for item in records):
+        raise _failure("Microsandbox list JSON is not an array of objects")
+
+    named = [item for item in records if isinstance(item.get("name"), str)]
+    if not os.path.isdir(selector):
+        return records, [item["name"] for item in named if selector in item["name"]]
+
+    directory = os.path.realpath(selector)
+    matches = []
+    for item in named:
+        inspected = _run_provider_captured(
+            run,
+            (*prefix, "inspect", "--format", "json", item["name"]),
+            environment,
+            "inspect sandbox",
+        )
+        try:
+            document = json.loads(inspected.stdout)
+        except (TypeError, json.JSONDecodeError) as error:
+            raise _failure("Microsandbox returned invalid inspect JSON") from error
+        active = document.get("active_config") if isinstance(document, dict) else None
+        labels = active.get("labels") if isinstance(active, dict) else None
+        if (
+            isinstance(labels, dict)
+            and labels.get(_MANAGED_LABEL) == "true"
+            and labels.get(_CWD_LABEL) == directory
+        ):
+            matches.append(item["name"])
+    return records, matches
+
+
+def _render_native_selected_list(run, prefix, environment, names: Sequence[str]) -> str:
+    if not names:
+        return ""
+    render_environment = dict(environment)
+    if sys.stdout.isatty() and "NO_COLOR" not in render_environment:
+        render_environment["CLICOLOR_FORCE"] = "1"
+    rendered = _run_provider_captured(
+        run, (*prefix, "list"), render_environment, "render sandbox list"
+    ).stdout
+    lines = rendered.splitlines(keepends=True)
+    if not lines:
+        return ""
+    selected = set(names)
+    rows = [
+        line
+        for line in lines[1:]
+        if _ANSI_ESCAPE.sub("", line).split(maxsplit=1)[0] in selected
+    ]
+    return "".join((lines[0], *rows))
 
 
 def _run_provider_captured(run, argv, environment, operation):

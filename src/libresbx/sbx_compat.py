@@ -70,6 +70,8 @@ class ManagedRequest:
 class ProviderRequest:
     argv: tuple[str, ...]
     inspect_target: str | None = None
+    selector: str | None = None
+    selector_force: bool = False
 
 
 @dataclass(frozen=True)
@@ -86,7 +88,7 @@ Commands:
   ls        List sandboxes
   exec      Run a command in a sandbox
   stop      Stop one or more sandboxes
-  rm        Force-remove one or more sandboxes
+  rm        Remove selected sandboxes
   cp        Copy between the host and a sandbox
   version   Show version information
   diagnose  Check sandbox prerequisites (alias: doctor)
@@ -114,9 +116,9 @@ Options:
   --cpus N             Number of virtual CPUs
   -m, --memory SIZE    Memory limit
 """,
-    "ls": """Usage: sbx ls [OPTIONS]
+    "ls": """Usage: sbx ls [OPTIONS] [SELECTOR]
 
-List sandboxes.
+List sandboxes, optionally filtering by name or launch directory.
 
 Options:
   --json          Print JSON
@@ -135,16 +137,17 @@ Options:
 
 Short flags -it and -ti may be combined.
 """,
-    "stop": """Usage: sbx stop NAME [NAME...]
+    "stop": """Usage: sbx stop SELECTOR
 
-Stop one or more sandboxes.
+Stop sandboxes selected by name or launch directory.
 """,
-    "rm": """Usage: sbx rm [OPTIONS] NAME [NAME...]
+    "rm": """Usage: sbx rm [OPTIONS] SELECTOR
 
-Remove one or more sandboxes.
+Remove sandboxes selected by name or launch directory. An ambiguous selector
+requires --force.
 
 Options:
-  -f, --force     Required; may appear before or after names
+  -f, --force     Allow removal when SELECTOR matches more than one sandbox
 """,
     "cp": """Usage: sbx cp LOCAL NAME:/absolute/path
        sbx cp NAME:/absolute/path LOCAL
@@ -247,6 +250,8 @@ def classify(
     return ProviderRequest(
         (*prefix, *request.argv),
         inspect_target=request.inspect_target,
+        selector=request.selector,
+        selector_force=request.selector_force,
     )
 
 
@@ -342,6 +347,7 @@ def _is_workspace_candidate(token: str) -> bool:
 def _parse_ls(operands: tuple[str, ...]) -> ProviderRequest:
     translated: list[str] = ["list"]
     seen: set[str] = set()
+    selector: str | None = None
     for token in operands:
         canonical = "quiet" if token in {"-q", "--quiet"} else token
         if canonical in seen:
@@ -351,9 +357,13 @@ def _parse_ls(operands: tuple[str, ...]) -> ProviderRequest:
             translated.extend(("--format", "json"))
         elif token in {"-q", "--quiet"}:
             translated.append("--quiet")
+        elif not token.startswith("-") and selector is None:
+            selector = token
         else:
-            raise _unsupported_option("ls", token, "sbx ls [--json] [-q|--quiet]")
-    return ProviderRequest(tuple(translated))
+            raise _unsupported_option(
+                "ls", token, "sbx ls [--json] [-q|--quiet] [SELECTOR]"
+            )
+    return ProviderRequest(tuple(translated), selector=selector)
 
 
 def _parse_exec(
@@ -441,34 +451,37 @@ def _resolve_exec_environment(
 
 def _parse_stop(operands: tuple[str, ...]) -> ProviderRequest:
     if not operands:
-        raise CompatibilityError("stop requires at least one sandbox NAME")
+        raise CompatibilityError("stop requires a SELECTOR")
     flag = next((token for token in operands if token.startswith("-")), None)
     if flag is not None:
-        raise _unsupported_option("stop", flag, "sbx stop NAME [NAME...]")
-    if any(not name for name in operands):
-        raise CompatibilityError("stop sandbox NAME must not be empty")
-    return ProviderRequest(("stop", *operands))
+        raise _unsupported_option("stop", flag, "sbx stop SELECTOR")
+    if len(operands) != 1:
+        raise CompatibilityError("stop accepts exactly one SELECTOR")
+    if not operands[0]:
+        raise CompatibilityError("stop SELECTOR must not be empty")
+    return ProviderRequest(("stop",), selector=operands[0])
 
 
 def _parse_rm(operands: tuple[str, ...]) -> ProviderRequest:
     force = False
-    names: list[str] = []
+    selectors: list[str] = []
     for token in operands:
         if token in {"-f", "--force"}:
             force = True
         elif token.startswith("-"):
             raise _unsupported_option(
-                "rm", token, "sbx rm -f|--force NAME [NAME...]"
+                "rm", token, "sbx rm [-f|--force] SELECTOR"
             )
         else:
             if not token:
                 raise CompatibilityError("rm sandbox NAME must not be empty")
-            names.append(token)
-    if not force:
-        raise CompatibilityError("rm requires -f or --force because only forced removal maps faithfully")
-    if not names:
-        raise CompatibilityError("rm requires at least one sandbox NAME")
-    return ProviderRequest(("rm", "--force", *names))
+            selectors.append(token)
+    if not selectors:
+        raise CompatibilityError("rm requires a SELECTOR")
+    if len(selectors) != 1:
+        raise CompatibilityError("rm accepts exactly one SELECTOR")
+    argv = ("rm", "--force") if force else ("rm",)
+    return ProviderRequest(argv, selector=selectors[0], selector_force=force)
 
 
 def _parse_cp(operands: tuple[str, ...]) -> ProviderRequest:

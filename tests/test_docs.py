@@ -188,7 +188,7 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
     assert "-m, --memory SIZE" in run_help
     assert "copy NAME from the host" in exec_help
     assert "Short flags -it and -ti may be combined" in exec_help
-    assert "Required; may appear before or after names" in rm_help
+    assert "Allow removal when SELECTOR matches more than one sandbox" in rm_help
     assert "Check local sandbox prerequisites" in diagnose_help
     assert "This command is read-only" in diagnose_help
 

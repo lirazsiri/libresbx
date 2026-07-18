@@ -487,6 +487,8 @@ def main(
                 route.argv,
                 executable=executable,
                 inspect_target=route.inspect_target,
+                selector=route.selector,
+                selector_force=route.selector_force,
                 environment=runtime_environment,
                 dependencies=microsandbox_dependencies,
             )

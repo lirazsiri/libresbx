@@ -1,6 +1,7 @@
 """Final CLI-to-runner outcome contracts outside the retained inventory."""
 
 import os
+import json
 import subprocess
 from pathlib import Path
 
@@ -182,7 +183,149 @@ def test_compatibility_version_preserves_nonzero_provider_exit(tmp_path):
     ]
 
 
-def test_compatibility_local_error_never_discovers_or_calls_provider(
+def test_ls_name_selector_filters_json_inventory(tmp_path, capsys):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    records = [{"name": "sbx-alpha-1"}, {"name": "sbx-beta-2"}]
+
+    def run(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 0, json.dumps(records), "")
+
+    result = main(
+        ["ls", "alpha", "--json"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    assert result == 0
+    assert json.loads(capsys.readouterr().out) == [records[0]]
+
+
+def test_ls_name_selector_preserves_native_colored_table(tmp_path, capsys):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    records = [{"name": "sbx-alpha-1"}, {"name": "sbx-beta-2"}]
+    native = (
+        "\x1b[36;1mNAME          IMAGE    STATUS\x1b[0m\n"
+        "sbx-alpha-1   node     \x1b[32;1mrunning\x1b[0m\n"
+        "sbx-beta-2    node     \x1b[2mstopped\x1b[0m\n"
+    )
+
+    def run(argv, **kwargs):
+        stdout = json.dumps(records) if "--format" in argv else native
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    result = main(
+        ["ls", "alpha"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    output = capsys.readouterr().out
+    assert result == 0
+    assert "\x1b[36;1mNAME" in output
+    assert "\x1b[32;1mrunning" in output
+    assert "sbx-alpha-1" in output
+    assert "sbx-beta-2" not in output
+
+
+def test_ls_directory_selector_uses_native_label_filter(tmp_path, capsys):
+    project = tmp_path / "project"
+    project.mkdir()
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        return subprocess.CompletedProcess(argv, 0, "native output\n", "")
+
+    result = main(
+        ["ls", str(project)],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    assert result == 0
+    assert calls == [
+        (
+            (
+                str(binary),
+                "list",
+                "--label",
+                "sbx.managed=true",
+                "--label",
+                f"sbx.cwd={project}",
+            ),
+            {"env": {"HOME": str(home)}, "check": False},
+        )
+    ]
+
+
+def test_directory_selector_stops_every_sandbox_launched_there(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    project.mkdir()
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    records = [{"name": "one"}, {"name": "two"}, {"name": "other"}]
+    calls = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        calls.append(argv)
+        if argv[1] == "list":
+            stdout = json.dumps(records)
+        elif argv[1] == "inspect":
+            cwd = str(project) if argv[-1] != "other" else str(tmp_path)
+            stdout = json.dumps(
+                {
+                    "active_config": {
+                        "labels": {"sbx.managed": "true", "sbx.cwd": cwd}
+                    }
+                }
+            )
+        else:
+            stdout = ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.chdir(tmp_path)
+    result = main(
+        ["stop", "./project"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    assert result == 0
+    assert calls[-1] == (str(binary), "stop", "one", "two")
+
+
+def test_rm_rejects_ambiguous_name_without_force(tmp_path, capsys):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        records = [{"name": "dev-one"}, {"name": "dev-two"}]
+        return subprocess.CompletedProcess(argv, 0, json.dumps(records), "")
+
+    result = main(
+        ["rm", "dev"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    assert result == 1
+    assert all(call[1] != "rm" for call in calls)
+    assert "use --force" in capsys.readouterr().err
+
+
+def test_compatibility_missing_rm_selector_never_discovers_or_calls_provider(
     tmp_path, monkeypatch, capsys
 ):
     called = []
@@ -192,7 +335,7 @@ def test_compatibility_local_error_never_discovers_or_calls_provider(
     )
 
     result = main(
-        ["rm", "box"],
+        ["rm"],
         environment={"HOME": str(tmp_path)},
         microsandbox_dependencies=MicrosandboxDependencies(
             run=lambda *_args, **_kwargs: called.append("run")
@@ -201,7 +344,7 @@ def test_compatibility_local_error_never_discovers_or_calls_provider(
 
     assert result == 1
     assert called == []
-    assert "requires -f or --force" in capsys.readouterr().err
+    assert "requires a SELECTOR" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(

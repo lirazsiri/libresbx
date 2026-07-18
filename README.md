@@ -338,10 +338,10 @@ requiring Docker:
 | Command | Purpose |
 |---|---|
 | `sbx run ...` | Run a named template or arbitrary command |
-| `sbx ls` | List sandboxes |
+| `sbx ls [SELECTOR]` | List sandboxes, optionally filtered |
 | `sbx exec ...` | Execute a command in a sandbox |
-| `sbx stop ...` | Stop sandboxes |
-| `sbx rm --force ...` | Remove sandboxes |
+| `sbx stop SELECTOR` | Stop selected sandboxes |
+| `sbx rm [--force] SELECTOR` | Remove selected sandboxes |
 | `sbx cp ...` | Copy between the host and a sandbox |
 | `sbx version` | Show version information |
 | `sbx diagnose` (alias: `sbx doctor`) | Check local prerequisites |
@@ -357,6 +357,10 @@ sbx stop devbox
 sbx rm --force devbox
 sbx cp ./report.txt devbox:/workspace/report.txt
 ```
+
+For `ls`, `stop`, and `rm`, a selector is either a name fragment or an existing
+directory. A directory selects sandboxes launched from that directory. `rm`
+rejects selectors with multiple matches unless `--force` is supplied.
 
 For `run`, write a relative workspace as `./project`, not `project`. Arguments
 after `--` are passed unchanged. Run `sbx help COMMAND` for each command's

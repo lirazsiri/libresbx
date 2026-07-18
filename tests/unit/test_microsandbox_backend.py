@@ -201,6 +201,7 @@ def test_plan_maps_live_writes_private_copies_resources_and_network(tmp_path):
     assert plan.cpus == 4
     assert plan.memory == "2048M"
     assert "--no-net" not in argv
+    assert f"sbx.cwd={tmp_path}" in argv
     assert ("--mount-dir", f"{tmp_path}:{tmp_path}") == tuple(
         argv[argv.index("--mount-dir") : argv.index("--mount-dir") + 2]
     )

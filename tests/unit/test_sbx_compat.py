@@ -83,8 +83,8 @@ def test_invalid_new_run_forms_fail_locally(argv):
     [
         (["ls"], ("list",)),
         (["ls", "--json", "-q"], ("list", "--format", "json", "--quiet")),
-        (["stop", "a", "b"], ("stop", "a", "b")),
-        (["rm", "a", "--force", "b"], ("rm", "--force", "a", "b")),
+        (["stop", "box"], ("stop",)),
+        (["rm", "box", "--force"], ("rm", "--force")),
         (["cp", "local", "box:/tmp/x"], ("copy", "local", "box:/tmp/x")),
         (["cp", "box:/tmp/x", "local"], ("copy", "box:/tmp/x", "local")),
         (["version"], ("--version",)),
@@ -99,6 +99,21 @@ def test_direct_provider_argv(argv, provider):
     request = classify(argv)
     assert isinstance(request, ProviderRequest)
     assert request.argv == provider
+
+
+@pytest.mark.parametrize(
+    ("argv", "selector", "force"),
+    [
+        (["ls", "project"], "project", False),
+        (["stop", "./project"], "./project", False),
+        (["rm", "project"], "project", False),
+        (["rm", "--force", "project"], "project", True),
+    ],
+)
+def test_lifecycle_selectors_are_preserved(argv, selector, force):
+    request = classify(argv)
+    assert request.selector == selector
+    assert request.selector_force is force
 
 
 @pytest.mark.parametrize(
@@ -157,13 +172,13 @@ def test_exec_options_preserve_order_and_resolve_host_environment():
 @pytest.mark.parametrize(
     "argv",
     [
-        ["ls", "extra"],
+        ["ls", "one", "two"],
         ["exec", "box"],
         ["exec", "--detach", "box", "cmd"],
         ["exec", "--env", "MISSING", "box", "cmd"],
         ["stop"],
         ["stop", "--all"],
-        ["rm", "box"],
+        ["rm", "one", "two"],
         ["rm", "--all", "--force"],
         ["cp", "one", "two"],
         ["cp", "a:/one", "b:/two"],
@@ -256,7 +271,7 @@ def test_known_docker_commands_are_actionably_unsupported(command):
             ["ls", "--all"],
             "Docker ls option or operand '--all' is outside LibreSBX's "
             "translation-only boundary; supported syntax: sbx ls [--json] "
-            "[-q|--quiet]. This form is deferred; use the Microsandbox CLI "
+            "[-q|--quiet] [SELECTOR]. This form is deferred; use the Microsandbox CLI "
             "directly if it provides the needed primitive.",
         ),
         (
@@ -271,15 +286,15 @@ def test_known_docker_commands_are_actionably_unsupported(command):
         (
             ["stop", "--all"],
             "Docker stop option or operand '--all' is outside LibreSBX's "
-            "translation-only boundary; supported syntax: sbx stop NAME "
-            "[NAME...]. This form is deferred; use the Microsandbox CLI directly "
+            "translation-only boundary; supported syntax: sbx stop SELECTOR. "
+            "This form is deferred; use the Microsandbox CLI directly "
             "if it provides the needed primitive.",
         ),
         (
             ["rm", "--all", "--force"],
             "Docker rm option or operand '--all' is outside LibreSBX's "
-            "translation-only boundary; supported syntax: sbx rm -f|--force "
-            "NAME [NAME...]. This form is deferred; use the Microsandbox CLI "
+            "translation-only boundary; supported syntax: sbx rm [-f|--force] "
+            "SELECTOR. This form is deferred; use the Microsandbox CLI "
             "directly if it provides the needed primitive.",
         ),
         (
