@@ -1,4 +1,4 @@
-"""Regression coverage for options removed with the abandoned experiment."""
+"""Fail-closed contracts for the removed shared-kernel backend controls."""
 
 from pathlib import Path
 
@@ -7,29 +7,138 @@ import pytest
 from conftest import run_sandbox
 
 
-def _tree_contents(root):
-    """Return a stable snapshot of paths and file contents below root."""
-    root = Path(root)
-    return [
-        (path.relative_to(root), path.is_dir(), None if path.is_dir() else path.read_bytes())
-        for path in sorted(root.rglob("*"))
-    ]
-
-
-@pytest.mark.parametrize(
-    "option",
-    ["--fork", "--fork=name", "--fork-cleanup", "--bwrap", "--kvm"],
+REMOVED_OPTIONS = (
+    "--no-kvm",
+    "--no-kvm=true",
+    "--ptrace",
+    "--ptrace=true",
+    "--no-ptrace",
+    "--no-ptrace=true",
 )
-def test_removed_option_is_rejected_without_side_effects(
-    option, isolated_user_environment, tmp_cwd, fake_command
+
+
+def _microsandbox(isolated_user_environment, body):
+    path = isolated_user_environment["home"] / ".local" / "bin" / "msb"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body)
+    path.chmod(0o700)
+    return path
+
+
+@pytest.mark.parametrize("option", REMOVED_OPTIONS)
+@pytest.mark.parametrize("prefix", [(), ("run",)])
+def test_removed_option_is_rejected_before_config_or_provider_activity(
+    option, prefix, isolated_user_environment, tmp_cwd, fake_command
 ):
-    marker = Path(tmp_cwd) / "helper-launched"
-    fake_command("bwrap", f"#!/bin/sh\n: > {marker}\n")
-    before = _tree_contents(tmp_cwd)
+    provider_marker = Path(tmp_cwd) / "provider-launched"
+    fake_command("msb", f"#!/bin/sh\n: > {provider_marker}\n")
+    config = isolated_user_environment["home"] / ".config" / "libresbx" / "config"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("unknown-if-loaded\n")
 
-    result = run_sandbox([option], cwd=tmp_cwd)
+    result = run_sandbox([*prefix, option], cwd=tmp_cwd)
 
-    assert result.returncode == 1
-    assert f"Unknown option: {option}" in (result.stdout + result.stderr)
+    assert result.returncode != 0
+    assert option in (result.stdout + result.stderr)
+    assert "unknown-if-loaded" not in (result.stdout + result.stderr)
+    assert not provider_marker.exists()
+
+
+@pytest.mark.parametrize("option", REMOVED_OPTIONS)
+def test_removed_option_spelling_after_separator_is_a_workload_argument(
+    option, tmp_cwd, isolated_user_environment
+):
+    recorder = Path(tmp_cwd) / "provider-argv"
+    _microsandbox(
+        isolated_user_environment,
+        "#!/bin/sh\n"
+        "if [ \"$1\" = --version ]; then echo 'microsandbox 0.5.3'; exit 0; fi\n"
+        "if [ \"$1\" = list ]; then echo '[]'; exit 0; fi\n"
+        f"printf '%s\\n' \"$@\" >> {recorder}\n",
+    )
+
+    result = run_sandbox(["run", "--", "printf", "%s", option], cwd=tmp_cwd)
+
+    assert result.returncode == 0
+    assert option in recorder.read_text().splitlines()
+
+
+@pytest.mark.parametrize("directive", ["bwrap", "ptrace"])
+@pytest.mark.parametrize("scope", ["global", "project"])
+def test_removed_config_directive_reports_path_and_line(
+    directive, scope, isolated_user_environment, tmp_cwd, fake_command
+):
+    provider_marker = Path(tmp_cwd) / "provider-launched"
+    fake_command("msb", f"#!/bin/sh\n: > {provider_marker}\n")
+    root = isolated_user_environment["home"] / ".config" / "libresbx"
+    if scope == "global":
+        config = root / "config"
+    else:
+        encoded = str(Path(tmp_cwd).resolve()).replace("/", "-").replace(".", "-")
+        config = root / "projects" / encoded / "config"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(f"# retained comment\n{directive}\n")
+
+    result = run_sandbox(["true"], cwd=tmp_cwd)
+
+    assert result.returncode != 0
+    assert f"{config}:2: unknown directive '{directive}'" in result.stderr
+    assert not provider_marker.exists()
+
+
+def test_kvm_config_is_accepted_as_an_assertion(tmp_cwd, isolated_user_environment):
+    recorder = Path(tmp_cwd) / "provider-argv"
+    _microsandbox(
+        isolated_user_environment,
+        "#!/bin/sh\n"
+        "if [ \"$1\" = --version ]; then echo 'microsandbox 0.5.3'; exit 0; fi\n"
+        "if [ \"$1\" = list ]; then echo '[]'; exit 0; fi\n"
+        f"printf '%s\\n' \"$@\" >> {recorder}\n",
+    )
+    config = isolated_user_environment["home"] / ".config" / "libresbx" / "config"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("kvm\n")
+
+    result = run_sandbox(["true"], cwd=tmp_cwd)
+
+    assert result.returncode == 0
+    assert recorder.exists()
+
+
+@pytest.mark.parametrize("mode", ["missing", "non-executable"])
+def test_unavailable_microsandbox_never_runs_workload_on_host(
+    mode, tmp_cwd, isolated_user_environment
+):
+    marker = Path(tmp_cwd) / "host-workload-ran"
+    if mode == "non-executable":
+        candidate = isolated_user_environment["home"] / ".local" / "bin" / "msb"
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+        candidate.write_text("#!/bin/sh\nexit 0\n")
+
+    result = run_sandbox(
+        ["sh", "-c", f"touch {marker}"],
+        cwd=tmp_cwd,
+    )
+
+    assert result.returncode != 0
+    assert "Microsandbox" in (result.stdout + result.stderr)
     assert not marker.exists()
-    assert _tree_contents(tmp_cwd) == before
+
+
+def test_provider_kvm_failure_is_surfaced_without_host_fallback(
+    tmp_cwd, isolated_user_environment
+):
+    marker = Path(tmp_cwd) / "host-workload-ran"
+    _microsandbox(
+        isolated_user_environment,
+        "#!/bin/sh\n"
+        "if [ \"$1\" = --version ]; then echo 'microsandbox 0.5.3'; exit 0; fi\n"
+        "echo 'KVM unavailable from provider' >&2\n"
+        "exit 42\n",
+    )
+
+    result = run_sandbox(["sh", "-c", f"touch {marker}"], cwd=tmp_cwd)
+
+    assert result.returncode != 0
+    assert "KVM unavailable from provider" in result.stderr
+    assert not marker.exists()

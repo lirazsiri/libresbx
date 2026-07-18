@@ -11,13 +11,8 @@ PLANNED_MODULES = {
     "models",
     "environment_templates",
     "config",
-    "projections",
-    "preparation",
-    "claude",
     "git_return",
-    "bwrap_backend",
     "microsandbox_backend",
-    "runner",
     "sbx_compat",
     "cli",
 }
@@ -27,30 +22,15 @@ LEGAL_IMPORTS = {
     "models": set(),
     # Flat template resolution is an independently usable planning boundary.
     "environment_templates": {"errors"},
-    "config": {"errors", "models"},
-    "projections": {"errors", "models"},
-    # Producers emit model values.  They do not normalize or plan projections.
-    "preparation": {"errors", "models"},
-    "claude": {"errors", "models"},
+    "config": {"errors"},
     # Git return owns discovery/state policy and has no runtime-adapter dependency.
     "git_return": set(),
-    # The concrete backend consumes a ProjectionPlan model, not its planner.
-    "bwrap_backend": {"errors", "models"},
     # The optional microVM adapter consumes resolved templates as immutable plans.
     "microsandbox_backend": {
         "environment_templates",
         "errors",
         "git_return",
         "models",
-    },
-    # The application runner is the sole composition/planner consumer.
-    "runner": {
-        "errors",
-        "models",
-        "projections",
-        "preparation",
-        "claude",
-        "bwrap_backend",
     },
     # Compatibility owns only argv/help records and local workspace validation.
     # Provider processes and state inspection stay in microsandbox_backend.
@@ -76,26 +56,6 @@ NORMALIZATION_OWNERS = frozenset(
         ("config", "ConfigStore.document_identity", "os.path.realpath"),
         ("config", "ConfigStore.__init__", "os.path.realpath"),
         (
-            "projections",
-            "ProjectionPlanner.normalize_runtime_path",
-            "os.path.expanduser",
-        ),
-        (
-            "projections",
-            "ProjectionPlanner.normalize_runtime_path",
-            "os.path.realpath",
-        ),
-        (
-            "projections",
-            "ProjectionPlanner.normalize_destination_path",
-            "os.path.expanduser",
-        ),
-        (
-            "projections",
-            "ProjectionPlanner.normalize_destination_path",
-            "os.path.normpath",
-        ),
-        (
             "environment_templates",
             "_normalize_host_path",
             "os.path.normpath",
@@ -105,7 +65,6 @@ NORMALIZATION_OWNERS = frozenset(
             "_normalize_destination",
             "posixpath.normpath",
         ),
-        ("projections", "_within", "os.path.commonpath"),
         (
             "microsandbox_backend",
             "_paths_overlap",
@@ -412,24 +371,11 @@ def _reachable(start, graph):
 
 
 def _graph_violations(graph):
-    violations = {
+    return {
         ("cycle", module, module)
         for module in PLANNED_MODULES
         if module in _reachable(module, graph)
     }
-    for source, forbidden in (
-        ("claude", "bwrap_backend"),
-        ("claude", "projections"),
-        ("bwrap_backend", "claude"),
-        ("bwrap_backend", "projections"),
-        ("bwrap_backend", "microsandbox_backend"),
-        ("microsandbox_backend", "bwrap_backend"),
-        ("claude", "microsandbox_backend"),
-        ("microsandbox_backend", "claude"),
-    ):
-        if forbidden in _reachable(source, graph):
-            violations.add(("transitive", source, forbidden))
-    return violations
 
 
 def _normalization_sites(module, source, package=""):
@@ -439,43 +385,6 @@ def _normalization_sites(module, source, package=""):
         if canonical:
             sites.add((module, scope, canonical))
     return sites
-
-
-def _planner_call_sites(module, source, package=""):
-    return {
-        (module, scope, call.lineno)
-        for scope, qualified, call in _qualified_uses(source, package).calls
-        if qualified == "libresbx.projections.ProjectionPlanner"
-    }
-
-
-def _origin_dispatch_reads(source):
-    tree = ast.parse(source)
-    reads = []
-    uses = _qualified_uses(source)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute) and node.attr in {"origin", "kind"}:
-            reads.append((node.lineno, node.attr))
-        elif (
-            isinstance(node, ast.Subscript)
-            and isinstance(node.slice, ast.Constant)
-            and node.slice.value in {"origin", "kind"}
-        ):
-            reads.append((node.lineno, node.slice.value))
-
-    for _, qualified, call in uses.calls:
-        line = call.lineno
-        if qualified in {"getattr", "builtins.getattr"} and len(call.args) >= 2:
-            attribute = call.args[1]
-            if isinstance(attribute, ast.Constant) and attribute.value in {"origin", "kind"}:
-                reads.append((line, attribute.value))
-        if qualified == "operator.attrgetter" and call.args:
-            attribute = call.args[0]
-            if isinstance(attribute, ast.Constant) and any(
-                part in {"origin", "kind"} for part in str(attribute.value).split(".")
-            ):
-                reads.append((line, attribute.value))
-    return reads
 
 
 def test_every_source_module_is_predeclared():
@@ -494,22 +403,19 @@ def test_nested_module_cannot_evade_any_architecture_scanner(tmp_path):
     nested.write_text(
         "import os\n"
         "from .. import cli\n"
-        "from ..projections import ProjectionPlanner\n"
+        "from ..models import ProjectionMode\n"
         "def build():\n"
         "    os.path.realpath('/tmp')\n"
-        "    return ProjectionPlanner('/tmp')\n"
+        "    return ProjectionMode.READ_ONLY\n"
     )
 
     discovered = source_modules(package)
     assert set(discovered) == {"__init__", "drivers", "drivers.kvm"}
     assert set(discovered) - PLANNED_MODULES == {"drivers", "drivers.kvm"}
-    assert internal_imports(nested, package) == {"cli", "projections"}
+    assert internal_imports(nested, package) == {"cli", "models"}
     source = nested.read_text()
     assert _normalization_sites("drivers.kvm", source, "drivers") == {
         ("drivers.kvm", "build", "os.path.realpath")
-    }
-    assert _planner_call_sites("drivers.kvm", source, "drivers") == {
-        ("drivers.kvm", "build", 6)
     }
 
 
@@ -546,7 +452,7 @@ def test_environment_template_resolution_is_an_activated_isolated_boundary():
         "pathlib.Path.cwd",
     }
 
-    for consumer in ("config", "bwrap_backend"):
+    for consumer in ("config",):
         assert "environment_templates" not in internal_imports(
             PACKAGE / f"{consumer}.py"
         )
@@ -617,14 +523,6 @@ def test_planned_and_observed_dependency_graphs_are_acyclic_and_separate():
         )
 
 
-def test_transitive_mutation_is_detected_even_when_hidden_behind_an_intermediate():
-    mutated = {module: set(imports) for module, imports in LEGAL_IMPORTS.items()}
-    mutated["claude"].add("preparation")
-    mutated["preparation"].add("bwrap_backend")
-
-    assert ("transitive", "claude", "bwrap_backend") in _graph_violations(mutated)
-
-
 def test_runtime_and_document_normalization_have_exact_alias_aware_owners():
     observed = set()
     for module, path in source_modules().items():
@@ -658,11 +556,6 @@ def test_cli_has_no_runtime_resource_or_backend_implementation_ownership():
         "os.path.isdir",
         "os.path.isfile",
         "os.path.exists",
-        "libresbx.projections.ProjectionPlanner",
-        "libresbx.preparation.CommandPreparer",
-        "libresbx.claude.ClaudeProjectionProducer",
-        "libresbx.bwrap_backend.BwrapPlan.build",
-        "libresbx.bwrap_backend.BwrapSession",
     }
     assert not calls & prohibited, f"CLI owns runtime machinery: {calls & prohibited}"
 
@@ -781,57 +674,3 @@ def test_definition_time_normalization_is_visited_in_every_relevant_position():
         assert ("claude", "<module>", "os.path.realpath") in _normalization_sites(
             "claude", source
         )
-
-
-def test_only_runner_may_construct_the_projection_planner_even_through_aliases():
-    source = (
-        "from libresbx.projections import ProjectionPlanner as Planner\n"
-        "factory = Planner\nfactory('/tmp')\n"
-    )
-    assert _planner_call_sites("claude", source) == {("claude", "<module>", 3)}
-
-    offenders = set()
-    for module, path in source_modules().items():
-        if module != "runner":
-            offenders.update(
-                _planner_call_sites(
-                    module,
-                    path.read_text(),
-                    _module_package(path, module),
-                )
-            )
-    assert not offenders, f"ProjectionPlanner constructed outside runner: {offenders}"
-
-
-def test_projection_planner_never_reads_origin_dispatch_data_through_aliases():
-    source = (PACKAGE / "projections.py").read_text()
-    assert not _origin_dispatch_reads(source)
-
-    attribute_binding = "def choose(intent):\n    provenance = intent.origin\n    return provenance.kind\n"
-    reflected_binding = (
-        "def choose(intent):\n"
-        "    read = getattr\n"
-        "    provenance = read(intent, 'origin')\n"
-        "    return read(provenance, 'kind')\n"
-    )
-    inline_attrgetter = (
-        "import operator\n"
-        "def choose(intent):\n"
-        "    return operator.attrgetter('origin.kind')(intent)\n"
-    )
-    imported_getattr_default = (
-        "from builtins import getattr as imported_read\n"
-        "def choose(intent, read=imported_read):\n"
-        "    provenance = read(intent, 'origin')\n"
-        "    return read(provenance, 'kind')\n"
-    )
-    builtin_getattr_default = (
-        "def choose(intent, read=getattr):\n"
-        "    provenance = read(intent, 'origin')\n"
-        "    return read(provenance, 'kind')\n"
-    )
-    assert _origin_dispatch_reads(attribute_binding)
-    assert _origin_dispatch_reads(reflected_binding)
-    assert _origin_dispatch_reads(inline_attrgetter)
-    assert _origin_dispatch_reads(imported_getattr_default)
-    assert _origin_dispatch_reads(builtin_getattr_default)

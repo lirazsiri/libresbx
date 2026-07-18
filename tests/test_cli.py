@@ -13,7 +13,6 @@ from libresbx.config import ConfigStore
 from libresbx.errors import InfrastructureFailure
 from libresbx.git_return import plan_workspace as real_plan_workspace
 from libresbx.microsandbox_backend import MicrosandboxDependencies
-from libresbx.runner import RunSessionDependencies
 
 
 def _microsandbox(home):
@@ -135,7 +134,6 @@ class TestUsage:
             ]
         )
 
-        assert options.kvm is None
         assert options.net is False
         assert options.cpus == "4"
         assert options.memory == "2g"
@@ -426,34 +424,6 @@ class TestUsage:
         assert calls == []
         assert "'run' requires a command" in captured.err
 
-    def test_builtin_agent_templates_follow_kvm_and_bwrap_direct_behavior(
-        self, tmp_path, monkeypatch, capsys
-    ):
-        home = tmp_path / "home"
-        _microsandbox(home)
-        bwrap = tmp_path / "bwrap"
-        bwrap.write_text("fixture")
-        bwrap.chmod(0o755)
-        monkeypatch.chdir(tmp_path)
-
-        kvm = main(
-            ["--cpus", "2", "--memory", "2G", "--dry-run", "run", "codex", "x"],
-            environment={"HOME": str(home)},
-        )
-        kvm_output = capsys.readouterr().out
-        bwrap_result = main(
-            ["--no-kvm", "--dry-run", "run", "codex", "x"],
-            environment={"HOME": str(home), "PATH": "/usr/bin:/bin"},
-            dependencies=RunSessionDependencies(bwrap_executable=str(bwrap)),
-        )
-        bwrap_output = capsys.readouterr().out
-
-        assert kvm == bwrap_result == 0
-        assert "codex --dangerously-bypass-approvals-and-sandbox x" in kvm_output
-        assert bwrap_output.rstrip().endswith(
-            "codex --dangerously-bypass-approvals-and-sandbox x"
-        )
-
     def test_named_agent_overlay_without_from_keeps_builtin_image(
         self, tmp_path, monkeypatch, capsys
     ):
@@ -517,30 +487,20 @@ class TestUsage:
         assert "claude --dangerously-skip-permissions --model opus" in execute
         assert "--resume 'session with spaces'" in execute
 
-    def test_absolute_run_path_escapes_reserved_token_in_both_backends(
+    def test_absolute_run_path_escapes_reserved_token(
         self, tmp_path, monkeypatch, capsys
     ):
         home = tmp_path / "home"
         _microsandbox(home)
-        bwrap = tmp_path / "bwrap"
-        bwrap.write_text("fixture")
-        bwrap.chmod(0o755)
         monkeypatch.chdir(tmp_path)
         command = "/absolute/path/to/run"
 
         assert main(
             ["--dry-run", command, "argument"], environment={"HOME": str(home)}
         ) == 0
-        kvm_output = capsys.readouterr().out
-        assert main(
-            ["--no-kvm", "--dry-run", command, "argument"],
-            environment={"HOME": str(home), "PATH": "/usr/bin:/bin"},
-            dependencies=RunSessionDependencies(bwrap_executable=str(bwrap)),
-        ) == 0
-        bwrap_output = capsys.readouterr().out
+        output = capsys.readouterr().out
 
-        assert kvm_output.rstrip().endswith(f"{command} argument")
-        assert bwrap_output.rstrip().endswith(f"{command} argument")
+        assert output.rstrip().endswith(f"{command} argument")
 
     @pytest.mark.parametrize(
         ("stdin_tty", "stdout_tty", "mode"),
@@ -872,30 +832,6 @@ class TestUsage:
         assert result == 0
         assert "# environment-template" not in capsys.readouterr().out
 
-    def test_existing_default_is_ignored_in_explicit_bwrap_mode(
-        self, tmp_path, monkeypatch, capsys
-    ):
-        project = tmp_path / "project"
-        project.mkdir()
-        home = tmp_path / "home"
-        xdg = tmp_path / "xdg"
-        _default_template(project, home, xdg, "RUN exit 99\n")
-        bwrap = tmp_path / "bwrap"
-        bwrap.write_text("fixture")
-        bwrap.chmod(0o755)
-        monkeypatch.chdir(project)
-
-        result = main(
-            ["--no-kvm", "--dry-run", "true"],
-            environment={"HOME": str(home), "XDG_CONFIG_HOME": str(xdg)},
-            dependencies=RunSessionDependencies(bwrap_executable=str(bwrap)),
-        )
-        rendered = capsys.readouterr().out
-
-        assert result == 0
-        assert "environment-template" not in rendered
-        assert "RUN exit 99" not in rendered
-
     def test_no_template_discovery_never_falls_back_to_ambient_home(
         self, tmp_path, monkeypatch, capsys
     ):
@@ -1011,41 +947,6 @@ class TestUsage:
         assert result == 1
         assert captured.out == ""
         assert "# digest forged" not in captured.err
-
-    def test_template_with_explicit_or_config_bwrap_fails_before_any_runtime_call(
-        self, tmp_path, monkeypatch, capsys
-    ):
-        calls = []
-
-        def forbidden(*args, **kwargs):
-            calls.append((args, kwargs))
-            raise AssertionError("runtime seam must not be called")
-
-        monkeypatch.setattr("libresbx.cli.resolve_template", forbidden)
-        monkeypatch.setattr("libresbx.cli.discover_microsandbox", forbidden)
-        monkeypatch.setattr("libresbx.cli.RunSession.from_environment", forbidden)
-        monkeypatch.chdir(tmp_path)
-
-        explicit = main(
-            ["--no-kvm", "--template", "missing", "true"],
-            environment={"HOME": str(tmp_path)},
-        )
-        saving = main(
-            ["--no-kvm", "--template", "missing", "--save"],
-            environment={"HOME": str(tmp_path)},
-        )
-        _write_project_config(
-            tmp_path,
-            tmp_path,
-            tmp_path / ".config",
-            "bwrap\ntemplate missing\n",
-        )
-        configured = main(["true"], environment={"HOME": str(tmp_path)})
-        captured = capsys.readouterr()
-
-        assert explicit == saving == configured == 1
-        assert captured.err.count("templates require KVM mode") == 3
-        assert calls == []
 
     def test_conflicting_template_fails_before_discovery(
         self, tmp_path, monkeypatch, capsys

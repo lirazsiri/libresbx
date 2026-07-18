@@ -14,9 +14,9 @@ CONFIG_FILE = "config"
 CONFIG_DIR = "libresbx"
 PROJECTS_DIR = "projects"
 TEMPLATE_FILE = "template"
-BOOLEAN_DIRECTIVES = frozenset({"no-net", "ptrace", "autostop"})
+BOOLEAN_DIRECTIVES = frozenset({"no-net", "autostop"})
 PATH_DIRECTIVES = frozenset({"bind", "ro-bind"})
-BACKEND_DIRECTIVES = frozenset({"kvm", "bwrap"})
+ASSERTION_DIRECTIVES = frozenset({"kvm"})
 SCALAR_DIRECTIVES = frozenset({"cpus", "memory"})
 
 
@@ -50,10 +50,8 @@ class ConfigDocument:
     """The supported semantic contents of a config document."""
 
     net: bool = True
-    ptrace: bool = False
     binds: tuple[str, ...] = ()
     ro_binds: tuple[str, ...] = ()
-    backend: str | None = None
     cpus: str | None = None
     memory: str | None = None
     environment: tuple[tuple[str, str], ...] = ()
@@ -66,10 +64,8 @@ class ConfigAmendment:
     """Only options explicitly supplied by the user for ``--save``."""
 
     net: bool | None = None
-    ptrace: bool | None = None
     binds: tuple[str, ...] = ()
     ro_binds: tuple[str, ...] = ()
-    backend: str | None = None
     cpus: str | None = None
     memory: str | None = None
     environment: tuple[tuple[str, str], ...] = ()
@@ -153,10 +149,8 @@ class ConfigStore:
 
     def _load_one(self, path: str) -> ConfigDocument:
         net = None
-        ptrace = None
         binds: list[str] = []
         ro_binds: list[str] = []
-        backend: str | None = None
         cpus: str | None = None
         memory: str | None = None
         environment: list[tuple[str, str]] = []
@@ -176,25 +170,16 @@ class ConfigStore:
                         )
                     if directive == "no-net":
                         net = False
-                    elif directive == "ptrace":
-                        ptrace = True
                     else:
                         autostop = True
                     continue
-                if directive in BACKEND_DIRECTIVES:
+                if directive in ASSERTION_DIRECTIVES:
                     if value is not None:
                         raise self._invalid(
                             lineno,
                             f"'{directive}' does not take an argument",
                             path=path,
                         )
-                    if backend is not None and backend != directive:
-                        raise self._invalid(
-                            lineno,
-                            "'kvm' and 'bwrap' are mutually exclusive",
-                            path=path,
-                        )
-                    backend = directive
                     continue
                 if directive in SCALAR_DIRECTIVES:
                     if value is None:
@@ -255,10 +240,8 @@ class ConfigStore:
                     ro_binds.append(identity)
         return ConfigDocument(
             True if net is None else net,
-            False if ptrace is None else ptrace,
             tuple(binds),
             tuple(ro_binds),
-            backend,
             cpus,
             memory,
             tuple(environment),
@@ -282,15 +265,9 @@ class ConfigStore:
         for line in lines:
             directive, value = _line_directive(line)
             if directive in BOOLEAN_DIRECTIVES:
-                if (
-                    directive == "no-net" and amendment.net is True
-                ) or (
-                    directive == "ptrace" and amendment.ptrace is False
-                ):
+                if directive == "no-net" and amendment.net is True:
                     continue
                 seen_booleans.add(directive)
-            elif directive in BACKEND_DIRECTIVES and amendment.backend is not None:
-                continue
             elif directive in SCALAR_DIRECTIVES:
                 if getattr(amendment, directive) is not None:
                     continue
@@ -306,13 +283,8 @@ class ConfigStore:
 
         if amendment.net is False and "no-net" not in seen_booleans:
             kept_lines.append("no-net")
-        if amendment.ptrace is True and "ptrace" not in seen_booleans:
-            kept_lines.append("ptrace")
         if amendment.autostop is True and "autostop" not in seen_booleans:
             kept_lines.append("autostop")
-
-        if amendment.backend is not None:
-            kept_lines.append(amendment.backend)
         for directive in ("cpus", "memory"):
             value = getattr(amendment, directive)
             if value is not None:
@@ -358,10 +330,8 @@ def encode_project_path(path: str) -> str:
 def _merge_documents(base: ConfigDocument, override: ConfigDocument) -> ConfigDocument:
     return ConfigDocument(
         net=override.net if override.net is not True else base.net,
-        ptrace=override.ptrace if override.ptrace is not False else base.ptrace,
         binds=(*base.binds, *override.binds),
         ro_binds=(*base.ro_binds, *override.ro_binds),
-        backend=override.backend if override.backend is not None else base.backend,
         cpus=override.cpus if override.cpus is not None else base.cpus,
         memory=override.memory if override.memory is not None else base.memory,
         environment=(*base.environment, *override.environment),

@@ -1,9 +1,8 @@
 # LibreSBX
 
 LibreSBX runs coding agents and ordinary commands in isolated sandboxes. By
-default it uses a persistent, hardware-isolated
-[Microsandbox](https://github.com/superradcompany/microsandbox) microVM. It can
-also use bubblewrap for lightweight local isolation.
+it uses a persistent, hardware-isolated
+[Microsandbox](https://github.com/superradcompany/microsandbox) microVM.
 
 The installed `sbx` command is a convenience alias for `libresbx`. The examples
 below use the shorter command.
@@ -37,8 +36,6 @@ This installs the commands and refreshes `man sbx` under `~/.local`. If you
 install the command directly with `pipx install .`, run `make install-man` as
 well.
 
-Install bubblewrap separately only if you intend to use `--no-kvm`.
-
 ## Quick start
 
 ```bash
@@ -47,7 +44,6 @@ sbx --template codex /bin/bash     # open a shell in that template instead
 sbx claude                         # shorthand for: sbx run claude
 sbx python3 script.py              # run an ordinary command
 sbx --no-net npm test              # run without network access
-sbx --no-kvm python3 script.py     # use bubblewrap instead of a microVM
 sbx --dry-run command arg          # preview without starting anything
 sbx --cpus 4 --memory 8G --save    # make these options sticky for this project
 ```
@@ -56,10 +52,10 @@ sbx --cpus 4 --memory 8G --save    # make these options sticky for this project
 a sandbox. Later commands in that project reuse the saved options; explicit
 command-line options still take precedence.
 
-The guest workspace is writable. For a supported Git worktree in KVM mode it
-is an isolated creation snapshot; for non-Git directories, explicit
-`--live-workspace`, and bubblewrap it is a live host mount. Network access is
-allowed unless `--no-net` is set.
+The guest workspace is writable. For a supported Git worktree it is an
+isolated creation snapshot; for non-Git directories and explicit
+`--live-workspace`, it is a live host mount. Network access is allowed unless
+`--no-net` is set.
 
 Useful options:
 
@@ -228,9 +224,7 @@ Available settings:
 | Setting | Purpose |
 |---|---|
 | `kvm` | Use a Microsandbox microVM |
-| `bwrap` | Use bubblewrap |
 | `no-net` | Block network access |
-| `ptrace` | Allow ptrace with bubblewrap |
 | `bind PATH` | Add a writable host path |
 | `ro-bind PATH` | Add a read-only bind or private microVM copy |
 | `cpus COUNT` | Set virtual CPUs |
@@ -251,7 +245,7 @@ other secrets in configuration files.
 
 A template is a named, Dockerfile-like recipe for a Microsandbox: which image
 to boot, what to copy or run while preparing it, and what to run by default.
-Templates apply only to Microsandbox mode.
+Templates prepare Microsandbox environments.
 
 The first word of a command is looked up as a template name before anything
 else. `sbx claude` looks up a template named `claude`; if found, its

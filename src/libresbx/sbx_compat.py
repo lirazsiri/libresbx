@@ -15,10 +15,7 @@ from dataclasses import dataclass
 
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _MANAGED_GLOBALS = {
-    "--no-kvm",
     "--no-net",
-    "--ptrace",
-    "--no-ptrace",
     "--save",
     "--dry-run",
     "--live-workspace",

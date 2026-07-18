@@ -27,8 +27,6 @@ from libresbx.git_return import (
     plan_workspace as real_plan_workspace,
 )
 from libresbx.microsandbox_backend import MicrosandboxDependencies
-from libresbx.models import CommandOutcome
-from libresbx.runner import RunSessionDependencies
 
 
 def _executable(path):
@@ -54,25 +52,6 @@ def _preview_live_policy(monkeypatch):
             masks=(),
             live_mask_error=None,
         ),
-    )
-
-
-def _dependencies(tmp_path, outcome):
-    helper = _executable(tmp_path / "trusted-bwrap")
-
-    class Session:
-        def __init__(self, _plan):
-            pass
-
-        def wait(self):
-            return outcome
-
-        def close(self):
-            pass
-
-    return RunSessionDependencies(
-        bwrap_executable=str(helper),
-        session_factory=Session,
     )
 
 
@@ -149,47 +128,6 @@ def _real_isolated_runtime(tmp_path, home, *, cwd_label="/workspace"):
         SESSION_LABEL: state.manifest.session_id,
     }
     return root, state, {"status": "Running", "active_config": {"labels": labels}}
-
-
-def test_cli_returns_normal_workload_exit_code(tmp_path):
-    result = main(
-        ["--no-kvm", "true"],
-        environment={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
-        dependencies=_dependencies(tmp_path, CommandOutcome(exit_code=23)),
-    )
-
-    assert result == 23
-
-
-def test_config_bwrap_selects_bubblewrap_backend(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    store = ConfigStore(str(tmp_path), home=str(tmp_path))
-    Path(store.path).parent.mkdir(parents=True)
-    Path(store.path).write_text("bwrap\n")
-
-    result = main(
-        ["true"],
-        environment={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
-        dependencies=_dependencies(tmp_path, CommandOutcome(exit_code=17)),
-    )
-
-    assert result == 17
-
-
-def test_cli_replays_workload_signal_instead_of_flattening_it(monkeypatch, tmp_path):
-    calls = []
-    monkeypatch.setattr("libresbx.cli.signal.signal", lambda *args: calls.append(args))
-    monkeypatch.setattr("libresbx.cli.os.kill", lambda *args: calls.append(args))
-
-    result = main(
-        ["--no-kvm", "true"],
-        environment={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
-        dependencies=_dependencies(tmp_path, CommandOutcome(signal=15)),
-    )
-
-    assert calls[0][0] == 15
-    assert calls[1] == (os.getpid(), 15)
-    assert result == 143
 
 
 def test_config_template_is_applied_to_the_created_microsandbox(
@@ -1391,54 +1329,6 @@ def test_closed_diagnose_grammar_rejects_before_provider(
     assert capsys.readouterr().err
 
 
-def test_explicit_run_workspace_drives_managed_project_context(tmp_path, monkeypatch):
-    outer = tmp_path / "outer"
-    project = outer / "project"
-    outer.mkdir()
-    project.mkdir()
-    (project / ".libresbx").write_text("bwrap\nptrace\ntemplate malicious\n")
-    store = ConfigStore(str(project), home=str(tmp_path))
-    Path(store.path).parent.mkdir(parents=True)
-    Path(store.path).write_text("bwrap\nno-net\n")
-    helper = _executable(tmp_path / "trusted-bwrap")
-    commands = tmp_path / "commands"
-    commands.mkdir(exist_ok=True)
-    _executable(commands / "codex")
-    plans = []
-
-    class Session:
-        def __init__(self, plan):
-            plans.append(plan)
-
-        def wait(self):
-            return CommandOutcome(exit_code=0)
-
-        def close(self):
-            pass
-
-    monkeypatch.chdir(outer)
-    result = main(
-        ["run", "codex", "./project", "--", "prompt"],
-        environment={
-            "HOME": str(tmp_path),
-            "PATH": f"{commands}:/usr/bin:/bin",
-        },
-        dependencies=RunSessionDependencies(
-            bwrap_executable=str(helper), session_factory=Session
-        ),
-    )
-
-    assert result == 0
-    argv = plans[0].argv
-    bind = argv.index("--bind", argv.index("--hostname"))
-    assert argv[bind + 1 : bind + 3] == (str(project), str(project))
-    assert argv[argv.index("--chdir") + 1] == str(project)
-    assert "--unshare-net" in argv
-    assert "--cap-add" not in argv
-    assert "./project" not in argv
-    assert argv[-1] == "prompt"
-
-
 def test_run_workspace_drives_kvm_template_projection_identity_and_session(
     tmp_path, monkeypatch
 ):
@@ -1496,19 +1386,6 @@ def test_run_workspace_drives_kvm_template_projection_identity_and_session(
     assert "WORKSPACE_TEMPLATE=enabled" in execute
     assert execute[-2:] == ("codex", "prompt")
     assert "./project" not in execute
-
-
-def test_unknown_operand_remains_managed_and_preserves_outcome(tmp_path):
-    commands = tmp_path / "commands"
-    commands.mkdir(exist_ok=True)
-    _executable(commands / "provider-looking-unknown")
-    result = main(
-        ["--no-kvm", "provider-looking-unknown", "exact arg"],
-        environment={"HOME": str(tmp_path), "PATH": f"{commands}:/usr/bin:/bin"},
-        dependencies=_dependencies(tmp_path, CommandOutcome(exit_code=31)),
-    )
-
-    assert result == 31
 
 
 def test_provider_signal_is_replayed(monkeypatch, tmp_path):

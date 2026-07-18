@@ -112,7 +112,6 @@ print((wheel_dir / name).resolve())
         assert result.stdout.startswith("Usage: sbx [OPTIONS] COMMAND")
         assert "Commands:" in result.stdout
         assert "Options:" in result.stdout
-        assert "--no-kvm" in result.stdout
         assert "--template SELECTOR" in result.stdout
         assert "run       Run a managed profile or command" in result.stdout
         assert "Microsandbox" in result.stdout

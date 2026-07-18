@@ -52,7 +52,7 @@ def test_man_page_renders_user_configuration_template_format_and_examples():
     assert "Configuration format" in prose
     assert "~/.config/libresbx/config" in prose
     assert "prints the file it updated" in prose
-    assert "bwrap no-net ptrace bind PATH ro-bind PATH" in prose
+    assert "kvm no-net bind PATH ro-bind PATH" in prose
     assert "TEMPLATES" in prose
     assert "named, Dockerfile-like recipe" in prose
     assert "~/.config/libresbx/templates/" in prose

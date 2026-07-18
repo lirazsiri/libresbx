@@ -11,11 +11,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from .claude import encode_project_path
 from .config import (
     ConfigAmendment,
     ConfigDocument,
     ConfigStore,
+    encode_project_path,
     validate_template_selector_text,
 )
 from .errors import InfrastructureFailure, OutputStream
@@ -43,16 +43,7 @@ from .git_return import (
     synchronize_generation,
     validate_guest_repository_copy,
 )
-from .models import (
-    CommandOutcome,
-    ExistenceBehavior,
-    Invocation,
-    IsolationPolicy,
-    ProjectionIntent,
-    ProjectionLayer,
-    ProjectionMode,
-    ProjectionOrigin,
-)
+from .models import CommandOutcome
 from .microsandbox_backend import (
     MicrosandboxDependencies,
     MicrosandboxLifecycleHooks,
@@ -63,7 +54,6 @@ from .microsandbox_backend import (
     execute_provider_command,
     format_dry_run as format_microsandbox_dry_run,
 )
-from .runner import RunResult, RunSession, RunSessionDependencies
 from .sbx_compat import (
     CompatibilityError,
     HelpRequest,
@@ -80,15 +70,12 @@ HELP_TEXT = """\
 Usage: sbx [OPTIONS] COMMAND [ARG...]
        libresbx [OPTIONS] COMMAND [ARG...]
 
-Run coding agents and commands in Microsandbox microVMs, or use bubblewrap
-with --no-kvm.
+Run coding agents and commands in Microsandbox microVMs.
 The project directory is writable; network is allowed unless --no-net is set.
 
 """ + TOP_LEVEL_HELP + """
 Options:
-  --no-kvm             Use bubblewrap instead of Microsandbox
   --no-net             Block network access
-  --ptrace              Allow ptrace (default: denied)
   --bind PATH           Bind PATH read-write
   --ro-bind PATH        Bind or copy PATH read-only
   --cpus COUNT          Set virtual CPUs
@@ -117,9 +104,7 @@ encode_claude_path = encode_project_path
 
 @dataclass(frozen=True)
 class ParsedOptions:
-    kvm: bool | None = None
     net: bool | None = None
-    ptrace: bool | None = None
     save: bool = False
     dry_run: bool = False
     binds: tuple[str, ...] = ()
@@ -146,9 +131,7 @@ class _IsolatedLifecycle:
 def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
     """Parse the established flag grammar without performing runtime work."""
 
-    backend: str | None = None
     net: bool | None = None
-    ptrace: bool | None = None
     save = False
     dry_run = False
     binds: list[str] = []
@@ -168,14 +151,8 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             raise _HelpRequested
         elif argument in ("--verbose", "-v"):
             verbose = True
-        elif argument == "--no-kvm":
-            backend = "bwrap"
         elif argument == "--no-net":
             net = False
-        elif argument == "--ptrace":
-            ptrace = True
-        elif argument == "--no-ptrace":
-            ptrace = False
         elif argument.startswith("--bind="):
             binds.append(argument.split("=", 1)[1])
         elif argument == "--bind":
@@ -231,9 +208,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
 
     return (
         ParsedOptions(
-            kvm=None if backend is None else backend == "kvm",
             net=net,
-            ptrace=ptrace,
             save=save,
             dry_run=dry_run,
             binds=tuple(binds),
@@ -255,54 +230,6 @@ def _environment_assignment(value: str) -> tuple[str, str]:
         raise InfrastructureFailure("--env requires a NAME=VALUE argument")
     name, assignment = value.split("=", 1)
     return name, assignment
-
-
-def _user_projections(
-    options: ParsedOptions,
-    document: ConfigDocument,
-    store: ConfigStore,
-) -> tuple[ProjectionIntent, ...]:
-    projections: list[ProjectionIntent] = []
-    groups = (
-        (
-            (*options.binds, *document.binds),
-            ProjectionMode.READ_WRITE,
-            ProjectionLayer.USER_READ_WRITE,
-            "bind",
-        ),
-        (
-            (*options.ro_binds, *document.ro_binds),
-            ProjectionMode.READ_ONLY,
-            ProjectionLayer.USER_READ_ONLY,
-            "ro-bind",
-        ),
-    )
-    for paths, mode, layer, kind in groups:
-        for position, path in enumerate(paths):
-            projections.append(
-                ProjectionIntent(
-                    source=path,
-                    destination=path,
-                    mode=mode,
-                    layer=layer,
-                    origin=ProjectionOrigin(kind, position=position),
-                    existence=ExistenceBehavior.OMIT,
-                )
-            )
-
-    return tuple(projections)
-
-
-def _policy(
-    options: ParsedOptions,
-    document: ConfigDocument,
-    store: ConfigStore,
-) -> IsolationPolicy:
-    return IsolationPolicy(
-        network=document.net if options.net is None else options.net,
-        ptrace=document.ptrace if options.ptrace is None else options.ptrace,
-        projections=_user_projections(options, document, store),
-    )
 
 
 def _microsandbox_network(
@@ -349,34 +276,6 @@ def _emit_components(
     return 128 + received  # pragma: no cover - os.kill terminates the process
 
 
-def _emit_result(result: RunResult) -> int:
-    return _emit_components(
-        outcome=result.outcome,
-        presentation=result.presentation,
-        notices=result.notices,
-    )
-
-
-def _validate_bwrap_options(options: ParsedOptions) -> None:
-    if options.cpus is not None or options.memory is not None:
-        raise InfrastructureFailure(
-            "--cpus and --memory require KVM mode.",
-            stream=OutputStream.STDERR,
-        )
-    if options.environment:
-        raise InfrastructureFailure(
-            "--env requires KVM mode.", stream=OutputStream.STDERR
-        )
-
-
-def _validate_template_backend(use_kvm: bool, selector: str | None) -> None:
-    if selector is not None and not use_kvm:
-        raise InfrastructureFailure(
-            "Environment templates require KVM mode and cannot be used with bwrap.",
-            stream=OutputStream.STDERR,
-        )
-
-
 def _automatic_template_selector(
     *,
     store: ConfigStore,
@@ -419,11 +318,6 @@ def _run_microsandbox(
     runtime_environment: Mapping[str, str],
     dependencies: MicrosandboxDependencies | None,
 ) -> int:
-    if options.ptrace is not None:
-        raise InfrastructureFailure(
-            "--ptrace/--no-ptrace apply only when KVM is disabled.",
-            stream=OutputStream.STDERR,
-        )
     home = runtime_environment.get("HOME")
     if not home:
         purpose = (
@@ -794,7 +688,6 @@ def main(
     argv: Sequence[str] | None = None,
     *,
     environment: Mapping[str, str] | None = None,
-    dependencies: RunSessionDependencies | None = None,
     microsandbox_dependencies: MicrosandboxDependencies | None = None,
 ) -> int:
     """Run the CLI; dependency injection is reserved for test fixtures."""
@@ -883,11 +776,9 @@ def main(
                 stream=OutputStream.STDERR,
             ) from error
         document = store.load()
-        use_kvm = options.kvm if options.kvm is not None else document.backend != "bwrap"
         template_selector = (
             options.template if options.template is not None else document.template
         )
-        _validate_template_backend(use_kvm, template_selector)
         if options.save:
             if options.live_workspace:
                 raise InfrastructureFailure(
@@ -895,22 +786,11 @@ def main(
                     "with --save.",
                     stream=OutputStream.STDERR,
                 )
-            if options.kvm is True and options.ptrace is not None:
-                raise InfrastructureFailure(
-                    "--ptrace/--no-ptrace apply only when KVM is disabled.",
-                    stream=OutputStream.STDERR,
-                )
             path = store.amend(
                 ConfigAmendment(
                     net=options.net,
-                    ptrace=options.ptrace,
                     binds=options.binds,
                     ro_binds=options.ro_binds,
-                    backend=(
-                        None
-                        if options.kvm is None
-                        else "kvm" if options.kvm else "bwrap"
-                    ),
                     cpus=options.cpus,
                     memory=options.memory,
                     environment=options.environment,
@@ -923,74 +803,38 @@ def main(
 
         if not command and options.template is None:
             raise InfrastructureFailure(
-                "Usage: libresbx (or sbx) [--help] [--no-net] [--ptrace] "
+                "Usage: libresbx (or sbx) [--help] [--no-net] "
                 "<command> [args]"
             )
 
-        if use_kvm:
-            (
-                resolved_template,
-                image_override,
-                resolved_command,
-                agent,
-            ) = _resolve_execution(
-                command,
-                template_selector=template_selector,
-                store=store,
-                cwd=cwd,
-                home=runtime_environment.get("HOME"),
-                xdg_config_home=_host_config_home(runtime_environment),
-            )
-            return _run_microsandbox(
-                cwd,
-                resolved_command,
-                options,
-                document,
-                store,
-                template_selector,
-                resolved_template,
-                image_override,
-                agent,
-                runtime_environment,
-                microsandbox_dependencies,
-            )
-
-        if not command:
-            raise InfrastructureFailure(
-                "Usage: libresbx (or sbx) [--help] [--no-net] [--ptrace] "
-                "<command> [args]"
-            )
-        invocation = Invocation(_resolve_bwrap_command(command), cwd)
-        _validate_bwrap_options(options)
-        session = RunSession.from_environment(
-            invocation,
-            _policy(options, document, store),
-            environment=runtime_environment,
-            dependencies=dependencies,
+        (
+            resolved_template,
+            image_override,
+            resolved_command,
+            agent,
+        ) = _resolve_execution(
+            command,
+            template_selector=template_selector,
+            store=store,
+            cwd=cwd,
+            home=runtime_environment.get("HOME"),
+            xdg_config_home=_host_config_home(runtime_environment),
         )
-        result = session.dry_run() if options.dry_run else session.execute()
-        return _emit_result(result)
+        return _run_microsandbox(
+            cwd,
+            resolved_command,
+            options,
+            document,
+            store,
+            template_selector,
+            resolved_template,
+            image_override,
+            agent,
+            runtime_environment,
+            microsandbox_dependencies,
+        )
     except InfrastructureFailure as error:
         return _write_failure(error)
-
-
-def _resolve_bwrap_command(command: tuple[str, ...]) -> tuple[str, ...]:
-    """Strip a leading Docker-style 'run' and expand bare agent shorthands.
-
-    Bubblewrap has no OCI image, so the general template lookup never applies
-    here; only the fixed claude/codex argv shorthand is preserved.
-    """
-
-    if command and command[0] == "run":
-        command = command[1:]
-        if not command:
-            raise InfrastructureFailure(
-                "'run' requires a command.", stream=OutputStream.STDERR
-            )
-    entrypoint = BUILTIN_TEMPLATE_ENTRYPOINTS.get(command[0])
-    if entrypoint is not None:
-        return (*entrypoint, *command[1:])
-    return command
 
 
 def _lookup_named_template(

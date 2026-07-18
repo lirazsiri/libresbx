@@ -71,7 +71,7 @@ def test_load_preserves_order_duplicates_and_document_relative_identity(tmp_path
     )
     Path(store.path).parent.mkdir(parents=True)
     Path(store.path).write_text(
-        "# retained comment\n\nno-net\nptrace\n"
+        "# retained comment\n\nno-net\nkvm\n"
         "bind relative\nbind ./relative\nro-bind ~/shared\n"
     )
 
@@ -79,7 +79,6 @@ def test_load_preserves_order_duplicates_and_document_relative_identity(tmp_path
 
     assert document == ConfigDocument(
         net=False,
-        ptrace=True,
         binds=(str(relative), str(relative)),
         ro_binds=(str(home / "shared"),),
     )
@@ -95,13 +94,12 @@ def test_load_merges_global_and_project_config(tmp_path):
     )
     Path(store.path).parent.mkdir(parents=True)
     Path(store.path).write_text(
-        "bwrap\nmemory 8G\nenv PROJECT=yes\ntemplate project\nbind data\n"
+        "kvm\nmemory 8G\nenv PROJECT=yes\ntemplate project\nbind data\n"
     )
 
     document = store.load()
 
     assert document.net is False
-    assert document.backend == "bwrap"
     assert document.cpus == "2"
     assert document.memory == "8G"
     assert document.environment == (("GLOBAL", "yes"), ("PROJECT", "yes"))
@@ -134,7 +132,6 @@ def test_loads_kvm_backend_resources_and_environment(tmp_path):
 
     document = store.load()
 
-    assert document.backend == "kvm"
     assert document.cpus == "4"
     assert document.memory == "8G"
     assert document.environment == (("MODE", "development"), ("EMPTY", ""))
@@ -155,7 +152,7 @@ def test_loads_one_opaque_template_selector(tmp_path):
     [
         ("bogus /tmp\n", "unknown directive 'bogus'"),
         ("bind\n", "'bind' requires a PATH argument"),
-        ("kvm\nbwrap\n", "mutually exclusive"),
+        ("kvm\nbwrap\n", "unknown directive 'bwrap'"),
         ("env TOKEN\n", "'env' requires a NAME=VALUE argument"),
         ("template\n", "'template' requires a SELECTOR argument"),
         ("template first\ntemplate second\n", "'template' may appear only once"),
@@ -192,7 +189,7 @@ def test_amend_adds_no_net_and_deduplicates_by_identity(tmp_path):
     store = store_for(tmp_path, tmp_path)
     config = Path(store.path)
     config.parent.mkdir(parents=True)
-    config.write_text("# keep\nptrace\nbind first\n")
+    config.write_text("# keep\nkvm\nbind first\n")
 
     result = store.amend(
         ConfigAmendment(
@@ -204,7 +201,7 @@ def test_amend_adds_no_net_and_deduplicates_by_identity(tmp_path):
 
     assert result == str(config)
     assert config.read_text() == (
-        "# keep\nptrace\nbind first\nno-net\n" f"ro-bind {second}\n"
+        "# keep\nkvm\nbind first\nno-net\n" f"ro-bind {second}\n"
     )
 
 
@@ -215,15 +212,14 @@ def test_amend_empty_creates_an_empty_project_document(tmp_path):
     assert Path(path).read_text() == ""
 
 
-def test_amend_replaces_backend_resources_and_matching_environment(tmp_path):
+def test_amend_replaces_resources_and_matching_environment(tmp_path):
     store = store_for(tmp_path, tmp_path)
     path = Path(store.path)
     path.parent.mkdir(parents=True)
-    path.write_text("bwrap\ncpus 1\nmemory 1G\nenv MODE=old\nenv KEEP=yes\n")
+    path.write_text("kvm\ncpus 1\nmemory 1G\nenv MODE=old\nenv KEEP=yes\n")
 
     store.amend(
         ConfigAmendment(
-            backend="kvm",
             cpus="4",
             memory="8G",
             environment=(("MODE", "new"),),
@@ -231,7 +227,7 @@ def test_amend_replaces_backend_resources_and_matching_environment(tmp_path):
     )
 
     assert path.read_text() == (
-        "env KEEP=yes\nkvm\ncpus 4\nmemory 8G\nenv MODE=new\n"
+        "kvm\nenv KEEP=yes\ncpus 4\nmemory 8G\nenv MODE=new\n"
     )
 
 

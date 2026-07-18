@@ -1,5 +1,4 @@
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -39,22 +38,6 @@ def _run(args, cwd=None, env=None, timeout=30):
     if env:
         merged_env.update(env)
     cmd = _sandbox_command() + args
-    if not os.environ.get("SANDBOX_BIN"):
-        fixture_bwrap = shutil.which("bwrap", path=merged_env.get("PATH"))
-        if fixture_bwrap and Path(fixture_bwrap).resolve() not in {
-            Path("/usr/bin/bwrap"),
-            Path("/bin/bwrap"),
-        }:
-            # Production never accepts launcher selection from PATH.  Legacy
-            # black-box recorders use the runner's explicit fixture-only seam.
-            injected_main = (
-                "import sys; "
-                "from libresbx.cli import main; "
-                "from libresbx.runner import RunSessionDependencies; "
-                "raise SystemExit(main(sys.argv[2:], dependencies="
-                "RunSessionDependencies(bwrap_executable=sys.argv[1])))"
-            )
-            cmd = [sys.executable, "-c", injected_main, fixture_bwrap, *args]
     return subprocess.run(
         cmd,
         capture_output=True,
@@ -134,9 +117,3 @@ def fake_command(isolated_user_environment):
 def tmp_cwd(tmp_path):
     """Provide a temporary directory to use as cwd for sandbox commands."""
     return str(tmp_path)
-
-
-@pytest.fixture
-def skip_no_bwrap():
-    if not shutil.which("bwrap"):
-        pytest.skip("bwrap not installed")

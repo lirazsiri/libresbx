@@ -9,16 +9,14 @@ libresbx, sbx \- run coding agents and commands in isolated sandboxes
 [\fIOPTIONS\fR] \fICOMMAND\fR [\fIARG\fR...]
 .SH DESCRIPTION
 .B LibreSBX
-runs commands in a persistent Microsandbox microVM by default. Use
-.B \--no\-kvm
-to select bubblewrap instead.
+runs commands in a persistent Microsandbox microVM.
 .PP
 For a supported Git worktree in KVM mode, the writable guest workspace is an
 isolated creation snapshot by default. Non-Git, explicit live-workspace, and
 bubblewrap launches use a live host workspace. Public network access is allowed unless
 .B \--no\-net
-is set. A selected backend failure is fatal: LibreSBX never falls back to host
-execution or silently changes backends.
+is set. A runtime failure is fatal: LibreSBX never falls back to host
+execution.
 .PP
 The
 .B sbx
@@ -193,22 +191,14 @@ Changing one of those settings selects a fresh sandbox. The previous sandbox
 remains available until it is removed. With those settings unchanged, changing
 an ordinary command or its arguments reuses the existing sandbox and its state.
 .SH OPTIONS
-.TP
-.B \--no\-kvm
-Use bubblewrap instead of Microsandbox.
-.TP
 .B \--no\-net
 Block network access.
-.TP
-.BR \--ptrace ", " \--no\-ptrace
-Allow or deny ptrace in bubblewrap mode. Ptrace is unavailable in KVM mode.
 .TP
 .BI \--bind " PATH"
 Expose an existing host path read-write. May be repeated.
 .TP
 .BI \--ro\-bind " PATH"
-Bind read-only with bubblewrap. KVM mode makes an initial private copy. May be
-repeated.
+Make an initial private microVM copy. May be repeated.
 .TP
 .BI \--cpus " COUNT"
 Set KVM virtual CPUs.
@@ -253,7 +243,7 @@ Save explicitly supplied options to the current project's host-owned
 configuration, then exit.
 .TP
 .B \--dry\-run
-Show the selected backend, mounts, resources, template, and command without
+Show the mounts, resources, template, and command without
 acquiring or modifying a sandbox.
 .TP
 .BR \-h ", " \--help
@@ -282,9 +272,7 @@ are ignored. The supported directives are:
 .PP
 .nf
 kvm
-bwrap
 no-net
-ptrace
 bind PATH
 ro-bind PATH
 cpus COUNT
@@ -297,15 +285,8 @@ template SELECTOR
 .B kvm
 Use Microsandbox.
 .TP
-.B bwrap
-Use bubblewrap. It is mutually exclusive with
-.BR kvm .
-.TP
 .B no-net
 Block network access.
-.TP
-.B ptrace
-Allow ptrace in bubblewrap mode.
 .TP
 .BI bind " PATH"
 Add a read-write host path.
@@ -348,7 +329,7 @@ are passed to KVM workloads.
 .SH TEMPLATES
 A template is a named, Dockerfile-like recipe for a KVM sandbox: which image
 to boot, what to copy or run while preparing it, and what to run by default.
-Templates do not apply to bubblewrap.
+Templates prepare the Microsandbox environment.
 .PP
 The first word of a command is looked up as a template name before anything
 else. A match runs that template's
@@ -671,7 +652,7 @@ sbx claude
 
 # Run ordinary commands
 sbx python3 script.py
-sbx \--no\-kvm \--no\-net npm test
+sbx \--no\-net npm test
 sbx \--bind /data/output \--ro\-bind /data/reference make
 
 # Make options sticky for the current project
@@ -691,14 +672,12 @@ sbx rm \--force devbox
 sbx cp ./report.txt devbox:/workspace/report.txt
 .fi
 .SH DEPENDENCIES
-The default backend requires Linux x86-64, read/write access to
+LibreSBX requires Linux x86-64, read/write access to
 .IR /dev/kvm ,
 and the open-source Microsandbox
 .B msb
 CLI. Validate it with
 .BR "msb doctor" .
-Bubblewrap is required only for
-.BR \--no\-kvm .
 .SH FILES
 .TP
 .I ~/.config/libresbx/config
@@ -713,7 +692,6 @@ LibreSBX prints the host-owned per-project configuration path when
 .B \--save
 updates it.
 .SH SEE ALSO
-.BR bwrap (1),
 .BR msb (1)
 .SH AUTHORS
 Liraz Siri <liraz@liraz.org>
