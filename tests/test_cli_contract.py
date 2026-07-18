@@ -192,6 +192,29 @@ def test_compatibility_version_preserves_nonzero_provider_exit(tmp_path):
     ]
 
 
+def test_exec_payload_ending_in_version_still_requires_supported_microsandbox(
+    tmp_path, capsys
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        return subprocess.CompletedProcess(argv, 0, "microsandbox 0.5.2\n", "")
+
+    result = main(
+        ["exec", "box", "--", "tool", "--version"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    assert result == 1
+    assert [call[0] for call in calls] == [(str(binary), "--version")]
+    assert "0.5.2 is too old" in capsys.readouterr().err
+
+
 def test_ls_name_selector_filters_json_inventory(tmp_path, capsys):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)

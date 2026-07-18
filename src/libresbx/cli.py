@@ -491,7 +491,7 @@ def main(
                 home=home,
                 environment=runtime_environment,
                 dependencies=microsandbox_dependencies,
-                probe_version=route.argv[-1:] != ("--version",),
+                probe_version=route.argv != ("--version",),
             )
             outcome = execute_provider_command(
                 route.argv,
