@@ -190,6 +190,44 @@ class TestUsage:
         assert "# create-if-missing\n" in captured.out
         assert "# execute\n" in captured.out
 
+    @pytest.mark.parametrize("verbose", [False, True])
+    def test_kvm_run_only_shows_commented_diagnostics_in_verbose_mode(
+        self, tmp_path, monkeypatch, capsys, verbose
+    ):
+        home = tmp_path / "home"
+        _microsandbox(home)
+        monkeypatch.chdir(tmp_path)
+
+        def run(argv, **kwargs):
+            argv = tuple(argv)
+            if argv[1] == "list":
+                return subprocess.CompletedProcess(argv, 0, "[]", "")
+            if argv[1] == "exec":
+                print("command output")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        arguments = (["-v"] if verbose else []) + ["true"]
+        result = main(
+            arguments,
+            environment={"HOME": str(home)},
+            microsandbox_dependencies=MicrosandboxDependencies(run=run),
+        )
+        captured = capsys.readouterr()
+
+        assert result == 0
+        assert captured.out == "command output\n"
+        if not verbose:
+            assert captured.err == ""
+            return
+
+        assert "# Creating persistent Microsandbox" in captured.err
+        assert "# Executing command in Microsandbox" in captured.err
+        assert "# Created persistent Microsandbox" in captured.err
+        assert "\n\n# Created persistent Microsandbox" in captured.err
+        assert all(
+            not line or line.startswith("# ") for line in captured.err.splitlines()
+        )
+
     def test_template_profile_appends_user_args_and_redacts_environment(
         self, tmp_path, monkeypatch, capsys
     ):

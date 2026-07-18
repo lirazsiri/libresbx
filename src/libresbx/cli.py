@@ -273,6 +273,14 @@ def _microsandbox_network(
     return document.net if options.net is None else options.net
 
 
+def _write_verbose_progress(message: str) -> None:
+    """Render backend progress as a comment, apart from command output."""
+
+    print(f"# {message.removeprefix('# ')}", file=sys.stderr, flush=True)
+    if message.startswith("Executing command in Microsandbox"):
+        print(file=sys.stderr, flush=True)
+
+
 def _write_failure(error: InfrastructureFailure) -> int:
     stream = sys.stderr if error.stream is OutputStream.STDERR else sys.stdout
     print(error.message, file=stream)
@@ -426,7 +434,7 @@ def _run_microsandbox(
         plan,
         executable=executable,
         host_environment=runtime_environment,
-        progress=lambda message: print(message, file=sys.stderr, flush=True),
+        progress=_write_verbose_progress if options.verbose else None,
         progress_interval=None if sys.stderr.isatty() else 10.0,
         verbose=options.verbose,
         dependencies=dependencies,
@@ -435,7 +443,12 @@ def _run_microsandbox(
         outcome = session.execute()
     finally:
         session.close()
-    return _emit_components(outcome=outcome, notices=session.notices)
+    notices = (
+        tuple(f"\n# {notice}\n" for notice in session.notices)
+        if options.verbose
+        else ()
+    )
+    return _emit_components(outcome=outcome, notices=notices)
 
 
 def main(
