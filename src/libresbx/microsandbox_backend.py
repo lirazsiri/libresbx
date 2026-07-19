@@ -1640,7 +1640,11 @@ class MicrosandboxSession:
                     "text": True,
                 }
                 if instruction.verbose:
-                    run_options.update(stdout=sys.stderr, stderr=sys.stderr)
+                    run_options.update(
+                        stdin=subprocess.DEVNULL,
+                        stdout=sys.stderr,
+                        stderr=sys.stderr,
+                    )
                 else:
                     run_options["capture_output"] = True
                 completed = self._run(argv, **run_options)

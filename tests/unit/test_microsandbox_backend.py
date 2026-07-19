@@ -2163,6 +2163,7 @@ def test_verbose_template_run_streams_to_stderr_while_normal_run_is_captured(
     assert "stdout" not in quiet_options
     assert "stderr" not in quiet_options
     assert "capture_output" not in verbose_options
+    assert verbose_options["stdin"] is subprocess.DEVNULL
     assert verbose_options["stdout"] is stream
     assert verbose_options["stderr"] is stream
     assert stream.getvalue() == "# RUN --verbose echo visible\n"
