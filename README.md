@@ -65,7 +65,7 @@ Useful options:
 | `--ro-bind PATH` | Add a read-only bind or private microVM copy |
 | `--cpus COUNT` | Set virtual CPUs |
 | `--memory SIZE` | Set memory, such as `4G` |
-| `--autostop` | Stop the reusable microVM after the session |
+| `--autostop` / `--keepalive` | Stop the reusable microVM after the session, or leave it running |
 | `--env NAME=VALUE` | Set an environment value |
 | `--template NAME` | Prepare the sandbox with a template |
 | `--no-git-isolation` | Live-mount the host Git worktree instead of creating an isolated copy |
@@ -103,9 +103,12 @@ remains available until you remove it. With those settings unchanged, changing
 an ordinary command or its arguments reuses the existing sandbox, so repeated
 commands keep installed tools and other sandbox state.
 
+`--autostop` and `--keepalive` are opposite controls for one lifecycle policy.
 By default, a reusable sandbox keeps running after the command exits. Pass
 `--autostop`, or save `autostop`, to stop it after each command without removing
-its state.
+its state. Pass `--keepalive` to leave it running for that invocation; this
+overrides `autostop` from either configuration file without changing the saved
+setting.
 
 ## Isolated Git workspace
 
@@ -192,9 +195,11 @@ Available settings:
 | `template NAME` | Select a template from the next section |
 
 Project settings saved with `--save` override global settings. Command-line
-options override both. `autostop` is intentionally one-way: if enabled in the
-global file, a project cannot disable it. `sbx --autostop --save` always writes
-the project configuration, never the global file.
+options override both. Between configuration files, `autostop` is intentionally
+one-way: if enabled in the global file, a project cannot disable it. For one
+invocation, `--keepalive` overrides configured `autostop` without changing the
+saved setting. `sbx --autostop --save` always writes the project configuration,
+never the global file.
 
 Environment values are stored as plain text. Do not save bearer tokens or
 other secrets in configuration files.

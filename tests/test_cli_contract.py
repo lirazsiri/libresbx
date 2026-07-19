@@ -906,6 +906,41 @@ def test_managed_run_keeps_running_by_default(tmp_path, monkeypatch):
     assert events == ["close"]
 
 
+@pytest.mark.parametrize("configured_at", ["global", "project"])
+def test_keepalive_overrides_configured_autostop(
+    tmp_path, monkeypatch, configured_at
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    policy = SimpleNamespace(isolated=False, masks=(), warning=None)
+    plan = SimpleNamespace(sandbox_name="box", identity="a" * 64)
+    events = []
+
+    class Session:
+        notices = ()
+        def __init__(self, *args, **kwargs): pass
+        def execute(self): return CommandOutcome(exit_code=0)
+        def close(self): events.append("close")
+        def stop(self): events.append("stop")
+
+    monkeypatch.setattr("libresbx.cli.plan_workspace", lambda *a, **k: policy)
+    monkeypatch.setattr("libresbx.cli.MicrosandboxPlan.build", lambda *a, **k: plan)
+    monkeypatch.setattr("libresbx.cli.MicrosandboxSession", Session)
+    monkeypatch.chdir(tmp_path)
+    store = ConfigStore(str(tmp_path), home=str(home))
+    path = store.global_path if configured_at == "global" else store.path
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_text("autostop\n")
+
+    assert main(
+        ["--keepalive", "true"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(subprocess.run),
+    ) == 0
+    assert events == ["close"]
+
+
 @pytest.mark.parametrize(
     ("workload_status", "sync_fails", "stop_fails", "expected"),
     [

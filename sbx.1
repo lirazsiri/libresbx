@@ -217,10 +217,16 @@ suffix, such as
 or
 .BR 8G .
 .TP
+.BR \--autostop ", " \--keepalive
+Opposite controls for one lifecycle policy.
 .B \--autostop
-Stop the reusable Microsandbox after the workload and any isolated-workspace
-synchronization. The sandbox is preserved for later reuse, and this option does
-not change its identity.
+stops the reusable Microsandbox after the workload and any isolated-workspace
+synchronization;
+.B \--keepalive
+leaves it running and overrides configured
+.B autostop
+for that invocation. The sandbox is preserved for later reuse, and neither
+option changes its identity.
 .TP
 .BI \--env " NAME=VALUE"
 Set one KVM environment value. May be repeated.
@@ -302,8 +308,11 @@ Set KVM memory.
 .TP
 .B autostop
 Stop the reusable KVM sandbox after each session instead of leaving it running.
-This one-way setting may be enabled globally or per project; a project cannot
-disable a global setting. It is not part of template syntax or sandbox identity.
+Between configuration files, this one-way setting may be enabled globally or
+per project; a project cannot disable a global setting. The invocation-only
+.B \--keepalive
+option overrides the effective setting for one run without changing
+configuration. The setting is not part of template syntax or sandbox identity.
 .TP
 .BI env " NAME=VALUE"
 Set one KVM environment value. May be repeated.

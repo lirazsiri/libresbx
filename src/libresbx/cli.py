@@ -80,7 +80,8 @@ Options:
   --ro-bind PATH        Bind or copy PATH read-only
   --cpus COUNT          Set virtual CPUs
   --memory SIZE         Set memory
-  --autostop            Stop the Microsandbox after each session
+  --autostop / --keepalive
+                        Stop or keep the Microsandbox after each session
   --no-git-isolation    Live-mount the host Git worktree instead of isolating it
   --env NAME=VALUE      Forward an environment variable
   --template SELECTOR   Apply an environment template
@@ -115,7 +116,7 @@ class ParsedOptions:
     template: str | None = None
     verbose: bool = False
     no_git_isolation: bool = False
-    autostop: bool = False
+    autostop: bool | None = None
 
 
 class _HelpRequested(Exception):
@@ -142,7 +143,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
     template: str | None = None
     verbose = False
     no_git_isolation = False
-    autostop = False
+    autostop: bool | None = None
     rest = list(argv)
 
     while rest and (rest[0].startswith("--") or rest[0] in {"-h", "-v"}):
@@ -179,6 +180,8 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             no_git_isolation = True
         elif argument == "--autostop":
             autostop = True
+        elif argument == "--keepalive":
+            autostop = False
         elif argument.startswith("--cpus="):
             cpus = argument.split("=", 1)[1]
         elif argument == "--cpus":
@@ -236,6 +239,12 @@ def _microsandbox_network(
     options: ParsedOptions, document: ConfigDocument
 ) -> bool:
     return document.net if options.net is None else options.net
+
+
+def _microsandbox_autostop(
+    options: ParsedOptions, document: ConfigDocument
+) -> bool:
+    return document.autostop if options.autostop is None else options.autostop
 
 
 def _write_verbose_progress(message: str) -> None:
@@ -427,7 +436,7 @@ def _run_microsandbox(
                     f"{error.message}",
                     file=sys.stderr,
                 )
-    if options.autostop or document.autostop:
+    if _microsandbox_autostop(options, document):
         try:
             session.stop()
         except InfrastructureFailure as error:
@@ -785,6 +794,12 @@ def main(
                     "with --save.",
                     stream=OutputStream.STDERR,
                 )
+            if options.autostop is False:
+                raise InfrastructureFailure(
+                    "--keepalive is invocation-only and cannot be combined "
+                    "with --save.",
+                    stream=OutputStream.STDERR,
+                )
             path = store.amend(
                 ConfigAmendment(
                     net=options.net,
@@ -794,7 +809,7 @@ def main(
                     memory=options.memory,
                     environment=options.environment,
                     template=options.template,
-                    autostop=True if options.autostop else None,
+                    autostop=options.autostop,
                 )
             )
             print(f"Wrote {path}")

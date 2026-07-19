@@ -99,6 +99,7 @@ class TestUsage:
         assert "Examples" in r.stdout
         assert "--template SELECTOR" in r.stdout
         assert "--autostop" in r.stdout
+        assert "--keepalive" in r.stdout
         assert "Commands:" in r.stdout
         assert "sbx help COMMAND" in r.stdout
         assert "See 'man sbx' or README.md" in r.stdout
@@ -151,9 +152,14 @@ class TestUsage:
         assert equals.template == "ci environment"
         assert command == ("command",)
 
-    def test_autostop_is_a_one_way_boolean_option(self):
-        options, command = parse_args(["--autostop", "true"])
-        assert options.autostop is True
+    def test_autostop_and_keepalive_toggle_one_lifecycle_option(self):
+        default, _ = parse_args(["true"])
+        autostop, command = parse_args(["--keepalive", "--autostop", "true"])
+        keepalive, _ = parse_args(["--autostop", "--keepalive", "true"])
+
+        assert default.autostop is None
+        assert autostop.autostop is True
+        assert keepalive.autostop is False
         assert command == ("true",)
         with pytest.raises(InfrastructureFailure, match="Unknown option"):
             parse_args(["--no-autostop", "true"])
@@ -634,6 +640,15 @@ class TestUsage:
         assert main(["--autostop", "--save"], environment={"HOME": str(home)}) == 0
         assert global_path.read_text() == "# global\n"
         assert Path(store.path).read_text() == "autostop\n"
+
+    def test_keepalive_cannot_be_saved(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.chdir(tmp_path)
+
+        assert main(
+            ["--keepalive", "--save"],
+            environment={"HOME": str(tmp_path / "home")},
+        ) == 1
+        assert "--keepalive is invocation-only" in capsys.readouterr().err
 
     def test_kvm_config_resources_apply_without_mounting_config_in_dry_run(
         self, tmp_path, monkeypatch, capsys
