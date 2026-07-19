@@ -3,6 +3,7 @@
 import json
 import os
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -155,6 +156,20 @@ def _cli(
     )
 
 
+def _cli_under_pty(
+    cwd: Path, environment: dict[str, str], *arguments: str
+) -> subprocess.CompletedProcess[str]:
+    script = shutil.which("script")
+    if script is None:
+        pytest.skip("real terminal regression requires util-linux script")
+    command = shlex.join((sys.executable, "-m", "libresbx.cli", *arguments))
+    return _run(
+        (script, "-qefc", command, "/dev/null"),
+        cwd=cwd,
+        environment=environment,
+    )
+
+
 def _sandbox_name(preview: subprocess.CompletedProcess[str]) -> str:
     assert preview.returncode == 0, (preview.stdout, preview.stderr)
     create_line = preview.stdout.split("# create-if-missing\n", 1)[1].split(
@@ -223,6 +238,61 @@ def _landing_path(output: str) -> Path:
     matches = [line.removeprefix(prefix) for line in output.splitlines() if line.startswith(prefix)]
     assert len(matches) == 1, output
     return Path(matches[0])
+
+
+def test_real_nonroot_codex_image_succeeds_under_pty_with_private_and_live_git(
+    tmp_path, real_live_project
+):
+    msb, msb_home, _image = _runtime_inputs()
+    codex_image = "docker/sandbox-templates:codex"
+    environment = _environment(tmp_path, msb, msb_home, codex_image)
+    project = real_live_project
+    _git(project, "init", "-q", "-b", "main")
+    (project / "tracked").write_text("host seed\n")
+    _git(project, "add", "tracked")
+    _git(
+        project,
+        "-c",
+        "user.name=Host Test",
+        "-c",
+        "user.email=host@example.invalid",
+        "commit",
+        "-qm",
+        "seed",
+    )
+    workload = "test \"$(id -u)\" -ne 0 && test -w . && git status --porcelain"
+    common = ("--template", codex_image, "/bin/sh", "-c", workload)
+    private_preview = _cli(project, environment, "--dry-run", *common)
+    live_preview = _cli(
+        project,
+        environment,
+        "--dry-run",
+        "--no-git-isolation",
+        *common,
+    )
+    names = (_sandbox_name(private_preview), _sandbox_name(live_preview))
+    assert names[0] != names[1]
+    for name in names:
+        _preflight(msb, cwd=tmp_path, environment=environment, sandbox_name=name)
+
+    try:
+        private = _cli_under_pty(project, environment, *common)
+        assert private.returncode == 0, (private.stdout, private.stderr)
+        live = _cli_under_pty(
+            project,
+            environment,
+            "--no-git-isolation",
+            *common,
+        )
+        assert live.returncode == 0, (live.stdout, live.stderr)
+    finally:
+        for name in names:
+            _cleanup_exact_sandbox(
+                msb,
+                cwd=tmp_path,
+                environment=environment,
+                sandbox_name=name,
+            )
 
 
 def test_real_isolated_git_copy_return_remove_relaunch_and_explicit_promotion(

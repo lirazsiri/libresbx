@@ -512,6 +512,201 @@ def test_workspace_mode_changes_persistent_identity(tmp_path):
     assert "sbx.workspace-mode=live-git" in live.create_argv("/usr/bin/msb")
 
 
+class IsolatedOwnershipRunner:
+    def __init__(self, plan, *, identity="1000\n1001\n", chown_returncode=0):
+        self.plan = plan
+        self.identity = identity
+        self.chown_returncode = chown_returncode
+        self.present = False
+        self.calls = []
+        self.events = []
+
+    def __call__(self, argv, **kwargs):
+        argv = tuple(argv)
+        self.calls.append((argv, kwargs))
+        operation = argv[1]
+        if operation == "list":
+            records = [{"name": self.plan.sandbox_name}] if self.present else []
+            return subprocess.CompletedProcess(argv, 0, json.dumps(records), "")
+        if operation == "create":
+            self.present = True
+            self.events.append("create")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if operation == "inspect":
+            document = {
+                "status": "Running",
+                "active_config": {
+                    "labels": {
+                        "sbx.managed": "true",
+                        "sbx.identity": self.plan.identity,
+                    }
+                },
+            }
+            return subprocess.CompletedProcess(argv, 0, json.dumps(document), "")
+        if operation == "rm":
+            self.present = False
+            self.events.append("remove")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[-3:] == ("/bin/sh", "-c", "id -u; id -g"):
+            self.events.append("identity")
+            return subprocess.CompletedProcess(argv, 0, self.identity, "")
+        if "chown" in argv:
+            self.events.append("chown")
+            return subprocess.CompletedProcess(
+                argv,
+                self.chown_returncode,
+                "",
+                "ownership denied" if self.chown_returncode else "",
+            )
+        if argv == self.plan.exec_argv("/usr/bin/msb"):
+            self.events.append("workload")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        raise AssertionError(f"unexpected provider command: {argv}")
+
+
+def test_new_isolated_workspace_is_owned_before_validation_and_workload(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    subprocess.run(("git", "-C", str(root), "init", "-q"), check=True)
+    policy = plan_workspace(str(root))
+    plan = MicrosandboxPlan.build(
+        str(root),
+        ("workload",),
+        workspace_policy=policy,
+        state_layout=StateLayout(str(tmp_path / "state")),
+    )
+    runner = IsolatedOwnershipRunner(plan)
+    hooks = MicrosandboxWorkspaceHooks(
+        before_create=lambda _labels: (),
+        validate_created=lambda _execute: runner.events.append("validate"),
+        validate_reuse=lambda _labels: None,
+        creation_failed=lambda: runner.events.append("creation-failed"),
+    )
+
+    outcome = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        workspace_hooks=hooks,
+    ).execute()
+
+    assert outcome.exit_code == 0
+    assert runner.events == [
+        "create",
+        "identity",
+        "chown",
+        "validate",
+        "workload",
+    ]
+    identity_call = next(call for call in runner.calls if call[0][-1] == "id -u; id -g")
+    chown_call = next(call for call in runner.calls if "chown" in call[0])
+    assert "--user" not in identity_call[0]
+    assert identity_call[1]["stdin"] is subprocess.DEVNULL
+    assert chown_call[0][-5:] == (
+        "chown",
+        "-hR",
+        "1000:1001",
+        "--",
+        policy.guest_root,
+    )
+    assert chown_call[0][chown_call[0].index("--user") + 1] == "root"
+    assert chown_call[1]["stdin"] is subprocess.DEVNULL
+
+
+def test_isolated_workspace_chown_failure_removes_new_sandbox(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    subprocess.run(("git", "-C", str(root), "init", "-q"), check=True)
+    policy = plan_workspace(str(root))
+    plan = MicrosandboxPlan.build(
+        str(root),
+        ("workload",),
+        workspace_policy=policy,
+        state_layout=StateLayout(str(tmp_path / "state")),
+    )
+    runner = IsolatedOwnershipRunner(plan, chown_returncode=17)
+    hooks = MicrosandboxWorkspaceHooks(
+        before_create=lambda _labels: (),
+        validate_created=lambda _execute: runner.events.append("validate"),
+        validate_reuse=lambda _labels: None,
+        creation_failed=lambda: runner.events.append("creation-failed"),
+    )
+
+    with pytest.raises(
+        InfrastructureFailure,
+        match="Could not make the isolated workspace writable.*ownership denied",
+    ):
+        MicrosandboxSession(
+            plan,
+            executable="/usr/bin/msb",
+            host_environment={},
+            dependencies=MicrosandboxDependencies(run=runner),
+            workspace_hooks=hooks,
+        ).execute()
+
+    assert runner.events == [
+        "create",
+        "identity",
+        "chown",
+        "remove",
+        "creation-failed",
+    ]
+    assert runner.present is False
+
+
+def test_live_workspace_never_runs_recursive_ownership_change(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    subprocess.run(("git", "-C", str(root), "init", "-q"), check=True)
+    policy = plan_workspace(str(root), no_git_isolation=True, preview=True)
+    calls = []
+    session = MicrosandboxSession(
+        MicrosandboxPlan.build(
+            str(root),
+            workspace_policy=policy,
+            state_layout=StateLayout(str(tmp_path / "state")),
+        ),
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(
+            run=lambda argv, **kwargs: calls.append((argv, kwargs))
+        ),
+    )
+
+    session._prepare_isolated_workspace_ownership()
+
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "identity",
+    ("", "1000\n", "user\n1000\n", "4294967295\n1000\n"),
+)
+def test_isolated_workspace_rejects_invalid_guest_identity(tmp_path, identity):
+    root = tmp_path / "project"
+    root.mkdir()
+    subprocess.run(("git", "-C", str(root), "init", "-q"), check=True)
+    policy = plan_workspace(str(root))
+    plan = MicrosandboxPlan.build(
+        str(root),
+        workspace_policy=policy,
+        state_layout=StateLayout(str(tmp_path / "state")),
+    )
+    runner = IsolatedOwnershipRunner(plan, identity=identity)
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    with pytest.raises(InfrastructureFailure, match="invalid isolated workspace"):
+        session._prepare_isolated_workspace_ownership()
+
+    assert runner.events == ["identity"]
+
+
 def test_failed_new_sandbox_removal_preserves_host_workspace_state(tmp_path):
     plan = _plan(tmp_path)
     creation_failed = []
@@ -666,6 +861,54 @@ def test_live_mask_readiness_retries_only_probe_and_runs_workload_once(tmp_path)
     assert outcome.exit_code == 0
     assert readiness_attempts == 2
     assert calls.count(plan.exec_argv("/usr/bin/msb")) == 1
+
+
+def test_live_mask_readiness_stream_probe_detaches_inherited_stdin(tmp_path):
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    session = MicrosandboxSession(
+        _plan(tmp_path),
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    session._validate_mask_readiness()
+
+    assert len(calls) == 1
+    argv, kwargs = calls[0]
+    assert "--stream" in argv
+    assert kwargs["stdin"] is subprocess.DEVNULL
+
+
+def test_workspace_validation_stream_probe_detaches_inherited_stdin(tmp_path):
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        return subprocess.CompletedProcess(argv, 0, "sha256\n", "")
+
+    session = MicrosandboxSession(
+        _plan(tmp_path),
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    completed = session._execute_workspace_probe(
+        ("git", "rev-parse", "--show-object-format"),
+        "probe guest Git object format",
+    )
+
+    assert completed.stdout == "sha256\n"
+    assert len(calls) == 1
+    argv, kwargs = calls[0]
+    assert "--stream" in argv
+    assert kwargs["stdin"] is subprocess.DEVNULL
 
 
 class MaskedRuntimeRunner:

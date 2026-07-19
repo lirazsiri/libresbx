@@ -1160,6 +1160,7 @@ class MicrosandboxSession:
                 ),
             )
             created = True
+            self._prepare_isolated_workspace_ownership()
             if self.plan.masks:
                 self._validate_mask_mounts(self._inspect())
                 self._validate_mask_readiness()
@@ -1189,6 +1190,96 @@ class MicrosandboxSession:
                     f"{primary}\nCleanup also failed: {cleanup_error.message}"
                 ) from primary
             raise
+
+    def _prepare_isolated_workspace_ownership(self) -> None:
+        """Make a copied private workspace writable by the image's default user."""
+
+        policy = self.plan.workspace_policy
+        if policy is None or not policy.isolated:
+            return
+        try:
+            identity = self._run(
+                (
+                    self.executable,
+                    "exec",
+                    "--quiet",
+                    "--stream",
+                    "--timeout",
+                    "5s",
+                    self.plan.sandbox_name,
+                    "--",
+                    "/bin/sh",
+                    "-c",
+                    "id -u; id -g",
+                ),
+                env=self._environment,
+                check=False,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise _failure(
+                "Could not determine the isolated workspace guest owner: "
+                f"{error}"
+            ) from error
+        if identity.returncode != 0:
+            detail = (identity.stderr or identity.stdout or "unknown error").strip()
+            raise _failure(
+                "Could not determine the isolated workspace guest owner: "
+                f"{detail}"
+            )
+        identifiers = identity.stdout.splitlines()
+        if (
+            len(identifiers) != 2
+            or any(
+                not value.isascii() or not value.isdecimal()
+                for value in identifiers
+            )
+            or any(int(value) > 2**32 - 2 for value in identifiers)
+        ):
+            raise _failure(
+                "Microsandbox returned an invalid isolated workspace guest owner."
+            )
+        owner = f"{int(identifiers[0])}:{int(identifiers[1])}"
+        try:
+            adjusted = self._run(
+                (
+                    self.executable,
+                    "exec",
+                    "--quiet",
+                    "--stream",
+                    "--timeout",
+                    "2m",
+                    "--user",
+                    "root",
+                    self.plan.sandbox_name,
+                    "--",
+                    "chown",
+                    "-hR",
+                    owner,
+                    "--",
+                    policy.guest_root,
+                ),
+                env=self._environment,
+                check=False,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=130,
+            )
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise _failure(
+                "Could not make the isolated workspace writable by the guest user: "
+                f"{error}"
+            ) from error
+        if adjusted.returncode != 0:
+            detail = (adjusted.stderr or adjusted.stdout or "unknown error").strip()
+            raise _failure(
+                "Could not make the isolated workspace writable by the guest user: "
+                f"{detail}"
+            )
 
     def _validate_mask_mounts(self, inspected: Mapping[str, object]) -> None:
         """Require every planned mask in the runtime's active mount table."""
@@ -1254,6 +1345,7 @@ class MicrosandboxSession:
                     ),
                     env=self._environment,
                     check=False,
+                    stdin=subprocess.DEVNULL,
                     capture_output=True,
                     text=True,
                     timeout=10,
@@ -1287,6 +1379,7 @@ class MicrosandboxSession:
                 ),
                 env=self._environment,
                 check=False,
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
             )
