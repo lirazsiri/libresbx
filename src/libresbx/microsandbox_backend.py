@@ -507,19 +507,26 @@ class MicrosandboxPlan:
     def preparation_argv(
         self, executable: str, instruction: TemplateRun
     ) -> tuple[str, ...]:
-        return (
+        argv = [
             executable,
             "exec",
             "--no-tty",
             "--quiet",
-            "--workdir",
-            self.cwd,
-            self.sandbox_name,
-            "--",
-            "/bin/sh",
-            "-c",
-            instruction.command,
+        ]
+        if instruction.verbose:
+            argv.append("--stream")
+        argv.extend(
+            (
+                "--workdir",
+                self.cwd,
+                self.sandbox_name,
+                "--",
+                "/bin/sh",
+                "-c",
+                instruction.command,
+            )
         )
+        return tuple(argv)
 
 
 @dataclass(frozen=True)

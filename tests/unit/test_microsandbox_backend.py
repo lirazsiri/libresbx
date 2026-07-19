@@ -2157,6 +2157,8 @@ def test_verbose_template_run_streams_to_stderr_while_normal_run_is_captured(
     quiet_options = calls[plan.preparation_argv("/usr/bin/msb", quiet)]
     verbose_options = calls[plan.preparation_argv("/usr/bin/msb", verbose)]
 
+    assert "--stream" not in plan.preparation_argv("/usr/bin/msb", quiet)
+    assert "--stream" in plan.preparation_argv("/usr/bin/msb", verbose)
     assert quiet_options["capture_output"] is True
     assert "stdout" not in quiet_options
     assert "stderr" not in quiet_options
