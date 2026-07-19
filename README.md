@@ -436,10 +436,10 @@ requiring Docker:
 | Command | Purpose |
 |---|---|
 | `sbx run ...` | Run a named template or arbitrary command |
-| `sbx ls [SELECTOR]` | List sandboxes, optionally filtered |
+| `sbx ls [SELECTOR]` | List sandboxes for the current directory by default |
 | `sbx exec ...` | Execute a command in a sandbox |
 | `sbx git-fetch [SELECTOR]` | Fetch changed branches from an isolated workspace |
-| `sbx stop SELECTOR` | Stop selected sandboxes |
+| `sbx stop [SELECTOR]` | Stop sandboxes for the current directory by default |
 | `sbx rm [--force] SELECTOR` | Remove selected sandboxes |
 | `sbx cp ...` | Copy between the host and a sandbox |
 | `sbx version` | Show version information |
@@ -451,6 +451,7 @@ Examples:
 sbx run codex ./project -- --model gpt-5
 sbx run -- python3 -m pytest -q
 sbx ls --json
+sbx ls /                       # List sandboxes from every directory
 sbx exec -it -e TERM -w /workspace devbox -- bash
 sbx git-fetch devbox
 sbx stop devbox
@@ -460,8 +461,10 @@ sbx cp ./report.txt devbox:/workspace/report.txt
 
 For `ls`, `git-fetch`, `stop`, and `rm`, a selector is either a name fragment or
 an existing directory. A directory selects sandboxes launched from that
-directory. `git-fetch` defaults to `.` and requires exactly one match. `rm`
-rejects selectors with multiple matches unless `--force` is supplied.
+directory; `.` means the current directory, and `/` selects sandboxes from all
+directories. `ls`, `git-fetch`, and `stop` default to `.`. `git-fetch` requires
+exactly one match. Because removal is destructive, `rm` always requires an
+explicit selector and rejects multiple matches unless `--force` is supplied.
 
 For `run`, write a relative workspace as `./project`, not `project`. Arguments
 after `--` are passed unchanged. Run `sbx help COMMAND` for each command's

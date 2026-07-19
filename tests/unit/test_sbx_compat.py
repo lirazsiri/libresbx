@@ -114,6 +114,13 @@ def test_direct_provider_argv(argv, provider):
     assert request.argv == provider
 
 
+@pytest.mark.parametrize("command", ["ls", "git-fetch", "stop"])
+def test_contextual_lifecycle_commands_default_to_current_directory(command):
+    request = classify([command])
+    assert isinstance(request, ProviderRequest)
+    assert request.selector == "."
+
+
 @pytest.mark.parametrize(
     ("argv", "selector", "force"),
     [
@@ -121,6 +128,8 @@ def test_direct_provider_argv(argv, provider):
         (["stop", "./project"], "./project", False),
         (["git-fetch", "./project"], "./project", False),
         (["git-fetch"], ".", False),
+        (["ls", "/"], "/", False),
+        (["stop", "/"], "/", False),
         (["rm", "project"], "project", False),
         (["rm", "--force", "project"], "project", True),
     ],
@@ -188,10 +197,10 @@ def test_exec_options_preserve_order_and_resolve_host_environment():
     "argv",
     [
         ["ls", "one", "two"],
+        ["ls", ""],
         ["exec", "box"],
         ["exec", "--detach", "box", "cmd"],
         ["exec", "--env", "MISSING", "box", "cmd"],
-        ["stop"],
         ["git-fetch", "one", "two"],
         ["git-fetch", "--all"],
         ["stop", "--all"],
@@ -303,7 +312,7 @@ def test_known_docker_commands_are_actionably_unsupported(command):
         (
             ["stop", "--all"],
             "Docker stop option or operand '--all' is outside LibreSBX's "
-            "translation-only boundary; supported syntax: sbx stop SELECTOR. "
+            "translation-only boundary; supported syntax: sbx stop [SELECTOR]. "
             "This form is deferred; use the Microsandbox CLI directly "
             "if it provides the needed primitive.",
         ),

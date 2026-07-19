@@ -757,7 +757,9 @@ def execute_provider_command(
     selected_names: tuple[str, ...] = ()
     command = operation[len(debug_prefix)]
     if selector is not None:
-        if command == "list" and os.path.isdir(selector):
+        if command == "list" and selector == "/":
+            selector = None
+        elif command == "list" and os.path.isdir(selector):
             operation = (
                 *operation,
                 "--label",
@@ -1081,6 +1083,8 @@ def _resolve_selector(run, prefix, environment, selector):
         raise _failure("Microsandbox list JSON is not an array of objects")
 
     named = [item for item in records if isinstance(item.get("name"), str)]
+    if selector == "/":
+        return records, [item["name"] for item in named]
     if not os.path.isdir(selector):
         return records, [item["name"] for item in named if selector in item["name"]]
 

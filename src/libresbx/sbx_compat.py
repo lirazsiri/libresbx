@@ -130,7 +130,8 @@ Options:
 """,
     "ls": """Usage: sbx ls [OPTIONS] [SELECTOR]
 
-List sandboxes, optionally filtering by name or launch directory.
+List sandboxes launched from the current directory by default. SELECTOR may be
+an existing directory or a sandbox name fragment; use / to list all sandboxes.
 
 Options:
   --json          Print JSON
@@ -155,9 +156,10 @@ Fetch committed branch changes from a managed isolated workspace. SELECTOR
 defaults to the current directory. The result is kept separate; the original
 repository and sandbox are unchanged. Exactly one sandbox must match.
 """,
-    "stop": """Usage: sbx stop SELECTOR
+    "stop": """Usage: sbx stop [SELECTOR]
 
-Stop sandboxes selected by name or launch directory.
+Stop sandboxes launched from the current directory by default. SELECTOR may be
+an existing directory or a sandbox name fragment; use / to select all sandboxes.
 """,
     "rm": """Usage: sbx rm [OPTIONS] SELECTOR
 
@@ -382,12 +384,16 @@ def _parse_ls(operands: tuple[str, ...]) -> ProviderRequest:
         elif token in {"-q", "--quiet"}:
             translated.append("--quiet")
         elif not token.startswith("-") and selector is None:
+            if not token:
+                raise CompatibilityError("ls SELECTOR must not be empty")
             selector = token
         else:
             raise _unsupported_option(
                 "ls", token, "sbx ls [--json] [-q|--quiet] [SELECTOR]"
             )
-    return ProviderRequest(tuple(translated), selector=selector)
+    return ProviderRequest(
+        tuple(translated), selector=selector if selector is not None else "."
+    )
 
 
 def _parse_exec(
@@ -474,16 +480,15 @@ def _resolve_exec_environment(
 
 
 def _parse_stop(operands: tuple[str, ...]) -> ProviderRequest:
-    if not operands:
-        raise CompatibilityError("stop requires a SELECTOR")
     flag = next((token for token in operands if token.startswith("-")), None)
     if flag is not None:
-        raise _unsupported_option("stop", flag, "sbx stop SELECTOR")
-    if len(operands) != 1:
-        raise CompatibilityError("stop accepts exactly one SELECTOR")
-    if not operands[0]:
+        raise _unsupported_option("stop", flag, "sbx stop [SELECTOR]")
+    if len(operands) > 1:
+        raise CompatibilityError("stop accepts at most one SELECTOR")
+    selector = operands[0] if operands else "."
+    if not selector:
         raise CompatibilityError("stop SELECTOR must not be empty")
-    return ProviderRequest(("stop",), selector=operands[0])
+    return ProviderRequest(("stop",), selector=selector)
 
 
 def _parse_git_fetch(operands: tuple[str, ...]) -> ProviderRequest:

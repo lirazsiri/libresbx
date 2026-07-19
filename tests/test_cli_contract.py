@@ -1301,6 +1301,65 @@ def test_ls_directory_selector_uses_native_label_filter(tmp_path, capsys):
     ]
 
 
+def test_ls_without_selector_uses_current_directory_label(
+    tmp_path, monkeypatch, capsys
+):
+    project = tmp_path / "project"
+    project.mkdir()
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        return subprocess.CompletedProcess(argv, 0, "native output\n", "")
+
+    monkeypatch.chdir(project)
+    result = main(
+        ["ls"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    )
+
+    assert result == 0
+    assert calls == [
+        (
+            (
+                str(binary),
+                "list",
+                "--label",
+                "sbx.managed=true",
+                "--label",
+                f"sbx.host-cwd={project}",
+            ),
+            {"env": {"HOME": str(home)}, "check": False},
+        )
+    ]
+
+
+def test_ls_root_selector_lists_all_sandboxes(tmp_path, capsys):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        return subprocess.CompletedProcess(argv, 0, "native output\n", "")
+
+    result = main(
+        ["ls", "/"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    )
+
+    assert result == 0
+    assert calls == [
+        ((str(binary), "list"), {"env": {"HOME": str(home)}, "check": False})
+    ]
+
+
 def test_directory_selector_stops_every_sandbox_launched_there(tmp_path, monkeypatch):
     project = tmp_path / "project"
     project.mkdir()
@@ -1345,6 +1404,52 @@ def test_directory_selector_stops_every_sandbox_launched_there(tmp_path, monkeyp
     assert calls[-1] == (str(binary), "stop", "one", "two")
 
 
+def test_stop_without_selector_stops_current_directory_sandboxes(
+    tmp_path, monkeypatch
+):
+    project = tmp_path / "project"
+    project.mkdir()
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    calls = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        calls.append(argv)
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": "here"}, {"name": "elsewhere"}])
+        elif argv[1] == "inspect":
+            cwd = str(project) if argv[-1] == "here" else str(tmp_path)
+            stdout = json.dumps(
+                {
+                    "status": "Running",
+                    "active_config": {
+                        "labels": {
+                            "sbx.managed": "true",
+                            "sbx.workspace-mode": "live-non-git",
+                            "sbx.identity": "a" * 64,
+                            "sbx.cwd": cwd,
+                            "sbx.host-cwd": cwd,
+                        }
+                    },
+                }
+            )
+        else:
+            stdout = ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.chdir(project)
+    result = main(
+        ["stop"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    )
+
+    assert result == 0
+    assert calls[-1] == (str(binary), "stop", "here")
+
+
 def test_rm_rejects_ambiguous_name_without_force(tmp_path, capsys):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
@@ -1365,6 +1470,35 @@ def test_rm_rejects_ambiguous_name_without_force(tmp_path, capsys):
     assert result == 1
     assert all(call[1] != "rm" for call in calls)
     assert "use --force" in capsys.readouterr().err
+
+
+def test_rm_force_root_selector_removes_all_sandboxes(tmp_path):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    calls = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        calls.append(argv)
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": "one"}, {"name": "two"}])
+        elif argv[1] == "inspect":
+            stdout = json.dumps(
+                {"status": "Stopped", "active_config": {"labels": {}}}
+            )
+        else:
+            stdout = ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    result = main(
+        ["rm", "--force", "/"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    )
+
+    assert result == 0
+    assert calls[-1] == (str(binary), "rm", "--force", "one", "two")
 
 
 def test_compatibility_missing_rm_selector_never_discovers_or_calls_provider(
