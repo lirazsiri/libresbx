@@ -162,6 +162,10 @@ def test_config_template_is_applied_to_the_created_microsandbox(
         if argv[1] == "list":
             return subprocess.CompletedProcess(argv, 0, "[]", "")
         if argv[1] == "exec":
+            if "chown" in argv and any(
+                argument.startswith("--reference=") for argument in argv
+            ):
+                return subprocess.CompletedProcess(argv, 0, "", "")
             return subprocess.CompletedProcess(argv, 29, "", "")
         return subprocess.CompletedProcess(argv, 0, "", "")
 

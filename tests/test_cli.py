@@ -250,7 +250,7 @@ class TestUsage:
             argv = tuple(argv)
             if argv[1] == "list":
                 return subprocess.CompletedProcess(argv, 0, "[]", "")
-            if argv[1] == "exec":
+            if argv[1] == "exec" and "chown" not in argv:
                 print("command output")
             return subprocess.CompletedProcess(argv, 0, "", "")
 

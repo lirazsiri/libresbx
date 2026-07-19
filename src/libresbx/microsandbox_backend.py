@@ -109,6 +109,7 @@ class MicrosandboxPlan:
     projections: tuple[MicrosandboxProjection, ...]
     hidden_paths: tuple[str, ...]
     masks: tuple[MicrosandboxMask, ...]
+    workspace_parent_ownership: tuple[str, str] | None
     workspace_policy: WorkspacePolicy | None
     state_root: str | None
     network: bool
@@ -145,6 +146,7 @@ class MicrosandboxPlan:
         canonicalize: Callable[[str], str] = os.path.realpath,
         is_directory: Callable[[str], bool] = os.path.isdir,
         exists: Callable[[str], bool] = os.path.exists,
+        stat_path: Callable[[str], os.stat_result] = os.stat,
     ) -> "MicrosandboxPlan":
         resolved_image = image if image is not None else default_image(host_environment)
         effective_image = (
@@ -203,6 +205,13 @@ class MicrosandboxPlan:
 
         projections = list(_deduplicate_projections(projections))
         _reject_projection_conflicts(projections)
+        workspace_parent_ownership = _plan_workspace_parent_ownership(
+            workspace_source,
+            workspace_destination,
+            workspace_policy,
+            projections,
+            stat_path,
+        )
 
         hidden = tuple(canonicalize(path) for path in hidden_paths)
         if hidden and not exists(EMPTY_MASK_FILE):
@@ -306,6 +315,10 @@ class MicrosandboxPlan:
             "hidden_paths": hidden,
             "secrets": [name for name, _host in secrets],
         }
+        if workspace_parent_ownership is not None:
+            identity_document["workspace_parent_ownership"] = (
+                workspace_parent_ownership
+            )
         if workspace_policy is not None:
             identity_document["workspace"] = isolated_identity_fragment(
                 workspace_policy
@@ -337,6 +350,7 @@ class MicrosandboxPlan:
             projections=(*projections, *template_projections),
             hidden_paths=hidden,
             masks=tuple(masks),
+            workspace_parent_ownership=workspace_parent_ownership,
             workspace_policy=workspace_policy,
             state_root=state_layout.root if state_layout is not None else None,
             network=network,
@@ -475,6 +489,29 @@ class MicrosandboxPlan:
         if self.command:
             argv.extend(("--", *self.command))
         return tuple(argv)
+
+    def workspace_parent_ownership_argv(
+        self, executable: str
+    ) -> tuple[str, ...] | None:
+        """Match one synthetic live-workspace parent to its mounted leaf."""
+
+        if self.workspace_parent_ownership is None:
+            return None
+        reference, target = self.workspace_parent_ownership
+        return (
+            executable,
+            "exec",
+            "--no-tty",
+            "--quiet",
+            "--user",
+            "root",
+            self.sandbox_name,
+            "--",
+            "chown",
+            f"--reference={reference}",
+            "--",
+            target,
+        )
 
     @property
     def readiness_path(self) -> str | None:
@@ -1172,6 +1209,14 @@ class MicrosandboxSession:
                 ),
             )
             created = True
+            parent_ownership = self.plan.workspace_parent_ownership_argv(
+                self.executable
+            )
+            if parent_ownership is not None:
+                self._checked(
+                    parent_ownership,
+                    "set workspace parent ownership",
+                )
             self._prepare_isolated_workspace_ownership()
             if self.plan.masks:
                 self._validate_mask_mounts(self._inspect())
@@ -1851,6 +1896,12 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
     blocks.append(
         "# create-if-missing\n" + _dry_run_join(plan.create_argv(executable))
     )
+    parent_ownership = plan.workspace_parent_ownership_argv(executable)
+    if parent_ownership is not None:
+        blocks.append(
+            "# align-workspace-parent-owner\n"
+            + _dry_run_join(parent_ownership)
+        )
     if plan.template is not None and plan.template.runs:
         for instruction in plan.template.runs:
             blocks.append(
@@ -1971,6 +2022,37 @@ def _validate_environment(
             raise ValueError(f"invalid environment variable name: {name!r}")
         observed[name] = value
     return tuple(observed.items())
+
+
+def _plan_workspace_parent_ownership(
+    source: str,
+    destination: str,
+    policy: WorkspacePolicy | None,
+    projections: Sequence[MicrosandboxProjection],
+    stat_path: Callable[[str], os.stat_result],
+) -> tuple[str, str] | None:
+    """Select one synthetic guest parent when its host ownership is inherited."""
+
+    if policy is None or policy.isolated:
+        return None
+    source_parent = os.path.dirname(source)
+    destination_parent = posixpath.dirname(destination)
+    if destination_parent in {"", posixpath.sep}:
+        return None
+    if any(
+        projection.destination != destination
+        and _path_is_within(destination_parent, projection.destination)
+        for projection in projections
+    ):
+        return None
+    source_info = stat_path(source)
+    parent_info = stat_path(source_parent)
+    if (source_info.st_uid, source_info.st_gid) != (
+        parent_info.st_uid,
+        parent_info.st_gid,
+    ):
+        return None
+    return destination, destination_parent
 
 
 def _deduplicate_projections(

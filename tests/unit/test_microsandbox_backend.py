@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -510,6 +511,82 @@ def test_workspace_mode_changes_persistent_identity(tmp_path):
     assert private.identity != live.identity
     assert private.sandbox_name != live.sandbox_name
     assert "sbx.workspace-mode=live-git" in live.create_argv("/usr/bin/msb")
+
+
+def test_live_workspace_inherits_matching_immediate_parent_ownership(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    policy = plan_workspace(str(project))
+    plan = MicrosandboxPlan.build(
+        str(project),
+        command=("workload",),
+        workspace_policy=policy,
+        state_layout=StateLayout(str(tmp_path / "state")),
+    )
+
+    assert plan.workspace_parent_ownership == (str(project), str(tmp_path))
+    assert plan.workspace_parent_ownership_argv("/usr/bin/msb")[-4:] == (
+        "chown",
+        f"--reference={project}",
+        "--",
+        str(tmp_path),
+    )
+
+
+def test_live_workspace_keeps_differently_owned_host_parent(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    policy = plan_workspace(str(project))
+    actual = os.stat(project)
+
+    def stat_path(path):
+        if path == str(tmp_path):
+            return SimpleNamespace(st_uid=actual.st_uid + 1, st_gid=actual.st_gid)
+        return actual
+
+    plan = MicrosandboxPlan.build(
+        str(project),
+        workspace_policy=policy,
+        state_layout=StateLayout(str(tmp_path / "state")),
+        stat_path=stat_path,
+    )
+
+    assert plan.workspace_parent_ownership is None
+
+
+def test_new_live_sandbox_aligns_parent_before_workload(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    policy = plan_workspace(str(project))
+    plan = MicrosandboxPlan.build(
+        str(project),
+        command=("workload",),
+        workspace_policy=policy,
+        state_layout=StateLayout(str(tmp_path / "state")),
+    )
+    calls = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        calls.append(argv)
+        if argv[1] == "list":
+            return subprocess.CompletedProcess(argv, 0, "[]", "")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    outcome = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+    ).execute()
+
+    assert outcome.exit_code == 0
+    assert calls == [
+        ("/usr/bin/msb", "list", "--format", "json"),
+        plan.create_argv("/usr/bin/msb"),
+        plan.workspace_parent_ownership_argv("/usr/bin/msb"),
+        plan.exec_argv("/usr/bin/msb"),
+    ]
 
 
 class IsolatedOwnershipRunner:

@@ -260,7 +260,13 @@ def test_real_nonroot_codex_image_succeeds_under_pty_with_private_and_live_git(
         "-qm",
         "seed",
     )
-    workload = "test \"$(id -u)\" -ne 0 && test -w . && git status --porcelain"
+    workload = (
+        "set -eu; sibling=../.libresbx-parent-write-proof; "
+        "trap 'rmdir \"$sibling\" 2>/dev/null || true' EXIT; "
+        "test \"$(id -u)\" -ne 0; test -w .; "
+        "mkdir \"$sibling\"; rmdir \"$sibling\"; trap - EXIT; "
+        "git status --porcelain"
+    )
     common = ("--template", codex_image, "/bin/sh", "-c", workload)
     private_preview = _cli(project, environment, "--dry-run", *common)
     live_preview = _cli(
