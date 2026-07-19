@@ -10,17 +10,17 @@ import pytest
 from libresbx.cli import HELP_TEXT
 
 
-def test_agent_template_overlay_and_entrypoint_identity_are_documented():
+def test_template_overlay_and_entrypoint_identity_are_documented():
     root = Path(__file__).parents[1]
     readme = (root / "README.md").read_text()
     manual = (root / "sbx.1").read_text()
     readme_prose = " ".join(readme.split())
     manual_prose = " ".join(manual.split())
 
-    assert "keeps the corresponding built-in agent image" in readme_prose
-    assert "changing `ENTRYPOINT` alone does not create a new sandbox" in readme_prose
-    assert "retains that built-in agent image" in manual_prose
-    assert "alone does not create a new sandbox" in manual_prose
+    assert "keeps the corresponding built-in image" in readme_prose
+    assert "Changing it does not create a new sandbox" in readme_prose
+    assert "retains that built-in image" in manual_prose
+    assert "does not create a new sandbox" in manual_prose
 from libresbx.sbx_compat import help_text as compatibility_help_text
 
 
@@ -57,7 +57,8 @@ def test_man_page_renders_user_configuration_template_format_and_examples():
     assert "named, Dockerfile-like recipe" in prose
     assert "~/.config/libresbx/templates/" in prose
     assert "Template names may contain a colon" in prose
-    assert "complete instruction set" in prose
+    assert "Template configuration file format" in prose
+    assert "subset of Dockerfile syntax" in prose
     assert "FROM image[:tag][@sha256:<64-hex-digit-digest>]" in prose
     assert "COPY /absolute/host/path /absolute/guest/path" in prose
     assert "ENV NAME=value" in prose
@@ -160,7 +161,7 @@ def test_compatibility_contract_is_discoverable_without_bloating_top_level_help(
         "built-in template names, not additional top-level commands",
         "Changing one of those settings selects a fresh sandbox",
         "Configuration format",
-        "Template format",
+        "Template configuration file format",
         "Working example",
     )
     manual_prose = " ".join(manual.split())
@@ -220,7 +221,7 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
         assert phrase.casefold() in manual.casefold(), phrase
 
 
-def test_public_docs_define_private_git_return_and_live_mask_boundaries():
+def test_public_docs_define_isolated_git_return_and_live_mask_boundaries():
     root = Path(__file__).parents[1]
     readme = " ".join((root / "README.md").read_text().split())
     manual = " ".join((root / "sbx.1").read_text().split())
@@ -230,7 +231,7 @@ def test_public_docs_define_private_git_return_and_live_mask_boundaries():
     assert "No original-repository ref is changed" in sync_help
     for document in (readme, manual):
         for phrase in (
-            "private creation snapshot",
+            "isolated creation snapshot",
             "linked worktrees",
             "partial/promisor",
             "submodules",
@@ -297,6 +298,8 @@ def test_template_discovery_and_quick_start_stay_aligned_on_public_surfaces():
     assert "Relative sources are resolved" not in manual
     assert "sbx \\--template dev \\--dry\\-run" in manual
     assert "\\--verbose" in manual
+    assert readme.count("XDG_CONFIG_HOME") == 1
+    assert manual.count("XDG_CONFIG_HOME") == 1
 
 
 def test_readme_uses_plain_user_paths_and_separates_configuration_from_templates():
@@ -305,7 +308,7 @@ def test_readme_uses_plain_user_paths_and_separates_configuration_from_templates
     assert "The installed `sbx` command is a convenience alias" in readme
     assert re.search(r"\bSBX\b", readme) is None
     assert "~/.config/libresbx/config" in readme
-    assert "If you have set `XDG_CONFIG_HOME`" in readme
+    assert "uses `$XDG_CONFIG_HOME` as its configuration home" in readme
     assert "${XDG_CONFIG_HOME:-$HOME/.config}" not in readme
     assert ".libresbx" not in readme
     assert "UTF-8" not in readme

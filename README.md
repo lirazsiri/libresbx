@@ -57,7 +57,7 @@ a sandbox. Later commands in that project reuse the saved options; explicit
 command-line options still take precedence.
 
 The guest workspace is writable. For a supported Git worktree in KVM mode it
-is a private creation snapshot; for non-Git directories, explicit
+is an isolated creation snapshot; for non-Git directories, explicit
 `--live-workspace`, and bubblewrap it is a live host mount. Network access is
 allowed unless `--no-net` is set.
 
@@ -474,7 +474,7 @@ state or services are not emulated.
 
 ## Files, credentials, and persistence
 
-Supported KVM Git worktrees are private creation snapshots as described above.
+Supported KVM Git worktrees are isolated creation snapshots as described above.
 Non-Git KVM workspaces, explicit `--live-workspace`, bubblewrap workspaces, and
 every `--bind` path are live writable host mounts. Sandbox code can modify any
 unmasked project file through a live mount, including creating a denylist path

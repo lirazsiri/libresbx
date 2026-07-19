@@ -40,7 +40,7 @@ def _git_project(path):
 
 
 class TestKvmWorkspacePolicyDryRun:
-    def test_private_git_preview_reports_snapshot_paths_and_state_without_provider(
+    def test_isolated_git_preview_reports_snapshot_paths_and_state_without_provider(
         self, sandbox_bin, tmp_path
     ):
         project = tmp_path / "project"
@@ -61,11 +61,11 @@ class TestKvmWorkspacePolicyDryRun:
 
         assert result.returncode == 0, result.stderr
         assert "# workspace-policy" in result.stdout
-        assert "# mode private-git" in result.stdout
+        assert "# mode isolated-git" in result.stdout
         assert f"# source-root {project}" in result.stdout
         assert "# guest-root /workspace" in result.stdout
         assert "# guest-cwd /workspace" in result.stdout
-        assert "# snapshot private persistent creation copy" in result.stdout
+        assert "# snapshot isolated persistent creation copy" in result.stdout
         assert "# active-state " in result.stdout
         assert f"{state}/libresbx/sandboxes/" in result.stdout
         assert "<generation>" in result.stdout

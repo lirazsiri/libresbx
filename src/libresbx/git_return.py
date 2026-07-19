@@ -1,4 +1,4 @@
-"""Git-aware KVM workspace policy and private host state.
+"""Git-aware KVM workspace policy and isolated-workspace host state.
 
 This module owns the trust decision made before the Microsandbox adapter sees a
 workspace and the complete host-mediated Git return boundary.  The adapter only
@@ -32,7 +32,8 @@ from typing import BinaryIO, Callable, Iterator
 
 
 SCHEMA_VERSION = 1
-PRIVATE_GUEST_ROOT = "/workspace"
+ISOLATED_GUEST_ROOT = "/workspace"
+LEGACY_WORKSPACE_MODE = "private-git"
 GENERATION_LABEL = "sbx.generation"
 SESSION_LABEL = "sbx.git-session"
 IDENTITY_LABEL = "sbx.identity"
@@ -45,11 +46,11 @@ _SAFE_SANDBOX_NAME = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,254}\Z")
 
 
 class GitWorkspaceError(ValueError):
-    """A path is Git-shaped but cannot safely use private Git mode."""
+    """A path is Git-shaped but cannot safely use isolated Git mode."""
 
 
 class WorkspaceMode(Enum):
-    PRIVATE_GIT = "private-git"
+    ISOLATED_GIT = "isolated-git"
     LIVE_GIT = "live-git"
     LIVE_NON_GIT = "live-non-git"
 
@@ -115,12 +116,12 @@ class WorkspacePolicy:
     skipped_masks: tuple[LiveMask, ...] = ()
 
     @property
-    def private(self) -> bool:
-        return self.mode is WorkspaceMode.PRIVATE_GIT
+    def isolated(self) -> bool:
+        return self.mode is WorkspaceMode.ISOLATED_GIT
 
     @property
     def warning(self) -> str | None:
-        if self.mode is WorkspaceMode.PRIVATE_GIT:
+        if self.mode is WorkspaceMode.ISOLATED_GIT:
             return None
         reason = (
             "--live-workspace was requested"
@@ -232,7 +233,7 @@ class GenerationState:
         for name, expected in self.labels:
             if labels.get(name) != expected:
                 raise GitWorkspaceError(
-                    "Microsandbox generation labels do not match private host state"
+                    "Microsandbox generation labels do not match isolated host state"
                 )
 
 
@@ -250,10 +251,10 @@ def load_generation(
     _validate_state_directory_chain(layout, identity_dir)
     entries = [name for name in os.listdir(identity_dir) if not name.startswith(".")]
     if len(entries) != 1:
-        raise GitWorkspaceError("private sandbox identity has no unique active generation")
+        raise GitWorkspaceError("isolated sandbox identity has no unique active generation")
     generation = entries[0]
     if not _valid_token(generation):
-        raise GitWorkspaceError("private generation name is invalid")
+        raise GitWorkspaceError("isolated generation name is invalid")
     state = _load_generation_at(
         layout,
         identity=identity,
@@ -284,7 +285,7 @@ def load_generation(
         "object_format": manifest.object_format,
     }
     if actual != expected:
-        raise GitWorkspaceError("private generation manifest does not match this launch")
+        raise GitWorkspaceError("isolated generation manifest does not match this launch")
     return state
 
 
@@ -295,7 +296,7 @@ def load_runtime_generation(
     labels: Mapping[str, object],
     dependencies: GitDependencies | None = None,
 ) -> GenerationState | None:
-    """Resolve private state from one inspected managed Microsandbox.
+    """Resolve isolated-workspace state from one inspected managed Microsandbox.
 
     An explicitly labeled live or unmanaged sandbox returns ``None``.  Missing,
     partial, unknown, or mismatched managed bindings fail closed so lifecycle
@@ -306,9 +307,9 @@ def load_runtime_generation(
     mode = labels.get(WORKSPACE_MODE_LABEL)
     generation = labels.get(GENERATION_LABEL)
     session_id = labels.get(SESSION_LABEL)
-    private_markers = generation is not None or session_id is not None
+    isolated_markers = generation is not None or session_id is not None
     if managed != "true":
-        if mode is not None or private_markers:
+        if mode is not None or isolated_markers:
             raise GitWorkspaceError(
                 "workspace-policy labels appear on an unmanaged sandbox"
             )
@@ -318,7 +319,8 @@ def load_runtime_generation(
             "managed sandbox has no workspace-mode label; use native msb only "
             "to bypass managed lifecycle safeguards"
         )
-    if mode not in {item.value for item in WorkspaceMode}:
+    known_modes = {item.value for item in WorkspaceMode} | {LEGACY_WORKSPACE_MODE}
+    if mode not in known_modes:
         raise GitWorkspaceError("managed sandbox has an unknown workspace mode")
     identity = labels.get(IDENTITY_LABEL)
     if (
@@ -332,10 +334,11 @@ def load_runtime_generation(
     ):
         raise GitWorkspaceError("managed workspace labels are incomplete or invalid")
     identity_state = os.path.join(layout.sandboxes, identity)
-    if mode != WorkspaceMode.PRIVATE_GIT.value:
-        if private_markers or os.path.lexists(identity_state):
+    isolated_modes = {WorkspaceMode.ISOLATED_GIT.value, LEGACY_WORKSPACE_MODE}
+    if mode not in isolated_modes:
+        if isolated_markers or os.path.lexists(identity_state):
             raise GitWorkspaceError(
-                "live workspace labels are inconsistent with private state"
+                "live workspace labels are inconsistent with isolated state"
             )
         return None
     if (
@@ -344,7 +347,7 @@ def load_runtime_generation(
         or not isinstance(session_id, str)
         or not _valid_token(session_id)
     ):
-        raise GitWorkspaceError("private Microsandbox labels are incomplete or invalid")
+        raise GitWorkspaceError("isolated Microsandbox labels are incomplete or invalid")
     state = _load_generation_at(
         layout,
         identity=identity,
@@ -359,7 +362,7 @@ def load_runtime_generation(
         or manifest.session_id != session_id
     ):
         raise GitWorkspaceError(
-            "Microsandbox labels do not match the private generation manifest"
+            "Microsandbox labels do not match the isolated generation manifest"
         )
     expected_guest_cwd = posix_join(manifest.guest_root, manifest.relative_cwd)
     expected_host_cwd = (
@@ -372,7 +375,7 @@ def load_runtime_generation(
         or labels.get(HOST_CWD_LABEL) != expected_host_cwd
     ):
         raise GitWorkspaceError(
-            "Microsandbox workspace labels do not match the private manifest"
+            "Microsandbox workspace labels do not match the isolated manifest"
         )
     state.validate_runtime_labels(labels)
     return state
@@ -390,30 +393,30 @@ def _load_generation_at(
     _validate_state_directory_chain(layout, identity_dir)
     entries = [name for name in os.listdir(identity_dir) if not name.startswith(".")]
     if entries != [generation]:
-        raise GitWorkspaceError("private sandbox identity has no unique active generation")
+        raise GitWorkspaceError("isolated sandbox identity has no unique active generation")
     _validate_state_directory_chain(layout, directory)
     manifest_path = os.path.join(directory, "manifest.json")
     info = os.lstat(manifest_path)
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
-        raise GitWorkspaceError("private generation manifest has unsafe ownership or type")
+        raise GitWorkspaceError("isolated generation manifest has unsafe ownership or type")
     if stat.S_IMODE(info.st_mode) & 0o077:
-        raise GitWorkspaceError("private generation manifest has unsafe mode")
+        raise GitWorkspaceError("isolated generation manifest has unsafe mode")
     try:
         with open(manifest_path, encoding="utf-8") as stream:
             document = json.load(stream)
     except (OSError, json.JSONDecodeError) as error:
-        raise GitWorkspaceError("private generation manifest is unreadable") from error
+        raise GitWorkspaceError("isolated generation manifest is unreadable") from error
     manifest = _manifest_from_document(document)
     if not _valid_token(manifest.generation) or not _valid_token(manifest.session_id):
-        raise GitWorkspaceError("private generation manifest has invalid tokens")
+        raise GitWorkspaceError("isolated generation manifest has invalid tokens")
     if manifest.identity != identity or manifest.generation != generation:
-        raise GitWorkspaceError("private generation manifest does not match its path")
+        raise GitWorkspaceError("isolated generation manifest does not match its path")
     if manifest.landing_namespace != f"refs/remotes/sbx-{manifest.session_id}":
-        raise GitWorkspaceError("private generation manifest has an invalid namespace")
+        raise GitWorkspaceError("isolated generation manifest has an invalid namespace")
     if manifest.landing_path != os.path.join(
         layout.landings, manifest.session_id, "landing.git"
     ):
-        raise GitWorkspaceError("private generation manifest has an invalid landing path")
+        raise GitWorkspaceError("isolated generation manifest has an invalid landing path")
     _validate_manifest_seeds(manifest)
     seed_git = os.path.join(directory, "seed.git")
     _validate_private_directory(seed_git)
@@ -426,14 +429,14 @@ def discard_generation(state: GenerationState, layout: StateLayout) -> None:
 
     expected_parent = os.path.join(layout.sandboxes, state.manifest.identity)
     if os.path.dirname(state.directory) != expected_parent:
-        raise GitWorkspaceError("refusing cleanup outside the private identity directory")
+        raise GitWorkspaceError("refusing cleanup outside the isolated identity directory")
     _validate_state_directory_chain(layout, expected_parent)
     _validate_state_directory_chain(layout, state.directory)
     if os.path.basename(state.directory) != state.manifest.generation:
-        raise GitWorkspaceError("refusing cleanup of a mismatched private generation")
+        raise GitWorkspaceError("refusing cleanup of a mismatched isolated generation")
     if os.listdir(expected_parent) != [state.manifest.generation]:
         raise GitWorkspaceError(
-            "refusing cleanup of a private identity with unexpected entries"
+            "refusing cleanup of an isolated identity with unexpected entries"
         )
     shutil.rmtree(state.directory)
     os.rmdir(expected_parent)
@@ -674,9 +677,9 @@ def synchronize_generation(
     active_limits.validate()
     transport.validate()
     if transport.sandbox_name != state.manifest.sandbox_name:
-        raise GitWorkspaceError("Git transport sandbox does not match private state")
+        raise GitWorkspaceError("Git transport sandbox does not match isolated state")
     if transport.guest_root != state.manifest.guest_root:
-        raise GitWorkspaceError("Git transport repository does not match private state")
+        raise GitWorkspaceError("Git transport repository does not match isolated state")
     deps = dependencies or SyncDependencies()
     with _generation_lock(state):
         _validate_sync_state(state, active_limits, deps)
@@ -774,7 +777,7 @@ def _generation_lock(state: GenerationState) -> Iterator[None]:
     try:
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
-            raise GitWorkspaceError("private synchronization lock is unsafe")
+            raise GitWorkspaceError("isolated synchronization lock is unsafe")
         os.fchmod(descriptor, 0o600)
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         yield
@@ -794,9 +797,9 @@ def _validate_sync_state(
     if os.path.realpath(state.manifest_path) != os.path.join(
         state.directory, "manifest.json"
     ):
-        raise GitWorkspaceError("private manifest path changed before sync")
+        raise GitWorkspaceError("isolated manifest path changed before sync")
     if state.manifest.landing_namespace != f"refs/remotes/sbx-{state.manifest.session_id}":
-        raise GitWorkspaceError("private landing namespace changed before sync")
+        raise GitWorkspaceError("isolated landing namespace changed before sync")
     _validate_manifest_seeds(state.manifest)
     _validate_private_tree(state.seed_git_dir, "immutable seed repository")
     _validate_generated_git_config(state.seed_git_dir, "seed", limits, deps)
@@ -873,7 +876,7 @@ def _init_bare(
             destination,
             ("config", "--local", key, value),
             limits,
-            "configure private Git repository",
+            "configure isolated Git repository",
         )
     _harden_tree(destination)
 
@@ -1218,7 +1221,7 @@ def _validate_landing_repository(
         or info.st_uid != os.getuid()
         or stat.S_IMODE(info.st_mode) & 0o077
     ):
-        raise GitWorkspaceError("landing manifest does not match private state")
+        raise GitWorkspaceError("landing manifest does not match isolated state")
     try:
         with open(manifest_path, encoding="utf-8") as stream:
             document = json.load(stream)
@@ -1230,7 +1233,7 @@ def _validate_landing_repository(
         or document.get("object_format") != state.manifest.object_format
         or document.get("landing_namespace") != state.manifest.landing_namespace
     ):
-        raise GitWorkspaceError("landing manifest does not match private state")
+        raise GitWorkspaceError("landing manifest does not match isolated state")
     _validate_landing_repository_at(
         state.manifest.landing_path,
         state.manifest.object_format,
@@ -1524,7 +1527,7 @@ def _rev_parse(
         git_dir,
         ("rev-parse", "--verify", ref),
         limits,
-        "resolve private Git ref",
+        "resolve isolated Git ref",
     ).stdout.strip()
 
 
@@ -1549,7 +1552,7 @@ def _oid_length(object_format: str) -> int:
         return 40
     if object_format == "sha256":
         return 64
-    raise GitWorkspaceError("unsupported Git object format in private state")
+    raise GitWorkspaceError("unsupported Git object format in isolated state")
 
 
 def _tree_size(root: str) -> int:
@@ -1559,7 +1562,7 @@ def _tree_size(root: str) -> int:
             path = os.path.join(current, name)
             info = os.lstat(path)
             if stat.S_ISLNK(info.st_mode):
-                raise GitWorkspaceError("private Git state unexpectedly contains a symlink")
+                raise GitWorkspaceError("isolated Git state unexpectedly contains a symlink")
             total += info.st_size
     return total
 
@@ -1657,7 +1660,7 @@ def _state_layout_for_generation(state: GenerationState) -> StateLayout:
     if sandboxes != layout.sandboxes or state.manifest.landing_path != os.path.join(
         layout.landings, state.manifest.session_id, "landing.git"
     ):
-        raise GitWorkspaceError("private generation paths do not share one state root")
+        raise GitWorkspaceError("isolated generation paths do not share one state root")
     return layout
 
 
@@ -2126,11 +2129,11 @@ def validate_guest_repository_copy(
             "--format=%(refname)%00%(objectname)",
             "refs/heads",
         ),
-        "compare private guest branches with seed",
+        "compare isolated guest branches with seed",
     ).stdout
     actual_heads = _parse_seed_heads(advertised, 40 if object_format == "sha1" else 64)
     if actual_heads != repository.seed_heads:
-        raise GitWorkspaceError("private guest branches do not match the immutable seed")
+        raise GitWorkspaceError("isolated guest branches do not match the immutable seed")
     resolved = probe(
         (
             "/usr/bin/git",
@@ -2141,12 +2144,12 @@ def validate_guest_repository_copy(
             "--quiet",
             "HEAD^{commit}",
         ),
-        "compare private guest HEAD with seed",
+        "compare isolated guest HEAD with seed",
         (0, 1),
     )
     actual_head = resolved.stdout.strip() or None
     if actual_head != repository.head_oid:
-        raise GitWorkspaceError("private guest HEAD does not match the immutable seed")
+        raise GitWorkspaceError("isolated guest HEAD does not match the immutable seed")
     probe(
         (
             "/usr/bin/git",
@@ -2158,7 +2161,7 @@ def validate_guest_repository_copy(
             "--no-dangling",
             "--no-reflogs",
         ),
-        "validate private guest Git copy",
+        "validate isolated guest Git copy",
     )
 
 
@@ -2169,7 +2172,7 @@ def plan_workspace(
     preview: bool = False,
     dependencies: GitDependencies | None = None,
 ) -> WorkspacePolicy:
-    """Choose private Git or warned live mode for one launch directory."""
+    """Choose isolated Git or warned live mode for one launch directory."""
 
     canonical_cwd = os.path.realpath(cwd)
     if not os.path.isabs(canonical_cwd) or not os.path.isdir(canonical_cwd):
@@ -2208,11 +2211,11 @@ def plan_workspace(
             mask_error,
             skipped,
         )
-    guest_cwd = posix_join(PRIVATE_GUEST_ROOT, repository.launch_relative_cwd)
+    guest_cwd = posix_join(ISOLATED_GUEST_ROOT, repository.launch_relative_cwd)
     return WorkspacePolicy(
-        WorkspaceMode.PRIVATE_GIT,
+        WorkspaceMode.ISOLATED_GIT,
         repository.root,
-        PRIVATE_GUEST_ROOT,
+        ISOLATED_GUEST_ROOT,
         guest_cwd,
         repository,
         (),
@@ -2292,7 +2295,7 @@ def discover_repository(
 def _discover_worktree_location(
     cwd: str, deps: GitDependencies
 ) -> tuple[str, str] | None:
-    """Recognize a non-bare worktree without applying private-copy eligibility."""
+    """Recognize a non-bare worktree without applying isolated-copy eligibility."""
 
     root_result = _git(deps, cwd, ("rev-parse", "--show-toplevel"), check=False)
     if root_result.returncode != 0:
@@ -2318,7 +2321,7 @@ def _discover_worktree_location(
 
 
 def initialize_state_layout(layout: StateLayout) -> None:
-    """Create the private state roots and the directory-mask source."""
+    """Create the isolated state roots and the directory-mask source."""
 
     _secure_parent_path(os.path.dirname(layout.root))
     for path in (
@@ -2340,15 +2343,15 @@ def create_generation(
     created_at: str,
     dependencies: GitDependencies | None = None,
 ) -> GenerationState:
-    """Create one immutable private seed generation atomically.
+    """Create one immutable isolated seed generation atomically.
 
     The caller must re-run repository discovery immediately before invoking this
     function.  A second discovery here detects source movement during seed
     materialization and removes the incomplete generation.
     """
 
-    if not policy.private or policy.repository is None:
-        raise GitWorkspaceError("generation state is only valid for private Git mode")
+    if not policy.isolated or policy.repository is None:
+        raise GitWorkspaceError("generation state is only valid for isolated Git mode")
     initialize_state_layout(layout)
     if _paths_overlap(layout.root, policy.source_root):
         raise GitWorkspaceError("LibreSBX state must not overlap the source repository")
@@ -2356,7 +2359,7 @@ def create_generation(
     _ensure_private_directory(identity_dir)
     if os.listdir(identity_dir):
         raise GitWorkspaceError(
-            "private state already exists for this sandbox identity; reuse must "
+            "isolated state already exists for this sandbox identity; reuse must "
             "validate its manifest and runtime labels"
         )
 
@@ -2389,7 +2392,7 @@ def create_generation(
         current = discover_repository(policy.source_root, dependencies=dependencies)
         if current is None or not _same_seed(policy.repository, current):
             raise GitWorkspaceError(
-                "the source repository changed while its private seed was created; retry"
+                "the source repository changed while its isolated seed was created; retry"
             )
         manifest_path = os.path.join(generation_dir, "manifest.json")
         _atomic_json(manifest_path, manifest.to_document())
@@ -2400,7 +2403,7 @@ def create_generation(
     return GenerationState(generation_dir, manifest_path, seed_git, manifest)
 
 
-def private_identity_fragment(policy: WorkspacePolicy) -> dict[str, object]:
+def isolated_identity_fragment(policy: WorkspacePolicy) -> dict[str, object]:
     """Return stable policy data for the backend's persistent identity.
 
     Seed OIDs are intentionally excluded: a persistent sandbox remains its
@@ -2702,7 +2705,7 @@ def _validate_private_directory(path: str) -> None:
 
 def _manifest_from_document(document: object) -> GenerationManifest:
     if not isinstance(document, dict) or document.get("schema_version") != SCHEMA_VERSION:
-        raise GitWorkspaceError("private generation manifest has an unsupported schema")
+        raise GitWorkspaceError("isolated generation manifest has an unsupported schema")
     required_strings = (
         "sandbox_name",
         "identity",
@@ -2717,11 +2720,11 @@ def _manifest_from_document(document: object) -> GenerationManifest:
         "landing_path",
     )
     if any(not isinstance(document.get(name), str) for name in required_strings):
-        raise GitWorkspaceError("private generation manifest has invalid fields")
+        raise GitWorkspaceError("isolated generation manifest has invalid fields")
     heads_value = document.get("seed_heads")
     roots_value = document.get("seed_roots")
     if not isinstance(heads_value, list) or not isinstance(roots_value, list):
-        raise GitWorkspaceError("private generation manifest has invalid seed fields")
+        raise GitWorkspaceError("isolated generation manifest has invalid seed fields")
     heads = []
     for item in heads_value:
         if (
@@ -2729,10 +2732,10 @@ def _manifest_from_document(document: object) -> GenerationManifest:
             or not isinstance(item.get("name"), str)
             or not isinstance(item.get("oid"), str)
         ):
-            raise GitWorkspaceError("private generation manifest has invalid seed heads")
+            raise GitWorkspaceError("isolated generation manifest has invalid seed heads")
         heads.append(SeedHead(item["name"], item["oid"]))
     if any(not isinstance(item, str) for item in roots_value):
-        raise GitWorkspaceError("private generation manifest has invalid seed roots")
+        raise GitWorkspaceError("isolated generation manifest has invalid seed roots")
     return GenerationManifest(
         sandbox_name=document["sandbox_name"],
         identity=document["identity"],
@@ -2753,25 +2756,25 @@ def _manifest_from_document(document: object) -> GenerationManifest:
 def _validate_manifest_seeds(manifest: GenerationManifest) -> None:
     oid_length = 40 if manifest.object_format == "sha1" else 64
     if manifest.object_format not in {"sha1", "sha256"}:
-        raise GitWorkspaceError("private generation manifest has invalid object format")
+        raise GitWorkspaceError("isolated generation manifest has invalid object format")
     if tuple(sorted(manifest.seed_heads, key=lambda head: head.name)) != manifest.seed_heads:
-        raise GitWorkspaceError("private generation seed heads are not canonical")
+        raise GitWorkspaceError("isolated generation seed heads are not canonical")
     if len({head.name for head in manifest.seed_heads}) != len(manifest.seed_heads):
-        raise GitWorkspaceError("private generation seed heads contain duplicates")
+        raise GitWorkspaceError("isolated generation seed heads contain duplicates")
     for head in manifest.seed_heads:
         if not head.name.startswith("refs/heads/") or not _valid_oid(
             head.oid, oid_length
         ):
-            raise GitWorkspaceError("private generation manifest has invalid seed refs")
+            raise GitWorkspaceError("isolated generation manifest has invalid seed refs")
     head_oids = list(dict.fromkeys(head.oid for head in manifest.seed_heads))
     if any(not _valid_oid(oid, oid_length) for oid in manifest.seed_roots):
-        raise GitWorkspaceError("private generation manifest has invalid seed roots")
+        raise GitWorkspaceError("isolated generation manifest has invalid seed roots")
     if tuple(dict.fromkeys(manifest.seed_roots)) != manifest.seed_roots:
-        raise GitWorkspaceError("private generation seed roots contain duplicates")
+        raise GitWorkspaceError("isolated generation seed roots contain duplicates")
     if manifest.seed_roots[: len(head_oids)] != tuple(head_oids) or len(
         manifest.seed_roots
     ) > len(head_oids) + 1:
-        raise GitWorkspaceError("private generation roots do not derive from seed heads")
+        raise GitWorkspaceError("isolated generation roots do not derive from seed heads")
 
 
 def _validate_seed_snapshot(
@@ -2783,16 +2786,16 @@ def _validate_seed_snapshot(
     if _nonempty(os.path.join(seed_git, "objects", "info", "alternates")) or _nonempty(
         os.path.join(seed_git, "objects", "info", "http-alternates")
     ):
-        raise GitWorkspaceError("private seed snapshot uses object alternates")
+        raise GitWorkspaceError("isolated seed snapshot uses object alternates")
     actual_format = _git_text(
         deps, seed_git, ("rev-parse", "--show-object-format=storage")
     )
     if actual_format != manifest.object_format:
-        raise GitWorkspaceError("private seed snapshot object format changed")
+        raise GitWorkspaceError("isolated seed snapshot object format changed")
     oid_length = 40 if actual_format == "sha1" else 64
     actual_heads = _read_seed_heads(deps, seed_git, oid_length)
     if actual_heads != manifest.seed_heads:
-        raise GitWorkspaceError("private seed snapshot branches do not match manifest")
+        raise GitWorkspaceError("isolated seed snapshot branches do not match manifest")
     internal = _git(
         deps,
         seed_git,
@@ -2807,9 +2810,9 @@ def _validate_seed_snapshot(
     # When HEAD equals a branch tip no extra ref is required, but create_generation
     # currently writes it; accept that exact seed root as well.
     if internal_oid is not None and internal_oid not in manifest.seed_roots:
-        raise GitWorkspaceError("private seed snapshot HEAD root does not match manifest")
+        raise GitWorkspaceError("isolated seed snapshot HEAD root does not match manifest")
     if expected_internal is not None and internal_oid != expected_internal:
-        raise GitWorkspaceError("private seed snapshot is missing detached HEAD root")
+        raise GitWorkspaceError("isolated seed snapshot is missing detached HEAD root")
     _git(
         deps,
         seed_git,
@@ -2929,23 +2932,23 @@ def _harden_tree(root: str) -> None:
             path = os.path.join(current, name)
             info = os.lstat(path)
             if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
-                raise GitWorkspaceError("private Git state contains an unsafe directory")
+                raise GitWorkspaceError("isolated Git state contains an unsafe directory")
             if info.st_uid != os.getuid():
-                raise GitWorkspaceError("private Git state has an unexpected owner")
+                raise GitWorkspaceError("isolated Git state has an unexpected owner")
             os.chmod(path, 0o700, follow_symlinks=False)
         for name in files:
             path = os.path.join(current, name)
             info = os.lstat(path)
             if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
-                raise GitWorkspaceError("private Git state contains an unsafe file")
+                raise GitWorkspaceError("isolated Git state contains an unsafe file")
             if info.st_uid != os.getuid():
-                raise GitWorkspaceError("private Git state has an unexpected owner")
+                raise GitWorkspaceError("isolated Git state has an unexpected owner")
             os.chmod(path, 0o600, follow_symlinks=False)
 
 
 def stable_workspace_key(policy: WorkspacePolicy) -> str:
     encoded = json.dumps(
-        private_identity_fragment(policy), sort_keys=True, separators=(",", ":")
+        isolated_identity_fragment(policy), sort_keys=True, separators=(",", ":")
     ).encode()
     return hashlib.sha256(encoded).hexdigest()
 

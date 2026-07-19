@@ -438,7 +438,7 @@ def test_plan_masks_hidden_project_file_after_live_directory_mount(tmp_path):
     assert argv[mask + 1].endswith(f":{config}:ro")
 
 
-def test_git_workspace_plan_copies_private_root_and_preserves_relative_cwd(tmp_path):
+def test_git_workspace_plan_copies_isolated_root_and_preserves_relative_cwd(tmp_path):
     root = tmp_path / "project"
     nested = root / "src" / "pkg"
     nested.mkdir(parents=True)
@@ -453,11 +453,11 @@ def test_git_workspace_plan_copies_private_root_and_preserves_relative_cwd(tmp_p
     )
     argv = plan.create_argv("/usr/bin/msb")
 
-    assert policy.mode is WorkspaceMode.PRIVATE_GIT
+    assert policy.mode is WorkspaceMode.ISOLATED_GIT
     assert plan.cwd == "/workspace/src/pkg"
     assert "sbx.cwd=/workspace/src/pkg" in argv
     assert f"sbx.host-cwd={nested}" in argv
-    assert "sbx.workspace-mode=private-git" in argv
+    assert "sbx.workspace-mode=isolated-git" in argv
     assert f"{root}:/workspace" in argv
     assert argv[argv.index(f"{root}:/workspace") - 1] == "--copy-dir"
     assert f"{root}:{root}" not in argv
@@ -494,12 +494,12 @@ def test_workspace_mode_changes_persistent_identity(tmp_path):
     root = tmp_path / "project"
     root.mkdir()
     subprocess.run(("git", "-C", str(root), "init", "-q"), check=True)
-    private_policy = plan_workspace(str(root))
+    isolated_policy = plan_workspace(str(root))
     live_policy = plan_workspace(str(root), live_workspace=True, preview=True)
     layout = StateLayout(str(tmp_path / "state"))
 
     private = MicrosandboxPlan.build(
-        str(root), workspace_policy=private_policy, state_layout=layout
+        str(root), workspace_policy=isolated_policy, state_layout=layout
     )
     live = MicrosandboxPlan.build(
         str(root), workspace_policy=live_policy, state_layout=layout

@@ -24,7 +24,7 @@ from .git_return import (
     WORKSPACE_MODE_LABEL,
     WorkspacePolicy,
     mask_source,
-    private_identity_fragment,
+    isolated_identity_fragment,
 )
 from .models import CommandOutcome, ProjectionMode
 
@@ -162,7 +162,7 @@ class MicrosandboxPlan:
         workspace_destination = canonical_cwd
         workspace_mode = ProjectionMode.READ_WRITE
         if workspace_policy is not None:
-            if canonical_cwd != canonicalize(workspace_policy.guest_cwd) and not workspace_policy.private:
+            if canonical_cwd != canonicalize(workspace_policy.guest_cwd) and not workspace_policy.isolated:
                 # Live guest paths are host paths and should canonicalize exactly.
                 raise ValueError("workspace policy does not match the working directory")
             workspace_cwd = workspace_policy.guest_cwd
@@ -170,7 +170,7 @@ class MicrosandboxPlan:
             workspace_destination = workspace_policy.guest_root
             workspace_mode = (
                 ProjectionMode.READ_ONLY
-                if workspace_policy.private
+                if workspace_policy.isolated
                 else ProjectionMode.READ_WRITE
             )
 
@@ -307,7 +307,7 @@ class MicrosandboxPlan:
             "secrets": [name for name, _host in secrets],
         }
         if workspace_policy is not None:
-            identity_document["workspace"] = private_identity_fragment(
+            identity_document["workspace"] = isolated_identity_fragment(
                 workspace_policy
             )
             identity_document["masks"] = [
@@ -574,9 +574,9 @@ class MicrosandboxWorkspaceHooks:
 
 @dataclass(frozen=True)
 class MicrosandboxLifecycleHooks:
-    """Opaque private-state callbacks at provider lifecycle boundaries."""
+    """Opaque isolated-workspace callbacks at provider lifecycle boundaries."""
 
-    load_private: Callable[[str, Mapping[str, object]], object | None]
+    load_isolated: Callable[[str, Mapping[str, object]], object | None]
     synchronize: Callable[[object], object]
     report_sync: Callable[[str, object], None]
     report_stale_snapshot: Callable[[str, object], None]
@@ -732,22 +732,22 @@ def _execute_lifecycle_operation(
     synchronized: list[tuple[_InspectedSandbox, object, object]] = []
     for name in names:
         inspected = _inspect_lifecycle_target(run, executable, environment, name)
-        private = hooks.load_private(name, inspected.labels)
-        if private is None:
+        isolated = hooks.load_isolated(name, inspected.labels)
+        if isolated is None:
             if command == "sync":
                 raise _failure(
-                    f"Microsandbox {name!r} is not a managed private Git sandbox"
+                    f"Microsandbox {name!r} is not a managed isolated Git sandbox"
                 )
             continue
         result = _synchronize_lifecycle_target(
             inspected,
-            private,
+            isolated,
             run=run,
             executable=executable,
             environment=environment,
             hooks=hooks,
         )
-        synchronized.append((inspected, private, result))
+        synchronized.append((inspected, isolated, result))
 
     if command == "sync":
         return CommandOutcome(exit_code=0)
@@ -755,7 +755,7 @@ def _execute_lifecycle_operation(
     if command == "stop":
         already_stopped = {
             inspected.name
-            for inspected, _private, _result in synchronized
+            for inspected, _isolated, _result in synchronized
             if inspected.status == "Stopped"
         }
         remaining = tuple(name for name in names if name not in already_stopped)
@@ -765,15 +765,15 @@ def _execute_lifecycle_operation(
         operation = (*operation[: command_index + 1], *remaining)
 
     if command == "rm":
-        running_private = [
+        running_isolated = [
             inspected.name
-            for inspected, _private, _result in synchronized
+            for inspected, _isolated, _result in synchronized
             if inspected.status == "Running"
         ]
-        if running_private:
+        if running_isolated:
             _run_provider_checked(
                 run,
-                (executable, "stop", *running_private),
+                (executable, "stop", *running_isolated),
                 environment,
                 "stop sandbox before removal",
             )
@@ -783,8 +783,8 @@ def _execute_lifecycle_operation(
     )
     outcome = CommandOutcome.from_returncode(completed.returncode)
     if command == "rm" and completed.returncode == 0:
-        for _inspected, private, result in synchronized:
-            hooks.removed(private, result)
+        for _inspected, isolated, result in synchronized:
+            hooks.removed(isolated, result)
     return outcome
 
 
@@ -798,7 +798,7 @@ def _execute_lifecycle_exec(
     hooks: MicrosandboxLifecycleHooks,
 ) -> CommandOutcome:
     inspected = _inspect_lifecycle_target(run, executable, environment, name)
-    private = hooks.load_private(name, inspected.labels)
+    isolated = hooks.load_isolated(name, inspected.labels)
     status = inspected.status
     if status == "Stopped":
         _run_provider_checked(
@@ -814,17 +814,17 @@ def _execute_lifecycle_exec(
         run, (executable, *operation), environment, "run Microsandbox"
     )
     outcome = CommandOutcome.from_returncode(completed.returncode)
-    if private is None:
+    if isolated is None:
         return outcome
     try:
         refreshed = _inspect_lifecycle_target(run, executable, environment, name)
-        current_private = hooks.load_private(name, refreshed.labels)
-        if current_private is None:
-            raise _failure("private Git labels disappeared after sandbox execution")
-        hooks.report_stale_snapshot(name, current_private)
+        current_isolated = hooks.load_isolated(name, refreshed.labels)
+        if current_isolated is None:
+            raise _failure("isolated Git labels disappeared after sandbox execution")
+        hooks.report_stale_snapshot(name, current_isolated)
         result = _synchronize_lifecycle_target(
             refreshed,
-            current_private,
+            current_isolated,
             run=run,
             executable=executable,
             environment=environment,
@@ -843,7 +843,7 @@ def _execute_lifecycle_exec(
 
 def _synchronize_lifecycle_target(
     inspected: _InspectedSandbox,
-    private: object,
+    isolated: object,
     *,
     run,
     executable: str,
@@ -864,7 +864,7 @@ def _synchronize_lifecycle_target(
             f"Microsandbox {inspected.name!r} is {status!r}, not synchronizable"
         )
     try:
-        result = hooks.synchronize(private)
+        result = hooks.synchronize(isolated)
     except InfrastructureFailure as primary:
         if temporarily_started:
             try:
@@ -1631,8 +1631,8 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
             f"# guest-root {_dry_run_quote(policy.guest_root)}",
             f"# guest-cwd {_dry_run_quote(policy.guest_cwd)}",
         ]
-        if policy.private:
-            workspace_lines.append("# snapshot private persistent creation copy")
+        if policy.isolated:
+            workspace_lines.append("# snapshot isolated persistent creation copy")
             if plan.state_root is not None:
                 workspace_lines.append(
                     "# active-state "

@@ -13,8 +13,8 @@ runs commands in a persistent Microsandbox microVM by default. Use
 .B \--no\-kvm
 to select bubblewrap instead.
 .PP
-For a supported Git worktree in KVM mode, the writable guest workspace is a
-private creation snapshot by default. Non-Git, explicit live-workspace, and
+For a supported Git worktree in KVM mode, the writable guest workspace is an
+isolated creation snapshot by default. Non-Git, explicit live-workspace, and
 bubblewrap launches use a live host workspace. Public network access is allowed unless
 .B \--no\-net
 is set. A selected backend failure is fatal: LibreSBX never falls back to host
@@ -50,7 +50,7 @@ environment values, a working directory, and a user. See
 .BR "sbx help exec" .
 .TP
 .B sync
-Return changed branches from a managed private Git sandbox into its isolated
+Return changed branches from a managed isolated Git sandbox into its isolated
 host landing repository.
 .TP
 .B stop

@@ -138,7 +138,7 @@ class _HelpRequested(Exception):
 
 
 @dataclass(frozen=True)
-class _PrivateLifecycle:
+class _IsolatedLifecycle:
     state: GenerationState
     transport: GuestGitTransport
 
@@ -492,7 +492,7 @@ def _run_microsandbox(
     if workspace_policy.masks:
         initialize_state_layout(state_layout)
     active_state: list[GenerationState] = []
-    hooks = _private_workspace_hooks(
+    hooks = _isolated_workspace_hooks(
         plan,
         workspace_policy,
         state_layout,
@@ -515,7 +515,7 @@ def _run_microsandbox(
         session.close()
     sync_failure: InfrastructureFailure | None = None
     if active_state:
-        private = _PrivateLifecycle(
+        isolated = _IsolatedLifecycle(
             active_state[0],
             GuestGitTransport(
                 msb_executable=executable,
@@ -524,8 +524,8 @@ def _run_microsandbox(
             ),
         )
         try:
-            sync_result = _synchronize_private(private)
-            _report_sync(plan.sandbox_name, private, sync_result)
+            sync_result = _synchronize_isolated(isolated)
+            _report_sync(plan.sandbox_name, isolated, sync_result)
         except InfrastructureFailure as error:
             sync_failure = error
             if not _outcome_succeeded(outcome):
@@ -570,14 +570,14 @@ def _run_microsandbox(
     return _emit_components(outcome=outcome, notices=notices)
 
 
-def _private_workspace_hooks(
+def _isolated_workspace_hooks(
     plan: MicrosandboxPlan,
     policy: WorkspacePolicy,
     layout: StateLayout,
     *,
     active: list[GenerationState] | None = None,
 ) -> MicrosandboxWorkspaceHooks | None:
-    if not policy.private:
+    if not policy.isolated:
         return None
     current = active if active is not None else []
 
@@ -610,7 +610,7 @@ def _private_workspace_hooks(
             )
         except GitWorkspaceError as error:
             raise InfrastructureFailure(
-                f"Private Git copy validation failed: {error}. "
+                f"Isolated Git copy validation failed: {error}. "
                 "Use --live-workspace only after reviewing the risk.",
                 stream=OutputStream.STDERR,
             ) from error
@@ -624,7 +624,7 @@ def _private_workspace_hooks(
             )
             if runtime_state is None:
                 raise GitWorkspaceError(
-                    "private sandbox is missing its workspace-mode binding"
+                    "isolated sandbox is missing its workspace-mode binding"
                 )
             state = load_generation(
                 layout,
@@ -634,12 +634,12 @@ def _private_workspace_hooks(
             )
             if runtime_state.directory != state.directory:
                 raise GitWorkspaceError(
-                    "runtime labels resolve a different private generation"
+                    "runtime labels resolve a different isolated generation"
                 )
             state.validate_runtime_labels(labels)
         except GitWorkspaceError as error:
             raise InfrastructureFailure(
-                f"Private Git reuse validation failed: {error}",
+                f"Isolated Git reuse validation failed: {error}",
                 stream=OutputStream.STDERR,
             ) from error
         current[:] = [state]
@@ -662,16 +662,16 @@ def _outcome_succeeded(outcome: CommandOutcome) -> bool:
 
 def _stale_snapshot_notice(sandbox_name: str) -> str:
     return (
-        "This persistent Microsandbox is a private creation snapshot. "
+        "This persistent Microsandbox is an isolated creation snapshot. "
         "Host repository changes do not refresh it. Run "
         f"'sbx sync {sandbox_name}', then managed 'sbx rm {sandbox_name}', "
         "and relaunch to refresh."
     )
 
 
-def _synchronize_private(private: _PrivateLifecycle) -> SyncResult:
+def _synchronize_isolated(isolated: _IsolatedLifecycle) -> SyncResult:
     try:
-        return synchronize_generation(private.state, private.transport)
+        return synchronize_generation(isolated.state, isolated.transport)
     except (OSError, ValueError, GitWorkspaceError) as error:
         raise InfrastructureFailure(
             f"Git synchronization failed: {error}", stream=OutputStream.STDERR
@@ -680,10 +680,10 @@ def _synchronize_private(private: _PrivateLifecycle) -> SyncResult:
 
 def _report_sync(
     sandbox_name: str,
-    private: _PrivateLifecycle,
+    isolated: _IsolatedLifecycle,
     result: SyncResult,
 ) -> None:
-    state = private.state
+    state = isolated.state
     if result.landing_path is None:
         action = "changed result removed" if result.changed else "no changes"
         print(
@@ -722,21 +722,21 @@ def _provider_lifecycle_hooks(
     layout: StateLayout,
     executable: str,
 ) -> MicrosandboxLifecycleHooks:
-    def load_private(
+    def load_isolated(
         sandbox_name: str, labels: Mapping[str, object]
-    ) -> _PrivateLifecycle | None:
+    ) -> _IsolatedLifecycle | None:
         try:
             state = load_runtime_generation(
                 layout, sandbox_name=sandbox_name, labels=labels
             )
         except (OSError, ValueError, GitWorkspaceError) as error:
             raise InfrastructureFailure(
-                f"Private Git state validation failed: {error}",
+                f"Isolated Git state validation failed: {error}",
                 stream=OutputStream.STDERR,
             ) from error
         if state is None:
             return None
-        return _PrivateLifecycle(
+        return _IsolatedLifecycle(
             state,
             GuestGitTransport(
                 msb_executable=executable,
@@ -745,44 +745,44 @@ def _provider_lifecycle_hooks(
             ),
         )
 
-    def synchronize(private: object) -> SyncResult:
-        assert isinstance(private, _PrivateLifecycle)
-        return _synchronize_private(private)
+    def synchronize(isolated: object) -> SyncResult:
+        assert isinstance(isolated, _IsolatedLifecycle)
+        return _synchronize_isolated(isolated)
 
     def report(sandbox_name: str, value: object) -> None:
-        private = last_private[sandbox_name]
+        isolated = last_isolated[sandbox_name]
         assert isinstance(value, SyncResult)
-        _report_sync(sandbox_name, private, value)
+        _report_sync(sandbox_name, isolated, value)
 
-    def removed(private: object, value: object) -> None:
-        assert isinstance(private, _PrivateLifecycle)
+    def removed(isolated: object, value: object) -> None:
+        assert isinstance(isolated, _IsolatedLifecycle)
         assert isinstance(value, SyncResult)
         try:
-            discard_generation(private.state, layout)
+            discard_generation(isolated.state, layout)
         except (OSError, ValueError, GitWorkspaceError) as error:
             raise InfrastructureFailure(
-                f"Sandbox was removed, but private state cleanup failed: {error}",
+                f"Sandbox was removed, but isolated state cleanup failed: {error}",
                 stream=OutputStream.STDERR,
             ) from error
         if value.landing_path is not None:
             print(f"Retained Git landing after removal: {value.landing_path}")
 
-    def report_stale(sandbox_name: str, private: object) -> None:
-        assert isinstance(private, _PrivateLifecycle)
+    def report_stale(sandbox_name: str, isolated: object) -> None:
+        assert isinstance(isolated, _IsolatedLifecycle)
         print(f"# {_stale_snapshot_notice(sandbox_name)}", file=sys.stderr)
 
-    last_private: dict[str, _PrivateLifecycle] = {}
+    last_isolated: dict[str, _IsolatedLifecycle] = {}
 
     def tracked_load(
         sandbox_name: str, labels: Mapping[str, object]
-    ) -> _PrivateLifecycle | None:
-        private = load_private(sandbox_name, labels)
-        if private is not None:
-            last_private[sandbox_name] = private
-        return private
+    ) -> _IsolatedLifecycle | None:
+        isolated = load_isolated(sandbox_name, labels)
+        if isolated is not None:
+            last_isolated[sandbox_name] = isolated
+        return isolated
 
     return MicrosandboxLifecycleHooks(
-        load_private=tracked_load,
+        load_isolated=tracked_load,
         synchronize=synchronize,
         report_sync=report,
         report_stale_snapshot=report_stale,
@@ -838,7 +838,7 @@ def main(
                     state_layout = StateLayout.from_environment(runtime_environment)
                 except GitWorkspaceError as error:
                     raise InfrastructureFailure(
-                        f"Invalid private state location: {error}",
+                        f"Invalid isolated state location: {error}",
                         stream=OutputStream.STDERR,
                     ) from error
                 lifecycle_hooks = _provider_lifecycle_hooks(

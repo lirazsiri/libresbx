@@ -97,7 +97,7 @@ Commands:
   run       Run a managed profile or command
   ls        List sandboxes
   exec      Run a command in a sandbox
-  sync      Return changed Git branches from a private sandbox
+  sync      Return changed Git branches from an isolated workspace
   stop      Stop one or more sandboxes
   rm        Remove selected sandboxes
   cp        Copy between the host and a sandbox
@@ -150,7 +150,7 @@ Short flags -it and -ti may be combined.
 """,
     "sync": """Usage: sbx sync SELECTOR
 
-Return the current changed branch set from a managed private Git sandbox into
+Return the current changed branch set from a managed isolated Git sandbox into
 its isolated host landing repository. No original-repository ref is changed.
 """,
     "stop": """Usage: sbx stop SELECTOR

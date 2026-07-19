@@ -76,7 +76,7 @@ def _dependencies(tmp_path, outcome):
     )
 
 
-def _private_runtime(tmp_path, *, status="Running"):
+def _isolated_runtime(tmp_path, *, status="Running"):
     session = "2" * 32
     generation = "1" * 32
     identity = "a" * 64
@@ -96,7 +96,7 @@ def _private_runtime(tmp_path, *, status="Running"):
     labels = {
         "sbx.managed": "true",
         "sbx.identity": identity,
-        "sbx.workspace-mode": "private-git",
+        "sbx.workspace-mode": "isolated-git",
         "sbx.cwd": "/workspace",
         "sbx.host-cwd": str(tmp_path / "source repo"),
         "sbx.generation": generation,
@@ -109,7 +109,7 @@ def _private_runtime(tmp_path, *, status="Running"):
     return state, document, landing
 
 
-def _real_private_runtime(tmp_path, home, *, cwd_label="/workspace"):
+def _real_isolated_runtime(tmp_path, home, *, cwd_label="/workspace"):
     root = tmp_path / "real-source"
     root.mkdir()
     subprocess.run(("git", "init", "-q", str(root)), check=True)
@@ -142,7 +142,7 @@ def _real_private_runtime(tmp_path, home, *, cwd_label="/workspace"):
     labels = {
         MANAGED_LABEL: "true",
         IDENTITY_LABEL: "c" * 64,
-        WORKSPACE_MODE_LABEL: "private-git",
+        WORKSPACE_MODE_LABEL: "isolated-git",
         CWD_LABEL: cwd_label,
         HOST_CWD_LABEL: str(root),
         GENERATION_LABEL: state.manifest.generation,
@@ -273,13 +273,13 @@ def test_compatibility_lifecycle_exec_starts_stopped_target(tmp_path):
     assert "capture_output" not in calls[-1][1]
 
 
-def test_sync_temporarily_starts_stopped_private_sandbox_and_prints_exact_git_commands(
+def test_sync_temporarily_starts_stopped_isolated_sandbox_and_prints_exact_git_commands(
     tmp_path, monkeypatch, capsys
 ):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     binary = _executable(home / ".local" / "bin" / "msb")
-    state, document, landing = _private_runtime(tmp_path, status="Stopped")
+    state, document, landing = _isolated_runtime(tmp_path, status="Stopped")
     calls = []
 
     def run(argv, **kwargs):
@@ -326,7 +326,7 @@ def test_successful_sync_reports_landing_before_stopped_state_restore_failure(
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     _executable(home / ".local" / "bin" / "msb")
-    state, document, landing = _private_runtime(tmp_path, status="Stopped")
+    state, document, landing = _isolated_runtime(tmp_path, status="Stopped")
     calls = []
 
     def run(argv, **kwargs):
@@ -370,7 +370,7 @@ def test_sync_and_restore_failures_preserve_both_diagnostics_and_running_state(
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     binary = _executable(home / ".local" / "bin" / "msb")
-    state, document, _landing = _private_runtime(tmp_path, status="Stopped")
+    state, document, _landing = _isolated_runtime(tmp_path, status="Stopped")
     calls = []
 
     def run(argv, **kwargs):
@@ -409,7 +409,7 @@ def test_failed_pre_stop_sync_refuses_stop_and_restores_stopped_target(
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     binary = _executable(home / ".local" / "bin" / "msb")
-    state, document, _landing = _private_runtime(tmp_path, status="Stopped")
+    state, document, _landing = _isolated_runtime(tmp_path, status="Stopped")
     calls = []
 
     def run(argv, **kwargs):
@@ -446,7 +446,7 @@ def test_successful_pre_stop_sync_does_not_stop_originally_stopped_target_twice(
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     binary = _executable(home / ".local" / "bin" / "msb")
-    state, document, _landing = _private_runtime(tmp_path, status="Stopped")
+    state, document, _landing = _isolated_runtime(tmp_path, status="Stopped")
     calls = []
 
     def run(argv, **kwargs):
@@ -476,16 +476,16 @@ def test_successful_pre_stop_sync_does_not_stop_originally_stopped_target_twice(
     assert calls.count((str(binary), "stop", "box")) == 1
 
 
-def test_multi_target_stop_filters_only_originally_stopped_private_target(
+def test_multi_target_stop_filters_only_originally_stopped_isolated_target(
     tmp_path, monkeypatch
 ):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     binary = _executable(home / ".local" / "bin" / "msb")
-    state, private_document, _landing = _private_runtime(
+    state, isolated_document, _landing = _isolated_runtime(
         tmp_path, status="Stopped"
     )
-    private_document["name"] = "target-private"
+    isolated_document["name"] = "target-isolated"
     live_labels = {
         MANAGED_LABEL: "true",
         IDENTITY_LABEL: "d" * 64,
@@ -499,12 +499,12 @@ def test_multi_target_stop_filters_only_originally_stopped_private_target(
         calls.append(tuple(argv))
         if argv[1] == "list":
             stdout = json.dumps(
-                [{"name": "target-private"}, {"name": "target-live"}]
+                [{"name": "target-isolated"}, {"name": "target-live"}]
             )
         elif argv[1] == "inspect":
             document = (
-                private_document
-                if argv[-1] == "target-private"
+                isolated_document
+                if argv[-1] == "target-isolated"
                 else {
                     "status": "Running",
                     "active_config": {"labels": live_labels},
@@ -516,7 +516,7 @@ def test_multi_target_stop_filters_only_originally_stopped_private_target(
         return subprocess.CompletedProcess(argv, 0, stdout, "")
 
     def load_runtime(_layout, *, sandbox_name, labels):
-        return state if labels.get(WORKSPACE_MODE_LABEL) == "private-git" else None
+        return state if labels.get(WORKSPACE_MODE_LABEL) == "isolated-git" else None
 
     monkeypatch.setattr("libresbx.cli.load_runtime_generation", load_runtime)
     monkeypatch.setattr(
@@ -532,12 +532,12 @@ def test_multi_target_stop_filters_only_originally_stopped_private_target(
 
     assert result == 0
     assert calls[-1] == (str(binary), "stop", "target-live")
-    assert calls.count((str(binary), "stop", "target-private")) == 1
+    assert calls.count((str(binary), "stop", "target-isolated")) == 1
 
 
 @pytest.mark.parametrize("command", ["stop", "rm"])
 @pytest.mark.parametrize("state_case", ["stripped-private-markers", "missing-state"])
-def test_destructive_lifecycle_fails_closed_for_incomplete_private_binding(
+def test_destructive_lifecycle_fails_closed_for_incomplete_isolated_binding(
     tmp_path, capsys, command, state_case
 ):
     home = tmp_path / "home"
@@ -548,7 +548,7 @@ def test_destructive_lifecycle_fails_closed_for_incomplete_private_binding(
     labels = {
         MANAGED_LABEL: "true",
         IDENTITY_LABEL: "e" * 64,
-        WORKSPACE_MODE_LABEL: "private-git",
+        WORKSPACE_MODE_LABEL: "isolated-git",
         CWD_LABEL: "/workspace",
         HOST_CWD_LABEL: str(tmp_path / "source"),
         GENERATION_LABEL: generation,
@@ -579,7 +579,7 @@ def test_destructive_lifecycle_fails_closed_for_incomplete_private_binding(
     assert (
         "incomplete or invalid" in error
         if state_case == "stripped-private-markers"
-        else "Private Git state validation failed" in error
+        else "Isolated Git state validation failed" in error
     )
 
 
@@ -618,7 +618,7 @@ def test_destructive_lifecycle_rejects_legacy_managed_sandbox_without_mode(
 
 @pytest.mark.parametrize("selector_kind", ["name", "directory"])
 @pytest.mark.parametrize("cwd_label", [None, "/tampered"])
-def test_private_cwd_binding_fails_closed_for_name_and_directory_selectors(
+def test_isolated_cwd_binding_fails_closed_for_name_and_directory_selectors(
     tmp_path, capsys, selector_kind, cwd_label
 ):
     home = tmp_path / "home"
@@ -626,7 +626,7 @@ def test_private_cwd_binding_fails_closed_for_name_and_directory_selectors(
     home.chmod(0o700)
     (home / ".local").chmod(0o700)
     _executable(home / ".local" / "bin" / "msb")
-    root, _state, document = _real_private_runtime(
+    root, _state, document = _real_isolated_runtime(
         tmp_path, home, cwd_label=cwd_label or "/workspace"
     )
     if cwd_label is None:
@@ -655,7 +655,7 @@ def test_managed_rm_syncs_stops_retains_landing_and_discards_active_generation(
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     binary = _executable(home / ".local" / "bin" / "msb")
-    state, document, landing = _private_runtime(tmp_path)
+    state, document, landing = _isolated_runtime(tmp_path)
     calls = []
     discarded = []
 
@@ -706,7 +706,7 @@ def test_post_exec_sync_failure_obeys_workload_exit_precedence(
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     _executable(home / ".local" / "bin" / "msb")
-    state, document, _landing = _private_runtime(tmp_path)
+    state, document, _landing = _isolated_runtime(tmp_path)
 
     def run(argv, **kwargs):
         stdout = json.dumps(document) if argv[1] == "inspect" else ""
@@ -728,7 +728,7 @@ def test_post_exec_sync_failure_obeys_workload_exit_precedence(
     assert result == expected
     error = capsys.readouterr().err
     assert "sync broke" in error
-    assert "private creation snapshot" in error
+    assert "isolated creation snapshot" in error
     assert "'sbx sync box'" in error
     assert "'sbx rm box'" in error
     assert "relaunch to refresh" in error
@@ -745,8 +745,8 @@ def test_managed_run_post_sync_obeys_the_same_exit_precedence(
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     _executable(home / ".local" / "bin" / "msb")
-    state, _document, _landing = _private_runtime(tmp_path)
-    policy = SimpleNamespace(private=True, masks=(), warning=None)
+    state, _document, _landing = _isolated_runtime(tmp_path)
+    policy = SimpleNamespace(isolated=True, masks=(), warning=None)
     plan = SimpleNamespace(sandbox_name="box", identity="a" * 64)
 
     class Session:
@@ -773,7 +773,7 @@ def test_managed_run_post_sync_obeys_the_same_exit_precedence(
     monkeypatch.setattr("libresbx.cli.plan_workspace", lambda *a, **k: policy)
     monkeypatch.setattr("libresbx.cli.MicrosandboxPlan.build", lambda *a, **k: plan)
     monkeypatch.setattr("libresbx.cli.MicrosandboxSession", Session)
-    monkeypatch.setattr("libresbx.cli._private_workspace_hooks", hooks)
+    monkeypatch.setattr("libresbx.cli._isolated_workspace_hooks", hooks)
     monkeypatch.setattr("libresbx.cli.synchronize_generation", synchronize)
     monkeypatch.chdir(tmp_path)
 
@@ -801,7 +801,7 @@ def test_managed_run_autostops_only_when_enabled(
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     _executable(home / ".local" / "bin" / "msb")
-    policy = SimpleNamespace(private=False, masks=(), warning=None)
+    policy = SimpleNamespace(isolated=False, masks=(), warning=None)
     plan = SimpleNamespace(sandbox_name="box", identity="a" * 64)
     events = []
 
@@ -844,7 +844,7 @@ def test_managed_run_keeps_running_by_default(tmp_path, monkeypatch):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     _executable(home / ".local" / "bin" / "msb")
-    policy = SimpleNamespace(private=False, masks=(), warning=None)
+    policy = SimpleNamespace(isolated=False, masks=(), warning=None)
     plan = SimpleNamespace(sandbox_name="box", identity="a" * 64)
     events = []
 
@@ -887,8 +887,8 @@ def test_autostop_runs_after_sync_with_deterministic_failure_precedence(
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     _executable(home / ".local" / "bin" / "msb")
-    state, _document, _landing = _private_runtime(tmp_path)
-    policy = SimpleNamespace(private=True, masks=(), warning=None)
+    state, _document, _landing = _isolated_runtime(tmp_path)
+    policy = SimpleNamespace(isolated=True, masks=(), warning=None)
     plan = SimpleNamespace(sandbox_name="box", identity="a" * 64)
     events = []
 
@@ -918,7 +918,7 @@ def test_autostop_runs_after_sync_with_deterministic_failure_precedence(
     monkeypatch.setattr("libresbx.cli.plan_workspace", lambda *a, **k: policy)
     monkeypatch.setattr("libresbx.cli.MicrosandboxPlan.build", lambda *a, **k: plan)
     monkeypatch.setattr("libresbx.cli.MicrosandboxSession", Session)
-    monkeypatch.setattr("libresbx.cli._private_workspace_hooks", hooks)
+    monkeypatch.setattr("libresbx.cli._isolated_workspace_hooks", hooks)
     monkeypatch.setattr("libresbx.cli.synchronize_generation", synchronize)
     monkeypatch.chdir(tmp_path)
 
@@ -961,7 +961,7 @@ def test_autostop_runs_after_sync_with_deterministic_failure_precedence(
         ),
     ],
 )
-def test_new_private_sandbox_rejects_incompatible_guest_git_and_cleans_up(
+def test_new_isolated_sandbox_rejects_incompatible_guest_git_and_cleans_up(
     tmp_path, monkeypatch, capsys, guest_failure, diagnostic
 ):
     project = tmp_path / "project"
@@ -1071,7 +1071,7 @@ def test_new_private_sandbox_rejects_incompatible_guest_git_and_cleans_up(
     active_root = state_home / "libresbx" / "sandboxes"
     assert not active_root.exists() or not any(active_root.iterdir())
     error = capsys.readouterr().err
-    assert "Private Git copy validation failed" in error
+    assert "Isolated Git copy validation failed" in error
     assert diagnostic in error
     assert "Use --live-workspace only after reviewing the risk" in error
 

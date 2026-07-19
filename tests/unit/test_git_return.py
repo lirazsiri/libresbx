@@ -116,14 +116,14 @@ def test_live_policy_masks_only_existing_exact_typed_targets(tmp_path):
     }
 
 
-def test_supported_repository_selects_private_root_and_relative_guest_cwd(tmp_path):
+def test_supported_repository_selects_isolated_root_and_relative_guest_cwd(tmp_path):
     root = _repository(tmp_path)
     nested = root / "src" / "pkg"
     nested.mkdir(parents=True)
 
     policy = plan_workspace(str(nested))
 
-    assert policy.mode is WorkspaceMode.PRIVATE_GIT
+    assert policy.mode is WorkspaceMode.ISOLATED_GIT
     assert policy.source_root == str(root)
     assert policy.guest_root == "/workspace"
     assert policy.guest_cwd == "/workspace/src/pkg"
@@ -151,7 +151,7 @@ def test_live_opt_out_uses_repository_root_and_has_distinct_policy(tmp_path):
     assert ".mcp.json" in {mask.relative_path for mask in policy.skipped_masks}
 
 
-def test_live_opt_out_bypasses_private_eligibility_but_preserves_nested_root(tmp_path):
+def test_live_opt_out_bypasses_isolated_eligibility_but_preserves_nested_root(tmp_path):
     source = _repository(tmp_path)
     shallow = tmp_path / "shallow"
     subprocess.run(
@@ -404,8 +404,9 @@ def test_reuse_validates_seed_refs_fsck_and_alternates(tmp_path):
         )
 
 
-def test_runtime_labels_load_private_generation_without_rediscovering_source(
-    tmp_path,
+@pytest.mark.parametrize("workspace_mode", ["isolated-git", "private-git"])
+def test_runtime_labels_load_isolated_and_legacy_generation_without_rediscovery(
+    tmp_path, workspace_mode
 ):
     root = _repository(tmp_path)
     policy = plan_workspace(str(root))
@@ -420,7 +421,7 @@ def test_runtime_labels_load_private_generation_without_rediscovering_source(
     labels = {
         MANAGED_LABEL: "true",
         IDENTITY_LABEL: "f" * 64,
-        WORKSPACE_MODE_LABEL: "private-git",
+        WORKSPACE_MODE_LABEL: workspace_mode,
         CWD_LABEL: "/workspace",
         HOST_CWD_LABEL: str(root),
         GENERATION_LABEL: state.manifest.generation,
@@ -467,7 +468,7 @@ def test_runtime_labels_load_private_generation_without_rediscovering_source(
             sandbox_name="box",
             labels={**labels, WORKSPACE_MODE_LABEL: "future-mode"},
         )
-    with pytest.raises(GitWorkspaceError, match="inconsistent with private state"):
+    with pytest.raises(GitWorkspaceError, match="inconsistent with isolated state"):
         load_runtime_generation(
             layout,
             sandbox_name="box",
