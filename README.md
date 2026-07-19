@@ -316,11 +316,10 @@ You can also select a file explicitly:
 | `/opt/libresbx/dev` | A template at an absolute path |
 
 Template names do not use filename extensions, but they may contain a colon
-(`claude:variant` is a valid name). A selector containing `docker/` is always a
-raw OCI image reference and skips template lookup. Other unmatched names are
-also tried as raw image references and handed to Microsandbox to pull as needed.
-
-Template names do not use filename extensions.
+(`claude:variant` is a valid name). A selector beginning with `docker/` is
+always a raw OCI image reference and skips template lookup. Other unmatched
+names are also tried as raw image references and handed to Microsandbox to pull
+as needed.
 
 The template directory contains templates only. Keep files used by `COPY`
 elsewhere and refer to them with an absolute path or a path beginning with

@@ -181,7 +181,7 @@ def test_live_help_prioritizes_safety_and_points_to_full_reference():
     assert result.returncode == 0
     assert "The project directory is writable" in result.stdout
     assert "network is allowed unless --no-net is set" in result.stdout
-    assert "README.md for configuration and template formats" in result.stdout
+    assert "README.md for configuration file formats" in result.stdout
     assert "sbx run codex ./project -- --continue" in result.stdout
     assert "<encoded-cwd>" not in result.stdout
     assert "Shared config" not in result.stdout

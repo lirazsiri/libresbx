@@ -225,7 +225,7 @@ def _landing_path(output: str) -> Path:
     return Path(matches[0])
 
 
-def test_real_private_git_copy_return_remove_relaunch_and_explicit_promotion(
+def test_real_isolated_git_copy_return_remove_relaunch_and_explicit_promotion(
     tmp_path,
 ):
     msb, msb_home, image = _runtime_inputs()

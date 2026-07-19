@@ -107,7 +107,7 @@ Examples:
   sbx run codex ./project -- --continue
   sbx exec -it NAME sh
 Global configuration: ~/.config/libresbx/config
-See 'man sbx' or README.md for configuration and template formats.
+See 'man sbx' or README.md for configuration file formats.
 """
 
 
