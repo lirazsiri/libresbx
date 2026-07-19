@@ -33,7 +33,6 @@ from typing import BinaryIO, Callable, Iterator
 
 SCHEMA_VERSION = 1
 ISOLATED_GUEST_ROOT = "/workspace"
-LEGACY_WORKSPACE_MODE = "private-git"
 GENERATION_LABEL = "sbx.generation"
 SESSION_LABEL = "sbx.git-session"
 IDENTITY_LABEL = "sbx.identity"
@@ -319,8 +318,7 @@ def load_runtime_generation(
             "managed sandbox has no workspace-mode label; use native msb only "
             "to bypass managed lifecycle safeguards"
         )
-    known_modes = {item.value for item in WorkspaceMode} | {LEGACY_WORKSPACE_MODE}
-    if mode not in known_modes:
+    if mode not in {item.value for item in WorkspaceMode}:
         raise GitWorkspaceError("managed sandbox has an unknown workspace mode")
     identity = labels.get(IDENTITY_LABEL)
     if (
@@ -334,8 +332,7 @@ def load_runtime_generation(
     ):
         raise GitWorkspaceError("managed workspace labels are incomplete or invalid")
     identity_state = os.path.join(layout.sandboxes, identity)
-    isolated_modes = {WorkspaceMode.ISOLATED_GIT.value, LEGACY_WORKSPACE_MODE}
-    if mode not in isolated_modes:
+    if mode != WorkspaceMode.ISOLATED_GIT.value:
         if isolated_markers or os.path.lexists(identity_state):
             raise GitWorkspaceError(
                 "live workspace labels are inconsistent with isolated state"

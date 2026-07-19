@@ -404,10 +404,7 @@ def test_reuse_validates_seed_refs_fsck_and_alternates(tmp_path):
         )
 
 
-@pytest.mark.parametrize("workspace_mode", ["isolated-git", "private-git"])
-def test_runtime_labels_load_isolated_and_legacy_generation_without_rediscovery(
-    tmp_path, workspace_mode
-):
+def test_runtime_labels_load_isolated_generation_without_rediscovery(tmp_path):
     root = _repository(tmp_path)
     policy = plan_workspace(str(root))
     layout = StateLayout(str(tmp_path / "state"))
@@ -421,7 +418,7 @@ def test_runtime_labels_load_isolated_and_legacy_generation_without_rediscovery(
     labels = {
         MANAGED_LABEL: "true",
         IDENTITY_LABEL: "f" * 64,
-        WORKSPACE_MODE_LABEL: workspace_mode,
+        WORKSPACE_MODE_LABEL: "isolated-git",
         CWD_LABEL: "/workspace",
         HOST_CWD_LABEL: str(root),
         GENERATION_LABEL: state.manifest.generation,
