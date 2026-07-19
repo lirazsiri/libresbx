@@ -71,7 +71,7 @@ def test_load_preserves_order_duplicates_and_document_relative_identity(tmp_path
     )
     Path(store.path).parent.mkdir(parents=True)
     Path(store.path).write_text(
-        "# retained comment\n\nno-net\nkvm\n"
+        "# retained comment\n\nno-net\n"
         "bind relative\nbind ./relative\nro-bind ~/shared\n"
     )
 
@@ -90,11 +90,11 @@ def test_load_merges_global_and_project_config(tmp_path):
     store = store_for(project, tmp_path)
     Path(store.global_path).parent.mkdir(parents=True)
     Path(store.global_path).write_text(
-        "no-net\nkvm\ncpus 2\nenv GLOBAL=yes\ntemplate global\n"
+        "no-net\ncpus 2\nenv GLOBAL=yes\ntemplate global\n"
     )
     Path(store.path).parent.mkdir(parents=True)
     Path(store.path).write_text(
-        "kvm\nmemory 8G\nenv PROJECT=yes\ntemplate project\nbind data\n"
+        "memory 8G\nenv PROJECT=yes\ntemplate project\nbind data\n"
     )
 
     document = store.load()
@@ -123,11 +123,11 @@ def test_autostop_is_monotonic_across_global_and_project_config(tmp_path):
     assert store.load().autostop is True
 
 
-def test_loads_kvm_backend_resources_and_environment(tmp_path):
+def test_loads_resources_and_environment(tmp_path):
     store = store_for(tmp_path, tmp_path)
     Path(store.path).parent.mkdir(parents=True)
     Path(store.path).write_text(
-        "kvm\ncpus 4\nmemory 8G\nenv MODE=development\nenv EMPTY=\n"
+        "cpus 4\nmemory 8G\nenv MODE=development\nenv EMPTY=\n"
     )
 
     document = store.load()
@@ -152,7 +152,8 @@ def test_loads_one_opaque_template_selector(tmp_path):
     [
         ("bogus /tmp\n", "unknown directive 'bogus'"),
         ("bind\n", "'bind' requires a PATH argument"),
-        ("kvm\nbwrap\n", "unknown directive 'bwrap'"),
+        ("kvm\n", "unknown directive 'kvm'"),
+        ("bwrap\n", "unknown directive 'bwrap'"),
         ("env TOKEN\n", "'env' requires a NAME=VALUE argument"),
         ("template\n", "'template' requires a SELECTOR argument"),
         ("template first\ntemplate second\n", "'template' may appear only once"),
@@ -216,7 +217,7 @@ def test_amend_replaces_resources_and_matching_environment(tmp_path):
     store = store_for(tmp_path, tmp_path)
     path = Path(store.path)
     path.parent.mkdir(parents=True)
-    path.write_text("kvm\ncpus 1\nmemory 1G\nenv MODE=old\nenv KEEP=yes\n")
+    path.write_text("cpus 1\nmemory 1G\nenv MODE=old\nenv KEEP=yes\n")
 
     store.amend(
         ConfigAmendment(
@@ -227,7 +228,7 @@ def test_amend_replaces_resources_and_matching_environment(tmp_path):
     )
 
     assert path.read_text() == (
-        "kvm\nenv KEEP=yes\ncpus 4\nmemory 8G\nenv MODE=new\n"
+        "env KEEP=yes\ncpus 4\nmemory 8G\nenv MODE=new\n"
     )
 
 

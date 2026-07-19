@@ -223,7 +223,6 @@ Available settings:
 
 | Setting | Purpose |
 |---|---|
-| `kvm` | Use a Microsandbox microVM |
 | `no-net` | Block network access |
 | `bind PATH` | Add a writable host path |
 | `ro-bind PATH` | Add a read-only bind or private microVM copy |

@@ -16,7 +16,6 @@ PROJECTS_DIR = "projects"
 TEMPLATE_FILE = "template"
 BOOLEAN_DIRECTIVES = frozenset({"no-net", "autostop"})
 PATH_DIRECTIVES = frozenset({"bind", "ro-bind"})
-ASSERTION_DIRECTIVES = frozenset({"kvm"})
 SCALAR_DIRECTIVES = frozenset({"cpus", "memory"})
 
 
@@ -172,14 +171,6 @@ class ConfigStore:
                         net = False
                     else:
                         autostop = True
-                    continue
-                if directive in ASSERTION_DIRECTIVES:
-                    if value is not None:
-                        raise self._invalid(
-                            lineno,
-                            f"'{directive}' does not take an argument",
-                            path=path,
-                        )
                     continue
                 if directive in SCALAR_DIRECTIVES:
                     if value is None:

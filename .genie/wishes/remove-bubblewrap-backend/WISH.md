@@ -30,8 +30,7 @@ isolation backend.
 - Remove the `bwrap` configuration directive, backend-selection state,
   Bubblewrap planning/session code, and the proven Bubblewrap-only dependency
   closure (`runner`, `preparation`, and `projections`, plus exclusive Claude and
-  model types). Continue accepting the explicit `kvm` config assertion without
-  representing a backend choice.
+  model types), including the obsolete no-op `kvm` config assertion.
 - Simplify help, README, manual, packaging contracts, architecture rules, and
   tests so the supported runtime is unambiguously Microsandbox/KVM.
 - Preserve Microsandbox executable discovery and provider-error surfacing,
@@ -57,7 +56,7 @@ isolation backend.
 | 1 | KVM is the only execution backend | It is the product's current default and the only backend that satisfies the hardware-isolation promise. |
 | 2 | Fail closed when KVM or Microsandbox is unavailable | Replacing hardware isolation silently would violate the user's threat model. |
 | 3 | Delete `bwrap` selection syntax instead of deprecating it indefinitely | The project is pre-1.0, the user explicitly chose removal, and retaining dead syntax preserves the conceptual cost. |
-| 4 | Retain `kvm` as an accepted config assertion, not a selector | The user authorized Bubblewrap removal; existing explicit KVM configuration is harmless and need not break. |
+| 4 | Expose no backend selector or assertion | The sole runtime needs no selection surface; `kvm`, `bwrap`, and Bubblewrap-only policy controls must all fail instead of implying a choice. |
 | 5 | Delete the proven Bubblewrap-only dependency closure | `runner` is the sole production consumer of `preparation`, `projections`, and the Claude projection producer; conditional retention would leave dead architecture. |
 | 6 | Implement in parallel from base `2d3ae83` | The user explicitly chose parallel progress. Keep the removal isolated and validated against this committed mainline base; resolve overlap only during later integration after Git-return lands. |
 
@@ -84,10 +83,10 @@ isolation backend.
 
 - [x] Every supported run routes through Microsandbox; no Bubblewrap or direct
   host subprocess path, import, executable discovery, or backend branch remains.
-- [x] `--no-kvm`, `--ptrace`, and `--no-ptrace`, including value forms, fail
-  before config/provider activity; the same strings after `--` remain workload
-  arguments; `bwrap` and `ptrace` config directives fail with path/line-aware
-  invalid-configuration errors while `kvm` remains accepted.
+- [x] `--kvm`, `--no-kvm`, `--bwrap`, `--ptrace`, and `--no-ptrace`, including
+  value forms, fail before config/provider activity; the same strings after `--`
+  remain workload arguments; `kvm`, `bwrap`, and `ptrace` config directives fail
+  with path/line-aware invalid-configuration errors.
 - [x] Missing/non-executable Microsandbox and provider-reported KVM failures
   return nonzero, surface the existing discovery/provider diagnostic, and never
   launch the requested command directly on the host.
@@ -143,9 +142,9 @@ Microsandbox/KVM execution path.
   their exclusive types/tests are absent, with no production import or
   subprocess reference to Bubblewrap.
 - [x] The CLI and config expose no alternative-backend selector or ptrace
-  policy; the explicit `kvm` config assertion remains accepted, old CLI flags
-  fail before provider activity, and `bwrap`/`ptrace` config directives fail
-  rather than being ignored.
+  policy or backend assertion; old CLI backend/ptrace flags fail before provider
+  activity, and `kvm`/`bwrap`/`ptrace` config directives fail rather than being
+  ignored.
 - [x] Microsandbox dry-run, execution, lifecycle, templates, configuration,
   mounts, and credentials present at execution base `2d3ae83` retain their tests
   and pass.
@@ -177,8 +176,8 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   provider calls; no additional KVM detector is introduced.
 - [ ] Legacy flags are rejected through shorthand and `sbx run`, including
   value forms, before config/provider activity; after `--` they remain ordinary
-  workload arguments. Global and project `bwrap`/`ptrace` directives both fail
-  with path/line context, while `kvm` remains accepted.
+  workload arguments. Global and project `kvm`/`bwrap`/`ptrace` directives all
+  fail with path/line context.
 - [ ] The offline wheel contains no deleted backend/orchestration modules; its
   metadata and both installed entry-point help outputs are KVM-only, and the
   installed manual matches the source manual.

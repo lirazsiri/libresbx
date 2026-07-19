@@ -8,8 +8,12 @@ from conftest import run_sandbox
 
 
 REMOVED_OPTIONS = (
+    "--kvm",
+    "--kvm=true",
     "--no-kvm",
     "--no-kvm=true",
+    "--bwrap",
+    "--bwrap=true",
     "--ptrace",
     "--ptrace=true",
     "--no-ptrace",
@@ -63,7 +67,7 @@ def test_removed_option_spelling_after_separator_is_a_workload_argument(
     assert option in recorder.read_text().splitlines()
 
 
-@pytest.mark.parametrize("directive", ["bwrap", "ptrace"])
+@pytest.mark.parametrize("directive", ["kvm", "bwrap", "ptrace"])
 @pytest.mark.parametrize("scope", ["global", "project"])
 def test_removed_config_directive_reports_path_and_line(
     directive, scope, isolated_user_environment, tmp_cwd, fake_command
@@ -84,25 +88,6 @@ def test_removed_config_directive_reports_path_and_line(
     assert result.returncode != 0
     assert f"{config}:2: unknown directive '{directive}'" in result.stderr
     assert not provider_marker.exists()
-
-
-def test_kvm_config_is_accepted_as_an_assertion(tmp_cwd, isolated_user_environment):
-    recorder = Path(tmp_cwd) / "provider-argv"
-    _microsandbox(
-        isolated_user_environment,
-        "#!/bin/sh\n"
-        "if [ \"$1\" = --version ]; then echo 'microsandbox 0.5.3'; exit 0; fi\n"
-        "if [ \"$1\" = list ]; then echo '[]'; exit 0; fi\n"
-        f"printf '%s\\n' \"$@\" >> {recorder}\n",
-    )
-    config = isolated_user_environment["home"] / ".config" / "libresbx" / "config"
-    config.parent.mkdir(parents=True, exist_ok=True)
-    config.write_text("kvm\n")
-
-    result = run_sandbox(["true"], cwd=tmp_cwd)
-
-    assert result.returncode == 0
-    assert recorder.exists()
 
 
 @pytest.mark.parametrize("mode", ["missing", "non-executable"])
