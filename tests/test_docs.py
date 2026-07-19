@@ -58,7 +58,7 @@ def test_man_page_renders_user_configuration_template_format_and_examples():
     assert "~/.config/libresbx/templates/" in prose
     assert "Template names may contain a colon" in prose
     assert "Template configuration file format" in prose
-    assert "subset of Dockerfile syntax" in prose
+    assert "small subset of Dockerfile syntax" in prose
     assert "FROM image[:tag][@sha256:<64-hex-digit-digest>]" in prose
     assert "COPY /absolute/host/path /absolute/guest/path" in prose
     assert "ENV NAME=value" in prose
