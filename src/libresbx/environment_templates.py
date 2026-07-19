@@ -188,8 +188,13 @@ def builtin_template(name: str) -> ResolvedTemplate | None:
     if image is None:
         return None
     entrypoint = BUILTIN_TEMPLATE_ENTRYPOINTS[name]
-    digest = _template_digest(image, (), (), ())
-    return ResolvedTemplate(None, image, (), digest, (), (), entrypoint)
+    runs = (
+        (TemplateRun("npm install --global @openai/codex@latest", 1),)
+        if name == "codex"
+        else ()
+    )
+    digest = _template_digest(image, (), runs, ())
+    return ResolvedTemplate(None, image, (), digest, runs, (), entrypoint)
 
 
 def _require_explicit_directory_path(value: str, name: str) -> str:

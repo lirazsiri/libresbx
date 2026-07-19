@@ -9,6 +9,7 @@ from libresbx.environment_templates import (
     ResolvedTemplate,
     TemplateCopy,
     TemplateRun,
+    builtin_template,
     resolve_template,
     template_exists,
 )
@@ -17,6 +18,18 @@ from libresbx.errors import InfrastructureFailure, OutputStream
 
 IMAGE = "ubuntu@sha256:" + "a" * 64
 OTHER_IMAGE = "ubuntu@sha256:" + "b" * 64
+
+
+def test_builtin_codex_template_updates_cli_to_latest():
+    codex = builtin_template("codex")
+    claude = builtin_template("claude")
+
+    assert codex is not None
+    assert codex.runs == (
+        TemplateRun("npm install --global @openai/codex@latest", 1),
+    )
+    assert claude is not None
+    assert claude.runs == ()
 
 
 def resolve(path, *, cwd=None, home=None, xdg_config_home=None):
