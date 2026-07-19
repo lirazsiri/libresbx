@@ -114,6 +114,25 @@ def test_debug_provider_command_starts_stopped_target_before_exact_argv():
     ]
 
 
+def test_session_stop_preserves_sandbox_with_stop_command(tmp_path):
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    session = MicrosandboxSession(
+        _plan(tmp_path),
+        executable="/opt/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+    )
+    session.stop()
+
+    assert calls == [("/opt/msb", "stop", "--quiet", session.plan.sandbox_name)]
+    assert all("rm" not in call for call in calls)
+
+
 def test_provider_exec_nonzero_inspect_fails_before_start_or_exec():
     calls = []
 

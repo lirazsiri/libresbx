@@ -794,6 +794,155 @@ def test_managed_run_post_sync_obeys_the_same_exit_precedence(
         assert "no landing repository retained" in captured.out
 
 
+@pytest.mark.parametrize("configured_at", ["global", "project", "cli"])
+def test_managed_run_autostops_only_when_enabled(
+    tmp_path, monkeypatch, configured_at
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    policy = SimpleNamespace(private=False, masks=(), warning=None)
+    plan = SimpleNamespace(sandbox_name="box", identity="a" * 64)
+    events = []
+
+    class Session:
+        notices = ()
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def execute(self):
+            events.append("execute")
+            return CommandOutcome(exit_code=0)
+
+        def close(self):
+            events.append("close")
+
+        def stop(self):
+            events.append("stop")
+
+    monkeypatch.setattr("libresbx.cli.plan_workspace", lambda *a, **k: policy)
+    monkeypatch.setattr("libresbx.cli.MicrosandboxPlan.build", lambda *a, **k: plan)
+    monkeypatch.setattr("libresbx.cli.MicrosandboxSession", Session)
+    monkeypatch.chdir(tmp_path)
+    store = ConfigStore(str(tmp_path), home=str(home))
+    path = store.global_path if configured_at == "global" else store.path
+    if configured_at != "cli":
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text("autostop\n")
+    argv = ["--autostop", "true"] if configured_at == "cli" else ["true"]
+
+    assert main(
+        argv,
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(subprocess.run),
+    ) == 0
+    assert events == ["execute", "close", "stop"]
+
+
+def test_managed_run_keeps_running_by_default(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    policy = SimpleNamespace(private=False, masks=(), warning=None)
+    plan = SimpleNamespace(sandbox_name="box", identity="a" * 64)
+    events = []
+
+    class Session:
+        notices = ()
+        def __init__(self, *args, **kwargs): pass
+        def execute(self): return CommandOutcome(exit_code=0)
+        def close(self): events.append("close")
+        def stop(self): events.append("stop")
+
+    monkeypatch.setattr("libresbx.cli.plan_workspace", lambda *a, **k: policy)
+    monkeypatch.setattr("libresbx.cli.MicrosandboxPlan.build", lambda *a, **k: plan)
+    monkeypatch.setattr("libresbx.cli.MicrosandboxSession", Session)
+    monkeypatch.chdir(tmp_path)
+
+    assert main(
+        ["true"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(subprocess.run),
+    ) == 0
+    assert events == ["close"]
+
+
+@pytest.mark.parametrize(
+    ("workload_status", "sync_fails", "stop_fails", "expected"),
+    [
+        (0, False, False, 0),
+        (0, False, True, 1),
+        (0, True, False, 1),
+        (0, True, True, 1),
+        (17, False, False, 17),
+        (17, False, True, 1),
+        (17, True, False, 17),
+        (17, True, True, 1),
+    ],
+)
+def test_autostop_runs_after_sync_with_deterministic_failure_precedence(
+    tmp_path, monkeypatch, capsys, workload_status, sync_fails, stop_fails, expected
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    state, _document, _landing = _private_runtime(tmp_path)
+    policy = SimpleNamespace(private=True, masks=(), warning=None)
+    plan = SimpleNamespace(sandbox_name="box", identity="a" * 64)
+    events = []
+
+    class Session:
+        notices = ()
+        def __init__(self, *args, **kwargs): pass
+        def execute(self):
+            events.append("execute")
+            return CommandOutcome(exit_code=workload_status)
+        def close(self): events.append("close")
+        def stop(self):
+            events.append("stop")
+            if stop_fails:
+                from libresbx.errors import InfrastructureFailure
+                raise InfrastructureFailure("stop broke")
+
+    def hooks(_plan, _policy, _layout, *, active):
+        active.append(state)
+        return None
+
+    def synchronize(*args, **kwargs):
+        events.append("sync")
+        if sync_fails:
+            raise GitWorkspaceError("sync broke")
+        return SyncResult(False, (), None, False)
+
+    monkeypatch.setattr("libresbx.cli.plan_workspace", lambda *a, **k: policy)
+    monkeypatch.setattr("libresbx.cli.MicrosandboxPlan.build", lambda *a, **k: plan)
+    monkeypatch.setattr("libresbx.cli.MicrosandboxSession", Session)
+    monkeypatch.setattr("libresbx.cli._private_workspace_hooks", hooks)
+    monkeypatch.setattr("libresbx.cli.synchronize_generation", synchronize)
+    monkeypatch.chdir(tmp_path)
+
+    assert main(
+        ["--autostop", "true"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(subprocess.run),
+    ) == expected
+    assert events == ["execute", "close", "sync", "stop"]
+    error = capsys.readouterr().err
+    if stop_fails:
+        assert "stop broke" in error
+    else:
+        assert "stop broke" not in error
+    if sync_fails:
+        assert "sync broke" in error
+    else:
+        assert "sync broke" not in error
+    if stop_fails and workload_status:
+        assert f"status {workload_status}" in error
+    else:
+        assert f"status {workload_status}" not in error
+
+
 @pytest.mark.parametrize(
     ("guest_failure", "diagnostic"),
     [

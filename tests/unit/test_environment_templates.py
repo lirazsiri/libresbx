@@ -94,6 +94,7 @@ def test_relative_copy_sources_are_rejected_without_using_template_directory(tmp
     [
         ('COPY "unterminated /guest\n', "invalid quoting"),
         ("copy source /guest\n", "unknown instruction"),
+        ("autostop\n", "unknown instruction"),
         ("RUN\n", "requires a nonempty"),
         ("FROM\n", "FROM requires exactly one"),
         (f"FROM {IMAGE} extra\n", "FROM requires exactly one"),

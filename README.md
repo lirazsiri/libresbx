@@ -63,6 +63,7 @@ Useful options:
 | `--ro-bind PATH` | Add a read-only bind or private microVM copy |
 | `--cpus COUNT` | Set virtual CPUs |
 | `--memory SIZE` | Set memory, such as `4G` |
+| `--autostop` | Stop the reusable microVM after the session |
 | `--env NAME=VALUE` | Set an environment value |
 | `--template NAME` | Prepare the sandbox with a template |
 | `--live-workspace` | Opt a Git launch into an unsafe live host mount for this invocation |
@@ -165,6 +166,10 @@ pack.
 
 `--live-workspace` is invocation-only, affects sandbox identity, and cannot be
 combined with `--save`. Non-Git KVM launches also remain live for compatibility.
+By default, a reusable KVM sandbox keeps running after the session exits. Set
+`autostop` globally or per project, or pass `--autostop`, to stop (but not
+remove) it after the workload and any private-workspace synchronization. This
+lifecycle preference does not change sandbox identity.
 Both live modes mask an entry from this denylist read-only only when that host
 path already exists with the expected file or directory type:
 
@@ -208,6 +213,7 @@ A configuration file contains one setting per line:
 no-net
 cpus 4
 memory 8G
+autostop
 ro-bind /data/reference
 env NODE_ENV=development
 template dev
@@ -225,11 +231,14 @@ Available settings:
 | `ro-bind PATH` | Add a read-only bind or private microVM copy |
 | `cpus COUNT` | Set virtual CPUs |
 | `memory SIZE` | Set memory |
+| `autostop` | Stop the reusable KVM sandbox after each session |
 | `env NAME=VALUE` | Set an environment value |
 | `template NAME` | Select a template from the next section |
 
 Project settings saved with `--save` override global settings. Command-line
-options override both.
+options override both. `autostop` is intentionally one-way: if enabled in the
+global file, a project cannot disable it. `sbx --autostop --save` always writes
+the project configuration, never the global file.
 
 Environment values are stored as plain text. Do not save bearer tokens or
 other secrets in configuration files.

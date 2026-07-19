@@ -224,6 +224,11 @@ suffix, such as
 or
 .BR 8G .
 .TP
+.B \--autostop
+Stop the reusable Microsandbox after the workload and any private-workspace
+synchronization. The sandbox is preserved for later reuse, and this option does
+not change its identity.
+.TP
 .BI \--env " NAME=VALUE"
 Set one KVM environment value. May be repeated.
 .TP
@@ -286,6 +291,7 @@ bind PATH
 ro-bind PATH
 cpus COUNT
 memory SIZE
+autostop
 env NAME=VALUE
 template SELECTOR
 .fi
@@ -314,6 +320,11 @@ Set KVM virtual CPUs.
 .TP
 .BI memory " SIZE"
 Set KVM memory.
+.TP
+.B autostop
+Stop the reusable KVM sandbox after each session instead of leaving it running.
+This one-way setting may be enabled globally or per project; a project cannot
+disable a global setting. It is not part of template syntax or sandbox identity.
 .TP
 .BI env " NAME=VALUE"
 Set one KVM environment value. May be repeated.
