@@ -80,7 +80,8 @@ HELP_TEXT = """\
 Usage: sbx [OPTIONS] COMMAND [ARG...]
        libresbx [OPTIONS] COMMAND [ARG...]
 
-Run coding agents in Microsandbox microVMs, or use bubblewrap with --no-kvm.
+Run coding agents and commands in Microsandbox microVMs, or use bubblewrap
+with --no-kvm.
 The project directory is writable; network is allowed unless --no-net is set.
 
 """ + TOP_LEVEL_HELP + """
@@ -105,7 +106,6 @@ Examples:
   sbx codex                       Shortcut for: sbx run codex
   sbx run codex ./project -- --continue
   sbx exec -it NAME sh
-
 Global configuration: ~/.config/libresbx/config
 See 'man sbx' or README.md for configuration and template formats.
 """

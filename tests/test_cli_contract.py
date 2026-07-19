@@ -870,8 +870,16 @@ def test_managed_run_keeps_running_by_default(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(
     ("workload_status", "sync_fails", "stop_fails", "expected"),
-    [(0, False, False, 0), (0, True, False, 1), (17, True, False, 17),
-     (0, False, True, 1), (17, True, True, 1)],
+    [
+        (0, False, False, 0),
+        (0, False, True, 1),
+        (0, True, False, 1),
+        (0, True, True, 1),
+        (17, False, False, 17),
+        (17, False, True, 1),
+        (17, True, False, 17),
+        (17, True, True, 1),
+    ],
 )
 def test_autostop_runs_after_sync_with_deterministic_failure_precedence(
     tmp_path, monkeypatch, capsys, workload_status, sync_fails, stop_fails, expected
@@ -923,10 +931,16 @@ def test_autostop_runs_after_sync_with_deterministic_failure_precedence(
     error = capsys.readouterr().err
     if stop_fails:
         assert "stop broke" in error
-        if workload_status:
-            assert f"status {workload_status}" in error
-        if sync_fails:
-            assert "sync broke" in error
+    else:
+        assert "stop broke" not in error
+    if sync_fails:
+        assert "sync broke" in error
+    else:
+        assert "sync broke" not in error
+    if stop_fails and workload_status:
+        assert f"status {workload_status}" in error
+    else:
+        assert f"status {workload_status}" not in error
 
 
 @pytest.mark.parametrize(
