@@ -137,7 +137,7 @@ def test_live_opt_out_uses_repository_root_and_has_distinct_policy(tmp_path):
     nested = root / "nested"
     nested.mkdir()
 
-    policy = plan_workspace(str(nested), live_workspace=True, preview=True)
+    policy = plan_workspace(str(nested), no_git_isolation=True, preview=True)
 
     assert policy.mode is WorkspaceMode.LIVE_GIT
     assert policy.source_root == str(root)
@@ -164,7 +164,7 @@ def test_live_opt_out_bypasses_isolated_eligibility_but_preserves_nested_root(tm
     with pytest.raises(GitWorkspaceError, match="shallow"):
         plan_workspace(str(nested))
 
-    policy = plan_workspace(str(nested), live_workspace=True)
+    policy = plan_workspace(str(nested), no_git_isolation=True)
 
     assert policy.mode is WorkspaceMode.LIVE_GIT
     assert policy.source_root == str(shallow)
@@ -250,7 +250,7 @@ def test_linked_worktree_is_rejected(tmp_path):
 
     nested = linked / "nested"
     nested.mkdir()
-    policy = plan_workspace(str(nested), live_workspace=True)
+    policy = plan_workspace(str(nested), no_git_isolation=True)
 
     assert policy.mode is WorkspaceMode.LIVE_GIT
     assert policy.source_root == str(linked)
@@ -294,7 +294,7 @@ def test_live_mask_rejects_existing_symlink_ancestor(tmp_path):
     (root / ".codex").symlink_to(outside, target_is_directory=True)
 
     with pytest.raises(GitWorkspaceError, match="crosses a symlink"):
-        plan_workspace(str(root), live_workspace=True)
+        plan_workspace(str(root), no_git_isolation=True)
 
 
 @pytest.mark.parametrize(
@@ -330,7 +330,7 @@ def test_absent_live_directory_is_skipped_without_creating_it(tmp_path):
     (root / ".git" / "config.worktree").touch()
     target = root / ".codex"
 
-    policy = plan_workspace(str(root), live_workspace=True)
+    policy = plan_workspace(str(root), no_git_isolation=True)
 
     assert not target.exists()
     assert ".codex" in {mask.relative_path for mask in policy.skipped_masks}

@@ -53,9 +53,9 @@ a sandbox. Later commands in that project reuse the saved options; explicit
 command-line options still take precedence.
 
 The guest workspace is writable. For a supported Git worktree it is an
-isolated creation snapshot; for non-Git directories and explicit
-`--live-workspace`, it is a live host mount. Network access is allowed unless
-`--no-net` is set.
+isolated creation snapshot. `--no-git-isolation` instead live-mounts the host
+Git worktree, so guest changes directly affect the host. Non-Git directories
+also use a live host mount. Network access is allowed unless `--no-net` is set.
 
 Useful options:
 
@@ -68,7 +68,7 @@ Useful options:
 | `--autostop` | Stop the reusable microVM after the session |
 | `--env NAME=VALUE` | Set an environment value |
 | `--template NAME` | Prepare the sandbox with a template |
-| `--live-workspace` | Opt a Git launch into an unsafe live host mount for this invocation |
+| `--no-git-isolation` | Live-mount the host Git worktree instead of creating an isolated copy |
 | `--save` | Save the supplied options for this project |
 | `--verbose` | Show template preparation commands |
 
@@ -116,7 +116,7 @@ worktrees whose `.git` is a real directory inside the worktree. Version 1 does
 not support linked worktrees, shallow or partial/promisor repositories,
 submodules/gitlinks, alternates or external object directories, bare launch
 roots, or external common directories. Ambiguous or unsupported Git-shaped
-directories fail closed in isolated mode. `--live-workspace` first recognizes
+directories fail closed in isolated mode. `--no-git-isolation` first recognizes
 only a non-bare worktree root and therefore remains available for recognizable
 linked, shallow, partial/promisor, gitlink, alternate, or external-metadata
 worktrees after you review why isolated copying is unsupported. Genuinely broken
@@ -166,8 +166,10 @@ configuration surface in version 1. The first changed result may transfer the
 branch's full reachable history; unchanged seed-equivalent branches transfer no
 pack.
 
-`--live-workspace` is invocation-only, affects sandbox identity, and cannot be
-combined with `--save`. Non-Git KVM launches also remain live for compatibility.
+`--no-git-isolation` is invocation-only, affects sandbox identity, and cannot be
+combined with `--save`. It live-mounts the host Git worktree, allowing guest
+changes to modify it directly. Non-Git launches also remain live for
+compatibility.
 By default, a reusable KVM sandbox keeps running after the session exits. Set
 `autostop` globally or per project, or pass `--autostop`, to stop (but not
 remove) it after the workload and any isolated-workspace synchronization. This
@@ -467,7 +469,7 @@ state or services are not emulated.
 ## Files, credentials, and persistence
 
 Supported Git worktrees are isolated creation snapshots as described above.
-Non-Git workspaces, explicit `--live-workspace`, and every `--bind` path are
+Non-Git workspaces, explicit `--no-git-isolation`, and every `--bind` path are
 live writable host mounts. Sandbox code can modify any
 unmasked project file through a live mount, including creating a denylist path
 that was absent and explicitly reported as skipped at launch.

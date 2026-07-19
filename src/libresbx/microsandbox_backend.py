@@ -89,7 +89,7 @@ class MicrosandboxProjection:
 
 @dataclass(frozen=True)
 class MicrosandboxMask:
-    """One typed, read-only live-workspace mask."""
+    """One typed, read-only mask for a live mount."""
 
     source: str
     destination: str

@@ -185,13 +185,13 @@ class TestUsage:
         with pytest.raises(InfrastructureFailure, match="requires a SELECTOR"):
             parse_args(["--template"])
 
-    def test_live_workspace_is_invocation_only_and_cannot_be_saved(
+    def test_no_git_isolation_is_invocation_only_and_cannot_be_saved(
         self, tmp_path, monkeypatch, capsys
     ):
         monkeypatch.chdir(tmp_path)
 
         result = main(
-            ["--live-workspace", "--save"],
+            ["--no-git-isolation", "--save"],
             environment={"HOME": str(tmp_path)},
         )
 

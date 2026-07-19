@@ -12,8 +12,11 @@ libresbx, sbx \- run coding agents and commands in isolated sandboxes
 runs commands in a persistent Microsandbox microVM.
 .PP
 For a supported Git worktree, the writable guest workspace is an isolated
-creation snapshot by default. Non-Git and explicit live-workspace launches use
-a live host workspace. Public network access is allowed unless
+creation snapshot by default. With
+.BR \--no\-git\-isolation ,
+LibreSBX instead live-mounts the host Git worktree, so guest changes directly
+affect the host. Non-Git launches also use a live host workspace. Public network
+access is allowed unless
 .B \--no\-net
 is set. A runtime failure is fatal: LibreSBX never falls back to host
 execution.
@@ -225,10 +228,10 @@ Set one KVM environment value. May be repeated.
 Apply an environment template in KVM mode. See
 .BR TEMPLATES .
 .TP
-.B \--live\-workspace
-Use an unsafe live writable host workspace for this invocation instead of an
-isolated Git workspace. This affects sandbox identity, cannot be saved, and
-cannot be combined with
+.B \--no\-git\-isolation
+Live-mount the host Git worktree for this invocation instead of creating an
+isolated copy. Guest changes directly affect the host. This affects sandbox
+identity, cannot be saved, and cannot be combined with
 .BR \--save .
 .TP
 .BR \-v ", " \--verbose
@@ -531,7 +534,7 @@ Version 1 does not support linked worktrees, shallow or partial/promisor
 repositories, submodules or gitlinks, alternates or external object directories,
 bare launch roots, or external common directories in isolated mode. Unsupported
 repository shapes fail closed by default. After the user reviews that failure,
-.B \--live\-workspace
+.B \--no\-git\-isolation
 recognizes only a contained non-bare worktree root, so recognizable unsupported
 worktrees may use the unsafe live fallback. Genuinely broken or ambiguous Git
 discovery still fails closed. The initial isolated copy includes tracked, dirty,
@@ -598,8 +601,8 @@ branch transfers no pack; the first changed result may transfer its full
 reachable history.
 .SS Live compatibility mode and masks
 Paths proven not to be Git worktrees stay live writable in KVM mode for
-compatibility. A Git worktree may opt in with
-.BR \--live\-workspace .
+compatibility. A Git worktree may disable isolation with
+.BR \--no\-git\-isolation .
 Both live cases mask an entry from this denylist read-only only when that host
 path already exists with the expected type:
 .PP
@@ -620,8 +623,8 @@ wrong-typed existing target, or failure to realize exactly one matching
 read-only mount for an active mask blocks launch. Dry-run reports that unsafe
 case as launch-blocked without starting Microsandbox.
 .SH FILES, NETWORK, AND PERSISTENCE
-Supported Git worktrees use private copies. Non-Git workspaces, explicit
-.BR \--live\-workspace ,
+Supported Git worktrees use isolated copies. Non-Git workspaces, explicit
+.BR \--no\-git\-isolation ,
 and every
 .B \--bind
 path are live read-write host mounts. Sandbox code can modify every unmasked

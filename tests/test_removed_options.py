@@ -1,4 +1,4 @@
-"""Fail-closed contracts for the removed shared-kernel backend controls."""
+"""Fail-closed contracts for removed command-line controls."""
 
 from pathlib import Path
 
@@ -18,6 +18,7 @@ REMOVED_OPTIONS = (
     "--ptrace=true",
     "--no-ptrace",
     "--no-ptrace=true",
+    "--live-workspace",
 )
 
 

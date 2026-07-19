@@ -81,7 +81,7 @@ Options:
   --cpus COUNT          Set virtual CPUs
   --memory SIZE         Set memory
   --autostop            Stop the Microsandbox after each session
-  --live-workspace      Keep a live writable workspace (unsafe)
+  --no-git-isolation    Live-mount the host Git worktree instead of isolating it
   --env NAME=VALUE      Forward an environment variable
   --template SELECTOR   Apply an environment template
   -v, --verbose         Show template preparation progress
@@ -114,7 +114,7 @@ class ParsedOptions:
     environment: tuple[tuple[str, str], ...] = ()
     template: str | None = None
     verbose: bool = False
-    live_workspace: bool = False
+    no_git_isolation: bool = False
     autostop: bool = False
 
 
@@ -141,7 +141,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
     environment: list[tuple[str, str]] = []
     template: str | None = None
     verbose = False
-    live_workspace = False
+    no_git_isolation = False
     autostop = False
     rest = list(argv)
 
@@ -175,8 +175,8 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             save = True
         elif argument == "--dry-run":
             dry_run = True
-        elif argument == "--live-workspace":
-            live_workspace = True
+        elif argument == "--no-git-isolation":
+            no_git_isolation = True
         elif argument == "--autostop":
             autostop = True
         elif argument.startswith("--cpus="):
@@ -218,7 +218,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             environment=tuple(environment),
             template=template,
             verbose=verbose,
-            live_workspace=live_workspace,
+            no_git_isolation=no_git_isolation,
             autostop=autostop,
         ),
         tuple(rest),
@@ -331,7 +331,7 @@ def _run_microsandbox(
     try:
         workspace_policy = plan_workspace(
             cwd,
-            live_workspace=options.live_workspace,
+            no_git_isolation=options.no_git_isolation,
             preview=options.dry_run,
         )
         state_layout = StateLayout.from_environment(runtime_environment)
@@ -504,7 +504,7 @@ def _isolated_workspace_hooks(
         except GitWorkspaceError as error:
             raise InfrastructureFailure(
                 f"Isolated Git copy validation failed: {error}. "
-                "Use --live-workspace only after reviewing the risk.",
+                "Use --no-git-isolation only after reviewing the risk.",
                 stream=OutputStream.STDERR,
             ) from error
 
@@ -779,9 +779,9 @@ def main(
             options.template if options.template is not None else document.template
         )
         if options.save:
-            if options.live_workspace:
+            if options.no_git_isolation:
                 raise InfrastructureFailure(
-                    "--live-workspace is invocation-only and cannot be combined "
+                    "--no-git-isolation is invocation-only and cannot be combined "
                     "with --save.",
                     stream=OutputStream.STDERR,
                 )

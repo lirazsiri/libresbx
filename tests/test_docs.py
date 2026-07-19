@@ -232,6 +232,10 @@ def test_public_docs_define_isolated_git_return_and_live_mask_boundaries():
     for document in (readme, manual):
         for phrase in (
             "isolated creation snapshot",
+            "--no-git-isolation"
+            if document is readme
+            else "\\--no\\-git\\-isolation",
+            "live-mount",
             "linked worktrees",
             "partial/promisor",
             "submodules",
@@ -254,6 +258,9 @@ def test_public_docs_define_isolated_git_return_and_live_mask_boundaries():
             "launch-blocked" if document is readme else "blocks launch",
         ):
             assert phrase.casefold() in document.casefold(), phrase
+
+    assert "--live-workspace" not in readme
+    assert "live\\-workspace" not in manual
 
     assert "invocation-only" in readme
     assert "cannot be combined" in manual

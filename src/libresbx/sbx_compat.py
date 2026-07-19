@@ -18,7 +18,7 @@ _MANAGED_GLOBALS = {
     "--no-net",
     "--save",
     "--dry-run",
-    "--live-workspace",
+    "--no-git-isolation",
     "--help",
     "-h",
 }

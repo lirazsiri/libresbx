@@ -1012,7 +1012,7 @@ def test_new_isolated_sandbox_rejects_incompatible_guest_git_and_cleans_up(
     error = capsys.readouterr().err
     assert "Isolated Git copy validation failed" in error
     assert diagnostic in error
-    assert "Use --live-workspace only after reviewing the risk" in error
+    assert "Use --no-git-isolation only after reviewing the risk" in error
 
 
 def test_compatibility_version_preserves_nonzero_provider_exit(tmp_path):

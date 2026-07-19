@@ -348,7 +348,7 @@ def test_real_live_masks_block_writes_without_host_mutation(
         project,
         environment,
         "--dry-run",
-        "--live-workspace",
+        "--no-git-isolation",
         "--no-net",
         "/bin/sh",
         "-c",
@@ -362,7 +362,7 @@ def test_real_live_masks_block_writes_without_host_mutation(
         executed = _cli(
             project,
             environment,
-            "--live-workspace",
+            "--no-git-isolation",
             "--no-net",
             "/bin/sh",
             "-c",
@@ -404,7 +404,7 @@ def test_real_live_launch_skips_absent_masks_without_host_creation(
     arguments = []
     if git_worktree:
         _git(project, "init", "-q", "-b", "main")
-        arguments.append("--live-workspace")
+        arguments.append("--no-git-isolation")
     absent = (project / ".mcp.json", project / ".codex")
     script = "test ! -e .mcp.json && test ! -e .codex"
     preview = _cli(

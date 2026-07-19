@@ -467,7 +467,7 @@ def test_git_workspace_plan_copies_isolated_root_and_preserves_relative_cwd(tmp_
     )
 
 
-def test_live_workspace_plan_renders_exact_file_and_directory_masks(tmp_path):
+def test_no_git_isolation_plan_renders_exact_file_and_directory_masks(tmp_path):
     (tmp_path / ".mcp.json").touch()
     (tmp_path / ".codex").mkdir()
     policy = plan_workspace(str(tmp_path))
@@ -495,14 +495,16 @@ def test_workspace_mode_changes_persistent_identity(tmp_path):
     root.mkdir()
     subprocess.run(("git", "-C", str(root), "init", "-q"), check=True)
     isolated_policy = plan_workspace(str(root))
-    live_policy = plan_workspace(str(root), live_workspace=True, preview=True)
+    no_isolation_policy = plan_workspace(
+        str(root), no_git_isolation=True, preview=True
+    )
     layout = StateLayout(str(tmp_path / "state"))
 
     private = MicrosandboxPlan.build(
         str(root), workspace_policy=isolated_policy, state_layout=layout
     )
     live = MicrosandboxPlan.build(
-        str(root), workspace_policy=live_policy, state_layout=layout
+        str(root), workspace_policy=no_isolation_policy, state_layout=layout
     )
 
     assert private.identity != live.identity

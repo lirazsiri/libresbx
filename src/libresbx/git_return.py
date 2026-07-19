@@ -123,7 +123,7 @@ class WorkspacePolicy:
         if self.mode is WorkspaceMode.ISOLATED_GIT:
             return None
         reason = (
-            "--live-workspace was requested"
+            "--no-git-isolation was requested"
             if self.mode is WorkspaceMode.LIVE_GIT
             else "the launch directory is not a Git worktree"
         )
@@ -2165,7 +2165,7 @@ def validate_guest_repository_copy(
 def plan_workspace(
     cwd: str,
     *,
-    live_workspace: bool = False,
+    no_git_isolation: bool = False,
     preview: bool = False,
     dependencies: GitDependencies | None = None,
 ) -> WorkspacePolicy:
@@ -2175,7 +2175,7 @@ def plan_workspace(
     if not os.path.isabs(canonical_cwd) or not os.path.isdir(canonical_cwd):
         raise GitWorkspaceError("working directory must be an existing directory")
     deps = dependencies or GitDependencies()
-    if live_workspace:
+    if no_git_isolation:
         location = _discover_worktree_location(canonical_cwd, deps)
         if location is not None:
             root, relative_cwd = location
@@ -2304,7 +2304,7 @@ def _discover_worktree_location(
         if _has_git_marker(cwd):
             raise GitWorkspaceError(
                 "Git metadata is present but the repository could not be read; "
-                "use --live-workspace only after reviewing the risk"
+                "use --no-git-isolation only after reviewing the risk"
             )
         return None
 
