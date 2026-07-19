@@ -67,7 +67,9 @@ def _private_state(tmp_path, root):
     return state, guest
 
 
-def _fake_msb(tmp_path, guest, expected_guest_root="/workspace", directory=None):
+def _fake_msb(
+    tmp_path, guest, expected_guest_root="/workspace/project", directory=None
+):
     tool_directory = tmp_path if directory is None else directory
     tool_directory.mkdir(parents=True, exist_ok=True)
     executable = tool_directory / "fake-msb%tool"
@@ -83,7 +85,7 @@ def _fake_msb(tmp_path, guest, expected_guest_root="/workspace", directory=None)
     return str(executable)
 
 
-def _transport(tmp_path, guest, guest_root="/workspace"):
+def _transport(tmp_path, guest, guest_root="/workspace/project"):
     return GuestGitTransport(
         _fake_msb(tmp_path, guest, guest_root),
         "sbx-test",

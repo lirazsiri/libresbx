@@ -51,8 +51,8 @@ class TestKvmWorkspacePolicyDryRun:
         assert "# workspace-policy" in result.stdout
         assert "# mode isolated-git" in result.stdout
         assert f"# source-root {project}" in result.stdout
-        assert "# guest-root /workspace" in result.stdout
-        assert "# guest-cwd /workspace" in result.stdout
+        assert "# guest-root /workspace/project" in result.stdout
+        assert "# guest-cwd /workspace/project" in result.stdout
         assert "# snapshot isolated persistent creation copy" in result.stdout
         assert "# active-state " in result.stdout
         assert f"{state}/libresbx/sandboxes/" in result.stdout

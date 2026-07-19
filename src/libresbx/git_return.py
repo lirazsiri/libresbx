@@ -32,7 +32,7 @@ from typing import BinaryIO, Callable, Iterator
 
 
 SCHEMA_VERSION = 1
-ISOLATED_GUEST_ROOT = "/workspace"
+ISOLATED_GUEST_ROOT = "/workspace/project"
 GENERATION_LABEL = "sbx.generation"
 SESSION_LABEL = "sbx.git-session"
 IDENTITY_LABEL = "sbx.identity"

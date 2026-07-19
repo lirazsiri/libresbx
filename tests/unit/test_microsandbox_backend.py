@@ -454,15 +454,15 @@ def test_git_workspace_plan_copies_isolated_root_and_preserves_relative_cwd(tmp_
     argv = plan.create_argv("/usr/bin/msb")
 
     assert policy.mode is WorkspaceMode.ISOLATED_GIT
-    assert plan.cwd == "/workspace/src/pkg"
-    assert "sbx.cwd=/workspace/src/pkg" in argv
+    assert plan.cwd == "/workspace/project/src/pkg"
+    assert "sbx.cwd=/workspace/project/src/pkg" in argv
     assert f"sbx.host-cwd={nested}" in argv
     assert "sbx.workspace-mode=isolated-git" in argv
-    assert f"{root}:/workspace" in argv
-    assert argv[argv.index(f"{root}:/workspace") - 1] == "--copy-dir"
+    assert f"{root}:/workspace/project" in argv
+    assert argv[argv.index(f"{root}:/workspace/project") - 1] == "--copy-dir"
     assert f"{root}:{root}" not in argv
     assert plan.exec_argv("/usr/bin/msb")[5:7] == (
-        "/workspace/src/pkg",
+        "/workspace/project/src/pkg",
         plan.sandbox_name,
     )
 
@@ -551,7 +551,7 @@ class IsolatedOwnershipRunner:
             self.events.append("identity")
             return subprocess.CompletedProcess(argv, 0, self.identity, "")
         if "chown" in argv:
-            self.events.append("chown")
+            self.events.append("chown" if "-hR" in argv else "chown-parent")
             return subprocess.CompletedProcess(
                 argv,
                 self.chown_returncode,
@@ -596,11 +596,15 @@ def test_new_isolated_workspace_is_owned_before_validation_and_workload(tmp_path
         "create",
         "identity",
         "chown",
+        "chown-parent",
         "validate",
         "workload",
     ]
     identity_call = next(call for call in runner.calls if call[0][-1] == "id -u; id -g")
     chown_call = next(call for call in runner.calls if "chown" in call[0])
+    parent_call = next(
+        call for call in runner.calls if "chown" in call[0] and "-hR" not in call[0]
+    )
     assert "--user" not in identity_call[0]
     assert identity_call[1]["stdin"] is subprocess.DEVNULL
     assert chown_call[0][-5:] == (
@@ -612,6 +616,8 @@ def test_new_isolated_workspace_is_owned_before_validation_and_workload(tmp_path
     )
     assert chown_call[0][chown_call[0].index("--user") + 1] == "root"
     assert chown_call[1]["stdin"] is subprocess.DEVNULL
+    assert parent_call[0][-4:] == ("chown", "1000:1001", "--", "/workspace")
+    assert parent_call[1]["stdin"] is subprocess.DEVNULL
 
 
 def test_isolated_workspace_chown_failure_removes_new_sandbox(tmp_path):
@@ -677,6 +683,42 @@ def test_live_workspace_never_runs_recursive_ownership_change(tmp_path):
     session._prepare_isolated_workspace_ownership()
 
     assert calls == []
+
+
+def test_isolated_workspace_parent_owner_is_not_changed_when_host_owners_differ(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "project"
+    root.mkdir()
+    subprocess.run(("git", "-C", str(root), "init", "-q"), check=True)
+    policy = plan_workspace(str(root))
+    plan = MicrosandboxPlan.build(
+        str(root),
+        workspace_policy=policy,
+        state_layout=StateLayout(str(tmp_path / "state")),
+    )
+    runner = IsolatedOwnershipRunner(plan)
+    real_stat = os.stat
+    observed = real_stat(root)
+
+    class DifferentOwner:
+        st_uid = observed.st_uid + 1
+        st_gid = observed.st_gid
+
+    def mismatched_owner(path, *args, **kwargs):
+        if os.fspath(path) == str(root):
+            return DifferentOwner()
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", mismatched_owner)
+    MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )._prepare_isolated_workspace_ownership()
+
+    assert runner.events == ["identity", "chown"]
 
 
 @pytest.mark.parametrize(
@@ -2329,7 +2371,8 @@ def test_session_reconnects_owned_stopped_sandbox(tmp_path):
     plan = _plan(tmp_path)
     inspected = {
         "status": "Stopped",
-        "active_config": {
+        "active_config": None,
+        "config": {
             "labels": {"sbx.managed": "true", "sbx.identity": plan.identity}
         },
     }

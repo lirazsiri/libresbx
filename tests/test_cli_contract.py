@@ -967,7 +967,7 @@ def test_new_isolated_sandbox_rejects_incompatible_guest_git_and_cleans_up(
             command = argv[argv.index("--") + 1 :]
             if command == ("/bin/sh", "-c", "id -u; id -g"):
                 return subprocess.CompletedProcess(argv, 0, "1000\n1000\n", "")
-            if command[:2] == ("chown", "-hR"):
+            if command and command[0] == "chown":
                 return subprocess.CompletedProcess(argv, 0, "", "")
             if "--show-object-format=storage" in command:
                 if guest_failure == "missing-git":

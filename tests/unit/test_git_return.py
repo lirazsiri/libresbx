@@ -125,8 +125,8 @@ def test_supported_repository_selects_isolated_root_and_relative_guest_cwd(tmp_p
 
     assert policy.mode is WorkspaceMode.ISOLATED_GIT
     assert policy.source_root == str(root)
-    assert policy.guest_root == "/workspace"
-    assert policy.guest_cwd == "/workspace/src/pkg"
+    assert policy.guest_root == "/workspace/project"
+    assert policy.guest_cwd == "/workspace/project/src/pkg"
     assert policy.masks == ()
     assert policy.repository is not None
     assert policy.repository.seed_roots == (_git(root, "rev-parse", "HEAD"),)
@@ -419,7 +419,7 @@ def test_runtime_labels_load_isolated_generation_without_rediscovery(tmp_path):
         MANAGED_LABEL: "true",
         IDENTITY_LABEL: "f" * 64,
         WORKSPACE_MODE_LABEL: "isolated-git",
-        CWD_LABEL: "/workspace",
+        CWD_LABEL: "/workspace/project",
         HOST_CWD_LABEL: str(root),
         GENERATION_LABEL: state.manifest.generation,
         SESSION_LABEL: state.manifest.session_id,

@@ -904,7 +904,7 @@ def _inspect_lifecycle_target(run, executable, environment, name) -> _InspectedS
         raise _failure("Microsandbox returned invalid inspect JSON") from error
     if not isinstance(document, dict):
         raise _failure("Microsandbox inspect JSON is not an object")
-    active = document.get("active_config")
+    active = _inspection_config(document)
     labels = active.get("labels") if isinstance(active, dict) else None
     return _InspectedSandbox(
         name=name,
@@ -951,7 +951,7 @@ def _resolve_selector(run, prefix, environment, selector):
             document = json.loads(inspected.stdout)
         except (TypeError, json.JSONDecodeError) as error:
             raise _failure("Microsandbox returned invalid inspect JSON") from error
-        active = document.get("active_config") if isinstance(document, dict) else None
+        active = _inspection_config(document) if isinstance(document, dict) else None
         labels = active.get("labels") if isinstance(active, dict) else None
         if (
             isinstance(labels, dict)
@@ -1010,6 +1010,18 @@ def _run_provider_checked(run, argv, environment, operation):
             f"Could not {operation}; Microsandbox exited with status "
             f"{completed.returncode}"
         )
+
+
+def _inspection_config(
+    inspected: Mapping[str, object],
+) -> Mapping[str, object] | None:
+    active = inspected.get("active_config")
+    if isinstance(active, dict):
+        return active
+    configured = inspected.get("config")
+    if inspected.get("status") == "Stopped" and isinstance(configured, dict):
+        return configured
+    return None
 
 
 class MicrosandboxSession:
@@ -1281,10 +1293,67 @@ class MicrosandboxSession:
                 f"{detail}"
             )
 
+        host_parent = os.path.dirname(policy.source_root)
+        guest_parent = posixpath.dirname(policy.guest_root)
+        try:
+            source_owner = os.stat(policy.source_root)
+            parent_owner = os.stat(host_parent)
+        except OSError as error:
+            raise _failure(
+                "Could not compare isolated workspace host ownership: "
+                f"{error}"
+            ) from error
+        if (
+            guest_parent == os.path.sep
+            or (source_owner.st_uid, source_owner.st_gid)
+            != (parent_owner.st_uid, parent_owner.st_gid)
+        ):
+            return
+        try:
+            adjusted_parent = self._run(
+                (
+                    self.executable,
+                    "exec",
+                    "--quiet",
+                    "--stream",
+                    "--timeout",
+                    "5s",
+                    "--user",
+                    "root",
+                    self.plan.sandbox_name,
+                    "--",
+                    "chown",
+                    owner,
+                    "--",
+                    guest_parent,
+                ),
+                env=self._environment,
+                check=False,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise _failure(
+                "Could not make the isolated workspace parent writable by the "
+                f"guest user: {error}"
+            ) from error
+        if adjusted_parent.returncode != 0:
+            detail = (
+                adjusted_parent.stderr
+                or adjusted_parent.stdout
+                or "unknown error"
+            ).strip()
+            raise _failure(
+                "Could not make the isolated workspace parent writable by the "
+                f"guest user: {detail}"
+            )
+
     def _validate_mask_mounts(self, inspected: Mapping[str, object]) -> None:
         """Require every planned mask in the runtime's active mount table."""
 
-        active_config = inspected.get("active_config")
+        active_config = _inspection_config(inspected)
         mounts = (
             active_config.get("mounts")
             if isinstance(active_config, dict)
@@ -1504,7 +1573,7 @@ class MicrosandboxSession:
     def _validate_owned_identity(
         self, inspected: Mapping[str, object], *, operation: str
     ) -> None:
-        active_config = inspected.get("active_config")
+        active_config = _inspection_config(inspected)
         if not isinstance(active_config, dict):
             raise _failure("Microsandbox inspect JSON has no active config.")
         labels = active_config.get("labels")
@@ -1521,7 +1590,7 @@ class MicrosandboxSession:
 
     @staticmethod
     def _runtime_labels(inspected: Mapping[str, object]) -> Mapping[str, object]:
-        active_config = inspected.get("active_config")
+        active_config = _inspection_config(inspected)
         if not isinstance(active_config, dict):
             return {}
         labels = active_config.get("labels")
