@@ -666,7 +666,8 @@ live mounts.
 .SH EXAMPLES
 .nf
 # Built-in template shortcuts
-sbx codex
+sbx codex                         # Run the Codex default entrypoint
+sbx \--template codex /bin/bash   # Open a shell in the Codex template
 sbx claude
 
 # Run ordinary commands
@@ -674,7 +675,7 @@ sbx python3 script.py
 sbx \--no\-kvm \--no\-net npm test
 sbx \--bind /data/output \--ro\-bind /data/reference make
 
-# Save defaults for the current project
+# Make options sticky for the current project
 sbx \--cpus 4 \--memory 8G \--no\-net \--save
 
 # Use a template

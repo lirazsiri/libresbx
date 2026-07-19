@@ -42,13 +42,19 @@ Install bubblewrap separately only if you intend to use `--no-kvm`.
 ## Quick start
 
 ```bash
-sbx codex                         # shorthand for: sbx run codex
-sbx claude                        # shorthand for: sbx run claude
-sbx python3 script.py             # run an ordinary command
-sbx --no-net npm test             # run without network access
-sbx --no-kvm python3 script.py    # use bubblewrap instead of a microVM
-sbx --dry-run command arg         # preview without starting anything
+sbx codex                          # run the built-in Codex template's default entrypoint
+sbx --template codex /bin/bash     # open a shell in that template instead
+sbx claude                         # shorthand for: sbx run claude
+sbx python3 script.py              # run an ordinary command
+sbx --no-net npm test              # run without network access
+sbx --no-kvm python3 script.py     # use bubblewrap instead of a microVM
+sbx --dry-run command arg          # preview without starting anything
+sbx --cpus 4 --memory 8G --save    # make these options sticky for this project
 ```
+
+`--save` updates the current project's configuration and exits without starting
+a sandbox. Later commands in that project reuse the saved options; explicit
+command-line options still take precedence.
 
 The guest workspace is writable. For a supported Git worktree in KVM mode it
 is a private creation snapshot; for non-Git directories, explicit
