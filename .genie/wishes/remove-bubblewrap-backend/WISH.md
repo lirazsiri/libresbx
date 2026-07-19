@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | IN_PROGRESS |
+| **Status** | SHIPPED |
 | **Slug** | `remove-bubblewrap-backend` |
 | **Date** | 2026-07-18 |
 | **Author** | Codex + user |
@@ -166,22 +166,22 @@ PYTHONPATH="$PWD/src" python3 -m pytest tests/ -q -ra
 
 _What must be verified on dev after merge. The QA agent tests each criterion._
 
-- [ ] `sbx --dry-run true` renders a Microsandbox plan without creating or
+- [x] `sbx --dry-run true` renders a Microsandbox plan without creating or
   starting a sandbox.
-- [ ] A normal KVM run and the supported lifecycle commands preserve workload
+- [x] A normal KVM run and the supported lifecycle commands preserve workload
   outcomes and managed-sandbox identity.
-- [ ] With a hostile workload executable isolated in `PATH`, both missing `msb`
+- [x] With a hostile workload executable isolated in `PATH`, both missing `msb`
   and a fake `msb` reporting KVM/capability denial return nonzero, surface the
   existing failure, leave the workload marker absent, and make only the expected
   provider calls; no additional KVM detector is introduced.
-- [ ] Legacy flags are rejected through shorthand and `sbx run`, including
+- [x] Legacy flags are rejected through shorthand and `sbx run`, including
   value forms, before config/provider activity; after `--` they remain ordinary
   workload arguments. Global and project `kvm`/`bwrap`/`ptrace` directives all
   fail with path/line context.
-- [ ] The offline wheel contains no deleted backend/orchestration modules; its
+- [x] The offline wheel contains no deleted backend/orchestration modules; its
   metadata and both installed entry-point help outputs are KVM-only, and the
   installed manual matches the source manual.
-- [ ] The wish is not marked `SHIPPED` from branch-local validation alone;
+- [x] The wish is not marked `SHIPPED` from branch-local validation alone;
   later integration must preserve the Git-return safety contract, resolve the
   known overlapping files, and rerun affected and full checks.
 
@@ -297,6 +297,30 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
 - **Severity-tagged gaps:** none.
 - **Verdict:** **SHIP** for isolated-candidate handoff only; this is not a
   Git-return compatibility or mainline-shipment verdict.
+
+### Mainline integration review — 2026-07-19T03:13:17Z
+
+- **Base:** `7daaddafc50d9791b8a6542dc4355d7408ac0f3f`
+- **Reviewed candidate:** `4ae29c595d51e7e26cb69a5e6cc6fc4c8adeca47`
+- **Integration:** rebased onto the shipped Git-return and configurable-autostop
+  work; their implementation remains unchanged while the Bubblewrap backend and
+  every backend-selection option/assertion are removed.
+- **User clarification:** `--kvm`, `--no-kvm`, `--bwrap`, ptrace controls, and
+  value forms fail before config/provider activity; `kvm`, `bwrap`, and `ptrace`
+  config directives fail with path/line context. README, manual, help, metadata,
+  and CI expose no backend choice while still describing Microsandbox/KVM as the
+  sole runtime.
+- **Validation:** focused CLI/config/docs gate `206 passed`; independent focused
+  integration/architecture/package gates passed; offline wheel gate `3 passed`;
+  full suite `576 passed, 6 skipped, 3 failed`. The same three Git-return
+  process-group tests fail unchanged on exact `main` because this container's
+  PID 1 does not reap terminated adopted children; no candidate-only failure was
+  found.
+- **Static evidence:** forbidden selection-surface scan, deleted-import scan,
+  `compileall`, and `git diff --check` passed; detached review tree was clean.
+- **Review lanes:** standard integration **SHIP**, architecture **SHIP**, QA
+  **SHIP**; no severity-tagged gaps remain.
+- **Verdict:** **SHIP** for local mainline integration.
 
 ---
 

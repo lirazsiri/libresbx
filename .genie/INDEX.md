@@ -8,11 +8,9 @@
 
 - [Transparent KVM isolation](brainstorms/kvm-isolation-backend/VISION.md) — high-level product vision, threat model, experience contract, architectural direction, and dependent-wish roadmap.
 
-## Ready
-
-- [Remove the Bubblewrap backend](wishes/remove-bubblewrap-backend/WISH.md) — IN_PROGRESS KVM-only simplification in an isolated parallel lane; later Git-return integration is deferred.
-
 ## Poured
+
+- [Remove the Bubblewrap backend](wishes/remove-bubblewrap-backend/WISH.md) — SHIPPED locally as a Microsandbox/KVM-only runtime with no backend-selection surface.
 
 - [Git-aware private KVM workspaces with host-mediated return](wishes/kvm-host-mediated-git-return/WISH.md) — APPROVED; 4 execution groups ready.
 
