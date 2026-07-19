@@ -164,6 +164,14 @@ class TestUsage:
         with pytest.raises(InfrastructureFailure, match="Unknown option"):
             parse_args(["--no-autostop", "true"])
 
+    def test_name_and_new_options_are_mutually_exclusive(self):
+        options, command = parse_args(["--new", "codex"])
+        assert options.new is True
+        assert command == ("codex",)
+
+        with pytest.raises(InfrastructureFailure, match="cannot be used together"):
+            parse_args(["--name", "7486", "--new", "codex"])
+
     @pytest.mark.parametrize(
         "selector",
         [
@@ -200,6 +208,18 @@ class TestUsage:
             ["--no-git-isolation", "--save"],
             environment={"HOME": str(tmp_path)},
         )
+
+        assert result == 1
+        assert "invocation-only" in capsys.readouterr().err
+        assert not (tmp_path / ".config" / "libresbx" / "config").exists()
+
+    @pytest.mark.parametrize("arguments", [["--new", "--save"], ["--name", "7486", "--save"]])
+    def test_sandbox_selection_options_cannot_be_saved(
+        self, tmp_path, monkeypatch, capsys, arguments
+    ):
+        monkeypatch.chdir(tmp_path)
+
+        result = main(arguments, environment={"HOME": str(tmp_path)})
 
         assert result == 1
         assert "invocation-only" in capsys.readouterr().err

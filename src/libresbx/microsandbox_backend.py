@@ -7,12 +7,14 @@ import json
 import os
 import posixpath
 import re
+import secrets
 import shlex
 import subprocess
 import sys
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 
 from .environment_templates import BUILTIN_TEMPLATE_IMAGES, ResolvedTemplate, TemplateRun
 from .errors import InfrastructureFailure, OutputStream
@@ -35,9 +37,6 @@ _IDENTITY_LABEL = "sbx.identity"
 _MANAGED_LABEL = "sbx.managed"
 _CWD_LABEL = CWD_LABEL
 _HOST_CWD_LABEL = HOST_CWD_LABEL
-_TEMPLATE_STATE_ROOT = "/tmp/.libresbx"
-_READINESS_READY = "libresbx-template-ready:v1"
-_READINESS_INVALID = "libresbx-template-invalid:v1"
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _MEMORY = re.compile(r"([1-9][0-9]*)([mMgG])\Z")
@@ -288,14 +287,6 @@ class MicrosandboxPlan:
         _reject_template_conflicts(
             template_projections, projections, mask_destinations
         )
-        if template is not None and template.runs:
-            for projection in template_projections:
-                if _paths_overlap(projection.destination, _TEMPLATE_STATE_ROOT):
-                    raise ValueError(
-                        "environment template destination overlaps internal "
-                        f"readiness state: {projection.destination}"
-                    )
-
         identity_document = {
             "cwd": workspace_cwd,
             "image": effective_image,
@@ -513,12 +504,6 @@ class MicrosandboxPlan:
             target,
         )
 
-    @property
-    def readiness_path(self) -> str | None:
-        if self.template is None or not self.template.runs:
-            return None
-        return f"{_TEMPLATE_STATE_ROOT}/template-ready-{self.template.digest}"
-
     def preparation_argv(
         self, executable: str, instruction: TemplateRun
     ) -> tuple[str, ...]:
@@ -536,59 +521,178 @@ class MicrosandboxPlan:
             instruction.command,
         )
 
-    def readiness_probe_argv(self, executable: str) -> tuple[str, ...]:
-        path = self.readiness_path
-        if path is None:
-            raise ValueError("template has no preparation instructions")
-        command = (
-            f'if value=$(cat {path} 2>/dev/null) && '
-            f'test "$value" = "{self.template.digest}"; then '
-            f"printf '%s\\n' {_READINESS_READY}; else "
-            f"printf '%s\\n' {_READINESS_INVALID}; fi"
-        )
-        return (
-            executable,
-            "exec",
-            "--no-tty",
-            "--quiet",
-            self.sandbox_name,
-            "--",
-            "/bin/sh",
-            "-c",
-            command,
-        )
-
-    def readiness_write_argv(self, executable: str) -> tuple[str, ...]:
-        path = self.readiness_path
-        if path is None:
-            raise ValueError("template has no preparation instructions")
-        digest = self.template.digest
-        directory = posixpath.dirname(path)
-        temporary = f"{directory}/.template-ready-{digest}.$$"
-        command = (
-            f"set -eu; mkdir -p {directory}; t={temporary}; "
-            "trap 'rm -f \"$t\"' EXIT HUP INT TERM; "
-            f"printf '%s\\n' {digest} > \"$t\"; "
-            f"mv \"$t\" {path}; trap - EXIT HUP INT TERM"
-        )
-        return (
-            executable,
-            "exec",
-            "--no-tty",
-            "--quiet",
-            self.sandbox_name,
-            "--",
-            "/bin/sh",
-            "-c",
-            command,
-        )
-
 
 @dataclass(frozen=True)
 class MicrosandboxDependencies:
     """Fixture seam around the single external process boundary."""
 
     run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run
+
+
+def fresh_microsandbox_plan(
+    plan: MicrosandboxPlan, *, nonce: str | None = None
+) -> MicrosandboxPlan:
+    """Give one otherwise-equivalent plan a distinct persistent identity."""
+
+    suffix = secrets.token_hex(4) if nonce is None else nonce
+    if not re.fullmatch(r"[a-z0-9]+", suffix):
+        raise ValueError("fresh sandbox nonce must be lowercase alphanumeric text")
+    identity = hashlib.sha256(
+        f"{plan.identity}\0{suffix}".encode("utf-8")
+    ).hexdigest()
+    return replace(
+        plan,
+        sandbox_name=f"{plan.sandbox_name}-{suffix}",
+        identity=identity,
+    )
+
+
+def select_microsandbox_plan(
+    plan: MicrosandboxPlan,
+    *,
+    selector: str | None,
+    executable: str,
+    environment: Mapping[str, str],
+    dependencies: MicrosandboxDependencies | None = None,
+) -> tuple[MicrosandboxPlan, bool]:
+    """Select one reusable managed sandbox, preferring the launch workspace."""
+
+    run = (dependencies or MicrosandboxDependencies()).run
+    listed = _capture_json_command(
+        run,
+        (executable, "list", "--format", "json"),
+        environment,
+        "list sandboxes",
+    )
+    if not isinstance(listed, list) or any(not isinstance(item, dict) for item in listed):
+        raise _failure("Microsandbox list JSON is not an array of objects")
+
+    candidates: list[tuple[Mapping[str, object], Mapping[str, object]]] = []
+    for record in listed:
+        name = record.get("name")
+        if not isinstance(name, str):
+            continue
+        if selector is not None and selector not in name:
+            continue
+        inspected = _capture_json_command(
+            run,
+            (executable, "inspect", "--format", "json", name),
+            environment,
+            "inspect sandbox",
+        )
+        config = _inspection_config(inspected) if isinstance(inspected, dict) else None
+        labels = config.get("labels") if isinstance(config, dict) else None
+        if isinstance(labels, dict) and labels.get(_MANAGED_LABEL) == "true":
+            candidates.append((record, labels))
+
+    requested_mode = (
+        plan.workspace_policy.mode.value
+        if plan.workspace_policy is not None
+        else None
+    )
+    mode_candidates = [
+        item
+        for item in candidates
+        if requested_mode is None or item[1].get(WORKSPACE_MODE_LABEL) == requested_mode
+    ]
+    if selector is not None and candidates and not mode_candidates:
+        option = (
+            " without --no-git-isolation"
+            if requested_mode == "isolated-git"
+            else " with --no-git-isolation"
+        )
+        raise _failure(
+            f"Sandbox selector {selector!r} matches a different workspace mode; "
+            f"retry{option}"
+        )
+    candidates = mode_candidates
+
+    selected: tuple[Mapping[str, object], Mapping[str, object]] | None = None
+    if selector is None:
+        workspace = [
+            item for item in candidates if item[1].get(_HOST_CWD_LABEL) == plan.host_cwd
+        ]
+        if workspace:
+            selected = max(workspace, key=lambda item: _sandbox_created_at(item[0]))
+    else:
+        exact = [item for item in candidates if item[0].get("name") == selector]
+        if len(exact) == 1:
+            selected = exact[0]
+        elif len(candidates) == 1:
+            selected = candidates[0]
+        elif len(candidates) > 1:
+            workspace = [
+                item
+                for item in candidates
+                if item[1].get(_HOST_CWD_LABEL) == plan.host_cwd
+            ]
+            if len(workspace) == 1:
+                selected = workspace[0]
+            else:
+                names = ", ".join(str(item[0]["name"]) for item in candidates)
+                raise _failure(
+                    f"Sandbox selector {selector!r} is ambiguous: {names}"
+                )
+        else:
+            raise _failure(f"No managed sandbox matches selector {selector!r}")
+
+    if selected is None:
+        return plan, False
+
+    record, labels = selected
+    name = record.get("name")
+    identity = labels.get(_IDENTITY_LABEL)
+    guest_cwd = labels.get(_CWD_LABEL)
+    host_cwd = labels.get(_HOST_CWD_LABEL)
+    if not all(isinstance(value, str) and value for value in (name, identity, guest_cwd, host_cwd)):
+        raise _failure(f"Managed sandbox {name!r} has incomplete identity labels")
+    if name == plan.sandbox_name and identity == plan.identity:
+        return plan, True
+    return (
+        replace(
+            plan,
+            sandbox_name=name,
+            identity=identity,
+            cwd=guest_cwd,
+            host_cwd=host_cwd,
+            masks=(),
+            workspace_parent_ownership=None,
+            template=None,
+            template_selector=None,
+        ),
+        True,
+    )
+
+
+def _sandbox_created_at(record: Mapping[str, object]) -> datetime:
+    value = record.get("created_at")
+    if not isinstance(value, str):
+        return datetime.min.replace(tzinfo=timezone.utc)
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+
+
+def _capture_json_command(run, argv, environment, operation):
+    try:
+        completed = run(
+            argv,
+            env=environment,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, ValueError) as error:
+        raise _failure(f"Could not {operation}: {error}") from error
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "unknown error").strip()
+        raise _failure(f"Could not {operation}: {detail}")
+    try:
+        return json.loads(completed.stdout)
+    except (TypeError, json.JSONDecodeError) as error:
+        raise _failure(f"Microsandbox returned invalid JSON while trying to {operation}") from error
 
 
 @dataclass(frozen=True)
@@ -857,12 +961,12 @@ def _execute_lifecycle_exec(
     outcome = CommandOutcome.from_returncode(completed.returncode)
     if isolated is None:
         return outcome
+    current_isolated = isolated
     try:
         refreshed = _inspect_lifecycle_target(run, executable, environment, name)
         current_isolated = hooks.load_isolated(name, refreshed.labels)
         if current_isolated is None:
             raise _failure("isolated Git labels disappeared after sandbox execution")
-        hooks.report_stale_snapshot(name, current_isolated)
         result = _synchronize_lifecycle_target(
             refreshed,
             current_isolated,
@@ -872,6 +976,7 @@ def _execute_lifecycle_exec(
             hooks=hooks,
         )
     except InfrastructureFailure as error:
+        hooks.report_stale_snapshot(name, current_isolated)
         if completed.returncode != 0:
             print(
                 f"Git synchronization also failed after workload failure: {error.message}",
@@ -1148,16 +1253,7 @@ class MicrosandboxSession:
                     raise
             action = "Reconnected to"
 
-        if self.plan.readiness_path is not None and record is not None:
-            if not self._readiness_is_valid():
-                self._report_state_loss_warning("readiness marker is missing or invalid")
-                self._guarded_remove()
-                self._create()
-                action = "Recreated"
-
-        if self.plan.readiness_path is not None and (
-            record is None or action == "Recreated"
-        ):
+        if record is None and self.plan.template is not None and self.plan.template.runs:
             try:
                 self._prepare_template()
             except InfrastructureFailure as primary:
@@ -1513,35 +1609,6 @@ class MicrosandboxSession:
             labels.append(self._runtime_labels(self._inspect_named(name)))
         return tuple(labels)
 
-    def _readiness_is_valid(self) -> bool:
-        try:
-            argv = self.plan.readiness_probe_argv(self.executable)
-            completed = self._run(
-                argv,
-                env=self._environment,
-                check=False,
-                capture_output=True,
-                text=True,
-            )
-        except (OSError, ValueError) as error:
-            raise _failure(
-                f"Could not probe environment template readiness: {error}"
-            ) from error
-        if completed.returncode != 0:
-            raise _failure(
-                "Could not probe environment template readiness; Microsandbox "
-                f"exited with status {completed.returncode}."
-            )
-        if completed.stderr or completed.stdout not in {
-            f"{_READINESS_READY}\n",
-            f"{_READINESS_INVALID}\n",
-        }:
-            raise _failure(
-                "Microsandbox returned an invalid environment template "
-                "readiness response."
-            )
-        return completed.stdout == f"{_READINESS_READY}\n"
-
     def _prepare_template(self) -> None:
         assert self.plan.template is not None
         selector = self.plan.template_selector or self.plan.template.path
@@ -1573,16 +1640,6 @@ class MicrosandboxSession:
                     f"{self.plan.template.path}:{instruction.line} failed with "
                     f"status {completed.returncode}{suffix}."
                 )
-        try:
-            readiness_argv = self.plan.readiness_write_argv(self.executable)
-        except (OSError, ValueError) as error:
-            raise _failure(
-                f"Could not write environment template readiness marker: {error}"
-            ) from error
-        self._checked(
-            readiness_argv, "write environment template readiness marker"
-        )
-
     def _report_state_loss_warning(self, reason: str) -> None:
         self._report(
             f"Warning: Microsandbox '{self.plan.sandbox_name}' {reason}; "
@@ -1914,10 +1971,6 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
                     plan.preparation_argv(executable, instruction)
                 )
             )
-        blocks.append(
-            "# mark-template-ready\n"
-            + _dry_run_join(plan.readiness_write_argv(executable))
-        )
     redacted = list(plan.exec_argv(executable))
     for index, argument in enumerate(redacted[:-1]):
         if argument == "--env":

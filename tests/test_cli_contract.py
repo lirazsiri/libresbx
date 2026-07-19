@@ -766,10 +766,10 @@ def test_post_exec_sync_failure_obeys_workload_exit_precedence(
     assert result == expected
     error = capsys.readouterr().err
     assert "sync broke" in error
-    assert "isolated creation snapshot" in error
-    assert "'sbx sync box'" in error
-    assert "'sbx rm box'" in error
-    assert "relaunch to refresh" in error
+    assert (
+        "Isolated snapshot: unchanged; remove it and relaunch to refresh from host."
+        in error
+    )
     assert ("also failed after workload failure" in error) is (workload_status != 0)
 
 
@@ -777,8 +777,9 @@ def test_post_exec_sync_failure_obeys_workload_exit_precedence(
     ("workload_status", "sync_fails", "expected"),
     [(0, False, 0), (0, True, 1), (19, True, 19)],
 )
+@pytest.mark.parametrize("verbose", [False, True])
 def test_managed_run_post_sync_obeys_the_same_exit_precedence(
-    tmp_path, monkeypatch, capsys, workload_status, sync_fails, expected
+    tmp_path, monkeypatch, capsys, workload_status, sync_fails, expected, verbose
 ):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
@@ -810,13 +811,16 @@ def test_managed_run_post_sync_obeys_the_same_exit_precedence(
 
     monkeypatch.setattr("libresbx.cli.plan_workspace", lambda *a, **k: policy)
     monkeypatch.setattr("libresbx.cli.MicrosandboxPlan.build", lambda *a, **k: plan)
+    monkeypatch.setattr(
+        "libresbx.cli.select_microsandbox_plan", lambda value, **kwargs: (value, False)
+    )
     monkeypatch.setattr("libresbx.cli.MicrosandboxSession", Session)
     monkeypatch.setattr("libresbx.cli._isolated_workspace_hooks", hooks)
     monkeypatch.setattr("libresbx.cli.synchronize_generation", synchronize)
     monkeypatch.chdir(tmp_path)
 
     result = main(
-        ["true"],
+        (["--verbose"] if verbose else []) + ["true"],
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(subprocess.run),
     )
@@ -829,7 +833,9 @@ def test_managed_run_post_sync_obeys_the_same_exit_precedence(
             workload_status != 0
         )
     else:
-        assert "no landing repository retained" in captured.out
+        assert captured.out == ""
+        assert ("Isolated snapshot:" in captured.err) is verbose
+        assert "no landing repository retained" not in captured.err
 
 
 @pytest.mark.parametrize("configured_at", ["global", "project", "cli"])
@@ -861,6 +867,9 @@ def test_managed_run_autostops_only_when_enabled(
 
     monkeypatch.setattr("libresbx.cli.plan_workspace", lambda *a, **k: policy)
     monkeypatch.setattr("libresbx.cli.MicrosandboxPlan.build", lambda *a, **k: plan)
+    monkeypatch.setattr(
+        "libresbx.cli.select_microsandbox_plan", lambda value, **kwargs: (value, False)
+    )
     monkeypatch.setattr("libresbx.cli.MicrosandboxSession", Session)
     monkeypatch.chdir(tmp_path)
     store = ConfigStore(str(tmp_path), home=str(home))
@@ -895,6 +904,9 @@ def test_managed_run_keeps_running_by_default(tmp_path, monkeypatch):
 
     monkeypatch.setattr("libresbx.cli.plan_workspace", lambda *a, **k: policy)
     monkeypatch.setattr("libresbx.cli.MicrosandboxPlan.build", lambda *a, **k: plan)
+    monkeypatch.setattr(
+        "libresbx.cli.select_microsandbox_plan", lambda value, **kwargs: (value, False)
+    )
     monkeypatch.setattr("libresbx.cli.MicrosandboxSession", Session)
     monkeypatch.chdir(tmp_path)
 
@@ -926,6 +938,9 @@ def test_keepalive_overrides_configured_autostop(
 
     monkeypatch.setattr("libresbx.cli.plan_workspace", lambda *a, **k: policy)
     monkeypatch.setattr("libresbx.cli.MicrosandboxPlan.build", lambda *a, **k: plan)
+    monkeypatch.setattr(
+        "libresbx.cli.select_microsandbox_plan", lambda value, **kwargs: (value, False)
+    )
     monkeypatch.setattr("libresbx.cli.MicrosandboxSession", Session)
     monkeypatch.chdir(tmp_path)
     store = ConfigStore(str(tmp_path), home=str(home))
@@ -990,6 +1005,9 @@ def test_autostop_runs_after_sync_with_deterministic_failure_precedence(
 
     monkeypatch.setattr("libresbx.cli.plan_workspace", lambda *a, **k: policy)
     monkeypatch.setattr("libresbx.cli.MicrosandboxPlan.build", lambda *a, **k: plan)
+    monkeypatch.setattr(
+        "libresbx.cli.select_microsandbox_plan", lambda value, **kwargs: (value, False)
+    )
     monkeypatch.setattr("libresbx.cli.MicrosandboxSession", Session)
     monkeypatch.setattr("libresbx.cli._isolated_workspace_hooks", hooks)
     monkeypatch.setattr("libresbx.cli.synchronize_generation", synchronize)

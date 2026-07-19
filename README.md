@@ -69,6 +69,8 @@ Useful options:
 | `--env NAME=VALUE` | Set an environment value |
 | `--template NAME` | Prepare the sandbox with a template |
 | `--no-git-isolation` | Live-mount the host Git worktree instead of creating an isolated copy |
+| `--name SELECTOR` | Reconnect to a particular existing sandbox |
+| `--new` | Create a distinct fresh sandbox |
 | `--save` | Save the supplied options for this project |
 | `--verbose` | Show template preparation commands |
 
@@ -94,14 +96,39 @@ commands.
 
 ## Sandbox reuse
 
-LibreSBX reuses a persistent sandbox when the project and its effective
-sandbox settings match. The selected template or image, network policy, CPU
-and memory, mounts, and exposed credentials all help identify the sandbox.
+LibreSBX reconnects to a persistent sandbox for the launch directory instead
+of replacing it. If that directory has several sandboxes, the most recently
+created one with the requested Git-isolation mode is selected. A new sandbox
+is created only when the directory has none in that mode.
 
-Changing one of those settings selects a fresh sandbox. The previous sandbox
-remains available until you remove it. With those settings unchanged, changing
-an ordinary command or its arguments reuses the existing sandbox, so repeated
-commands keep installed tools and other sandbox state.
+Use `--name SELECTOR` before the command to reconnect to a particular sandbox:
+
+```bash
+sbx --name 7486 codex
+sbx run --name 7486 codex
+```
+
+The selector matches a sandbox name or name fragment. A globally unique match
+works from any directory. If the fragment has several global matches, exactly
+one match belonging to the current launch directory disambiguates it;
+otherwise LibreSBX reports the matching names and asks for a more specific
+selector. The selected sandbox must match whether `--no-git-isolation` was
+requested, so live host access is never enabled implicitly.
+
+Pass `--new` when you intentionally want another fresh sandbox, even if the
+launch directory already has one:
+
+```bash
+sbx --new codex
+sbx run --new --no-git-isolation codex
+```
+
+`--name` and `--new` are mutually exclusive invocation options and cannot be
+saved.
+
+CPU, memory, image, template, mount, and network options configure a newly
+created sandbox. Reconnecting preserves the selected sandbox's existing
+configuration and private state.
 
 `--autostop` and `--keepalive` are opposite controls for one lifecycle policy.
 By default, a reusable sandbox keeps running after the command exits. Pass
@@ -135,7 +162,7 @@ If LibreSBX cannot return the branches safely, it refuses to stop or remove the
 sandbox so the work is not silently discarded.
 
 The snapshot does not automatically pick up later host changes. To refresh it,
-return any guest work, remove the sandbox, and relaunch:
+return any guest work and explicitly remove the sandbox before relaunching:
 
 ```bash
 sbx git-fetch [SELECTOR]

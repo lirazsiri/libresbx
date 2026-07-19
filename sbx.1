@@ -187,13 +187,24 @@ selector. For
 .BR cp ,
 exactly one endpoint must be inside a sandbox and its path must be absolute.
 .SH SANDBOX REUSE
-LibreSBX reuses a persistent sandbox when the project and its effective
-sandbox settings match. The selected template or image, network policy, CPU
-and memory, mounts, and exposed credentials help identify the sandbox.
+LibreSBX reconnects to a persistent sandbox for the launch directory. If the
+directory has several sandboxes, it selects the most recently created one with
+the requested Git-isolation mode. A new sandbox is created only when the
+directory has none in that mode or when
+.B --new
+is supplied.
 .PP
-Changing one of those settings selects a fresh sandbox. The previous sandbox
-remains available until it is removed. With those settings unchanged, changing
-an ordinary command or its arguments reuses the existing sandbox and its state.
+Use
+.BI --name " SELECTOR"
+to reconnect to a particular sandbox by full name or name fragment. A globally
+unique match works from any directory. If several names match, exactly one
+match for the current launch directory disambiguates the selector; otherwise
+LibreSBX reports the matching names. The selected sandbox must match whether
+.B --no-git-isolation
+was requested.
+.PP
+Creation options configure a newly created sandbox. Reconnecting preserves the
+selected sandbox's existing configuration and private state.
 .SH OPTIONS
 .B \--no\-net
 Block network access.
@@ -216,6 +227,19 @@ suffix, such as
 .BR 2048M
 or
 .BR 8G .
+.TP
+.BI \--name " SELECTOR"
+Reconnect to an existing sandbox by full name or unique name fragment.
+Cannot be combined with
+.B --new
+or
+.BR --save .
+.TP
+.B \--new
+Always create a distinct fresh sandbox. Cannot be combined with
+.B --name
+or
+.BR --save .
 .TP
 .BR \--autostop ", " \--keepalive
 Opposite controls for one lifecycle policy.

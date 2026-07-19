@@ -35,7 +35,6 @@ from .git_return import (
     create_generation,
     discard_generation,
     initialize_state_layout,
-    load_generation,
     load_runtime_generation,
     plan_workspace,
     recover_stale_generation,
@@ -52,7 +51,9 @@ from .microsandbox_backend import (
     MicrosandboxWorkspaceHooks,
     discover_microsandbox,
     execute_provider_command,
+    fresh_microsandbox_plan,
     format_dry_run as format_microsandbox_dry_run,
+    select_microsandbox_plan,
 )
 from .sbx_compat import (
     CompatibilityError,
@@ -80,6 +81,8 @@ Options:
   --ro-bind PATH        Bind or copy PATH read-only
   --cpus COUNT          Set virtual CPUs
   --memory SIZE         Set memory
+  --name SELECTOR       Reattach by sandbox name or unique name fragment
+  --new                 Always create a distinct fresh sandbox
   --autostop / --keepalive
                         Stop or keep the Microsandbox after each session
   --no-git-isolation    Live-mount the host Git worktree instead of isolating it
@@ -112,6 +115,8 @@ class ParsedOptions:
     ro_binds: tuple[str, ...] = ()
     cpus: str | None = None
     memory: str | None = None
+    name: str | None = None
+    new: bool = False
     environment: tuple[tuple[str, str], ...] = ()
     template: str | None = None
     verbose: bool = False
@@ -139,6 +144,8 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
     ro_binds: list[str] = []
     cpus: str | None = None
     memory: str | None = None
+    name: str | None = None
+    new = False
     environment: list[tuple[str, str]] = []
     template: str | None = None
     verbose = False
@@ -182,6 +189,16 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             autostop = True
         elif argument == "--keepalive":
             autostop = False
+        elif argument == "--new":
+            new = True
+        elif argument.startswith("--name="):
+            name = argument.split("=", 1)[1]
+            if not name:
+                raise InfrastructureFailure("--name requires a SELECTOR argument")
+        elif argument == "--name":
+            if not rest:
+                raise InfrastructureFailure("--name requires a SELECTOR argument")
+            name = rest.pop(0)
         elif argument.startswith("--cpus="):
             cpus = argument.split("=", 1)[1]
         elif argument == "--cpus":
@@ -209,6 +226,9 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
         else:
             raise InfrastructureFailure(f"Unknown option: {argument} (try --help)")
 
+    if name is not None and new:
+        raise InfrastructureFailure("--name and --new cannot be used together")
+
     return (
         ParsedOptions(
             net=net,
@@ -218,6 +238,8 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             ro_binds=tuple(ro_binds),
             cpus=cpus,
             memory=memory,
+            name=name,
+            new=new,
             environment=tuple(environment),
             template=template,
             verbose=verbose,
@@ -372,6 +394,12 @@ def _run_microsandbox(
             f"Invalid KVM invocation: {error}", stream=OutputStream.STDERR
         ) from error
 
+    if options.new:
+        plan = fresh_microsandbox_plan(
+            plan,
+            nonce="preview" if options.dry_run else None,
+        )
+
     executable = discover_microsandbox(
         home=home,
         environment=runtime_environment,
@@ -389,6 +417,15 @@ def _run_microsandbox(
         return _emit_components(
             presentation=format_microsandbox_dry_run(plan, executable),
             notices=tuple(preview_notices),
+        )
+
+    if not options.new:
+        plan, _ = select_microsandbox_plan(
+            plan,
+            selector=options.name,
+            executable=executable,
+            environment=runtime_environment,
+            dependencies=dependencies,
         )
 
     if workspace_policy.masks:
@@ -461,7 +498,9 @@ def _run_microsandbox(
         (f"\n# {workspace_policy.warning}\n",)
         if workspace_policy.warning
         else (
-            f"\n# {_stale_snapshot_notice(plan.sandbox_name)}\n",
+            (f"\n# {_stale_snapshot_notice()}\n",)
+            if options.verbose
+            else ()
         )
     )
     notices = policy_notices + (
@@ -478,14 +517,14 @@ def _isolated_workspace_hooks(
     layout: StateLayout,
     *,
     active: list[GenerationState] | None = None,
-) -> MicrosandboxWorkspaceHooks | None:
-    if not policy.isolated:
-        return None
+) -> MicrosandboxWorkspaceHooks:
     current = active if active is not None else []
 
     def before_create(
         runtime_labels: Sequence[Mapping[str, object]],
     ) -> Sequence[tuple[str, str]]:
+        if not policy.isolated:
+            return ()
         initialize_state_layout(layout)
         recover_stale_generation(
             layout,
@@ -505,6 +544,8 @@ def _isolated_workspace_hooks(
         return state.labels
 
     def validate_created(execute) -> None:
+        if not policy.isolated:
+            return
         assert policy.repository is not None
         try:
             validate_guest_repository_copy(
@@ -524,27 +565,14 @@ def _isolated_workspace_hooks(
                 sandbox_name=plan.sandbox_name,
                 labels=labels,
             )
-            if runtime_state is None:
-                raise GitWorkspaceError(
-                    "isolated sandbox is missing its workspace-mode binding"
-                )
-            state = load_generation(
-                layout,
-                sandbox_name=plan.sandbox_name,
-                identity=plan.identity,
-                policy=policy,
-            )
-            if runtime_state.directory != state.directory:
-                raise GitWorkspaceError(
-                    "runtime labels resolve a different isolated generation"
-                )
-            state.validate_runtime_labels(labels)
+            if runtime_state is not None:
+                runtime_state.validate_runtime_labels(labels)
         except GitWorkspaceError as error:
             raise InfrastructureFailure(
-                f"Isolated Git reuse validation failed: {error}",
+                f"Sandbox reuse validation failed: {error}",
                 stream=OutputStream.STDERR,
             ) from error
-        current[:] = [state]
+        current[:] = [] if runtime_state is None else [runtime_state]
 
     def creation_failed() -> None:
         if current:
@@ -562,13 +590,8 @@ def _outcome_succeeded(outcome: CommandOutcome) -> bool:
     return outcome.signal is None and outcome.exit_code == 0
 
 
-def _stale_snapshot_notice(sandbox_name: str) -> str:
-    return (
-        "This persistent Microsandbox is an isolated creation snapshot. "
-        "Host repository changes do not refresh it. Run "
-        f"'sbx sync {sandbox_name}', then managed 'sbx rm {sandbox_name}', "
-        "and relaunch to refresh."
-    )
+def _stale_snapshot_notice() -> str:
+    return "Isolated snapshot: unchanged; remove it and relaunch to refresh from host."
 
 
 def _synchronize_isolated(isolated: _IsolatedLifecycle) -> SyncResult:
@@ -586,14 +609,12 @@ def _report_sync(
     result: SyncResult,
 ) -> None:
     state = isolated.state
-    if result.landing_path is None:
-        action = "changed result removed" if result.changed else "no changes"
-        print(
-            f"Git sync for {sandbox_name}: {action}; no landing repository retained."
-        )
+    if not result.changed:
         return
-    action = "updated" if result.changed else "unchanged"
-    print(f"Git landing {action}: {result.landing_path}")
+    if result.landing_path is None:
+        print(f"Git landing removed for {sandbox_name}: no guest changes remain.")
+        return
+    print(f"Git landing updated: {result.landing_path}")
     print("Inspect with:")
     print(shlex.join(("git", f"--git-dir={result.landing_path}", "branch", "-r")))
     for head in result.desired_heads:
@@ -671,7 +692,7 @@ def _provider_lifecycle_hooks(
 
     def report_stale(sandbox_name: str, isolated: object) -> None:
         assert isinstance(isolated, _IsolatedLifecycle)
-        print(f"# {_stale_snapshot_notice(sandbox_name)}", file=sys.stderr)
+        print(f"# {_stale_snapshot_notice()}", file=sys.stderr)
 
     last_isolated: dict[str, _IsolatedLifecycle] = {}
 
@@ -788,6 +809,12 @@ def main(
             options.template if options.template is not None else document.template
         )
         if options.save:
+            if options.name is not None or options.new:
+                option = "--name" if options.name is not None else "--new"
+                raise InfrastructureFailure(
+                    f"{option} is invocation-only and cannot be combined with --save.",
+                    stream=OutputStream.STDERR,
+                )
             if options.no_git_isolation:
                 raise InfrastructureFailure(
                     "--no-git-isolation is invocation-only and cannot be combined "

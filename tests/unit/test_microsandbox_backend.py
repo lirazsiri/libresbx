@@ -25,6 +25,8 @@ from libresbx.microsandbox_backend import (
     discover_microsandbox,
     execute_provider_command,
     format_dry_run,
+    fresh_microsandbox_plan,
+    select_microsandbox_plan,
 )
 from libresbx.models import ProjectionMode
 
@@ -55,6 +57,203 @@ def _template(
         tuple(environment),
         entrypoint,
     )
+
+
+def _selection_dependencies(records, labels_by_name):
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        if argv[1] == "list":
+            return subprocess.CompletedProcess(argv, 0, json.dumps(records), "")
+        if argv[1] == "inspect":
+            name = argv[-1]
+            document = {
+                "status": "Running",
+                "active_config": {"labels": labels_by_name[name]},
+            }
+            return subprocess.CompletedProcess(argv, 0, json.dumps(document), "")
+        raise AssertionError(argv)
+
+    return MicrosandboxDependencies(run=run)
+
+
+def _managed_labels(plan, *, identity, host_cwd=None, guest_cwd=None):
+    return {
+        "sbx.managed": "true",
+        "sbx.identity": identity,
+        "sbx.host-cwd": host_cwd or plan.host_cwd,
+        "sbx.cwd": guest_cwd or plan.cwd,
+    }
+
+
+def test_fresh_plan_has_distinct_persistent_name_and_identity(tmp_path):
+    plan = _plan(tmp_path)
+
+    fresh = fresh_microsandbox_plan(plan, nonce="abc123")
+
+    assert fresh.sandbox_name == f"{plan.sandbox_name}-abc123"
+    assert fresh.identity != plan.identity
+    assert fresh.host_cwd == plan.host_cwd
+    assert fresh.command == plan.command
+
+
+@pytest.mark.parametrize("nonce", ["UPPER", "with-dash", "with space", ""])
+def test_fresh_plan_rejects_invalid_explicit_nonce(tmp_path, nonce):
+    plan = _plan(tmp_path)
+
+    with pytest.raises(ValueError, match="lowercase alphanumeric"):
+        fresh_microsandbox_plan(plan, nonce=nonce)
+
+
+def test_default_selection_reuses_newest_sandbox_for_current_workspace(tmp_path):
+    plan = _plan(tmp_path)
+    records = [
+        {"name": "sbx-project-old111", "created_at": "2026-07-18T10:00:00Z"},
+        {"name": "sbx-project-new222", "created_at": "2026-07-19T10:00:00Z"},
+        {"name": "sbx-other-new333", "created_at": "2026-07-20T10:00:00Z"},
+    ]
+    labels = {
+        "sbx-project-old111": _managed_labels(plan, identity="1" * 64),
+        "sbx-project-new222": _managed_labels(plan, identity="2" * 64),
+        "sbx-other-new333": _managed_labels(
+            plan, identity="3" * 64, host_cwd="/another/project"
+        ),
+    }
+
+    selected, existing = select_microsandbox_plan(
+        plan,
+        selector=None,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=_selection_dependencies(records, labels),
+    )
+
+    assert existing is True
+    assert selected.sandbox_name == "sbx-project-new222"
+    assert selected.identity == "2" * 64
+
+
+def test_default_selection_reuses_only_the_requested_workspace_mode(tmp_path):
+    policy = plan_workspace(str(tmp_path), no_git_isolation=True)
+    plan = _plan(tmp_path, workspace_policy=policy)
+    records = [
+        {"name": "sbx-project-isolated", "created_at": "2026-07-20T10:00:00Z"},
+        {"name": "sbx-project-live", "created_at": "2026-07-19T10:00:00Z"},
+    ]
+    labels = {
+        "sbx-project-isolated": {
+            **_managed_labels(plan, identity="1" * 64),
+            "sbx.workspace-mode": "isolated-git",
+        },
+        "sbx-project-live": {
+            **_managed_labels(plan, identity="2" * 64),
+            "sbx.workspace-mode": policy.mode.value,
+        },
+    }
+
+    selected, existing = select_microsandbox_plan(
+        plan,
+        selector=None,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=_selection_dependencies(records, labels),
+    )
+
+    assert existing is True
+    assert selected.sandbox_name == "sbx-project-live"
+
+
+def test_explicit_selector_rejects_a_different_workspace_mode(tmp_path):
+    policy = plan_workspace(str(tmp_path), no_git_isolation=True)
+    plan = _plan(tmp_path, workspace_policy=policy)
+    records = [
+        {"name": "sbx-project-isolated", "created_at": "2026-07-20T10:00:00Z"},
+    ]
+    labels = {
+        "sbx-project-isolated": {
+            **_managed_labels(plan, identity="1" * 64),
+            "sbx.workspace-mode": "isolated-git",
+        },
+    }
+
+    with pytest.raises(InfrastructureFailure, match="different workspace mode"):
+        select_microsandbox_plan(
+            plan,
+            selector="isolated",
+            executable="/usr/bin/msb",
+            environment={},
+            dependencies=_selection_dependencies(records, labels),
+        )
+
+
+def test_unique_selector_can_select_a_sandbox_from_another_workspace(tmp_path):
+    plan = _plan(tmp_path)
+    records = [{"name": "sbx-other-74862ed911fe", "created_at": "2026-07-19T10:00:00Z"}]
+    labels = {
+        records[0]["name"]: _managed_labels(
+            plan,
+            identity="4" * 64,
+            host_cwd="/another/project",
+            guest_cwd="/workspace/other",
+        )
+    }
+
+    selected, existing = select_microsandbox_plan(
+        plan,
+        selector="7486",
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=_selection_dependencies(records, labels),
+    )
+
+    assert existing is True
+    assert selected.sandbox_name == records[0]["name"]
+    assert selected.host_cwd == "/another/project"
+    assert selected.cwd == "/workspace/other"
+
+
+def test_ambiguous_selector_is_disambiguated_by_current_workspace(tmp_path):
+    plan = _plan(tmp_path)
+    records = [
+        {"name": "sbx-project-ab11", "created_at": "2026-07-18T10:00:00Z"},
+        {"name": "sbx-other-ab22", "created_at": "2026-07-19T10:00:00Z"},
+    ]
+    labels = {
+        records[0]["name"]: _managed_labels(plan, identity="5" * 64),
+        records[1]["name"]: _managed_labels(
+            plan, identity="6" * 64, host_cwd="/another/project"
+        ),
+    }
+
+    selected, _existing = select_microsandbox_plan(
+        plan,
+        selector="ab",
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=_selection_dependencies(records, labels),
+    )
+
+    assert selected.sandbox_name == records[0]["name"]
+
+
+def test_selector_remains_ambiguous_with_multiple_current_workspace_matches(tmp_path):
+    plan = _plan(tmp_path)
+    records = [
+        {"name": "sbx-project-ab11", "created_at": "2026-07-18T10:00:00Z"},
+        {"name": "sbx-project-ab22", "created_at": "2026-07-19T10:00:00Z"},
+    ]
+    labels = {
+        record["name"]: _managed_labels(plan, identity=str(index) * 64)
+        for index, record in enumerate(records, start=7)
+    }
+
+    with pytest.raises(InfrastructureFailure, match="ambiguous"):
+        select_microsandbox_plan(
+            plan,
+            selector="ab",
+            executable="/usr/bin/msb",
+            environment={},
+            dependencies=_selection_dependencies(records, labels),
+        )
 
 
 def test_provider_command_inspects_then_executes_with_inherited_io():
@@ -1428,17 +1627,6 @@ def test_template_destination_rejects_agent_auth_overlap(tmp_path):
         )
 
 
-def test_run_template_copy_cannot_overlap_internal_readiness_state(tmp_path):
-    template = _template(
-        tmp_path / "template",
-        TemplateCopy("/host/source", "/tmp/.libresbx/input", "file"),
-        runs=(TemplateRun("echo prepare", 2),),
-    )
-
-    with pytest.raises(ValueError, match="internal readiness state"):
-        _plan(tmp_path, template=template)
-
-
 def test_agent_plan_requires_network_and_uses_host_side_secret_reference(tmp_path):
     with pytest.raises(ValueError, match="requires network access"):
         _plan(tmp_path, command=("codex",), agent="codex", network=False)
@@ -1579,7 +1767,7 @@ def test_template_dry_run_shows_preparation_entrypoint_and_redacts_values(tmp_pa
     assert "ENV HOOK_MODE '<redacted>'" in rendered
     assert "# prepare-if-needed 1" in rendered
     assert "/bin/sh -c" in rendered
-    assert "# mark-template-ready" in rendered
+    assert "# mark-template-ready" not in rendered
     assert rendered.count("--dangerously-bypass-approvals-and-sandbox") == 0
     assert "--dangerously-bypass-hook-trust" in rendered
     assert secret not in rendered
@@ -1790,40 +1978,6 @@ class FakeRunner:
         return subprocess.CompletedProcess(argv, 0, "", "")
 
 
-def test_readiness_probe_returns_exact_zero_exit_sentinel_for_both_states(
-    tmp_path,
-):
-    plan = _plan(
-        tmp_path,
-        template=_template(
-            tmp_path / "template", runs=(TemplateRun("echo prepare", 1),)
-        ),
-    )
-    marker = tmp_path / "marker"
-    command = plan.readiness_probe_argv("/usr/bin/msb")[-1].replace(
-        plan.readiness_path, str(marker)
-    )
-
-    invalid = subprocess.run(
-        ["/bin/sh", "-c", command], capture_output=True, text=True, check=False
-    )
-    marker.write_text(f"{plan.template.digest}\n")
-    ready = subprocess.run(
-        ["/bin/sh", "-c", command], capture_output=True, text=True, check=False
-    )
-
-    assert (invalid.returncode, invalid.stdout, invalid.stderr) == (
-        0,
-        "libresbx-template-invalid:v1\n",
-        "",
-    )
-    assert (ready.returncode, ready.stdout, ready.stderr) == (
-        0,
-        "libresbx-template-ready:v1\n",
-        "",
-    )
-
-
 class PreparationRunner:
     def __init__(
         self,
@@ -1888,30 +2042,6 @@ class PreparationRunner:
             return subprocess.CompletedProcess(argv, 0, "", "")
         if operation == "exec":
             command = argv[-1]
-            if (
-                self.plan.readiness_path is not None
-                and command == self.plan.readiness_probe_argv("/usr/bin/msb")[-1]
-            ):
-                if self.readiness_response is not None:
-                    return subprocess.CompletedProcess(
-                        argv, *self.readiness_response
-                    )
-                return subprocess.CompletedProcess(
-                    argv,
-                    0,
-                    (
-                        "libresbx-template-ready:v1\n"
-                        if self.ready
-                        else "libresbx-template-invalid:v1\n"
-                    ),
-                    "",
-                )
-            if (
-                self.plan.readiness_path is not None
-                and argv == self.plan.readiness_write_argv("/usr/bin/msb")
-            ):
-                self.ready = True
-                return subprocess.CompletedProcess(argv, 0, "", "")
             if "--version" in argv and kwargs.get("capture_output"):
                 return subprocess.CompletedProcess(argv, 0, "codex 0.144.5", "")
             if (
@@ -1955,7 +2085,7 @@ def test_session_creates_agent_sandbox_and_preserves_workload_exit(tmp_path):
     assert plan.sandbox_name in session.notices[0]
 
 
-def test_new_guest_runs_template_in_order_marks_ready_and_executes(tmp_path):
+def test_new_guest_runs_template_in_order_and_executes(tmp_path):
     template = _template(
         tmp_path / "template",
         runs=(TemplateRun("echo first", 4), TemplateRun("echo second", 9)),
@@ -1985,11 +2115,7 @@ def test_new_guest_runs_template_in_order_marks_ready_and_executes(tmp_path):
     assert commands.index(plan.preparation_argv("/usr/bin/msb", template.runs[0])) < commands.index(
         plan.preparation_argv("/usr/bin/msb", template.runs[1])
     )
-    assert commands.index(plan.preparation_argv("/usr/bin/msb", template.runs[1])) < commands.index(
-        plan.readiness_write_argv("/usr/bin/msb")
-    )
     assert commands[-1] == plan.exec_argv("/usr/bin/msb")
-    assert runner.ready is True
 
 
 def test_new_guest_reports_template_copies_as_template_lines(tmp_path):
@@ -2052,7 +2178,7 @@ def test_new_guest_hides_template_transcript_by_default(tmp_path):
     assert all(not message.startswith("RUN ") for message in progress)
 
 
-def test_ready_reconnect_probes_and_skips_template_runs(tmp_path):
+def test_reconnect_skips_template_runs_without_a_readiness_probe(tmp_path):
     instruction = TemplateRun("echo must-not-run", 2)
     plan = _plan(
         tmp_path,
@@ -2069,12 +2195,12 @@ def test_ready_reconnect_probes_and_skips_template_runs(tmp_path):
     session.execute()
     commands = [call[0] for call in runner.calls]
 
-    assert [command[1] for command in commands] == ["list", "inspect", "exec", "exec"]
+    assert [command[1] for command in commands] == ["list", "inspect", "exec"]
     assert plan.preparation_argv("/usr/bin/msb", instruction) not in commands
     assert commands[-1] == plan.exec_argv("/usr/bin/msb")
 
 
-def test_markerless_guest_warns_inspects_adjacent_to_remove_and_recreates(tmp_path):
+def test_reconnect_never_removes_a_sandbox_for_missing_internal_state(tmp_path):
     instruction = TemplateRun("echo prepare", 3)
     plan = _plan(
         tmp_path,
@@ -2093,21 +2219,17 @@ def test_markerless_guest_warns_inspects_adjacent_to_remove_and_recreates(tmp_pa
 
     session.execute()
     operations = [call[0][1] for call in runner.calls]
-    removal = operations.index("rm")
 
-    assert operations[removal - 1 : removal + 2] == ["inspect", "rm", "create"]
-    assert runner.calls[removal][0] == (
-        "/usr/bin/msb",
-        "rm",
-        "--force",
-        "--quiet",
-        plan.sandbox_name,
-    )
-    assert any("discard all guest-private state" in message for message in progress)
+    assert operations == ["list", "inspect", "exec"]
+    assert "rm" not in operations
+    assert plan.preparation_argv("/usr/bin/msb", instruction) not in [
+        call[0] for call in runner.calls
+    ]
+    assert all("discard" not in message for message in progress)
     assert runner.calls[-1][0] == plan.exec_argv("/usr/bin/msb")
 
 
-def test_stopped_ready_guest_starts_before_probe_and_skips_runs(tmp_path):
+def test_stopped_guest_starts_and_skips_creation_template_runs(tmp_path):
     instruction = TemplateRun("echo skipped", 1)
     plan = _plan(
         tmp_path,
@@ -2127,7 +2249,6 @@ def test_stopped_ready_guest_starts_before_probe_and_skips_runs(tmp_path):
         "list",
         "inspect",
         "start",
-        "exec",
         "exec",
     ]
 
@@ -2162,7 +2283,6 @@ def test_later_run_failure_removes_guest_and_next_attempt_is_fresh(tmp_path):
         "--quiet",
         plan.sandbox_name,
     )
-    assert plan.readiness_write_argv("/usr/bin/msb") not in first_commands
     assert plan.exec_argv("/usr/bin/msb") not in first_commands
     assert f"# environment template: dev" in progress
     assert f"RUN {early.command}" in progress
@@ -2180,53 +2300,13 @@ def test_later_run_failure_removes_guest_and_next_attempt_is_fresh(tmp_path):
 
     assert sum(command[1] == "create" for command in all_commands) == 2
     assert all_commands.count(plan.preparation_argv("/usr/bin/msb", early)) == 2
-    assert runner.ready is True
-
-
-@pytest.mark.parametrize(
-    "response",
-    [
-        (23, "", "provider transport failed"),
-        (0, "unexpected-response\n", ""),
-    ],
-)
-def test_readiness_provider_failures_do_not_trigger_destructive_recovery(
-    tmp_path, response
-):
-    plan = _plan(
-        tmp_path,
-        template=_template(
-            tmp_path / "template", runs=(TemplateRun("echo prepare", 1),)
-        ),
-    )
-    runner = PreparationRunner(
-        plan,
-        present=True,
-        ready=True,
-        readiness_response=response,
-    )
-    session = MicrosandboxSession(
-        plan,
-        executable="/usr/bin/msb",
-        host_environment={},
-        dependencies=MicrosandboxDependencies(run=runner),
-    )
-
-    with pytest.raises(InfrastructureFailure, match="readiness"):
-        session.execute()
-
-    operations = [call[0][1] for call in runner.calls]
-    assert operations == ["list", "inspect", "exec"]
-    assert "rm" not in operations
 
 
 @pytest.mark.parametrize("error_type", [OSError, ValueError])
 @pytest.mark.parametrize(
     ("seam", "present", "cleanup_expected"),
     [
-        ("probe", True, False),
         ("preparation", False, True),
-        ("readiness-write", False, True),
     ],
 )
 def test_template_process_seam_errors_are_infrastructure_failures(
@@ -2239,15 +2319,8 @@ def test_template_process_seam_errors_are_infrastructure_failures(
 
     def failing_run(argv, **kwargs):
         command = tuple(argv)
-        if (
-            seam == "probe"
-            and command == plan.readiness_probe_argv("/usr/bin/msb")
-        ) or (
-            seam == "preparation"
-            and command == plan.preparation_argv("/usr/bin/msb", instruction)
-        ) or (
-            seam == "readiness-write"
-            and command == plan.readiness_write_argv("/usr/bin/msb")
+        if seam == "preparation" and command == plan.preparation_argv(
+            "/usr/bin/msb", instruction
         ):
             raise error_type("process seam failed")
         return runner(command, **kwargs)
@@ -2281,7 +2354,7 @@ def test_template_process_seam_errors_are_infrastructure_failures(
         assert [command[1] for command in commands] == ["list", "inspect"]
 
 
-def test_selected_template_without_run_has_no_readiness_lifecycle_calls(tmp_path):
+def test_selected_template_without_run_reconnects_directly(tmp_path):
     template = _template(
         tmp_path / "template",
         TemplateCopy("/host/tool", "/usr/local/bin/tool", "file"),
@@ -2300,52 +2373,6 @@ def test_selected_template_without_run_has_no_readiness_lifecycle_calls(tmp_path
     commands = [call[0] for call in runner.calls]
     assert [command[1] for command in commands] == ["list", "inspect", "exec"]
     assert commands[-1] == plan.exec_argv("/usr/bin/msb")
-
-
-@pytest.mark.parametrize(
-    "unsafe",
-    [
-        {},
-        {"active_config": None},
-        {"active_config": {"labels": {}}},
-        {"active_config": {"labels": {"sbx.managed": "false"}}},
-        {
-            "active_config": {
-                "labels": {"sbx.managed": "true", "sbx.identity": "other"}
-            }
-        },
-    ],
-)
-def test_destructive_recovery_refuses_unsafe_fresh_inspect(tmp_path, unsafe):
-    plan = _plan(
-        tmp_path,
-        template=_template(
-            tmp_path / "template", runs=(TemplateRun("echo prepare", 1),)
-        ),
-    )
-    safe = {
-        "status": "Running",
-        "active_config": {
-            "labels": {"sbx.managed": "true", "sbx.identity": plan.identity}
-        },
-    }
-    runner = PreparationRunner(
-        plan,
-        present=True,
-        ready=False,
-        inspect_documents=(safe, unsafe),
-    )
-    session = MicrosandboxSession(
-        plan,
-        executable="/usr/bin/msb",
-        host_environment={},
-        dependencies=MicrosandboxDependencies(run=runner),
-    )
-
-    with pytest.raises(InfrastructureFailure, match="manual"):
-        session.execute()
-
-    assert all(call[0][1] != "rm" for call in runner.calls)
 
 
 def test_run_failure_reports_cleanup_failure_without_masking_original(tmp_path):

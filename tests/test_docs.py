@@ -47,7 +47,8 @@ def test_man_page_renders_user_configuration_template_format_and_examples():
     assert "built-in template names, not additional top-level commands" in prose
     assert "sbx --template codex /bin/bash" in prose
     assert "SANDBOX REUSE" in prose
-    assert "Changing one of those settings selects a fresh sandbox" in prose
+    assert "most recently created one" in prose
+    assert "--new" in prose
     assert "CONFIGURATION" in prose
     assert "Configuration format" in prose
     assert "~/.config/libresbx/config" in prose
@@ -159,7 +160,7 @@ def test_compatibility_contract_is_discoverable_without_bloating_top_level_help(
         "NAME:/absolute/path",
         "treats the whole line as a workload to run",
         "built-in template names, not additional top-level commands",
-        "Changing one of those settings selects a fresh sandbox",
+            "most recently created one",
         "Configuration format",
         "Template configuration file format",
         "Working example",
@@ -379,8 +380,9 @@ def test_public_docs_explain_implicit_run_and_configuration_specific_reuse():
     assert re.search(r"sbx codex[^\n]*\nsbx --template codex /bin/bash", quick_start)
     assert "make these options sticky for this project" in readme
     assert "exits without starting a sandbox" in " ".join(readme.split())
-    assert "Changing one of those settings selects a fresh sandbox" in readme
-    assert "With those settings unchanged, changing an ordinary command" in " ".join(
+    assert "most recently created one" in " ".join(readme.split())
+    assert "--new" in readme
+    assert "Reconnecting preserves the selected sandbox's existing" in " ".join(
         readme.split()
     )
 

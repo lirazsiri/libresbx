@@ -314,7 +314,7 @@ print((wheel_dir / name).resolve())
         assert "ENV PACKAGE_TOKEN '<redacted>'" in preview.stdout
         assert "literal-package-secret" not in preview.stdout
         assert "# prepare-if-needed 3" in preview.stdout
-        assert "# mark-template-ready" in preview.stdout
+        assert "# mark-template-ready" not in preview.stdout
         execute_line = preview.stdout.split("# execute\n", 1)[1].splitlines()[0]
         execute_argv = shlex.split(execute_line)
         assert execute_argv[-3:] == ["true", "--fixed", "argument with spaces"]

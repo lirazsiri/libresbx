@@ -67,7 +67,6 @@ def test_workspace_must_be_an_existing_directory(tmp_path, path_kind):
         ["run", "codex", "./a", "./b"],
         ["run", "codex", "arg", "./workspace"],
         ["run", "--detach", "codex"],
-        ["run", "--name", "named", "codex"],
         ["run", "--cpus=2", "codex"],
         ["run", "--memory=4G", "codex"],
         ["run", "--"],
@@ -76,6 +75,18 @@ def test_workspace_must_be_an_existing_directory(tmp_path, path_kind):
 def test_invalid_new_run_forms_fail_locally(argv):
     with pytest.raises(CompatibilityError):
         classify(argv)
+
+
+def test_run_name_selector_is_translated_as_a_managed_global():
+    assert classify(["run", "--name", "7486", "codex"]) == ManagedRequest(
+        ("--name", "7486", "run", "codex")
+    )
+
+
+def test_run_new_is_translated_as_a_managed_global():
+    assert classify(["run", "--new", "codex"]) == ManagedRequest(
+        ("--new", "run", "codex")
+    )
 
 
 @pytest.mark.parametrize(

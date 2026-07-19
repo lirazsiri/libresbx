@@ -19,6 +19,7 @@ _MANAGED_GLOBALS = {
     "--save",
     "--dry-run",
     "--no-git-isolation",
+    "--new",
     "--help",
     "-h",
 }
@@ -27,6 +28,7 @@ _MANAGED_VALUE_GLOBALS = {
     "--ro-bind",
     "--cpus",
     "--memory",
+    "--name",
     "--env",
     "--template",
 }
@@ -112,7 +114,7 @@ Run 'sbx help COMMAND' for syntax.
 """
 
 _COMMAND_HELP = {
-    "run": """Usage: sbx run [--cpus N] [-m SIZE|--memory SIZE] claude|codex [WORKSPACE] [-- ARGS...]
+    "run": """Usage: sbx run [--name SELECTOR|--new] [--cpus N] [-m SIZE|--memory SIZE] claude|codex [WORKSPACE] [-- ARGS...]
        sbx run [--cpus N] [-m SIZE|--memory SIZE] -- COMMAND [ARG...]
 
 Run an agent or command in a sandbox.
@@ -121,6 +123,8 @@ absolute path. Use ./project instead of project. Arguments after -- are passed
 unchanged.
 
 Options:
+  --name SELECTOR      Reattach to an existing sandbox by name or unique fragment
+  --new                Always create a distinct fresh sandbox
   --cpus N             Number of virtual CPUs
   -m, --memory SIZE    Memory limit
 """,
@@ -294,7 +298,12 @@ def _parse_run(arguments: tuple[str, ...]) -> ManagedRequest:
     normalized_globals: list[str] = []
     used_new_option = False
     while operands:
-        if operands[0] in {"--cpus", "-m", "--memory"}:
+        if operands[0] == "--new":
+            operands.pop(0)
+            normalized_globals.append("--new")
+            used_new_option = True
+            continue
+        if operands[0] in {"--cpus", "-m", "--memory", "--name"}:
             option = operands.pop(0)
             if not operands:
                 raise CompatibilityError(f"run {option} requires a value")
@@ -304,7 +313,7 @@ def _parse_run(arguments: tuple[str, ...]) -> ManagedRequest:
             )
             used_new_option = True
             continue
-        if operands[0].startswith(("--cpus=", "--memory=")):
+        if operands[0].startswith(("--cpus=", "--memory=", "--name=")):
             option, _separator, value = operands[0].partition("=")
             guidance = f"{option} {value or 'VALUE'}"
             raise CompatibilityError(
