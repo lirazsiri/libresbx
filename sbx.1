@@ -11,9 +11,9 @@ libresbx, sbx \- run coding agents and commands in isolated sandboxes
 .B LibreSBX
 runs commands in a persistent Microsandbox microVM.
 .PP
-For a supported Git worktree in KVM mode, the writable guest workspace is an
-isolated creation snapshot by default. Non-Git, explicit live-workspace, and
-bubblewrap launches use a live host workspace. Public network access is allowed unless
+For a supported Git worktree, the writable guest workspace is an isolated
+creation snapshot by default. Non-Git and explicit live-workspace launches use
+a live host workspace. Public network access is allowed unless
 .B \--no\-net
 is set. A runtime failure is fatal: LibreSBX never falls back to host
 execution.
@@ -624,10 +624,9 @@ wrong-typed existing target, or failure to realize exactly one matching
 read-only mount for an active mask blocks launch. Dry-run reports that unsafe
 case as launch-blocked without starting Microsandbox.
 .SH FILES, NETWORK, AND PERSISTENCE
-Supported KVM Git worktrees use private copies. Non-Git KVM workspaces,
-explicit
+Supported Git worktrees use private copies. Non-Git workspaces, explicit
 .BR \--live\-workspace ,
-bubblewrap workspaces, and every
+and every
 .B \--bind
 path are live read-write host mounts. Sandbox code can modify every unmasked
 project file through a live mount, including creating a denylist path reported

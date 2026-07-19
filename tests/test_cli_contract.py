@@ -27,6 +27,7 @@ from libresbx.git_return import (
     plan_workspace as real_plan_workspace,
 )
 from libresbx.microsandbox_backend import MicrosandboxDependencies
+from libresbx.models import CommandOutcome
 
 
 def _executable(path):

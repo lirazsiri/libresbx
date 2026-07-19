@@ -467,9 +467,9 @@ state or services are not emulated.
 
 ## Files, credentials, and persistence
 
-Supported KVM Git worktrees are isolated creation snapshots as described above.
-Non-Git KVM workspaces, explicit `--live-workspace`, bubblewrap workspaces, and
-every `--bind` path are live writable host mounts. Sandbox code can modify any
+Supported Git worktrees are isolated creation snapshots as described above.
+Non-Git workspaces, explicit `--live-workspace`, and every `--bind` path are
+live writable host mounts. Sandbox code can modify any
 unmasked project file through a live mount, including creating a denylist path
 that was absent and explicitly reported as skipped at launch.
 
