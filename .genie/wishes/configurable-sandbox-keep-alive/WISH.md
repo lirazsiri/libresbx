@@ -23,9 +23,9 @@ identity.
 
 ### IN
 
-- Parse `auto-stop` as a host configuration directive, with keep-alive as the absent/default behavior; load user-global configuration first and then project configuration so either level can enable it.
-- Accept `--auto-stop` for one invocation and persist it to the existing project-level config path when combined with `--save`.
-- After workload completion and required private-workspace synchronization, stop the persistent Microsandbox when the effective policy is `auto-stop`, preserving the workload exit result unless stopping fails.
+- Parse `autostop` as a host configuration directive, with keep-alive as the absent/default behavior; load user-global configuration first and then project configuration so either level can enable it.
+- Accept `--autostop` for one invocation and persist it to the existing project-level config path when combined with `--save`.
+- After workload completion and required private-workspace synchronization, stop the persistent Microsandbox when the effective policy is `autostop`, preserving the workload exit result unless stopping fails.
 - Document configuration, precedence, default behavior, persistence, and the explicit exclusion from template and identity inputs.
 - Add focused config, CLI/session, dry-run, documentation, and identity regression coverage.
 
@@ -41,11 +41,11 @@ identity.
 | # | Decision | Rationale |
 |---|----------|-----------|
 | 1 | Keep-alive remains the default. | This matches Docker SBX and preserves current persistent/reconnect behavior. |
-| 2 | Expose exactly one opt-in spelling, `auto-stop` in config and `--auto-stop` on the CLI; absence means keep-alive. | The action-oriented name is clear, and a user-global opt-in is intentionally global rather than project-negatable. |
-| 3 | Merge the host-only boolean global-first then project, and resolve CLI `--auto-stop` over the merged value; never add it to `MicrosandboxPlan`. | This follows the existing config/load/save model while keeping a lifecycle-only setting outside guest identity. |
-| 4 | CLI orchestration owns the sequence: execute the workload, perform the existing private-workspace synchronization attempt, then call an explicit session/backend stop operation in finalization when effective `auto-stop` is enabled. | Stopping earlier would force synchronization to restart the VM; an explicit provider-adapter method keeps provider command construction within the existing backend without making policy part of the plan. |
-| 5 | `--auto-stop --save` writes `auto-stop` through the existing `ConfigStore.amend()` project path; global configuration remains manually user-owned. | This matches all existing saved options and ensures `--save` never mutates the user-global file. |
-| 6 | Preserve existing workload/synchronization precedence, but make any requested stop failure an infrastructure failure and include all earlier failure context. | Users must not be told auto-stop succeeded when it did not; deterministic combined diagnostics retain the workload status and synchronization failure details needed to debug. |
+| 2 | Expose exactly one opt-in spelling, `autostop` in config and `--autostop` on the CLI; absence means keep-alive. | The action-oriented name is clear, and a user-global opt-in is intentionally global rather than project-negatable. |
+| 3 | Merge the host-only boolean global-first then project, and resolve CLI `--autostop` over the merged value; never add it to `MicrosandboxPlan`. | This follows the existing config/load/save model while keeping a lifecycle-only setting outside guest identity. |
+| 4 | CLI orchestration owns the sequence: execute the workload, perform the existing private-workspace synchronization attempt, then call an explicit session/backend stop operation in finalization when effective `autostop` is enabled. | Stopping earlier would force synchronization to restart the VM; an explicit provider-adapter method keeps provider command construction within the existing backend without making policy part of the plan. |
+| 5 | `--autostop --save` writes `autostop` through the existing `ConfigStore.amend()` project path; global configuration remains manually user-owned. | This matches all existing saved options and ensures `--save` never mutates the user-global file. |
+| 6 | Preserve existing workload/synchronization precedence, but make any requested stop failure an infrastructure failure and include all earlier failure context. | Users must not be told autostop succeeded when it did not; deterministic combined diagnostics retain the workload status and synchronization failure details needed to debug. |
 
 ## Simplicity Case
 
@@ -62,10 +62,10 @@ identity.
 ## Success Criteria
 
 - [ ] With no lifecycle directive, a completed KVM workload leaves its persistent sandbox running and reusable.
-- [ ] `auto-stop` in user-global config stops the sandbox after workload completion for every project, and project config is loaded afterward without disabling it.
-- [ ] Project `auto-stop` enables stopping when the global file omits it; repeated directives are idempotent.
-- [ ] `--auto-stop` enables stopping for one invocation, and `--auto-stop --save` writes `auto-stop` only to the current project's encoded config path.
-- [ ] Auto-stop occurs after private-workspace synchronization and preserves the workload exit status when stopping succeeds.
+- [ ] `autostop` in user-global config stops the sandbox after workload completion for every project, and project config is loaded afterward without disabling it.
+- [ ] Project `autostop` enables stopping when the global file omits it; repeated directives are idempotent.
+- [ ] `--autostop` enables stopping for one invocation, and `--autostop --save` writes `autostop` only to the current project's encoded config path.
+- [ ] Autostop occurs after private-workspace synchronization and preserves the workload exit status when stopping succeeds.
 - [ ] Outcome precedence matches the explicit matrix: workload success + sync failure returns the sync infrastructure failure; workload failure + sync failure preserves the workload status and reports sync as secondary; with either prior outcome, stop success changes nothing and stop failure returns an infrastructure failure whose diagnostic includes any workload status and synchronization failure.
 - [ ] Toggling only this policy produces the same `MicrosandboxPlan.identity`, sandbox name, create arguments, and template identity.
 - [ ] Templates cannot contain the lifecycle directive, and documentation identifies this as host configuration rather than template syntax.
@@ -92,12 +92,12 @@ model and effort in runtime session/agent configuration, never skill frontmatter
 
 ## Execution Groups
 
-### Group 1: Add host-configured auto-stop lifecycle
+### Group 1: Add host-configured autostop lifecycle
 
 **Goal:** Let global and project host configuration control whether a reusable KVM sandbox is stopped after a session without changing sandbox identity.
 
 **Deliverables:**
-1. Boolean config parsing/merging for `auto-stop`, defaulting to keep-alive and loading global before project.
+1. Boolean config parsing/merging for `autostop`, defaulting to keep-alive and loading global before project.
 2. CLI-owned lifecycle ordering plus an explicit backend session stop adapter that conditionally stops after execution and the private-workspace synchronization attempt.
 3. CLI parsing and project-level `--save` support plus focused regression tests proving precedence, ordering, failure behavior, default compatibility, and identity independence.
 4. README, installed man page, and CLI/config help updates describing the setting.
@@ -122,7 +122,7 @@ pytest -q tests/unit/test_config.py tests/unit/test_microsandbox_backend.py test
 _What must be verified on dev after merge. The QA agent tests each criterion._
 
 - [ ] Default sessions remain running and reconnect without sandbox recreation.
-- [ ] Effective `auto-stop` sessions stop only after workload and synchronization work finishes.
+- [ ] Effective `autostop` sessions stop only after workload and synchronization work finishes.
 - [ ] Switching between lifecycle policies reuses the exact same sandbox identity.
 - [ ] Global/project resolution and malformed directive/value inputs produce deterministic behavior and diagnostics.
 
@@ -134,7 +134,7 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 |------|----------|------------|
 | Stop timing could interfere with private Git return. | High | Make CLI the ordering owner, invoke the backend stop adapter after every synchronization attempt, and assert provider-call ordering. |
 | A lifecycle-only field could accidentally enter identity serialization. | Medium | Keep it out of `MicrosandboxPlan` and add an identity/create-argv regression test. |
-| Users may expect a project to negate a global opt-in. | Low | Document that user-global `auto-stop` intentionally applies to every project; omit an inverse until a concrete need is requested. |
+| Users may expect a project to negate a global opt-in. | Low | Document that user-global `autostop` intentionally applies to every project; omit an inverse until a concrete need is requested. |
 | Stop failure could obscure a nonzero workload result. | Medium | A stop failure deterministically wins the exit code as infrastructure failure while its diagnostic includes the workload status and any synchronization failure. |
 
 ---
@@ -149,6 +149,14 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 - **Verdict:** SHIP
 - **Evidence:** Problem, scope, dependencies, acceptance criteria, validation, lifecycle ordering, one-way global/project resolution, project-level save behavior, deterministic failure precedence, identity exclusion, and repository constraints passed review. No CRITICAL or HIGH gaps.
 - **Environment note:** Direct `pytest` was unavailable during plan review; a prior dependency setup attempt failed for lack of disk space. Execution validation remains required.
+
+### 2026-07-19T02:34:05Z — Naming correction review
+
+- **Context:** Public configuration spelling changed by user from hyphenated `autostop` wording to the exact `autostop` / `--autostop` interface now recorded throughout this wish.
+- **Target SHA-256:** `5276694937b0128ada95fced04455a8ef5f718797a552f0454e53c45a725900d`
+- **Repository commit:** `124b89fd3f6cfe92fd8c837dacd9eab1ec6ab1bf`
+- **Verdict:** SHIP
+- **Evidence:** Scope, decisions, success criteria, execution, QA, risk, save, test, and documentation obligations consistently use `autostop` and `--autostop`; no stale competing directive remains and keep-alive is only the default behavior. No gaps.
 
 ---
 
