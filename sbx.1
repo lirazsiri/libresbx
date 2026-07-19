@@ -186,13 +186,12 @@ selector. For
 exactly one endpoint must be inside a sandbox and its path must be absolute.
 .SH SANDBOX REUSE
 LibreSBX reuses a persistent sandbox when the project and its effective
-sandbox settings match. The selected agent, image or template, network policy,
-CPU and memory, mounts, and exposed credentials help identify the sandbox.
+sandbox settings match. The selected template or image, network policy, CPU
+and memory, mounts, and exposed credentials help identify the sandbox.
 .PP
 Changing one of those settings selects a fresh sandbox. The previous sandbox
 remains available until it is removed. With those settings unchanged, changing
-an ordinary command or its arguments reuses the existing sandbox and its
-private state.
+an ordinary command or its arguments reuses the existing sandbox and its state.
 .SH OPTIONS
 .TP
 .B \--no\-kvm
@@ -225,7 +224,7 @@ or
 .BR 8G .
 .TP
 .B \--autostop
-Stop the reusable Microsandbox after the workload and any private-workspace
+Stop the reusable Microsandbox after the workload and any isolated-workspace
 synchronization. The sandbox is preserved for later reuse, and this option does
 not change its identity.
 .TP
@@ -237,8 +236,8 @@ Apply an environment template in KVM mode. See
 .BR TEMPLATES .
 .TP
 .B \--live\-workspace
-Use an unsafe live writable host workspace for this invocation instead of a
-private Git snapshot. This affects sandbox identity, cannot be saved, and
+Use an unsafe live writable host workspace for this invocation instead of an
+isolated Git workspace. This affects sandbox identity, cannot be saved, and
 cannot be combined with
 .BR \--save .
 .TP
@@ -263,16 +262,15 @@ Show top-level help and exit.
 Use
 .B \--save
 to keep the supplied options for the current project. LibreSBX prints the file
-it updated. To set defaults for every project, edit:
+it updated. LibreSBX uses
+.B XDG_CONFIG_HOME
+as its configuration home when set, otherwise
+.IR ~/.config .
+To set defaults for every project, edit:
 .PP
 .nf
 ~/.config/libresbx/config
 .fi
-.PP
-If
-.B XDG_CONFIG_HOME
-is set, the global file is
-.IR $XDG_CONFIG_HOME/libresbx/config .
 .SS Precedence
 Command-line options override per-project configuration, which overrides global
 configuration.
@@ -368,11 +366,7 @@ A name is resolved in this order:
 Project-local.
 .TP
 .I ~/.config/libresbx/templates/name
-Global. If
-.B XDG_CONFIG_HOME
-is set, use
-.I $XDG_CONFIG_HOME/libresbx/templates/name
-instead.
+Global, below the configuration home described above.
 .TP
 built-in
 .B claude
@@ -391,10 +385,11 @@ An extensionless file relative to the project directory.
 An extensionless file at that exact path.
 .TP
 a raw image reference
-Tried only if the name does not match any local template. Handed directly to
-Microsandbox, which pulls it as needed. A name containing
+A selector containing
 .B docker/
-is always treated as an image reference, skipping local lookup entirely.
+is always treated as an image reference and skips template lookup. Other
+unmatched names are tried as image references. Microsandbox pulls the selected
+image as needed.
 .PP
 Template names may contain a colon; other slash-containing relative paths and
 selectors ending in an extension are rejected.
@@ -405,7 +400,7 @@ or
 .B codex
 overlays the corresponding built-in template. If it omits
 .BR FROM ,
-it retains that built-in agent image while applying its own preparation,
+it retains that built-in image while applying its own preparation,
 environment, and entrypoint instructions.
 .PP
 Use
@@ -415,8 +410,8 @@ to make a name the project default. A file at
 is the global default template, used when a command's first word is not a
 recognized template name. A project default at the project's config
 location wins over the global default.
-.SS Template format
-The complete instruction set is:
+.SS Template configuration file format
+Template configuration files use a small subset of Dockerfile syntax:
 .PP
 .nf
 # comments and blank lines are ignored
@@ -451,7 +446,7 @@ destinations may not overlap.
 .BI RUN " shell command"
 Optional; repeatable. Run the exact nonempty remainder of the line with
 .BR "/bin/sh -c"
-after agent setup and before the requested workload. Quotes, pipes, dollar
+during sandbox setup and before the requested workload. Quotes, pipes, dollar
 signs, inline
 .B #
 characters, and trailing whitespace belong to the shell command. Every
@@ -463,19 +458,23 @@ Optional; repeatable. Set one environment value for every command run against
 this template. A name may not be set twice in the same template.
 .TP
 .B ENTRYPOINT
-Optional; may appear once. A nonempty JSON array of nonempty strings, the
-default command run when this template is selected with no command of its
-own. A command given on the line replaces it entirely, except when the
-template was resolved by name with no
-.B \--template
-flag, in which case trailing arguments are appended. A template with no
-.B ENTRYPOINT
-and no command falls back to an interactive shell.
+Optional; may appear once. Sets the command used when none is supplied, as a
+nonempty JSON array of nonempty strings. For a template named
+.BR dev :
 .PP
-Because it changes only the command used to launch an existing sandbox,
-changing
+.nf
+sbx dev                       # runs the configured command
+sbx dev \--json                # appends --json
+sbx \--template dev /bin/bash  # replaces the configured command
+.fi
+.PP
+With no
 .B ENTRYPOINT
-alone does not create a new sandbox; changes to
+and no command, LibreSBX opens an interactive shell.
+.PP
+Changing
+.B ENTRYPOINT
+does not create a new sandbox; changes to
 .BR FROM ,
 .BR COPY ,
 .BR RUN ,
@@ -543,8 +542,8 @@ run arbitrary commands with the writable project, network access unless
 .B \--no\-net
 is set, and any credentials projected into that sandbox. Review templates and
 their sources before use.
-.SH PRIVATE GIT WORKSPACES AND RETURN
-KVM launches default to a private persistent copy when the launch path is a
+.SH ISOLATED GIT WORKSPACE
+KVM launches default to an isolated persistent copy when the launch path is a
 complete conventional non-bare Git worktree whose
 .I .git
 is a real directory inside the worktree. The guest may edit and commit in
@@ -553,16 +552,16 @@ without a live write path into the original checkout or Git metadata.
 .PP
 Version 1 does not support linked worktrees, shallow or partial/promisor
 repositories, submodules or gitlinks, alternates or external object directories,
-bare launch roots, or external common directories in private mode. Unsupported
-private shapes fail closed by default. After the user reviews that failure,
+bare launch roots, or external common directories in isolated mode. Unsupported
+repository shapes fail closed by default. After the user reviews that failure,
 .B \--live\-workspace
 recognizes only a contained non-bare worktree root, so recognizable unsupported
 worktrees may use the unsafe live fallback. Genuinely broken or ambiguous Git
-discovery still fails closed. The initial private copy includes tracked, dirty,
+discovery still fails closed. The initial isolated copy includes tracked, dirty,
 untracked, and ignored files below the repository root, so source-root secrets
 may be disclosed to the guest.
 .PP
-The private workspace is the creation snapshot. Reconnecting does not import
+The isolated workspace is the creation snapshot. Reconnecting does not import
 later host changes. To refresh, run:
 .PP
 .nf
@@ -708,12 +707,9 @@ Global configuration.
 .I ~/.config/libresbx/templates/
 Named environment templates.
 .PP
-When
-.B XDG_CONFIG_HOME
-is set, replace
-.I ~/.config
-with its value. LibreSBX prints the host-owned per-project configuration path
-when
+These paths are below the configuration home described in
+.BR CONFIGURATION .
+LibreSBX prints the host-owned per-project configuration path when
 .B \--save
 updates it.
 .SH SEE ALSO

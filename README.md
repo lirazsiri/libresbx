@@ -99,31 +99,31 @@ commands.
 ## Sandbox reuse
 
 LibreSBX reuses a persistent sandbox when the project and its effective
-sandbox settings match. The selected agent, image or template, network policy,
-CPU and memory, mounts, and exposed credentials all help identify the sandbox.
+sandbox settings match. The selected template or image, network policy, CPU
+and memory, mounts, and exposed credentials all help identify the sandbox.
 
 Changing one of those settings selects a fresh sandbox. The previous sandbox
 remains available until you remove it. With those settings unchanged, changing
 an ordinary command or its arguments reuses the existing sandbox, so repeated
-commands keep installed tools and other private sandbox state.
+commands keep installed tools and other sandbox state.
 
-A reused private Git workspace remains the snapshot taken when that sandbox was
-created, even if the host checkout advances. Run `sbx sync SELECTOR`, remove it
-with managed `sbx rm SELECTOR`, and relaunch to take a fresh snapshot. The new
-sandbox receives a new Git landing session and cannot overwrite an older
-retained landing.
+A reused isolated Git workspace remains the snapshot taken when that sandbox
+was created, even if the host checkout advances. Run `sbx sync SELECTOR`,
+remove it with managed `sbx rm SELECTOR`, and relaunch to take a fresh snapshot.
+The new sandbox receives a new Git landing session and cannot overwrite an
+older retained landing.
 
-## Private Git workspaces and return
+## Isolated Git workspace
 
-KVM launches default to private mode for complete, ordinary, non-bare Git
+KVM launches default to an isolated workspace for complete, ordinary, non-bare Git
 worktrees whose `.git` is a real directory inside the worktree. Version 1 does
 not support linked worktrees, shallow or partial/promisor repositories,
 submodules/gitlinks, alternates or external object directories, bare launch
 roots, or external common directories. Ambiguous or unsupported Git-shaped
-directories fail closed in private mode. `--live-workspace` first recognizes
+directories fail closed in isolated mode. `--live-workspace` first recognizes
 only a non-bare worktree root and therefore remains available for recognizable
 linked, shallow, partial/promisor, gitlink, alternate, or external-metadata
-worktrees after you review why private copying is unsupported. Genuinely broken
+worktrees after you review why isolated copying is unsupported. Genuinely broken
 or ambiguous Git discovery still fails closed.
 
 The initial copy includes tracked, dirty, untracked, and ignored files beneath
@@ -143,7 +143,7 @@ sbx sync SELECTOR
 ```
 
 If a stopped sandbox is synchronized, LibreSBX starts it temporarily and
-restores the stopped state. A successful managed removal deletes active private
+restores the stopped state. A successful managed removal deletes active isolated
 seed and temporary state but retains a non-empty landing. Native `msb stop` and
 `msb rm` bypass these safeguards and are expert escape hatches.
 Managed lifecycle commands refuse legacy sandboxes that have no explicit
@@ -174,7 +174,7 @@ pack.
 combined with `--save`. Non-Git KVM launches also remain live for compatibility.
 By default, a reusable KVM sandbox keeps running after the session exits. Set
 `autostop` globally or per project, or pass `--autostop`, to stop (but not
-remove) it after the workload and any private-workspace synchronization. This
+remove) it after the workload and any isolated-workspace synchronization. This
 lifecycle preference does not change sandbox identity.
 Both live modes mask an entry from this denylist read-only only when that host
 path already exists with the expected file or directory type:
@@ -203,14 +203,12 @@ sbx --cpus 4 --memory 8G --no-net --save
 LibreSBX prints the file it updated. Later commands in the same project use
 those defaults. Options supplied on the command line still win.
 
-To set defaults for every project, create:
+LibreSBX uses `$XDG_CONFIG_HOME` as its configuration home when set, otherwise
+`~/.config`. To set defaults for every project, create:
 
 ```text
 ~/.config/libresbx/config
 ```
-
-If you have set `XDG_CONFIG_HOME`, LibreSBX uses
-`$XDG_CONFIG_HOME/libresbx/config` instead.
 
 A configuration file contains one setting per line:
 
@@ -301,14 +299,13 @@ sbx --template dev --save
 Named templates are looked up in this order:
 
 1. `<project config dir>/templates/<name>` (project-local)
-2. `~/.config/libresbx/templates/<name>` (global; replace `~/.config` with
-   `$XDG_CONFIG_HOME` if set)
+2. `<configuration home>/libresbx/templates/<name>` (global; configuration
+   home is defined above and normally means `~/.config`)
 3. The two built-in `claude`/`codex` templates
 
 A project-local or global template named `claude` or `codex` overlays that
 built-in template. If it omits `FROM`, it keeps the corresponding built-in
-agent image while applying its own `COPY`, `RUN`, `ENV`, and `ENTRYPOINT`
-instructions.
+image while applying its own `COPY`, `RUN`, `ENV`, and `ENTRYPOINT` instructions.
 
 You can also select a file explicitly:
 
@@ -319,11 +316,9 @@ You can also select a file explicitly:
 | `/opt/libresbx/dev` | A template at an absolute path |
 
 Template names do not use filename extensions, but they may contain a colon
-(`claude:variant` is a valid name). If `--template NAME` doesn't match any
-local template, and `NAME` isn't already unambiguous (containing `docker/`
-always means an image), it's tried as a raw OCI image reference instead —
-handed straight to Microsandbox, which pulls it as needed. This mirrors how
-Docker Sandboxes' own `--template` flag works.
+(`claude:variant` is a valid name). A selector containing `docker/` is always a
+raw OCI image reference and skips template lookup. Other unmatched names are
+also tried as raw image references and handed to Microsandbox to pull as needed.
 
 Template names do not use filename extensions.
 
@@ -337,9 +332,9 @@ over the global default. Use `--template NAME --save` instead of editing the
 project default path by hand. The complete location and precedence reference
 is in `man sbx`.
 
-### Template instructions
+### Template configuration file format
 
-Templates support five instructions, mirroring Dockerfile directives:
+Template configuration files use a small subset of Dockerfile syntax:
 
 ```text
 FROM image[:tag][@sha256:<64-hex-digit-digest>]
@@ -408,21 +403,23 @@ than one value. A name may not be set twice in the same template.
 
 #### `ENTRYPOINT`
 
-Defines the default command, as a JSON array:
+Sets the command used when none is supplied, as a JSON array:
 
 ```text
 ENTRYPOINT ["npm", "--version"]
 ```
 
-Used whenever the template is selected with no command of its own (`sbx dev`,
-or bare `sbx --template dev`). Any command given on the line replaces it
-entirely rather than extending it, except when the template was resolved by
-name with no `--template` flag, in which case trailing arguments are appended
-(`sbx dev --json` runs `npm --version --json`). A template with no
-`ENTRYPOINT` and no command falls back to an interactive shell. `ENTRYPOINT`
-may appear at most once. Because it changes only the command used to launch an
-existing sandbox, changing `ENTRYPOINT` alone does not create a new sandbox;
-changes to `FROM`, `COPY`, `RUN`, or `ENV` do.
+With that template named `dev`:
+
+```bash
+sbx dev                       # runs: npm --version
+sbx dev --json                # runs: npm --version --json
+sbx --template dev /bin/bash  # replaces the default command
+```
+
+With no `ENTRYPOINT` and no command, LibreSBX opens an interactive shell.
+`ENTRYPOINT` may appear once. Changing it does not create a new sandbox;
+changing `FROM`, `COPY`, `RUN`, or `ENV` does.
 
 ### Quoting and safety
 
@@ -444,7 +441,7 @@ requiring Docker:
 | `sbx run ...` | Run a named template or arbitrary command |
 | `sbx ls [SELECTOR]` | List sandboxes, optionally filtered |
 | `sbx exec ...` | Execute a command in a sandbox |
-| `sbx sync SELECTOR` | Return changed private Git branches to an isolated landing |
+| `sbx sync SELECTOR` | Return changed isolated Git branches to a landing repository |
 | `sbx stop SELECTOR` | Stop selected sandboxes |
 | `sbx rm [--force] SELECTOR` | Remove selected sandboxes |
 | `sbx cp ...` | Copy between the host and a sandbox |
@@ -492,7 +489,7 @@ provided, LibreSBX may mount the agent's existing login file so subscription
 authentication continues to work. Code inside that agent sandbox can read and
 modify the mounted credential. Revoke it after a suspected compromise.
 
-Managed removal retains a non-empty private Git landing but discards active
+Managed removal retains a non-empty isolated Git landing but discards active
 guest and seed state. It cannot undo writes already made through live mounts.
 
 ## Development
