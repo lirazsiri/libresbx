@@ -158,6 +158,20 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 - **Verdict:** SHIP
 - **Evidence:** Scope, decisions, success criteria, execution, QA, risk, save, test, and documentation obligations consistently use `autostop` and `--autostop`; no stale competing directive remains and keep-alive is only the default behavior. No gaps.
 
+### 2026-07-19T02:41:29Z — Execution review, candidate `663cab6`
+
+- **Verdict:** FIX-FIRST
+- **Validation:** Supported equivalent of the five-file wish suite passed (`254 passed`); `git diff --check` passed; detached review tree was clean.
+- **HIGH:** The outcome-matrix test covered five of eight workload/synchronization/stop combinations; add the three missing rows and diagnostic assertions.
+- **LOW:** Restore the unrelated help-text deletion of “and commands.”
+- **Fix route:** Bounded loop 1 in the existing group lane; task remains in progress.
+
+### 2026-07-19T02:45:27Z — Execution re-review, candidate `b83fb52`
+
+- **Verdict:** SHIP
+- **Validation:** Supported five-file suite passed (`257 passed in 1.83s`); `git diff --check` passed; exact detached review tree was clean.
+- **Evidence:** All eight workload × synchronization × stop outcomes are covered; original help wording is restored; configuration resolution, project-only save, stop ordering/failure precedence, provider stop semantics, and identity/template exclusions satisfy the wish. No gaps remain.
+
 ---
 
 ## Files to Create/Modify
