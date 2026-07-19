@@ -2473,19 +2473,16 @@ def _resolved_git_path(
 
 
 def _reject_partial_clone(deps: GitDependencies, root: str) -> None:
-    for scope in ("--local", "--worktree"):
-        result = _git(deps, root, ("config", scope, "--null", "--list"))
-        for entry in result.stdout.split("\0"):
-            if not entry:
-                continue
-            key = entry.split("\n", 1)[0].split("=", 1)[0].lower()
-            if key == "extensions.partialclone" or (
-                key.startswith("remote.")
-                and key.endswith((".promisor", ".partialclonefilter"))
-            ):
-                raise GitWorkspaceError(
-                    "partial/promisor Git repositories are unsupported"
-                )
+    result = _git(deps, root, ("config", "--null", "--list"))
+    for entry in result.stdout.split("\0"):
+        if not entry:
+            continue
+        key = entry.split("\n", 1)[0].split("=", 1)[0].lower()
+        if key == "extensions.partialclone" or (
+            key.startswith("remote.")
+            and key.endswith((".promisor", ".partialclonefilter"))
+        ):
+            raise GitWorkspaceError("partial/promisor Git repositories are unsupported")
 
 
 def _read_seed_heads(

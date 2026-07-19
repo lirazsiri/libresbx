@@ -245,6 +245,8 @@ def test_linked_worktree_is_rejected(tmp_path):
     linked = tmp_path / "linked"
     _git(root, "worktree", "add", "-q", "-b", "linked", str(linked))
 
+    assert discover_repository(str(root)) is not None
+
     with pytest.raises(GitWorkspaceError, match="real directory"):
         discover_repository(str(linked))
 
