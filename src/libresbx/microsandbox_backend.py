@@ -1626,9 +1626,12 @@ class MicrosandboxSession:
         if self._verbose and not self.plan.template.copies:
             self._report(f"# environment template: {selector}")
         for instruction in self.plan.template.runs:
-            if self._verbose:
-                option = " --verbose" if instruction.verbose else ""
-                self._report(f"RUN{option} {instruction.command}")
+            option = " --verbose" if instruction.verbose else ""
+            message = f"RUN{option} {instruction.command}"
+            if instruction.verbose:
+                print(f"# {message}", file=sys.stderr, flush=True)
+            elif self._verbose:
+                self._report(message)
             try:
                 argv = self.plan.preparation_argv(self.executable, instruction)
                 run_options = {

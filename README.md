@@ -374,8 +374,8 @@ Everything after `RUN` is passed to `/bin/sh -c`. Commands run in order and
 must all succeed before the requested workload starts. Completed setup is
 reused when LibreSBX reconnects to the same sandbox.
 
-Add `--verbose` immediately after `RUN` to stream that instruction's output to
-host stderr while it runs:
+Add `--verbose` immediately after `RUN` to print the instruction and stream its
+output to host stderr while it runs:
 
 ```text
 RUN --verbose npm install --global some-package@latest
