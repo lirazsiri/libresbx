@@ -725,7 +725,7 @@ def main(
                 else route.argv[0]
             )
             lifecycle_hooks = None
-            if provider_command in {"sync", "exec", "stop", "rm"}:
+            if provider_command in {"git-fetch", "exec", "stop", "rm"}:
                 try:
                     state_layout = StateLayout.from_environment(runtime_environment)
                 except GitWorkspaceError as error:

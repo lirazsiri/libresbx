@@ -244,7 +244,7 @@ def test_sync_temporarily_starts_stopped_isolated_sandbox_and_prints_exact_git_c
     )
 
     result = main(
-        ["sync", "box"],
+        ["git-fetch", "box"],
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(run),
     )
@@ -261,6 +261,101 @@ def test_sync_temporarily_starts_stopped_isolated_sandbox_and_prints_exact_git_c
     assert f"git --git-dir={landing} branch -r" in output
     assert f"sbx-{state.manifest.session_id}/topic" in output
     assert f"git -C '{state.manifest.source_root}' fetch {landing}" in output
+
+
+def test_git_fetch_without_selector_fetches_unique_current_directory_match(
+    tmp_path, monkeypatch
+):
+    project = tmp_path / "project"
+    project.mkdir()
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    state, document, _landing = _isolated_runtime(tmp_path)
+    document["active_config"]["labels"][HOST_CWD_LABEL] = str(project)
+    calls = []
+    synchronized = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
+        if argv[1] == "inspect":
+            stdout = json.dumps(document)
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.chdir(project)
+    monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation",
+        lambda *args: synchronized.append(args) or SyncResult(False, (), None, False),
+    )
+
+    result = main(
+        ["git-fetch"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    )
+
+    assert result == 0
+    assert synchronized
+    assert calls[:3] == [
+        (str(home / ".local" / "bin" / "msb"), "list", "--format", "json"),
+        (
+            str(home / ".local" / "bin" / "msb"),
+            "inspect",
+            "--format",
+            "json",
+            "box",
+        ),
+        (
+            str(home / ".local" / "bin" / "msb"),
+            "inspect",
+            "--format",
+            "json",
+            "box",
+        ),
+    ]
+
+
+def test_git_fetch_without_selector_rejects_ambiguous_current_directory(
+    tmp_path, monkeypatch, capsys
+):
+    project = tmp_path / "project"
+    project.mkdir()
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": "one"}, {"name": "two"}])
+        else:
+            stdout = json.dumps(
+                {
+                    "active_config": {
+                        "labels": {
+                            "sbx.managed": "true",
+                            "sbx.host-cwd": str(project),
+                        }
+                    }
+                }
+            )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.chdir(project)
+    result = main(
+        ["git-fetch"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    )
+
+    assert result == 1
+    error = capsys.readouterr().err
+    assert "Selector '.' matches 2 sandboxes" in error
+    assert "use a more specific selector" in error
+    assert all(call[1] != "start" for call in calls)
 
 
 def test_successful_sync_reports_landing_before_stopped_state_restore_failure(
@@ -292,7 +387,7 @@ def test_successful_sync_reports_landing_before_stopped_state_restore_failure(
     )
 
     result = main(
-        ["sync", "box"],
+        ["git-fetch", "box"],
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(run),
     )
@@ -331,7 +426,7 @@ def test_sync_and_restore_failures_preserve_both_diagnostics_and_running_state(
     )
 
     result = main(
-        ["sync", "box"],
+        ["git-fetch", "box"],
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(run),
     )
@@ -583,7 +678,7 @@ def test_isolated_cwd_binding_fails_closed_for_name_and_directory_selectors(
 
     selector = "box" if selector_kind == "name" else str(root)
     result = main(
-        ["sync", selector],
+        ["git-fetch", selector],
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(run),
     )

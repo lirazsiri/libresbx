@@ -77,7 +77,7 @@ reference.
 
 ## Command model
 
-LibreSBX has a small set of explicit commands: `run`, `ls`, `exec`, `sync`,
+LibreSBX has a small set of explicit commands: `run`, `ls`, `exec`, `git-fetch`,
 `stop`, `rm`, `cp`, `version`, `diagnose` (alias: `doctor`), and `help`.
 
 If the first word is not one of those commands, LibreSBX treats the whole line
@@ -125,7 +125,7 @@ Instead, it keeps the result separate and prints the Git commands needed to
 review or import it. You can request this at any time with:
 
 ```bash
-sbx sync SELECTOR
+sbx git-fetch [SELECTOR]
 ```
 
 If LibreSBX cannot return the branches safely, it refuses to stop or remove the
@@ -135,7 +135,7 @@ The snapshot does not automatically pick up later host changes. To refresh it,
 return any guest work, remove the sandbox, and relaunch:
 
 ```bash
-sbx sync SELECTOR
+sbx git-fetch [SELECTOR]
 sbx rm SELECTOR
 # launch again from the host worktree
 ```
@@ -392,7 +392,7 @@ requiring Docker:
 | `sbx run ...` | Run a named template or arbitrary command |
 | `sbx ls [SELECTOR]` | List sandboxes, optionally filtered |
 | `sbx exec ...` | Execute a command in a sandbox |
-| `sbx sync SELECTOR` | Save changed branches from an isolated workspace |
+| `sbx git-fetch [SELECTOR]` | Fetch changed branches from an isolated workspace |
 | `sbx stop SELECTOR` | Stop selected sandboxes |
 | `sbx rm [--force] SELECTOR` | Remove selected sandboxes |
 | `sbx cp ...` | Copy between the host and a sandbox |
@@ -406,14 +406,15 @@ sbx run codex ./project -- --model gpt-5
 sbx run -- python3 -m pytest -q
 sbx ls --json
 sbx exec -it -e TERM -w /workspace devbox -- bash
-sbx sync devbox
+sbx git-fetch devbox
 sbx stop devbox
 sbx rm --force devbox
 sbx cp ./report.txt devbox:/workspace/report.txt
 ```
 
-For `ls`, `sync`, `stop`, and `rm`, a selector is either a name fragment or an existing
-directory. A directory selects sandboxes launched from that directory. `rm`
+For `ls`, `git-fetch`, `stop`, and `rm`, a selector is either a name fragment or
+an existing directory. A directory selects sandboxes launched from that
+directory. `git-fetch` defaults to `.` and requires exactly one match. `rm`
 rejects selectors with multiple matches unless `--force` is supplied.
 
 For `run`, write a relative workspace as `./project`, not `project`. Arguments

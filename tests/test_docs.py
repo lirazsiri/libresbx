@@ -136,7 +136,7 @@ def test_compatibility_contract_is_discoverable_without_bloating_top_level_help(
         "run",
         "ls",
         "exec",
-        "sync",
+        "git-fetch",
         "stop",
         "rm",
         "cp",
@@ -225,12 +225,13 @@ def test_public_docs_explain_the_isolated_git_user_contract():
     root = Path(__file__).parents[1]
     readme = " ".join((root / "README.md").read_text().split())
     manual = " ".join((root / "sbx.1").read_text().split())
-    sync_help = " ".join(compatibility_help_text("sync").split())
+    fetch_help = " ".join(compatibility_help_text("git-fetch").split())
 
-    assert "sbx sync SELECTOR" in sync_help
-    assert "Results are kept separate" in sync_help
-    assert "original repository is unchanged" in sync_help
-    assert "review or import" in sync_help
+    assert "sbx git-fetch [SELECTOR]" in fetch_help
+    assert "defaults to the current directory" in fetch_help
+    assert "result is kept separate" in fetch_help
+    assert "original repository and sandbox are unchanged" in fetch_help
+    assert "Exactly one sandbox must match" in fetch_help
     for document in (readme, manual):
         for phrase in (
             "own writable snapshot",
@@ -241,7 +242,7 @@ def test_public_docs_explain_the_isolated_git_user_contract():
             if document is readme
             else "\\--no\\-git\\-isolation",
             "live-mount",
-            "sbx sync SELECTOR",
+            "sbx git-fetch [SELECTOR]",
             "never updates the host repository automatically",
             "does not automatically" if document is readme else "does not automatically receive",
             "refuses to stop or remove",

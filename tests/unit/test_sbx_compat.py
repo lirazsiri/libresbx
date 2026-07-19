@@ -84,7 +84,8 @@ def test_invalid_new_run_forms_fail_locally(argv):
         (["ls"], ("list",)),
         (["ls", "--json", "-q"], ("list", "--format", "json", "--quiet")),
         (["stop", "box"], ("stop",)),
-        (["sync", "box"], ("sync",)),
+        (["git-fetch", "box"], ("git-fetch",)),
+        (["git-fetch"], ("git-fetch",)),
         (["rm", "box", "--force"], ("rm", "--force")),
         (["cp", "local", "box:/tmp/x"], ("copy", "local", "box:/tmp/x")),
         (["cp", "box:/tmp/x", "local"], ("copy", "box:/tmp/x", "local")),
@@ -107,7 +108,8 @@ def test_direct_provider_argv(argv, provider):
     [
         (["ls", "project"], "project", False),
         (["stop", "./project"], "./project", False),
-        (["sync", "./project"], "./project", False),
+        (["git-fetch", "./project"], "./project", False),
+        (["git-fetch"], ".", False),
         (["rm", "project"], "project", False),
         (["rm", "--force", "project"], "project", True),
     ],
@@ -179,9 +181,8 @@ def test_exec_options_preserve_order_and_resolve_host_environment():
         ["exec", "--detach", "box", "cmd"],
         ["exec", "--env", "MISSING", "box", "cmd"],
         ["stop"],
-        ["sync"],
-        ["sync", "one", "two"],
-        ["sync", "--all"],
+        ["git-fetch", "one", "two"],
+        ["git-fetch", "--all"],
         ["stop", "--all"],
         ["rm", "one", "two"],
         ["rm", "--all", "--force"],
@@ -349,6 +350,12 @@ def test_doctor_help_resolves_to_diagnose():
     assert classify(["help", "doctor"]) == classify(["help", "diagnose"])
 
 
+def test_sync_is_a_hidden_compatibility_alias_for_git_fetch():
+    assert classify(["sync"]) == classify(["git-fetch"])
+    assert classify(["sync", "box"]) == classify(["git-fetch", "box"])
+    assert classify(["help", "sync"]) == classify(["help", "git-fetch"])
+
+
 def test_help_is_command_oriented_without_implementation_details():
     top_level = help_text(None)
     assert top_level.startswith("Commands:\n")
@@ -365,7 +372,7 @@ def test_help_is_command_oriented_without_implementation_details():
         "run",
         "ls",
         "exec",
-        "sync",
+        "git-fetch",
         "stop",
         "rm",
         "cp",

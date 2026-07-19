@@ -50,9 +50,9 @@ Execute a command in a sandbox. Supports interactive input, a terminal,
 environment values, a working directory, and a user. See
 .BR "sbx help exec" .
 .TP
-.B sync
-Save changed branches from a managed isolated workspace without changing the
-host repository.
+.B git-fetch
+Fetch changed branches from a managed isolated workspace without changing the
+host repository or sandbox.
 .TP
 .B stop
 Stop one or more sandboxes.
@@ -90,7 +90,7 @@ If the first word is not
 .BR run ,
 .BR ls ,
 .BR exec ,
-.BR sync ,
+.BR git-fetch ,
 .BR stop ,
 .BR rm ,
 .BR cp ,
@@ -120,7 +120,7 @@ sbx ls [\--json] [\-q|\--quiet] [SELECTOR]
 sbx exec [\-i|\--interactive] [\-t|\--tty] [\-e ENV|\--env ENV]
          [\-w DIR|\--workdir DIR] [\-u USER|\--user USER]
          NAME [\--] COMMAND [ARG...]
-sbx sync SELECTOR
+sbx git-fetch [SELECTOR]
 sbx stop SELECTOR
 sbx rm [\-f|\--force] SELECTOR
 sbx cp LOCAL NAME:/absolute/path
@@ -132,12 +132,13 @@ sbx doctor
 .PP
 For
 .BR ls ,
-.BR sync ,
+.BR git-fetch ,
 .BR stop ,
 and
 .BR rm ,
 a selector is either a sandbox name fragment or an existing directory. A
-directory selects sandboxes launched from that directory. Removal rejects a
+directory selects sandboxes launched from that directory. Git fetch defaults
+to the current directory and requires exactly one match. Removal rejects a
 selector with multiple matches unless
 .B \--force
 is supplied.
@@ -547,7 +548,7 @@ automatically. The CLI prints the Git commands needed to review or import the
 result. To return branches at any time, run:
 .PP
 .nf
-sbx sync SELECTOR
+sbx git-fetch [SELECTOR]
 .fi
 .PP
 If LibreSBX cannot return the branches safely, it refuses to stop or remove the
@@ -556,7 +557,7 @@ sandbox so the work is not silently discarded.
 The snapshot does not automatically receive later host changes. To refresh it:
 .PP
 .nf
-sbx sync SELECTOR
+sbx git-fetch [SELECTOR]
 sbx rm SELECTOR
 # launch again from the host worktree
 .fi
@@ -610,7 +611,7 @@ sbx \--verbose dev
 sbx run codex ./project \-- \--model gpt-5
 sbx ls \--json
 sbx exec \-it devbox \-- bash
-sbx sync devbox
+sbx git-fetch devbox
 sbx stop devbox
 sbx rm \--force devbox
 sbx cp ./report.txt devbox:/workspace/report.txt
