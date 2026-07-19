@@ -147,8 +147,9 @@ Short flags -it and -ti may be combined.
 """,
     "sync": """Usage: sbx sync SELECTOR
 
-Return the current changed branch set from a managed isolated Git sandbox into
-its isolated host landing repository. No original-repository ref is changed.
+Save changed branches from a managed isolated workspace. Results are kept
+separate, the original repository is unchanged, and the command prints how to
+review or import them.
 """,
     "stop": """Usage: sbx stop SELECTOR
 

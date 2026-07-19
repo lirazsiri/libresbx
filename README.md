@@ -53,7 +53,7 @@ a sandbox. Later commands in that project reuse the saved options; explicit
 command-line options still take precedence.
 
 The guest workspace is writable. For a supported Git worktree it is an
-isolated creation snapshot. `--no-git-isolation` instead live-mounts the host
+isolated copy. `--no-git-isolation` instead live-mounts the host
 Git worktree, so guest changes directly affect the host. Non-Git directories
 also use a live host mount. Network access is allowed unless `--no-net` is set.
 
@@ -103,92 +103,49 @@ remains available until you remove it. With those settings unchanged, changing
 an ordinary command or its arguments reuses the existing sandbox, so repeated
 commands keep installed tools and other sandbox state.
 
-A reused isolated Git workspace remains the snapshot taken when that sandbox
-was created, even if the host checkout advances. Run `sbx sync SELECTOR`,
-remove it with managed `sbx rm SELECTOR`, and relaunch to take a fresh snapshot.
-The new sandbox receives a new Git landing session and cannot overwrite an
-older retained landing.
+By default, a reusable sandbox keeps running after the command exits. Pass
+`--autostop`, or save `autostop`, to stop it after each command without removing
+its state.
 
 ## Isolated Git workspace
 
-KVM launches default to an isolated workspace for complete, ordinary, non-bare Git
-worktrees whose `.git` is a real directory inside the worktree. Version 1 does
-not support linked worktrees, shallow or partial/promisor repositories,
-submodules/gitlinks, alternates or external object directories, bare launch
-roots, or external common directories. Ambiguous or unsupported Git-shaped
-directories fail closed in isolated mode. `--no-git-isolation` first recognizes
-only a non-bare worktree root and therefore remains available for recognizable
-linked, shallow, partial/promisor, gitlink, alternate, or external-metadata
-worktrees after you review why isolated copying is unsupported. Genuinely broken
-or ambiguous Git discovery still fails closed.
+When you launch from a supported Git worktree, LibreSBX gives the sandbox its
+own writable snapshot. Work normally inside it: edit files, create branches,
+and commit. Those changes do not modify the host checkout. Review returned
+commits before importing them, just as you would review any untrusted change.
 
-The initial copy includes tracked, dirty, untracked, and ignored files beneath
-the repository root. It can therefore copy source-root secrets into the guest.
-The guest cannot write the original worktree or its `.git`, but any explicitly
-supplied `--bind` remains a live writable host path.
+The snapshot includes everything under the repository directory, including
+untracked and ignored files. Do not keep secrets there if the sandbox should
+not receive them. Paths supplied with `--bind` are separate live host mounts
+and remain directly writable.
 
-After managed `run` and `exec`, LibreSBX asks the guest's `git-upload-pack` for
-its current branches. It imports only the current branch set that differs from
-the creation seed into a separate bare host landing. It never changes the
-original repository automatically. Synchronization also runs before managed
-`stop` and `rm`; a failed sync refuses either destructive action. Use the
-explicit form at any time:
+LibreSBX returns changed branches after managed `run` and `exec`, and before
+managed `stop` and `rm`. It never updates the host repository automatically.
+Instead, it keeps the result separate and prints the Git commands needed to
+review or import it. You can request this at any time with:
 
 ```bash
 sbx sync SELECTOR
 ```
 
-If a stopped sandbox is synchronized, LibreSBX starts it temporarily and
-restores the stopped state. A successful managed removal deletes active isolated
-seed and temporary state but retains a non-empty landing. Native `msb stop` and
-`msb rm` bypass these safeguards and are expert escape hatches.
-Managed lifecycle commands refuse legacy sandboxes that have no explicit
-workspace-mode label; use native `msb` only as a deliberate bypass, or remove
-and relaunch the sandbox under the current LibreSBX.
+If LibreSBX cannot return the branches safely, it refuses to stop or remove the
+sandbox so the work is not silently discarded.
 
-The command prints the actual landing path and exact commands. Landing refs are
-not visible in the original repository's `git branch -r` until explicitly
-fetched. The ordinary Git workflow is:
+The snapshot does not automatically pick up later host changes. To refresh it,
+return any guest work, remove the sandbox, and relaunch:
 
 ```bash
-git --git-dir=/actual/landing.git branch -r
-git --git-dir=/actual/landing.git log sbx-SESSION/BRANCH
-git -C /original/repository fetch /actual/landing.git \
-  refs/remotes/sbx-SESSION/BRANCH:refs/remotes/sbx-SESSION/BRANCH
+sbx sync SELECTOR
+sbx rm SELECTOR
+# launch again from the host worktree
 ```
 
-Active state lives below
-`${XDG_STATE_HOME:-$HOME/.local/state}/libresbx/sandboxes/`; retained landings
-live below the adjacent `landings/` directory. Synchronization has fixed
-internal limits for ref advertisements, protocol/stderr bytes, time, process
-resources, and staging/landing disk use. They are intentionally not a public
-configuration surface in version 1. The first changed result may transfer the
-branch's full reachable history; unchanged seed-equivalent branches transfer no
-pack.
-
-`--no-git-isolation` is invocation-only, affects sandbox identity, and cannot be
-combined with `--save`. It live-mounts the host Git worktree, allowing guest
-changes to modify it directly. Non-Git launches also remain live for
-compatibility.
-By default, a reusable KVM sandbox keeps running after the session exits. Set
-`autostop` globally or per project, or pass `--autostop`, to stop (but not
-remove) it after the workload and any isolated-workspace synchronization. This
-lifecycle preference does not change sandbox identity.
-Both live modes mask an entry from this denylist read-only only when that host
-path already exists with the expected file or directory type:
-
-- files: `.mcp.json`, `.git/config`, `.git/config.worktree`
-- directories: `.git/hooks`, `.codex`, `.claude`, `.cursor`, `.warp`, `.vscode`
-
-These masks are defense in depth, not a security boundary. Absent denylist paths
-are skipped without creating host placeholders and are not protected: guest code
-may create them through the live mount. The warning lists every skipped path, and
-`--dry-run` distinguishes active `mask` entries from `mask-skipped absent`
-entries. Unlisted files such as shell startup files, build/task configuration,
-tool-version files, generated binaries, and future host-consumed project
-configuration remain writable. An existing destination or ancestor symlink, a
-wrong-typed existing target, or a runtime mount that does not exactly realize an
-active read-only mask blocks launch; dry-run reports that as `launch-blocked`.
+If LibreSBX cannot isolate a repository, it refuses to launch and explains why.
+Use `--no-git-isolation` only when you accept direct host writes: it live-mounts
+the host worktree, so sandbox changes affect it immediately. The option applies
+to one invocation and cannot be saved. Non-Git directories are also live
+mounted. In either live mode, treat the whole workspace as writable; any
+best-effort protection of known configuration files is not a security boundary.
 
 ## Configuration
 
@@ -435,7 +392,7 @@ requiring Docker:
 | `sbx run ...` | Run a named template or arbitrary command |
 | `sbx ls [SELECTOR]` | List sandboxes, optionally filtered |
 | `sbx exec ...` | Execute a command in a sandbox |
-| `sbx sync SELECTOR` | Return changed isolated Git branches to a landing repository |
+| `sbx sync SELECTOR` | Save changed branches from an isolated workspace |
 | `sbx stop SELECTOR` | Stop selected sandboxes |
 | `sbx rm [--force] SELECTOR` | Remove selected sandboxes |
 | `sbx cp ...` | Copy between the host and a sandbox |
@@ -468,11 +425,9 @@ state or services are not emulated.
 
 ## Files, credentials, and persistence
 
-Supported Git worktrees are isolated creation snapshots as described above.
+Supported Git worktrees use isolated copies as described above.
 Non-Git workspaces, explicit `--no-git-isolation`, and every `--bind` path are
-live writable host mounts. Sandbox code can modify any
-unmasked project file through a live mount, including creating a denylist path
-that was absent and explicitly reported as skipped at launch.
+live writable host mounts. Sandbox code can modify host files through them.
 
 In Microsandbox mode, `--ro-bind` and template `COPY` create private copies.
 Changes to those copies do not reach the source, but the copies persist in the
@@ -483,8 +438,8 @@ provided, LibreSBX may mount the agent's existing login file so subscription
 authentication continues to work. Code inside that agent sandbox can read and
 modify the mounted credential. Revoke it after a suspected compromise.
 
-Managed removal retains a non-empty isolated Git landing but discards active
-guest and seed state. It cannot undo writes already made through live mounts.
+Managed removal keeps returned Git branches but discards sandbox state. It
+cannot undo writes already made through live mounts.
 
 ## Development
 

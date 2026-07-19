@@ -221,49 +221,47 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
         assert phrase.casefold() in manual.casefold(), phrase
 
 
-def test_public_docs_define_isolated_git_return_and_live_mask_boundaries():
+def test_public_docs_explain_the_isolated_git_user_contract():
     root = Path(__file__).parents[1]
     readme = " ".join((root / "README.md").read_text().split())
     manual = " ".join((root / "sbx.1").read_text().split())
     sync_help = " ".join(compatibility_help_text("sync").split())
 
     assert "sbx sync SELECTOR" in sync_help
-    assert "No original-repository ref is changed" in sync_help
+    assert "Results are kept separate" in sync_help
+    assert "original repository is unchanged" in sync_help
+    assert "review or import" in sync_help
     for document in (readme, manual):
         for phrase in (
-            "isolated creation snapshot",
+            "own writable snapshot",
+            "modify the host checkout",
+            "Review returned commits",
+            "untracked and ignored files",
             "--no-git-isolation"
             if document is readme
             else "\\--no\\-git\\-isolation",
             "live-mount",
-            "linked worktrees",
-            "partial/promisor",
-            "submodules",
             "sbx sync SELECTOR",
-            "Native `msb stop`" if document is readme else "msb stop",
-            "landing refs",
-            "first changed result may transfer",
-            ".mcp.json",
-            ".git/config.worktree",
-            ".git/hooks",
-            ".codex",
-            ".claude",
-            ".cursor",
-            ".warp",
-            ".vscode",
-            "defense in depth",
-            "mask-skipped absent",
-            "not protected",
-            "recognizable",
-            "launch-blocked" if document is readme else "blocks launch",
+            "never updates the host repository automatically",
+            "does not automatically" if document is readme else "does not automatically receive",
+            "refuses to stop or remove",
+            "refuses to launch and explains why",
+            "cannot be saved",
+            "not a security boundary",
         ):
             assert phrase.casefold() in document.casefold(), phrase
 
     assert "--live-workspace" not in readme
     assert "live\\-workspace" not in manual
-
-    assert "invocation-only" in readme
-    assert "cannot be combined" in manual
+    for hidden_detail in (
+        "git-upload-pack",
+        "disposable staging",
+        "refs/remotes/sbx-",
+        "XDG_STATE_HOME",
+        "mask-skipped absent",
+    ):
+        assert hidden_detail.casefold() not in readme.casefold()
+        assert hidden_detail.casefold() not in manual.casefold()
 
 
 def test_template_option_and_directive_do_not_drift_between_public_surfaces():
