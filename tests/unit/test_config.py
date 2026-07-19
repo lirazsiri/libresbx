@@ -109,6 +109,22 @@ def test_load_merges_global_and_project_config(tmp_path):
     assert document.binds == (str(project / "data"),)
 
 
+def test_autostop_is_monotonic_across_global_and_project_config(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    store = store_for(project, tmp_path)
+    Path(store.global_path).parent.mkdir(parents=True)
+    Path(store.global_path).write_text("autostop\n")
+    Path(store.path).parent.mkdir(parents=True)
+    Path(store.path).write_text("cpus 2\n")
+
+    assert store.load().autostop is True
+
+    Path(store.global_path).write_text("")
+    Path(store.path).write_text("autostop\nautostop\n")
+    assert store.load().autostop is True
+
+
 def test_loads_kvm_backend_resources_and_environment(tmp_path):
     store = store_for(tmp_path, tmp_path)
     Path(store.path).parent.mkdir(parents=True)
@@ -217,6 +233,19 @@ def test_amend_replaces_backend_resources_and_matching_environment(tmp_path):
     assert path.read_text() == (
         "env KEEP=yes\nkvm\ncpus 4\nmemory 8G\nenv MODE=new\n"
     )
+
+
+def test_amend_autostop_is_idempotent_and_project_only(tmp_path):
+    store = store_for(tmp_path, tmp_path)
+    global_path = Path(store.global_path)
+    global_path.parent.mkdir(parents=True)
+    global_path.write_text("# global\n")
+
+    store.amend(ConfigAmendment(autostop=True))
+    store.amend(ConfigAmendment(autostop=True))
+
+    assert global_path.read_text() == "# global\n"
+    assert Path(store.path).read_text() == "autostop\n"
 
 
 def test_amend_preserves_unmentioned_template_and_replaces_without_duplicates(

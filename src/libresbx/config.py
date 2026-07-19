@@ -14,7 +14,7 @@ CONFIG_FILE = "config"
 CONFIG_DIR = "libresbx"
 PROJECTS_DIR = "projects"
 TEMPLATE_FILE = "template"
-BOOLEAN_DIRECTIVES = frozenset({"no-net", "ptrace"})
+BOOLEAN_DIRECTIVES = frozenset({"no-net", "ptrace", "autostop"})
 PATH_DIRECTIVES = frozenset({"bind", "ro-bind"})
 BACKEND_DIRECTIVES = frozenset({"kvm", "bwrap"})
 SCALAR_DIRECTIVES = frozenset({"cpus", "memory"})
@@ -58,6 +58,7 @@ class ConfigDocument:
     memory: str | None = None
     environment: tuple[tuple[str, str], ...] = ()
     template: str | None = None
+    autostop: bool = False
 
 
 @dataclass(frozen=True)
@@ -73,6 +74,7 @@ class ConfigAmendment:
     memory: str | None = None
     environment: tuple[tuple[str, str], ...] = ()
     template: str | None = None
+    autostop: bool | None = None
 
 
 class ConfigStore:
@@ -159,6 +161,7 @@ class ConfigStore:
         memory: str | None = None
         environment: list[tuple[str, str]] = []
         template: str | None = None
+        autostop = None
         with open(path) as config_file:
             for lineno, line in enumerate(config_file, 1):
                 directive, value = _line_directive(line)
@@ -173,8 +176,10 @@ class ConfigStore:
                         )
                     if directive == "no-net":
                         net = False
-                    else:
+                    elif directive == "ptrace":
                         ptrace = True
+                    else:
+                        autostop = True
                     continue
                 if directive in BACKEND_DIRECTIVES:
                     if value is not None:
@@ -258,6 +263,7 @@ class ConfigStore:
             memory,
             tuple(environment),
             template,
+            False if autostop is None else autostop,
         )
 
     def amend(self, amendment: ConfigAmendment) -> str:
@@ -302,6 +308,8 @@ class ConfigStore:
             kept_lines.append("no-net")
         if amendment.ptrace is True and "ptrace" not in seen_booleans:
             kept_lines.append("ptrace")
+        if amendment.autostop is True and "autostop" not in seen_booleans:
+            kept_lines.append("autostop")
 
         if amendment.backend is not None:
             kept_lines.append(amendment.backend)
@@ -358,6 +366,7 @@ def _merge_documents(base: ConfigDocument, override: ConfigDocument) -> ConfigDo
         memory=override.memory if override.memory is not None else base.memory,
         environment=(*base.environment, *override.environment),
         template=override.template if override.template is not None else base.template,
+        autostop=base.autostop or override.autostop,
     )
 
 

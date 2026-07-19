@@ -99,6 +99,7 @@ class TestUsage:
         assert "Options" in r.stdout
         assert "Examples" in r.stdout
         assert "--template SELECTOR" in r.stdout
+        assert "--autostop" in r.stdout
         assert "Commands:" in r.stdout
         assert "sbx help COMMAND" in r.stdout
         assert "See 'man sbx' or README.md" in r.stdout
@@ -151,6 +152,13 @@ class TestUsage:
         assert separate.template == "dev environment"
         assert equals.template == "ci environment"
         assert command == ("command",)
+
+    def test_autostop_is_a_one_way_boolean_option(self):
+        options, command = parse_args(["--autostop", "true"])
+        assert options.autostop is True
+        assert command == ("true",)
+        with pytest.raises(InfrastructureFailure, match="Unknown option"):
+            parse_args(["--no-autostop", "true"])
 
     @pytest.mark.parametrize(
         "selector",
@@ -655,6 +663,18 @@ class TestUsage:
             "cpus 3\nmemory 2G\nenv MODE=test\n"
         )
 
+    def test_autostop_save_writes_only_project_config(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        home = tmp_path / "home"
+        store = ConfigStore(str(tmp_path), home=str(home))
+        global_path = Path(store.global_path)
+        global_path.parent.mkdir(parents=True)
+        global_path.write_text("# global\n")
+
+        assert main(["--autostop", "--save"], environment={"HOME": str(home)}) == 0
+        assert global_path.read_text() == "# global\n"
+        assert Path(store.path).read_text() == "autostop\n"
+
     def test_kvm_config_resources_apply_without_mounting_config_in_dry_run(
         self, tmp_path, monkeypatch, capsys
     ):
@@ -686,6 +706,32 @@ class TestUsage:
         assert str(config) not in rendered
         assert "MODE=<redacted>" in rendered
         assert "MODE=config" not in rendered
+
+    def test_autostop_does_not_change_dry_run_identity_or_create_argv(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        home = tmp_path / "home"
+        binary = home / ".local" / "bin" / "msb"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("fixture")
+        binary.chmod(0o755)
+        monkeypatch.chdir(tmp_path)
+
+        assert main(
+            ["--dry-run", "echo", "hello"], environment={"HOME": str(home)}
+        ) == 0
+        without_autostop = capsys.readouterr()
+        store = ConfigStore(str(tmp_path), home=str(home))
+        Path(store.path).parent.mkdir(parents=True)
+        Path(store.path).write_text("autostop\n")
+
+        assert main(
+            ["--dry-run", "echo", "hello"], environment={"HOME": str(home)}
+        ) == 0
+        with_autostop = capsys.readouterr()
+
+        assert with_autostop.out == without_autostop.out
+        assert with_autostop.err == without_autostop.err
 
     def test_template_resolution_uses_injected_home_and_xdg_not_ambient(
         self, tmp_path, monkeypatch, capsys

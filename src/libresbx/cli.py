@@ -80,8 +80,7 @@ HELP_TEXT = """\
 Usage: sbx [OPTIONS] COMMAND [ARG...]
        libresbx [OPTIONS] COMMAND [ARG...]
 
-Run coding agents and commands in Microsandbox microVMs, or use bubblewrap
-with --no-kvm.
+Run coding agents in Microsandbox microVMs, or use bubblewrap with --no-kvm.
 The project directory is writable; network is allowed unless --no-net is set.
 
 """ + TOP_LEVEL_HELP + """
@@ -93,6 +92,7 @@ Options:
   --ro-bind PATH        Bind or copy PATH read-only
   --cpus COUNT          Set virtual CPUs
   --memory SIZE         Set memory
+  --autostop            Stop the Microsandbox after each session
   --live-workspace      Keep a live writable workspace (unsafe)
   --env NAME=VALUE      Forward an environment variable
   --template SELECTOR   Apply an environment template
@@ -130,6 +130,7 @@ class ParsedOptions:
     template: str | None = None
     verbose: bool = False
     live_workspace: bool = False
+    autostop: bool = False
 
 
 class _HelpRequested(Exception):
@@ -158,6 +159,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
     template: str | None = None
     verbose = False
     live_workspace = False
+    autostop = False
     rest = list(argv)
 
     while rest and (rest[0].startswith("--") or rest[0] in {"-h", "-v"}):
@@ -198,6 +200,8 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             dry_run = True
         elif argument == "--live-workspace":
             live_workspace = True
+        elif argument == "--autostop":
+            autostop = True
         elif argument.startswith("--cpus="):
             cpus = argument.split("=", 1)[1]
         elif argument == "--cpus":
@@ -240,6 +244,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             template=template,
             verbose=verbose,
             live_workspace=live_workspace,
+            autostop=autostop,
         ),
         tuple(rest),
     )
@@ -508,6 +513,7 @@ def _run_microsandbox(
         outcome = session.execute()
     finally:
         session.close()
+    sync_failure: InfrastructureFailure | None = None
     if active_state:
         private = _PrivateLifecycle(
             active_state[0],
@@ -521,13 +527,34 @@ def _run_microsandbox(
             sync_result = _synchronize_private(private)
             _report_sync(plan.sandbox_name, private, sync_result)
         except InfrastructureFailure as error:
-            if _outcome_succeeded(outcome):
-                raise
-            print(
-                f"Git synchronization also failed after workload failure: "
-                f"{error.message}",
-                file=sys.stderr,
-            )
+            sync_failure = error
+            if not _outcome_succeeded(outcome):
+                print(
+                    f"Git synchronization also failed after workload failure: "
+                    f"{error.message}",
+                    file=sys.stderr,
+                )
+    if options.autostop or document.autostop:
+        try:
+            session.stop()
+        except InfrastructureFailure as error:
+            context = [error.message]
+            if not _outcome_succeeded(outcome):
+                workload_status = (
+                    f"signal {outcome.signal}"
+                    if outcome.signal is not None
+                    else f"status {outcome.exit_code}"
+                )
+                context.append(f"Workload exited with {workload_status}.")
+            if sync_failure is not None:
+                context.append(
+                    f"Git synchronization also failed: {sync_failure.message}"
+                )
+            raise InfrastructureFailure(
+                "\n".join(context), stream=OutputStream.STDERR
+            ) from error
+    if sync_failure is not None and _outcome_succeeded(outcome):
+        raise sync_failure
     policy_notices = (
         (f"\n# {workspace_policy.warning}\n",)
         if workspace_policy.warning
@@ -888,6 +915,7 @@ def main(
                     memory=options.memory,
                     environment=options.environment,
                     template=options.template,
+                    autostop=True if options.autostop else None,
                 )
             )
             print(f"Wrote {path}")

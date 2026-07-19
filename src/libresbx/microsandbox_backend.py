@@ -1437,6 +1437,14 @@ class MicrosandboxSession:
     def close(self) -> None:
         """Persistent Microsandbox state intentionally outlives this invocation."""
 
+    def stop(self) -> None:
+        """Stop the persistent VM without removing its reusable state."""
+
+        self._checked(
+            (self.executable, "stop", "--quiet", self.plan.sandbox_name),
+            "stop sandbox after session",
+        )
+
     def _report(self, message: str) -> None:
         if self._progress is not None:
             self._progress(message)
