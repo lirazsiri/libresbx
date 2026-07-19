@@ -20,16 +20,24 @@ IMAGE = "ubuntu@sha256:" + "a" * 64
 OTHER_IMAGE = "ubuntu@sha256:" + "b" * 64
 
 
-def test_builtin_codex_template_updates_cli_to_latest():
+def test_builtin_agent_templates_update_clis_to_latest_with_verbose_output():
     codex = builtin_template("codex")
     claude = builtin_template("claude")
 
     assert codex is not None
     assert codex.runs == (
-        TemplateRun("npm install --global @openai/codex@latest", 1),
+        TemplateRun(
+            "npm install --global @openai/codex@latest", 1, verbose=True
+        ),
     )
     assert claude is not None
-    assert claude.runs == ()
+    assert claude.runs == (
+        TemplateRun(
+            "npm install --global @anthropic-ai/claude-code@latest",
+            1,
+            verbose=True,
+        ),
+    )
 
 
 def resolve(path, *, cwd=None, home=None, xdg_config_home=None):
@@ -514,6 +522,33 @@ def test_run_preserves_exact_shell_payload_and_source_lines(tmp_path):
     )
 
 
+def test_run_verbose_option_preserves_shell_payload_and_source_line(tmp_path):
+    template = write_template(
+        tmp_path / "verbose-run",
+        "RUN --verbose   npm install --global package # show progress  \n",
+    )
+
+    result = resolve(template)
+
+    assert result.runs == (
+        TemplateRun(
+            "npm install --global package # show progress  ",
+            1,
+            verbose=True,
+        ),
+    )
+
+
+def test_run_verbose_requires_shell_command(tmp_path):
+    template = write_template(tmp_path / "verbose-run", "RUN --verbose\n")
+
+    with pytest.raises(
+        InfrastructureFailure,
+        match="RUN --verbose requires a nonempty shell command",
+    ):
+        resolve(template)
+
+
 def test_run_rejects_nul_with_source_location(tmp_path):
     template = write_template(tmp_path / "nul-run", "# first\nRUN echo before\0after\n")
 
@@ -527,8 +562,10 @@ def test_run_semantic_digest_ignores_indentation_and_separator_only(tmp_path):
     first = write_template(tmp_path / "first-run", "RUN echo hello  \n")
     second = write_template(tmp_path / "second-run", "  RUN\t  echo hello  \n")
     changed = write_template(tmp_path / "changed-run", "RUN echo hello \n")
+    verbose = write_template(tmp_path / "verbose-run", "RUN --verbose echo hello  \n")
 
     assert resolve(first).digest == resolve(second).digest
+    assert resolve(first).digest == resolve(verbose).digest
     assert resolve(first).digest != resolve(changed).digest
 
 

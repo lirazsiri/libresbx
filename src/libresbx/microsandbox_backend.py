@@ -1616,16 +1616,20 @@ class MicrosandboxSession:
             self._report(f"# environment template: {selector}")
         for instruction in self.plan.template.runs:
             if self._verbose:
-                self._report(f"RUN {instruction.command}")
+                option = " --verbose" if instruction.verbose else ""
+                self._report(f"RUN{option} {instruction.command}")
             try:
                 argv = self.plan.preparation_argv(self.executable, instruction)
-                completed = self._run(
-                    argv,
-                    env=self._environment,
-                    check=False,
-                    capture_output=True,
-                    text=True,
-                )
+                run_options = {
+                    "env": self._environment,
+                    "check": False,
+                    "text": True,
+                }
+                if instruction.verbose:
+                    run_options.update(stdout=sys.stderr, stderr=sys.stderr)
+                else:
+                    run_options["capture_output"] = True
+                completed = self._run(argv, **run_options)
             except (OSError, ValueError) as error:
                 raise _failure(
                     f"Environment template {selector!r} instruction "
@@ -1947,7 +1951,14 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
             for item in plan.template.copies
         )
         template_lines.extend(
-            _dry_run_join(("RUN", item.command)) for item in plan.template.runs
+            _dry_run_join(
+                (
+                    "RUN",
+                    *(("--verbose",) if item.verbose else ()),
+                    item.command,
+                )
+            )
+            for item in plan.template.runs
         )
         template_lines.extend(
             _dry_run_join(("ENV", name, "<redacted>"))

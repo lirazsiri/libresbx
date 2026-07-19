@@ -56,6 +56,7 @@ class TemplateRun:
 
     command: str
     line: int
+    verbose: bool = False
 
 
 @dataclass(frozen=True)
@@ -188,11 +189,11 @@ def builtin_template(name: str) -> ResolvedTemplate | None:
     if image is None:
         return None
     entrypoint = BUILTIN_TEMPLATE_ENTRYPOINTS[name]
-    runs = (
-        (TemplateRun("npm install --global @openai/codex@latest", 1),)
-        if name == "codex"
-        else ()
-    )
+    package = {
+        "claude": "@anthropic-ai/claude-code@latest",
+        "codex": "@openai/codex@latest",
+    }[name]
+    runs = (TemplateRun(f"npm install --global {package}", 1, verbose=True),)
     digest = _template_digest(image, (), runs, ())
     return ResolvedTemplate(None, image, (), digest, runs, (), entrypoint)
 
@@ -317,9 +318,25 @@ def _parse_template(
                 payload = leading_stripped[4:].lstrip()
                 if not payload:
                     raise _failure(location, "RUN requires a nonempty shell command")
+                verbose = False
+                if payload == "--verbose":
+                    raise _failure(
+                        location,
+                        "RUN --verbose requires a nonempty shell command",
+                    )
+                if payload.startswith("--verbose") and len(payload) > 9:
+                    option_separator = payload[9]
+                    if option_separator.isspace():
+                        verbose = True
+                        payload = payload[10:].lstrip()
+                        if not payload:
+                            raise _failure(
+                                location,
+                                "RUN --verbose requires a nonempty shell command",
+                            )
                 if "\0" in payload:
                     raise _failure(location, "RUN command contains a NUL byte")
-                runs.append(TemplateRun(payload, line_number))
+                runs.append(TemplateRun(payload, line_number, verbose=verbose))
                 continue
         if leading_stripped.startswith("ENTRYPOINT") and (
             len(leading_stripped) == 10 or leading_stripped[10].isspace()

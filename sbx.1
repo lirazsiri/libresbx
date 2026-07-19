@@ -432,6 +432,7 @@ Template configuration files use a small subset of Dockerfile syntax:
 FROM image[:tag][@sha256:<64-hex-digit-digest>]
 COPY /absolute/host/path /absolute/guest/path
 RUN shell command
+RUN --verbose shell command
 ENV NAME=value
 ENTRYPOINT ["executable", "fixed-argument"]
 .fi
@@ -466,6 +467,16 @@ signs, inline
 characters, and trailing whitespace belong to the shell command. Every
 .B RUN
 must succeed.
+.TP
+.BI "RUN --verbose" " shell command"
+Run the command as above, but stream its output to host standard error while it
+runs. This per-instruction option does not require the command-line
+.B \--verbose
+option. Ordinary
+.B RUN
+output stays quiet on success and is included in the error when the instruction
+fails. Adding or removing the per-instruction option does not create a new
+sandbox because it changes feedback rather than guest state.
 .TP
 .BI ENV " NAME=value"
 Optional; repeatable. Set one environment value for every command run against

@@ -1,6 +1,7 @@
 """Pure and fake-process coverage for the Microsandbox adapter."""
 
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -1773,6 +1774,22 @@ def test_template_dry_run_shows_preparation_entrypoint_and_redacts_values(tmp_pa
     assert secret not in rendered
 
 
+def test_template_dry_run_renders_verbose_run_option(tmp_path):
+    instruction = TemplateRun("npm install package", 3, verbose=True)
+    plan = _plan(
+        tmp_path,
+        template=_template(tmp_path / "template", runs=(instruction,)),
+    )
+
+    rendered = format_dry_run(plan, "/usr/bin/msb")
+
+    assert "RUN --verbose 'npm install package'" in rendered
+    preparation = rendered.split("# prepare-if-needed 3\n", 1)[1].split(
+        "\n\n", 1
+    )[0]
+    assert preparation.endswith("-- /bin/sh -c 'npm install package'")
+
+
 def test_dry_run_uses_comment_labels_and_blank_lines_between_commands(tmp_path):
     plan = _plan(tmp_path, command=("codex",))
 
@@ -2116,6 +2133,36 @@ def test_new_guest_runs_template_in_order_and_executes(tmp_path):
         plan.preparation_argv("/usr/bin/msb", template.runs[1])
     )
     assert commands[-1] == plan.exec_argv("/usr/bin/msb")
+
+
+def test_verbose_template_run_streams_to_stderr_while_normal_run_is_captured(
+    tmp_path, monkeypatch
+):
+    quiet = TemplateRun("echo quiet", 2)
+    verbose = TemplateRun("echo visible", 3, verbose=True)
+    template = _template(tmp_path / "template", runs=(quiet, verbose))
+    plan = _plan(tmp_path, template=template, template_selector="dev")
+    runner = PreparationRunner(plan)
+    stream = io.StringIO()
+    monkeypatch.setattr("libresbx.microsandbox_backend.sys.stderr", stream)
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    session.execute()
+    calls = dict(runner.calls)
+    quiet_options = calls[plan.preparation_argv("/usr/bin/msb", quiet)]
+    verbose_options = calls[plan.preparation_argv("/usr/bin/msb", verbose)]
+
+    assert quiet_options["capture_output"] is True
+    assert "stdout" not in quiet_options
+    assert "stderr" not in quiet_options
+    assert "capture_output" not in verbose_options
+    assert verbose_options["stdout"] is stream
+    assert verbose_options["stderr"] is stream
 
 
 def test_new_guest_reports_template_copies_as_template_lines(tmp_path):

@@ -323,6 +323,7 @@ Template configuration files use a small subset of Dockerfile syntax:
 FROM image[:tag][@sha256:<64-hex-digit-digest>]
 COPY /absolute/host/path /absolute/guest/path
 RUN shell command
+RUN --verbose shell command
 ENV NAME=value
 ENTRYPOINT ["executable", "fixed-argument"]
 ```
@@ -372,6 +373,19 @@ RUN printf '%s\n' "setup complete"
 Everything after `RUN` is passed to `/bin/sh -c`. Commands run in order and
 must all succeed before the requested workload starts. Completed setup is
 reused when LibreSBX reconnects to the same sandbox.
+
+Add `--verbose` immediately after `RUN` to stream that instruction's output to
+host stderr while it runs:
+
+```text
+RUN --verbose npm install --global some-package@latest
+```
+
+Ordinary `RUN` output remains quiet on success and is included when the
+instruction fails. The per-instruction option is independent of the CLI's
+`--verbose` option, which announces preparation commands without exposing all
+of their output. Adding or removing `RUN --verbose` does not select a new
+sandbox because it changes feedback, not prepared guest state.
 
 #### `ENV`
 
