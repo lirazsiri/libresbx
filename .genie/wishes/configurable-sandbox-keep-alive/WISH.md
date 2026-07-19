@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | IN_PROGRESS |
+| **Status** | SHIPPED |
 | **Slug** | `configurable-sandbox-keep-alive` |
 | **Date** | 2026-07-19 |
 | **Author** | Codex |
@@ -171,6 +171,12 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 - **Verdict:** SHIP
 - **Validation:** Supported five-file suite passed (`257 passed in 1.83s`); `git diff --check` passed; exact detached review tree was clean.
 - **Evidence:** All eight workload × synchronization × stop outcomes are covered; original help wording is restored; configuration resolution, project-only save, stop ordering/failure precedence, provider stop semantics, and identity/template exclusions satisfy the wish. No gaps remain.
+
+### 2026-07-19 — Integrated validation
+
+- **Focused wish gate:** `257 passed in 1.67s` on the merged integration branch.
+- **Full suite audit:** Reached `254 passed` before the first failure in `tests/test_integration.py::TestBasicExecution::test_echo`; the installed bubblewrap environment lacks host path `/etc/fonts`, producing `bwrap: Can't find source path /etc/fonts`. This is unrelated to the KVM autostop diff and occurs in a `--no-kvm` integration test.
+- **Mainline audit:** Local `main` remains at the plan base `f827723`; no rebase is required before fast-forward.
 
 ---
 
