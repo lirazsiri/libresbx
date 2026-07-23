@@ -236,6 +236,50 @@ class GenerationState:
                 )
 
 
+def _sandbox_state_directory(layout: StateLayout, sandbox_name: str) -> str:
+    if not _SAFE_SANDBOX_NAME.fullmatch(sandbox_name):
+        raise GitWorkspaceError("Microsandbox name is unsafe for host state")
+    return os.path.join(layout.sandboxes, sandbox_name)
+
+
+def _resolve_generation_directory(
+    layout: StateLayout,
+    *,
+    sandbox_name: str,
+    identity: str,
+    generation: str | None,
+) -> str:
+    """Resolve flat state while retaining read compatibility with legacy state."""
+
+    _validate_state_directory_chain(layout, layout.sandboxes)
+    sandbox_directory = _sandbox_state_directory(layout, sandbox_name)
+    legacy_parent = os.path.join(layout.sandboxes, identity)
+    flat_exists = os.path.lexists(sandbox_directory)
+    legacy_exists = (
+        legacy_parent != sandbox_directory and os.path.lexists(legacy_parent)
+    )
+    if flat_exists and legacy_exists:
+        raise GitWorkspaceError("isolated sandbox has conflicting host state layouts")
+    if flat_exists:
+        return sandbox_directory
+    if not legacy_exists:
+        raise GitWorkspaceError("isolated sandbox has no host state")
+
+    _validate_state_directory_chain(layout, legacy_parent)
+    entries = [name for name in os.listdir(legacy_parent) if not name.startswith(".")]
+    if generation is None:
+        if len(entries) != 1 or not _valid_token(entries[0]):
+            raise GitWorkspaceError(
+                "isolated sandbox identity has no unique active generation"
+            )
+        generation = entries[0]
+    elif entries != [generation]:
+        raise GitWorkspaceError(
+            "isolated sandbox identity has no unique active generation"
+        )
+    return os.path.join(legacy_parent, generation)
+
+
 def load_generation(
     layout: StateLayout,
     *,
@@ -246,25 +290,18 @@ def load_generation(
 ) -> GenerationState:
     """Load the sole active generation and validate its immutable binding."""
 
-    identity_dir = os.path.join(layout.sandboxes, identity)
-    _validate_state_directory_chain(layout, identity_dir)
-    entries = [name for name in os.listdir(identity_dir) if not name.startswith(".")]
-    if len(entries) != 1:
-        raise GitWorkspaceError("isolated sandbox identity has no unique active generation")
-    generation = entries[0]
-    if not _valid_token(generation):
-        raise GitWorkspaceError("isolated generation name is invalid")
     state = _load_generation_at(
         layout,
+        sandbox_name=sandbox_name,
         identity=identity,
-        generation=generation,
+        generation=None,
         dependencies=dependencies,
     )
     manifest = state.manifest
     expected = {
         "sandbox_name": sandbox_name,
         "identity": identity,
-        "generation": generation,
+        "generation": manifest.generation,
         "source_root": policy.source_root,
         "guest_root": policy.guest_root,
         "relative_cwd": (
@@ -331,9 +368,14 @@ def load_runtime_generation(
         or not str(labels[HOST_CWD_LABEL]).startswith("/")
     ):
         raise GitWorkspaceError("managed workspace labels are incomplete or invalid")
+    sandbox_state = _sandbox_state_directory(layout, sandbox_name)
     identity_state = os.path.join(layout.sandboxes, identity)
     if mode != WorkspaceMode.ISOLATED_GIT.value:
-        if isolated_markers or os.path.lexists(identity_state):
+        if (
+            isolated_markers
+            or os.path.lexists(sandbox_state)
+            or os.path.lexists(identity_state)
+        ):
             raise GitWorkspaceError(
                 "live workspace labels are inconsistent with isolated state"
             )
@@ -347,6 +389,7 @@ def load_runtime_generation(
         raise GitWorkspaceError("isolated Microsandbox labels are incomplete or invalid")
     state = _load_generation_at(
         layout,
+        sandbox_name=sandbox_name,
         identity=identity,
         generation=generation,
         dependencies=dependencies,
@@ -381,16 +424,17 @@ def load_runtime_generation(
 def _load_generation_at(
     layout: StateLayout,
     *,
+    sandbox_name: str,
     identity: str,
-    generation: str,
+    generation: str | None,
     dependencies: GitDependencies | None,
 ) -> GenerationState:
-    identity_dir = os.path.join(layout.sandboxes, identity)
-    directory = os.path.join(identity_dir, generation)
-    _validate_state_directory_chain(layout, identity_dir)
-    entries = [name for name in os.listdir(identity_dir) if not name.startswith(".")]
-    if entries != [generation]:
-        raise GitWorkspaceError("isolated sandbox identity has no unique active generation")
+    directory = _resolve_generation_directory(
+        layout,
+        sandbox_name=sandbox_name,
+        identity=identity,
+        generation=generation,
+    )
     _validate_state_directory_chain(layout, directory)
     manifest_path = os.path.join(directory, "manifest.json")
     info = os.lstat(manifest_path)
@@ -406,7 +450,11 @@ def _load_generation_at(
     manifest = _manifest_from_document(document)
     if not _valid_token(manifest.generation) or not _valid_token(manifest.session_id):
         raise GitWorkspaceError("isolated generation manifest has invalid tokens")
-    if manifest.identity != identity or manifest.generation != generation:
+    if (
+        manifest.sandbox_name != sandbox_name
+        or manifest.identity != identity
+        or (generation is not None and manifest.generation != generation)
+    ):
         raise GitWorkspaceError("isolated generation manifest does not match its path")
     if manifest.landing_namespace != f"refs/remotes/sbx-{manifest.session_id}":
         raise GitWorkspaceError("isolated generation manifest has an invalid namespace")
@@ -424,19 +472,25 @@ def _load_generation_at(
 def discard_generation(state: GenerationState, layout: StateLayout) -> None:
     """Remove only a validated, unpublished active generation."""
 
-    expected_parent = os.path.join(layout.sandboxes, state.manifest.identity)
-    if os.path.dirname(state.directory) != expected_parent:
-        raise GitWorkspaceError("refusing cleanup outside the isolated identity directory")
-    _validate_state_directory_chain(layout, expected_parent)
+    sandbox_directory = _sandbox_state_directory(
+        layout, state.manifest.sandbox_name
+    )
+    legacy_parent = os.path.join(layout.sandboxes, state.manifest.identity)
+    legacy_directory = os.path.join(legacy_parent, state.manifest.generation)
     _validate_state_directory_chain(layout, state.directory)
-    if os.path.basename(state.directory) != state.manifest.generation:
-        raise GitWorkspaceError("refusing cleanup of a mismatched isolated generation")
-    if os.listdir(expected_parent) != [state.manifest.generation]:
+    if state.directory == sandbox_directory:
+        shutil.rmtree(state.directory)
+        _fsync_directory(layout.sandboxes)
+        return
+    if state.directory != legacy_directory:
+        raise GitWorkspaceError("refusing cleanup outside the isolated sandbox directory")
+    _validate_state_directory_chain(layout, legacy_parent)
+    if os.listdir(legacy_parent) != [state.manifest.generation]:
         raise GitWorkspaceError(
             "refusing cleanup of an isolated identity with unexpected entries"
         )
     shutil.rmtree(state.directory)
-    os.rmdir(expected_parent)
+    os.rmdir(legacy_parent)
     _fsync_directory(layout.sandboxes)
 
 
@@ -451,11 +505,12 @@ def recover_stale_generation(
 ) -> None:
     """Remove one stale active generation only when no matching VM exists."""
 
-    identity_dir = os.path.join(layout.sandboxes, identity)
     _validate_state_directory_chain(layout, layout.sandboxes)
-    try:
-        os.lstat(identity_dir)
-    except FileNotFoundError:
+    sandbox_directory = _sandbox_state_directory(layout, sandbox_name)
+    identity_directory = os.path.join(layout.sandboxes, identity)
+    if not os.path.lexists(sandbox_directory) and not os.path.lexists(
+        identity_directory
+    ):
         return
     state = load_generation(
         layout,
@@ -1650,12 +1705,19 @@ def _validate_generated_git_config(
 
 
 def _state_layout_for_generation(state: GenerationState) -> StateLayout:
-    identity_directory = os.path.dirname(state.directory)
-    sandboxes = os.path.dirname(identity_directory)
-    root = os.path.dirname(sandboxes)
+    landings = os.path.dirname(os.path.dirname(state.manifest.landing_path))
+    root = os.path.dirname(landings)
     layout = StateLayout(root)
-    if sandboxes != layout.sandboxes or state.manifest.landing_path != os.path.join(
-        layout.landings, state.manifest.session_id, "landing.git"
+    sandbox_directory = _sandbox_state_directory(
+        layout, state.manifest.sandbox_name
+    )
+    legacy_directory = os.path.join(
+        layout.sandboxes, state.manifest.identity, state.manifest.generation
+    )
+    if (
+        state.directory not in {sandbox_directory, legacy_directory}
+        or state.manifest.landing_path
+        != os.path.join(layout.landings, state.manifest.session_id, "landing.git")
     ):
         raise GitWorkspaceError("isolated generation paths do not share one state root")
     return layout
@@ -2352,9 +2414,9 @@ def create_generation(
     initialize_state_layout(layout)
     if _paths_overlap(layout.root, policy.source_root):
         raise GitWorkspaceError("LibreSBX state must not overlap the source repository")
-    identity_dir = os.path.join(layout.sandboxes, identity)
-    _ensure_private_directory(identity_dir)
-    if os.listdir(identity_dir):
+    sandbox_directory = _sandbox_state_directory(layout, sandbox_name)
+    legacy_directory = os.path.join(layout.sandboxes, identity)
+    if os.path.lexists(sandbox_directory) or os.path.lexists(legacy_directory):
         raise GitWorkspaceError(
             "isolated state already exists for this sandbox identity; reuse must "
             "validate its manifest and runtime labels"
@@ -2362,11 +2424,10 @@ def create_generation(
 
     generation = secrets.token_hex(16)
     session_id = secrets.token_hex(16)
-    generation_dir = os.path.join(identity_dir, generation)
-    os.mkdir(generation_dir, 0o700)
-    os.mkdir(os.path.join(generation_dir, "locks"), 0o700)
-    os.mkdir(os.path.join(generation_dir, "tmp"), 0o700)
-    seed_git = os.path.join(generation_dir, "seed.git")
+    os.mkdir(sandbox_directory, 0o700)
+    os.mkdir(os.path.join(sandbox_directory, "locks"), 0o700)
+    os.mkdir(os.path.join(sandbox_directory, "tmp"), 0o700)
+    seed_git = os.path.join(sandbox_directory, "seed.git")
     landing_path = os.path.join(layout.landings, session_id, "landing.git")
     namespace = f"refs/remotes/sbx-{session_id}"
     manifest = GenerationManifest(
@@ -2391,13 +2452,13 @@ def create_generation(
             raise GitWorkspaceError(
                 "the source repository changed while its isolated seed was created; retry"
             )
-        manifest_path = os.path.join(generation_dir, "manifest.json")
+        manifest_path = os.path.join(sandbox_directory, "manifest.json")
         _atomic_json(manifest_path, manifest.to_document())
-        _fsync_directory(generation_dir)
+        _fsync_directory(sandbox_directory)
     except BaseException:
-        shutil.rmtree(generation_dir)
+        shutil.rmtree(sandbox_directory)
         raise
-    return GenerationState(generation_dir, manifest_path, seed_git, manifest)
+    return GenerationState(sandbox_directory, manifest_path, seed_git, manifest)
 
 
 def isolated_identity_fragment(policy: WorkspacePolicy) -> dict[str, object]:

@@ -1930,8 +1930,7 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
                         os.path.join(
                             plan.state_root,
                             "sandboxes",
-                            plan.identity,
-                            "<generation>",
+                            plan.sandbox_name,
                         )
                     )
                 )

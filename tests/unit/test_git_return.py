@@ -357,6 +357,8 @@ def test_state_layout_is_private_and_generation_has_independent_seed(tmp_path):
     assert document["schema_version"] == 1
     assert document["seed_roots"] == list(policy.repository.seed_roots)
     assert dict(state.labels)[GENERATION_LABEL] == document["generation"]
+    assert Path(state.directory) == Path(layout.sandboxes) / "sbx-project-test"
+    assert Path(state.manifest_path).parent == Path(state.directory)
     assert stat.S_IMODE(os.stat(state.directory).st_mode) == 0o700
     assert stat.S_IMODE(os.stat(state.manifest_path).st_mode) == 0o600
     assert not os.path.exists(os.path.join(state.seed_git_dir, "objects", "info", "alternates"))
@@ -532,7 +534,8 @@ def test_stale_generation_recovery_requires_absent_runtime_labels(tmp_path):
         runtime_labels=(),
     )
     assert not Path(state.directory).exists()
-    assert not Path(state.directory).parent.exists()
+    assert Path(state.directory).parent == Path(layout.sandboxes)
+    assert Path(layout.sandboxes).is_dir()
 
 
 @pytest.mark.parametrize("operation", ["load", "recover", "discard"])
@@ -571,8 +574,46 @@ def test_state_operations_reject_replaced_symlink_ancestor(tmp_path, operation):
         else:
             discard_generation(state, layout)
 
-    retained = saved / ("e" * 64) / state.manifest.generation
+    retained = saved / "box"
     assert retained.is_dir()
+
+
+def test_legacy_identity_generation_layout_remains_loadable_and_removable(tmp_path):
+    root = _repository(tmp_path)
+    policy = plan_workspace(str(root))
+    layout = StateLayout(str(tmp_path / "state"))
+    identity = "f" * 64
+    state = create_generation(
+        layout,
+        sandbox_name="box",
+        identity=identity,
+        policy=policy,
+        created_at="2026-07-18T00:00:00Z",
+    )
+    legacy_parent = Path(layout.sandboxes) / identity
+    legacy_parent.mkdir(mode=0o700)
+    legacy_directory = legacy_parent / state.manifest.generation
+    Path(state.directory).rename(legacy_directory)
+
+    loaded = load_runtime_generation(
+        layout,
+        sandbox_name="box",
+        labels={
+            MANAGED_LABEL: "true",
+            IDENTITY_LABEL: identity,
+            WORKSPACE_MODE_LABEL: "isolated-git",
+            CWD_LABEL: "/workspace/project",
+            HOST_CWD_LABEL: str(root),
+            GENERATION_LABEL: state.manifest.generation,
+            SESSION_LABEL: state.manifest.session_id,
+        },
+    )
+
+    assert loaded is not None
+    assert Path(loaded.directory) == legacy_directory
+    assert loaded.manifest.generation == state.manifest.generation
+    discard_generation(loaded, layout)
+    assert not legacy_parent.exists()
 
 
 def test_guest_copy_must_match_seed_heads_and_head(tmp_path):

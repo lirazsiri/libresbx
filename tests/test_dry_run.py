@@ -55,8 +55,10 @@ class TestKvmWorkspacePolicyDryRun:
         assert "# guest-cwd /workspace/project" in result.stdout
         assert "# snapshot isolated persistent creation copy" in result.stdout
         assert "# active-state " in result.stdout
-        assert f"{state}/libresbx/sandboxes/" in result.stdout
-        assert "<generation>" in result.stdout
+        assert (
+            f"{state}/libresbx/sandboxes/sbx-project-" in result.stdout
+        )
+        assert "<generation>" not in result.stdout
         assert "# mask " not in result.stdout
         assert not marker.exists()
 

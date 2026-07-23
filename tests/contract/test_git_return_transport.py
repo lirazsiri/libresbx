@@ -560,11 +560,11 @@ def test_lock_open_rejects_symlinked_state_ancestor_without_creating_lock(tmp_pa
     root = _seed_repository(tmp_path)
     state, guest = _private_state(tmp_path, root)
     transport = _transport(tmp_path, guest)
-    sandboxes = Path(state.directory).parents[1]
+    sandboxes = Path(state.directory).parent
     saved = sandboxes.with_name("sandboxes-saved-before-lock")
     sandboxes.rename(saved)
     sandboxes.symlink_to(saved, target_is_directory=True)
-    retained_generation = saved / state.manifest.identity / state.manifest.generation
+    retained_generation = saved / state.manifest.sandbox_name
 
     with pytest.raises(GitWorkspaceError, match="not a real directory"):
         synchronize_generation(state, transport)
