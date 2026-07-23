@@ -713,6 +713,27 @@ def test_workspace_mode_changes_persistent_identity(tmp_path):
     assert "sbx.workspace-mode=live-git" in live.create_argv("/usr/bin/msb")
 
 
+def test_git_seed_mode_changes_persistent_identity(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    subprocess.run(("git", "-C", str(root), "init", "-q"), check=True)
+    layout = StateLayout(str(tmp_path / "state"))
+
+    fast = MicrosandboxPlan.build(
+        str(root),
+        workspace_policy=plan_workspace(str(root), git_seed_mode="fast"),
+        state_layout=layout,
+    )
+    hardened = MicrosandboxPlan.build(
+        str(root),
+        workspace_policy=plan_workspace(str(root), git_seed_mode="hardened"),
+        state_layout=layout,
+    )
+
+    assert fast.identity != hardened.identity
+    assert fast.sandbox_name != hardened.sandbox_name
+
+
 def test_live_workspace_inherits_matching_immediate_parent_ownership(tmp_path):
     project = tmp_path / "project"
     project.mkdir()

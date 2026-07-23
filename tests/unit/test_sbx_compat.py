@@ -257,6 +257,7 @@ def test_unsupported_lifecycle_forms_fail_before_execution(argv):
                 ("--memory", "4G"),
                 ("--env", "A=B"),
                 ("--template", "dev"),
+                ("--git-seed-mode", "hardened"),
             )
         ),
         *(
@@ -268,6 +269,7 @@ def test_unsupported_lifecycle_forms_fail_before_execution(argv):
                 ("--memory", "4G"),
                 ("--env", "A=B"),
                 ("--template", "dev"),
+                ("--git-seed-mode", "hardened"),
             )
         ),
     ],

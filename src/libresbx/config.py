@@ -16,7 +16,8 @@ PROJECTS_DIR = "projects"
 TEMPLATE_FILE = "template"
 BOOLEAN_DIRECTIVES = frozenset({"no-net", "autostop"})
 PATH_DIRECTIVES = frozenset({"bind", "ro-bind"})
-SCALAR_DIRECTIVES = frozenset({"cpus", "memory"})
+SCALAR_DIRECTIVES = frozenset({"cpus", "memory", "git-seed-mode"})
+GIT_SEED_MODES = frozenset({"fast", "hardened"})
 
 
 def validate_template_selector_text(value: str) -> str:
@@ -56,6 +57,7 @@ class ConfigDocument:
     environment: tuple[tuple[str, str], ...] = ()
     template: str | None = None
     autostop: bool = False
+    git_seed_mode: str | None = None
 
 
 @dataclass(frozen=True)
@@ -70,6 +72,7 @@ class ConfigAmendment:
     environment: tuple[tuple[str, str], ...] = ()
     template: str | None = None
     autostop: bool | None = None
+    git_seed_mode: str | None = None
 
 
 class ConfigStore:
@@ -155,6 +158,7 @@ class ConfigStore:
         environment: list[tuple[str, str]] = []
         template: str | None = None
         autostop = None
+        git_seed_mode: str | None = None
         with open(path) as config_file:
             for lineno, line in enumerate(config_file, 1):
                 directive, value = _line_directive(line)
@@ -179,7 +183,15 @@ class ConfigStore:
                             f"'{directive}' requires an argument",
                             path=path,
                         )
-                    if directive == "cpus":
+                    if directive == "git-seed-mode":
+                        if value not in GIT_SEED_MODES:
+                            raise self._invalid(
+                                lineno,
+                                "'git-seed-mode' must be 'fast' or 'hardened'",
+                                path=path,
+                            )
+                        git_seed_mode = value
+                    elif directive == "cpus":
                         cpus = value
                     else:
                         memory = value
@@ -238,6 +250,7 @@ class ConfigStore:
             tuple(environment),
             template,
             False if autostop is None else autostop,
+            git_seed_mode,
         )
 
     def amend(self, amendment: ConfigAmendment) -> str:
@@ -260,7 +273,8 @@ class ConfigStore:
                     continue
                 seen_booleans.add(directive)
             elif directive in SCALAR_DIRECTIVES:
-                if getattr(amendment, directive) is not None:
+                attribute = directive.replace("-", "_")
+                if getattr(amendment, attribute) is not None:
                     continue
             elif directive == "env" and value is not None and "=" in value:
                 name = value.split("=", 1)[0]
@@ -280,6 +294,13 @@ class ConfigStore:
             value = getattr(amendment, directive)
             if value is not None:
                 kept_lines.append(f"{directive} {value}")
+        if amendment.git_seed_mode is not None:
+            if amendment.git_seed_mode not in GIT_SEED_MODES:
+                raise InfrastructureFailure(
+                    "git seed mode must be 'fast' or 'hardened'",
+                    stream=OutputStream.STDERR,
+                )
+            kept_lines.append(f"git-seed-mode {amendment.git_seed_mode}")
         for name, value in amendment.environment:
             kept_lines.append(f"env {name}={value}")
         if amendment.template is not None:
@@ -328,6 +349,11 @@ def _merge_documents(base: ConfigDocument, override: ConfigDocument) -> ConfigDo
         environment=(*base.environment, *override.environment),
         template=override.template if override.template is not None else base.template,
         autostop=base.autostop or override.autostop,
+        git_seed_mode=(
+            override.git_seed_mode
+            if override.git_seed_mode is not None
+            else base.git_seed_mode
+        ),
     )
 
 

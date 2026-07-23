@@ -152,6 +152,17 @@ class TestUsage:
         assert equals.template == "ci environment"
         assert command == ("command",)
 
+    def test_git_seed_mode_accepts_separate_and_equals_forms(self):
+        fast, command = parse_args(["--git-seed-mode", "fast", "command"])
+        hardened, _ = parse_args(["--git-seed-mode=hardened", "command"])
+
+        assert fast.git_seed_mode == "fast"
+        assert hardened.git_seed_mode == "hardened"
+        assert command == ("command",)
+
+        with pytest.raises(InfrastructureFailure, match="'fast' or 'hardened'"):
+            parse_args(["--git-seed-mode=quick", "command"])
+
     def test_autostop_and_keepalive_toggle_one_lifecycle_option(self):
         default, _ = parse_args(["true"])
         autostop, command = parse_args(["--keepalive", "--autostop", "true"])
@@ -660,6 +671,17 @@ class TestUsage:
         assert main(["--autostop", "--save"], environment={"HOME": str(home)}) == 0
         assert global_path.read_text() == "# global\n"
         assert Path(store.path).read_text() == "autostop\n"
+
+    def test_git_seed_mode_can_be_saved(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        home = tmp_path / "home"
+        store = ConfigStore(str(tmp_path), home=str(home))
+
+        assert main(
+            ["--git-seed-mode", "hardened", "--save"],
+            environment={"HOME": str(home)},
+        ) == 0
+        assert Path(store.path).read_text() == "git-seed-mode hardened\n"
 
     def test_keepalive_cannot_be_saved(self, tmp_path, monkeypatch, capsys):
         monkeypatch.chdir(tmp_path)

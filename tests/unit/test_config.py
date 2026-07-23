@@ -137,6 +137,29 @@ def test_loads_resources_and_environment(tmp_path):
     assert document.environment == (("MODE", "development"), ("EMPTY", ""))
 
 
+def test_git_seed_mode_loads_overrides_and_saves(tmp_path):
+    store = store_for(tmp_path, tmp_path)
+    Path(store.global_path).parent.mkdir(parents=True)
+    Path(store.global_path).write_text("git-seed-mode hardened\n")
+    Path(store.path).parent.mkdir(parents=True)
+    Path(store.path).write_text("git-seed-mode fast\n")
+
+    assert store.load().git_seed_mode == "fast"
+
+    store.amend(ConfigAmendment(git_seed_mode="hardened"))
+    assert Path(store.path).read_text() == "git-seed-mode hardened\n"
+
+
+@pytest.mark.parametrize("value", ["quick", "HARDENED"])
+def test_git_seed_mode_rejects_unknown_values(tmp_path, value):
+    store = store_for(tmp_path, tmp_path)
+    Path(store.path).parent.mkdir(parents=True)
+    Path(store.path).write_text(f"git-seed-mode {value}\n")
+
+    with pytest.raises(InfrastructureFailure, match="'fast' or 'hardened'"):
+        store.load()
+
+
 def test_loads_one_opaque_template_selector(tmp_path):
     store = store_for(tmp_path, tmp_path)
     Path(store.path).parent.mkdir(parents=True)

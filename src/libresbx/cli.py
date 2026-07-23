@@ -83,9 +83,9 @@ Options:
   --memory SIZE         Set memory
   --name SELECTOR       Reattach by sandbox name or unique name fragment
   --new                 Always create a distinct fresh sandbox
-  --autostop / --keepalive
-                        Stop or keep the Microsandbox after each session
+  --autostop / --keepalive  Stop or keep the Microsandbox after each session
   --no-git-isolation    Live-mount the host Git worktree instead of isolating it
+  --git-seed-mode MODE  Use fast (default) or hardened Git seed creation
   --env NAME=VALUE      Forward an environment variable
   --template SELECTOR   Apply an environment template
   -v, --verbose         Show template preparation progress
@@ -122,6 +122,7 @@ class ParsedOptions:
     verbose: bool = False
     no_git_isolation: bool = False
     autostop: bool | None = None
+    git_seed_mode: str | None = None
 
 
 class _HelpRequested(Exception):
@@ -151,6 +152,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
     verbose = False
     no_git_isolation = False
     autostop: bool | None = None
+    git_seed_mode: str | None = None
     rest = list(argv)
 
     while rest and (rest[0].startswith("--") or rest[0] in {"-h", "-v"}):
@@ -185,6 +187,14 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             dry_run = True
         elif argument == "--no-git-isolation":
             no_git_isolation = True
+        elif argument.startswith("--git-seed-mode="):
+            git_seed_mode = _git_seed_mode(argument.split("=", 1)[1])
+        elif argument == "--git-seed-mode":
+            if not rest:
+                raise InfrastructureFailure(
+                    "--git-seed-mode requires fast or hardened"
+                )
+            git_seed_mode = _git_seed_mode(rest.pop(0))
         elif argument == "--autostop":
             autostop = True
         elif argument == "--keepalive":
@@ -245,6 +255,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             verbose=verbose,
             no_git_isolation=no_git_isolation,
             autostop=autostop,
+            git_seed_mode=git_seed_mode,
         ),
         tuple(rest),
     )
@@ -257,6 +268,15 @@ def _environment_assignment(value: str) -> tuple[str, str]:
     return name, assignment
 
 
+def _git_seed_mode(value: str) -> str:
+    if value not in {"fast", "hardened"}:
+        raise InfrastructureFailure(
+            "--git-seed-mode must be 'fast' or 'hardened'",
+            stream=OutputStream.STDERR,
+        )
+    return value
+
+
 def _microsandbox_network(
     options: ParsedOptions, document: ConfigDocument
 ) -> bool:
@@ -267,6 +287,12 @@ def _microsandbox_autostop(
     options: ParsedOptions, document: ConfigDocument
 ) -> bool:
     return document.autostop if options.autostop is None else options.autostop
+
+
+def _configured_git_seed_mode(
+    options: ParsedOptions, document: ConfigDocument
+) -> str:
+    return options.git_seed_mode or document.git_seed_mode or "fast"
 
 
 def _write_verbose_progress(message: str) -> None:
@@ -363,6 +389,7 @@ def _run_microsandbox(
         workspace_policy = plan_workspace(
             cwd,
             no_git_isolation=options.no_git_isolation,
+            git_seed_mode=_configured_git_seed_mode(options, document),
             preview=options.dry_run,
         )
         state_layout = StateLayout.from_environment(runtime_environment)
@@ -837,6 +864,7 @@ def main(
                     environment=options.environment,
                     template=options.template,
                     autostop=options.autostop,
+                    git_seed_mode=options.git_seed_mode,
                 )
             )
             print(f"Wrote {path}")

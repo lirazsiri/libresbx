@@ -31,6 +31,7 @@ _MANAGED_VALUE_GLOBALS = {
     "--name",
     "--env",
     "--template",
+    "--git-seed-mode",
 }
 _UNSUPPORTED_COMMANDS = {
     "create",

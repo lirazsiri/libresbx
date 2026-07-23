@@ -54,6 +54,11 @@ class WorkspaceMode(Enum):
     LIVE_NON_GIT = "live-non-git"
 
 
+class GitSeedMode(Enum):
+    FAST = "fast"
+    HARDENED = "hardened"
+
+
 class MaskKind(Enum):
     FILE = "file"
     DIRECTORY = "directory"
@@ -113,6 +118,7 @@ class WorkspacePolicy:
     masks: tuple[LiveMask, ...]
     live_mask_error: str | None = None
     skipped_masks: tuple[LiveMask, ...] = ()
+    git_seed_mode: GitSeedMode = GitSeedMode.FAST
 
     @property
     def isolated(self) -> bool:
@@ -191,6 +197,7 @@ class GenerationManifest:
     created_at: str
     landing_namespace: str
     landing_path: str
+    git_seed_mode: GitSeedMode
     schema_version: int = SCHEMA_VERSION
 
     def to_document(self) -> dict[str, object]:
@@ -211,6 +218,7 @@ class GenerationManifest:
             "created_at": self.created_at,
             "landing_namespace": self.landing_namespace,
             "landing_path": self.landing_path,
+            "git_seed_mode": self.git_seed_mode.value,
         }
 
 
@@ -310,6 +318,7 @@ def load_generation(
         "object_format": (
             policy.repository.object_format if policy.repository else None
         ),
+        "git_seed_mode": policy.git_seed_mode,
     }
     actual = {
         "sandbox_name": manifest.sandbox_name,
@@ -319,6 +328,7 @@ def load_generation(
         "guest_root": manifest.guest_root,
         "relative_cwd": manifest.relative_cwd,
         "object_format": manifest.object_format,
+        "git_seed_mode": manifest.git_seed_mode,
     }
     if actual != expected:
         raise GitWorkspaceError("isolated generation manifest does not match this launch")
@@ -853,7 +863,11 @@ def _validate_sync_state(
     if state.manifest.landing_namespace != f"refs/remotes/sbx-{state.manifest.session_id}":
         raise GitWorkspaceError("isolated landing namespace changed before sync")
     _validate_manifest_seeds(state.manifest)
-    _validate_private_tree(state.seed_git_dir, "immutable seed repository")
+    _validate_private_tree(
+        state.seed_git_dir,
+        "immutable seed repository",
+        shared_objects=state.manifest.git_seed_mode is GitSeedMode.FAST,
+    )
     _validate_generated_git_config(state.seed_git_dir, "seed", limits, deps)
     _validate_seed_snapshot(
         state.seed_git_dir, state.manifest, GitDependencies(run=deps.run)
@@ -1619,7 +1633,10 @@ def _tree_size(root: str) -> int:
     return total
 
 
-def _validate_private_tree(root: str, label: str) -> None:
+def _validate_private_tree(
+    root: str, label: str, *, shared_objects: bool = False
+) -> None:
+    object_root = os.path.join(root, "objects")
     for current, directories, files in os.walk(root, followlinks=False):
         info = os.lstat(current)
         if (
@@ -1629,14 +1646,28 @@ def _validate_private_tree(root: str, label: str) -> None:
             or stat.S_IMODE(info.st_mode) & 0o077
         ):
             raise GitWorkspaceError(f"{label} contains an unsafe directory")
-        for name in (*directories, *files):
+        for name in directories:
             path = os.path.join(current, name)
             entry = os.lstat(path)
             if (
                 stat.S_ISLNK(entry.st_mode)
                 or entry.st_uid != os.getuid()
                 or stat.S_IMODE(entry.st_mode) & 0o077
-                or not (stat.S_ISDIR(entry.st_mode) or stat.S_ISREG(entry.st_mode))
+                or not stat.S_ISDIR(entry.st_mode)
+            ):
+                raise GitWorkspaceError(f"{label} contains an unsafe path")
+        for name in files:
+            path = os.path.join(current, name)
+            entry = os.lstat(path)
+            shared_object = shared_objects and _within(path, object_root)
+            unsafe_mode = (
+                stat.S_IMODE(entry.st_mode) & (0o022 if shared_object else 0o077)
+            )
+            if (
+                stat.S_ISLNK(entry.st_mode)
+                or entry.st_uid != os.getuid()
+                or unsafe_mode
+                or not stat.S_ISREG(entry.st_mode)
             ):
                 raise GitWorkspaceError(f"{label} contains an unsafe path")
 
@@ -2228,6 +2259,7 @@ def plan_workspace(
     cwd: str,
     *,
     no_git_isolation: bool = False,
+    git_seed_mode: str | GitSeedMode = GitSeedMode.FAST,
     preview: bool = False,
     dependencies: GitDependencies | None = None,
 ) -> WorkspacePolicy:
@@ -2237,6 +2269,14 @@ def plan_workspace(
     if not os.path.isabs(canonical_cwd) or not os.path.isdir(canonical_cwd):
         raise GitWorkspaceError("working directory must be an existing directory")
     deps = dependencies or GitDependencies()
+    try:
+        seed_mode = (
+            git_seed_mode
+            if isinstance(git_seed_mode, GitSeedMode)
+            else GitSeedMode(git_seed_mode)
+        )
+    except ValueError as error:
+        raise GitWorkspaceError("Git seed mode must be 'fast' or 'hardened'") from error
     if no_git_isolation:
         location = _discover_worktree_location(canonical_cwd, deps)
         if location is not None:
@@ -2253,6 +2293,7 @@ def plan_workspace(
                 masks,
                 mask_error,
                 skipped,
+                seed_mode,
             )
 
     repository = discover_repository(canonical_cwd, dependencies=deps)
@@ -2269,6 +2310,7 @@ def plan_workspace(
             masks,
             mask_error,
             skipped,
+            seed_mode,
         )
     guest_cwd = posix_join(ISOLATED_GUEST_ROOT, repository.launch_relative_cwd)
     return WorkspacePolicy(
@@ -2279,6 +2321,8 @@ def plan_workspace(
         repository,
         (),
         None,
+        (),
+        seed_mode,
     )
 
 
@@ -2444,9 +2488,12 @@ def create_generation(
         created_at=created_at,
         landing_namespace=namespace,
         landing_path=landing_path,
+        git_seed_mode=policy.git_seed_mode,
     )
     try:
-        _materialize_seed(policy.repository, seed_git, dependencies)
+        _materialize_seed(
+            policy.repository, seed_git, policy.git_seed_mode, dependencies
+        )
         current = discover_repository(policy.source_root, dependencies=dependencies)
         if current is None or not _same_seed(policy.repository, current):
             raise GitWorkspaceError(
@@ -2468,12 +2515,15 @@ def isolated_identity_fragment(policy: WorkspacePolicy) -> dict[str, object]:
     creation snapshot when the host checkout advances.
     """
 
-    return {
+    fragment = {
         "workspace_mode": policy.mode.value,
         "workspace_source_root": policy.source_root,
         "workspace_guest_root": policy.guest_root,
         "workspace_guest_cwd": policy.guest_cwd,
     }
+    if policy.isolated:
+        fragment["git_seed_mode"] = policy.git_seed_mode.value
+    return fragment
 
 
 def mask_source(layout: StateLayout, kind: MaskKind, empty_file: str) -> str:
@@ -2587,16 +2637,21 @@ def _read_head(deps: GitDependencies, root: str, oid_length: int) -> str | None:
 def _materialize_seed(
     repository: GitRepository,
     destination: str,
+    mode: GitSeedMode,
     dependencies: GitDependencies | None,
 ) -> None:
     deps = dependencies or GitDependencies()
     empty_template = tempfile.mkdtemp(prefix="libresbx-git-template-")
     try:
+        clone_mode = (
+            ("--local",)
+            if mode is GitSeedMode.FAST
+            else ("--no-local", "--no-hardlinks")
+        )
         command = (
             "clone",
             "--bare",
-            "--no-local",
-            "--no-hardlinks",
+            *clone_mode,
             "--no-tags",
             f"--template={empty_template}",
             "--",
@@ -2627,7 +2682,10 @@ def _materialize_seed(
     )
     if _nonempty(os.path.join(destination, "objects", "info", "alternates")):
         raise GitWorkspaceError("seed snapshot unexpectedly uses object alternates")
-    _harden_tree(destination)
+    _harden_tree(
+        destination,
+        shared_objects=mode is GitSeedMode.FAST,
+    )
 
 
 def _same_seed(left: GitRepository, right: GitRepository) -> bool:
@@ -2776,6 +2834,13 @@ def _manifest_from_document(document: object) -> GenerationManifest:
     )
     if any(not isinstance(document.get(name), str) for name in required_strings):
         raise GitWorkspaceError("isolated generation manifest has invalid fields")
+    seed_mode_value = document.get("git_seed_mode", GitSeedMode.HARDENED.value)
+    try:
+        seed_mode = GitSeedMode(seed_mode_value)
+    except (TypeError, ValueError) as error:
+        raise GitWorkspaceError(
+            "isolated generation manifest has invalid Git seed mode"
+        ) from error
     heads_value = document.get("seed_heads")
     roots_value = document.get("seed_roots")
     if not isinstance(heads_value, list) or not isinstance(roots_value, list):
@@ -2805,6 +2870,7 @@ def _manifest_from_document(document: object) -> GenerationManifest:
         created_at=document["created_at"],
         landing_namespace=document["landing_namespace"],
         landing_path=document["landing_path"],
+        git_seed_mode=seed_mode,
     )
 
 
@@ -2980,7 +3046,8 @@ def _fsync_directory(path: str) -> None:
         os.close(descriptor)
 
 
-def _harden_tree(root: str) -> None:
+def _harden_tree(root: str, *, shared_objects: bool = False) -> None:
+    object_root = os.path.join(root, "objects")
     for current, directories, files in os.walk(root, followlinks=False):
         os.chmod(current, 0o700, follow_symlinks=False)
         for name in directories:
@@ -2998,7 +3065,13 @@ def _harden_tree(root: str) -> None:
                 raise GitWorkspaceError("isolated Git state contains an unsafe file")
             if info.st_uid != os.getuid():
                 raise GitWorkspaceError("isolated Git state has an unexpected owner")
-            os.chmod(path, 0o600, follow_symlinks=False)
+            if shared_objects and _within(path, object_root):
+                if stat.S_IMODE(info.st_mode) & 0o022:
+                    raise GitWorkspaceError(
+                        "fast seed contains a group/other-writable shared object"
+                    )
+            else:
+                os.chmod(path, 0o600, follow_symlinks=False)
 
 
 def stable_workspace_key(policy: WorkspacePolicy) -> str:

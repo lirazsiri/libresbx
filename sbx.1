@@ -194,8 +194,8 @@ exactly one endpoint must be inside a sandbox and its path must be absolute.
 .SH SANDBOX REUSE
 LibreSBX reconnects to a persistent sandbox for the launch directory. If the
 directory has several sandboxes, it selects the most recently created one with
-the requested Git-isolation mode. A new sandbox is created only when the
-directory has none in that mode or when
+the requested Git-isolation and Git-seed modes. A new sandbox is created only
+when the directory has none with that identity or when
 .B --new
 is supplied.
 .PP
@@ -270,6 +270,17 @@ isolated copy. Guest changes directly affect the host. This affects sandbox
 identity, cannot be saved, and cannot be combined with
 .BR \--save .
 .TP
+.BI \--git\-seed\-mode " MODE"
+Choose
+.B fast
+(the default) or
+.B hardened
+host-side Git seed creation. Fast mode uses Git's local clone optimization and
+shares immutable object files when hard links are supported. Hardened mode
+copies the reachable object graph into an independent seed at the cost of
+additional creation time and disk space. Seed mode is part of sandbox identity
+and may be saved.
+.TP
 .BR \-v ", " \--verbose
 Show
 .B COPY
@@ -315,6 +326,7 @@ bind PATH
 ro-bind PATH
 cpus COUNT
 memory SIZE
+git-seed-mode MODE
 autostop
 env NAME=VALUE
 template SELECTOR
@@ -334,6 +346,13 @@ Set KVM virtual CPUs.
 .TP
 .BI memory " SIZE"
 Set KVM memory.
+.TP
+.BI git-seed-mode " MODE"
+Choose
+.B fast
+(the default) or
+.B hardened
+Git seed creation. This setting is part of sandbox identity.
 .TP
 .B autostop
 Stop the reusable KVM sandbox after each session instead of leaving it running.
@@ -356,6 +375,7 @@ For example:
 no-net
 cpus 4
 memory 8G
+git-seed-mode fast
 ro-bind /data/reference
 env NODE_ENV=development
 template dev

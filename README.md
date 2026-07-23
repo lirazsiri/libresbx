@@ -57,6 +57,15 @@ isolated copy. `--no-git-isolation` instead live-mounts the host
 Git worktree, so guest changes directly affect the host. Non-Git directories
 also use a live host mount. Network access is allowed unless `--no-net` is set.
 
+LibreSBX keeps a host-side Git seed for returning commits from an isolated
+workspace. The default `--git-seed-mode fast` uses Git's local clone
+optimization, sharing immutable object files with the source repository when
+the filesystem supports hard links. `--git-seed-mode hardened` copies the
+reachable object graph into a fully independent seed. The hardened mode uses
+more creation time and disk space, but source-side in-place object corruption
+cannot affect it. Seed mode is saved by `--save` and is part of sandbox
+identity.
+
 Useful options:
 
 | Option | Purpose |
@@ -69,6 +78,7 @@ Useful options:
 | `--env NAME=VALUE` | Set an environment value |
 | `--template NAME` | Prepare the sandbox with a template |
 | `--no-git-isolation` | Live-mount the host Git worktree instead of creating an isolated copy |
+| `--git-seed-mode MODE` | Use `fast` (default) or `hardened` Git seed creation |
 | `--name SELECTOR` | Reconnect to a particular existing sandbox |
 | `--new` | Create a distinct fresh sandbox |
 | `--save` | Save the supplied options for this project |
@@ -206,6 +216,7 @@ autostop
 ro-bind /data/reference
 env NODE_ENV=development
 template dev
+git-seed-mode fast
 ```
 
 Available settings:
@@ -220,6 +231,7 @@ Available settings:
 | `autostop` | Stop the reusable KVM sandbox after each session |
 | `env NAME=VALUE` | Set an environment value |
 | `template NAME` | Select a template from the next section |
+| `git-seed-mode MODE` | Use `fast` (default) or `hardened` Git seed creation |
 
 Project settings saved with `--save` override global settings. Command-line
 options override both. Between configuration files, `autostop` is intentionally

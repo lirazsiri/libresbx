@@ -19,6 +19,7 @@ from libresbx.git_return import (
     SESSION_LABEL,
     WORKSPACE_MODE_LABEL,
     GitWorkspaceError,
+    GitSeedMode,
     GuestGitTransport,
     MaskKind,
     SeedHead,
@@ -339,8 +340,11 @@ def test_absent_live_directory_is_skipped_without_creating_it(tmp_path):
     assert ".codex" not in {mask.relative_path for mask in policy.masks}
 
 
-def test_state_layout_is_private_and_generation_has_independent_seed(tmp_path):
+def test_fast_seed_is_default_and_records_shared_object_policy(tmp_path):
     root = _repository(tmp_path)
+    oid = _git(root, "rev-parse", "HEAD")
+    source_object = root / ".git" / "objects" / oid[:2] / oid[2:]
+    source_mode = stat.S_IMODE(source_object.stat().st_mode)
     policy = plan_workspace(str(root))
     layout = StateLayout(str(tmp_path / "state" / "libresbx"))
     initialize_state_layout(layout)
@@ -355,6 +359,8 @@ def test_state_layout_is_private_and_generation_has_independent_seed(tmp_path):
 
     document = json.loads(open(state.manifest_path, encoding="utf-8").read())
     assert document["schema_version"] == 1
+    assert document["git_seed_mode"] == "fast"
+    assert state.manifest.git_seed_mode is GitSeedMode.FAST
     assert document["seed_roots"] == list(policy.repository.seed_roots)
     assert dict(state.labels)[GENERATION_LABEL] == document["generation"]
     assert Path(state.directory) == Path(layout.sandboxes) / "sbx-project-test"
@@ -363,6 +369,39 @@ def test_state_layout_is_private_and_generation_has_independent_seed(tmp_path):
     assert stat.S_IMODE(os.stat(state.manifest_path).st_mode) == 0o600
     assert not os.path.exists(os.path.join(state.seed_git_dir, "objects", "info", "alternates"))
     assert _git(state.seed_git_dir, "rev-parse", "refs/heads/master") == _git(root, "rev-parse", "HEAD")
+    seed_object = Path(state.seed_git_dir) / "objects" / oid[:2] / oid[2:]
+    assert (source_object.stat().st_dev, source_object.stat().st_ino) == (
+        seed_object.stat().st_dev,
+        seed_object.stat().st_ino,
+    )
+    assert stat.S_IMODE(source_object.stat().st_mode) == source_mode
+
+
+def test_hardened_seed_does_not_share_source_object_inodes(tmp_path):
+    root = _repository(tmp_path)
+    policy = plan_workspace(str(root), git_seed_mode="hardened")
+    layout = StateLayout(str(tmp_path / "state"))
+    state = create_generation(
+        layout,
+        sandbox_name="sbx-project-hardened",
+        identity="b" * 64,
+        policy=policy,
+        created_at="2026-07-18T00:00:00Z",
+    )
+
+    source_inodes = {
+        (path.stat().st_dev, path.stat().st_ino)
+        for path in (root / ".git" / "objects").rglob("*")
+        if path.is_file()
+    }
+    seed_inodes = {
+        (path.stat().st_dev, path.stat().st_ino)
+        for path in (Path(state.seed_git_dir) / "objects").rglob("*")
+        if path.is_file()
+    }
+
+    assert state.manifest.git_seed_mode is GitSeedMode.HARDENED
+    assert source_inodes.isdisjoint(seed_inodes)
 
 
 def test_state_root_rejects_unsafe_existing_mode(tmp_path):
