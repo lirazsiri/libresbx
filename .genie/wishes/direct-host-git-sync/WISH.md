@@ -35,7 +35,8 @@ synchronization result.
   prefer `sbx`; when occupied, use `sbx-` plus the shortest unique leading
   fragment of `GenerationManifest.identity`, which is the full lowercase
   hexadecimal identity. Start with its first character and expand one
-  character at a time until unique.
+  character at a time until unique. If the full-identity candidate is occupied,
+  fail closed rather than allocating another namespace form.
 - Treat configured Git remotes, existing top-level `refs/remotes/*` prefixes,
   every configured fetch refspec destination that can write beneath a
   top-level `refs/remotes/*` prefix, and prefixes already allocated by another
@@ -46,42 +47,56 @@ synchronization result.
 - Serialize allocation per canonical source repository. Under that source lock,
   scan all collision sources, allocate, revalidate the scan, and atomically
   persist the reservation before releasing the lock. Revalidate the persisted
-  ownership under the same lock immediately before every sync or migration and
-  fail closed if a remote or fetch destination later claims the namespace.
+  ownership under the same lock immediately before every sync, including a
+  legacy sandbox's first direct sync, and fail closed if a remote or fetch
+  destination later claims the namespace.
 - Fetch guest `refs/heads/*` directly into
   `refs/remotes/<allocated-prefix>/*` in the source repository with an explicit
   owned force wildcard refspec, atomic ref updates and pruning restricted to
   that refspec. The fetch must use `--no-write-fetch-head`, `--no-prune-tags`,
   `--no-write-commit-graph`, `--no-auto-maintenance`, `--no-tags`,
   `--no-recurse-submodules`, `--atomic`, and `--prune`, plus
-  `-c core.hooksPath=/dev/null`, object checking, and the existing bounded
-  Microsandbox upload-pack proxy.
+  `-c core.hooksPath=/dev/null`, `-c protocol.ext.allow=always`,
+  `-c fetch.fsckObjects=true`, and `-c transfer.fsckObjects=true`, and use the
+  existing bounded Microsandbox upload-pack proxy.
+- Before constructing or invoking the direct fetch, inspect repository-local
+  config with one bounded, fail-closed read. Reject malformed/oversized output;
+  every local `url.*.insteadOf` or `url.*.pushInsteadOf` directive; local
+  `protocol.allow` or `protocol.<name>.allow` overrides; and local
+  `fetch.fsckObjects`, `fetch.fsck.*`, `fetch.fsck.skipList`,
+  `transfer.fsckObjects`, or `transfer.fsck.*` directives that could ignore,
+  skip, or downgrade object checking. The generated `ext::` URL must reach only
+  the LibreSBX upload-pack proxy.
 - Mirror guest branch creation, advancement, rewrite, and deletion only within
   the sandbox-owned prefix. Host local branches, other remote prefixes, tags,
   the index, and the working tree remain unchanged.
 - Run automatic synchronization after managed `run`/`exec` and before managed
   `stop`/`rm`; a failed pre-removal sync must prevent managed removal.
 - Replace landing-path and promotion-command output with a bounded concise list
-  of validated host remote-tracking ref names updated or removed and
-  abbreviated hexadecimal OIDs only. Do not read or print untrusted commit
-  subjects or other guest-controlled display text.
+  of host remote-tracking refs updated or removed. After structural validation,
+  encode ref names from their raw bytes into deterministic printable ASCII:
+  preserve bytes `0x20` through `0x7e` except encode backslash as `\\`, and
+  encode every other byte as uppercase `\xHH`. Thus C1 controls, bidi code
+  points, ESC, CR, LF, and invalid UTF-8 never reach the terminal literally.
+  Print fixed abbreviated hexadecimal OIDs only; never read commit subjects.
+  Suppress raw Git/proxy stdout and stderr and map failures to fixed
+  host-generated diagnostic categories.
 - Retain the committed `fast`/`hardened` persistent `seed.git` modes as the
-  immutable one-time creation snapshot. Initial guest-copy validation continues
-  to run directly inside the guest against the captured creation heads and
-  object format; it does not read `seed.git`. Synchronization must not open,
-  read, copy, or hydrate `seed.git` or its objects.
+  one-time creation snapshot by user request. Initial guest-copy validation
+  continues to run directly inside the guest against recorded repository
+  metadata (creation heads, HEAD, and object format); it does not validate from
+  or read `seed.git`. Synchronization must not open, read, copy, or hydrate
+  `seed.git` or its objects.
 - Remove creation and runtime dependence on a disposable staging bare
   repository, persistent landing repository, landing session ID, and manual
   promotion command.
 - Load existing generation manifests safely. For a still-existing legacy
-  sandbox, migrate under the source lock in this order: allocate and atomically
-  persist the prefix while retaining legacy metadata; direct-fetch the current
-  guest; compare every legacy landing ref to its corresponding destination ref
-  by exact OID; and only then activate the migrated manifest and consider
-  cleanup. If any legacy ref is absent, deleted, rewritten, or otherwise not
-  anchored at the exact same OID, retain the entire landing artifact and report
-  its recovery path. Missing, unsafe, unreadable, or failed migration state
-  also retains the artifact and prevents activation.
+  sandbox, allocate and persist its ordinary prefix under the source lock, then
+  direct-fetch the current guest. A successful direct fetch activates the host
+  refs independently of the legacy landing. Never inspect, rewrite, move, or
+  delete any legacy landing artifact in this wish; leave it untouched for
+  manual recovery whether branches match, rewrite, delete, or fetch fails. Do
+  not add a migration phase, cleanup marker, or other persisted migration state.
 - Add unit, contract, CLI, and real-Microsandbox coverage for the ref namespace,
   direct-fetch safety boundary, lifecycle behavior, and incremental transfer.
 - Update README and man-page documentation to describe host refs as the result
@@ -97,15 +112,17 @@ synchronization result.
   repository, landing repository, bundle format, daemon, or background
   synchronization service.
 - No commit-signature, author-identity, malware, secret, or source-code policy
-  validation; Git structural validation and namespace ownership are the trust
-  boundary.
+  validation. Object checking is requested, but failed-fetch residue is not
+  guaranteed to have passed it.
 - No rejection of rebased or unrelated committed guest history solely because
   it is not a fast-forward from the creation snapshot.
-- No automatic global deletion of historical orphaned landing directories from
-  older installations; legacy artifacts without a live sandbox remain
+- No automatic deletion of any legacy landing artifact, whether its sandbox is
+  live or historical and whether its refs match current host refs. All remain
   untouched for manual recovery.
 - No configured Git remote entry is created; the feature owns refs beneath
   `refs/remotes/` only.
+- No quarantine repository in this wish; adding one requires measured evidence
+  and a new user decision.
 - No Bubblewrap behavior change. This wish covers managed KVM/Microsandbox
   isolated Git workspaces.
 
@@ -113,15 +130,15 @@ synchronization result.
 
 | # | Decision | Rationale |
 |---|----------|-----------|
-| 1 | Fetch directly into the source repository with host Git. | Git already validates incoming packs and can update an explicit refspec atomically; an additional bare repository is not required for the agreed threat model. |
+| 1 | Fetch directly into the source repository with host Git. | Host Git negotiates the pack, requests object checking, and updates the explicit refspec atomically. A failed fetch can still leave malformed or not-yet-checked unreachable objects; the user accepts that residue risk for this direct design. |
 | 2 | Use only `refs/remotes/<prefix>/*` as durable sync state. | These refs give the requested ordinary Git UX while leaving local branches, the index, and the working tree untouched. |
-| 3 | Prefer `sbx`, then expand `GenerationManifest.identity` from its first lowercase hexadecimal character to allocate `sbx-<shortest-unique-prefix>`. | The source is already validated, is stable for an existing generation, and is recomputed for `--new`; this makes fallback behavior exact without parsing the display name. |
+| 3 | Prefer `sbx`, then expand `GenerationManifest.identity` from its first lowercase hexadecimal character to allocate `sbx-<shortest-unique-prefix>`; fail if the full-identity candidate is occupied. | The source is already validated, is stable for an existing generation, and is recomputed for `--new`; this makes fallback and exhaustion behavior exact without parsing the display name or inventing another form. |
 | 4 | Reserve prefix ownership in the generation manifest under a canonical-source-repository lock. | Ref presence alone cannot prove ownership, while serialization makes scan/allocation/revalidation/atomic persistence safe across concurrent creates. Every later sync revalidates the reservation and fails closed on a new remote claim. |
 | 5 | Mirror all guest local branches and permit rewrites inside the owned prefix. | A remote-tracking namespace should represent the guest's current committed branch set, including rebases, without imposing an unstated fast-forward policy. |
-| 6 | Rely on `fetch.fsckObjects`, the exact side-effect-disabling fetch invocation, the owned refspec, protocol/resource limits, and atomic updates. | The trusted host Git process writes the repository, while these controls bound and validate the untrusted guest protocol input without allowing local config, hooks, tags, maintenance, or unrelated refspecs to widen the write boundary. |
-| 7 | Retain the committed one-time `fast`/`hardened` seed snapshot, but remove it from the sync data path. | The seed modes provide an explicit creation-snapshot durability choice. Guest-copy validation probes the guest directly against captured metadata, while direct fetch negotiates against accepted objects already in the source repository. |
-| 8 | Preserve legacy artifacts unless every landing ref is anchored at the exact corresponding host ref OID. | A current guest may have rewritten or deleted a branch, so successful direct fetch alone does not prove that every older landing commit remains reachable. Retaining the entire artifact is the simplest data-safe recovery rule. |
-| 9 | Accept Git-validated but unreachable objects in the source object database after a rejected or failed publication. | The user accepted this direct-wish tradeoff in exchange for removing staging and landing repositories. Ordinary Git garbage collection can reclaim unreachable objects; a quarantine is deferred unless measured growth invalidates the tradeoff. |
+| 6 | Run a bounded repository-local config preflight, then use the exact side-effect-disabling fetch invocation, explicit safe `-c` overrides, the owned refspec, protocol/resource limits, and atomic updates. | Rejecting URL rewrites, protocol policy overrides, and fsck ignore/skip/downgrade directives ensures the generated `ext::` URL invokes only the bounded LibreSBX proxy and local config cannot weaken object checking or widen the write boundary. |
+| 7 | Retain the committed one-time `fast`/`hardened` seed snapshot, but remove it from the sync data path. | The seed modes remain by user request as a creation-snapshot durability choice. Guest-copy validation probes the guest directly against recorded repository metadata, while direct fetch negotiates against objects already in the source repository without reading the seed. |
+| 8 | Never automatically inspect, modify, move, or delete a legacy landing artifact in this wish. | Direct host refs can activate after their own successful fetch without making crash-sensitive claims about older landing equivalence. Leaving every artifact untouched is the simplest data-safe manual-recovery rule and requires no migration state. |
+| 9 | Accept malformed or unchecked unreachable object residue in the source object database after a rejected or failed fetch. | The user explicitly accepts that a failed direct fetch may leave malformed objects and that a later fetch may treat pre-existing objects as present without rechecking them. Ordinary Git garbage collection mitigates unreachable residue; quarantine remains out of scope unless measurement and a new user decision reopen it. |
 
 ## Simplicity Case
 
@@ -136,17 +153,20 @@ synchronization result.
   two concurrent allocations into the same repository. Bounded proxy execution
   is retained because guest protocol bytes remain untrusted.
 - **Direct-wish rationale:** The user explicitly chose the ordinary host-ref UX
-  and accepted that a direct fetch can leave structurally validated,
-  unreachable objects in the source object database. This accepted boundary,
-  plus Git's normal garbage collection, is why this wish does not introduce a
-  quarantine or another durable object database.
-- **Deferred until measured:** A quarantine repository is added only if an
-  observed rejected fetch leaves unacceptable unreachable-object growth in the
-  source repository. Resumable transfers are added only if measured interrupted
-  large-pack retries create material user pain.
+  and accepted that a failed direct fetch can leave malformed or unchecked
+  unreachable objects in the source object database, and that a later fetch
+  might not recheck residue it finds already present. Ordinary Git garbage
+  collection can reclaim unreachable residue. This accepted boundary is why
+  this wish does not introduce a quarantine or another durable object database.
+- **Deferred until measured:** Quarantine remains explicitly OUT; it may be
+  reconsidered only if observed residue causes unacceptable growth or
+  correctness risk and the user reopens that decision. Resumable transfers are
+  added only if measured interrupted large-pack retries create material user
+  pain.
 - **Complexity removed:** Per-sync seed hydration, staging lifecycle and full
-  fsck, landing repositories and session IDs, promotion commands, landing
-  recovery/validation, and repeated guest-to-host cumulative delta transfer.
+  fsck, new landing repositories and session IDs, promotion commands, legacy
+  landing equivalence/cleanup state, and repeated guest-to-host cumulative
+  delta transfer.
 
 ## Dependencies
 
@@ -166,7 +186,8 @@ synchronization result.
   `GenerationManifest.identity` is `c245010e8dc8...`, the sandbox receives
   `sbx-c` unless an occupied prefix requires `sbx-c2`, `sbx-c24`, or a longer
   shortest-unique prefix. A `--new` sandbox allocates from the newly recomputed
-  full manifest identity, not from its sandbox display name or prior identity.
+  full manifest identity, not from its sandbox display name or prior identity;
+  allocation fails if `sbx-c245010e8dc8...` is also occupied.
 - [ ] Two sandboxes for the same source repository receive stable distinct
   prefixes and cannot update or prune each other's refs, including when their
   creates race.
@@ -178,9 +199,12 @@ synchronization result.
   failure, or an atomic ref-update failure reports synchronization failure and
   leaves all destination refs at their previous OIDs.
 - [ ] Hostile local Git configuration, including pruning tags, commit-graph
-  writing, maintenance, and an executable `reference-transaction` hook, cannot
-  widen the fetch. `FETCH_HEAD`, tags, configured remotes, unrelated refs,
-  `HEAD`, index bytes, and working-tree bytes/status remain unchanged.
+  writing, maintenance, URL rewrites, protocol policies, fsck skip/ignore
+  directives, and an executable `reference-transaction` hook, cannot redirect,
+  weaken, or widen the fetch. The fail-closed preflight proves the LibreSBX
+  proxy is the only transport. `FETCH_HEAD`, tags, configured remotes,
+  unrelated refs, `HEAD`, index bytes, and working-tree bytes/status remain
+  unchanged.
 - [ ] Managed `rm` does not remove the sandbox when its final direct sync fails;
   after a successful sync, removal leaves the published host refs usable.
 - [ ] A second sync after one small additional commit transfers only the new
@@ -189,14 +213,15 @@ synchronization result.
   evidence rather than relying on wall-clock timing.
 - [ ] New sandbox state contains the selected one-time seed snapshot but no
   staging bare repository, landing repository, or landing session directory.
-- [ ] A legacy live sandbox can complete a direct sync and expose its commits
-  through the allocated host prefix. Its landing is removed only when every
-  legacy ref has an exact-OID corresponding host ref; rewritten, deleted,
-  multibranch-partial, and failed migrations retain the landing and an
-  actionable recovery path.
+- [ ] A legacy live sandbox can complete a direct sync and expose its current
+  guest heads through the allocated host prefix while its legacy landing
+  remains byte-for-byte untouched for manual recovery in matching, rewritten,
+  deleted, multibranch, and failed-fetch cases.
 - [ ] CLI output and documentation mention the updated host refs and contain no
-  instruction to inspect or promote a landing. Output contains only bounded,
-  validated ref names and abbreviated hexadecimal OIDs, never commit subjects.
+  promotion instruction. Output contains only bounded, deterministically
+  ASCII-escaped ref names and abbreviated hexadecimal OIDs, never commit
+  subjects or raw Git/proxy diagnostics. C1 U+009B, bidi U+202E, ESC, CR, and
+  LF appear only as ASCII `\xHH` byte escapes.
 
 ## Execution Strategy
 
@@ -210,19 +235,19 @@ synchronization result.
 
 | Group | Agent | Complexity | Model | Description |
 |-------|-------|------------|-------|-------------|
-| 2 | engineer | 3 — security-sensitive Git transport | `engineer-standard` / high | Replace staging publication with the exact bounded, no-side-effect atomic direct fetch. |
+| 2 | engineer | 3 — security-sensitive Git transport | `engineer-standard` / high | Build and test an unwired direct-fetch engine/API with bounded config preflight and no side effects. |
 
 ### Wave 3 (sequential, after Wave 2)
 
 | Group | Agent | Complexity | Model | Description |
 |-------|-------|------------|-------|-------------|
-| 3 | engineer | 2 — lifecycle and terminal-safe UX | `engineer-standard` / high | Integrate direct sync into lifecycle commands and replace landing/promotion reporting. |
+| 3 | engineer | 3 — atomic compatibility cutover and terminal-safe UX | `engineer-standard` / high | Atomically adapt `SyncResult`, all lifecycle callers, CLI/reporting, and activate the direct engine. |
 
 ### Wave 4 (sequential, after Wave 3)
 
 | Group | Agent | Complexity | Model | Description |
 |-------|-------|------------|-------|-------------|
-| 4 | engineer | 3 — lossless legacy transition | `engineer-standard` / high | Migrate legacy live sandboxes with exact-OID anchoring and data-safe artifact retention. |
+| 4 | engineer | 1 — legacy compatibility retention | `engineer-trivial` / low | Load legacy manifests while leaving every legacy landing artifact untouched. |
 
 ### Wave 5 (sequential, after Wave 4)
 
@@ -244,7 +269,8 @@ synchronization result.
    the full validated lowercase hexadecimal `GenerationManifest.identity`,
    start with its first character, and expand one character at a time until
    `sbx-<fragment>` is unique. `--new` must use the identity recomputed for the
-   new plan and persisted into that new manifest.
+   new plan and persisted into that new manifest. If all candidates through
+   `sbx-<full-identity>` are occupied, fail closed.
 3. Add a canonical-source-repository lock. Hold it across scanning remote
    names, configured fetch destination refspecs, existing top-level
    `refs/remotes/*` prefixes, and other manifests; allocation; a final
@@ -255,7 +281,8 @@ synchronization result.
 5. Add focused unit tests for the common case, every collision source,
    configured wildcard and exact fetch destinations, unsafe refspec
    destinations, stable reuse, a later remote claim, legacy manifests,
-   `--new`, and two concurrently created sandboxes racing for the same source.
+   `--new`, full-identity exhaustion, and two concurrently created sandboxes
+   racing for the same source.
 
 **Acceptance Criteria:**
 - [ ] A collision-free repository allocates exactly `sbx`.
@@ -267,6 +294,8 @@ synchronization result.
   revalidates; a later remote or fetch-destination claim fails closed.
 - [ ] A manifest cannot claim a prefix already owned by a different sandbox for
   the same source repository.
+- [ ] Occupation of `sbx-<full-identity>` produces a deterministic allocation
+  failure and no manifest reservation.
 - [ ] Concurrent creation cannot persist the same prefix twice.
 
 **Validation:**
@@ -279,55 +308,80 @@ PYTHONPATH="$(pwd -P)/src" python3 -m pytest -q \
 
 ---
 
-### Group 2: Publish guest heads directly into the owned host namespace
+### Group 2: Build the unwired direct-fetch engine and contract tests
 
-**Goal:** Replace staging and landing publication with one bounded,
-host-controlled direct fetch that mirrors committed guest branches atomically.
+**Goal:** Implement one bounded host-controlled direct-fetch engine that mirrors
+committed guest branches atomically, without activating it in lifecycle code.
+
+**Compatibility boundary:** Through the end of this group, the existing
+`synchronize_guest_repository`, `SyncResult`, CLI, and lifecycle call sites
+remain wired to the current landing behavior and their existing tests continue
+to pass. The new internal
+`direct_sync_guest_heads(...) -> DirectSyncResult` API is invoked only by its
+focused contract tests. `DirectSyncResult` carries the allocated prefix,
+updated/removed ref names as raw bytes with validated full OIDs, and the
+existing transfer indicator; it prints nothing.
 
 **Deliverables:**
-1. Invoke host Git with a direct guest transport URL, not a configured remote,
-   and exactly one owned force wildcard refspec:
+1. Implement the unwired direct engine with a direct guest transport URL, not a
+   configured remote, and exactly one owned force wildcard refspec:
    `+refs/heads/*:refs/remotes/<validated-prefix>/*`. The fetch invocation must
-   include `-c core.hooksPath=/dev/null`, `-c fetch.fsckObjects=true`,
-   `--no-write-fetch-head`, `--no-prune-tags`, `--no-write-commit-graph`,
-   `--no-auto-maintenance`, `--no-tags`, `--no-recurse-submodules`, `--atomic`,
-   and `--prune`. Explicit command-line settings must override hostile
-   repository-local config.
-2. Retain the constrained upload-pack proxy and enforce protocol, stderr,
+   include `-c core.hooksPath=/dev/null`,
+   `-c protocol.ext.allow=always`, `-c fetch.fsckObjects=true`,
+   `-c transfer.fsckObjects=true`, `--no-write-fetch-head`,
+   `--no-prune-tags`, `--no-write-commit-graph`, `--no-auto-maintenance`,
+   `--no-tags`, `--no-recurse-submodules`, `--atomic`, and `--prune`.
+2. Before URL construction or fetch, run one byte-oriented
+   `git config --local --null --name-only --list` preflight capped at 1 MiB,
+   4096 entries, and 1024 bytes per key. Reject overflow, malformed NUL framing,
+   duplicate ambiguity, and every case-insensitive key matching
+   `url.*.insteadof`, `url.*.pushinsteadof`, `protocol.allow`,
+   `protocol.*.allow`, `fetch.fsckobjects`, `fetch.fsck.*`,
+   `transfer.fsckobjects`, or `transfer.fsck.*`. Reject even safe-looking
+   duplicates so repository-local config cannot redirect the generated URL or
+   weaken the explicit settings.
+3. Retain the constrained upload-pack proxy and enforce protocol, stderr,
    wall-time, idle-time, CPU, memory, file-size, open-file, and destination disk
    limits around the fetch.
-3. Let `--prune` reconcile deleted guest branches only through the owned
+4. Let `--prune` reconcile deleted guest branches only through the owned
    wildcard destination. Do not run any second ref transaction after the
    atomic fetch.
-4. Remove the two-advertisement race protocol, seed hydration, staging fsck,
-   and staging publication from the active sync path. Add an I/O tripwire test
-   proving synchronization never opens, reads, copies, or hydrates
-   `seed.git`.
-5. Add real-Git contract tests for creation, advancement, rewrite, deletion,
+5. Keep the direct engine independent of the two-advertisement protocol, seed
+   hydration, staging fsck, staging publication, landing leases, and landing
+   result fields. Add an I/O tripwire proving the engine never opens, reads,
+   copies, or hydrates `seed.git`.
+6. Add real-Git contract tests for creation, advancement, rewrite, deletion,
    collision isolation, and atomic failure. Run them with hostile local config
-   enabling tag pruning, commit-graph writes, maintenance, and an executable
-   `reference-transaction` hook that would leave a marker or fail if invoked.
-6. Snapshot before and after each contract case and assert byte-for-byte
+   enabling tag pruning, commit-graph writes, maintenance, URL rewrites to a
+   marker helper, protocol allow overrides, fsck skip/ignore/downgrade keys,
+   and an executable `reference-transaction` hook that would leave a marker or
+   fail if invoked. Assert preflight rejection occurs before fetch and neither
+   the configured helper nor proxy runs; in the successful case, record that
+   exactly the generated LibreSBX proxy is invoked.
+7. Snapshot before and after each contract case and assert byte-for-byte
    equality for an existing or absent `FETCH_HEAD`, tag refs, configured
    remotes/config, unrelated refs and remote-tracking namespaces, `HEAD`, the
    index file, worktree files, and porcelain status.
 
 **Acceptance Criteria:**
-- [ ] One successful sync makes every guest local branch available beneath the
+- [ ] A direct engine call makes every guest local branch available beneath the
    allocated host prefix without changing any host local branch or worktree
-   state.
+   state, while existing lifecycle behavior remains unchanged.
 - [ ] Rewrites and deletions affect only the owned prefix.
 - [ ] Any failed fetch leaves every destination ref at its pre-sync OID.
-- [ ] No active sync code creates a staging or landing repository.
+- [ ] Every hostile local URL/protocol/fsck directive fails before fetch; the
+  success fixture proves the generated LibreSBX proxy is the only transport.
+- [ ] The new engine creates no staging or landing repository and performs no
+  `seed.git` I/O.
 - [ ] `FETCH_HEAD`, tags, configured remotes, unrelated refs, `HEAD`, index, and
   working tree are unchanged, and the hostile `reference-transaction` hook is
   not executed.
-- [ ] Sync performs no `seed.git` I/O.
 
 **Validation:**
 ```bash
 PYTHONPATH="$(pwd -P)/src" python3 -m pytest -q \
-  tests/contract/test_git_return_transport.py
+  tests/unit/test_git_return.py tests/contract/test_git_return_transport.py \
+  -k 'direct or config or fetch or proxy'
 ```
 
 **depends-on:** Group 1
@@ -340,84 +394,97 @@ PYTHONPATH="$(pwd -P)/src" python3 -m pytest -q \
 report only safe, bounded host-ref results.
 
 **Deliverables:**
-1. Run automatic direct sync after managed `run`/`exec` and before managed
+1. In one compatibility cutover, adapt the existing `SyncResult` from landing
+   fields to the `DirectSyncResult` prefix and updated/removed-ref fields,
+   switch `synchronize_guest_repository` to the new engine, and update every
+   lifecycle/CLI caller and test. No committed intermediate state may expose a
+   changed `SyncResult` while callers still expect landing fields, or activate
+   the engine before reporting and failure semantics are adapted.
+2. Run automatic direct sync after managed `run`/`exec` and before managed
    `stop`/`rm`, preserving the existing failure semantics. A failed final sync
    prevents removal and retains the live sandbox.
-2. Replace landing paths, inspection commands, and manual-promotion output with
-   updated/removed destination refs. Validate every reported ref against the
-   owned namespace with `git check-ref-format`, cap output at the existing
-   `SyncLimits.ref_count` of 4096 entries and `SyncLimits.ref_name_bytes` of
-   1024 UTF-8 bytes per ref, and print only the ref plus fixed 12-character
-   lowercase hexadecimal old/new OIDs as applicable.
-3. Never read or render commit subjects, author fields, guest stderr, or other
-   guest-controlled metadata as a successful-sync description.
-4. Preserve `fast`/`hardened` creation and direct guest-copy validation while
-   removing landing session state from new-generation lifecycle code.
-5. Update CLI and compatibility help behavior and tests so `git-fetch`/`sync`
+3. Replace landing paths, inspection commands, and manual-promotion output with
+   updated/removed destination refs. Validate raw ref bytes against the owned
+   namespace with `git check-ref-format`, cap output at 4096 entries and 1024
+   bytes per ref, preserve printable ASCII `0x20..0x7e` except encode backslash
+   as `\\`, and encode every other byte as uppercase `\xHH`. Do not normalize
+   or emit Unicode: UTF-8 U+009B becomes `\xC2\x9B`, U+202E becomes
+   `\xE2\x80\xAE`, and ESC/CR/LF become `\x1B`, `\x0D`, and `\x0A`.
+4. Print only fixed 12-character lowercase hexadecimal old/new OIDs. Suppress
+   bounded raw Git/proxy stdout and stderr, including in failure paths, and
+   emit fixed host-generated categories for config-policy, transport, resource
+   limit, object-check, and ref-transaction failures. Never read or render
+   commit subjects, author fields, or guest-controlled diagnostics.
+5. Preserve `fast`/`hardened` creation and direct guest-copy validation against
+   recorded repository metadata while removing landing session state from
+   new-generation lifecycle code.
+6. Update CLI and compatibility help behavior and tests so `git-fetch`/`sync`
    describes automatic host remote-tracking refs rather than a separate
    landing or manual promotion step.
-6. Add lifecycle tests for run, exec, stop, successful removal, failed-removal
-   retention, bounded reporting, hostile subjects/control characters, and
-   updated/removed refs.
+7. Add lifecycle tests for run, exec, stop, successful removal, failed-removal
+   retention, and updated/removed refs. Add byte-level encoder and CLI capture
+   tests covering UTF-8 encodings of C1 U+009B and bidi U+202E, literal ESC,
+   CR, LF, invalid UTF-8, backslash, oversized/count-limited output, hostile
+   commit subjects, and malicious raw Git/proxy diagnostics.
 
 **Acceptance Criteria:**
 - [ ] Managed run/exec/stop synchronize automatically, and failed final sync
   blocks `rm`.
-- [ ] Successful output is bounded to 4096 validated destination ref names of
-  at most 1024 UTF-8 bytes each and fixed 12-character lowercase hexadecimal
-  OIDs.
+- [ ] `SyncResult`, all callers, CLI reporting, and engine activation change
+  together and the CLI gates pass.
+- [ ] Successful output is printable ASCII bounded to 4096 structurally
+  validated destination ref names of at most 1024 raw bytes each and fixed
+  12-character lowercase hexadecimal OIDs.
 - [ ] Adversarial commit subjects cannot inject terminal output because
-  subjects are never read or printed.
+  subjects are never read or printed; C1, bidi, ESC, CR, LF, invalid UTF-8, and
+  raw diagnostics are escaped or suppressed deterministically.
 - [ ] New state retains the selected seed snapshot but has no staging, landing,
   or landing-session synchronization state.
 
 **Validation:**
 ```bash
 PYTHONPATH="$(pwd -P)/src" python3 -m pytest -q \
-  tests/test_cli.py tests/test_cli_contract.py tests/unit/test_sbx_compat.py
+  tests/test_cli.py tests/test_cli_contract.py tests/test_dry_run.py \
+  tests/unit/test_sbx_compat.py
 ```
 
 **depends-on:** Group 2
 
 ---
 
-### Group 4: Migrate legacy live sandboxes without losing landing refs
+### Group 4: Preserve legacy landing artifacts during compatibility loading
 
-**Goal:** Activate direct synchronization only after every legacy ref is either
-anchored exactly in the source repository or preserved in its recovery
-artifact.
+**Goal:** Let legacy live sandboxes use current direct host refs without making
+any automatic recovery or cleanup claim about their historical landing.
 
 **Deliverables:**
-1. Under the canonical source lock, migrate in this exact order: allocate and
-   atomically persist the prefix while retaining the legacy landing metadata;
-   direct-fetch the current guest; enumerate every legacy landing ref and OID;
-   compare each corresponding `refs/remotes/<prefix>/<branch>` by exact OID;
-   decide cleanup; and only then activate the migrated manifest.
-2. Delete the legacy landing only when every legacy ref has an exact-OID
-   corresponding destination ref. Successful fetch is not sufficient.
-3. If the current guest deleted or rewrote a legacy branch, only some branches
-   match, any equivalence check fails, or any migration operation fails, retain
-   the complete legacy landing and its manifest metadata. Report the validated
-   recovery path and leave enough state for a later retry.
-4. Treat a missing, unsafe, or unreadable expected landing as a migration
-   failure and do not activate the new lifecycle contract.
-5. Add tests for exact equivalence cleanup, rewritten branch, deleted branch,
-   multiple branches with a partial mismatch, fetch failure, comparison
-   failure, cleanup failure, retained recovery guidance, and retry.
+1. Continue loading legacy manifest fields needed to find a live sandbox, and
+   allocate/persist the ordinary host prefix under the source lock. Add no
+   migration phase, cleanup marker, equivalence record, or recovery-ref format.
+2. Direct-fetch the live guest's current heads through the same activated
+   engine as a new sandbox. Success or failure changes no legacy landing file,
+   directory, ref, legacy landing field in the generation manifest, or
+   ownership/mode bit. Persisting the ordinary prefix field is permitted; it is
+   not a migration-state marker.
+3. Never enumerate or compare legacy landing OIDs and never automatically
+   inspect, modify, move, or delete the artifact. Host refs become usable after
+   their own successful fetch, independently of the retained landing.
+4. Add snapshot tests for matching, rewritten, deleted, multibranch, and failed
+   direct-fetch cases; assert the entire legacy landing tree remains
+   byte-for-byte unchanged and existing landing fields retain their exact
+   values in every case.
 
 **Acceptance Criteria:**
-- [ ] No legacy landing ref loses its only exact-OID anchor during migration.
-- [ ] Every mismatch or failure retains the whole artifact and a usable
-  recovery path.
-- [ ] Direct-sync activation and legacy cleanup occur only after the ordered
-  safety checks succeed.
-- [ ] A fully equivalent multibranch landing is cleaned up only after every ref
-  comparison succeeds.
+- [ ] Legacy host refs can activate after a successful direct fetch without a
+  landing equivalence or migration state.
+- [ ] Every legacy landing remains byte-for-byte untouched regardless of guest
+  branch state or fetch outcome.
+- [ ] No automatic legacy landing deletion or recovery-ref mechanism exists.
 
 **Validation:**
 ```bash
 PYTHONPATH="$(pwd -P)/src" python3 -m pytest -q \
-  tests/unit/test_git_return.py tests/test_cli_contract.py -k 'legacy or migration or recovery'
+  tests/unit/test_git_return.py tests/test_cli_contract.py -k 'legacy or retained'
 ```
 
 **depends-on:** Group 3
@@ -487,24 +554,33 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   observe the commit at `sbx/master` with `git branch -r` and `git log`.
 - [ ] Create two sandboxes plus an existing `sbx` remote and verify readable,
   shortest-unique, stable prefixes with no cross-prefix updates or pruning;
-  repeat with concurrent creation and configured fetch destinations.
+  repeat with concurrent creation and configured fetch destinations, and
+  verify full-identity exhaustion fails closed.
 - [ ] Rebase and delete guest branches, then verify the sandbox prefix mirrors
   the guest while host local branches, tags, configured remotes, index, and
   working tree remain unchanged.
-- [ ] Enable hostile fetch/maintenance/tag config and an executable
-  `reference-transaction` hook; force transport/object/ref failure and verify
-  the hook does not run, all destination refs roll back atomically, and managed
-  removal is refused. Confirm `FETCH_HEAD`, tags, remotes, unrelated refs,
-  `HEAD`, index, and worktree remain unchanged.
+- [ ] Enable hostile URL rewrites, protocol policies, fsck ignore/skip/downgrade
+  directives, fetch/maintenance/tag config, and an executable
+  `reference-transaction` hook. Verify the bounded preflight fails before any
+  hostile helper or proxy starts, then verify a clean case invokes only the
+  generated proxy. Force transport/object/ref failure and verify the hook does
+  not run, all destination refs roll back atomically, and managed removal is
+  refused. Confirm `FETCH_HEAD`, tags, remotes, unrelated refs, `HEAD`, index,
+  and worktree remain unchanged.
 - [ ] Decode the test-only observed packs for the
   large-first/small-second/unchanged-third fixture and confirm first-only OIDs
   are absent from the second pack and no third pack exists. Confirm sync never
   reads the persistent seed and creates no staging or landing object database.
-- [ ] Upgrade existing live legacy sandboxes with equivalent, rewritten,
-  deleted, and partially equivalent multibranch landings. Verify exact-OID
-  anchoring before cleanup and artifact/recovery-path retention otherwise.
-- [ ] Verify successful output is bounded to validated ref names and abbreviated
-  hexadecimal OIDs and never contains an adversarial commit subject.
+- [ ] Use existing live legacy sandboxes with matching, rewritten, deleted, and
+  multibranch landings plus a failed-fetch case. Verify direct host refs
+  activate on success while every landing tree remains byte-for-byte untouched
+  and existing legacy landing manifest fields retain their exact values in all
+  cases.
+- [ ] Verify successful output is bounded printable ASCII containing escaped
+  ref bytes and abbreviated hexadecimal OIDs only. Exercise U+009B, U+202E,
+  ESC, CR, LF, invalid UTF-8, backslash, adversarial subjects, and raw
+  Git/proxy diagnostics; no literal control/bidi byte or raw diagnostic reaches
+  captured terminal output.
 - [ ] Run the explicit real-Microsandbox command without skips, `tests/test_docs.py`,
   and the complete repository suite from an absolute `PYTHONPATH`.
 
@@ -514,12 +590,13 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 | Risk | Severity | Mitigation |
 |------|----------|------------|
-| Direct fetch may leave unreachable but Git-validated objects if fetch or its atomic ref transaction fails after object receipt. | Medium | This is an explicitly accepted direct-wish tradeoff. Perform ownership checks before fetch, document that ordinary Git GC reclaims unreachable objects, and add a quarantine only if measured growth proves unacceptable. |
+| A failed direct fetch may leave malformed or unchecked unreachable objects, and a later fetch may not recheck an object already present. | High | This is an explicitly accepted direct-wish tradeoff. Request object checks, fail before fetch on local fsck downgrades, and rely on ordinary Git GC to mitigate unreachable residue. Quarantine remains OUT unless measurement and a new user decision reopen it. |
 | Wildcard fetch/prune semantics could affect refs outside the owned namespace if constructed incorrectly. | High | Construct destination refspecs exclusively from the persisted prefix and assert unrelated refs are unchanged in real-Git contract tests. |
 | Concurrent sandboxes could reserve the same prefix. | High | Use the canonical-source lock around scan, allocation, revalidation, and atomic manifest persistence; test concurrent creates. |
-| Local Git config or hooks could widen direct-fetch side effects. | High | Override the exact fetch controls on the command line, disable hooks, and run hostile-config/reference-transaction contract tests with complete host-state snapshots. |
+| Repository-local URL/protocol/fsck config or hooks could redirect or weaken direct fetch. | High | Run the bounded fail-closed key preflight, keep explicit safe `-c` overrides, disable hooks, prove the proxy is the only transport, and run hostile-config/reference-transaction tests with complete host-state snapshots. |
+| A structurally valid guest ref or raw Git diagnostic could contain terminal controls or bidi text. | High | Carry ref names as bytes, deterministically ASCII-escape all non-printable/non-ASCII bytes, suppress raw diagnostics, and test C1, bidi, ESC, CR, LF, invalid UTF-8, and output bounds. |
 | The retained seed modes could accidentally remain coupled to the sync transport and reintroduce full-seed I/O. | Medium | Keep guest-copy validation direct and contract-test with an I/O tripwire that sync never opens, reads, copies, or hydrates `seed.git`. |
-| Legacy landing cleanup could remove the only reference to a commit. | High | Compare every corresponding published ref by exact OID and delete only after full equivalence; rewritten, deleted, partial, and failure cases retain the complete artifact and recovery path. |
+| Legacy landing cleanup could remove the only reference to a commit or require crash-sensitive transition state. | High | Never inspect, modify, move, or delete a legacy landing in this wish; snapshot-test that all artifacts remain untouched. |
 
 ---
 
@@ -544,6 +621,24 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   bite-sized groups; define the exact fallback identity source including
   `--new`.
 - **Corrective route:** Revise the wish through `fix`, then repeat plan review.
+
+### Plan re-review — 2026-07-23T08:40:14Z
+
+- **Context:** Plan re-review loop 1
+- **Target commit:** `86c45749c54164ddf8be62a6e24776932a3e82c1`
+- **Reviewed SHA-256:** `0e9e9e6fc3b7a24567d11a94117cd844164d24ee3364d0490581a58f522fc52c`
+- **Verdict:** **FIX-FIRST**
+- **Verified corrections:** Source-scoped locking, later-claim revalidation,
+  exact identity/`--new` behavior, complete file inventory, five dependent
+  groups, non-skipped runtime evidence, and a pack-membership oracle.
+- **HIGH gaps:** Neutralize hostile local URL/protocol/fsck configuration;
+  ASCII-escape guest-controlled ref names and diagnostics; record the actual
+  malformed-object residue/later-fetch risk; make legacy activation and cleanup
+  crash-decidable.
+- **MEDIUM gaps:** Keep the direct engine unwired until lifecycle/reporting
+  adapts its interface, and define fail-closed full-identity prefix exhaustion.
+- **Corrective route:** Fix loop 2; prefer preserving legacy artifacts over
+  introducing cleanup transition state.
 
 ---
 
