@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | DRAFT |
+| **Status** | BLOCKED |
 | **Slug** | `direct-host-git-sync` |
 | **Date** | 2026-07-23 |
 | **Author** | Codex + user |
@@ -750,6 +750,28 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   than a nonexistent `synchronize_guest_repository` alias.
 - **Corrective route:** Fix loop 3, then perform the final permitted plan
   re-review.
+
+### Final plan re-review — 2026-07-23T09:16:20Z
+
+- **Context:** Final plan re-review loop 3
+- **Target commit:** `1c3f9573cd97eb27881c4b9641a4c62df797f1df`
+- **Reviewed SHA-256:** `001d8b19b0ba0ffadb06f66a6efa7d4a21f81c5672c1743e5bff737aa69272d9`
+- **Verdict:** **BLOCKED**
+- **Verified corrections:** The shared bounded no-includes inventory,
+  bundle-URI/include rejection, per-sync repository revalidation, legacy-first
+  group ordering, real `synchronize_generation` cutover API, simplified UX,
+  seed separation, and no-new-landing contract are coherent.
+- **HIGH gap:** `git config --local --no-includes` omits the separate
+  worktree configuration scope. With `extensions.worktreeConfig`, hostile
+  `.git/config.worktree` transport, fsck, include, partial/promisor, remote,
+  and fetch-refspec settings can bypass both the proxy-only preflight and
+  namespace collision inventory.
+- **Diagnosis:** Missing Git worktree-scope context in the final correction.
+  The smallest route is a single bounded effective repository-scope inventory
+  such as `git config --no-includes --null --show-scope --list` under the
+  already sanitized environment, with worktree-scoped hostile-config tests.
+  Three automatic fix loops are exhausted; another revision/re-review requires
+  explicit authorization.
 
 ---
 
