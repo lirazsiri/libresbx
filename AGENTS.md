@@ -8,7 +8,8 @@ user experience.
 
 At handoff, all completed repository changes must either be committed or the
 final response must state clearly that they remain uncommitted. Never leave the
-Git state implicit.
+Git state implicit. When changes are committed, identify each commit with both
+its commit ID and subject, for example `abc1234 commit subject`.
 
 Before introducing a new subsystem, protocol, artifact format, package builder,
 trust database, daemon, or recovery framework, stop and check whether an
