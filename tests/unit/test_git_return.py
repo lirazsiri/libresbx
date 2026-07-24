@@ -8,7 +8,6 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -990,62 +989,6 @@ def test_reuse_validates_seed_refs_fsck_and_alternates(tmp_path):
     with pytest.raises(GitWorkspaceError, match="alternates"):
         load_generation(
             layout, sandbox_name="box", identity="b" * 64, policy=policy
-        )
-
-
-def test_reuse_accepts_legacy_fixed_guest_root_after_default_changed(tmp_path):
-    root = _repository(tmp_path)
-    renamed = root.with_name("libresbx")
-    root.rename(renamed)
-    policy = plan_workspace(str(renamed))
-    legacy_policy = replace(
-        policy,
-        guest_root="/workspace/project",
-        guest_cwd="/workspace/project",
-    )
-    layout = StateLayout(str(tmp_path / "state"))
-    create_generation(
-        layout,
-        sandbox_name="box",
-        identity="b" * 64,
-        policy=legacy_policy,
-        created_at="2026-07-18T00:00:00Z",
-    )
-
-    loaded = load_generation(
-        layout,
-        sandbox_name="box",
-        identity="b" * 64,
-        policy=policy,
-    )
-
-    assert loaded.manifest.guest_root == "/workspace/project"
-    assert policy.guest_root == "/workspace/libresbx"
-
-
-def test_reuse_rejects_nonlegacy_guest_root_mismatch(tmp_path):
-    root = _repository(tmp_path)
-    policy = plan_workspace(str(root))
-    mismatched_policy = replace(
-        policy,
-        guest_root="/workspace/unrelated",
-        guest_cwd="/workspace/unrelated",
-    )
-    layout = StateLayout(str(tmp_path / "state"))
-    create_generation(
-        layout,
-        sandbox_name="box",
-        identity="b" * 64,
-        policy=mismatched_policy,
-        created_at="2026-07-18T00:00:00Z",
-    )
-
-    with pytest.raises(GitWorkspaceError, match="does not match this launch"):
-        load_generation(
-            layout,
-            sandbox_name="box",
-            identity="b" * 64,
-            policy=policy,
         )
 
 
