@@ -191,13 +191,17 @@ def test_direct_sync_uses_generated_proxy_and_exact_fetch_contract(
                 b"refs/remotes/sbx-a/main": old,
                 b"refs/remotes/sbx-a/old": old,
             },
-            {
-                b"refs/remotes/sbx-a/created": new,
-                b"refs/remotes/sbx-a/main": new,
-            },
-            {
-                b"refs/remotes/sbx-a/created": new,
-                b"refs/remotes/sbx-a/main": new,
+                {
+                    b"refs/remotes/sbx-a/created": new,
+                    b"refs/remotes/sbx-a/main": new,
+                },
+                {
+                    b"refs/remotes/sbx-a/created": new,
+                    b"refs/remotes/sbx-a/main": new,
+                },
+                {
+                    b"refs/remotes/sbx-a/created": new,
+                    b"refs/remotes/sbx-a/main": new,
             },
         )
     )
@@ -207,6 +211,11 @@ def test_direct_sync_uses_generated_proxy_and_exact_fetch_contract(
         lambda source_root, active_prefix, limits: next(snapshots),
     )
     pruned = []
+    monkeypatch.setattr(
+        git_return,
+        "_prune_host_equivalent_direct_sync_refs",
+        lambda deps, source_root, refs, limits: None,
+    )
     monkeypatch.setattr(
         git_return,
         "_prune_merged_direct_sync_refs",

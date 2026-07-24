@@ -723,6 +723,13 @@ def direct_sync_guest_heads(
         transport=transport,
     )
     fetched = _read_direct_sync_refs(source_root, validated_prefix, active_limits)
+    _prune_host_equivalent_direct_sync_refs(
+        deps,
+        source_root,
+        fetched,
+        active_limits,
+    )
+    fetched = _read_direct_sync_refs(source_root, validated_prefix, active_limits)
     _prune_merged_direct_sync_refs(
         deps,
         source_root,
@@ -742,6 +749,42 @@ def direct_sync_guest_heads(
         if name not in after
     )
     return DirectSyncResult(validated_prefix, updated, removed)
+
+
+def _prune_host_equivalent_direct_sync_refs(
+    deps: SyncDependencies,
+    source_root: str,
+    refs: Mapping[bytes, str],
+    limits: SyncLimits,
+) -> None:
+    """Remove guest refs whose targets already exist as host branch tips."""
+
+    completed = _sync_git(
+        deps,
+        source_root,
+        ("for-each-ref", "--format=%(objectname)", "refs/heads"),
+        limits,
+        "inspect host branch tips",
+    )
+    host_oids = set(completed.stdout.splitlines())
+    if any(
+        len(oid) not in {40, 64}
+        or any(character not in "0123456789abcdef" for character in oid)
+        for oid in host_oids
+    ):
+        raise GitSyncFailure("ref-transaction")
+    equivalent = tuple(
+        (name, oid)
+        for name, oid in sorted(refs.items())
+        if oid in host_oids
+    )
+    _delete_direct_sync_refs(
+        deps,
+        source_root,
+        equivalent,
+        limits,
+        operation="remove guest refs equivalent to host branches",
+    )
 
 
 def _prune_merged_direct_sync_refs(
@@ -791,11 +834,28 @@ def _prune_merged_direct_sync_refs(
         for name, oid in sorted(refs.items())
         if name != main_name and oid in merged_oids
     )
-    if not merged:
+    _delete_direct_sync_refs(
+        deps,
+        source_root,
+        merged,
+        limits,
+        operation="remove guest branches merged into main",
+    )
+
+
+def _delete_direct_sync_refs(
+    deps: SyncDependencies,
+    source_root: str,
+    refs: tuple[tuple[bytes, str], ...],
+    limits: SyncLimits,
+    *,
+    operation: str,
+) -> None:
+    if not refs:
         return
     payload = b"".join(
         b"delete " + name + b"\0" + oid.encode("ascii") + b"\0"
-        for name, oid in merged
+        for name, oid in refs
     )
     command = ("git", "-C", source_root, "update-ref", "--stdin", "-z")
     environment = _sanitized_git_environment()
@@ -807,7 +867,7 @@ def _prune_merged_direct_sync_refs(
                 stdout_limit=limits.stderr_bytes,
                 stderr_limit=limits.stderr_bytes,
                 limits=limits,
-                operation="remove guest branches merged into main",
+                operation=operation,
                 input_bytes=payload,
             )
         else:
