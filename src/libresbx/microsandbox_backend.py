@@ -797,22 +797,18 @@ def execute_provider_command(
             raise _failure(f"No sandboxes match selector {selector!r}")
         if (
             selector is not None
-            and command in {"git-fetch", "rm"}
+            and command == "rm"
             and len(names) > 1
             and not selector_force
         ):
-            resolution = (
-                "use a more specific selector"
-                if command == "git-fetch"
-                else "use --force to remove all matches"
-            )
             raise _failure(
-                f"Selector {selector!r} matches {len(names)} sandboxes; {resolution}"
+                f"Selector {selector!r} matches {len(names)} sandboxes; "
+                "use --force to remove all matches"
             )
         if selector is not None:
             selected_names = tuple(names)
             operation = (*debug_prefix, *operation[len(debug_prefix) :], *names)
-    if lifecycle_hooks is not None and command in {"git-fetch", "stop", "rm"}:
+    if lifecycle_hooks is not None and command in {"stop", "rm"}:
         return _execute_lifecycle_operation(
             command,
             operation,
@@ -888,10 +884,6 @@ def _execute_lifecycle_operation(
         inspected = _inspect_lifecycle_target(run, executable, environment, name)
         isolated = hooks.load_isolated(name, inspected.labels)
         if isolated is None:
-            if command == "git-fetch":
-                raise _failure(
-                    f"Microsandbox {name!r} is not a managed isolated Git sandbox"
-                )
             continue
         result = _synchronize_lifecycle_target(
             inspected,
@@ -902,9 +894,6 @@ def _execute_lifecycle_operation(
             hooks=hooks,
         )
         synchronized.append((inspected, isolated, result))
-
-    if command == "git-fetch":
-        return CommandOutcome(exit_code=0)
 
     if command == "stop":
         already_stopped = {

@@ -18,7 +18,6 @@ from libresbx.git_return import (
     HOST_CWD_LABEL,
     IDENTITY_LABEL,
     MANAGED_LABEL,
-    SESSION_LABEL,
     WORKSPACE_MODE_LABEL,
     GitWorkspaceError,
     GitSeedMode,
@@ -39,7 +38,6 @@ from libresbx.git_return import (
     load_generation,
     load_runtime_generation,
     plan_workspace,
-    parse_advertised_heads,
     recover_stale_generation,
     remote_ext_url,
     run_byte_proxy,
@@ -107,14 +105,15 @@ def test_remote_tracking_prefix_accounts_for_existing_namespace_refs(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("source", "destination"),
+    ("source", "destination", "occupied"),
     [
-        ("refs/heads/*", "refs/remotes/sbx/*"),
-        ("refs/heads/main", "refs/remotes/sbx/main"),
+        ("refs/heads/*", "refs/remotes/sbx/*", "sbx"),
+        ("refs/heads/main", "refs/remotes/sbx/main", "sbx"),
+        ("refs/heads/*", "refs/remotes/s*x", "s*x"),
     ],
 )
 def test_remote_tracking_prefix_accounts_for_wildcard_and_exact_fetch_destinations(
-    tmp_path, source, destination
+    tmp_path, source, destination, occupied
 ):
     root = _repository(tmp_path)
     _git(
@@ -127,7 +126,7 @@ def test_remote_tracking_prefix_accounts_for_wildcard_and_exact_fetch_destinatio
     prefix = allocate_remote_tracking_prefix(str(root), "c" * 64)
 
     assert prefix.value == "sbx-c"
-    assert "sbx" in discover_remote_tracking_prefixes(str(root))
+    assert occupied in discover_remote_tracking_prefixes(str(root))
 
 
 def test_remote_tracking_prefix_uses_shortest_unique_identity_fragment(tmp_path):
@@ -609,13 +608,16 @@ def test_fast_seed_is_default_and_records_shared_object_policy(tmp_path):
     )
 
     document = json.loads(open(state.manifest_path, encoding="utf-8").read())
-    assert document["schema_version"] == 1
+    assert document["schema_version"] == 2
+    assert document["remote_tracking_prefix"] == "sbx"
     assert document["git_seed_mode"] == "fast"
     assert state.manifest.git_seed_mode is GitSeedMode.FAST
     assert document["seed_roots"] == list(policy.repository.seed_roots)
     assert dict(state.labels)[GENERATION_LABEL] == document["generation"]
     assert Path(state.directory) == Path(layout.sandboxes) / "sbx-project-test"
     assert Path(state.manifest_path).parent == Path(state.directory)
+    assert not (Path(state.directory) / "tmp").exists()
+    assert not (Path(layout.root) / "landings").exists()
     assert stat.S_IMODE(os.stat(state.directory).st_mode) == 0o700
     assert stat.S_IMODE(os.stat(state.manifest_path).st_mode) == 0o600
     assert not os.path.exists(os.path.join(state.seed_git_dir, "objects", "info", "alternates"))
@@ -653,6 +655,133 @@ def test_hardened_seed_does_not_share_source_object_inodes(tmp_path):
 
     assert state.manifest.git_seed_mode is GitSeedMode.HARDENED
     assert source_inodes.isdisjoint(seed_inodes)
+
+
+def test_concurrent_creates_persist_unique_prefixes_under_source_lock(tmp_path):
+    root = _repository(tmp_path)
+    policy = plan_workspace(str(root))
+    layout = StateLayout(str(tmp_path / "state"))
+    start = threading.Barrier(3)
+    states = []
+    failures = []
+
+    def create(name, identity):
+        try:
+            start.wait(timeout=5)
+            states.append(
+                create_generation(
+                    layout,
+                    sandbox_name=name,
+                    identity=identity,
+                    policy=policy,
+                    created_at="2026-07-18T00:00:00Z",
+                )
+            )
+        except BaseException as error:
+            failures.append(error)
+
+    first = threading.Thread(target=create, args=("box-a", "a" * 64))
+    second = threading.Thread(target=create, args=("box-b", "b" * 64))
+    first.start()
+    second.start()
+    start.wait(timeout=5)
+    first.join(timeout=10)
+    second.join(timeout=10)
+
+    assert not failures
+    assert not first.is_alive()
+    assert not second.is_alive()
+    prefixes = {state.manifest.remote_tracking_prefix.value for state in states}
+    assert len(prefixes) == 2
+    assert "sbx" in prefixes
+    assert prefixes <= {"sbx", "sbx-a", "sbx-b"}
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda document: document.update(
+            {
+                "session_id": "1" * 32,
+                "landing_namespace": "refs/remotes/sbx-old",
+                "landing_path": "/tmp/landing.git",
+            }
+        ),
+        lambda document: document.pop("remote_tracking_prefix"),
+        lambda document: document.update({"schema_version": 1}),
+    ],
+)
+def test_landing_hybrid_and_old_generation_schemas_are_rejected(tmp_path, mutate):
+    root = _repository(tmp_path)
+    policy = plan_workspace(str(root))
+    layout = StateLayout(str(tmp_path / "state"))
+    state = create_generation(
+        layout,
+        sandbox_name="box",
+        identity="c" * 64,
+        policy=policy,
+        created_at="2026-07-18T00:00:00Z",
+    )
+    document = json.loads(Path(state.manifest_path).read_text())
+    mutate(document)
+    Path(state.manifest_path).write_text(json.dumps(document))
+    Path(state.manifest_path).chmod(0o600)
+
+    with pytest.raises(GitWorkspaceError, match="schema|fields"):
+        load_generation(
+            layout,
+            sandbox_name="box",
+            identity="c" * 64,
+            policy=policy,
+        )
+
+
+def test_legacy_identity_generation_layout_is_rejected(tmp_path):
+    root = _repository(tmp_path)
+    policy = plan_workspace(str(root))
+    layout = StateLayout(str(tmp_path / "state"))
+    identity = "f" * 64
+    state = create_generation(
+        layout,
+        sandbox_name="box",
+        identity=identity,
+        policy=policy,
+        created_at="2026-07-18T00:00:00Z",
+    )
+    legacy_parent = Path(layout.sandboxes) / identity
+    legacy_parent.mkdir(mode=0o700)
+    Path(state.directory).rename(legacy_parent / state.manifest.generation)
+
+    with pytest.raises(GitWorkspaceError, match="legacy"):
+        load_generation(
+            layout,
+            sandbox_name="box",
+            identity=identity,
+            policy=policy,
+        )
+
+
+def test_hybrid_flat_and_legacy_generation_layout_is_rejected(tmp_path):
+    root = _repository(tmp_path)
+    policy = plan_workspace(str(root))
+    layout = StateLayout(str(tmp_path / "state"))
+    identity = "e" * 64
+    create_generation(
+        layout,
+        sandbox_name="box",
+        identity=identity,
+        policy=policy,
+        created_at="2026-07-18T00:00:00Z",
+    )
+    (Path(layout.sandboxes) / identity).mkdir(mode=0o700)
+
+    with pytest.raises(GitWorkspaceError, match="legacy"):
+        load_generation(
+            layout,
+            sandbox_name="box",
+            identity=identity,
+            policy=policy,
+        )
 
 
 def test_state_root_rejects_unsafe_existing_mode(tmp_path):
@@ -716,7 +845,6 @@ def test_runtime_labels_load_isolated_generation_without_rediscovery(tmp_path):
         CWD_LABEL: "/workspace/project",
         HOST_CWD_LABEL: str(root),
         GENERATION_LABEL: state.manifest.generation,
-        SESSION_LABEL: state.manifest.session_id,
     }
     (root / "tracked").write_text("host moved\n")
 
@@ -739,7 +867,7 @@ def test_runtime_labels_load_isolated_generation_without_rediscovery(tmp_path):
         load_runtime_generation(
             layout,
             sandbox_name="box",
-            labels={**labels, SESSION_LABEL: None},
+            labels={**labels, GENERATION_LABEL: None},
         )
     with pytest.raises(GitWorkspaceError, match="incomplete or invalid"):
         load_runtime_generation(
@@ -767,7 +895,6 @@ def test_runtime_labels_load_isolated_generation_without_rediscovery(tmp_path):
                 **labels,
                 WORKSPACE_MODE_LABEL: "live-git",
                 GENERATION_LABEL: None,
-                SESSION_LABEL: None,
             },
         )
 
@@ -784,11 +911,11 @@ def test_reuse_rejects_manifest_derivation_tampering(tmp_path):
         created_at="2026-07-18T00:00:00Z",
     )
     document = json.loads(Path(state.manifest_path).read_text())
-    document["landing_namespace"] = "refs/remotes/attacker"
+    document["remote_tracking_prefix"] = "../attacker"
     Path(state.manifest_path).write_text(json.dumps(document))
     Path(state.manifest_path).chmod(0o600)
 
-    with pytest.raises(GitWorkspaceError, match="invalid namespace"):
+    with pytest.raises(GitWorkspaceError, match="prefix is invalid"):
         load_generation(
             layout, sandbox_name="box", identity="c" * 64, policy=policy
         )
@@ -866,44 +993,6 @@ def test_state_operations_reject_replaced_symlink_ancestor(tmp_path, operation):
 
     retained = saved / "box"
     assert retained.is_dir()
-
-
-def test_legacy_identity_generation_layout_remains_loadable_and_removable(tmp_path):
-    root = _repository(tmp_path)
-    policy = plan_workspace(str(root))
-    layout = StateLayout(str(tmp_path / "state"))
-    identity = "f" * 64
-    state = create_generation(
-        layout,
-        sandbox_name="box",
-        identity=identity,
-        policy=policy,
-        created_at="2026-07-18T00:00:00Z",
-    )
-    legacy_parent = Path(layout.sandboxes) / identity
-    legacy_parent.mkdir(mode=0o700)
-    legacy_directory = legacy_parent / state.manifest.generation
-    Path(state.directory).rename(legacy_directory)
-
-    loaded = load_runtime_generation(
-        layout,
-        sandbox_name="box",
-        labels={
-            MANAGED_LABEL: "true",
-            IDENTITY_LABEL: identity,
-            WORKSPACE_MODE_LABEL: "isolated-git",
-            CWD_LABEL: "/workspace/project",
-            HOST_CWD_LABEL: str(root),
-            GENERATION_LABEL: state.manifest.generation,
-            SESSION_LABEL: state.manifest.session_id,
-        },
-    )
-
-    assert loaded is not None
-    assert Path(loaded.directory) == legacy_directory
-    assert loaded.manifest.generation == state.manifest.generation
-    discard_generation(loaded, layout)
-    assert not legacy_parent.exists()
 
 
 def test_guest_copy_must_match_seed_heads_and_head(tmp_path):
@@ -998,32 +1087,6 @@ def test_byte_proxy_rejects_non_upload_pack_service_before_spawning():
                 "GIT_EXT_SERVICE": "git-receive-pack",
                 "GIT_EXT_SERVICE_NOPREFIX": "receive-pack",
             },
-        )
-
-
-def test_advertisement_parser_canonicalizes_and_requires_unique_valid_bounded_heads():
-    oid = "a" * 40
-    assert parse_advertised_heads(
-        f"{oid}\trefs/heads/main\n", object_format="sha1"
-    ) == (SeedHead("refs/heads/main", oid),)
-
-    assert [
-        head.name
-        for head in parse_advertised_heads(
-            f"{oid}\trefs/heads/z\n{oid}\trefs/heads/a\n",
-            object_format="sha1",
-        )
-    ] == ["refs/heads/a", "refs/heads/z"]
-    with pytest.raises(GitWorkspaceError, match="duplicate"):
-        parse_advertised_heads(
-            f"{oid}\trefs/heads/a\n{oid}\trefs/heads/a\n",
-            object_format="sha1",
-        )
-    with pytest.raises(GitWorkspaceError, match="byte limit"):
-        parse_advertised_heads(
-            f"{oid}\trefs/heads/main\n",
-            object_format="sha1",
-            limits=SyncLimits(advertisement_bytes=8),
         )
 
 

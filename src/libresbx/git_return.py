@@ -31,10 +31,9 @@ from pathlib import Path
 from typing import BinaryIO, Callable, Iterator
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 ISOLATED_GUEST_ROOT = "/workspace/project"
 GENERATION_LABEL = "sbx.generation"
-SESSION_LABEL = "sbx.git-session"
 IDENTITY_LABEL = "sbx.identity"
 MANAGED_LABEL = "sbx.managed"
 WORKSPACE_MODE_LABEL = "sbx.workspace-mode"
@@ -46,6 +45,26 @@ _SAFE_SANDBOX_NAME = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,254}\Z")
 
 class GitWorkspaceError(ValueError):
     """A path is Git-shaped but cannot safely use isolated Git mode."""
+
+
+class GitSyncFailure(GitWorkspaceError):
+    """A synchronization failure safe to classify in terminal output."""
+
+    _MESSAGES = {
+        "transport": "Git synchronization failed (transport).",
+        "resource-limit": "Git synchronization failed (resource limit).",
+        "object-check": "Git synchronization failed (object check).",
+        "ref-transaction": "Git synchronization failed (ref transaction).",
+        "host-operation": "Git synchronization failed (host operation).",
+    }
+
+    def __init__(self, category: str) -> None:
+        try:
+            message = self._MESSAGES[category]
+        except KeyError as error:
+            raise ValueError("unknown Git synchronization failure category") from error
+        super().__init__(message)
+        self.category = category
 
 
 class WorkspaceMode(Enum):
@@ -174,10 +193,6 @@ class StateLayout:
         return os.path.join(self.root, "sandboxes")
 
     @property
-    def landings(self) -> str:
-        return os.path.join(self.root, "landings")
-
-    @property
     def mask_directory(self) -> str:
         return os.path.join(self.root, "masks", "empty-directory")
 
@@ -206,7 +221,6 @@ class GenerationManifest:
     sandbox_name: str
     identity: str
     generation: str
-    session_id: str
     source_root: str
     guest_root: str
     relative_cwd: str
@@ -214,8 +228,7 @@ class GenerationManifest:
     seed_heads: tuple[SeedHead, ...]
     seed_roots: tuple[str, ...]
     created_at: str
-    landing_namespace: str
-    landing_path: str
+    remote_tracking_prefix: RemoteTrackingPrefix
     git_seed_mode: GitSeedMode
     schema_version: int = SCHEMA_VERSION
 
@@ -225,7 +238,6 @@ class GenerationManifest:
             "sandbox_name": self.sandbox_name,
             "identity": self.identity,
             "generation": self.generation,
-            "session_id": self.session_id,
             "source_root": self.source_root,
             "guest_root": self.guest_root,
             "relative_cwd": self.relative_cwd,
@@ -235,8 +247,7 @@ class GenerationManifest:
             ],
             "seed_roots": list(self.seed_roots),
             "created_at": self.created_at,
-            "landing_namespace": self.landing_namespace,
-            "landing_path": self.landing_path,
+            "remote_tracking_prefix": self.remote_tracking_prefix.value,
             "git_seed_mode": self.git_seed_mode.value,
         }
 
@@ -250,10 +261,7 @@ class GenerationState:
 
     @property
     def labels(self) -> tuple[tuple[str, str], ...]:
-        return (
-            (GENERATION_LABEL, self.manifest.generation),
-            (SESSION_LABEL, self.manifest.session_id),
-        )
+        return ((GENERATION_LABEL, self.manifest.generation),)
 
     def validate_runtime_labels(self, labels: Mapping[str, object]) -> None:
         for name, expected in self.labels:
@@ -267,44 +275,6 @@ def _sandbox_state_directory(layout: StateLayout, sandbox_name: str) -> str:
     if not _SAFE_SANDBOX_NAME.fullmatch(sandbox_name):
         raise GitWorkspaceError("Microsandbox name is unsafe for host state")
     return os.path.join(layout.sandboxes, sandbox_name)
-
-
-def _resolve_generation_directory(
-    layout: StateLayout,
-    *,
-    sandbox_name: str,
-    identity: str,
-    generation: str | None,
-) -> str:
-    """Resolve flat state while retaining read compatibility with legacy state."""
-
-    _validate_state_directory_chain(layout, layout.sandboxes)
-    sandbox_directory = _sandbox_state_directory(layout, sandbox_name)
-    legacy_parent = os.path.join(layout.sandboxes, identity)
-    flat_exists = os.path.lexists(sandbox_directory)
-    legacy_exists = (
-        legacy_parent != sandbox_directory and os.path.lexists(legacy_parent)
-    )
-    if flat_exists and legacy_exists:
-        raise GitWorkspaceError("isolated sandbox has conflicting host state layouts")
-    if flat_exists:
-        return sandbox_directory
-    if not legacy_exists:
-        raise GitWorkspaceError("isolated sandbox has no host state")
-
-    _validate_state_directory_chain(layout, legacy_parent)
-    entries = [name for name in os.listdir(legacy_parent) if not name.startswith(".")]
-    if generation is None:
-        if len(entries) != 1 or not _valid_token(entries[0]):
-            raise GitWorkspaceError(
-                "isolated sandbox identity has no unique active generation"
-            )
-        generation = entries[0]
-    elif entries != [generation]:
-        raise GitWorkspaceError(
-            "isolated sandbox identity has no unique active generation"
-        )
-    return os.path.join(legacy_parent, generation)
 
 
 def load_generation(
@@ -371,8 +341,7 @@ def load_runtime_generation(
     managed = labels.get(MANAGED_LABEL)
     mode = labels.get(WORKSPACE_MODE_LABEL)
     generation = labels.get(GENERATION_LABEL)
-    session_id = labels.get(SESSION_LABEL)
-    isolated_markers = generation is not None or session_id is not None
+    isolated_markers = generation is not None
     if managed != "true":
         if mode is not None or isolated_markers:
             raise GitWorkspaceError(
@@ -412,8 +381,6 @@ def load_runtime_generation(
     if (
         not isinstance(generation, str)
         or not _valid_token(generation)
-        or not isinstance(session_id, str)
-        or not _valid_token(session_id)
     ):
         raise GitWorkspaceError("isolated Microsandbox labels are incomplete or invalid")
     state = _load_generation_at(
@@ -428,7 +395,6 @@ def load_runtime_generation(
         manifest.sandbox_name != sandbox_name
         or manifest.identity != identity
         or manifest.generation != generation
-        or manifest.session_id != session_id
     ):
         raise GitWorkspaceError(
             "Microsandbox labels do not match the isolated generation manifest"
@@ -458,12 +424,12 @@ def _load_generation_at(
     generation: str | None,
     dependencies: GitDependencies | None,
 ) -> GenerationState:
-    directory = _resolve_generation_directory(
-        layout,
-        sandbox_name=sandbox_name,
-        identity=identity,
-        generation=generation,
-    )
+    directory = _sandbox_state_directory(layout, sandbox_name)
+    legacy = os.path.join(layout.sandboxes, identity)
+    if legacy != directory and os.path.lexists(legacy):
+        raise GitWorkspaceError("legacy isolated generation layout is unsupported")
+    if not os.path.lexists(directory):
+        raise GitWorkspaceError("isolated sandbox has no host state")
     _validate_state_directory_chain(layout, directory)
     manifest_path = os.path.join(directory, "manifest.json")
     info = os.lstat(manifest_path)
@@ -477,7 +443,7 @@ def _load_generation_at(
     except (OSError, json.JSONDecodeError) as error:
         raise GitWorkspaceError("isolated generation manifest is unreadable") from error
     manifest = _manifest_from_document(document)
-    if not _valid_token(manifest.generation) or not _valid_token(manifest.session_id):
+    if not _valid_token(manifest.generation):
         raise GitWorkspaceError("isolated generation manifest has invalid tokens")
     if (
         manifest.sandbox_name != sandbox_name
@@ -485,12 +451,7 @@ def _load_generation_at(
         or (generation is not None and manifest.generation != generation)
     ):
         raise GitWorkspaceError("isolated generation manifest does not match its path")
-    if manifest.landing_namespace != f"refs/remotes/sbx-{manifest.session_id}":
-        raise GitWorkspaceError("isolated generation manifest has an invalid namespace")
-    if manifest.landing_path != os.path.join(
-        layout.landings, manifest.session_id, "landing.git"
-    ):
-        raise GitWorkspaceError("isolated generation manifest has an invalid landing path")
+    RemoteTrackingPrefix(manifest.remote_tracking_prefix.value)
     _validate_manifest_seeds(manifest)
     seed_git = os.path.join(directory, "seed.git")
     _validate_private_directory(seed_git)
@@ -504,22 +465,10 @@ def discard_generation(state: GenerationState, layout: StateLayout) -> None:
     sandbox_directory = _sandbox_state_directory(
         layout, state.manifest.sandbox_name
     )
-    legacy_parent = os.path.join(layout.sandboxes, state.manifest.identity)
-    legacy_directory = os.path.join(legacy_parent, state.manifest.generation)
     _validate_state_directory_chain(layout, state.directory)
-    if state.directory == sandbox_directory:
-        shutil.rmtree(state.directory)
-        _fsync_directory(layout.sandboxes)
-        return
-    if state.directory != legacy_directory:
+    if state.directory != sandbox_directory:
         raise GitWorkspaceError("refusing cleanup outside the isolated sandbox directory")
-    _validate_state_directory_chain(layout, legacy_parent)
-    if os.listdir(legacy_parent) != [state.manifest.generation]:
-        raise GitWorkspaceError(
-            "refusing cleanup of an isolated identity with unexpected entries"
-        )
     shutil.rmtree(state.directory)
-    os.rmdir(legacy_parent)
     _fsync_directory(layout.sandboxes)
 
 
@@ -551,7 +500,6 @@ def recover_stale_generation(
     if any(
         labels.get("sbx.identity") == identity
         or labels.get(GENERATION_LABEL) == state.manifest.generation
-        or labels.get(SESSION_LABEL) == state.manifest.session_id
         for labels in runtime_labels
     ):
         raise GitWorkspaceError(
@@ -569,13 +517,10 @@ class GitDependencies:
 class SyncLimits:
     """Conservative, internal-only synchronization resource limits."""
 
-    advertisement_bytes: int = 1024 * 1024
     ref_count: int = 4096
     ref_name_bytes: int = 1024
     protocol_bytes: int = 64 * 1024 * 1024
     stderr_bytes: int = 256 * 1024
-    staging_bytes: int = 1024 * 1024 * 1024
-    landing_bytes: int = 2 * 1024 * 1024 * 1024
     wall_seconds: float = 180.0
     idle_seconds: float = 30.0
     child_cpu_seconds: int = 120
@@ -631,14 +576,6 @@ class GuestGitTransport:
 
 
 @dataclass(frozen=True)
-class SyncResult:
-    changed: bool
-    desired_heads: tuple[SeedHead, ...]
-    landing_path: str | None
-    transferred_guest_pack: bool
-
-
-@dataclass(frozen=True)
 class DirectSyncRef:
     """One raw destination ref transition with full object IDs."""
 
@@ -654,6 +591,10 @@ class DirectSyncResult:
     prefix: RemoteTrackingPrefix
     updated: tuple[DirectSyncRef, ...]
     removed: tuple[DirectSyncRef, ...]
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.updated or self.removed)
 
 
 @dataclass(frozen=True)
@@ -763,6 +704,7 @@ def direct_sync_guest_heads(
         ),
         active_limits,
         "fetch guest branches directly",
+        failure_category="transport",
     )
     after = _read_direct_sync_refs(source_root, validated_prefix, active_limits)
     updated = tuple(
@@ -778,63 +720,14 @@ def direct_sync_guest_heads(
     return DirectSyncResult(validated_prefix, updated, removed)
 
 
-def parse_advertised_heads(
-    payload: str,
-    *,
-    object_format: str,
-    limits: SyncLimits | None = None,
-    dependencies: GitDependencies | None = None,
-) -> tuple[SeedHead, ...]:
-    """Strictly parse one bounded ``ls-remote --heads --refs`` result."""
-
-    active_limits = limits or SyncLimits()
-    active_limits.validate()
-    encoded = payload.encode("utf-8", "strict")
-    if len(encoded) > active_limits.advertisement_bytes:
-        raise GitWorkspaceError("guest ref advertisement exceeded its byte limit")
-    oid_length = _oid_length(object_format)
-    heads: list[SeedHead] = []
-    names: set[str] = set()
-    deps = dependencies or GitDependencies()
-    for raw_line in payload.splitlines():
-        if not raw_line:
-            continue
-        try:
-            oid, name = raw_line.split("\t", 1)
-        except ValueError as error:
-            raise GitWorkspaceError("guest returned a malformed ref advertisement") from error
-        if (
-            not _valid_oid(oid, oid_length)
-            or not name.startswith("refs/heads/")
-            or len(name.encode("utf-8")) > active_limits.ref_name_bytes
-            or any(character in name for character in ("\0", "\r", "\n"))
-        ):
-            raise GitWorkspaceError("guest returned an invalid branch ref or object ID")
-        if name in names:
-            raise GitWorkspaceError("guest branch advertisement contains duplicate refs")
-        checked = _git(deps, ".", ("check-ref-format", name), check=False)
-        if checked.returncode != 0:
-            raise GitWorkspaceError("guest returned an invalid branch ref name")
-        heads.append(SeedHead(name, oid))
-        names.add(name)
-        if len(heads) > active_limits.ref_count:
-            raise GitWorkspaceError("guest ref advertisement exceeded its ref-count limit")
-    return tuple(sorted(heads, key=lambda head: head.name))
-
-
 def synchronize_generation(
     state: GenerationState,
     transport: GuestGitTransport,
     *,
     limits: SyncLimits | None = None,
     dependencies: SyncDependencies | None = None,
-) -> SyncResult:
-    """Reconcile one untrusted guest head set into its isolated landing.
-
-    The guest is fetched only into a fresh disposable repository.  Publication
-    is a separate local atomic push, so fetch fsck failures never contaminate the
-    last-good landing object store.
-    """
+) -> DirectSyncResult:
+    """Mirror one isolated guest branch set into its owned host namespace."""
 
     active_limits = limits or SyncLimits()
     active_limits.validate()
@@ -845,87 +738,21 @@ def synchronize_generation(
         raise GitWorkspaceError("Git transport repository does not match isolated state")
     deps = dependencies or SyncDependencies()
     with _generation_lock(state):
-        _validate_sync_state(state, active_limits, deps)
-        seed = {head.name: head.oid for head in state.manifest.seed_heads}
-        transferred = False
-        last_race: GitWorkspaceError | None = None
-        for attempt in range(2):
-            current_landing = _read_landing_heads(state, active_limits, deps)
-            first = _advertise(state, transport, active_limits, deps)
-            if {head.name: head.oid for head in first} == seed:
-                second = _advertise(state, transport, active_limits, deps)
-                if second == first:
-                    changed = bool(current_landing)
-                    if current_landing:
-                        _remove_landing(state)
-                    return SyncResult(changed, (), None, transferred)
-                last_race = _AdvertisementRace(
-                    "guest branches changed during exact-seed synchronization"
-                )
-                continue
-            staging = tempfile.mkdtemp(prefix="sync-", dir=os.path.join(state.directory, "tmp"))
-            os.chmod(staging, 0o700)
-            staging_git = os.path.join(staging, "staging.git")
-            try:
-                _init_bare(staging_git, state.manifest.object_format, active_limits, deps)
-                seed_refs = _hydrate_seed(state, staging_git, active_limits, deps)
-                guest_refs = _prepare_guest_candidates(
-                    state,
-                    staging_git,
-                    first,
-                    current_landing,
-                    seed_refs,
-                    transport,
-                    active_limits,
-                    deps,
-                )
-                transferred = transferred or bool(guest_refs)
-                second = _advertise(state, transport, active_limits, deps)
-                if second != first:
-                    raise _AdvertisementRace(
-                        "guest branches changed during synchronization"
-                    )
-                desired = _classify_heads(
-                    state,
-                    staging_git,
-                    first,
-                    current_landing,
-                    seed_refs,
-                    active_limits,
-                    deps,
-                )
-                _validate_staging(
-                    staging_git,
-                    desired,
-                    current_landing,
-                    active_limits,
-                    deps,
-                )
-                changed = _publish_landing(
-                    state,
-                    staging_git,
-                    desired,
-                    current_landing,
-                    active_limits,
-                    deps,
-                )
-                return SyncResult(
-                    changed,
-                    tuple(SeedHead(name, oid) for name, oid in sorted(desired.items())),
-                    state.manifest.landing_path if desired else None,
-                    transferred,
-                )
-            except _AdvertisementRace as error:
-                last_race = error
-            finally:
-                _guarded_remove_staging(state, staging)
-        raise GitWorkspaceError(
-            "guest branches kept changing; last-good landing was preserved"
-        ) from last_race
-
-
-class _AdvertisementRace(GitWorkspaceError):
-    pass
+        try:
+            _validate_sync_state(state, active_limits, deps)
+        except GitSyncFailure as error:
+            if error.category == "resource-limit":
+                raise
+            raise GitSyncFailure("object-check") from error
+        except (OSError, ValueError, GitWorkspaceError) as error:
+            raise GitSyncFailure("object-check") from error
+        return direct_sync_guest_heads(
+            state.manifest.source_root,
+            state.manifest.remote_tracking_prefix,
+            transport,
+            limits=active_limits,
+            dependencies=deps,
+        )
 
 
 @contextmanager
@@ -955,14 +782,12 @@ def _validate_sync_state(
     layout = _state_layout_for_generation(state)
     _validate_state_directory_chain(layout, state.directory)
     _validate_private_directory(state.directory)
-    _validate_private_directory(os.path.join(state.directory, "tmp"))
     _validate_private_directory(state.seed_git_dir)
     if os.path.realpath(state.manifest_path) != os.path.join(
         state.directory, "manifest.json"
     ):
         raise GitWorkspaceError("isolated manifest path changed before sync")
-    if state.manifest.landing_namespace != f"refs/remotes/sbx-{state.manifest.session_id}":
-        raise GitWorkspaceError("isolated landing namespace changed before sync")
+    RemoteTrackingPrefix(state.manifest.remote_tracking_prefix.value)
     _validate_manifest_seeds(state.manifest)
     _validate_private_tree(
         state.seed_git_dir,
@@ -975,515 +800,6 @@ def _validate_sync_state(
     )
 
 
-def _advertise(
-    state: GenerationState,
-    transport: GuestGitTransport,
-    limits: SyncLimits,
-    deps: SyncDependencies,
-) -> tuple[SeedHead, ...]:
-    remote = remote_ext_url(transport, limits)
-    completed = _sync_git(
-        deps,
-        ".",
-        (
-            "-c",
-            "protocol.ext.allow=always",
-            "ls-remote",
-            "--heads",
-            "--refs",
-            remote,
-        ),
-        limits,
-        "advertise guest branches",
-        stdout_limit=limits.advertisement_bytes,
-    )
-    return parse_advertised_heads(
-        completed.stdout,
-        object_format=state.manifest.object_format,
-        limits=limits,
-    )
-
-
-def _init_bare(
-    destination: str,
-    object_format: str,
-    limits: SyncLimits,
-    deps: SyncDependencies,
-) -> None:
-    template = tempfile.mkdtemp(prefix="empty-template-", dir=os.path.dirname(destination))
-    try:
-        _sync_git(
-            deps,
-            ".",
-            (
-                "init",
-                "--bare",
-                f"--object-format={object_format}",
-                f"--template={template}",
-                "--quiet",
-                "--",
-                destination,
-            ),
-            limits,
-            "initialize disposable Git repository",
-        )
-    finally:
-        os.rmdir(template)
-    for key, value in (
-        ("core.hooksPath", "/dev/null"),
-        ("maintenance.auto", "false"),
-        ("gc.auto", "0"),
-        ("fetch.fsckObjects", "true"),
-        ("fetch.unpackLimit", "0"),
-        ("receive.fsckObjects", "true"),
-        ("receive.maxInputSize", str(limits.protocol_bytes)),
-    ):
-        _sync_git(
-            deps,
-            destination,
-            ("config", "--local", key, value),
-            limits,
-            "configure isolated Git repository",
-        )
-    _harden_tree(destination)
-
-
-def _hydrate_seed(
-    state: GenerationState,
-    staging_git: str,
-    limits: SyncLimits,
-    deps: SyncDependencies,
-) -> tuple[str, ...]:
-    refspecs: list[str] = []
-    destinations: list[str] = []
-    for index, head in enumerate(state.manifest.seed_heads):
-        destination = f"refs/libresbx/seed/root-{index:04d}"
-        refspecs.append(f"+{head.name}:{destination}")
-        destinations.append(destination)
-    detached = _sync_git(
-        deps,
-        state.seed_git_dir,
-        ("show-ref", "--verify", "--quiet", "refs/libresbx/seed-head"),
-        limits,
-        "inspect immutable HEAD seed root",
-        allowed=(0, 1),
-    )
-    if detached.returncode == 0:
-        destination = "refs/libresbx/seed/head"
-        refspecs.append(f"+refs/libresbx/seed-head:{destination}")
-        destinations.append(destination)
-    if refspecs:
-        _sync_git(
-            deps,
-            staging_git,
-            (
-                "fetch",
-                "--quiet",
-                "--atomic",
-                "--no-write-fetch-head",
-                "--no-tags",
-                "--no-recurse-submodules",
-                "--no-auto-maintenance",
-                "--",
-                state.seed_git_dir,
-                *refspecs,
-            ),
-            limits,
-            "hydrate immutable seed graph",
-        )
-    _enforce_tree_size(staging_git, limits.staging_bytes, "staging repository")
-    return tuple(destinations)
-
-
-def _prepare_guest_candidates(
-    state: GenerationState,
-    staging_git: str,
-    advertised: Sequence[SeedHead],
-    landed: Mapping[str, str],
-    seed_refs: Sequence[str],
-    transport: GuestGitTransport,
-    limits: SyncLimits,
-    deps: SyncDependencies,
-) -> tuple[str, ...]:
-    seed = {head.name: head.oid for head in state.manifest.seed_heads}
-    fetch: list[SeedHead] = []
-    for head in advertised:
-        if seed.get(head.name) == head.oid or landed.get(head.name) == head.oid:
-            continue
-        if _object_is_commit(staging_git, head.oid, limits, deps):
-            _set_staging_ref(staging_git, head, limits, deps)
-        else:
-            fetch.append(head)
-    if not fetch:
-        return ()
-    remote = remote_ext_url(transport, limits)
-    refspecs = tuple(
-        f"+{head.name}:{_staging_ref(head.name)}" for head in fetch
-    )
-    _sync_git(
-        deps,
-        staging_git,
-        (
-            "-c",
-            "protocol.ext.allow=always",
-            "-c",
-            "fetch.fsckObjects=true",
-            "fetch",
-            "--quiet",
-            "--atomic",
-            "--no-write-fetch-head",
-            "--no-tags",
-            "--no-recurse-submodules",
-            "--no-auto-maintenance",
-            "--",
-            remote,
-            *refspecs,
-        ),
-        limits,
-        "fetch provisional guest branches",
-    )
-    _enforce_tree_size(staging_git, limits.staging_bytes, "staging repository")
-    for head in fetch:
-        actual = _rev_parse(staging_git, _staging_ref(head.name), limits, deps)
-        if actual != head.oid:
-            raise _AdvertisementRace("guest fetched a tip different from its advertisement")
-    return tuple(head.name for head in fetch)
-
-
-def _classify_heads(
-    state: GenerationState,
-    staging_git: str,
-    advertised: Sequence[SeedHead],
-    landed: Mapping[str, str],
-    seed_refs: Sequence[str],
-    limits: SyncLimits,
-    deps: SyncDependencies,
-) -> dict[str, str]:
-    seed = {head.name: head.oid for head in state.manifest.seed_heads}
-    desired: dict[str, str] = {}
-    for head in advertised:
-        if head.name in seed:
-            if seed[head.name] != head.oid:
-                desired[head.name] = head.oid
-            continue
-        if landed.get(head.name) == head.oid:
-            desired[head.name] = head.oid
-            continue
-        if not _object_is_commit(staging_git, head.oid, limits, deps):
-            raise GitWorkspaceError("guest branch tip is not a fetched commit")
-        arguments = ("rev-list", "--max-count=1", head.oid)
-        if seed_refs:
-            arguments = (*arguments, "--not", *seed_refs)
-        result = _sync_git(
-            deps,
-            staging_git,
-            arguments,
-            limits,
-            "classify guest branch reachability",
-        )
-        if result.stdout.strip():
-            desired[head.name] = head.oid
-    return desired
-
-
-def _validate_staging(
-    staging_git: str,
-    desired: Mapping[str, str],
-    current_landing: Mapping[str, str],
-    limits: SyncLimits,
-    deps: SyncDependencies,
-) -> None:
-    for name, oid in desired.items():
-        if not _object_is_commit(staging_git, oid, limits, deps):
-            # An unchanged landing result need not be hydrated in staging.
-            if current_landing.get(name) == oid:
-                continue
-            raise GitWorkspaceError("guest branch tip is not a complete fetched commit")
-        _set_staging_ref(staging_git, SeedHead(name, oid), limits, deps)
-    _sync_git(
-        deps,
-        staging_git,
-        ("fsck", "--full", "--strict", "--no-dangling", "--no-reflogs"),
-        limits,
-        "validate disposable staging objects",
-    )
-    _enforce_tree_size(staging_git, limits.staging_bytes, "staging repository")
-
-
-def _publish_landing(
-    state: GenerationState,
-    staging_git: str,
-    desired: Mapping[str, str],
-    current: Mapping[str, str],
-    limits: SyncLimits,
-    deps: SyncDependencies,
-) -> bool:
-    if not desired:
-        if current:
-            _remove_landing(state)
-            return True
-        return False
-    if desired == current:
-        return False
-
-    landing_path = state.manifest.landing_path
-    session_directory = os.path.dirname(landing_path)
-    landings_root = os.path.dirname(session_directory)
-    layout = _state_layout_for_generation(state)
-    _validate_state_directory_chain(layout, landings_root)
-    new_landing = not os.path.exists(landing_path)
-    temporary_session: str | None = None
-    target = landing_path
-    if new_landing:
-        if os.path.lexists(session_directory):
-            raise GitWorkspaceError("landing session exists without a valid repository")
-        temporary_session = tempfile.mkdtemp(
-            prefix=f".{state.manifest.session_id}-", dir=landings_root
-        )
-        os.chmod(temporary_session, 0o700)
-        _validate_state_directory_chain(layout, temporary_session)
-        target = os.path.join(temporary_session, "landing.git")
-        _init_bare(target, state.manifest.object_format, limits, deps)
-        _atomic_json(
-            os.path.join(temporary_session, "manifest.json"),
-            {
-                "schema_version": SCHEMA_VERSION,
-                "session_id": state.manifest.session_id,
-                "generation": state.manifest.generation,
-                "object_format": state.manifest.object_format,
-                "landing_namespace": state.manifest.landing_namespace,
-            },
-        )
-    else:
-        _validate_landing_repository(state, limits, deps)
-
-    staging_size = _tree_size(staging_git)
-    landing_size = _tree_size(target)
-    if staging_size + landing_size > limits.landing_bytes:
-        if temporary_session is not None:
-            shutil.rmtree(temporary_session)
-        raise GitWorkspaceError("landing publication exceeded its disk limit")
-
-    refspecs: list[str] = []
-    leases: list[str] = []
-    for name, oid in sorted(desired.items()):
-        destination = _landing_ref(state, name)
-        old = current.get(name)
-        if old == oid:
-            continue
-        source = _staging_ref(name)
-        if _rev_parse(staging_git, source, limits, deps) != oid:
-            raise GitWorkspaceError("publication source is missing from staging")
-        refspecs.append(f"{source}:{destination}")
-        leases.append(f"--force-with-lease={destination}:{old or ''}")
-    for name, old in sorted(current.items()):
-        if name in desired:
-            continue
-        destination = _landing_ref(state, name)
-        refspecs.append(f":{destination}")
-        leases.append(f"--force-with-lease={destination}:{old}")
-    if not refspecs:
-        if temporary_session is not None:
-            shutil.rmtree(temporary_session)
-        return False
-    try:
-        _sync_git(
-            deps,
-            staging_git,
-            (
-                "-c",
-                "protocol.ext.allow=never",
-                "push",
-                "--quiet",
-                "--atomic",
-                "--no-signed",
-                f"--receive-pack={_git_receive_pack()}",
-                *leases,
-                "--",
-                target,
-                *refspecs,
-            ),
-            limits,
-            "atomically publish guest branches",
-        )
-        if temporary_session is not None:
-            _harden_tree(target)
-            _validate_landing_repository_at(
-                target,
-                state.manifest.object_format,
-                state.manifest.landing_namespace,
-                limits,
-                deps,
-            )
-            _harden_tree(temporary_session)
-            os.rename(temporary_session, session_directory)
-            temporary_session = None
-            try:
-                _fsync_directory(landings_root)
-            except OSError:
-                # Rename is the publication commit point. A late durability
-                # diagnostic must not report that the committed result failed.
-                pass
-    finally:
-        if temporary_session is not None and os.path.lexists(temporary_session):
-            shutil.rmtree(temporary_session)
-    return True
-
-
-def _read_landing_heads(
-    state: GenerationState,
-    limits: SyncLimits,
-    deps: SyncDependencies,
-) -> dict[str, str]:
-    landing = state.manifest.landing_path
-    session = os.path.dirname(landing)
-    if not os.path.lexists(session):
-        return {}
-    _validate_landing_repository(state, limits, deps)
-    result = _sync_git(
-        deps,
-        landing,
-        (
-            "for-each-ref",
-            "--format=%(refname)%00%(objectname)",
-            state.manifest.landing_namespace,
-        ),
-        limits,
-        "read last-good landing refs",
-        stdout_limit=limits.advertisement_bytes,
-    )
-    oid_length = _oid_length(state.manifest.object_format)
-    heads: dict[str, str] = {}
-    prefix = state.manifest.landing_namespace + "/"
-    for line in result.stdout.splitlines():
-        try:
-            ref, oid = line.split("\0", 1)
-        except ValueError as error:
-            raise GitWorkspaceError("landing contains malformed refs") from error
-        if not ref.startswith(prefix) or not _valid_oid(oid, oid_length):
-            raise GitWorkspaceError("landing contains refs outside its namespace")
-        name = "refs/heads/" + ref.removeprefix(prefix)
-        if name in heads:
-            raise GitWorkspaceError("landing contains duplicate branch refs")
-        heads[name] = oid
-    return heads
-
-
-def _validate_landing_repository(
-    state: GenerationState,
-    limits: SyncLimits,
-    deps: SyncDependencies,
-) -> None:
-    session = os.path.dirname(state.manifest.landing_path)
-    layout = _state_layout_for_generation(state)
-    _validate_state_directory_chain(layout, session)
-    _validate_state_directory_chain(layout, state.manifest.landing_path)
-    manifest_path = os.path.join(session, "manifest.json")
-    try:
-        info = os.lstat(manifest_path)
-    except (FileNotFoundError, OSError) as error:
-        raise GitWorkspaceError("landing manifest is missing or unreadable") from error
-    if (
-        not stat.S_ISREG(info.st_mode)
-        or info.st_uid != os.getuid()
-        or stat.S_IMODE(info.st_mode) & 0o077
-    ):
-        raise GitWorkspaceError("landing manifest does not match isolated state")
-    try:
-        with open(manifest_path, encoding="utf-8") as stream:
-            document = json.load(stream)
-    except (OSError, json.JSONDecodeError) as error:
-        raise GitWorkspaceError("landing manifest is missing or unreadable") from error
-    if (
-        document.get("session_id") != state.manifest.session_id
-        or document.get("generation") != state.manifest.generation
-        or document.get("object_format") != state.manifest.object_format
-        or document.get("landing_namespace") != state.manifest.landing_namespace
-    ):
-        raise GitWorkspaceError("landing manifest does not match isolated state")
-    _validate_landing_repository_at(
-        state.manifest.landing_path,
-        state.manifest.object_format,
-        state.manifest.landing_namespace,
-        limits,
-        deps,
-    )
-
-
-def _validate_landing_repository_at(
-    landing: str,
-    object_format: str,
-    namespace: str,
-    limits: SyncLimits,
-    deps: SyncDependencies,
-) -> None:
-    _validate_private_directory(landing)
-    _validate_private_tree(landing, "landing repository")
-    _validate_generated_git_config(landing, "landing", limits, deps)
-    if _nonempty(os.path.join(landing, "objects", "info", "alternates")) or _nonempty(
-        os.path.join(landing, "objects", "info", "http-alternates")
-    ):
-        raise GitWorkspaceError("landing repository uses object alternates")
-    actual_format = _sync_git(
-        deps,
-        landing,
-        ("rev-parse", "--show-object-format=storage"),
-        limits,
-        "validate landing object format",
-    ).stdout.strip()
-    if actual_format != object_format:
-        raise GitWorkspaceError("landing repository object format changed")
-    foreign = _sync_git(
-        deps,
-        landing,
-        ("for-each-ref", "--format=%(refname)", "refs"),
-        limits,
-        "validate landing namespace",
-        stdout_limit=limits.advertisement_bytes,
-    ).stdout.splitlines()
-    prefix = namespace + "/"
-    if any(not ref.startswith(prefix) for ref in foreign):
-        raise GitWorkspaceError("landing repository contains a foreign ref")
-    _sync_git(
-        deps,
-        landing,
-        ("fsck", "--full", "--strict", "--no-dangling", "--no-reflogs"),
-        limits,
-        "validate last-good landing objects",
-    )
-    _enforce_tree_size(landing, limits.landing_bytes, "landing repository")
-
-
-def _remove_landing(state: GenerationState) -> None:
-    landing = state.manifest.landing_path
-    session = os.path.dirname(landing)
-    landings = os.path.dirname(session)
-    layout = _state_layout_for_generation(state)
-    _validate_state_directory_chain(layout, landings)
-    _validate_state_directory_chain(layout, session)
-    _validate_state_directory_chain(layout, landing)
-    if os.path.basename(session) != state.manifest.session_id:
-        raise GitWorkspaceError("refusing to remove a mismatched landing session")
-    shutil.rmtree(session)
-    _fsync_directory(landings)
-
-
-def _guarded_remove_staging(state: GenerationState, staging: str) -> None:
-    temporary_root = os.path.join(state.directory, "tmp")
-    if os.path.dirname(staging) != temporary_root or not os.path.basename(staging).startswith(
-        "sync-"
-    ):
-        raise GitWorkspaceError("refusing cleanup outside generation temporary state")
-    if os.path.lexists(staging):
-        layout = _state_layout_for_generation(state)
-        _validate_state_directory_chain(layout, temporary_root)
-        _validate_state_directory_chain(layout, staging)
-        info = os.lstat(staging)
-        if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode):
-            raise GitWorkspaceError("disposable staging path was replaced")
-        shutil.rmtree(staging)
-
-
 def _sync_git(
     deps: SyncDependencies,
     cwd: str,
@@ -1493,6 +809,7 @@ def _sync_git(
     *,
     allowed: tuple[int, ...] = (0,),
     stdout_limit: int | None = None,
+    failure_category: str = "host-operation",
 ) -> subprocess.CompletedProcess[str]:
     environment = _sanitized_git_environment()
     command = ("git", "-C", cwd, *arguments)
@@ -1518,19 +835,20 @@ def _sync_git(
                 text=True,
                 timeout=limits.wall_seconds,
             )
-    except subprocess.TimeoutExpired as error:
-        raise GitWorkspaceError(f"{operation} exceeded its wall-time limit") from error
+    except GitSyncFailure:
+        raise
+    except (subprocess.TimeoutExpired, GitWorkspaceError) as error:
+        raise GitSyncFailure("resource-limit") from error
     except (OSError, ValueError, subprocess.SubprocessError) as error:
-        raise GitWorkspaceError(f"could not {operation}: {error}") from error
+        raise GitSyncFailure(failure_category) from error
     stdout = completed.stdout or ""
     stderr = completed.stderr or ""
     if len(stdout.encode("utf-8", "replace")) > effective_stdout_limit:
-        raise GitWorkspaceError(f"{operation} exceeded its stdout byte limit")
+        raise GitSyncFailure("resource-limit")
     if len(stderr.encode("utf-8", "replace")) > limits.stderr_bytes:
-        raise GitWorkspaceError(f"{operation} exceeded its stderr byte limit")
+        raise GitSyncFailure("resource-limit")
     if completed.returncode not in allowed:
-        detail = (stderr or stdout or "Git command failed").strip()
-        raise GitWorkspaceError(f"could not {operation}: {detail}")
+        raise GitSyncFailure(failure_category)
     return completed
 
 
@@ -1557,15 +875,14 @@ def _read_direct_sync_refs(
             limits=limits,
             operation=operation,
         )
+    except GitSyncFailure:
+        raise
+    except GitWorkspaceError as error:
+        raise GitSyncFailure("resource-limit") from error
     except (OSError, ValueError, subprocess.SubprocessError) as error:
-        raise GitWorkspaceError(f"could not {operation}: {error}") from error
+        raise GitSyncFailure("host-operation") from error
     if completed.returncode != 0:
-        detail = (
-            completed.stderr.decode("utf-8", "replace")
-            or completed.stdout.decode("utf-8", "replace")
-            or "Git command failed"
-        ).strip()
-        raise GitWorkspaceError(f"could not {operation}: {detail}")
+        raise GitSyncFailure("host-operation")
     namespace = os.fsencode(prefix.namespace + "/")
     refs: dict[bytes, str] = {}
     for line in completed.stdout.splitlines():
@@ -1573,18 +890,72 @@ def _read_direct_sync_refs(
             oid_bytes, name = line.split(b"\0", 1)
             oid = oid_bytes.decode("ascii")
         except (ValueError, UnicodeDecodeError) as error:
-            raise GitWorkspaceError(
-                "Git returned malformed direct guest branch refs"
-            ) from error
+            raise GitSyncFailure("ref-transaction") from error
         if (
             name in refs
             or not name.startswith(namespace)
             or len(oid) not in {40, 64}
             or any(character not in "0123456789abcdef" for character in oid)
         ):
-            raise GitWorkspaceError("Git returned malformed direct guest branch refs")
+            raise GitSyncFailure("ref-transaction")
+        _validate_direct_sync_ref(
+            name, prefix, limits, enforce_display_limit=False
+        )
         refs[name] = oid
     return refs
+
+
+def encode_direct_sync_ref(
+    name: bytes,
+    prefix: RemoteTrackingPrefix,
+    *,
+    limits: SyncLimits | None = None,
+) -> str:
+    """Validate and deterministically escape one destination ref for display."""
+
+    active_limits = limits or SyncLimits()
+    _validate_direct_sync_ref(name, prefix, active_limits)
+    encoded: list[str] = []
+    for value in name:
+        if value == 0x5C:
+            encoded.append("\\\\")
+        elif 0x20 <= value <= 0x7E:
+            encoded.append(chr(value))
+        else:
+            encoded.append(f"\\x{value:02X}")
+    return "".join(encoded)
+
+
+def _validate_direct_sync_ref(
+    name: bytes,
+    prefix: RemoteTrackingPrefix,
+    limits: SyncLimits,
+    *,
+    enforce_display_limit: bool = True,
+) -> None:
+    if not isinstance(name, bytes):
+        raise GitSyncFailure("ref-transaction")
+    namespace = os.fsencode(prefix.namespace + "/")
+    if (
+        not name.startswith(namespace)
+        or (enforce_display_limit and len(name) > limits.ref_name_bytes)
+        or len(name) == len(namespace)
+    ):
+        raise GitSyncFailure("ref-transaction")
+    try:
+        completed = subprocess.run(
+            ("git", "check-ref-format", os.fsdecode(name)),
+            env=_sanitized_git_environment(),
+            check=False,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=limits.wall_seconds,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise GitSyncFailure("host-operation") from error
+    if completed.returncode != 0:
+        raise GitSyncFailure("ref-transaction")
 
 
 def _run_bounded_command(
@@ -1731,89 +1102,6 @@ def _sanitized_git_environment() -> dict[str, str]:
     return environment
 
 
-def _object_is_commit(
-    git_dir: str,
-    oid: str,
-    limits: SyncLimits,
-    deps: SyncDependencies,
-) -> bool:
-    result = _sync_git(
-        deps,
-        git_dir,
-        ("cat-file", "-t", oid),
-        limits,
-        "inspect guest branch tip",
-        allowed=(0, 128),
-    )
-    return result.returncode == 0 and result.stdout.strip() == "commit"
-
-
-def _set_staging_ref(
-    git_dir: str,
-    head: SeedHead,
-    limits: SyncLimits,
-    deps: SyncDependencies,
-) -> None:
-    _sync_git(
-        deps,
-        git_dir,
-        ("update-ref", _staging_ref(head.name), head.oid),
-        limits,
-        "retain staged guest branch",
-    )
-
-
-def _rev_parse(
-    git_dir: str,
-    ref: str,
-    limits: SyncLimits,
-    deps: SyncDependencies,
-) -> str:
-    return _sync_git(
-        deps,
-        git_dir,
-        ("rev-parse", "--verify", ref),
-        limits,
-        "resolve isolated Git ref",
-    ).stdout.strip()
-
-
-def _staging_ref(head_name: str) -> str:
-    if not head_name.startswith("refs/heads/"):
-        raise GitWorkspaceError("cannot stage a non-branch ref")
-    return "refs/libresbx/staging/" + head_name.removeprefix("refs/heads/")
-
-
-def _landing_ref(state: GenerationState, head_name: str) -> str:
-    if not head_name.startswith("refs/heads/"):
-        raise GitWorkspaceError("cannot publish a non-branch ref")
-    return (
-        state.manifest.landing_namespace
-        + "/"
-        + head_name.removeprefix("refs/heads/")
-    )
-
-
-def _oid_length(object_format: str) -> int:
-    if object_format == "sha1":
-        return 40
-    if object_format == "sha256":
-        return 64
-    raise GitWorkspaceError("unsupported Git object format in isolated state")
-
-
-def _tree_size(root: str) -> int:
-    total = 0
-    for current, directories, files in os.walk(root, followlinks=False):
-        for name in (*directories, *files):
-            path = os.path.join(current, name)
-            info = os.lstat(path)
-            if stat.S_ISLNK(info.st_mode):
-                raise GitWorkspaceError("isolated Git state unexpectedly contains a symlink")
-            total += info.st_size
-    return total
-
-
 def _validate_private_tree(
     root: str, label: str, *, shared_objects: bool = False
 ) -> None:
@@ -1897,56 +1185,20 @@ def _validate_generated_git_config(
         "gc.auto",
         "extensions.objectformat",
     }
-    if kind == "landing":
-        expected = {
-            "fetch.fsckobjects": "true",
-            "fetch.unpacklimit": "0",
-            "receive.fsckobjects": "true",
-        }
-        if any(config.get(key) != value for key, value in expected.items()):
-            raise GitWorkspaceError("landing Git receive protections changed")
-        try:
-            receive_limit = int(config.get("receive.maxinputsize", ""))
-        except ValueError as error:
-            raise GitWorkspaceError("landing Git receive protections changed") from error
-        if receive_limit != limits.protocol_bytes:
-            raise GitWorkspaceError("landing Git receive protections changed")
-        allowed.update((*expected, "receive.maxinputsize"))
     if set(config) - allowed:
         raise GitWorkspaceError(f"{kind} Git configuration has unexpected directives")
 
 
 def _state_layout_for_generation(state: GenerationState) -> StateLayout:
-    landings = os.path.dirname(os.path.dirname(state.manifest.landing_path))
-    root = os.path.dirname(landings)
+    sandboxes = os.path.dirname(state.directory)
+    root = os.path.dirname(sandboxes)
     layout = StateLayout(root)
     sandbox_directory = _sandbox_state_directory(
         layout, state.manifest.sandbox_name
     )
-    legacy_directory = os.path.join(
-        layout.sandboxes, state.manifest.identity, state.manifest.generation
-    )
-    if (
-        state.directory not in {sandbox_directory, legacy_directory}
-        or state.manifest.landing_path
-        != os.path.join(layout.landings, state.manifest.session_id, "landing.git")
-    ):
+    if state.directory != sandbox_directory:
         raise GitWorkspaceError("isolated generation paths do not share one state root")
     return layout
-
-
-def _git_receive_pack() -> str:
-    executable = shutil.which(
-        "git-receive-pack", path=os.environ.get("PATH", "/usr/bin:/bin")
-    )
-    if executable is None or not os.path.isabs(executable):
-        raise GitWorkspaceError("could not find an absolute git-receive-pack executable")
-    return executable
-
-
-def _enforce_tree_size(root: str, maximum: int, label: str) -> None:
-    if _tree_size(root) > maximum:
-        raise GitWorkspaceError(f"{label} exceeded its disk limit")
 
 
 def _remote_ext_escape(argument: str) -> str:
@@ -2369,8 +1621,7 @@ def validate_guest_repository_copy(
     ) -> subprocess.CompletedProcess[str]:
         result = execute(arguments, operation)
         if result.returncode not in allowed:
-            detail = (result.stderr or result.stdout or "guest command failed").strip()
-            raise GitWorkspaceError(f"{operation} failed: {detail}")
+            raise GitWorkspaceError(f"{operation} failed")
         return result
 
     object_format = probe(
@@ -2611,7 +1862,6 @@ def initialize_state_layout(layout: StateLayout) -> None:
     for path in (
         layout.root,
         layout.sandboxes,
-        layout.landings,
         os.path.dirname(layout.mask_directory),
         layout.mask_directory,
     ):
@@ -2647,45 +1897,60 @@ def create_generation(
             "validate its manifest and runtime labels"
         )
 
-    generation = secrets.token_hex(16)
-    session_id = secrets.token_hex(16)
-    os.mkdir(sandbox_directory, 0o700)
-    os.mkdir(os.path.join(sandbox_directory, "locks"), 0o700)
-    os.mkdir(os.path.join(sandbox_directory, "tmp"), 0o700)
-    seed_git = os.path.join(sandbox_directory, "seed.git")
-    landing_path = os.path.join(layout.landings, session_id, "landing.git")
-    namespace = f"refs/remotes/sbx-{session_id}"
-    manifest = GenerationManifest(
-        sandbox_name=sandbox_name,
-        identity=identity,
-        generation=generation,
-        session_id=session_id,
-        source_root=policy.source_root,
-        guest_root=policy.guest_root,
-        relative_cwd=policy.repository.launch_relative_cwd,
-        object_format=policy.repository.object_format,
-        seed_heads=policy.repository.seed_heads,
-        seed_roots=policy.repository.seed_roots,
-        created_at=created_at,
-        landing_namespace=namespace,
-        landing_path=landing_path,
-        git_seed_mode=policy.git_seed_mode,
-    )
-    try:
-        _materialize_seed(
-            policy.repository, seed_git, policy.git_seed_mode, dependencies
+    with source_repository_lock(layout, policy.source_root):
+        allocated = _allocated_remote_tracking_prefixes(layout, policy.source_root)
+        prefix = allocate_remote_tracking_prefix(
+            policy.source_root,
+            identity,
+            dependencies=dependencies,
+            occupied_prefixes=allocated,
         )
-        current = discover_repository(policy.source_root, dependencies=dependencies)
-        if current is None or not _same_seed(policy.repository, current):
-            raise GitWorkspaceError(
-                "the source repository changed while its isolated seed was created; retry"
+        generation = secrets.token_hex(16)
+        os.mkdir(sandbox_directory, 0o700)
+        os.mkdir(os.path.join(sandbox_directory, "locks"), 0o700)
+        seed_git = os.path.join(sandbox_directory, "seed.git")
+        manifest = GenerationManifest(
+            sandbox_name=sandbox_name,
+            identity=identity,
+            generation=generation,
+            source_root=policy.source_root,
+            guest_root=policy.guest_root,
+            relative_cwd=policy.repository.launch_relative_cwd,
+            object_format=policy.repository.object_format,
+            seed_heads=policy.repository.seed_heads,
+            seed_roots=policy.repository.seed_roots,
+            created_at=created_at,
+            remote_tracking_prefix=prefix,
+            git_seed_mode=policy.git_seed_mode,
+        )
+        try:
+            _materialize_seed(
+                policy.repository, seed_git, policy.git_seed_mode, dependencies
             )
-        manifest_path = os.path.join(sandbox_directory, "manifest.json")
-        _atomic_json(manifest_path, manifest.to_document())
-        _fsync_directory(sandbox_directory)
-    except BaseException:
-        shutil.rmtree(sandbox_directory)
-        raise
+            current = discover_repository(policy.source_root, dependencies=dependencies)
+            if current is None or not _same_seed(policy.repository, current):
+                raise GitWorkspaceError(
+                    "the source repository changed while its isolated seed was "
+                    "created; retry"
+                )
+            final_prefix = allocate_remote_tracking_prefix(
+                policy.source_root,
+                identity,
+                dependencies=dependencies,
+                occupied_prefixes=_allocated_remote_tracking_prefixes(
+                    layout, policy.source_root
+                ),
+            )
+            if final_prefix != prefix:
+                raise GitWorkspaceError(
+                    "host remote-tracking namespace changed during creation; retry"
+                )
+            manifest_path = os.path.join(sandbox_directory, "manifest.json")
+            _atomic_json(manifest_path, manifest.to_document())
+            _fsync_directory(sandbox_directory)
+        except BaseException:
+            shutil.rmtree(sandbox_directory)
+            raise
     return GenerationState(sandbox_directory, manifest_path, seed_git, manifest)
 
 
@@ -2817,6 +2082,7 @@ def allocate_remote_tracking_prefix(
     identity: str,
     *,
     dependencies: GitDependencies | None = None,
+    occupied_prefixes: Sequence[str] = (),
 ) -> RemoteTrackingPrefix:
     """Choose ``sbx`` or the shortest identity-derived collision-free fallback."""
 
@@ -2828,7 +2094,7 @@ def allocate_remote_tracking_prefix(
         )
     occupied = discover_remote_tracking_prefixes(
         source_root, dependencies=dependencies
-    )
+    ).union(occupied_prefixes)
     common = RemoteTrackingPrefix("sbx")
     if not _remote_tracking_prefix_is_occupied(common.value, occupied):
         return common
@@ -2839,6 +2105,43 @@ def allocate_remote_tracking_prefix(
     raise GitWorkspaceError(
         "all identity-derived host remote-tracking prefixes are occupied"
     )
+
+
+def _allocated_remote_tracking_prefixes(
+    layout: StateLayout, source_root: str
+) -> frozenset[str]:
+    """Read current-schema allocations for one source while its lock is held."""
+
+    occupied: set[str] = set()
+    try:
+        entries = os.listdir(layout.sandboxes)
+    except FileNotFoundError:
+        return frozenset()
+    for name in entries:
+        if name.startswith("."):
+            continue
+        directory = os.path.join(layout.sandboxes, name)
+        manifest_path = os.path.join(directory, "manifest.json")
+        try:
+            info = os.lstat(manifest_path)
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise GitWorkspaceError(
+                "isolated generation manifest has unsafe ownership or type"
+            )
+        try:
+            with open(manifest_path, encoding="utf-8") as stream:
+                document = json.load(stream)
+        except (OSError, json.JSONDecodeError) as error:
+            raise GitWorkspaceError(
+                "isolated generation manifest is unreadable"
+            ) from error
+        if not isinstance(document, dict) or document.get("source_root") != source_root:
+            continue
+        manifest = _manifest_from_document(document)
+        occupied.add(manifest.remote_tracking_prefix.value)
+    return frozenset(occupied)
 
 
 def _remote_tracking_top_level(refname: str) -> str | None:
@@ -3147,22 +2450,37 @@ def _validate_private_directory(path: str) -> None:
 def _manifest_from_document(document: object) -> GenerationManifest:
     if not isinstance(document, dict) or document.get("schema_version") != SCHEMA_VERSION:
         raise GitWorkspaceError("isolated generation manifest has an unsupported schema")
+    expected_fields = {
+        "schema_version",
+        "sandbox_name",
+        "identity",
+        "generation",
+        "source_root",
+        "guest_root",
+        "relative_cwd",
+        "object_format",
+        "seed_heads",
+        "seed_roots",
+        "created_at",
+        "remote_tracking_prefix",
+        "git_seed_mode",
+    }
+    if set(document) != expected_fields:
+        raise GitWorkspaceError("isolated generation manifest has invalid fields")
     required_strings = (
         "sandbox_name",
         "identity",
         "generation",
-        "session_id",
         "source_root",
         "guest_root",
         "relative_cwd",
         "object_format",
         "created_at",
-        "landing_namespace",
-        "landing_path",
+        "remote_tracking_prefix",
     )
     if any(not isinstance(document.get(name), str) for name in required_strings):
         raise GitWorkspaceError("isolated generation manifest has invalid fields")
-    seed_mode_value = document.get("git_seed_mode", GitSeedMode.HARDENED.value)
+    seed_mode_value = document["git_seed_mode"]
     try:
         seed_mode = GitSeedMode(seed_mode_value)
     except (TypeError, ValueError) as error:
@@ -3188,7 +2506,6 @@ def _manifest_from_document(document: object) -> GenerationManifest:
         sandbox_name=document["sandbox_name"],
         identity=document["identity"],
         generation=document["generation"],
-        session_id=document["session_id"],
         source_root=document["source_root"],
         guest_root=document["guest_root"],
         relative_cwd=document["relative_cwd"],
@@ -3196,8 +2513,9 @@ def _manifest_from_document(document: object) -> GenerationManifest:
         seed_heads=tuple(heads),
         seed_roots=tuple(roots_value),
         created_at=document["created_at"],
-        landing_namespace=document["landing_namespace"],
-        landing_path=document["landing_path"],
+        remote_tracking_prefix=RemoteTrackingPrefix(
+            document["remote_tracking_prefix"]
+        ),
         git_seed_mode=seed_mode,
     )
 
