@@ -655,15 +655,15 @@ def test_git_workspace_plan_copies_isolated_root_and_preserves_relative_cwd(tmp_
     argv = plan.create_argv("/usr/bin/msb")
 
     assert policy.mode is WorkspaceMode.ISOLATED_GIT
-    assert plan.cwd == "/sandbox/project/src/pkg"
-    assert "sbx.cwd=/sandbox/project/src/pkg" in argv
+    assert plan.cwd == "/sandboxed-git/project/src/pkg"
+    assert "sbx.cwd=/sandboxed-git/project/src/pkg" in argv
     assert f"sbx.host-cwd={nested}" in argv
     assert "sbx.workspace-mode=isolated-git" in argv
-    assert f"{root}:/sandbox/project" in argv
-    assert argv[argv.index(f"{root}:/sandbox/project") - 1] == "--copy-dir"
+    assert f"{root}:/sandboxed-git/project" in argv
+    assert argv[argv.index(f"{root}:/sandboxed-git/project") - 1] == "--copy-dir"
     assert f"{root}:{root}" not in argv
     assert plan.exec_argv("/usr/bin/msb")[5:7] == (
-        "/sandbox/project/src/pkg",
+        "/sandboxed-git/project/src/pkg",
         plan.sandbox_name,
     )
 
@@ -681,13 +681,14 @@ def test_no_git_isolation_plan_renders_exact_file_and_directory_masks(tmp_path):
     )
     argv = plan.create_argv("/usr/bin/msb")
 
-    file_spec = f"{os.path.dirname(__import__('libresbx').__file__)}/_empty:{tmp_path}/.mcp.json:ro"
-    directory_spec = f"{layout.mask_directory}:{tmp_path}/.codex:ro"
+    guest_root = f"/sandboxed/{tmp_path.name}"
+    file_spec = f"{os.path.dirname(__import__('libresbx').__file__)}/_empty:{guest_root}/.mcp.json:ro"
+    directory_spec = f"{layout.mask_directory}:{guest_root}/.codex:ro"
     assert file_spec in argv
     assert argv[argv.index(file_spec) - 1] == "--mount-file"
     assert directory_spec in argv
     assert argv[argv.index(directory_spec) - 1] == "--mount-dir"
-    assert argv.index(f"{tmp_path}:{tmp_path}") < argv.index(file_spec)
+    assert argv.index(f"{tmp_path}:{guest_root}") < argv.index(file_spec)
     assert "sbx.workspace-mode=live-non-git" in argv
 
 
@@ -745,12 +746,15 @@ def test_live_workspace_inherits_matching_immediate_parent_ownership(tmp_path):
         state_layout=StateLayout(str(tmp_path / "state")),
     )
 
-    assert plan.workspace_parent_ownership == (str(project), str(tmp_path))
+    assert plan.workspace_parent_ownership == (
+        "/sandboxed/project",
+        "/sandboxed",
+    )
     assert plan.workspace_parent_ownership_argv("/usr/bin/msb")[-4:] == (
         "chown",
-        f"--reference={project}",
+        "--reference=/sandboxed/project",
         "--",
-        str(tmp_path),
+        "/sandboxed",
     )
 
 
@@ -914,7 +918,12 @@ def test_new_isolated_workspace_is_owned_before_validation_and_workload(tmp_path
     )
     assert chown_call[0][chown_call[0].index("--user") + 1] == "root"
     assert chown_call[1]["stdin"] is subprocess.DEVNULL
-    assert parent_call[0][-4:] == ("chown", "1000:1001", "--", "/sandbox")
+    assert parent_call[0][-4:] == (
+        "chown",
+        "1000:1001",
+        "--",
+        "/sandboxed-git",
+    )
     assert parent_call[1]["stdin"] is subprocess.DEVNULL
 
 

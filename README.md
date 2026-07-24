@@ -55,7 +55,11 @@ command-line options still take precedence.
 The guest workspace is writable. For a supported Git worktree it is an
 isolated copy. `--disable-git-isolation` instead live-mounts the host
 Git worktree, so guest changes directly affect the host. Non-Git directories
-also use a live host mount. Network access is allowed unless `--no-net` is set.
+also use a live host mount. Live workspaces appear at
+`/sandboxed/<directory-name>`, while isolated Git workspaces appear at
+`/sandboxed-git/<repository-name>`. A launch from a nested directory preserves
+that relative path inside the workspace. Network access is allowed unless
+`--no-net` is set.
 
 LibreSBX keeps a host-side Git seed only for creating an isolated workspace.
 Direct synchronization never reads the seed; it fetches guest branches directly

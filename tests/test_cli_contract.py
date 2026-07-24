@@ -217,7 +217,9 @@ def test_direct_sync_report_is_bounded_and_counts_omitted_entries(
     assert lines[-1] == "5 additional ref transition(s) omitted."
 
 
-def _real_isolated_runtime(tmp_path, home, *, cwd_label="/sandbox/real-source"):
+def _real_isolated_runtime(
+    tmp_path, home, *, cwd_label="/sandboxed-git/real-source"
+):
     root = tmp_path / "real-source"
     root.mkdir()
     subprocess.run(("git", "init", "-q", str(root)), check=True)
@@ -432,7 +434,7 @@ def test_lifecycle_runtime_loading_never_performs_seed_io(
     (home / ".local").chmod(0o700)
     binary = _executable(home / ".local" / "bin" / "msb")
     _root, _state, document = _real_isolated_runtime(
-        tmp_path, home, cwd_label="/sandbox/real-source"
+        tmp_path, home, cwd_label="/sandboxed-git/real-source"
     )
 
     real_open = builtins.open
@@ -2101,14 +2103,16 @@ def test_run_workspace_drives_kvm_template_projection_identity_and_session(
     sandbox_name = create[create.index("--name") + 1]
     assert sandbox_name.startswith("sbx-project-")
     assert create[create.index("--memory") + 1] == "2G"
-    assert create[create.index("--mount-dir") + 1] == f"{project}:{project}"
+    assert create[create.index("--mount-dir") + 1] == (
+        f"{project}:/sandboxed/project"
+    )
     assert create[create.index("--copy-file") + 1] == (
         f"{project / 'asset'}:/opt/workspace-asset"
     )
     execute = calls[-1]
     assert execute[0] == str(binary)
     assert sandbox_name in execute
-    assert execute[execute.index("--workdir") + 1] == str(project)
+    assert execute[execute.index("--workdir") + 1] == "/sandboxed/project"
     assert "WORKSPACE_TEMPLATE=enabled" in execute
     assert execute[-2:] == ("codex", "prompt")
     assert "./project" not in execute

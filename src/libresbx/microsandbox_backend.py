@@ -164,9 +164,25 @@ class MicrosandboxPlan:
         workspace_destination = canonical_cwd
         workspace_mode = ProjectionMode.READ_WRITE
         if workspace_policy is not None:
-            if canonical_cwd != canonicalize(workspace_policy.guest_cwd) and not workspace_policy.isolated:
-                # Live guest paths are host paths and should canonicalize exactly.
-                raise ValueError("workspace policy does not match the working directory")
+            if not workspace_policy.isolated:
+                source_root = canonicalize(workspace_policy.source_root)
+                if not _path_is_within(canonical_cwd, source_root):
+                    raise ValueError(
+                        "workspace policy does not match the working directory"
+                    )
+                relative_cwd = os.path.relpath(canonical_cwd, source_root)
+                expected_cwd = (
+                    workspace_policy.guest_root
+                    if relative_cwd == "."
+                    else posixpath.join(
+                        workspace_policy.guest_root,
+                        *relative_cwd.split(os.sep),
+                    )
+                )
+                if expected_cwd != workspace_policy.guest_cwd:
+                    raise ValueError(
+                        "workspace policy does not match the working directory"
+                    )
             workspace_cwd = workspace_policy.guest_cwd
             workspace_source = workspace_policy.source_root
             workspace_destination = workspace_policy.guest_root

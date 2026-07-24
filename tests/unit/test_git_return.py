@@ -496,6 +496,8 @@ def test_empty_non_git_path_selects_warned_live_policy_and_skips_absent_masks(
     policy = plan_workspace(str(tmp_path))
 
     assert policy.mode is WorkspaceMode.LIVE_NON_GIT
+    assert policy.guest_root == f"/sandboxed/{tmp_path.name}"
+    assert policy.guest_cwd == f"/sandboxed/{tmp_path.name}"
     assert policy.warning == (
         "Warning: not a Git worktree; "
         "the sandbox can modify this directory."
@@ -548,8 +550,8 @@ def test_supported_repository_selects_isolated_root_and_relative_guest_cwd(tmp_p
 
     assert policy.mode is WorkspaceMode.ISOLATED_GIT
     assert policy.source_root == str(root)
-    assert policy.guest_root == "/sandbox/project"
-    assert policy.guest_cwd == "/sandbox/project/src/pkg"
+    assert policy.guest_root == "/sandboxed-git/project"
+    assert policy.guest_cwd == "/sandboxed-git/project/src/pkg"
     assert policy.masks == ()
     assert policy.repository is not None
     assert policy.repository.seed_roots == (_git(root, "rev-parse", "HEAD"),)
@@ -564,8 +566,8 @@ def test_isolated_guest_root_uses_host_repository_basename(tmp_path):
 
     policy = plan_workspace(str(nested))
 
-    assert policy.guest_root == "/sandbox/helloworld"
-    assert policy.guest_cwd == "/sandbox/helloworld/src/pkg"
+    assert policy.guest_root == "/sandboxed-git/helloworld"
+    assert policy.guest_cwd == "/sandboxed-git/helloworld/src/pkg"
 
 
 def test_live_opt_out_uses_repository_root_and_has_distinct_policy(tmp_path):
@@ -577,7 +579,8 @@ def test_live_opt_out_uses_repository_root_and_has_distinct_policy(tmp_path):
 
     assert policy.mode is WorkspaceMode.LIVE_GIT
     assert policy.source_root == str(root)
-    assert policy.guest_cwd == str(nested)
+    assert policy.guest_root == "/sandboxed/project"
+    assert policy.guest_cwd == "/sandboxed/project/nested"
     assert policy.warning == (
         "Warning: Git isolation is disabled; "
         "the sandbox can modify this repository."
@@ -607,8 +610,8 @@ def test_live_opt_out_bypasses_isolated_eligibility_but_preserves_nested_root(tm
 
     assert policy.mode is WorkspaceMode.LIVE_GIT
     assert policy.source_root == str(shallow)
-    assert policy.guest_root == str(shallow)
-    assert policy.guest_cwd == str(nested)
+    assert policy.guest_root == "/sandboxed/shallow"
+    assert policy.guest_cwd == "/sandboxed/shallow/src/pkg"
     assert policy.repository is None
 
 
@@ -695,7 +698,8 @@ def test_linked_worktree_is_rejected(tmp_path):
 
     assert policy.mode is WorkspaceMode.LIVE_GIT
     assert policy.source_root == str(linked)
-    assert policy.guest_cwd == str(nested)
+    assert policy.guest_root == "/sandboxed/linked"
+    assert policy.guest_cwd == "/sandboxed/linked/nested"
     assert policy.repository is None
     assert ".git/config" in {
         mask.relative_path for mask in policy.skipped_masks
@@ -1042,7 +1046,7 @@ def test_reuse_rejects_old_guest_root_after_default_changed(tmp_path):
             policy=policy,
         )
 
-    assert policy.guest_root == "/sandbox/libresbx"
+    assert policy.guest_root == "/sandboxed-git/libresbx"
 
 
 def test_reuse_rejects_nonlegacy_guest_root_mismatch(tmp_path):
@@ -1086,7 +1090,7 @@ def test_runtime_labels_load_isolated_generation_without_rediscovery(tmp_path):
         MANAGED_LABEL: "true",
         IDENTITY_LABEL: "f" * 64,
         WORKSPACE_MODE_LABEL: "isolated-git",
-        CWD_LABEL: "/sandbox/project",
+        CWD_LABEL: "/sandboxed-git/project",
         HOST_CWD_LABEL: str(root),
         GENERATION_LABEL: state.manifest.generation,
     }

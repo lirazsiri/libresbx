@@ -1172,7 +1172,7 @@ class TestUsage:
         source = tmp_path / "source"
         source.write_text("data")
         conflicting = tmp_path / "conflicting"
-        conflicting.write_text(f"COPY {source} {project}\n")
+        conflicting.write_text(f"COPY {source} /sandboxed/project\n")
         overlap = main(
             ["--template", str(conflicting), "echo"],
             environment={"HOME": str(home)},

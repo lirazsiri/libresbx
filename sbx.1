@@ -1,4 +1,4 @@
-.TH LIBRESBX 1 "2026-07-18" "LibreSBX 0.3.0" "User Commands"
+.TH LIBRESBX 1 "2026-07-18" "LibreSBX 0.4.0" "User Commands"
 .SH NAME
 libresbx, sbx \- run coding agents and commands in isolated sandboxes
 .SH SYNOPSIS
@@ -15,8 +15,13 @@ For a supported Git worktree, the writable guest workspace is an isolated
 copy by default. With
 .BR \--disable\-git\-isolation ,
 LibreSBX instead live-mounts the host Git worktree, so guest changes directly
-affect the host. Non-Git launches also use a live host workspace. Public network
-access is allowed unless
+affect the host. Non-Git launches also use a live host workspace. Live
+workspaces appear at
+.BR /sandboxed/ directory-name ,
+while isolated Git workspaces appear at
+.BR /sandboxed-git/ repository-name .
+A launch from a nested directory preserves that relative path inside the
+workspace. Public network access is allowed unless
 .B \--no\-net
 is set. A runtime failure is fatal: LibreSBX never falls back to host
 execution.

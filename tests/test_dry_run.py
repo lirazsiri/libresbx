@@ -51,8 +51,8 @@ class TestKvmWorkspacePolicyDryRun:
         assert "# workspace-policy" in result.stdout
         assert "# mode isolated-git" in result.stdout
         assert f"# source-root {project}" in result.stdout
-        assert "# guest-root /sandbox/project" in result.stdout
-        assert "# guest-cwd /sandbox/project" in result.stdout
+        assert "# guest-root /sandboxed-git/project" in result.stdout
+        assert "# guest-cwd /sandboxed-git/project" in result.stdout
         assert "# snapshot isolated persistent creation copy" in result.stdout
         assert "# git-return automatic managed lifecycle" in result.stdout
         assert "# git-return-target direct host remote-tracking refs" in result.stdout
@@ -99,7 +99,7 @@ class TestKvmWorkspacePolicyDryRun:
             ("file", ".git/config"),
             ("directory", ".git/hooks"),
         ):
-            assert f"# mask {kind} {project / relative}" in result.stdout
+            assert f"# mask {kind} /sandboxed/project/{relative}" in result.stdout
         for kind, relative in (
             ("file", ".mcp.json"),
             ("file", ".git/config.worktree"),
@@ -110,7 +110,7 @@ class TestKvmWorkspacePolicyDryRun:
             ("directory", ".vscode"),
         ):
             assert (
-                f"# mask-skipped absent {kind} {project / relative}"
+                f"# mask-skipped absent {kind} /sandboxed/project/{relative}"
                 in result.stdout
             )
         assert (
@@ -140,7 +140,7 @@ class TestKvmWorkspacePolicyDryRun:
         assert result.returncode == 0, result.stderr
         assert "launch-blocked:" in result.stderr
         assert "crosses a symlink" in result.stderr
-        assert f"# mask directory {project / '.codex'}" not in result.stdout
+        assert "# mask directory /sandboxed/project/.codex" not in result.stdout
 
 
 class TestEnvironmentTemplateDryRun:

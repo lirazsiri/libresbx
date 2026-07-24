@@ -33,7 +33,8 @@ from typing import BinaryIO, Callable, Iterator
 
 
 SCHEMA_VERSION = 2
-ISOLATED_GUEST_PARENT = "/sandbox"
+LIVE_GUEST_PARENT = "/sandboxed"
+ISOLATED_GUEST_PARENT = "/sandboxed-git"
 GENERATION_LABEL = "sbx.generation"
 IDENTITY_LABEL = "sbx.identity"
 MANAGED_LABEL = "sbx.managed"
@@ -1825,11 +1826,12 @@ def plan_workspace(
             masks, skipped, mask_error = _plan_live_masks(root, LIVE_MASKS)
             if mask_error and not preview:
                 raise GitWorkspaceError(mask_error)
+            guest_root = _workspace_guest_root(LIVE_GUEST_PARENT, root)
             return WorkspacePolicy(
                 WorkspaceMode.LIVE_GIT,
                 root,
-                root,
-                posix_join(root, relative_cwd),
+                guest_root,
+                posix_join(guest_root, relative_cwd),
                 None,
                 masks,
                 mask_error,
@@ -1842,20 +1844,19 @@ def plan_workspace(
         masks, skipped, mask_error = _plan_live_masks(canonical_cwd, LIVE_MASKS)
         if mask_error and not preview:
             raise GitWorkspaceError(mask_error)
+        guest_root = _workspace_guest_root(LIVE_GUEST_PARENT, canonical_cwd)
         return WorkspacePolicy(
             WorkspaceMode.LIVE_NON_GIT,
             canonical_cwd,
-            canonical_cwd,
-            canonical_cwd,
+            guest_root,
+            guest_root,
             None,
             masks,
             mask_error,
             skipped,
             seed_mode,
         )
-    guest_root = posix_join(
-        ISOLATED_GUEST_PARENT, os.path.basename(repository.root)
-    )
+    guest_root = _workspace_guest_root(ISOLATED_GUEST_PARENT, repository.root)
     guest_cwd = posix_join(guest_root, repository.launch_relative_cwd)
     return WorkspacePolicy(
         WorkspaceMode.ISOLATED_GIT,
@@ -1868,6 +1869,11 @@ def plan_workspace(
         (),
         seed_mode,
     )
+
+
+def _workspace_guest_root(parent: str, source_root: str) -> str:
+    basename = os.path.basename(source_root.rstrip(os.sep)) or "root"
+    return posix_join(parent, basename)
 
 
 def discover_repository(
