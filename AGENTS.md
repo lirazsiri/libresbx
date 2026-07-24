@@ -19,6 +19,37 @@ for a possible future product. Security hardening must be proportional to the
 actual trust boundary and must not silently replace a usable first version with
 a bespoke platform.
 
+## Project threat model
+
+Unless a feature explicitly defines a different boundary, LibreSBX treats the
+guest runtime, guest filesystem and processes, and all guest-provided data as
+untrusted. Guest-provided data includes a guest Git repository and its objects,
+refs, and names, as well as command output and diagnostics returned to the host.
+
+LibreSBX treats its host process, the host operating system and runtime, and
+host-side tools as trusted. The host source repository and host-user-controlled
+state are also trusted, including `.git/config`, `.git/config.worktree`, the
+host environment, and LibreSBX configuration. Trusted state can still be
+invalid or cause an operation to fail; handle that as an ordinary operational
+error, not as an adversarial sandbox boundary. Do not add scans, policy engines,
+or other security machinery to defend against trusted host state.
+
+Explicit writable exposure changes the boundary for the exposed path. For
+example, `--no-git-isolation` and writable host binds intentionally let the
+guest modify host state. Treat that as a user-authorized capability, keep it
+explicit, and do not silently enable or broaden it.
+
+Validate data and constrain effects where they cross from the untrusted guest
+to the trusted host, in proportion to the actual risk. Prefer trusted host
+tools and off-the-shelf isolation or validation primitives over bespoke
+infrastructure. Inspecting host Git remotes or ref destinations to choose a
+clear, collision-free namespace is ordinary UX discovery, not a security scan.
+
+Wishes, plans, and reviews must not silently broaden this threat model. If a
+proposal needs to treat another actor or host-controlled input as adversarial,
+identify the new attacker and changed trust boundary explicitly and obtain a
+user decision before adding requirements or implementation for it.
+
 For the KVM backend specifically, use a configurable off-the-shelf bootable
 image cached by digest. Do not build Ubuntu from individual packages or add
 custom repository rollback machinery as part of the KVM engine.
