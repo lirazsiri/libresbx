@@ -362,8 +362,37 @@ def test_source_lock_excludes_concurrent_critical_sections(tmp_path, monkeypatch
             "resource-limit",
         ),
         (OSError(errno.EIO, "hostile path"), "host-operation"),
+        (GitWorkspaceError("host runner rejected operation"), "host-operation"),
         (
             subprocess.CompletedProcess((), 128, "", "hostile guest diagnostic"),
+            "transport",
+        ),
+        (
+            subprocess.CompletedProcess(
+                (),
+                128,
+                "",
+                "\n".join(
+                    f"remote: {marker}"
+                    for marker in (
+                        "libresbx Git transport: resource limit",
+                        "No space left on device",
+                        "Disk quota exceeded",
+                        "File too large",
+                        "Cannot allocate memory",
+                        "Too many open files",
+                        "error: cannot lock ref hostile",
+                        "fatal: cannot lock ref hostile",
+                        "atomic transaction failed",
+                        "unable to update local ref",
+                        "fatal: protocol error: bad pack header",
+                        "fatal: pack has bad object at offset 1",
+                        "fatal: fetch-pack: invalid index-pack output",
+                        "error: object file hostile",
+                        "fsck error in hostile",
+                    )
+                ),
+            ),
             "transport",
         ),
     ],
@@ -375,7 +404,7 @@ def test_direct_fetch_maps_failures_to_fixed_safe_categories(
 
     def fail_fetch(argv, **_kwargs):
         assert "fetch" in argv
-        if isinstance(failure, OSError):
+        if isinstance(failure, BaseException):
             raise failure
         return failure
 
@@ -413,6 +442,24 @@ def test_ref_enumeration_does_not_treat_display_cap_as_sync_limit(monkeypatch):
     )
 
     assert len(refs) == 4100
+
+
+def test_ref_enumeration_rejects_raw_names_over_structural_limit(monkeypatch):
+    import libresbx.git_return as git_return
+
+    name = b"refs/remotes/sbx/" + (b"x" * 1024)
+    monkeypatch.setattr(
+        git_return,
+        "_run_bounded_command_bytes",
+        lambda *args, **kwargs: subprocess.CompletedProcess(
+            args[0], 0, (b"a" * 40) + b"\0" + name + b"\n", b""
+        ),
+    )
+
+    with pytest.raises(GitSyncFailure, match="ref transaction"):
+        git_return._read_direct_sync_refs(
+            "/host/source", RemoteTrackingPrefix("sbx"), SyncLimits()
+        )
 
 
 def test_empty_non_git_path_selects_warned_live_policy_and_skips_absent_masks(

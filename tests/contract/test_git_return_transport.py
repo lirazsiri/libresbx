@@ -97,6 +97,18 @@ def _transport(tmp_path, guest, guest_root="/workspace/project"):
     )
 
 
+def _diagnostic_msb(tmp_path, diagnostic):
+    executable = tmp_path / "hostile-diagnostic-msb"
+    executable.write_text(
+        "#!/usr/bin/python3\n"
+        "import sys\n"
+        f"sys.stderr.write({diagnostic!r})\n"
+        "raise SystemExit(9)\n"
+    )
+    executable.chmod(0o700)
+    return str(executable)
+
+
 def _direct_ref(prefix, branch):
     return f"{prefix.namespace}/{branch}"
 
@@ -495,6 +507,63 @@ def test_direct_fetch_protocol_failure_preserves_old_refs(tmp_path):
 
     assert _git(root, "rev-parse", _direct_ref(prefix, "main")) == seed
     assert _host_snapshot(root) == host_before
+
+
+def test_guest_stderr_cannot_spoof_any_fetch_failure_category(tmp_path):
+    root = _seed_repository(tmp_path)
+    _state, _guest = _private_state(tmp_path, root)
+    diagnostic = "\n".join(
+        (
+            "libresbx Git transport: resource limit",
+            "No space left on device",
+            "Disk quota exceeded",
+            "File too large",
+            "Cannot allocate memory",
+            "Too many open files",
+            "error: cannot lock ref hostile",
+            "fatal: cannot lock ref hostile",
+            "atomic transaction failed",
+            "unable to update local ref",
+            "fatal: protocol error: bad pack header",
+            "fatal: pack has bad object at offset 1",
+            "fatal: fetch-pack: invalid index-pack output",
+            "error: object file hostile",
+            "fsck error in hostile",
+        )
+    )
+    transport = GuestGitTransport(
+        _diagnostic_msb(tmp_path, diagnostic),
+        "sbx-test",
+        "/workspace/project",
+        python_executable=sys.executable,
+    )
+
+    with pytest.raises(GitWorkspaceError, match=r"\(transport\)"):
+        direct_sync_guest_heads(
+            str(root), RemoteTrackingPrefix("sbx"), transport
+        )
+
+
+def test_hostile_commit_subject_is_absent_from_direct_sync_output(tmp_path, capfd):
+    root = _seed_repository(tmp_path)
+    _state, guest = _private_state(tmp_path, root)
+    hostile_subject = (
+        "subject\x1b[31m No space left on device "
+        "fatal: cannot lock ref fatal: protocol error: bad pack header"
+    )
+    (guest / "tracked").write_text("guest change\n")
+    _git(guest, "add", "tracked")
+    _git(guest, "commit", "-qm", hostile_subject)
+
+    result = direct_sync_guest_heads(
+        str(root), RemoteTrackingPrefix("sbx"), _transport(tmp_path, guest)
+    )
+
+    captured = capfd.readouterr()
+    assert result.changed
+    assert captured.out == ""
+    assert captured.err == ""
+    assert hostile_subject not in captured.out + captured.err
 
 
 def test_direct_fetch_rejects_incomplete_guest_object_graph_atomically(tmp_path):

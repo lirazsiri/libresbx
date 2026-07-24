@@ -38,6 +38,7 @@ from .git_return import (
     discard_generation,
     encode_direct_sync_ref,
     initialize_state_layout,
+    load_generation,
     load_runtime_generation,
     plan_workspace,
     recover_stale_generation,
@@ -595,6 +596,12 @@ def _isolated_workspace_hooks(
                 labels=labels,
             )
             if runtime_state is not None:
+                runtime_state = load_generation(
+                    layout,
+                    sandbox_name=plan.sandbox_name,
+                    identity=plan.identity,
+                    policy=policy,
+                )
                 runtime_state.validate_runtime_labels(labels)
         except GitWorkspaceError as error:
             raise InfrastructureFailure(
@@ -656,12 +663,7 @@ def _report_sync(
     ]
     transitions.extend(("removed", item) for item in result.removed)
     transitions.sort(key=lambda item: (item[1].name, item[0]))
-    displayable = [
-        transition
-        for transition in transitions
-        if len(transition[1].name) <= 1024
-    ]
-    shown = displayable[:4096]
+    shown = transitions[:4096]
     rendered: list[str] = []
     try:
         for kind, item in shown:

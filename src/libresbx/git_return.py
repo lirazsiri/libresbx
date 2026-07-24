@@ -48,6 +48,10 @@ class GitWorkspaceError(ValueError):
     """A path is Git-shaped but cannot safely use isolated Git mode."""
 
 
+class _GitResourceLimitError(GitWorkspaceError):
+    """An internal, fixed-category host or proxy resource limit."""
+
+
 class GitSyncFailure(GitWorkspaceError):
     """A synchronization failure safe to classify in terminal output."""
 
@@ -826,8 +830,10 @@ def _sync_git(
             )
     except GitSyncFailure:
         raise
-    except (subprocess.TimeoutExpired, GitWorkspaceError) as error:
+    except (subprocess.TimeoutExpired, _GitResourceLimitError) as error:
         raise GitSyncFailure("resource-limit") from error
+    except GitWorkspaceError as error:
+        raise GitSyncFailure("host-operation") from error
     except OSError as error:
         category = (
             "resource-limit" if _resource_exhaustion(error) else "host-operation"
@@ -868,22 +874,31 @@ def _classify_fetch_failure(
     """Classify bounded fetch diagnostics without rendering their contents."""
 
     diagnostic = completed.stderr or ""
-    if completed.returncode < 0 or any(
-        marker in diagnostic
-        for marker in (
-            "libresbx Git transport: guest Git protocol exceeded ",
-            "libresbx Git transport: guest Git transport exceeded ",
-            "libresbx Git transport: guest git-upload-pack exited due to signal ",
-            "No space left on device",
-            "Disk quota exceeded",
-            "File too large",
-            "Cannot allocate memory",
-            "Too many open files",
+    lines = diagnostic.splitlines()
+    local_lines = tuple(
+        line
+        for line in lines
+        if not line.startswith(("remote: ", "fatal: remote error: "))
+    )
+    if (
+        completed.returncode < 0
+        or "libresbx Git transport: resource limit" in lines
+        or any(
+            marker in line
+            for line in local_lines
+            for marker in (
+                "No space left on device",
+                "Disk quota exceeded",
+                "File too large",
+                "Cannot allocate memory",
+                "Too many open files",
+            )
         )
     ):
         return "resource-limit"
     if completed.returncode == 254 or any(
-        marker in diagnostic
+        marker in line
+        for line in local_lines
         for marker in (
             "error: cannot lock ref ",
             "fatal: cannot lock ref ",
@@ -893,7 +908,8 @@ def _classify_fetch_failure(
     ):
         return "ref-transaction"
     if any(
-        marker in diagnostic
+        marker in line
+        for line in local_lines
         for marker in (
             "fatal: protocol error: bad pack header",
             "fatal: pack has bad object at offset ",
@@ -931,9 +947,9 @@ def _read_direct_sync_refs(
         )
     except GitSyncFailure:
         raise
-    except GitWorkspaceError as error:
+    except _GitResourceLimitError as error:
         raise GitSyncFailure("resource-limit") from error
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, GitWorkspaceError, subprocess.SubprocessError) as error:
         raise GitSyncFailure("host-operation") from error
     if completed.returncode != 0:
         raise GitSyncFailure("host-operation")
@@ -952,9 +968,7 @@ def _read_direct_sync_refs(
             or any(character not in "0123456789abcdef" for character in oid)
         ):
             raise GitSyncFailure("ref-transaction")
-        _validate_direct_sync_ref(
-            name, prefix, limits, enforce_display_limit=False
-        )
+        _validate_direct_sync_ref(name, prefix, limits)
         refs[name] = oid
     return refs
 
@@ -984,15 +998,13 @@ def _validate_direct_sync_ref(
     name: bytes,
     prefix: RemoteTrackingPrefix,
     limits: SyncLimits,
-    *,
-    enforce_display_limit: bool = True,
 ) -> None:
     if not isinstance(name, bytes):
         raise GitSyncFailure("ref-transaction")
     namespace = os.fsencode(prefix.namespace + "/")
     if (
         not name.startswith(namespace)
-        or (enforce_display_limit and len(name) > limits.ref_name_bytes)
+        or len(name) > limits.ref_name_bytes
         or len(name) == len(namespace)
     ):
         raise GitSyncFailure("ref-transaction")
@@ -1076,7 +1088,9 @@ def _run_bounded_command_bytes(
             now = time.monotonic()
             remaining = limits.wall_seconds - (now - started)
             if remaining <= 0:
-                raise GitWorkspaceError(f"{operation} exceeded its wall-time limit")
+                raise _GitResourceLimitError(
+                    f"{operation} exceeded its wall-time limit"
+                )
             current_activity = _process_group_activity(
                 group_identity.process_group, group_identity.session
             )
@@ -1084,7 +1098,9 @@ def _run_bounded_command_bytes(
                 activity = current_activity
                 last_activity = now
             if now - last_activity > limits.idle_seconds:
-                raise GitWorkspaceError(f"{operation} exceeded its idle-time limit")
+                raise _GitResourceLimitError(
+                    f"{operation} exceeded its idle-time limit"
+                )
             events = selector.poll(min(int(remaining * 1000), 100))
             for descriptor, event in events:
                 if event & select.POLLIN:
@@ -1093,7 +1109,7 @@ def _run_bounded_command_bytes(
                         buffer, maximum, label = descriptors[descriptor]
                         buffer.extend(block)
                         if len(buffer) > maximum:
-                            raise GitWorkspaceError(
+                            raise _GitResourceLimitError(
                                 f"{operation} exceeded its {label} byte limit"
                             )
                         continue
@@ -1106,7 +1122,7 @@ def _run_bounded_command_bytes(
                             buffer, maximum, label = descriptors[descriptor]
                             buffer.extend(block)
                             if len(buffer) > maximum:
-                                raise GitWorkspaceError(
+                                raise _GitResourceLimitError(
                                     f"{operation} exceeded its {label} byte limit"
                                 )
                     except BlockingIOError:
@@ -1268,7 +1284,6 @@ def run_byte_proxy(
         raise GitWorkspaceError("Git transport requested a service other than upload-pack")
     source = input_stream or sys.stdin.buffer
     destination = output_stream or sys.stdout.buffer
-    diagnostics = error_stream or sys.stderr.buffer
     child_environment = {
         key: value
         for key, value in active_environment.items()
@@ -1309,10 +1324,10 @@ def run_byte_proxy(
         "error": None,
     }
 
-    def fail(message: str) -> None:
+    def fail(category: str) -> None:
         with lock:
             if state["error"] is None:
-                state["error"] = message
+                state["error"] = category
         stopped.set()
 
     def read_block(reader: BinaryIO, stop_at_child: bool) -> bytes | None:
@@ -1347,13 +1362,13 @@ def run_byte_proxy(
                     state["last_activity"] = time.monotonic()
                     exceeded = int(state["protocol"]) > limits.protocol_bytes
                 if exceeded:
-                    fail("guest Git protocol exceeded its byte limit")
+                    fail("resource-limit")
                     break
                 writer.write(block)
                 writer.flush()
         except (BrokenPipeError, OSError, ValueError) as error:
             if child.poll() is None and not stopped.is_set():
-                fail(f"guest Git protocol relay failed: {error}")
+                fail("transport")
         finally:
             if close_writer:
                 try:
@@ -1374,11 +1389,11 @@ def run_byte_proxy(
                     state["last_activity"] = time.monotonic()
                     exceeded = len(buffer) > limits.stderr_bytes
                 if exceeded:
-                    fail("guest Git transport exceeded its stderr byte limit")
+                    fail("resource-limit")
                     break
         except (OSError, ValueError) as error:
             if child.poll() is None and not stopped.is_set():
-                fail(f"guest Git stderr relay failed: {error}")
+                fail("transport")
 
     threads = (
         threading.Thread(
@@ -1403,9 +1418,9 @@ def run_byte_proxy(
         with lock:
             idle = now - float(state["last_activity"])
         if now - started > limits.wall_seconds:
-            fail("guest Git transport exceeded its wall-time limit")
+            fail("resource-limit")
         elif idle > limits.idle_seconds:
-            fail("guest Git transport exceeded its idle-time limit")
+            fail("resource-limit")
     if stopped.is_set() and child.poll() is None:
         _terminate_process_group(child)
     returncode = child.wait()
@@ -1415,14 +1430,14 @@ def run_byte_proxy(
     threads[2].join(timeout=1.0)
     with lock:
         error = state["error"]
-        stderr = bytes(state["stderr"])
-    if stderr:
-        diagnostics.write(stderr)
-        diagnostics.flush()
+    if error == "resource-limit":
+        raise _GitResourceLimitError("guest Git transport reached a resource limit")
     if error is not None:
-        raise GitWorkspaceError(str(error))
+        raise GitWorkspaceError("guest Git transport failed")
+    if returncode < 0:
+        raise _GitResourceLimitError("guest Git transport reached a resource limit")
     if returncode != 0:
-        raise GitWorkspaceError(f"guest git-upload-pack exited with status {returncode}")
+        raise GitWorkspaceError("guest Git transport failed")
     return 0
 
 
@@ -1642,8 +1657,11 @@ def _proxy_main(argv: Sequence[str]) -> int:
     )
     try:
         return run_byte_proxy(transport, limits)
-    except GitWorkspaceError as error:
-        sys.stderr.write(f"libresbx Git transport: {error}\n")
+    except _GitResourceLimitError:
+        sys.stderr.write("libresbx Git transport: resource limit\n")
+        return 1
+    except GitWorkspaceError:
+        sys.stderr.write("libresbx Git transport: failed\n")
         return 1
 
 
