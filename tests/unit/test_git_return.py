@@ -14,6 +14,7 @@ import pytest
 from libresbx.git_return import (
     GENERATION_LABEL,
     CWD_LABEL,
+    DirectSyncRef,
     HOST_CWD_LABEL,
     IDENTITY_LABEL,
     MANAGED_LABEL,
@@ -30,6 +31,7 @@ from libresbx.git_return import (
     WorkspaceMode,
     allocate_remote_tracking_prefix,
     create_generation,
+    direct_sync_guest_heads,
     discover_remote_tracking_prefixes,
     discard_generation,
     discover_repository,
@@ -170,6 +172,107 @@ def test_remote_tracking_prefix_full_namespace_exhaustion_is_deterministic(tmp_p
         match="all identity-derived host remote-tracking prefixes are occupied",
     ):
         allocate_remote_tracking_prefix(str(root), identity)
+
+
+def test_direct_sync_uses_generated_proxy_and_exact_fetch_contract(
+    monkeypatch, capsys
+):
+    import libresbx.git_return as git_return
+
+    prefix = RemoteTrackingPrefix("sbx-a")
+    old = "1" * 40
+    new = "2" * 40
+    snapshots = iter(
+        (
+            {b"refs/remotes/sbx-a/old": old},
+            {b"refs/remotes/sbx-a/main": new},
+        )
+    )
+    monkeypatch.setattr(
+        git_return,
+        "_read_direct_sync_refs",
+        lambda source_root, active_prefix, limits: next(snapshots),
+    )
+    commands = []
+
+    def run(argv, **kwargs):
+        commands.append((argv, kwargs))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    transport = GuestGitTransport(
+        "/usr/bin/msb",
+        "sbx-test",
+        "/workspace/project",
+        python_executable=sys.executable,
+    )
+    result = direct_sync_guest_heads(
+        "/host/project",
+        prefix,
+        transport,
+        dependencies=git_return.SyncDependencies(run),
+    )
+
+    assert result.prefix == prefix
+    assert result.updated == (
+        DirectSyncRef(b"refs/remotes/sbx-a/main", new),
+    )
+    assert result.removed == (
+        DirectSyncRef(b"refs/remotes/sbx-a/old", old),
+    )
+    assert commands == [
+        (
+            (
+                "git",
+                "-C",
+                "/host/project",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "protocol.ext.allow=always",
+                "-c",
+                "fetch.fsckObjects=true",
+                "-c",
+                "transfer.fsckObjects=true",
+                "fetch",
+                "--no-write-fetch-head",
+                "--no-prune-tags",
+                "--no-write-commit-graph",
+                "--no-auto-maintenance",
+                "--no-tags",
+                "--no-recurse-submodules",
+                "--atomic",
+                "--prune",
+                "--",
+                remote_ext_url(transport),
+                "+refs/heads/*:refs/remotes/sbx-a/*",
+            ),
+            {
+                "env": git_return._sanitized_git_environment(),
+                "check": False,
+                "capture_output": True,
+                "text": True,
+                "timeout": SyncLimits().wall_seconds,
+            },
+        )
+    ]
+    assert capsys.readouterr() == ("", "")
+
+
+def test_direct_sync_rejects_unallocated_prefix_before_git_io(monkeypatch):
+    import libresbx.git_return as git_return
+
+    monkeypatch.setattr(
+        git_return,
+        "_read_direct_sync_refs",
+        lambda *args: pytest.fail("Git I/O must not run"),
+    )
+
+    with pytest.raises(GitWorkspaceError, match="was not allocated"):
+        direct_sync_guest_heads(
+            "/host/project",
+            "sbx",  # type: ignore[arg-type]
+            GuestGitTransport("/usr/bin/msb", "sbx-test", "/workspace/project"),
+        )
 
 
 def test_source_lock_excludes_concurrent_critical_sections(tmp_path):

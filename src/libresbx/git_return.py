@@ -639,6 +639,23 @@ class SyncResult:
 
 
 @dataclass(frozen=True)
+class DirectSyncRef:
+    """One raw destination ref and its full object ID."""
+
+    name: bytes
+    oid: str
+
+
+@dataclass(frozen=True)
+class DirectSyncResult:
+    """Host refs changed by one direct guest-head synchronization."""
+
+    prefix: RemoteTrackingPrefix
+    updated: tuple[DirectSyncRef, ...]
+    removed: tuple[DirectSyncRef, ...]
+
+
+@dataclass(frozen=True)
 class SyncDependencies:
     run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run
 
@@ -694,6 +711,66 @@ def remote_ext_url(
         str(active_limits.child_open_files),
     )
     return "ext::" + " ".join(_remote_ext_escape(argument) for argument in arguments)
+
+
+def direct_sync_guest_heads(
+    source_root: str,
+    prefix: RemoteTrackingPrefix,
+    transport: GuestGitTransport,
+    *,
+    limits: SyncLimits | None = None,
+    dependencies: SyncDependencies | None = None,
+) -> DirectSyncResult:
+    """Atomically mirror guest branches into one owned host ref namespace."""
+
+    active_limits = limits or SyncLimits()
+    active_limits.validate()
+    if not isinstance(prefix, RemoteTrackingPrefix):
+        raise GitWorkspaceError("direct synchronization prefix was not allocated")
+    validated_prefix = RemoteTrackingPrefix(prefix.value)
+    before = _read_direct_sync_refs(source_root, validated_prefix, active_limits)
+    remote = remote_ext_url(transport, active_limits)
+    refspec = f"+refs/heads/*:{validated_prefix.namespace}/*"
+    _sync_git(
+        dependencies or SyncDependencies(),
+        source_root,
+        (
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "protocol.ext.allow=always",
+            "-c",
+            "fetch.fsckObjects=true",
+            "-c",
+            "transfer.fsckObjects=true",
+            "fetch",
+            "--no-write-fetch-head",
+            "--no-prune-tags",
+            "--no-write-commit-graph",
+            "--no-auto-maintenance",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "--atomic",
+            "--prune",
+            "--",
+            remote,
+            refspec,
+        ),
+        active_limits,
+        "fetch guest branches directly",
+    )
+    after = _read_direct_sync_refs(source_root, validated_prefix, active_limits)
+    updated = tuple(
+        DirectSyncRef(name, oid)
+        for name, oid in sorted(after.items())
+        if before.get(name) != oid
+    )
+    removed = tuple(
+        DirectSyncRef(name, oid)
+        for name, oid in sorted(before.items())
+        if name not in after
+    )
+    return DirectSyncResult(validated_prefix, updated, removed)
 
 
 def parse_advertised_heads(
@@ -1452,6 +1529,59 @@ def _sync_git(
     return completed
 
 
+def _read_direct_sync_refs(
+    source_root: str,
+    prefix: RemoteTrackingPrefix,
+    limits: SyncLimits,
+) -> dict[bytes, str]:
+    operation = "inspect direct guest branch refs"
+    command = (
+        "git",
+        "-C",
+        source_root,
+        "for-each-ref",
+        "--format=%(objectname)%00%(refname)",
+        prefix.namespace,
+    )
+    try:
+        completed = _run_bounded_command_bytes(
+            command,
+            _sanitized_git_environment(),
+            stdout_limit=limits.advertisement_bytes,
+            stderr_limit=limits.stderr_bytes,
+            limits=limits,
+            operation=operation,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise GitWorkspaceError(f"could not {operation}: {error}") from error
+    if completed.returncode != 0:
+        detail = (
+            completed.stderr.decode("utf-8", "replace")
+            or completed.stdout.decode("utf-8", "replace")
+            or "Git command failed"
+        ).strip()
+        raise GitWorkspaceError(f"could not {operation}: {detail}")
+    namespace = os.fsencode(prefix.namespace + "/")
+    refs: dict[bytes, str] = {}
+    for line in completed.stdout.splitlines():
+        try:
+            oid_bytes, name = line.split(b"\0", 1)
+            oid = oid_bytes.decode("ascii")
+        except (ValueError, UnicodeDecodeError) as error:
+            raise GitWorkspaceError(
+                "Git returned malformed direct guest branch refs"
+            ) from error
+        if (
+            name in refs
+            or not name.startswith(namespace)
+            or len(oid) not in {40, 64}
+            or any(character not in "0123456789abcdef" for character in oid)
+        ):
+            raise GitWorkspaceError("Git returned malformed direct guest branch refs")
+        refs[name] = oid
+    return refs
+
+
 def _run_bounded_command(
     argv: Sequence[str],
     environment: Mapping[str, str],
@@ -1462,6 +1592,37 @@ def _run_bounded_command(
     operation: str,
 ) -> subprocess.CompletedProcess[str]:
     """Capture a quiet Git command incrementally without unbounded pipes."""
+
+    completed = _run_bounded_command_bytes(
+        argv,
+        environment,
+        stdout_limit=stdout_limit,
+        stderr_limit=stderr_limit,
+        limits=limits,
+        operation=operation,
+    )
+    try:
+        stdout = completed.stdout.decode("utf-8", "strict")
+    except UnicodeDecodeError as error:
+        raise GitWorkspaceError(f"{operation} returned non-UTF-8 output") from error
+    return subprocess.CompletedProcess(
+        completed.args,
+        completed.returncode,
+        stdout,
+        completed.stderr.decode("utf-8", "replace"),
+    )
+
+
+def _run_bounded_command_bytes(
+    argv: Sequence[str],
+    environment: Mapping[str, str],
+    *,
+    stdout_limit: int,
+    stderr_limit: int,
+    limits: SyncLimits,
+    operation: str,
+) -> subprocess.CompletedProcess[bytes]:
+    """Capture a bounded Git command without decoding raw ref names."""
 
     process = subprocess.Popen(
         tuple(argv),
@@ -1540,12 +1701,8 @@ def _run_bounded_command(
     except BaseException:
         _terminate_process_group(process, group_identity)
         raise
-    try:
-        stdout = stdout_buffer.decode("utf-8", "strict")
-    except UnicodeDecodeError as error:
-        raise GitWorkspaceError(f"{operation} returned non-UTF-8 output") from error
     return subprocess.CompletedProcess(
-        tuple(argv), returncode, stdout, stderr_buffer.decode("utf-8", "replace")
+        tuple(argv), returncode, bytes(stdout_buffer), bytes(stderr_buffer)
     )
 
 

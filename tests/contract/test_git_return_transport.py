@@ -9,12 +9,15 @@ from pathlib import Path
 import pytest
 
 from libresbx.git_return import (
+    DirectSyncRef,
     GitWorkspaceError,
     GuestGitTransport,
+    RemoteTrackingPrefix,
     SeedHead,
     StateLayout,
     SyncLimits,
     create_generation,
+    direct_sync_guest_heads,
     plan_workspace,
     remote_ext_url,
     synchronize_generation,
@@ -98,6 +101,39 @@ def _landing_ref(state, branch):
     return f"{state.manifest.landing_namespace}/{branch}"
 
 
+def _direct_ref(prefix, branch):
+    return f"{prefix.namespace}/{branch}"
+
+
+def _host_snapshot(root):
+    git_dir = root / ".git"
+    fetch_head = git_dir / "FETCH_HEAD"
+    worktree = tuple(
+        (str(path.relative_to(root)), path.read_bytes())
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and ".git" not in path.relative_to(root).parts
+    )
+    return {
+        "FETCH_HEAD": (
+            fetch_head.read_bytes() if fetch_head.exists() else None
+        ),
+        "tags": _git(root, "for-each-ref", "--format=%(refname) %(objectname)", "refs/tags"),
+        "remotes": _git(root, "remote", "-v"),
+        "config": (git_dir / "config").read_bytes(),
+        "unrelated_refs": _git(
+            root,
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            "refs/heads",
+            "refs/remotes/upstream",
+        ),
+        "HEAD": (git_dir / "HEAD").read_bytes(),
+        "index": (git_dir / "index").read_bytes(),
+        "worktree": worktree,
+        "status": _git(root, "status", "--porcelain=v2", "--branch"),
+    }
+
+
 class _RaceBeforePush:
     def __init__(self, mutation):
         self.mutation = mutation
@@ -150,6 +186,180 @@ def test_real_remote_ext_stream_preserves_spaces_and_percent_in_arguments(tmp_pa
     )
 
     assert "refs/heads/main" in completed.stdout
+
+
+def test_direct_fetch_mirrors_create_advance_rewrite_and_delete(tmp_path):
+    root = _seed_repository(tmp_path)
+    seed = _git(root, "rev-parse", "HEAD")
+    _state, guest = _private_state(tmp_path, root)
+    prefix = RemoteTrackingPrefix("sbx")
+    transport = _transport(tmp_path, guest)
+    created = direct_sync_guest_heads(str(root), prefix, transport)
+    assert created.updated == (
+        DirectSyncRef(os.fsencode(_direct_ref(prefix, "main")), seed),
+    )
+    assert created.removed == ()
+
+    (guest / "tracked").write_text("advance\n")
+    _git(guest, "commit", "-qam", "advance")
+    advanced_oid = _git(guest, "rev-parse", "HEAD")
+    advanced = direct_sync_guest_heads(str(root), prefix, transport)
+    assert advanced.updated == (
+        DirectSyncRef(
+            os.fsencode(_direct_ref(prefix, "main")), advanced_oid
+        ),
+    )
+
+    _git(guest, "reset", "--hard", seed)
+    rewritten = direct_sync_guest_heads(str(root), prefix, transport)
+    assert rewritten.updated == (
+        DirectSyncRef(os.fsencode(_direct_ref(prefix, "main")), seed),
+    )
+
+    _git(guest, "branch", "feature", advanced_oid)
+    branch_created = direct_sync_guest_heads(str(root), prefix, transport)
+    assert branch_created.updated == (
+        DirectSyncRef(
+            os.fsencode(_direct_ref(prefix, "feature")), advanced_oid
+        ),
+    )
+    _git(guest, "branch", "-D", "feature")
+    branch_deleted = direct_sync_guest_heads(str(root), prefix, transport)
+    assert branch_deleted.removed == (
+        DirectSyncRef(
+            os.fsencode(_direct_ref(prefix, "feature")), advanced_oid
+        ),
+    )
+    assert _git(root, "rev-parse", _direct_ref(prefix, "main")) == seed
+
+
+def test_direct_fetch_does_not_access_seed_git(tmp_path):
+    root = _seed_repository(tmp_path)
+    state, guest = _private_state(tmp_path, root)
+    seed_path = Path(state.seed_git_dir)
+    seed_path.chmod(0)
+    try:
+        direct_sync_guest_heads(
+            str(root), RemoteTrackingPrefix("sbx"), _transport(tmp_path, guest)
+        )
+    finally:
+        seed_path.chmod(0o700)
+
+
+def test_direct_fetch_reports_non_utf8_ref_names_as_raw_bytes(tmp_path):
+    root = _seed_repository(tmp_path)
+    seed = _git(root, "rev-parse", "HEAD")
+    _state, guest = _private_state(tmp_path, root)
+    raw_head = b"refs/heads/raw-\xff"
+    subprocess.run(
+        (
+            b"git",
+            b"-C",
+            os.fsencode(guest),
+            b"update-ref",
+            raw_head,
+            seed.encode("ascii"),
+        ),
+        check=True,
+        capture_output=True,
+    )
+
+    result = direct_sync_guest_heads(
+        str(root), RemoteTrackingPrefix("sbx"), _transport(tmp_path, guest)
+    )
+
+    assert DirectSyncRef(b"refs/remotes/sbx/raw-\xff", seed) in result.updated
+
+
+def test_direct_fetch_prunes_only_owned_prefix_and_preserves_host_state(tmp_path):
+    root = _seed_repository(tmp_path)
+    seed = _git(root, "rev-parse", "HEAD")
+    _git(root, "tag", "host-tag")
+    _git(root, "remote", "add", "upstream", "https://example.invalid/repo.git")
+    _git(root, "update-ref", "refs/remotes/upstream/keep", seed)
+    _git(root, "update-ref", "refs/remotes/sbx/stale", seed)
+    (root / "untracked").write_text("host only\n")
+    _state, guest = _private_state(tmp_path, root)
+    before = _host_snapshot(root)
+
+    result = direct_sync_guest_heads(
+        str(root), RemoteTrackingPrefix("sbx"), _transport(tmp_path, guest)
+    )
+
+    assert result.removed == (
+        DirectSyncRef(b"refs/remotes/sbx/stale", seed),
+    )
+    assert _git(root, "rev-parse", "refs/remotes/upstream/keep") == seed
+    assert _host_snapshot(root) == before
+
+
+def test_direct_fetch_protocol_failure_preserves_old_refs(tmp_path):
+    root = _seed_repository(tmp_path)
+    seed = _git(root, "rev-parse", "HEAD")
+    _state, guest = _private_state(tmp_path, root)
+    prefix = RemoteTrackingPrefix("sbx")
+    transport = _transport(tmp_path, guest)
+    direct_sync_guest_heads(str(root), prefix, transport)
+    (guest / "tracked").write_text("changed\n")
+    _git(guest, "commit", "-qam", "changed")
+
+    with pytest.raises(GitWorkspaceError, match="protocol"):
+        direct_sync_guest_heads(
+            str(root),
+            prefix,
+            transport,
+            limits=SyncLimits(protocol_bytes=1),
+        )
+
+    assert _git(root, "rev-parse", _direct_ref(prefix, "main")) == seed
+
+
+def test_direct_fetch_rejects_incomplete_guest_object_graph_atomically(tmp_path):
+    root = _seed_repository(tmp_path)
+    seed = _git(root, "rev-parse", "HEAD")
+    _state, guest = _private_state(tmp_path, root)
+    prefix = RemoteTrackingPrefix("sbx")
+    transport = _transport(tmp_path, guest)
+    direct_sync_guest_heads(str(root), prefix, transport)
+    missing = "f" * 40
+    tree = subprocess.run(
+        ("git", "-C", str(guest), "mktree", "--missing"),
+        input=f"100644 blob {missing}\tmissing\n",
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    commit = _git(guest, "commit-tree", tree, "-m", "incomplete")
+    _git(guest, "update-ref", "refs/heads/main", commit)
+
+    with pytest.raises(GitWorkspaceError):
+        direct_sync_guest_heads(str(root), prefix, transport)
+
+    assert _git(root, "rev-parse", _direct_ref(prefix, "main")) == seed
+
+
+def test_direct_fetch_ref_lock_failure_is_atomic(tmp_path):
+    root = _seed_repository(tmp_path)
+    seed = _git(root, "rev-parse", "HEAD")
+    _state, guest = _private_state(tmp_path, root)
+    prefix = RemoteTrackingPrefix("sbx")
+    transport = _transport(tmp_path, guest)
+    _git(guest, "branch", "feature")
+    direct_sync_guest_heads(str(root), prefix, transport)
+    old_feature = _git(root, "rev-parse", _direct_ref(prefix, "feature"))
+    (guest / "tracked").write_text("changed\n")
+    _git(guest, "commit", "-qam", "changed")
+    _git(guest, "branch", "-D", "feature")
+    lock = root / ".git" / "refs" / "remotes" / "sbx" / "main.lock"
+    lock.write_text("occupied")
+    try:
+        with pytest.raises(GitWorkspaceError):
+            direct_sync_guest_heads(str(root), prefix, transport)
+    finally:
+        lock.unlink()
+
+    assert _git(root, "rev-parse", _direct_ref(prefix, "main")) == seed
+    assert _git(root, "rev-parse", _direct_ref(prefix, "feature")) == old_feature
 
 
 def test_changed_heads_publish_to_isolated_landing_and_reuse_unchanged_result(
