@@ -134,6 +134,44 @@ def _host_snapshot(root):
     }
 
 
+def _host_snapshot_with_fetch_head_sentinel(root):
+    sentinel = b"existing FETCH_HEAD sentinel\n"
+    (root / ".git" / "FETCH_HEAD").write_bytes(sentinel)
+    snapshot = _host_snapshot(root)
+    assert snapshot["FETCH_HEAD"] == sentinel
+    return snapshot
+
+
+def _update_refs(path, updates):
+    payload = "".join(f"update {name} {oid}\n" for name, oid in updates)
+    completed = subprocess.run(
+        ("git", "-C", str(path), "update-ref", "--stdin"),
+        input=payload,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if completed.returncode != 0:
+        raise AssertionError(completed.stderr)
+
+
+def _ref_report_size(root, namespace):
+    return len(
+        subprocess.run(
+            (
+                "git",
+                "-C",
+                str(root),
+                "for-each-ref",
+                "--format=%(objectname)%00%(refname)",
+                namespace,
+            ),
+            check=True,
+            capture_output=True,
+        ).stdout
+    )
+
+
 class _RaceBeforePush:
     def __init__(self, mutation):
         self.mutation = mutation
@@ -194,11 +232,13 @@ def test_direct_fetch_mirrors_create_advance_rewrite_and_delete(tmp_path):
     _state, guest = _private_state(tmp_path, root)
     prefix = RemoteTrackingPrefix("sbx")
     transport = _transport(tmp_path, guest)
+    host_before = _host_snapshot_with_fetch_head_sentinel(root)
     created = direct_sync_guest_heads(str(root), prefix, transport)
     assert created.updated == (
-        DirectSyncRef(os.fsencode(_direct_ref(prefix, "main")), seed),
+        DirectSyncRef(os.fsencode(_direct_ref(prefix, "main")), None, seed),
     )
     assert created.removed == ()
+    assert _host_snapshot(root) == host_before
 
     (guest / "tracked").write_text("advance\n")
     _git(guest, "commit", "-qam", "advance")
@@ -206,37 +246,44 @@ def test_direct_fetch_mirrors_create_advance_rewrite_and_delete(tmp_path):
     advanced = direct_sync_guest_heads(str(root), prefix, transport)
     assert advanced.updated == (
         DirectSyncRef(
-            os.fsencode(_direct_ref(prefix, "main")), advanced_oid
+            os.fsencode(_direct_ref(prefix, "main")), seed, advanced_oid
         ),
     )
+    assert _host_snapshot(root) == host_before
 
     _git(guest, "reset", "--hard", seed)
     rewritten = direct_sync_guest_heads(str(root), prefix, transport)
     assert rewritten.updated == (
-        DirectSyncRef(os.fsencode(_direct_ref(prefix, "main")), seed),
+        DirectSyncRef(
+            os.fsencode(_direct_ref(prefix, "main")), advanced_oid, seed
+        ),
     )
+    assert _host_snapshot(root) == host_before
 
     _git(guest, "branch", "feature", advanced_oid)
     branch_created = direct_sync_guest_heads(str(root), prefix, transport)
     assert branch_created.updated == (
         DirectSyncRef(
-            os.fsencode(_direct_ref(prefix, "feature")), advanced_oid
+            os.fsencode(_direct_ref(prefix, "feature")), None, advanced_oid
         ),
     )
+    assert _host_snapshot(root) == host_before
     _git(guest, "branch", "-D", "feature")
     branch_deleted = direct_sync_guest_heads(str(root), prefix, transport)
     assert branch_deleted.removed == (
         DirectSyncRef(
-            os.fsencode(_direct_ref(prefix, "feature")), advanced_oid
+            os.fsencode(_direct_ref(prefix, "feature")), advanced_oid, None
         ),
     )
     assert _git(root, "rev-parse", _direct_ref(prefix, "main")) == seed
+    assert _host_snapshot(root) == host_before
 
 
 def test_direct_fetch_does_not_access_seed_git(tmp_path):
     root = _seed_repository(tmp_path)
     state, guest = _private_state(tmp_path, root)
     seed_path = Path(state.seed_git_dir)
+    host_before = _host_snapshot_with_fetch_head_sentinel(root)
     seed_path.chmod(0)
     try:
         direct_sync_guest_heads(
@@ -244,6 +291,7 @@ def test_direct_fetch_does_not_access_seed_git(tmp_path):
         )
     finally:
         seed_path.chmod(0o700)
+    assert _host_snapshot(root) == host_before
 
 
 def test_direct_fetch_reports_non_utf8_ref_names_as_raw_bytes(tmp_path):
@@ -263,12 +311,86 @@ def test_direct_fetch_reports_non_utf8_ref_names_as_raw_bytes(tmp_path):
         check=True,
         capture_output=True,
     )
+    host_before = _host_snapshot_with_fetch_head_sentinel(root)
 
     result = direct_sync_guest_heads(
         str(root), RemoteTrackingPrefix("sbx"), _transport(tmp_path, guest)
     )
 
-    assert DirectSyncRef(b"refs/remotes/sbx/raw-\xff", seed) in result.updated
+    assert (
+        DirectSyncRef(b"refs/remotes/sbx/raw-\xff", None, seed)
+        in result.updated
+    )
+    assert _host_snapshot(root) == host_before
+
+
+def test_direct_fetch_accepts_guest_head_pointing_to_non_commit_object(tmp_path):
+    root = _seed_repository(tmp_path)
+    _state, guest = _private_state(tmp_path, root)
+    blob = subprocess.run(
+        ("git", "-C", str(guest), "hash-object", "-w", "--stdin"),
+        input="ordinary Git blob\n",
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    (guest / ".git" / "refs" / "heads" / "blob-tip").write_text(blob + "\n")
+    host_before = _host_snapshot_with_fetch_head_sentinel(root)
+
+    result = direct_sync_guest_heads(
+        str(root), RemoteTrackingPrefix("sbx"), _transport(tmp_path, guest)
+    )
+
+    assert (
+        DirectSyncRef(b"refs/remotes/sbx/blob-tip", None, blob)
+        in result.updated
+    )
+    assert _git(root, "cat-file", "-t", "refs/remotes/sbx/blob-tip") == "blob"
+    assert _host_snapshot(root) == host_before
+
+
+def test_direct_fetch_reports_ref_set_larger_than_advertisement_limit(tmp_path):
+    root = _seed_repository(tmp_path)
+    seed = _git(root, "rev-parse", "HEAD")
+    _state, guest = _private_state(tmp_path, root)
+    limits = SyncLimits()
+    names = tuple(f"{index:04d}-" + ("x" * 235) for index in range(3508))
+    _update_refs(
+        root,
+        (
+            ("refs/remotes/sbx/main", seed),
+            *(
+                (f"refs/remotes/sbx/{name}", seed)
+                for name in names[:3500]
+            ),
+        ),
+    )
+    _update_refs(
+        guest,
+        ((f"refs/heads/{name}", seed) for name in names),
+    )
+    before_size = _ref_report_size(root, "refs/remotes/sbx")
+    assert before_size < limits.advertisement_bytes
+    host_before = _host_snapshot_with_fetch_head_sentinel(root)
+
+    result = direct_sync_guest_heads(
+        str(root),
+        RemoteTrackingPrefix("sbx"),
+        _transport(tmp_path, guest),
+        limits=limits,
+    )
+
+    after_size = _ref_report_size(root, "refs/remotes/sbx")
+    assert limits.advertisement_bytes < after_size < limits.protocol_bytes
+    assert result.updated == tuple(
+        DirectSyncRef(
+            os.fsencode(f"refs/remotes/sbx/{name}"),
+            None,
+            seed,
+        )
+        for name in names[3500:]
+    )
+    assert _host_snapshot(root) == host_before
 
 
 def test_direct_fetch_prunes_only_owned_prefix_and_preserves_host_state(tmp_path):
@@ -280,14 +402,14 @@ def test_direct_fetch_prunes_only_owned_prefix_and_preserves_host_state(tmp_path
     _git(root, "update-ref", "refs/remotes/sbx/stale", seed)
     (root / "untracked").write_text("host only\n")
     _state, guest = _private_state(tmp_path, root)
-    before = _host_snapshot(root)
+    before = _host_snapshot_with_fetch_head_sentinel(root)
 
     result = direct_sync_guest_heads(
         str(root), RemoteTrackingPrefix("sbx"), _transport(tmp_path, guest)
     )
 
     assert result.removed == (
-        DirectSyncRef(b"refs/remotes/sbx/stale", seed),
+        DirectSyncRef(b"refs/remotes/sbx/stale", seed, None),
     )
     assert _git(root, "rev-parse", "refs/remotes/upstream/keep") == seed
     assert _host_snapshot(root) == before
@@ -302,16 +424,20 @@ def test_direct_fetch_protocol_failure_preserves_old_refs(tmp_path):
     direct_sync_guest_heads(str(root), prefix, transport)
     (guest / "tracked").write_text("changed\n")
     _git(guest, "commit", "-qam", "changed")
+    host_before = _host_snapshot_with_fetch_head_sentinel(root)
+    limits = SyncLimits(protocol_bytes=128)
+    assert _ref_report_size(root, prefix.namespace) < limits.protocol_bytes
 
     with pytest.raises(GitWorkspaceError, match="protocol"):
         direct_sync_guest_heads(
             str(root),
             prefix,
             transport,
-            limits=SyncLimits(protocol_bytes=1),
+            limits=limits,
         )
 
     assert _git(root, "rev-parse", _direct_ref(prefix, "main")) == seed
+    assert _host_snapshot(root) == host_before
 
 
 def test_direct_fetch_rejects_incomplete_guest_object_graph_atomically(tmp_path):
@@ -331,11 +457,13 @@ def test_direct_fetch_rejects_incomplete_guest_object_graph_atomically(tmp_path)
     ).stdout.strip()
     commit = _git(guest, "commit-tree", tree, "-m", "incomplete")
     _git(guest, "update-ref", "refs/heads/main", commit)
+    host_before = _host_snapshot_with_fetch_head_sentinel(root)
 
     with pytest.raises(GitWorkspaceError):
         direct_sync_guest_heads(str(root), prefix, transport)
 
     assert _git(root, "rev-parse", _direct_ref(prefix, "main")) == seed
+    assert _host_snapshot(root) == host_before
 
 
 def test_direct_fetch_ref_lock_failure_is_atomic(tmp_path):
@@ -350,6 +478,7 @@ def test_direct_fetch_ref_lock_failure_is_atomic(tmp_path):
     (guest / "tracked").write_text("changed\n")
     _git(guest, "commit", "-qam", "changed")
     _git(guest, "branch", "-D", "feature")
+    host_before = _host_snapshot_with_fetch_head_sentinel(root)
     lock = root / ".git" / "refs" / "remotes" / "sbx" / "main.lock"
     lock.write_text("occupied")
     try:
@@ -360,6 +489,7 @@ def test_direct_fetch_ref_lock_failure_is_atomic(tmp_path):
 
     assert _git(root, "rev-parse", _direct_ref(prefix, "main")) == seed
     assert _git(root, "rev-parse", _direct_ref(prefix, "feature")) == old_feature
+    assert _host_snapshot(root) == host_before
 
 
 def test_changed_heads_publish_to_isolated_landing_and_reuse_unchanged_result(

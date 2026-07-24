@@ -184,8 +184,14 @@ def test_direct_sync_uses_generated_proxy_and_exact_fetch_contract(
     new = "2" * 40
     snapshots = iter(
         (
-            {b"refs/remotes/sbx-a/old": old},
-            {b"refs/remotes/sbx-a/main": new},
+            {
+                b"refs/remotes/sbx-a/main": old,
+                b"refs/remotes/sbx-a/old": old,
+            },
+            {
+                b"refs/remotes/sbx-a/created": new,
+                b"refs/remotes/sbx-a/main": new,
+            },
         )
     )
     monkeypatch.setattr(
@@ -214,10 +220,11 @@ def test_direct_sync_uses_generated_proxy_and_exact_fetch_contract(
 
     assert result.prefix == prefix
     assert result.updated == (
-        DirectSyncRef(b"refs/remotes/sbx-a/main", new),
+        DirectSyncRef(b"refs/remotes/sbx-a/created", None, new),
+        DirectSyncRef(b"refs/remotes/sbx-a/main", old, new),
     )
     assert result.removed == (
-        DirectSyncRef(b"refs/remotes/sbx-a/old", old),
+        DirectSyncRef(b"refs/remotes/sbx-a/old", old, None),
     )
     assert commands == [
         (

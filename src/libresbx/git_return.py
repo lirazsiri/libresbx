@@ -640,10 +640,11 @@ class SyncResult:
 
 @dataclass(frozen=True)
 class DirectSyncRef:
-    """One raw destination ref and its full object ID."""
+    """One raw destination ref transition with full object IDs."""
 
     name: bytes
-    oid: str
+    old_oid: str | None
+    new_oid: str | None
 
 
 @dataclass(frozen=True)
@@ -721,7 +722,11 @@ def direct_sync_guest_heads(
     limits: SyncLimits | None = None,
     dependencies: SyncDependencies | None = None,
 ) -> DirectSyncResult:
-    """Atomically mirror guest branches into one owned host ref namespace."""
+    """Atomically mirror guest branches into one owned host ref namespace.
+
+    Git's ordinary ref/object rules apply: a guest ``refs/heads`` target need
+    not be a commit for the direct fetch to mirror it.
+    """
 
     active_limits = limits or SyncLimits()
     active_limits.validate()
@@ -761,13 +766,13 @@ def direct_sync_guest_heads(
     )
     after = _read_direct_sync_refs(source_root, validated_prefix, active_limits)
     updated = tuple(
-        DirectSyncRef(name, oid)
-        for name, oid in sorted(after.items())
-        if before.get(name) != oid
+        DirectSyncRef(name, before.get(name), new_oid)
+        for name, new_oid in sorted(after.items())
+        if before.get(name) != new_oid
     )
     removed = tuple(
-        DirectSyncRef(name, oid)
-        for name, oid in sorted(before.items())
+        DirectSyncRef(name, old_oid, None)
+        for name, old_oid in sorted(before.items())
         if name not in after
     )
     return DirectSyncResult(validated_prefix, updated, removed)
@@ -1547,7 +1552,7 @@ def _read_direct_sync_refs(
         completed = _run_bounded_command_bytes(
             command,
             _sanitized_git_environment(),
-            stdout_limit=limits.advertisement_bytes,
+            stdout_limit=limits.protocol_bytes,
             stderr_limit=limits.stderr_bytes,
             limits=limits,
             operation=operation,
