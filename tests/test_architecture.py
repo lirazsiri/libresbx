@@ -9,6 +9,7 @@ PLANNED_MODULES = {
     "__init__",
     "errors",
     "models",
+    "host_agents",
     "environment_templates",
     "config",
     "git_return",
@@ -20,6 +21,8 @@ LEGAL_IMPORTS = {
     "__init__": set(),
     "errors": set(),
     "models": set(),
+    # Optional host-agent discovery is isolated behind injected host seams.
+    "host_agents": set(),
     # Flat template resolution is an independently usable planning boundary.
     "environment_templates": {"errors"},
     "config": {"errors"},
@@ -30,6 +33,7 @@ LEGAL_IMPORTS = {
         "environment_templates",
         "errors",
         "git_return",
+        "host_agents",
         "models",
     },
     # Compatibility owns only argv/help records and local workspace validation.
@@ -81,6 +85,11 @@ NORMALIZATION_OWNERS = frozenset(
         ("git_return", "_has_git_marker", "os.path.realpath"),
         ("git_return", "_resolved_git_path", "os.path.realpath"),
         ("git_return", "_within", "os.path.commonpath"),
+        (
+            "host_agents",
+            "_official_codex_target",
+            "os.path.commonpath",
+        ),
         (
             "microsandbox_backend",
             "MicrosandboxPlan.build",

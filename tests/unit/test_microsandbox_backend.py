@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import threading
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -14,9 +15,11 @@ from libresbx.environment_templates import (
     ResolvedTemplate,
     TemplateCopy,
     TemplateRun,
+    builtin_template,
 )
 from libresbx.errors import InfrastructureFailure
 from libresbx.git_return import StateLayout, WorkspaceMode, plan_workspace
+from libresbx.host_agents import HostAgentPayload
 from libresbx.microsandbox_backend import (
     MicrosandboxDependencies,
     MicrosandboxPlan,
@@ -86,6 +89,34 @@ def _managed_labels(plan, *, identity, host_cwd=None, guest_cwd=None):
     }
 
 
+def _payload(agent, source="/host/agent", fingerprint="f" * 64, directory=False):
+    guest = f"/opt/libresbx/host-tools/{agent}"
+    executable = f"{guest}/bin/codex" if directory else guest
+    return HostAgentPayload(
+        agent,
+        source,
+        directory,
+        executable,
+        guest,
+        fingerprint,
+    )
+
+
+def _builtin_plan(tmp_path, agent, *, local=False, command=None):
+    template = builtin_template(agent)
+    assert template is not None
+    payload = _payload(agent, directory=agent == "codex") if local else None
+    if local:
+        template = replace(template, runs=())
+    return _plan(
+        tmp_path,
+        command=command or (agent, "prompt"),
+        agent=agent,
+        template=template,
+        agent_payload=payload,
+    )
+
+
 def test_fresh_plan_has_distinct_persistent_name_and_identity(tmp_path):
     plan = _plan(tmp_path)
 
@@ -103,6 +134,106 @@ def test_fresh_plan_rejects_invalid_explicit_nonce(tmp_path, nonce):
 
     with pytest.raises(ValueError, match="lowercase alphanumeric"):
         fresh_microsandbox_plan(plan, nonce=nonce)
+
+
+@pytest.mark.parametrize(
+    ("agent", "directory", "expected_option", "expected_target"),
+    [
+        ("codex", True, "--mount-dir", "/opt/libresbx/host-tools/codex"),
+        ("claude", False, "--mount-file", "/opt/libresbx/host-tools/claude"),
+    ],
+)
+def test_local_builtin_create_mounts_only_payload_read_only_and_registers_script(
+    tmp_path, agent, directory, expected_option, expected_target
+):
+    source = str(tmp_path / f"{agent}-payload")
+    payload = _payload(agent, source=source, directory=directory)
+    template = builtin_template(agent)
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        command=(agent, "prompt"),
+        agent=agent,
+        template=replace(template, runs=()),
+        agent_payload=payload,
+    )
+
+    argv = plan.create_argv("/usr/bin/msb")
+
+    mounted = [
+        argv[index + 1]
+        for index, argument in enumerate(argv)
+        if argument == expected_option
+    ]
+    assert f"{source}:{expected_target}:ro" in mounted
+    script = argv[argv.index("--script") + 1]
+    assert script == f'{agent}=exec {payload.executable} "$@"'
+    assert f"sbx.agent-kind={agent}" in argv
+    assert "sbx.agent-mode=local" in argv
+    assert f"sbx.agent-payload={payload.fingerprint}" in argv
+    assert plan.template is not None and plan.template.runs == ()
+    assert all("npm install" not in argument for argument in argv)
+
+
+@pytest.mark.parametrize("agent", ["codex", "claude"])
+def test_builtin_network_fallback_retains_exact_verbose_npm_run(tmp_path, agent):
+    plan = _builtin_plan(tmp_path, agent)
+    package = {
+        "codex": "@openai/codex@latest",
+        "claude": "@anthropic-ai/claude-code@latest",
+    }[agent]
+
+    assert plan.agent_compatibility == (agent, "fallback", "")
+    assert plan.template is not None
+    assert plan.template.runs == (
+        TemplateRun(f"npm install --global {package}", 1, verbose=True),
+    )
+    assert f"sbx.agent-kind={agent}" in plan.create_argv("/usr/bin/msb")
+    assert "sbx.agent-mode=fallback" in plan.create_argv("/usr/bin/msb")
+
+
+def test_agent_kind_mode_and_payload_fingerprint_each_change_identity(tmp_path):
+    codex_local = _builtin_plan(tmp_path, "codex", local=True)
+    codex_changed = _plan(
+        tmp_path,
+        command=("codex", "prompt"),
+        agent="codex",
+        template=replace(builtin_template("codex"), runs=()),
+        agent_payload=_payload("codex", fingerprint="2" * 64, directory=True),
+    )
+    codex_fallback = _builtin_plan(tmp_path, "codex")
+    claude_local = _builtin_plan(tmp_path, "claude", local=True)
+
+    assert len(
+        {
+            codex_local.identity,
+            codex_changed.identity,
+            codex_fallback.identity,
+            claude_local.identity,
+        }
+    ) == 4
+
+
+def test_custom_template_is_not_given_builtin_compatibility_or_host_payload(tmp_path):
+    custom = _template(
+        tmp_path / "codex",
+        runs=(TemplateRun("echo custom", 1),),
+    )
+    plan = _plan(tmp_path, agent="codex", template=custom)
+
+    assert plan.agent_compatibility is None
+    assert all(
+        not argument.startswith("sbx.agent-")
+        for argument in plan.create_argv("/usr/bin/msb")
+    )
+
+    with pytest.raises(ValueError, match="built-in provenance"):
+        _plan(
+            tmp_path,
+            agent="codex",
+            template=custom,
+            agent_payload=_payload("codex"),
+        )
 
 
 def test_default_selection_reuses_newest_sandbox_for_current_workspace(tmp_path):
@@ -131,6 +262,80 @@ def test_default_selection_reuses_newest_sandbox_for_current_workspace(tmp_path)
     assert existing is True
     assert selected.sandbox_name == "sbx-project-new222"
     assert selected.identity == "2" * 64
+
+
+@pytest.mark.parametrize("requested_agent", ["codex", "claude"])
+@pytest.mark.parametrize("requested_local", [False, True])
+@pytest.mark.parametrize("candidate_agent", ["codex", "claude"])
+@pytest.mark.parametrize("candidate_mode", ["fallback", "local"])
+def test_selection_requires_exact_builtin_agent_mode_and_fingerprint(
+    tmp_path,
+    requested_agent,
+    requested_local,
+    candidate_agent,
+    candidate_mode,
+):
+    plan = _builtin_plan(tmp_path, requested_agent, local=requested_local)
+    candidate_fingerprint = (
+        plan.agent_compatibility[2]
+        if candidate_mode == "local" and requested_local
+        else "c" * 64
+        if candidate_mode == "local"
+        else ""
+    )
+    matches = (
+        candidate_agent,
+        candidate_mode,
+        candidate_fingerprint,
+    ) == plan.agent_compatibility
+    name = "sbx-candidate"
+    records = [{"name": name, "created_at": "2026-07-20T10:00:00Z"}]
+    labels = {
+        name: {
+            **_managed_labels(plan, identity="9" * 64),
+            "sbx.agent-kind": candidate_agent,
+            "sbx.agent-mode": candidate_mode,
+            "sbx.agent-payload": candidate_fingerprint,
+        }
+    }
+
+    selected, existing = select_microsandbox_plan(
+        plan,
+        selector=None,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=_selection_dependencies(records, labels),
+    )
+
+    assert existing is matches
+    assert selected.sandbox_name == (name if matches else plan.sandbox_name)
+    if not matches:
+        with pytest.raises(InfrastructureFailure, match="different agent toolchain"):
+            select_microsandbox_plan(
+                plan,
+                selector=name,
+                executable="/usr/bin/msb",
+                environment={},
+                dependencies=_selection_dependencies(records, labels),
+            )
+
+
+def test_matching_custom_selection_remains_reusable(tmp_path):
+    plan = _plan(tmp_path, template=_template(tmp_path / "custom"))
+    name = "sbx-custom"
+    records = [{"name": name, "created_at": "2026-07-20T10:00:00Z"}]
+    labels = {name: _managed_labels(plan, identity="8" * 64)}
+
+    selected, existing = select_microsandbox_plan(
+        plan,
+        selector=name,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=_selection_dependencies(records, labels),
+    )
+
+    assert existing is True
+    assert selected.sandbox_name == name
 
 
 def test_default_selection_reuses_only_the_requested_workspace_mode(tmp_path):
@@ -2130,6 +2335,218 @@ def test_session_creates_agent_sandbox_and_preserves_workload_exit(tmp_path):
         f"Executing command in Microsandbox '{plan.sandbox_name}'.",
     ]
     assert plan.sandbox_name in session.notices[0]
+
+
+class AgentFallbackRunner:
+    def __init__(
+        self,
+        local,
+        fallback,
+        *,
+        local_present=False,
+        fail_local_probe=True,
+        fail_local_create=False,
+        local_workload_status=0,
+        rm_status=0,
+    ):
+        self.local = local
+        self.fallback = fallback
+        self.present = {local.sandbox_name: local_present, fallback.sandbox_name: False}
+        self.fail_local_probe = fail_local_probe
+        self.fail_local_create = fail_local_create
+        self.local_workload_status = local_workload_status
+        self.rm_status = rm_status
+        self.calls = []
+
+    def __call__(self, argv, **kwargs):
+        argv = tuple(argv)
+        self.calls.append((argv, kwargs))
+        operation = argv[1]
+        if operation == "list":
+            records = [
+                {"name": name}
+                for name, present in self.present.items()
+                if present
+            ]
+            return subprocess.CompletedProcess(argv, 0, json.dumps(records), "")
+        if operation == "create":
+            name = argv[argv.index("--name") + 1]
+            if name == self.local.sandbox_name and self.fail_local_create:
+                return subprocess.CompletedProcess(argv, 7, "", "")
+            self.present[name] = True
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if operation == "inspect":
+            name = argv[-1]
+            plan = self.local if name == self.local.sandbox_name else self.fallback
+            labels = {
+                "sbx.managed": "true",
+                "sbx.identity": plan.identity,
+            }
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps({"status": "Running", "active_config": {"labels": labels}}),
+                "",
+            )
+        if operation == "rm":
+            if self.rm_status == 0:
+                self.present[argv[-1]] = False
+            return subprocess.CompletedProcess(argv, self.rm_status, "", "")
+        if argv == self.local.agent_probe_argv("/usr/bin/msb"):
+            return subprocess.CompletedProcess(
+                argv, 19 if self.fail_local_probe else 0, "", "local probe failed"
+            )
+        if argv == self.fallback.agent_probe_argv("/usr/bin/msb"):
+            return subprocess.CompletedProcess(argv, 0, "codex-cli 1.2.3", "")
+        assert self.fallback.template is not None
+        if argv == self.fallback.preparation_argv(
+            "/usr/bin/msb", self.fallback.template.runs[0]
+        ):
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv == self.local.exec_argv("/usr/bin/msb"):
+            return subprocess.CompletedProcess(
+                argv, self.local_workload_status, "", ""
+            )
+        if argv == self.fallback.exec_argv("/usr/bin/msb"):
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        raise AssertionError(argv)
+
+
+def test_new_local_probe_failure_removes_then_runs_one_network_fallback(tmp_path):
+    local = _builtin_plan(tmp_path, "codex", local=True)
+    fallback = _builtin_plan(tmp_path, "codex")
+    runner = AgentFallbackRunner(local, fallback)
+    session = MicrosandboxSession(
+        local,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        fallback_plan=fallback,
+    )
+
+    outcome = session.execute()
+    commands = [call[0] for call in runner.calls]
+
+    assert outcome.exit_code == 0
+    assert session.plan is fallback
+    assert commands.count(local.create_argv("/usr/bin/msb")) == 1
+    assert commands.count(local.agent_probe_argv("/usr/bin/msb")) == 1
+    assert commands.count(fallback.create_argv("/usr/bin/msb")) == 1
+    assert commands.count(
+        fallback.preparation_argv("/usr/bin/msb", fallback.template.runs[0])
+    ) == 1
+    assert commands.count(fallback.agent_probe_argv("/usr/bin/msb")) == 1
+    assert commands.count(fallback.exec_argv("/usr/bin/msb")) == 1
+    removal = (
+        "/usr/bin/msb",
+        "rm",
+        "--force",
+        "--quiet",
+        local.sandbox_name,
+    )
+    assert commands.index(local.agent_probe_argv("/usr/bin/msb")) < commands.index(
+        removal
+    )
+    assert commands.index(removal) < commands.index(
+        fallback.create_argv("/usr/bin/msb")
+    )
+    assert local.exec_argv("/usr/bin/msb") not in commands
+
+
+def test_reused_local_probe_failure_never_removes_or_runs_npm(tmp_path):
+    local = _builtin_plan(tmp_path, "codex", local=True)
+    fallback = _builtin_plan(tmp_path, "codex")
+    runner = AgentFallbackRunner(local, fallback, local_present=True)
+    session = MicrosandboxSession(
+        local,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        fallback_plan=fallback,
+    )
+
+    with pytest.raises(InfrastructureFailure, match="local probe failed"):
+        session.execute()
+
+    commands = [call[0] for call in runner.calls]
+    assert all(command[1] != "rm" for command in commands)
+    assert fallback.create_argv("/usr/bin/msb") not in commands
+    assert fallback.preparation_argv(
+        "/usr/bin/msb", fallback.template.runs[0]
+    ) not in commands
+
+
+def test_local_probe_cleanup_failure_aborts_without_network_fallback(tmp_path):
+    local = _builtin_plan(tmp_path, "codex", local=True)
+    fallback = _builtin_plan(tmp_path, "codex")
+    runner = AgentFallbackRunner(local, fallback, rm_status=9)
+    session = MicrosandboxSession(
+        local,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        fallback_plan=fallback,
+    )
+
+    with pytest.raises(InfrastructureFailure) as caught:
+        session.execute()
+
+    commands = [call[0] for call in runner.calls]
+    assert "Cleanup also failed" in caught.value.message
+    assert "status 9" in caught.value.message
+    assert fallback.create_argv("/usr/bin/msb") not in commands
+    assert fallback.preparation_argv(
+        "/usr/bin/msb", fallback.template.runs[0]
+    ) not in commands
+
+
+def test_local_create_failure_never_runs_network_fallback(tmp_path):
+    local = _builtin_plan(tmp_path, "codex", local=True)
+    fallback = _builtin_plan(tmp_path, "codex")
+    runner = AgentFallbackRunner(local, fallback, fail_local_create=True)
+    session = MicrosandboxSession(
+        local,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        fallback_plan=fallback,
+    )
+
+    with pytest.raises(InfrastructureFailure, match="create sandbox"):
+        session.execute()
+
+    commands = [call[0] for call in runner.calls]
+    assert fallback.create_argv("/usr/bin/msb") not in commands
+    assert all(
+        "npm install" not in " ".join(command)
+        for command in commands
+    )
+
+
+def test_local_workload_failure_is_not_replayed_with_network_fallback(tmp_path):
+    local = _builtin_plan(tmp_path, "codex", local=True)
+    fallback = _builtin_plan(tmp_path, "codex")
+    runner = AgentFallbackRunner(
+        local,
+        fallback,
+        fail_local_probe=False,
+        local_workload_status=23,
+    )
+    session = MicrosandboxSession(
+        local,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        fallback_plan=fallback,
+    )
+
+    outcome = session.execute()
+
+    commands = [call[0] for call in runner.calls]
+    assert outcome.exit_code == 23
+    assert commands.count(local.exec_argv("/usr/bin/msb")) == 1
+    assert fallback.create_argv("/usr/bin/msb") not in commands
+    assert fallback.exec_argv("/usr/bin/msb") not in commands
 
 
 def test_new_guest_runs_template_in_order_and_executes(tmp_path):

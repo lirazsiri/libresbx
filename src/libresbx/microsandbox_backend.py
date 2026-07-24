@@ -29,6 +29,11 @@ from .git_return import (
     mask_source,
     isolated_identity_fragment,
 )
+from .host_agents import (
+    HostAgentDependencies,
+    HostAgentPayload,
+    fallback_compatibility,
+)
 from .models import CommandOutcome, ProjectionMode
 
 
@@ -38,6 +43,9 @@ _IDENTITY_LABEL = "sbx.identity"
 _MANAGED_LABEL = "sbx.managed"
 _CWD_LABEL = CWD_LABEL
 _HOST_CWD_LABEL = HOST_CWD_LABEL
+_AGENT_KIND_LABEL = "sbx.agent-kind"
+_AGENT_MODE_LABEL = "sbx.agent-mode"
+_AGENT_PAYLOAD_LABEL = "sbx.agent-payload"
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _MEMORY = re.compile(r"([1-9][0-9]*)([mMgG])\Z")
@@ -118,6 +126,8 @@ class MicrosandboxPlan:
     environment: tuple[tuple[str, str], ...]
     secrets: tuple[tuple[str, str], ...]
     agent: str | None
+    agent_payload: HostAgentPayload | None
+    agent_compatibility: tuple[str, str, str] | None
     tty: bool
     template_selector: str | None
     template: ResolvedTemplate | None
@@ -141,6 +151,7 @@ class MicrosandboxPlan:
         template: ResolvedTemplate | None = None,
         template_selector: str | None = None,
         agent: str | None = None,
+        agent_payload: HostAgentPayload | None = None,
         workspace_policy: WorkspacePolicy | None = None,
         state_layout: StateLayout | None = None,
         canonicalize: Callable[[str], str] = os.path.realpath,
@@ -273,6 +284,20 @@ class MicrosandboxPlan:
             )
 
         host_values = {} if host_environment is None else host_environment
+        builtin_agent = template.builtin_agent if template is not None else None
+        if builtin_agent is not None and agent != builtin_agent:
+            raise ValueError("built-in agent template provenance does not match agent")
+        if agent_payload is not None and (
+            builtin_agent is None or agent_payload.agent != builtin_agent
+        ):
+            raise ValueError("host agent payload requires matching built-in provenance")
+        agent_compatibility = (
+            agent_payload.compatibility
+            if agent_payload is not None
+            else fallback_compatibility(builtin_agent)
+            if builtin_agent is not None
+            else None
+        )
         if agent is not None and tty:
             forwarded = _agent_terminal_environment(forwarded, host_values)
         secrets: list[tuple[str, str]] = []
@@ -337,6 +362,8 @@ class MicrosandboxPlan:
             ]
         if template is not None:
             identity_document["template_digest"] = template.digest
+        if agent_compatibility is not None:
+            identity_document["agent_compatibility"] = agent_compatibility
         encoded = json.dumps(
             identity_document, sort_keys=True, separators=(",", ":")
         ).encode()
@@ -367,6 +394,8 @@ class MicrosandboxPlan:
             environment=forwarded,
             secrets=tuple(secrets),
             agent=agent,
+            agent_payload=agent_payload,
+            agent_compatibility=agent_compatibility,
             tty=tty,
             template_selector=template_selector,
             template=template,
@@ -401,6 +430,11 @@ class MicrosandboxPlan:
                     f"{WORKSPACE_MODE_LABEL}={self.workspace_policy.mode.value}",
                 )
             )
+        if self.agent_compatibility is not None:
+            kind, mode, fingerprint = self.agent_compatibility
+            argv.extend(("--label", f"{_AGENT_KIND_LABEL}={kind}"))
+            argv.extend(("--label", f"{_AGENT_MODE_LABEL}={mode}"))
+            argv.extend(("--label", f"{_AGENT_PAYLOAD_LABEL}={fingerprint}"))
         for name, value in runtime_labels:
             argv.extend(("--label", f"{name}={value}"))
         if self.cpus is not None:
@@ -471,6 +505,16 @@ class MicrosandboxPlan:
                 created_directories.add(mask.destination)
             option = "--mount-dir" if mask.kind is MaskKind.DIRECTORY else "--mount-file"
             argv.extend((option, f"{mask.source}:{mask.destination}:ro"))
+        if self.agent_payload is not None:
+            argv.extend(("--mkdir", "/opt/libresbx/host-tools"))
+            argv.extend(
+                (
+                    self.agent_payload.mount_option,
+                    self.agent_payload.mount_specification,
+                    "--script",
+                    self.agent_payload.script,
+                )
+            )
         argv.append(self.image)
         return tuple(argv)
 
@@ -545,12 +589,31 @@ class MicrosandboxPlan:
         )
         return tuple(argv)
 
+    def agent_probe_argv(self, executable: str) -> tuple[str, ...] | None:
+        """Probe the exact selected built-in agent before any workload."""
+
+        if self.agent_compatibility is None or self.agent is None:
+            return None
+        return (
+            executable,
+            "exec",
+            "--quiet",
+            "--stream",
+            "--timeout",
+            "10s",
+            self.sandbox_name,
+            "--",
+            self.agent,
+            "--version",
+        )
+
 
 @dataclass(frozen=True)
 class MicrosandboxDependencies:
     """Fixture seam around the single external process boundary."""
 
     run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run
+    host_agents: HostAgentDependencies | None = None
 
 
 def fresh_microsandbox_plan(
@@ -608,6 +671,19 @@ def select_microsandbox_plan(
         labels = config.get("labels") if isinstance(config, dict) else None
         if isinstance(labels, dict) and labels.get(_MANAGED_LABEL) == "true":
             candidates.append((record, labels))
+
+    requested_agent = plan.agent_compatibility
+    agent_candidates = [
+        item
+        for item in candidates
+        if _agent_compatibility_labels(item[1]) == requested_agent
+    ]
+    if selector is not None and candidates and not agent_candidates:
+        raise _failure(
+            f"Sandbox selector {selector!r} matches a different agent toolchain; "
+            "retry without --name"
+        )
+    candidates = agent_candidates
 
     requested_mode = (
         plan.workspace_policy.mode.value
@@ -686,6 +762,22 @@ def select_microsandbox_plan(
         ),
         True,
     )
+
+
+def _agent_compatibility_labels(
+    labels: Mapping[str, object],
+) -> tuple[str, str, str] | None:
+    values = (
+        labels.get(_AGENT_KIND_LABEL),
+        labels.get(_AGENT_MODE_LABEL),
+        labels.get(_AGENT_PAYLOAD_LABEL),
+    )
+    if values == (None, None, None):
+        return None
+    if all(isinstance(value, str) for value in values):
+        kind, mode, fingerprint = values
+        return kind, mode, fingerprint
+    return ("", "invalid", "")
 
 
 def _sandbox_created_at(record: Mapping[str, object]) -> datetime:
@@ -1342,6 +1434,8 @@ class MicrosandboxSession:
         verbose: bool = False,
         dependencies: MicrosandboxDependencies | None = None,
         workspace_hooks: MicrosandboxWorkspaceHooks | None = None,
+        fallback_plan: MicrosandboxPlan | None = None,
+        fallback_workspace_hooks: MicrosandboxWorkspaceHooks | None = None,
     ) -> None:
         if not os.path.isabs(executable):
             raise ValueError("Microsandbox executable must be an absolute path")
@@ -1355,6 +1449,8 @@ class MicrosandboxSession:
         self._progress_interval = progress_interval
         self._verbose = verbose
         self._workspace_hooks = workspace_hooks
+        self._fallback_plan = fallback_plan
+        self._fallback_workspace_hooks = fallback_workspace_hooks
         self.notices: tuple[str, ...] = ()
 
     def execute(self) -> CommandOutcome:
@@ -1411,7 +1507,8 @@ class MicrosandboxSession:
                     raise
             action = "Reconnected to"
 
-        if record is None and self.plan.template is not None and self.plan.template.runs:
+        created = record is None
+        if created and self.plan.template is not None and self.plan.template.runs:
             try:
                 self._prepare_template()
             except InfrastructureFailure as primary:
@@ -1423,6 +1520,28 @@ class MicrosandboxSession:
                         f"{primary.message}\nCleanup also failed: {cleanup.message}"
                     ) from primary
                 raise
+        if self.plan.agent_probe_argv(self.executable) is not None:
+            try:
+                self._probe_agent()
+            except InfrastructureFailure as primary:
+                if not created:
+                    raise
+                self._report_state_loss_warning("agent readiness probe failed")
+                try:
+                    self._guarded_remove()
+                except InfrastructureFailure as cleanup:
+                    raise _failure(
+                        f"{primary.message}\nCleanup also failed: {cleanup.message}"
+                    ) from primary
+                if self._workspace_hooks is not None:
+                    self._workspace_hooks.creation_failed()
+                if self.plan.agent_payload is None or self._fallback_plan is None:
+                    raise
+                self.plan = self._fallback_plan
+                self._workspace_hooks = self._fallback_workspace_hooks
+                self._fallback_plan = None
+                self._fallback_workspace_hooks = None
+                return self.execute()
         self._report(f"Executing command in Microsandbox '{self.plan.sandbox_name}'.")
         completed = self._run(
             self.plan.exec_argv(self.executable),
@@ -1434,6 +1553,33 @@ class MicrosandboxSession:
             f"Remove it with 'msb rm --force --quiet {self.plan.sandbox_name}'.",
         )
         return CommandOutcome.from_returncode(completed.returncode)
+
+    def _probe_agent(self) -> None:
+        argv = self.plan.agent_probe_argv(self.executable)
+        assert argv is not None
+        try:
+            completed = self._run(
+                argv,
+                env=self._environment,
+                check=False,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise _failure(
+                f"Could not verify {self.plan.agent} in Microsandbox: {error}"
+            ) from error
+        if completed.returncode != 0:
+            detail = (
+                completed.stderr
+                or completed.stdout
+                or f"status {completed.returncode}"
+            ).strip()
+            raise _failure(
+                f"Could not verify {self.plan.agent} in Microsandbox: {detail}"
+            )
 
     def _create(self) -> None:
         self._report(

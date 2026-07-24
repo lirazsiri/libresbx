@@ -7,7 +7,7 @@ import os
 import signal
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
 from .config import (
@@ -46,6 +46,7 @@ from .git_return import (
     synchronize_generation,
     validate_guest_repository_copy,
 )
+from .host_agents import resolve_host_agent
 from .models import CommandOutcome
 from .microsandbox_backend import (
     MicrosandboxDependencies,
@@ -391,6 +392,23 @@ def _run_microsandbox(
             f"HOME is required to {purpose}.",
             stream=OutputStream.STDERR,
         )
+    fallback_template: ResolvedTemplate | None = None
+    agent_payload = None
+    if (
+        resolved_template is not None
+        and resolved_template.builtin_agent is not None
+    ):
+        fallback_template = resolved_template
+        agent_payload = resolve_host_agent(
+            resolved_template.builtin_agent,
+            environment=runtime_environment,
+            dependencies=(
+                dependencies.host_agents if dependencies is not None else None
+            ),
+        )
+        if agent_payload is not None:
+            resolved_template = replace(resolved_template, runs=())
+
     try:
         workspace_policy = plan_workspace(
             cwd,
@@ -399,28 +417,38 @@ def _run_microsandbox(
             preview=options.dry_run,
         )
         state_layout = StateLayout.from_environment(runtime_environment)
-        plan = MicrosandboxPlan.build(
-            cwd,
-            command,
-            binds=(*options.binds, *document.binds),
-            ro_binds=(*options.ro_binds, *document.ro_binds),
-            network=_microsandbox_network(options, document),
-            cpus=options.cpus if options.cpus is not None else document.cpus,
-            memory=options.memory if options.memory is not None else document.memory,
-            environment=(
-                *(resolved_template.environment if resolved_template else ()),
-                *document.environment,
-                *options.environment,
-            ),
-            hidden_paths=(),
-            host_environment=runtime_environment,
-            tty=sys.stdin.isatty(),
-            image=image_override,
-            template=resolved_template,
-            template_selector=template_selector,
-            agent=agent,
-            workspace_policy=workspace_policy,
-            state_layout=state_layout,
+
+        def build(template, payload=None):
+            return MicrosandboxPlan.build(
+                cwd,
+                command,
+                binds=(*options.binds, *document.binds),
+                ro_binds=(*options.ro_binds, *document.ro_binds),
+                network=_microsandbox_network(options, document),
+                cpus=options.cpus if options.cpus is not None else document.cpus,
+                memory=options.memory if options.memory is not None else document.memory,
+                environment=(
+                    *(template.environment if template else ()),
+                    *document.environment,
+                    *options.environment,
+                ),
+                hidden_paths=(),
+                host_environment=runtime_environment,
+                tty=sys.stdin.isatty(),
+                image=image_override,
+                template=template,
+                template_selector=template_selector,
+                agent=agent,
+                agent_payload=payload,
+                workspace_policy=workspace_policy,
+                state_layout=state_layout,
+            )
+
+        plan = build(resolved_template, agent_payload)
+        fallback_plan = (
+            build(fallback_template)
+            if agent_payload is not None and fallback_template is not None
+            else None
         )
     except (OSError, ValueError, GitWorkspaceError) as error:
         raise InfrastructureFailure(
@@ -428,10 +456,14 @@ def _run_microsandbox(
         ) from error
 
     if options.new:
+        original_name = plan.sandbox_name
         plan = fresh_microsandbox_plan(
             plan,
             nonce="preview" if options.dry_run else None,
         )
+        if fallback_plan is not None:
+            nonce = plan.sandbox_name[len(original_name) + 1 :]
+            fallback_plan = fresh_microsandbox_plan(fallback_plan, nonce=nonce)
 
     executable = discover_microsandbox(
         home=home,
@@ -470,6 +502,16 @@ def _run_microsandbox(
         state_layout,
         active=active_state,
     )
+    fallback_hooks = (
+        _isolated_workspace_hooks(
+            fallback_plan,
+            workspace_policy,
+            state_layout,
+            active=active_state,
+        )
+        if fallback_plan is not None
+        else None
+    )
 
     session = MicrosandboxSession(
         plan,
@@ -480,6 +522,8 @@ def _run_microsandbox(
         verbose=options.verbose,
         dependencies=dependencies,
         workspace_hooks=hooks,
+        fallback_plan=fallback_plan,
+        fallback_workspace_hooks=fallback_hooks,
     )
     if workspace_policy.warning:
         print(f"# {workspace_policy.warning}", file=sys.stderr, flush=True)
@@ -487,6 +531,7 @@ def _run_microsandbox(
         outcome = session.execute()
     finally:
         session.close()
+    plan = getattr(session, "plan", plan)
     sync_failure: InfrastructureFailure | None = None
     if active_state:
         isolated = _IsolatedLifecycle(

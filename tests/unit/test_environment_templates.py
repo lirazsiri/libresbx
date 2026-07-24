@@ -25,12 +25,14 @@ def test_builtin_agent_templates_update_clis_to_latest_with_verbose_output():
     claude = builtin_template("claude")
 
     assert codex is not None
+    assert codex.builtin_agent == "codex"
     assert codex.runs == (
         TemplateRun(
             "npm install --global @openai/codex@latest", 1, verbose=True
         ),
     )
     assert claude is not None
+    assert claude.builtin_agent == "claude"
     assert claude.runs == (
         TemplateRun(
             "npm install --global @anthropic-ai/claude-code@latest",
@@ -38,6 +40,14 @@ def test_builtin_agent_templates_update_clis_to_latest_with_verbose_output():
             verbose=True,
         ),
     )
+
+
+def test_user_template_never_claims_builtin_provenance(tmp_path):
+    template = write_template(tmp_path / "codex", "RUN echo custom\n")
+
+    resolved = resolve(template)
+
+    assert resolved.builtin_agent is None
 
 
 def resolve(path, *, cwd=None, home=None, xdg_config_home=None):

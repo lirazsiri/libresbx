@@ -70,6 +70,7 @@ class ResolvedTemplate:
     runs: tuple[TemplateRun, ...] = ()
     environment: tuple[tuple[str, str], ...] = ()
     entrypoint: tuple[str, ...] | None = None
+    builtin_agent: Literal["codex", "claude"] | None = None
 
 
 @dataclass(frozen=True)
@@ -195,7 +196,9 @@ def builtin_template(name: str) -> ResolvedTemplate | None:
     }[name]
     runs = (TemplateRun(f"npm install --global {package}", 1, verbose=True),)
     digest = _template_digest(image, (), runs, ())
-    return ResolvedTemplate(None, image, (), digest, runs, (), entrypoint)
+    return ResolvedTemplate(
+        None, image, (), digest, runs, (), entrypoint, builtin_agent=name
+    )
 
 
 def _require_explicit_directory_path(value: str, name: str) -> str:
