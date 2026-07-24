@@ -136,7 +136,7 @@ launch directory already has one:
 
 ```bash
 sbx --new codex
-sbx run --new --disable-git-isolation codex
+sbx --new --disable-git-isolation run codex
 ```
 
 `--name` and `--new` are mutually exclusive invocation options and cannot be
