@@ -666,7 +666,7 @@ class TestUsage:
             microsandbox_dependencies=MicrosandboxDependencies(
                 host_agents=HostAgentDependencies(
                     which=lambda _name, _path: str(command),
-                    run=host_run,
+                    bounded_run=host_run,
                 )
             ),
         )

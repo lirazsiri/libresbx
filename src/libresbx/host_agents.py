@@ -9,8 +9,9 @@ import platform
 import shutil
 import stat
 import subprocess
+import threading
 from base64 import b64encode
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -30,6 +31,67 @@ def _read_bytes(path: str, limit: int | None = None) -> bytes:
         return stream.read() if limit is None else stream.read(limit)
 
 
+def _run_with_bounded_output(
+    argv: Sequence[str],
+    *,
+    env: Mapping[str, str] | None = None,
+    timeout: float,
+    output_limit: int,
+) -> subprocess.CompletedProcess[bytes]:
+    """Run one probe without retaining more than its declared output limit."""
+
+    if output_limit <= 0:
+        raise ValueError("output limit must be positive")
+    process = subprocess.Popen(
+        argv,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert process.stdout is not None
+    assert process.stderr is not None
+    overflow = threading.Event()
+    captured = [bytearray(), bytearray()]
+
+    def read(stream, destination: bytearray) -> None:
+        while True:
+            chunk = stream.read(min(8192, output_limit + 1 - len(destination)))
+            if not chunk:
+                return
+            destination.extend(chunk)
+            if len(destination) > output_limit:
+                overflow.set()
+                try:
+                    process.terminate()
+                except ProcessLookupError:
+                    pass
+                return
+
+    readers = (
+        threading.Thread(target=read, args=(process.stdout, captured[0]), daemon=True),
+        threading.Thread(target=read, args=(process.stderr, captured[1]), daemon=True),
+    )
+    for reader in readers:
+        reader.start()
+    try:
+        returncode = process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+        for reader in readers:
+            reader.join()
+        raise
+    for reader in readers:
+        reader.join()
+    if overflow.is_set():
+        captured[0] = captured[0][: output_limit + 1]
+        captured[1] = captured[1][: output_limit + 1]
+    return subprocess.CompletedProcess(
+        argv, returncode, bytes(captured[0]), bytes(captured[1])
+    )
+
+
 @dataclass(frozen=True)
 class HostAgentDependencies:
     """Injected filesystem, platform, discovery, and process seams."""
@@ -39,7 +101,9 @@ class HostAgentDependencies:
     lstat: Callable[[str], os.stat_result] = os.lstat
     listdir: Callable[[str], list[str]] = os.listdir
     read_bytes: Callable[[str, int | None], bytes] = _read_bytes
-    run: Callable[..., subprocess.CompletedProcess[bytes]] = subprocess.run
+    bounded_run: Callable[
+        ..., subprocess.CompletedProcess[bytes]
+    ] = _run_with_bounded_output
     system: Callable[[], str] = platform.system
     machine: Callable[[], str] = platform.machine
 
@@ -147,7 +211,7 @@ def resolve_host_agent(
         )
     # Host reuse is an optional fast path. Any discovery or validation failure
     # deliberately leaves the existing network preparation plan in place.
-    except Exception:
+    except (OSError, ValueError, UnicodeError, subprocess.SubprocessError):
         return None
 
 
@@ -228,12 +292,10 @@ def _probe_version(
     agent: str, executable: str, dependencies: HostAgentDependencies
 ) -> HostAgentVersion | None:
     try:
-        completed = dependencies.run(
+        completed = dependencies.bounded_run(
             (executable, "--version"),
-            check=False,
-            capture_output=True,
-            stdin=subprocess.DEVNULL,
             timeout=10,
+            output_limit=VERSION_OUTPUT_LIMIT,
         )
     except (OSError, ValueError, subprocess.SubprocessError):
         return None

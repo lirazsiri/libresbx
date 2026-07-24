@@ -33,6 +33,7 @@ from .host_agents import (
     HostAgentDependencies,
     HostAgentPayload,
     VERSION_OUTPUT_LIMIT,
+    _run_with_bounded_output,
     fallback_compatibility,
 )
 from .models import CommandOutcome, ProjectionMode
@@ -637,69 +638,6 @@ class MicrosandboxDependencies:
     bounded_run: Callable[..., subprocess.CompletedProcess[bytes]] | None = None
 
 
-def _run_with_bounded_output(
-    argv: Sequence[str],
-    *,
-    env: Mapping[str, str],
-    timeout: float,
-    output_limit: int,
-) -> subprocess.CompletedProcess[bytes]:
-    """Run one untrusted-output probe without retaining more than its limit."""
-
-    if output_limit <= 0:
-        raise ValueError("output limit must be positive")
-    process = subprocess.Popen(
-        argv,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    assert process.stdout is not None
-    assert process.stderr is not None
-    overflow = threading.Event()
-    captured = [bytearray(), bytearray()]
-
-    def read(stream, destination: bytearray) -> None:
-        while True:
-            chunk = stream.read(min(8192, output_limit + 1 - len(destination)))
-            if not chunk:
-                return
-            destination.extend(chunk)
-            if len(destination) > output_limit:
-                overflow.set()
-                try:
-                    process.terminate()
-                except ProcessLookupError:
-                    pass
-                return
-
-    readers = (
-        threading.Thread(target=read, args=(process.stdout, captured[0]), daemon=True),
-        threading.Thread(target=read, args=(process.stderr, captured[1]), daemon=True),
-    )
-    for reader in readers:
-        reader.start()
-    try:
-        returncode = process.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait()
-        for reader in readers:
-            reader.join()
-        raise
-    for reader in readers:
-        reader.join()
-    if overflow.is_set():
-        # Preserve one byte beyond the limit so the caller can classify this
-        # exact failure without retaining an unbounded guest stream.
-        captured[0] = captured[0][: output_limit + 1]
-        captured[1] = captured[1][: output_limit + 1]
-    return subprocess.CompletedProcess(
-        argv, returncode, bytes(captured[0]), bytes(captured[1])
-    )
-
-
 def fresh_microsandbox_plan(
     plan: MicrosandboxPlan, *, nonce: str | None = None
 ) -> MicrosandboxPlan:
@@ -756,13 +694,20 @@ def select_microsandbox_plan(
         if isinstance(labels, dict) and labels.get(_MANAGED_LABEL) == "true":
             candidates.append((record, labels))
 
+    exact_managed = (
+        [item for item in candidates if item[0].get("name") == selector]
+        if selector is not None
+        else []
+    )
+    selection_scope = exact_managed if exact_managed else candidates
+
     requested_agent = plan.agent_compatibility
     agent_candidates = [
         item
-        for item in candidates
+        for item in selection_scope
         if _agent_compatibility_labels(item[1]) == requested_agent
     ]
-    if selector is not None and candidates and not agent_candidates:
+    if selector is not None and selection_scope and not agent_candidates:
         raise _failure(
             f"Sandbox selector {selector!r} matches a different agent toolchain; "
             "retry without --name"
@@ -1553,6 +1498,7 @@ class MicrosandboxSession:
             (item for item in records if item.get("name") == self.plan.sandbox_name),
             None,
         )
+        started_for_readiness = False
         if record is None:
             self._create()
             action = "Created"
@@ -1564,7 +1510,6 @@ class MicrosandboxSession:
             if self._workspace_hooks is not None:
                 self._workspace_hooks.validate_reuse(self._runtime_labels(inspected))
             status = inspected.get("status")
-            started_for_readiness = False
             if status == "Stopped":
                 self._report(
                     f"Starting persistent Microsandbox '{self.plan.sandbox_name}'."
@@ -1619,6 +1564,22 @@ class MicrosandboxSession:
                 self._probe_agent()
             except InfrastructureFailure as primary:
                 if not created:
+                    if started_for_readiness:
+                        try:
+                            self._checked(
+                                (
+                                    self.executable,
+                                    "stop",
+                                    "--quiet",
+                                    self.plan.sandbox_name,
+                                ),
+                                "restore stopped sandbox after agent readiness failure",
+                            )
+                        except InfrastructureFailure as restoration:
+                            raise _failure(
+                                f"{primary.message}\nState restoration also failed: "
+                                f"{restoration.message}"
+                            ) from primary
                     raise
                 self._report_state_loss_warning("agent readiness probe failed")
                 try:

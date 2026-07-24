@@ -4,6 +4,7 @@ import json
 import os
 import stat
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -13,6 +14,8 @@ from libresbx.host_agents import (
     HostAgentVersion,
     VERSION_OUTPUT_LIMIT,
     _fingerprint,
+    _probe_version,
+    _run_with_bounded_output,
     resolve_host_agent,
 )
 
@@ -61,12 +64,10 @@ def _dependencies(
     version_error=b"",
     **overrides,
 ):
-    def run(argv, **kwargs):
+    def bounded_run(argv, **kwargs):
         assert tuple(argv) == (str(argv[0]), "--version")
-        assert kwargs["capture_output"] is True
-        assert kwargs["stdin"] is subprocess.DEVNULL
         assert kwargs["timeout"] == 10
-        assert "text" not in kwargs
+        assert kwargs["output_limit"] == VERSION_OUTPUT_LIMIT
         marker = (
             version_output
             if version_output is not None
@@ -78,7 +79,7 @@ def _dependencies(
 
     values = {
         "which": lambda _name, _path: str(command),
-        "run": run,
+        "bounded_run": bounded_run,
         "system": lambda: "Linux",
         "machine": lambda: "x86_64",
     }
@@ -426,3 +427,64 @@ def test_oversized_host_version_output_chooses_fallback(tmp_path, stdout, stderr
         )
         is None
     )
+
+
+def test_host_version_probe_streams_and_caps_a_real_overflowing_child(tmp_path):
+    command = tmp_path / "codex"
+    command.write_text(
+        f"#!{sys.executable}\n"
+        "import os\n"
+        f"os.write(1, b'codex ' + b'x' * {VERSION_OUTPUT_LIMIT})\n"
+    )
+    command.chmod(0o755)
+    completed = []
+
+    def bounded_run(argv, **kwargs):
+        result = _run_with_bounded_output(argv, **kwargs)
+        completed.append(result)
+        return result
+
+    assert (
+        _probe_version(
+            "codex",
+            str(command),
+            HostAgentDependencies(bounded_run=bounded_run),
+        )
+        is None
+    )
+    assert len(completed) == 1
+    assert len(completed[0].stdout) == VERSION_OUTPUT_LIMIT + 1
+
+
+def test_bounded_probe_timeout_kills_and_reaps_the_real_child(tmp_path):
+    pid_file = tmp_path / "pid"
+    command = (
+        sys.executable,
+        "-c",
+        "import os,time,pathlib;"
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()));"
+        "time.sleep(60)",
+    )
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        _run_with_bounded_output(
+            command,
+            timeout=0.5,
+            output_limit=VERSION_OUTPUT_LIMIT,
+        )
+
+    pid = int(pid_file.read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
+def test_programming_defects_in_discovery_dependencies_surface():
+    def broken_system():
+        raise RuntimeError("fixture programming defect")
+
+    with pytest.raises(RuntimeError, match="programming defect"):
+        resolve_host_agent(
+            "codex",
+            environment={},
+            dependencies=HostAgentDependencies(system=broken_system),
+        )

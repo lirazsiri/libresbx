@@ -445,6 +445,39 @@ def test_selection_rejects_missing_or_unknown_compatibility_version(tmp_path, ve
     assert selected is plan
 
 
+def test_exact_managed_selector_mismatch_precedes_compatible_fragment(tmp_path):
+    plan = _builtin_plan(tmp_path, "codex", local=True)
+    assert plan.agent_compatibility is not None
+    records = [
+        {"name": "foo", "created_at": "2026-07-20T10:00:00Z"},
+        {"name": "foo-old", "created_at": "2026-07-19T10:00:00Z"},
+    ]
+    compatible = {
+        **_managed_labels(plan, identity="8" * 64),
+        "sbx.agent-kind": plan.agent_compatibility[0],
+        "sbx.agent-mode": plan.agent_compatibility[1],
+        "sbx.agent-payload": plan.agent_compatibility[2],
+        "sbx.agent-compatibility-version": "1",
+    }
+    incompatible = {
+        **compatible,
+        "sbx.identity": "9" * 64,
+        "sbx.agent-payload": "different",
+    }
+
+    with pytest.raises(InfrastructureFailure, match="different agent toolchain"):
+        select_microsandbox_plan(
+            plan,
+            selector="foo",
+            executable="/usr/bin/msb",
+            environment={},
+            dependencies=_selection_dependencies(
+                records,
+                {"foo": incompatible, "foo-old": compatible},
+            ),
+        )
+
+
 def test_matching_custom_selection_remains_reusable(tmp_path):
     plan = _plan(tmp_path, template=_template(tmp_path / "custom"))
     name = "sbx-custom"
@@ -2469,6 +2502,7 @@ class AgentFallbackRunner:
         fallback,
         *,
         local_present=False,
+        local_status="Running",
         fail_local_probe=True,
         local_probe_status=None,
         local_probe_stdout=None,
@@ -2480,6 +2514,7 @@ class AgentFallbackRunner:
         self.local = local
         self.fallback = fallback
         self.present = {local.sandbox_name: local_present, fallback.sandbox_name: False}
+        self.local_status = local_status
         self.fail_local_probe = fail_local_probe
         self.local_probe_status = local_probe_status
         self.local_probe_stdout = local_probe_stdout
@@ -2516,9 +2551,24 @@ class AgentFallbackRunner:
             return subprocess.CompletedProcess(
                 argv,
                 0,
-                json.dumps({"status": "Running", "active_config": {"labels": labels}}),
+                json.dumps(
+                    {
+                        "status": (
+                            self.local_status
+                            if plan is self.local
+                            else "Running"
+                        ),
+                        "active_config": {"labels": labels},
+                    }
+                ),
                 "",
             )
+        if operation == "start":
+            self.local_status = "Running"
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if operation == "stop":
+            self.local_status = "Stopped"
+            return subprocess.CompletedProcess(argv, 0, "", "")
         if operation == "rm":
             if self.rm_status == 0:
                 self.present[argv[-1]] = False
@@ -2710,6 +2760,36 @@ def test_reused_local_probe_failure_never_removes_or_runs_npm(tmp_path):
     assert fallback.preparation_argv(
         "/usr/bin/msb", fallback.template.runs[0]
     ) not in commands
+
+
+def test_stopped_reused_local_probe_failure_restores_stopped_state(tmp_path):
+    local = _builtin_plan(tmp_path, "codex", local=True)
+    fallback = _builtin_plan(tmp_path, "codex")
+    runner = AgentFallbackRunner(
+        local,
+        fallback,
+        local_present=True,
+        local_status="Stopped",
+    )
+    session = MicrosandboxSession(
+        local,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        fallback_plan=fallback,
+    )
+
+    with pytest.raises(InfrastructureFailure, match="local probe failed"):
+        session.execute()
+
+    commands = [call[0] for call in runner.calls]
+    probe = local.agent_probe_argv("/usr/bin/msb")
+    start = ("/usr/bin/msb", "start", "--quiet", local.sandbox_name)
+    stop = ("/usr/bin/msb", "stop", "--quiet", local.sandbox_name)
+    assert commands.index(start) < commands.index(probe) < commands.index(stop)
+    assert runner.local_status == "Stopped"
+    assert fallback.create_argv("/usr/bin/msb") not in commands
+    assert local.exec_argv("/usr/bin/msb") not in commands
 
 
 def test_local_probe_cleanup_failure_aborts_without_network_fallback(tmp_path):
