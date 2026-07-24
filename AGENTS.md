@@ -68,6 +68,11 @@ compatible user-visible features, and PATCH for backward-compatible bug fixes.
 While the project is on `0.x`, increment MINOR for either incompatible changes
 or user-visible features, and PATCH for backward-compatible bug fixes.
 
+Treat every `0.x` release as a pre-release. Until `1.0.0`, do not add legacy
+compatibility paths, migrations, aliases, or fallback behavior unless the user
+explicitly requests compatibility for a specific change. Prefer removing the
+obsolete behavior and updating focused tests and documentation.
+
 Include the appropriate version bump in the same change as a user-visible
 feature, fix, or incompatibility before shipping it. Tests, refactors, and
 documentation-only changes do not require a bump. Do not add speculative bumps

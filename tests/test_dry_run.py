@@ -51,8 +51,8 @@ class TestKvmWorkspacePolicyDryRun:
         assert "# workspace-policy" in result.stdout
         assert "# mode isolated-git" in result.stdout
         assert f"# source-root {project}" in result.stdout
-        assert "# guest-root /workspace/project" in result.stdout
-        assert "# guest-cwd /workspace/project" in result.stdout
+        assert "# guest-root /sandbox/project" in result.stdout
+        assert "# guest-cwd /sandbox/project" in result.stdout
         assert "# snapshot isolated persistent creation copy" in result.stdout
         assert "# git-return automatic managed lifecycle" in result.stdout
         assert "# git-return-target direct host remote-tracking refs" in result.stdout

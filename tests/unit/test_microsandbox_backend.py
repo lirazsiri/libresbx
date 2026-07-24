@@ -655,15 +655,15 @@ def test_git_workspace_plan_copies_isolated_root_and_preserves_relative_cwd(tmp_
     argv = plan.create_argv("/usr/bin/msb")
 
     assert policy.mode is WorkspaceMode.ISOLATED_GIT
-    assert plan.cwd == "/workspace/project/src/pkg"
-    assert "sbx.cwd=/workspace/project/src/pkg" in argv
+    assert plan.cwd == "/sandbox/project/src/pkg"
+    assert "sbx.cwd=/sandbox/project/src/pkg" in argv
     assert f"sbx.host-cwd={nested}" in argv
     assert "sbx.workspace-mode=isolated-git" in argv
-    assert f"{root}:/workspace/project" in argv
-    assert argv[argv.index(f"{root}:/workspace/project") - 1] == "--copy-dir"
+    assert f"{root}:/sandbox/project" in argv
+    assert argv[argv.index(f"{root}:/sandbox/project") - 1] == "--copy-dir"
     assert f"{root}:{root}" not in argv
     assert plan.exec_argv("/usr/bin/msb")[5:7] == (
-        "/workspace/project/src/pkg",
+        "/sandbox/project/src/pkg",
         plan.sandbox_name,
     )
 
@@ -914,7 +914,7 @@ def test_new_isolated_workspace_is_owned_before_validation_and_workload(tmp_path
     )
     assert chown_call[0][chown_call[0].index("--user") + 1] == "root"
     assert chown_call[1]["stdin"] is subprocess.DEVNULL
-    assert parent_call[0][-4:] == ("chown", "1000:1001", "--", "/workspace")
+    assert parent_call[0][-4:] == ("chown", "1000:1001", "--", "/sandbox")
     assert parent_call[1]["stdin"] is subprocess.DEVNULL
 
 

@@ -33,7 +33,7 @@ from typing import BinaryIO, Callable, Iterator
 
 
 SCHEMA_VERSION = 2
-ISOLATED_GUEST_PARENT = "/workspace"
+ISOLATED_GUEST_PARENT = "/sandbox"
 GENERATION_LABEL = "sbx.generation"
 IDENTITY_LABEL = "sbx.identity"
 MANAGED_LABEL = "sbx.managed"
