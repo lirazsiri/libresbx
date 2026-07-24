@@ -180,18 +180,6 @@ def _ref_report_size(root, namespace):
     )
 
 
-class _RaceBeforePush:
-    def __init__(self, mutation):
-        self.mutation = mutation
-        self.mutated = False
-
-    def __call__(self, argv, **kwargs):
-        if "push" in argv and not self.mutated:
-            self.mutated = True
-            self.mutation()
-        return subprocess.run(argv, **kwargs)
-
-
 def test_real_remote_ext_stream_preserves_spaces_and_percent_in_arguments(tmp_path):
     root = _seed_repository(tmp_path)
     _state, guest = _private_state(tmp_path, root)
@@ -442,7 +430,7 @@ def test_direct_fetch_accepts_guest_head_pointing_to_non_commit_object(tmp_path)
     assert _host_snapshot(root) == host_before
 
 
-def test_direct_fetch_reports_ref_set_larger_than_advertisement_limit(tmp_path):
+def test_direct_fetch_reports_large_ref_set_within_protocol_limit(tmp_path):
     root = _seed_repository(tmp_path)
     seed = _git(root, "rev-parse", "HEAD")
     _state, guest = _private_state(tmp_path, root)

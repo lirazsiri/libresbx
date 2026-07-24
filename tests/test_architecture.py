@@ -527,10 +527,31 @@ def test_planned_and_observed_dependency_graphs_are_acyclic_and_separate():
 def test_git_return_is_direct_to_host_refs_with_no_second_sync_object_database():
     git_return = (PACKAGE / "git_return.py").read_text()
     cli = (PACKAGE / "cli.py").read_text()
+    git_return_tree = ast.parse(git_return)
     functions = {
         node.name
-        for node in ast.walk(ast.parse(git_return))
+        for node in ast.walk(git_return_tree)
         if isinstance(node, ast.FunctionDef)
+    }
+    sync_limits = next(
+        node
+        for node in git_return_tree.body
+        if isinstance(node, ast.ClassDef) and node.name == "SyncLimits"
+    )
+    sync_limit_fields = {
+        node.target.id
+        for node in sync_limits.body
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
+    }
+    transport_contract = ast.parse(
+        (
+            PACKAGE.parents[1] / "tests" / "contract" / "test_git_return_transport.py"
+        ).read_text()
+    )
+    transport_definitions = {
+        node.name
+        for node in ast.walk(transport_contract)
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef))
     }
 
     assert {
@@ -538,6 +559,15 @@ def test_git_return_is_direct_to_host_refs_with_no_second_sync_object_database()
         "direct_sync_guest_heads",
         "synchronize_generation",
     } <= functions
+    assert not {
+        "_validate_private_tree",
+        "_validate_generated_git_config",
+    } & functions
+    assert "ref_count" not in sync_limit_fields
+    assert not {
+        "_RaceBeforePush",
+        "test_direct_fetch_reports_ref_set_larger_than_advertisement_limit",
+    } & transport_definitions
     assert "refs/remotes" in git_return
     assert "--atomic" in git_return
     assert "--prune" in git_return

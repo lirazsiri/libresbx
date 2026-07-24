@@ -527,7 +527,6 @@ class GitDependencies:
 class SyncLimits:
     """Conservative, internal-only synchronization resource limits."""
 
-    ref_count: int = 4096
     ref_name_bytes: int = 1024
     protocol_bytes: int = 64 * 1024 * 1024
     stderr_bytes: int = 256 * 1024
@@ -1161,93 +1160,6 @@ def _sanitized_git_environment() -> dict[str, str]:
         # makes the remote helper address a different instance.
         environment["MSB_HOME"] = msb_home
     return environment
-
-
-def _validate_private_tree(
-    root: str, label: str, *, shared_objects: bool = False
-) -> None:
-    object_root = os.path.join(root, "objects")
-    for current, directories, files in os.walk(root, followlinks=False):
-        info = os.lstat(current)
-        if (
-            stat.S_ISLNK(info.st_mode)
-            or not stat.S_ISDIR(info.st_mode)
-            or info.st_uid != os.getuid()
-            or stat.S_IMODE(info.st_mode) & 0o077
-        ):
-            raise GitWorkspaceError(f"{label} contains an unsafe directory")
-        for name in directories:
-            path = os.path.join(current, name)
-            entry = os.lstat(path)
-            if (
-                stat.S_ISLNK(entry.st_mode)
-                or entry.st_uid != os.getuid()
-                or stat.S_IMODE(entry.st_mode) & 0o077
-                or not stat.S_ISDIR(entry.st_mode)
-            ):
-                raise GitWorkspaceError(f"{label} contains an unsafe path")
-        for name in files:
-            path = os.path.join(current, name)
-            entry = os.lstat(path)
-            shared_object = shared_objects and _within(path, object_root)
-            unsafe_mode = (
-                stat.S_IMODE(entry.st_mode) & (0o022 if shared_object else 0o077)
-            )
-            if (
-                stat.S_ISLNK(entry.st_mode)
-                or entry.st_uid != os.getuid()
-                or unsafe_mode
-                or not stat.S_ISREG(entry.st_mode)
-            ):
-                raise GitWorkspaceError(f"{label} contains an unsafe path")
-
-
-def _validate_generated_git_config(
-    git_dir: str,
-    kind: str,
-    limits: SyncLimits,
-    deps: SyncDependencies,
-) -> None:
-    config_path = os.path.join(git_dir, "config")
-    result = _sync_git(
-        deps,
-        ".",
-        ("config", "--file", config_path, "--null", "--list"),
-        limits,
-        f"validate {kind} Git configuration",
-        stdout_limit=limits.stderr_bytes,
-    )
-    config: dict[str, str] = {}
-    for entry in result.stdout.split("\0"):
-        if not entry:
-            continue
-        try:
-            key, value = entry.split("\n", 1)
-        except ValueError as error:
-            raise GitWorkspaceError(f"{kind} Git configuration is malformed") from error
-        key = key.lower()
-        if key in config:
-            raise GitWorkspaceError(f"{kind} Git configuration has duplicate keys")
-        config[key] = value
-    required = {
-        "core.bare": "true",
-        "core.hookspath": "/dev/null",
-        "maintenance.auto": "false",
-        "gc.auto": "0",
-    }
-    if any(config.get(key) != value for key, value in required.items()):
-        raise GitWorkspaceError(f"{kind} Git configuration changed")
-    allowed = {
-        "core.repositoryformatversion",
-        "core.filemode",
-        "core.bare",
-        "core.hookspath",
-        "maintenance.auto",
-        "gc.auto",
-        "extensions.objectformat",
-    }
-    if set(config) - allowed:
-        raise GitWorkspaceError(f"{kind} Git configuration has unexpected directives")
 
 
 def _state_layout_for_generation(state: GenerationState) -> StateLayout:
