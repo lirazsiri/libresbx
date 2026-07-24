@@ -1,4 +1,4 @@
-.TH LIBRESBX 1 "2026-07-24" "LibreSBX 0.6.0" "User Commands"
+.TH LIBRESBX 1 "2026-07-24" "LibreSBX 0.7.0" "User Commands"
 .SH NAME
 libresbx, sbx \- run coding agents and commands in isolated sandboxes
 .SH SYNOPSIS
@@ -471,6 +471,15 @@ overlays the corresponding built-in template. If it omits
 .BR FROM ,
 it retains that built-in image while applying its own preparation,
 environment, and entrypoint instructions.
+.PP
+For the unmodified built-in
+.B claude
+and
+.B codex
+templates, LibreSBX reuses a compatible local Linux x86-64 agent installation
+through a read-only mount. If the local agent is missing or incompatible,
+LibreSBX uses the built-in template's existing network installation instead.
+Custom templates and overlays are unaffected.
 .PP
 Use
 .B "\--template name \--save"

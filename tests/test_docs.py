@@ -21,6 +21,19 @@ def test_template_overlay_and_entrypoint_identity_are_documented():
     assert "Changing it does not create a new sandbox" in readme_prose
     assert "retains that built-in image" in manual_prose
     assert "does not create a new sandbox" in manual_prose
+
+
+def test_builtin_host_agent_fast_path_and_fallback_are_documented():
+    root = Path(__file__).parents[1]
+    readme = " ".join((root / "README.md").read_text().split())
+    manual = " ".join((root / "sbx.1").read_text().split())
+
+    for document in (readme, manual):
+        assert "compatible local Linux x86-64 agent installation" in document
+        assert "read-only mount" in document
+        assert "missing or incompatible" in document
+        assert "existing network installation instead" in document
+        assert "Custom templates and overlays are unaffected" in document
 from libresbx.sbx_compat import help_text as compatibility_help_text
 
 

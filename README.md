@@ -339,6 +339,12 @@ A project-local or global template named `claude` or `codex` overlays that
 built-in template. If it omits `FROM`, it keeps the corresponding built-in
 image while applying its own `COPY`, `RUN`, `ENV`, and `ENTRYPOINT` instructions.
 
+For the unmodified built-in `claude` and `codex` templates, LibreSBX reuses a
+compatible local Linux x86-64 agent installation through a read-only mount.
+If the local agent is missing or incompatible, LibreSBX uses the built-in
+template's existing network installation instead. Custom templates and
+overlays are unaffected.
+
 You can also select a file explicitly:
 
 | Selector | Meaning |

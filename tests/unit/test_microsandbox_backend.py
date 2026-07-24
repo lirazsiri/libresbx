@@ -217,6 +217,23 @@ def test_local_builtin_create_mounts_only_payload_read_only_and_registers_script
     assert ("--mkdir", parent) in tuple(zip(argv, argv[1:]))
     assert plan.template is not None and plan.template.runs == ()
     assert all("npm install" not in argument for argument in argv)
+    assert plan.command == (payload.executable, "prompt")
+
+
+def test_local_builtin_leaves_a_custom_overlay_entrypoint_unchanged(tmp_path):
+    payload = _payload("codex", directory=True)
+    template = builtin_template("codex")
+    assert template is not None
+
+    plan = _plan(
+        tmp_path,
+        command=("custom-agent-wrapper", "prompt"),
+        agent="codex",
+        template=replace(template, runs=()),
+        agent_payload=payload,
+    )
+
+    assert plan.command == ("custom-agent-wrapper", "prompt")
 
 
 @pytest.mark.parametrize("agent", ["codex", "claude"])
