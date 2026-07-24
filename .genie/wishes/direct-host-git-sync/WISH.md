@@ -791,6 +791,16 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   The reviewed fix retains old/new transitions and uses the existing protocol
   budget with a deterministic greater-than-1-MiB regression.
 
+### Groups 1–2 integration remediation
+
+- **Target commit:** `5b9c40e058e0e272cac235cbc4ac75f6e65da9d9`
+- **Verdict:** **SHIP**
+- **Evidence:** The integrated architecture gate exposed Group 1's intentional
+  `source_repository_lock` use of `os.path.realpath` as an undeclared exact
+  normalization owner. A one-line test declaration records that owner without
+  relaxing exact set equality. Independent review found no gaps; the focused
+  test passed once and the architecture suite passed 15 tests.
+
 ---
 
 ## Files to Create/Modify
