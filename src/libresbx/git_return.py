@@ -289,6 +289,7 @@ def load_generation(
     identity: str,
     policy: WorkspacePolicy,
     dependencies: GitDependencies | None = None,
+    validate_seed: bool = True,
 ) -> GenerationState:
     """Load the sole active generation and validate its immutable binding."""
 
@@ -298,7 +299,7 @@ def load_generation(
         identity=identity,
         generation=None,
         dependencies=dependencies,
-        validate_seed=True,
+        validate_seed=validate_seed,
     )
     manifest = state.manifest
     expected = {
@@ -968,7 +969,9 @@ def _read_direct_sync_refs(
             or any(character not in "0123456789abcdef" for character in oid)
         ):
             raise GitSyncFailure("ref-transaction")
-        _validate_direct_sync_ref(name, prefix, limits)
+        _validate_direct_sync_ref(
+            name, prefix, limits, enforce_display_limit=False
+        )
         refs[name] = oid
     return refs
 
@@ -998,13 +1001,15 @@ def _validate_direct_sync_ref(
     name: bytes,
     prefix: RemoteTrackingPrefix,
     limits: SyncLimits,
+    *,
+    enforce_display_limit: bool = True,
 ) -> None:
     if not isinstance(name, bytes):
         raise GitSyncFailure("ref-transaction")
     namespace = os.fsencode(prefix.namespace + "/")
     if (
         not name.startswith(namespace)
-        or len(name) > limits.ref_name_bytes
+        or (enforce_display_limit and len(name) > limits.ref_name_bytes)
         or len(name) == len(namespace)
     ):
         raise GitSyncFailure("ref-transaction")

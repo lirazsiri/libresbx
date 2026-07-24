@@ -252,6 +252,30 @@ def test_generation_synchronization_uses_persisted_direct_prefix(tmp_path):
     assert _git(root, "rev-parse", f"{result.prefix.namespace}/main") == seed
 
 
+def test_generation_synchronization_accepts_long_ref_after_fetch_and_on_reuse(
+    tmp_path,
+):
+    root = _seed_repository(tmp_path)
+    state, guest = _private_state(tmp_path, root)
+    oid = _git(guest, "rev-parse", "HEAD")
+    branch = "/".join(
+        f"segment-{index:02d}-" + ("x" * 90) for index in range(11)
+    )
+    guest_ref = f"refs/heads/{branch}"
+    destination = f"{state.manifest.remote_tracking_prefix.namespace}/{branch}"
+    assert len(os.fsencode(destination)) > SyncLimits().ref_name_bytes
+    _git(guest, "update-ref", guest_ref, oid)
+
+    first = synchronize_generation(state, _transport(tmp_path, guest))
+
+    assert DirectSyncRef(os.fsencode(destination), None, oid) in first.updated
+    assert _git(root, "rev-parse", destination) == oid
+
+    second = synchronize_generation(state, _transport(tmp_path, guest))
+
+    assert not second.changed
+
+
 def test_generation_synchronization_never_performs_seed_io(tmp_path, monkeypatch):
     root = _seed_repository(tmp_path)
     state, guest = _private_state(tmp_path, root)

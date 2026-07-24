@@ -3,7 +3,6 @@
 import builtins
 import os
 import json
-import shutil
 import subprocess
 from dataclasses import replace
 from pathlib import Path
@@ -198,7 +197,9 @@ def test_direct_sync_report_is_bounded_and_counts_omitted_entries(
             for index in range(4100)
         ),
         DirectSyncRef(
-            b"refs/remotes/sbx/" + (b"x" * 1024),
+            b"refs/remotes/sbx/aaa/"
+            + (b"x" * 100 + b"/") * 10
+            + (b"x" * 100),
             None,
             "a" * 40,
         ),
@@ -212,6 +213,7 @@ def test_direct_sync_report_is_bounded_and_counts_omitted_entries(
 
     lines = capsys.readouterr().out.splitlines()
     assert len([line for line in lines if line.startswith("created ")]) == 4096
+    assert not any("refs/remotes/sbx/aaa/" in line for line in lines)
     assert lines[-1] == "5 additional ref transition(s) omitted."
 
 
@@ -485,8 +487,7 @@ def test_lifecycle_runtime_loading_never_performs_seed_io(
     assert binary.exists()
 
 
-@pytest.mark.parametrize("seed_failure", ["missing", "corrupt", "alternates"])
-def test_managed_reuse_hook_rejects_invalid_seed_snapshots(tmp_path, seed_failure):
+def test_managed_reuse_hook_repeatedly_avoids_seed_io(tmp_path, monkeypatch):
     root = tmp_path / "project"
     root.mkdir()
     subprocess.run(("git", "init", "-q", "-b", "main", str(root)), check=True)
@@ -527,19 +528,48 @@ def test_managed_reuse_hook_rejects_invalid_seed_snapshots(tmp_path, seed_failur
         HOST_CWD_LABEL: str(root),
         GENERATION_LABEL: state.manifest.generation,
     }
-    if seed_failure == "missing":
-        shutil.rmtree(state.seed_git_dir)
-    elif seed_failure == "corrupt":
-        oid = state.manifest.seed_roots[0]
-        (Path(state.seed_git_dir) / "objects" / oid[:2] / oid[2:]).unlink()
-    else:
-        alternates = Path(state.seed_git_dir) / "objects" / "info" / "alternates"
-        alternates.write_text("/untrusted/objects\n")
-
     hooks = cli._isolated_workspace_hooks(plan, policy, layout)
 
-    with pytest.raises(InfrastructureFailure, match="Sandbox reuse validation failed"):
-        hooks.validate_reuse(labels)
+    real_open = builtins.open
+    real_os_open = os.open
+    real_lstat = os.lstat
+    real_walk = os.walk
+
+    def reject_seed_path(path):
+        try:
+            value = os.fsdecode(os.fspath(path))
+        except TypeError:
+            return
+        if "seed.git" in value:
+            pytest.fail(f"reuse hook performed seed I/O: {value}")
+
+    def guarded_open(path, *args, **kwargs):
+        reject_seed_path(path)
+        return real_open(path, *args, **kwargs)
+
+    def guarded_os_open(path, *args, **kwargs):
+        reject_seed_path(path)
+        return real_os_open(path, *args, **kwargs)
+
+    def guarded_lstat(path, *args, **kwargs):
+        reject_seed_path(path)
+        return real_lstat(path, *args, **kwargs)
+
+    def guarded_walk(path, *args, **kwargs):
+        reject_seed_path(path)
+        return real_walk(path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", guarded_open)
+    monkeypatch.setattr(os, "open", guarded_os_open)
+    monkeypatch.setattr(os, "lstat", guarded_lstat)
+    monkeypatch.setattr(os, "walk", guarded_walk)
+    monkeypatch.setattr(
+        "libresbx.git_return._validate_seed_snapshot",
+        lambda *args, **kwargs: pytest.fail("reuse hook validated seed.git"),
+    )
+
+    hooks.validate_reuse(labels)
+    hooks.validate_reuse(labels)
 
 
 @pytest.mark.parametrize("status", ["Running", "Stopped"])

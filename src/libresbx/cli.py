@@ -32,6 +32,7 @@ from .git_return import (
     GuestGitTransport,
     GitWorkspaceError,
     GitSyncFailure,
+    SyncLimits,
     StateLayout,
     WorkspacePolicy,
     create_generation,
@@ -601,6 +602,7 @@ def _isolated_workspace_hooks(
                     sandbox_name=plan.sandbox_name,
                     identity=plan.identity,
                     policy=policy,
+                    validate_seed=False,
                 )
                 runtime_state.validate_runtime_labels(labels)
         except GitWorkspaceError as error:
@@ -663,10 +665,16 @@ def _report_sync(
     ]
     transitions.extend(("removed", item) for item in result.removed)
     transitions.sort(key=lambda item: (item[1].name, item[0]))
-    shown = transitions[:4096]
     rendered: list[str] = []
+    omitted = 0
+    display_limit = SyncLimits().ref_name_bytes
     try:
-        for kind, item in shown:
+        for kind, item in transitions:
+            if not isinstance(item.name, bytes):
+                raise GitSyncFailure("ref-transaction")
+            if len(item.name) > display_limit or len(rendered) >= 4096:
+                omitted += 1
+                continue
             name = encode_direct_sync_ref(item.name, result.prefix)
             if kind == "created":
                 if item.new_oid is None:
@@ -694,7 +702,6 @@ def _report_sync(
     )
     for line in rendered:
         print(line)
-    omitted = len(transitions) - len(shown)
     if omitted:
         print(f"{omitted} additional ref transition(s) omitted.")
 

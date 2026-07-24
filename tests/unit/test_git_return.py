@@ -444,10 +444,14 @@ def test_ref_enumeration_does_not_treat_display_cap_as_sync_limit(monkeypatch):
     assert len(refs) == 4100
 
 
-def test_ref_enumeration_rejects_raw_names_over_structural_limit(monkeypatch):
+def test_ref_enumeration_accepts_raw_names_over_display_limit(monkeypatch):
     import libresbx.git_return as git_return
 
-    name = b"refs/remotes/sbx/" + (b"x" * 1024)
+    name = (
+        b"refs/remotes/sbx/"
+        + (b"x" * 100 + b"/") * 10
+        + (b"x" * 100)
+    )
     monkeypatch.setattr(
         git_return,
         "_run_bounded_command_bytes",
@@ -456,10 +460,11 @@ def test_ref_enumeration_rejects_raw_names_over_structural_limit(monkeypatch):
         ),
     )
 
-    with pytest.raises(GitSyncFailure, match="ref transaction"):
-        git_return._read_direct_sync_refs(
-            "/host/source", RemoteTrackingPrefix("sbx"), SyncLimits()
-        )
+    refs = git_return._read_direct_sync_refs(
+        "/host/source", RemoteTrackingPrefix("sbx"), SyncLimits()
+    )
+
+    assert refs == {name: "a" * 40}
 
 
 def test_empty_non_git_path_selects_warned_live_policy_and_skips_absent_masks(
