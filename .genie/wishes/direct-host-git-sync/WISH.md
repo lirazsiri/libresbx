@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | DRAFT |
+| **Status** | APPROVED |
 | **Slug** | `direct-host-git-sync` |
 | **Date** | 2026-07-23 |
 | **Author** | Codex + user |
@@ -737,6 +737,25 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   keep allocation unwired until one strict schema cutover, explicitly delete
   all named old-state paths, use existing process/protocol/file limits plus
   ordinary `ENOSPC`, and remove unsupported compatibility surface.
+
+### Pre-release replacement re-review — 2026-07-24T03:15:22Z
+
+- **Context:** Plan re-review after pre-release simplification
+- **Target commit:** `0558551f6048b034eafcef82ae771b9bdc5e6adb`
+- **Baseline/main:** `baf652f7b5f1d058c9e6409c9e46955cbb15ef56`
+- **Reviewed SHA-256:** `e8b828f68e3d6bf5e7fde6aefaf43701cddcde95bdb61cd9aa457aefa3894e77`
+- **Verdict:** **SHIP**
+- **Evidence:** Exact detached commit, baseline ancestry, artifact digest,
+  wish-only diff, whitespace, structure, dependency chain, file inventory,
+  repository APIs, Git flags, and resolved Microsandbox executable passed.
+  No CRITICAL or HIGH gaps remain. The plan has no transitional manifest,
+  landing-era preservation, migration, compatibility loader, destination quota,
+  manual sync command, or compatibility-only transfer indicator.
+- **Execution clarifications:** Group 3 owns command routing and inline-help
+  deletion; Group 4 owns public README/man-page/docs-assertion updates and final
+  documentation gates. A deleted ref reports its old OID and no fabricated new
+  OID. When the 4,096-entry display cap truncates output, report a deterministic
+  omitted-entry count.
 
 ---
 
