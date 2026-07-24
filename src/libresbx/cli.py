@@ -80,22 +80,22 @@ The project directory is writable; network is allowed unless --no-net is set.
 
 """ + TOP_LEVEL_HELP + """
 Options:
-  --no-net             Block network access
-  -b, --bind PATH       Bind PATH read-write
-  -r, --ro-bind PATH    Bind or copy PATH read-only
-  -c, --cpus COUNT      Set virtual CPUs
-  -m, --memory SIZE     Set memory
-  --name SELECTOR       Reattach by sandbox name or unique name fragment
-  --new                 Always create a distinct fresh sandbox
+  --no-net                          Block network access
+  -b, --bind PATH                   Bind PATH read-write
+  -r, --ro-bind PATH                Bind or copy PATH read-only
+  -c, --cpus COUNT                  Set virtual CPUs
+  -m, --memory SIZE                 Set memory
+  --name SELECTOR                   Reattach by sandbox name or unique name fragment
+  --new                             Always create a distinct fresh sandbox
   -a, --autostop / -k, --keepalive  Stop or keep after each session
-  --disable-git-isolation    Live-mount the host Git worktree instead of isolating it
-  -g, --git-seed-mode MODE  Use fast (default) or hardened Git seed creation
-  -e, --env NAME=VALUE  Forward an environment variable
-  -t, --template SELECTOR  Apply an environment template
-  -v, --verbose         Show template preparation progress
-  -s, --save            Save options to the host-owned project config
-  -d, --dry-run         Preview without acquiring resources
-  -h, --help            Show this help
+  --disable-git-isolation           Live-mount the host Git worktree instead of isolating it
+  -g, --git-seed-mode MODE          Use fast (default) or hardened Git seed creation
+  -e, --env NAME=VALUE              Forward an environment variable
+  -t, --template SELECTOR           Apply an environment template
+  -v, --verbose                     Show template preparation progress
+  -s, --save                        Save options to the host-owned project config
+  -d, --dry-run                     Preview without acquiring resources
+  -h, --help                        Show this help
 
 Examples:
   sbx codex                       Shortcut for: sbx run codex

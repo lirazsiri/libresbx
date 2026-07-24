@@ -106,6 +106,12 @@ class TestUsage:
         assert "sbx help COMMAND" in r.stdout
         assert "See 'man sbx' or README.md" in r.stdout
         assert len(r.stdout.splitlines()) <= 50
+        option_lines = [
+            line
+            for line in r.stdout.splitlines()
+            if line.startswith("  -") and "  " in line[2:]
+        ]
+        assert all(line[34:36] == "  " and not line[36].isspace() for line in option_lines)
 
     def test_help_short_flag(self, sandbox_bin):
         r = run_sandbox(["-h"])
