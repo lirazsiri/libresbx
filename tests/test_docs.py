@@ -234,6 +234,10 @@ def test_public_docs_explain_the_isolated_git_user_contract():
     readme = " ".join(raw_readme.split())
     manual = " ".join(raw_manual.replace("\\-", "-").split())
 
+    assert "Git seed only for creating an isolated workspace" in readme
+    assert "Direct synchronization never reads the seed" in readme
+    assert "Git seed for returning commits" not in readme
+
     for document in (readme, manual):
         for phrase in (
             "own writable snapshot",

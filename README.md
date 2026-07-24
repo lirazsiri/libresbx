@@ -57,14 +57,15 @@ isolated copy. `--no-git-isolation` instead live-mounts the host
 Git worktree, so guest changes directly affect the host. Non-Git directories
 also use a live host mount. Network access is allowed unless `--no-net` is set.
 
-LibreSBX keeps a host-side Git seed for returning commits from an isolated
-workspace. The default `--git-seed-mode fast` uses Git's local clone
-optimization, sharing immutable object files with the source repository when
-the filesystem supports hard links. `--git-seed-mode hardened` copies the
-reachable object graph into a fully independent seed. The hardened mode uses
-more creation time and disk space, but source-side in-place object corruption
-cannot affect it. Seed mode is saved by `--save` and is part of sandbox
-identity.
+LibreSBX keeps a host-side Git seed only for creating an isolated workspace.
+Direct synchronization never reads the seed; it fetches guest branches directly
+into sandbox-owned remote-tracking refs in the host repository. The default
+`--git-seed-mode fast` uses Git's local clone optimization, sharing immutable
+object files with the source repository when the filesystem supports hard
+links. `--git-seed-mode hardened` copies the reachable object graph into a fully
+independent seed. The hardened mode uses more creation time and disk space, but
+source-side in-place object corruption cannot affect it. Seed mode is saved by
+`--save` and is part of sandbox identity.
 
 After managed workloads, LibreSBX automatically mirrors guest branches into
 remote-tracking refs in the host repository. The host checkout and local
