@@ -508,8 +508,8 @@ def test_empty_non_git_path_selects_warned_live_policy_and_skips_absent_masks(
     assert policy.guest_root == f"/sandboxed/{tmp_path.name}"
     assert policy.guest_cwd == f"/sandboxed/{tmp_path.name}"
     assert policy.warning == (
-        "Warning: not a Git worktree; "
-        "the sandbox can modify this directory."
+        "Warning: This is a live-mounted host directory; "
+        "the sandbox can modify it."
     )
     assert policy.live_mask_error is None
     assert policy.masks == ()

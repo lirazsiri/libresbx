@@ -157,8 +157,8 @@ class WorkspacePolicy:
             "Warning: Git isolation is disabled; "
             "the sandbox can modify this repository."
             if self.mode is WorkspaceMode.LIVE_GIT
-            else "Warning: not a Git worktree; "
-            "the sandbox can modify this directory."
+            else "Warning: This is a live-mounted host directory; "
+            "the sandbox can modify it."
         )
 
 

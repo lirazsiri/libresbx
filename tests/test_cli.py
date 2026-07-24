@@ -369,8 +369,8 @@ class TestUsage:
             )
         else:
             assert captured.err == (
-                "# Warning: not a Git worktree; "
-                "the sandbox can modify this directory.\n"
+                "# Warning: This is a live-mounted host directory; "
+                "the sandbox can modify it.\n"
             )
 
     def test_non_git_warning_is_concise_flushed_and_precedes_execution(
@@ -380,8 +380,8 @@ class TestUsage:
         _microsandbox(home)
         monkeypatch.chdir(tmp_path)
         warning = (
-            "# Warning: not a Git worktree; "
-            "the sandbox can modify this directory.\n"
+            "# Warning: This is a live-mounted host directory; "
+            "the sandbox can modify it.\n"
         )
 
         class RecordingStderr:
@@ -683,6 +683,54 @@ class TestUsage:
         output = capsys.readouterr().out
 
         assert output.rstrip().endswith(f"{command} argument")
+
+    def test_directory_operand_opens_preferred_available_shell(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        home = tmp_path / "home"
+        _microsandbox(home)
+        monkeypatch.chdir(tmp_path)
+
+        assert main(
+            ["--dry-run", str(project)],
+            environment={"HOME": str(home), "SHELL": "/opt/bin/fish"},
+        ) == 0
+        rendered = capsys.readouterr().out
+        execute = rendered.split("# execute\n", 1)[1]
+
+        assert f"--workdir /sandboxed/{project.name}" in execute
+        assert "libresbx-shell" in execute
+        assert "/opt/bin/fish /bin/bash /bin/sh" in execute
+
+    def test_directory_operand_uses_associated_template_entrypoint(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        home = tmp_path / "home"
+        xdg = tmp_path / "xdg"
+        _microsandbox(home)
+        template = _default_template(
+            project,
+            home,
+            xdg,
+            'ENTRYPOINT ["project-tool", "--interactive"]\n',
+            project_level=True,
+        )
+        monkeypatch.chdir(tmp_path)
+
+        assert main(
+            ["--dry-run", str(project)],
+            environment={"HOME": str(home), "XDG_CONFIG_HOME": str(xdg)},
+        ) == 0
+        rendered = capsys.readouterr().out
+        execute = rendered.split("# execute\n", 1)[1]
+
+        assert f"# resolved-file {template}" in rendered
+        assert execute.rstrip().endswith("project-tool --interactive")
+        assert "libresbx-shell" not in execute
 
     @pytest.mark.parametrize(
         ("stdin_tty", "stdout_tty", "mode"),

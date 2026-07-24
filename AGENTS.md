@@ -6,6 +6,10 @@ Keep implementations close to the feature the user actually requested. Prefer
 the simplest conventional design that satisfies the stated threat model and
 user experience.
 
+At handoff, all completed repository changes must either be committed or the
+final response must state clearly that they remain uncommitted. Never leave the
+Git state implicit.
+
 Before introducing a new subsystem, protocol, artifact format, package builder,
 trust database, daemon, or recovery framework, stop and check whether an
 off-the-shelf component or a smaller design already solves the requirement. Do

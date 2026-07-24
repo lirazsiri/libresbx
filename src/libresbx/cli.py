@@ -869,6 +869,17 @@ def main(
             return 0
 
         cwd = route.workspace or os.getcwd()
+        directory_shell = False
+        if route.workspace is None and len(command) == 1:
+            directory_route = resolve_workspace(
+                ManagedRequest((), workspace=command[0]),
+                outer_cwd=cwd,
+                optional=True,
+            )
+            if directory_route.workspace is not None:
+                cwd = directory_route.workspace
+                command = ()
+                directory_shell = True
         try:
             store = ConfigStore(
                 cwd,
@@ -913,7 +924,7 @@ def main(
             print(f"Wrote {path}")
             return 0
 
-        if not command and options.template is None:
+        if not command and options.template is None and not directory_shell:
             raise InfrastructureFailure(
                 "Usage: libresbx (or sbx) [--help] [--no-net] "
                 "<command> [args]"
@@ -932,6 +943,10 @@ def main(
             home=runtime_environment.get("HOME"),
             xdg_config_home=_host_config_home(runtime_environment),
         )
+        if directory_shell and not resolved_command:
+            resolved_command = _interactive_shell_command(
+                runtime_environment.get("SHELL")
+            )
         return _run_microsandbox(
             cwd,
             resolved_command,
@@ -1032,8 +1047,11 @@ def _resolve_execution(
             return template, image_override, template.entrypoint, agent
         return template, image_override, (), agent
 
-    token, *rest = command
-    if "/" not in token and home is not None:
+    if command:
+        token, *rest = command
+    else:
+        token, rest = "", []
+    if token and "/" not in token and home is not None:
         found = _lookup_named_template(
             token, store=store, cwd=cwd, home=home, xdg_config_home=xdg_config_home
         )
@@ -1068,9 +1086,30 @@ def _resolve_execution(
             default_template = resolve_template(
                 default_selector, cwd=cwd, home=home, xdg_config_home=xdg_config_home
             )
-            return default_template, None, command, None
+            resolved = default_template.entrypoint or command
+            return default_template, None, resolved, None
 
     return None, None, command, None
+
+
+def _interactive_shell_command(host_shell: str | None) -> tuple[str, ...]:
+    """Select the familiar host shell when the guest image provides it."""
+
+    candidates = tuple(
+        dict.fromkeys(
+            shell for shell in (host_shell, "/bin/bash", "/bin/sh") if shell
+        )
+    )
+    return (
+        "/bin/sh",
+        "-c",
+        'for shell do '
+        'if command -v "$shell" >/dev/null 2>&1; then exec "$shell"; fi; '
+        "done; "
+        'echo "libresbx: no usable shell found" >&2; exit 127',
+        "libresbx-shell",
+        *candidates,
+    )
 
 
 if __name__ == "__main__":

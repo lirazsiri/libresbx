@@ -105,7 +105,17 @@ LibreSBX treats the whole line as a workload to run. For example:
 sbx python3 script.py     = sbx run -- python3 script.py
 sbx codex                 = sbx run codex
 sbx claude                = sbx run claude
+sbx ./project             = open a shell with ./project as the workspace
 .fi
+.PP
+A sole directory operand selects that directory as the workspace. Its
+associated template entrypoint is used when configured. Otherwise LibreSBX
+opens
+.B $SHELL
+when the guest provides it, then tries
+.B /bin/bash
+and
+.BR /bin/sh .
 .PP
 .B codex
 and
@@ -682,6 +692,7 @@ sbx \--template codex /bin/bash   # Open a shell in the Codex template
 sbx claude
 
 # Run ordinary commands
+sbx ./project
 sbx python3 script.py
 sbx \--no\-net npm test
 sbx \--bind /data/output \--ro\-bind /data/reference make

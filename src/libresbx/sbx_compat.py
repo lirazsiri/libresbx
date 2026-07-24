@@ -284,13 +284,17 @@ def classify(
     )
 
 
-def resolve_workspace(request: ManagedRequest, *, outer_cwd: str) -> ManagedRequest:
+def resolve_workspace(
+    request: ManagedRequest, *, outer_cwd: str, optional: bool = False
+) -> ManagedRequest:
     """Validate and resolve the classifier's lexical workspace candidate."""
 
     if request.workspace is None:
         return request
     resolved = os.path.realpath(os.path.join(outer_cwd, request.workspace))
     if not os.path.isdir(resolved):
+        if optional:
+            return ManagedRequest(request.argv)
         raise CompatibilityError(
             f"run workspace must resolve to an existing directory: {request.workspace}"
         )

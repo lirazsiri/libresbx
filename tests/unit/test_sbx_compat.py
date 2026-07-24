@@ -75,6 +75,23 @@ def test_workspace_must_be_an_existing_directory(tmp_path, path_kind):
         resolve_workspace(request, outer_cwd=str(tmp_path))
 
 
+def test_optional_workspace_resolution_distinguishes_commands_from_directories(
+    tmp_path,
+):
+    project = tmp_path / "project"
+    project.mkdir()
+
+    directory = resolve_workspace(
+        ManagedRequest((), "project"), outer_cwd=str(tmp_path), optional=True
+    )
+    command = resolve_workspace(
+        ManagedRequest((), "python3"), outer_cwd=str(tmp_path), optional=True
+    )
+
+    assert directory.workspace == str(project)
+    assert command.workspace is None
+
+
 @pytest.mark.parametrize(
     "argv",
     [

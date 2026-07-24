@@ -766,8 +766,8 @@ def test_real_live_masks_block_writes_without_host_mutation(
     [
         (
             False,
-            "# Warning: not a Git worktree; "
-            "the sandbox can modify this directory.\n",
+            "# Warning: This is a live-mounted host directory; "
+            "the sandbox can modify it.\n",
         ),
         (
             True,

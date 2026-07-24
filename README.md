@@ -42,6 +42,7 @@ well.
 sbx codex                          # run the built-in Codex template's default entrypoint
 sbx --template codex /bin/bash     # open a shell in that template instead
 sbx claude                         # shorthand for: sbx run claude
+sbx ./project                      # open a shell with ./project as the workspace
 sbx python3 script.py              # run an ordinary command
 sbx --no-net npm test              # run without network access
 sbx --dry-run command arg          # preview without starting anything
@@ -51,6 +52,11 @@ sbx --cpus 4 --memory 8G --save    # make these options sticky for this project
 `--save` updates the current project's configuration and exits without starting
 a sandbox. Later commands in that project reuse the saved options; explicit
 command-line options still take precedence.
+
+A sole directory operand selects that directory as the workspace. Its
+associated template entrypoint is used when configured; otherwise LibreSBX
+opens `$SHELL` when the guest provides it, falling back to `/bin/bash` and then
+`/bin/sh`.
 
 The guest workspace is writable. For a supported Git worktree it is an
 isolated copy. `--disable-git-isolation` instead live-mounts the host
