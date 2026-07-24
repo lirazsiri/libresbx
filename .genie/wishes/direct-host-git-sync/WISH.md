@@ -825,6 +825,23 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   removes per-ref process amplification without adding a second ref parser or
   changing the requested UX.
 
+### Group 3 final execution review
+
+- **Target commit:** `25ea3ad1013a8063acd56c117e32e52b233348d9`
+- **Integrated baseline:** `5438557b4ad607e943978da7e0ae99af4b6e54ff`
+- **Verdict:** **SHIP** after three fix loops
+- **Evidence:** Independent execution and quality reviews found no severity
+  gaps. The integrated cutover provides strict schema-v2 prefix persistence,
+  automatic lifecycle synchronization, seed-free reuse/sync, one direct atomic
+  fetch, bounded byte-safe transition reporting, truthful category-preserving
+  lifecycle recovery, and deletion of landing, old-layout, and manual-sync
+  paths. Integrated Group 3 validation passed 386 tests.
+- **Fix-loop disposition:** Reviews removed recurring seed I/O, post-transaction
+  report failures, per-ref process amplification, guest-spoofable diagnostics,
+  masked restoration failures, false provider-preservation claims, and
+  overlong-ref display coupling. The approved execution amendment uses bounded
+  trusted-host ref enumeration instead of per-ref validation subprocesses.
+
 ---
 
 ## Files to Create/Modify
