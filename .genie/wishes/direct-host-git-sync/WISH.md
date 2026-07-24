@@ -876,7 +876,7 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   staging, promotion, compatibility, or manual-sync paths.
 - **Cleanup disposition:** One reviewer found dormant landing-era residue:
   two orphaned validators, an unused limit field, an unused push-race fixture,
-  and a stale test name. The remediation removed 102 net lines, added exact AST
+  and a stale test name. The remediation removed 70 net lines, added exact AST
   architecture guards, and passed targeted independent re-review.
 - **Final exact-tree validation:** Focused Git-return/architecture tests:
   106 passed; real Microsandbox: 6 passed, zero skipped; complete suite:
