@@ -81,27 +81,27 @@ The project directory is writable; network is allowed unless --no-net is set.
 """ + TOP_LEVEL_HELP + """
 Options:
   --no-net             Block network access
-  --bind PATH           Bind PATH read-write
-  --ro-bind PATH        Bind or copy PATH read-only
-  --cpus COUNT          Set virtual CPUs
-  --memory SIZE         Set memory
+  -b, --bind PATH       Bind PATH read-write
+  -r, --ro-bind PATH    Bind or copy PATH read-only
+  -c, --cpus COUNT      Set virtual CPUs
+  -m, --memory SIZE     Set memory
   --name SELECTOR       Reattach by sandbox name or unique name fragment
   --new                 Always create a distinct fresh sandbox
-  --autostop / --keepalive  Stop or keep the Microsandbox after each session
-  --no-git-isolation    Live-mount the host Git worktree instead of isolating it
-  --git-seed-mode MODE  Use fast (default) or hardened Git seed creation
-  --env NAME=VALUE      Forward an environment variable
-  --template SELECTOR   Apply an environment template
+  -a, --autostop / -k, --keepalive  Stop or keep after each session
+  --disable-git-isolation    Live-mount the host Git worktree instead of isolating it
+  -g, --git-seed-mode MODE  Use fast (default) or hardened Git seed creation
+  -e, --env NAME=VALUE  Forward an environment variable
+  -t, --template SELECTOR  Apply an environment template
   -v, --verbose         Show template preparation progress
-  --save                Save options to the host-owned project config
-  --dry-run             Preview without acquiring resources
+  -s, --save            Save options to the host-owned project config
+  -d, --dry-run         Preview without acquiring resources
   -h, --help            Show this help
 
 Examples:
   sbx codex                       Shortcut for: sbx run codex
   sbx run codex ./project -- --continue
   sbx exec -it NAME sh
-Global configuration: ~/.config/libresbx/config
+Lifecycle: CLI > project config > global config > default keepalive; global file ~/.config/libresbx/config.
 See 'man sbx' or README.md for configuration file formats.
 """
 
@@ -159,7 +159,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
     git_seed_mode: str | None = None
     rest = list(argv)
 
-    while rest and (rest[0].startswith("--") or rest[0] in {"-h", "-v"}):
+    while rest and rest[0].startswith("-"):
         argument = rest.pop(0)
         if argument in ("--help", "-h"):
             raise _HelpRequested
@@ -169,7 +169,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             net = False
         elif argument.startswith("--bind="):
             binds.append(argument.split("=", 1)[1])
-        elif argument == "--bind":
+        elif argument in ("--bind", "-b"):
             if not rest:
                 raise InfrastructureFailure(
                     "--bind requires a PATH argument",
@@ -178,30 +178,30 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             binds.append(rest.pop(0))
         elif argument.startswith("--ro-bind="):
             ro_binds.append(argument.split("=", 1)[1])
-        elif argument == "--ro-bind":
+        elif argument in ("--ro-bind", "-r"):
             if not rest:
                 raise InfrastructureFailure(
                     "--ro-bind requires a PATH argument",
                     stream=OutputStream.STDERR,
                 )
             ro_binds.append(rest.pop(0))
-        elif argument == "--save":
+        elif argument in ("--save", "-s"):
             save = True
-        elif argument == "--dry-run":
+        elif argument in ("--dry-run", "-d"):
             dry_run = True
-        elif argument == "--no-git-isolation":
+        elif argument == "--disable-git-isolation":
             no_git_isolation = True
         elif argument.startswith("--git-seed-mode="):
             git_seed_mode = _git_seed_mode(argument.split("=", 1)[1])
-        elif argument == "--git-seed-mode":
+        elif argument in ("--git-seed-mode", "-g"):
             if not rest:
                 raise InfrastructureFailure(
                     "--git-seed-mode requires fast or hardened"
                 )
             git_seed_mode = _git_seed_mode(rest.pop(0))
-        elif argument == "--autostop":
+        elif argument in ("--autostop", "-a"):
             autostop = True
-        elif argument == "--keepalive":
+        elif argument in ("--keepalive", "-k"):
             autostop = False
         elif argument == "--new":
             new = True
@@ -215,25 +215,25 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             name = rest.pop(0)
         elif argument.startswith("--cpus="):
             cpus = argument.split("=", 1)[1]
-        elif argument == "--cpus":
+        elif argument in ("--cpus", "-c"):
             if not rest:
                 raise InfrastructureFailure("--cpus requires a COUNT argument")
             cpus = rest.pop(0)
         elif argument.startswith("--memory="):
             memory = argument.split("=", 1)[1]
-        elif argument == "--memory":
+        elif argument in ("--memory", "-m"):
             if not rest:
                 raise InfrastructureFailure("--memory requires a SIZE argument")
             memory = rest.pop(0)
         elif argument.startswith("--env="):
             environment.append(_environment_assignment(argument.split("=", 1)[1]))
-        elif argument == "--env":
+        elif argument in ("--env", "-e"):
             if not rest:
                 raise InfrastructureFailure("--env requires a NAME=VALUE argument")
             environment.append(_environment_assignment(rest.pop(0)))
         elif argument.startswith("--template="):
             template = validate_template_selector_text(argument.split("=", 1)[1])
-        elif argument == "--template":
+        elif argument in ("--template", "-t"):
             if not rest:
                 raise InfrastructureFailure("--template requires a SELECTOR argument")
             template = validate_template_selector_text(rest.pop(0))
@@ -290,7 +290,9 @@ def _microsandbox_network(
 def _microsandbox_autostop(
     options: ParsedOptions, document: ConfigDocument
 ) -> bool:
-    return document.autostop if options.autostop is None else options.autostop
+    if options.autostop is not None:
+        return options.autostop
+    return document.autostop if document.autostop is not None else False
 
 
 def _configured_git_seed_mode(
@@ -583,7 +585,7 @@ def _isolated_workspace_hooks(
         except GitWorkspaceError as error:
             raise InfrastructureFailure(
                 f"Isolated Git copy validation failed: {error}. "
-                "Use --no-git-isolation only after reviewing the risk.",
+                "Use --disable-git-isolation only after reviewing the risk.",
                 stream=OutputStream.STDERR,
             ) from error
 
@@ -886,13 +888,7 @@ def main(
                 )
             if options.no_git_isolation:
                 raise InfrastructureFailure(
-                    "--no-git-isolation is invocation-only and cannot be combined "
-                    "with --save.",
-                    stream=OutputStream.STDERR,
-                )
-            if options.autostop is False:
-                raise InfrastructureFailure(
-                    "--keepalive is invocation-only and cannot be combined "
+                    "--disable-git-isolation is invocation-only and cannot be combined "
                     "with --save.",
                     stream=OutputStream.STDERR,
                 )
@@ -1039,6 +1035,20 @@ def _resolve_execution(
         if found is not None:
             agent = token if token in BUILTIN_TEMPLATE_ENTRYPOINTS else None
             if found.entrypoint is not None:
+                if found.path is None and agent is not None:
+                    permissive = {
+                        "codex": {
+                            "--yolo",
+                            "--dangerously-bypass-approvals-and-sandbox",
+                        },
+                        "claude": {"--dangerously-skip-permissions"},
+                    }[agent]
+                    separator = rest.index("--") if "--" in rest else len(rest)
+                    rest = [
+                        argument
+                        for index, argument in enumerate(rest)
+                        if index >= separator or argument not in permissive
+                    ]
                 return found, None, (*found.entrypoint, *rest), agent
             return found, None, tuple(rest), agent
 

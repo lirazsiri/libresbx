@@ -244,7 +244,7 @@ def test_public_docs_explain_the_isolated_git_user_contract():
             "modify the host checkout",
             "Review returned commits",
             "untracked and ignored files",
-            "--no-git-isolation",
+            "--disable-git-isolation",
             "live-mount",
             "automatically" if document is readme else "after managed",
             "remote-tracking refs",
@@ -302,8 +302,23 @@ def test_template_option_and_directive_do_not_drift_between_public_surfaces():
     assert "--template SELECTOR" in HELP_TEXT
     assert "--template NAME" in readme
     assert "template NAME" in readme
-    assert '.BI \\--template " SELECTOR"' in manual
+    assert '.BI "\\-t, \\--template " "SELECTOR"' in manual
     assert '.BI template " SELECTOR"' in manual
+
+
+def test_lifecycle_precedence_is_explicit_on_every_public_surface():
+    root = Path(__file__).parents[1]
+    surfaces = (
+        " ".join(HELP_TEXT.split()),
+        " ".join((root / "README.md").read_text().split()),
+        " ".join((root / "sbx.1").read_text().split()),
+    )
+
+    for surface in surfaces:
+        assert "project" in surface
+        assert "global" in surface
+        assert "default" in surface
+        assert "keepalive" in surface
 
 
 def test_template_discovery_and_quick_start_stay_aligned_on_public_surfaces():

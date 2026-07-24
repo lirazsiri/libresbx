@@ -35,7 +35,7 @@ error, not as an adversarial sandbox boundary. Do not add scans, policy engines,
 or other security machinery to defend against trusted host state.
 
 Explicit writable exposure changes the boundary for the exposed path. For
-example, `--no-git-isolation` and writable host binds intentionally let the
+example, `--disable-git-isolation` and writable host binds intentionally let the
 guest modify host state. Treat that as a user-authorized capability, keep it
 explicit, and do not silently enable or broaden it.
 

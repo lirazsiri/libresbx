@@ -31,6 +31,20 @@ def test_managed_normalization(argv, expected):
     assert classify(argv) == expected
 
 
+@pytest.mark.parametrize(
+    "option",
+    ["-a", "-b", "-c", "-d", "-e", "-g", "-k", "-m", "-r", "-s", "-t", "-v"],
+)
+def test_unambiguous_short_global_options_route_to_managed_parser(option):
+    assert classify([option, "value"]) == ManagedRequest((option, "value"))
+
+
+def test_run_short_cpu_alias_is_normalized():
+    assert classify(["run", "-c", "2", "codex"]) == ManagedRequest(
+        ("--cpus", "2", "run", "codex")
+    )
+
+
 @pytest.mark.parametrize("token", ["project", "README.md", "prompt"])
 def test_bare_relative_agent_arguments_never_become_workspaces(token):
     assert classify(["run", "codex", token]) == ManagedRequest(("run", "codex", token))
@@ -282,9 +296,9 @@ def test_known_docker_commands_are_actionably_unsupported(command):
     ("argv", "message"),
     [
         (
-            ["run", "--detach", "codex"],
-            "Docker run option or operand '--detach' is outside LibreSBX's "
-            "translation-only boundary; supported syntax: sbx run [--cpus N] "
+                ["run", "--detach", "codex"],
+                "Docker run option or operand '--detach' is outside LibreSBX's "
+                "translation-only boundary; supported syntax: sbx run [-c N|--cpus N] "
             "[-m SIZE|--memory SIZE] claude|codex [WORKSPACE] [-- ARGS...] or "
             "sbx run [OPTIONS] -- COMMAND [ARG...]. This form is deferred; use "
             "the Microsandbox CLI directly if it provides the needed primitive.",

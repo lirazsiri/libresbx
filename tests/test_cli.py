@@ -100,6 +100,8 @@ class TestUsage:
         assert "--template SELECTOR" in r.stdout
         assert "--autostop" in r.stdout
         assert "--keepalive" in r.stdout
+        assert "--disable-git-isolation" in r.stdout
+        assert "CLI > project config > global config > default keepalive" in r.stdout
         assert "Commands:" in r.stdout
         assert "sbx help COMMAND" in r.stdout
         assert "See 'man sbx' or README.md" in r.stdout
@@ -114,6 +116,14 @@ class TestUsage:
         r = run_sandbox(["--bogus"])
         assert r.returncode == 1
         assert "Unknown option" in r.stdout or "Unknown option" in r.stderr
+
+    @pytest.mark.parametrize("option", ["-n", "--no-git-isolation"])
+    def test_ambiguous_or_removed_git_short_flag_is_rejected(
+        self, sandbox_bin, option
+    ):
+        r = run_sandbox([option, "true"])
+        assert r.returncode == 1
+        assert f"Unknown option: {option}" in (r.stdout + r.stderr)
 
     def test_net_flag_is_not_part_of_the_interface(self, sandbox_bin):
         r = run_sandbox(["--net", "true"])
@@ -141,6 +151,45 @@ class TestUsage:
         assert options.verbose is True
         assert options.environment == (("MODE", "test"),)
         assert command == ("command", "argument with spaces")
+
+    def test_unambiguous_short_options_match_long_options(self):
+        options, command = parse_args(
+            [
+                "-b",
+                "/writable",
+                "-r",
+                "/readonly",
+                "-c",
+                "3",
+                "-m",
+                "4G",
+                "-a",
+                "-k",
+                "-g",
+                "hardened",
+                "-e",
+                "MODE=test",
+                "-t",
+                "codex",
+                "-s",
+                "-d",
+                "-v",
+                "true",
+            ]
+        )
+
+        assert options.binds == ("/writable",)
+        assert options.ro_binds == ("/readonly",)
+        assert options.cpus == "3"
+        assert options.memory == "4G"
+        assert options.autostop is False
+        assert options.git_seed_mode == "hardened"
+        assert options.environment == (("MODE", "test"),)
+        assert options.template == "codex"
+        assert options.save is True
+        assert options.dry_run is True
+        assert options.verbose is True
+        assert command == ("true",)
 
     def test_template_accepts_separate_and_equals_forms(self):
         separate, command = parse_args(
@@ -210,13 +259,13 @@ class TestUsage:
         with pytest.raises(InfrastructureFailure, match="requires a SELECTOR"):
             parse_args(["--template"])
 
-    def test_no_git_isolation_is_invocation_only_and_cannot_be_saved(
+    def test_disable_git_isolation_is_invocation_only_and_cannot_be_saved(
         self, tmp_path, monkeypatch, capsys
     ):
         monkeypatch.chdir(tmp_path)
 
         result = main(
-            ["--no-git-isolation", "--save"],
+            ["--disable-git-isolation", "--save"],
             environment={"HOME": str(tmp_path)},
         )
 
@@ -429,6 +478,7 @@ class TestUsage:
             [
                 "--dry-run",
                 "codex",
+                "--yolo",
                 "--model",
                 "gpt-5",
             ],
@@ -443,7 +493,46 @@ class TestUsage:
         assert f"# resolved-file {template}" in rendered
         execute = rendered.split("# execute\n", 1)[1]
         assert "--dangerously-bypass-hook-trust" in execute
+        assert "--yolo" in execute
         assert "--model gpt-5" in execute
+
+    @pytest.mark.parametrize(
+        ("agent", "supplied", "injected"),
+        (
+            (
+                "codex",
+                "--yolo",
+                "--dangerously-bypass-approvals-and-sandbox",
+            ),
+            (
+                "codex",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "--dangerously-bypass-approvals-and-sandbox",
+            ),
+            (
+                "claude",
+                "--dangerously-skip-permissions",
+                "--dangerously-skip-permissions",
+            ),
+        ),
+    )
+    def test_builtin_agent_permissive_flags_are_not_duplicated(
+        self, tmp_path, monkeypatch, capsys, agent, supplied, injected
+    ):
+        home = tmp_path / "home"
+        _microsandbox(home)
+        monkeypatch.chdir(tmp_path)
+
+        assert main(
+            ["--dry-run", agent, supplied, "--model", "test"],
+            environment={"HOME": str(home)},
+        ) == 0
+        execute = capsys.readouterr().out.split("# execute\n", 1)[1]
+
+        if supplied == "--yolo":
+            assert supplied not in execute
+        assert execute.count(injected) == 1
+        assert "--model test" in execute
 
     def test_template_environment_precedence_reaches_kvm_exec(
         self, tmp_path, monkeypatch
@@ -733,14 +822,19 @@ class TestUsage:
         ) == 0
         assert Path(store.path).read_text() == "git-seed-mode hardened\n"
 
-    def test_keepalive_cannot_be_saved(self, tmp_path, monkeypatch, capsys):
+    def test_keepalive_save_writes_project_override(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
+        home = tmp_path / "home"
+        store = ConfigStore(str(tmp_path), home=str(home))
+        Path(store.global_path).parent.mkdir(parents=True)
+        Path(store.global_path).write_text("autostop\n")
 
         assert main(
             ["--keepalive", "--save"],
-            environment={"HOME": str(tmp_path / "home")},
-        ) == 1
-        assert "--keepalive is invocation-only" in capsys.readouterr().err
+            environment={"HOME": str(home)},
+        ) == 0
+        assert Path(store.path).read_text() == "keepalive\n"
+        assert store.load().autostop is False
 
     def test_kvm_config_resources_apply_without_mounting_config_in_dry_run(
         self, tmp_path, monkeypatch, capsys

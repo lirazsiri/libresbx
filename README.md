@@ -53,7 +53,7 @@ a sandbox. Later commands in that project reuse the saved options; explicit
 command-line options still take precedence.
 
 The guest workspace is writable. For a supported Git worktree it is an
-isolated copy. `--no-git-isolation` instead live-mounts the host
+isolated copy. `--disable-git-isolation` instead live-mounts the host
 Git worktree, so guest changes directly affect the host. Non-Git directories
 also use a live host mount. Network access is allowed unless `--no-net` is set.
 
@@ -75,19 +75,20 @@ Useful options:
 
 | Option | Purpose |
 |---|---|
-| `--bind PATH` | Add another writable host path |
-| `--ro-bind PATH` | Add a read-only bind or private microVM copy |
-| `--cpus COUNT` | Set virtual CPUs |
-| `--memory SIZE` | Set memory, such as `4G` |
-| `--autostop` / `--keepalive` | Stop the reusable microVM after the session, or leave it running |
-| `--env NAME=VALUE` | Set an environment value |
-| `--template NAME` | Prepare the sandbox with a template |
-| `--no-git-isolation` | Live-mount the host Git worktree instead of creating an isolated copy |
-| `--git-seed-mode MODE` | Use `fast` (default) or `hardened` Git seed creation |
+| `-b`, `--bind PATH` | Add another writable host path |
+| `-r`, `--ro-bind PATH` | Add a read-only bind or private microVM copy |
+| `-c`, `--cpus COUNT` | Set virtual CPUs |
+| `-m`, `--memory SIZE` | Set memory, such as `4G` |
+| `-a`, `--autostop` / `-k`, `--keepalive` | Stop the reusable microVM after the session, or leave it running |
+| `-e`, `--env NAME=VALUE` | Set an environment value |
+| `-t`, `--template NAME` | Prepare the sandbox with a template |
+| `--disable-git-isolation` | Live-mount the host Git worktree instead of creating an isolated copy |
+| `-g`, `--git-seed-mode MODE` | Use `fast` (default) or `hardened` Git seed creation |
 | `--name SELECTOR` | Reconnect to a particular existing sandbox |
 | `--new` | Create a distinct fresh sandbox |
-| `--save` | Save the supplied options for this project |
-| `--verbose` | Show template preparation commands |
+| `-s`, `--save` | Save the supplied options for this project |
+| `-d`, `--dry-run` | Preview without acquiring resources |
+| `-v`, `--verbose` | Show template preparation commands |
 
 Run `sbx --help`, `sbx help COMMAND`, or `man sbx` for the full command
 reference.
@@ -127,7 +128,7 @@ The selector matches a sandbox name or name fragment. A globally unique match
 works from any directory. If the fragment has several global matches, exactly
 one match belonging to the current launch directory disambiguates it;
 otherwise LibreSBX reports the matching names and asks for a more specific
-selector. The selected sandbox must match whether `--no-git-isolation` was
+selector. The selected sandbox must match whether `--disable-git-isolation` was
 requested, so live host access is never enabled implicitly.
 
 Pass `--new` when you intentionally want another fresh sandbox, even if the
@@ -135,7 +136,7 @@ launch directory already has one:
 
 ```bash
 sbx --new codex
-sbx run --new --no-git-isolation codex
+sbx run --new --disable-git-isolation codex
 ```
 
 `--name` and `--new` are mutually exclusive invocation options and cannot be
@@ -146,11 +147,10 @@ created sandbox. Reconnecting preserves the selected sandbox's existing
 configuration and private state.
 
 `--autostop` and `--keepalive` are opposite controls for one lifecycle policy.
-By default, a reusable sandbox keeps running after the command exits. Pass
-`--autostop`, or save `autostop`, to stop it after each command without removing
-its state. Pass `--keepalive` to leave it running for that invocation; this
-overrides `autostop` from either configuration file without changing the saved
-setting.
+The effective value is selected in this order: command line, project
+configuration, global configuration, then the default (`keepalive`). Save
+`autostop` to stop a sandbox after each command, or save `keepalive` in a
+project to override a global `autostop`.
 
 ## Isolated Git workspace
 
@@ -194,7 +194,7 @@ sbx rm SELECTOR
 ```
 
 If LibreSBX cannot isolate a repository, it refuses to launch and explains why.
-Use `--no-git-isolation` only when you accept direct host writes: it live-mounts
+Use `--disable-git-isolation` only when you accept direct host writes: it live-mounts
 the host worktree, so sandbox changes affect it immediately. The option applies
 to one invocation and cannot be saved. Non-Git directories are also live
 mounted. In either live mode, treat the whole workspace as writable; any
@@ -242,16 +242,15 @@ Available settings:
 | `cpus COUNT` | Set virtual CPUs |
 | `memory SIZE` | Set memory |
 | `autostop` | Stop the reusable KVM sandbox after each session |
+| `keepalive` | Keep it running after each session |
 | `env NAME=VALUE` | Set an environment value |
 | `template NAME` | Select a template from the next section |
 | `git-seed-mode MODE` | Use `fast` (default) or `hardened` Git seed creation |
 
-Project settings saved with `--save` override global settings. Command-line
-options override both. Between configuration files, `autostop` is intentionally
-one-way: if enabled in the global file, a project cannot disable it. For one
-invocation, `--keepalive` overrides configured `autostop` without changing the
-saved setting. `sbx --autostop --save` always writes the project configuration,
-never the global file.
+Command-line settings override project settings, which override global
+settings; when none specifies lifecycle behavior, the default is `keepalive`.
+Both `sbx --autostop --save` and `sbx --keepalive --save` write the project
+configuration, never the global file.
 
 Environment values are stored as plain text. Do not save bearer tokens or
 other secrets in configuration files.
@@ -499,7 +498,7 @@ state or services are not emulated.
 ## Files, credentials, and persistence
 
 Supported Git worktrees use isolated copies as described above.
-Non-Git workspaces, explicit `--no-git-isolation`, and every `--bind` path are
+Non-Git workspaces, explicit `--disable-git-isolation`, and every `--bind` path are
 live writable host mounts. Sandbox code can modify host files through them.
 
 In Microsandbox mode, `--ro-bind` and template `COPY` create private copies.
