@@ -13,7 +13,7 @@ runs commands in a persistent Microsandbox microVM.
 .PP
 For a supported Git worktree, the writable guest workspace is an isolated
 copy by default. With
-.BR \--no\-git\-isolation ,
+.BR \--disable\-git\-isolation ,
 LibreSBX instead live-mounts the host Git worktree, so guest changes directly
 affect the host. Non-Git launches also use a live host workspace. Public network
 access is allowed unless
@@ -109,8 +109,8 @@ are built-in template names, not additional top-level commands.
 .SH COMMAND SYNTAX
 .PP
 .nf
-sbx run [\--cpus N] [\-m SIZE|\--memory SIZE] claude|codex [WORKSPACE] [\-- ARGS...]
-sbx run [\--cpus N] [\-m SIZE|\--memory SIZE] \-- COMMAND [ARG...]
+sbx run [\-c N|\--cpus N] [\-m SIZE|\--memory SIZE] claude|codex [WORKSPACE] [\-- ARGS...]
+sbx run [\-c N|\--cpus N] [\-m SIZE|\--memory SIZE] \-- COMMAND [ARG...]
 sbx ls [\--json] [\-q|\--quiet] [SELECTOR]
 sbx exec [\-i|\--interactive] [\-t|\--tty] [\-e ENV|\--env ENV]
          [\-w DIR|\--workdir DIR] [\-u USER|\--user USER]
@@ -197,7 +197,7 @@ to reconnect to a particular sandbox by full name or name fragment. A globally
 unique match works from any directory. If several names match, exactly one
 match for the current launch directory disambiguates the selector; otherwise
 LibreSBX reports the matching names. The selected sandbox must match whether
-.B --no-git-isolation
+.B --disable-git-isolation
 was requested.
 .PP
 Creation options configure a newly created sandbox. Reconnecting preserves the
@@ -206,16 +206,16 @@ selected sandbox's existing configuration and private state.
 .B \--no\-net
 Block network access.
 .TP
-.BI \--bind " PATH"
+.BI "\-b, \--bind " "PATH"
 Expose an existing host path read-write. May be repeated.
 .TP
-.BI \--ro\-bind " PATH"
+.BI "\-r, \--ro\-bind " "PATH"
 Make an initial private microVM copy. May be repeated.
 .TP
-.BI \--cpus " COUNT"
+.BI "\-c, \--cpus " "COUNT"
 Set KVM virtual CPUs.
 .TP
-.BI \--memory " SIZE"
+.BI "\-m, \--memory " "SIZE"
 Set KVM memory. Use an integer
 .B M
 or
@@ -238,7 +238,7 @@ Always create a distinct fresh sandbox. Cannot be combined with
 or
 .BR --save .
 .TP
-.BR \--autostop ", " \--keepalive
+.BR "\-a, \--autostop" ", " "\-k, \--keepalive"
 Opposite controls for one lifecycle policy.
 .B \--autostop
 stops the reusable Microsandbox after the workload and any isolated-workspace
@@ -248,21 +248,24 @@ leaves it running and overrides configured
 .B autostop
 for that invocation. The sandbox is preserved for later reuse, and neither
 option changes its identity.
+When combined with
+.BR \--save ,
+either option writes the project lifecycle setting and exits.
 .TP
-.BI \--env " NAME=VALUE"
+.BI "\-e, \--env " "NAME=VALUE"
 Set one KVM environment value. May be repeated.
 .TP
-.BI \--template " SELECTOR"
+.BI "\-t, \--template " "SELECTOR"
 Apply an environment template in KVM mode. See
 .BR TEMPLATES .
 .TP
-.B \--no\-git\-isolation
+.B \--disable\-git\-isolation
 Live-mount the host Git worktree for this invocation instead of creating an
 isolated copy. Guest changes directly affect the host. This affects sandbox
 identity, cannot be saved, and cannot be combined with
 .BR \--save .
 .TP
-.BI \--git\-seed\-mode " MODE"
+.BI "\-g, \--git\-seed\-mode " "MODE"
 Choose
 .B fast
 (the default) or
@@ -280,11 +283,11 @@ and
 .B RUN
 progress while preparing a sandbox from a template.
 .TP
-.B \--save
+.BR "\-s, " \--save
 Save explicitly supplied options to the current project's host-owned
 configuration, then exit.
 .TP
-.B \--dry\-run
+.BR "\-d, " \--dry\-run
 Show the mounts, resources, template, and command without
 acquiring or modifying a sandbox.
 .TP
@@ -305,7 +308,8 @@ To set defaults for every project, edit:
 .fi
 .SS Precedence
 Command-line options override per-project configuration, which overrides global
-configuration.
+configuration. If none selects a lifecycle mode, the default is
+.BR keepalive .
 .SS Configuration format
 Write one setting per line. Blank lines and lines whose first non-whitespace
 character is
@@ -320,6 +324,7 @@ cpus COUNT
 memory SIZE
 git-seed-mode MODE
 autostop
+keepalive
 env NAME=VALUE
 template SELECTOR
 .fi
@@ -346,13 +351,13 @@ Choose
 .B hardened
 Git seed creation. This setting is part of sandbox identity.
 .TP
-.B autostop
-Stop the reusable KVM sandbox after each session instead of leaving it running.
-Between configuration files, this one-way setting may be enabled globally or
-per project; a project cannot disable a global setting. The invocation-only
-.B \--keepalive
-option overrides the effective setting for one run without changing
-configuration. The setting is not part of template syntax or sandbox identity.
+.BR autostop ", " keepalive
+Opposite lifecycle settings. A project
+.B keepalive
+overrides a global
+.BR autostop .
+The command-line setting wins over both configuration files. These settings
+are not part of template syntax or sandbox identity.
 .TP
 .BI env " NAME=VALUE"
 Set one KVM environment value. May be repeated.
@@ -637,7 +642,7 @@ sbx rm SELECTOR
 .PP
 If LibreSBX cannot isolate a repository, it refuses to launch and explains why.
 Use
-.B \--no\-git\-isolation
+.B \--disable\-git\-isolation
 only when direct host writes are acceptable. It live-mounts the host worktree,
 so sandbox changes affect it immediately. The option applies to one invocation
 and cannot be saved. Non-Git directories are also live mounted. In either live
@@ -645,7 +650,7 @@ mode, treat the whole workspace as writable; limited protection of known
 configuration files is not a security boundary.
 .SH FILES, NETWORK, AND PERSISTENCE
 Supported Git worktrees use isolated copies. Non-Git workspaces, explicit
-.BR \--no\-git\-isolation ,
+.BR \--disable\-git\-isolation ,
 and every
 .B \--bind
 path are live read-write host mounts. Sandbox code can modify host files through

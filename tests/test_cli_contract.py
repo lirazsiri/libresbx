@@ -432,7 +432,7 @@ def test_lifecycle_runtime_loading_never_performs_seed_io(
     (home / ".local").chmod(0o700)
     binary = _executable(home / ".local" / "bin" / "msb")
     _root, _state, document = _real_isolated_runtime(
-        tmp_path, home, cwd_label="/workspace/project"
+        tmp_path, home, cwd_label="/workspace/real-source"
     )
 
     real_open = builtins.open
@@ -1603,7 +1603,7 @@ def test_new_isolated_sandbox_rejects_incompatible_guest_git_and_cleans_up(
     if raw_diagnostic is not None:
         assert raw_diagnostic not in error
         assert "\x1b" not in error
-    assert "Use --no-git-isolation only after reviewing the risk" in error
+    assert "Use --disable-git-isolation only after reviewing the risk" in error
 
 
 def test_compatibility_version_preserves_nonzero_provider_exit(tmp_path):

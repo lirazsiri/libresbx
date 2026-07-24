@@ -605,9 +605,9 @@ def select_microsandbox_plan(
     ]
     if selector is not None and candidates and not mode_candidates:
         option = (
-            " without --no-git-isolation"
+            " without --disable-git-isolation"
             if requested_mode == "isolated-git"
-            else " with --no-git-isolation"
+            else " with --disable-git-isolation"
         )
         raise _failure(
             f"Sandbox selector {selector!r} matches a different workspace mode; "

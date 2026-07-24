@@ -18,10 +18,15 @@ _MANAGED_GLOBALS = {
     "--no-net",
     "--save",
     "--dry-run",
-    "--no-git-isolation",
+    "--disable-git-isolation",
     "--new",
     "--help",
     "-h",
+    "-a",
+    "-d",
+    "-k",
+    "-s",
+    "-v",
 }
 _MANAGED_VALUE_GLOBALS = {
     "--bind",
@@ -32,6 +37,13 @@ _MANAGED_VALUE_GLOBALS = {
     "--env",
     "--template",
     "--git-seed-mode",
+    "-b",
+    "-c",
+    "-e",
+    "-g",
+    "-m",
+    "-r",
+    "-t",
 }
 _UNSUPPORTED_COMMANDS = {
     "create",
@@ -114,8 +126,8 @@ Run 'sbx help COMMAND' for syntax.
 """
 
 _COMMAND_HELP = {
-    "run": """Usage: sbx run [--name SELECTOR|--new] [--cpus N] [-m SIZE|--memory SIZE] claude|codex [WORKSPACE] [-- ARGS...]
-       sbx run [--cpus N] [-m SIZE|--memory SIZE] -- COMMAND [ARG...]
+    "run": """Usage: sbx run [--name SELECTOR|--new] [-c N|--cpus N] [-m SIZE|--memory SIZE] claude|codex [WORKSPACE] [-- ARGS...]
+       sbx run [-c N|--cpus N] [-m SIZE|--memory SIZE] -- COMMAND [ARG...]
 
 Run an agent or command in a sandbox.
 WORKSPACE must be an existing directory written as ., .., ./..., ../..., or an
@@ -125,7 +137,7 @@ unchanged.
 Options:
   --name SELECTOR      Reattach to an existing sandbox by name or unique fragment
   --new                Always create a distinct fresh sandbox
-  --cpus N             Number of virtual CPUs
+  -c, --cpus N         Number of virtual CPUs
   -m, --memory SIZE    Memory limit
 """,
     "ls": """Usage: sbx ls [OPTIONS] [SELECTOR]
@@ -301,13 +313,20 @@ def _parse_run(arguments: tuple[str, ...]) -> ManagedRequest:
             normalized_globals.append("--new")
             used_new_option = True
             continue
-        if operands[0] in {"--cpus", "-m", "--memory", "--name"}:
+        if operands[0] in {"-c", "--cpus", "-m", "--memory", "--name"}:
             option = operands.pop(0)
             if not operands:
                 raise CompatibilityError(f"run {option} requires a value")
             value = operands.pop(0)
             normalized_globals.extend(
-                ("--memory" if option == "-m" else option, value)
+                (
+                    "--memory"
+                    if option == "-m"
+                    else "--cpus"
+                    if option == "-c"
+                    else option,
+                    value,
+                )
             )
             used_new_option = True
             continue
@@ -327,7 +346,7 @@ def _parse_run(arguments: tuple[str, ...]) -> ManagedRequest:
         raise _unsupported_option(
             "run",
             operands[0],
-            "sbx run [--cpus N] [-m SIZE|--memory SIZE] claude|codex "
+            "sbx run [-c N|--cpus N] [-m SIZE|--memory SIZE] claude|codex "
             "[WORKSPACE] [-- ARGS...] or sbx run [OPTIONS] -- COMMAND [ARG...]",
         )
     if operands[0] == "--":

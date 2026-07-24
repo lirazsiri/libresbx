@@ -532,6 +532,19 @@ def test_supported_repository_selects_isolated_root_and_relative_guest_cwd(tmp_p
     assert policy.repository.seed_roots == (_git(root, "rev-parse", "HEAD"),)
 
 
+def test_isolated_guest_root_uses_host_repository_basename(tmp_path):
+    root = _repository(tmp_path)
+    renamed = root.with_name("helloworld")
+    root.rename(renamed)
+    nested = renamed / "src" / "pkg"
+    nested.mkdir(parents=True)
+
+    policy = plan_workspace(str(nested))
+
+    assert policy.guest_root == "/workspace/helloworld"
+    assert policy.guest_cwd == "/workspace/helloworld/src/pkg"
+
+
 def test_live_opt_out_uses_repository_root_and_has_distinct_policy(tmp_path):
     root = _repository(tmp_path)
     nested = root / "nested"

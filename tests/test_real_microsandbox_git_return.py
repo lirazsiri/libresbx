@@ -401,7 +401,7 @@ def test_real_nonroot_codex_image_succeeds_under_pty_with_private_and_live_git(
         project,
         environment,
         "--dry-run",
-        "--no-git-isolation",
+        "--disable-git-isolation",
         *common,
     )
     names = (_sandbox_name(private_preview), _sandbox_name(live_preview))
@@ -415,7 +415,7 @@ def test_real_nonroot_codex_image_succeeds_under_pty_with_private_and_live_git(
         live = _cli_under_pty(
             project,
             environment,
-            "--no-git-isolation",
+            "--disable-git-isolation",
             *common,
         )
         assert live.returncode == 0, (live.stdout, live.stderr)
@@ -712,7 +712,7 @@ def test_real_live_masks_block_writes_without_host_mutation(
         project,
         environment,
         "--dry-run",
-        "--no-git-isolation",
+        "--disable-git-isolation",
         "--no-net",
         "/bin/sh",
         "-c",
@@ -726,7 +726,7 @@ def test_real_live_masks_block_writes_without_host_mutation(
         executed = _cli(
             project,
             environment,
-            "--no-git-isolation",
+            "--disable-git-isolation",
             "--no-net",
             "/bin/sh",
             "-c",
@@ -789,7 +789,7 @@ def test_real_live_launch_skips_absent_masks_without_host_creation(
     arguments = []
     if git_worktree:
         _git(project, "init", "-q", "-b", "main")
-        arguments.append("--no-git-isolation")
+        arguments.append("--disable-git-isolation")
     absent = (project / ".mcp.json", project / ".codex")
     script = "test ! -e .mcp.json && test ! -e .codex"
     preview = _cli(

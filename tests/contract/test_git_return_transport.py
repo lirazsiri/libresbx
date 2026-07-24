@@ -73,7 +73,7 @@ def _private_state(tmp_path, root):
 def _fake_msb(
     tmp_path,
     guest,
-    expected_guest_root="/workspace/project",
+    expected_guest_root="/workspace/host",
     directory=None,
     expected_home=None,
     expected_msb_home=None,
@@ -97,7 +97,7 @@ def _fake_msb(
     return str(executable)
 
 
-def _transport(tmp_path, guest, guest_root="/workspace/project"):
+def _transport(tmp_path, guest, guest_root="/workspace/host"):
     return GuestGitTransport(
         _fake_msb(tmp_path, guest, guest_root),
         "sbx-test",
@@ -266,7 +266,7 @@ def test_direct_sync_uses_transport_state_environment_not_process_globals(
             expected_msb_home=selected_msb_home,
         ),
         "sbx-test",
-        "/workspace/project",
+        "/workspace/host",
         python_executable=sys.executable,
         home=selected_home,
         msb_home=selected_msb_home,

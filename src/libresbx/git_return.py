@@ -33,7 +33,7 @@ from typing import BinaryIO, Callable, Iterator
 
 
 SCHEMA_VERSION = 2
-ISOLATED_GUEST_ROOT = "/workspace/project"
+ISOLATED_GUEST_PARENT = "/workspace"
 GENERATION_LABEL = "sbx.generation"
 IDENTITY_LABEL = "sbx.identity"
 MANAGED_LABEL = "sbx.managed"
@@ -1739,11 +1739,14 @@ def plan_workspace(
             skipped,
             seed_mode,
         )
-    guest_cwd = posix_join(ISOLATED_GUEST_ROOT, repository.launch_relative_cwd)
+    guest_root = posix_join(
+        ISOLATED_GUEST_PARENT, os.path.basename(repository.root)
+    )
+    guest_cwd = posix_join(guest_root, repository.launch_relative_cwd)
     return WorkspacePolicy(
         WorkspaceMode.ISOLATED_GIT,
         repository.root,
-        ISOLATED_GUEST_ROOT,
+        guest_root,
         guest_cwd,
         repository,
         (),
@@ -1837,7 +1840,7 @@ def _discover_worktree_location(
         if _has_git_marker(cwd):
             raise GitWorkspaceError(
                 "Git metadata is present but the repository could not be read; "
-                "use --no-git-isolation only after reviewing the risk"
+                "use --disable-git-isolation only after reviewing the risk"
             )
         return None
 

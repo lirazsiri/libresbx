@@ -107,16 +107,16 @@ def test_load_merges_global_and_project_config(tmp_path):
     assert document.binds == (str(project / "data"),)
 
 
-def test_autostop_is_monotonic_across_global_and_project_config(tmp_path):
+def test_project_keepalive_overrides_global_autostop(tmp_path):
     project = tmp_path / "project"
     project.mkdir()
     store = store_for(project, tmp_path)
     Path(store.global_path).parent.mkdir(parents=True)
     Path(store.global_path).write_text("autostop\n")
     Path(store.path).parent.mkdir(parents=True)
-    Path(store.path).write_text("cpus 2\n")
+    Path(store.path).write_text("keepalive\ncpus 2\n")
 
-    assert store.load().autostop is True
+    assert store.load().autostop is False
 
     Path(store.global_path).write_text("")
     Path(store.path).write_text("autostop\nautostop\n")
@@ -255,17 +255,20 @@ def test_amend_replaces_resources_and_matching_environment(tmp_path):
     )
 
 
-def test_amend_autostop_is_idempotent_and_project_only(tmp_path):
+@pytest.mark.parametrize(("value", "directive"), ((True, "autostop"), (False, "keepalive")))
+def test_amend_lifecycle_is_idempotent_and_project_only(
+    tmp_path, value, directive
+):
     store = store_for(tmp_path, tmp_path)
     global_path = Path(store.global_path)
     global_path.parent.mkdir(parents=True)
     global_path.write_text("# global\n")
 
-    store.amend(ConfigAmendment(autostop=True))
-    store.amend(ConfigAmendment(autostop=True))
+    store.amend(ConfigAmendment(autostop=value))
+    store.amend(ConfigAmendment(autostop=value))
 
     assert global_path.read_text() == "# global\n"
-    assert Path(store.path).read_text() == "autostop\n"
+    assert Path(store.path).read_text() == f"{directive}\n"
 
 
 def test_amend_preserves_unmentioned_template_and_replaces_without_duplicates(

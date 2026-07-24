@@ -14,7 +14,7 @@ CONFIG_FILE = "config"
 CONFIG_DIR = "libresbx"
 PROJECTS_DIR = "projects"
 TEMPLATE_FILE = "template"
-BOOLEAN_DIRECTIVES = frozenset({"no-net", "autostop"})
+BOOLEAN_DIRECTIVES = frozenset({"no-net", "autostop", "keepalive"})
 PATH_DIRECTIVES = frozenset({"bind", "ro-bind"})
 SCALAR_DIRECTIVES = frozenset({"cpus", "memory", "git-seed-mode"})
 GIT_SEED_MODES = frozenset({"fast", "hardened"})
@@ -56,7 +56,7 @@ class ConfigDocument:
     memory: str | None = None
     environment: tuple[tuple[str, str], ...] = ()
     template: str | None = None
-    autostop: bool = False
+    autostop: bool | None = None
     git_seed_mode: str | None = None
 
 
@@ -174,7 +174,7 @@ class ConfigStore:
                     if directive == "no-net":
                         net = False
                     else:
-                        autostop = True
+                        autostop = directive == "autostop"
                     continue
                 if directive in SCALAR_DIRECTIVES:
                     if value is None:
@@ -249,7 +249,7 @@ class ConfigStore:
             memory,
             tuple(environment),
             template,
-            False if autostop is None else autostop,
+            autostop,
             git_seed_mode,
         )
 
@@ -271,6 +271,11 @@ class ConfigStore:
             if directive in BOOLEAN_DIRECTIVES:
                 if directive == "no-net" and amendment.net is True:
                     continue
+                if (
+                    directive in {"autostop", "keepalive"}
+                    and amendment.autostop is not None
+                ):
+                    continue
                 seen_booleans.add(directive)
             elif directive in SCALAR_DIRECTIVES:
                 attribute = directive.replace("-", "_")
@@ -290,6 +295,8 @@ class ConfigStore:
             kept_lines.append("no-net")
         if amendment.autostop is True and "autostop" not in seen_booleans:
             kept_lines.append("autostop")
+        if amendment.autostop is False and "keepalive" not in seen_booleans:
+            kept_lines.append("keepalive")
         for directive in ("cpus", "memory"):
             value = getattr(amendment, directive)
             if value is not None:
@@ -348,7 +355,11 @@ def _merge_documents(base: ConfigDocument, override: ConfigDocument) -> ConfigDo
         memory=override.memory if override.memory is not None else base.memory,
         environment=(*base.environment, *override.environment),
         template=override.template if override.template is not None else base.template,
-        autostop=base.autostop or override.autostop,
+        autostop=(
+            override.autostop
+            if override.autostop is not None
+            else base.autostop
+        ),
         git_seed_mode=(
             override.git_seed_mode
             if override.git_seed_mode is not None

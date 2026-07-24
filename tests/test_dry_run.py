@@ -87,7 +87,7 @@ class TestKvmWorkspacePolicyDryRun:
         binary.chmod(0o700)
 
         result = run_sandbox(
-            ["--no-git-isolation", "--dry-run", "true"],
+            ["--disable-git-isolation", "--dry-run", "true"],
             cwd=project,
             env={"HOME": str(home)},
         )
@@ -132,7 +132,7 @@ class TestKvmWorkspacePolicyDryRun:
         (project / ".codex").symlink_to(tmp_path)
 
         result = run_sandbox(
-            ["--no-git-isolation", "--dry-run", "true"],
+            ["--disable-git-isolation", "--dry-run", "true"],
             cwd=project,
             env={"HOME": str(home)},
         )
