@@ -34,6 +34,7 @@ from typing import BinaryIO, Callable, Iterator
 
 SCHEMA_VERSION = 2
 ISOLATED_GUEST_PARENT = "/workspace"
+LEGACY_ISOLATED_GUEST_ROOT = "/workspace/project"
 GENERATION_LABEL = "sbx.generation"
 IDENTITY_LABEL = "sbx.identity"
 MANAGED_LABEL = "sbx.managed"
@@ -314,7 +315,17 @@ def load_generation(
         "object_format": manifest.object_format,
         "git_seed_mode": manifest.git_seed_mode,
     }
-    if actual != expected:
+    legacy_guest_root = (
+        actual["guest_root"] == LEGACY_ISOLATED_GUEST_ROOT
+        and expected["guest_root"]
+        == posix_join(
+            ISOLATED_GUEST_PARENT, os.path.basename(expected["source_root"])
+        )
+    )
+    comparable_actual = dict(actual)
+    if legacy_guest_root:
+        comparable_actual["guest_root"] = expected["guest_root"]
+    if comparable_actual != expected:
         raise GitWorkspaceError("isolated generation manifest does not match this launch")
     return state
 
