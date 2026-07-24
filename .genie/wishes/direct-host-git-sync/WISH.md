@@ -774,6 +774,23 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   contention scheduling explicit; partial-glob and `--new` integration
   evidence remain part of the downstream cutover tests.
 
+### Group 2 execution re-review — 2026-07-24T03:56:22Z
+
+- **Target commit:** `b10682cf0b3bd24afc547738c08f2cda66535e00`
+- **Integrated baseline:** `5c9603a2c5ce559a1387eb35e6b0a99fa8744d66`
+- **Verdict:** **SHIP** after one fix loop
+- **Evidence:** Independent review verified explicit full-OID creation,
+  update, and deletion transitions; one atomic/pruned direct fetch; all required
+  fetch flags; byte-preserving ref enumeration; broad host-state snapshots
+  including an existing `FETCH_HEAD`; accepted non-commit Git-object behavior
+  confined to the owned namespace; and no lifecycle, manifest, seed, landing,
+  quota, or scanner coupling. Integrated focused validation passed: 21 tests,
+  67 deselected. The exact candidate's affected suites passed 88 tests.
+- **Fix-loop disposition:** The first candidate discarded old OIDs and could
+  fail reporting after a successful transaction under the smaller report cap.
+  The reviewed fix retains old/new transitions and uses the existing protocol
+  budget with a deterministic greater-than-1-MiB regression.
+
 ---
 
 ## Files to Create/Modify
