@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | IN_PROGRESS |
+| **Status** | SHIPPED |
 | **Slug** | `direct-host-git-sync` |
 | **Date** | 2026-07-23 |
 | **Author** | Codex + user |
@@ -228,46 +228,46 @@ per-ref subprocess loop or a second ref parser.
 
 ## Success Criteria
 
-- [ ] After committing on guest `master` and exiting `sbx codex`,
+- [x] After committing on guest `master` and exiting `sbx codex`,
   `git -C <source> branch -r` contains `sbx/master`, and
   `git -C <source> log sbx/master` resolves the guest commit without a manual
   command.
-- [ ] A guest `feature/readme` branch appears as
+- [x] A guest `feature/readme` branch appears as
   `refs/remotes/<prefix>/feature/readme`; a guest branch deletion removes only
   its corresponding ref beneath that sandbox's owned prefix.
-- [ ] When `sbx` is occupied and
+- [x] When `sbx` is occupied and
   `GenerationManifest.identity` is `c245010e8dc8...`, the sandbox receives
   `sbx-c` unless an occupied prefix requires `sbx-c2`, `sbx-c24`, or a longer
   shortest-unique prefix. A `--new` sandbox allocates from the newly recomputed
   full manifest identity, not from its sandbox display name or prior identity;
   allocation fails if `sbx-c245010e8dc8...` is also occupied.
-- [ ] Two sandboxes for the same source repository receive stable distinct
+- [x] Two sandboxes for the same source repository receive stable distinct
   prefixes and cannot update or prune each other's refs, including when their
   creates race.
-- [ ] A sandbox rebase or force update changes its owned remote-tracking ref,
+- [x] A sandbox rebase or force update changes its owned remote-tracking ref,
   while `FETCH_HEAD`, host local branches, `HEAD`, index contents, working-tree
   status, tags, configured remotes, and unrelated remote-tracking refs remain
   unchanged.
-- [ ] Guest protocol failure, object-check failure, protocol-byte/time/process/
+- [x] Guest protocol failure, object-check failure, protocol-byte/time/process/
   file-limit failure, ordinary host `ENOSPC`, or an atomic ref-update failure
   reports synchronization failure and leaves all destination refs at their
   previous OIDs.
-- [ ] Prefix allocation discovers ordinary effective remote names,
+- [x] Prefix allocation discovers ordinary effective remote names,
   top-level remote-tracking prefixes, and remote fetch destinations and selects
   a readable unused namespace. No host-config policy or security preflight is
   introduced.
-- [ ] Managed `rm` does not remove the sandbox when its final direct sync fails;
+- [x] Managed `rm` does not remove the sandbox when its final direct sync fails;
   after a successful sync, removal leaves the published host refs usable.
-- [ ] A second sync after one small additional commit transfers only the new
+- [x] A second sync after one small additional commit transfers only the new
   Git delta negotiated against the source repository, and an unchanged sync
   transfers no pack objects; the regression fixture records proxy byte/object
   evidence rather than relying on wall-clock timing.
-- [ ] New sandbox state contains the selected one-time seed snapshot but no
+- [x] New sandbox state contains the selected one-time seed snapshot but no
   staging bare repository, landing repository, or landing session directory.
-- [ ] Landing-era manifest fields, loaders, synchronization code, reporting,
+- [x] Landing-era manifest fields, loaders, synchronization code, reporting,
   commands, and tests are deleted; newly created sandboxes use only the
   direct-sync format.
-- [ ] CLI output and documentation mention the updated host refs and contain no
+- [x] CLI output and documentation mention the updated host refs and contain no
   promotion instruction or manual `git-fetch`/`sync` command. Output contains
   only bounded, deterministically ASCII-escaped ref names and abbreviated
   hexadecimal OIDs, never commit subjects or raw Git/proxy diagnostics. C1
@@ -329,17 +329,17 @@ single replacement cutover.
    manifest mutation, landing-era fixture, or migration test.
 
 **Acceptance Criteria:**
-- [ ] A collision-free repository allocates exactly `sbx`.
-- [ ] The allocator expands the full manifest identity from its first
+- [x] A collision-free repository allocates exactly `sbx`.
+- [x] The allocator expands the full manifest identity from its first
   character and produces the shortest unique fallback; it never parses the
   project-name/display-name component.
-- [ ] `--new` receives a prefix based on its recomputed manifest identity.
-- [ ] Occupation of `sbx-<full-identity>` produces a deterministic allocation
+- [x] `--new` receives a prefix based on its recomputed manifest identity.
+- [x] Occupation of `sbx-<full-identity>` produces a deterministic allocation
   failure.
-- [ ] The source lock excludes concurrent allocator critical sections.
-- [ ] Namespace discovery is a narrow UX helper and introduces no host-config
+- [x] The source lock excludes concurrent allocator critical sections.
+- [x] Namespace discovery is a narrow UX helper and introduces no host-config
   security policy or preflight.
-- [ ] Group 1 changes no manifest schema or persisted sandbox state.
+- [x] Group 1 changes no manifest schema or persisted sandbox state.
 
 **Validation:**
 ```bash
@@ -401,16 +401,16 @@ nothing and has no compatibility-only transfer indicator.
    index file, worktree files, and porcelain status.
 
 **Acceptance Criteria:**
-- [ ] A direct engine call makes every guest local branch available beneath the
+- [x] A direct engine call makes every guest local branch available beneath the
    allocated host prefix without changing any host local branch or worktree
    state; the engine remains unwired until the replacement cutover.
-- [ ] Rewrites and deletions affect only the owned prefix.
-- [ ] Any failed fetch leaves every destination ref at its pre-sync OID.
-- [ ] The new engine creates no staging or landing repository and performs no
+- [x] Rewrites and deletions affect only the owned prefix.
+- [x] Any failed fetch leaves every destination ref at its pre-sync OID.
+- [x] The new engine creates no staging or landing repository and performs no
   `seed.git` I/O.
-- [ ] `FETCH_HEAD`, tags, configured remotes, unrelated refs, `HEAD`, index, and
+- [x] `FETCH_HEAD`, tags, configured remotes, unrelated refs, `HEAD`, index, and
   working tree are unchanged.
-- [ ] Contract coverage targets untrusted guest protocol/objects/refs and
+- [x] Contract coverage targets untrusted guest protocol/objects/refs and
   requested side-effect bounds; it introduces no host-config adversary suite.
 
 **Validation:**
@@ -476,20 +476,20 @@ boundaries and report only safe, bounded host refs.
    output, hostile commit subjects, and malicious raw Git/proxy diagnostics.
 
 **Acceptance Criteria:**
-- [ ] Managed run/exec/stop synchronize current-format generations
+- [x] Managed run/exec/stop synchronize current-format generations
   automatically, and failed final sync blocks `rm`.
-- [ ] `SyncResult`, `synchronize_generation`, all callers, CLI reporting, and
+- [x] `SyncResult`, `synchronize_generation`, all callers, CLI reporting, and
   engine activation change together and the CLI gates pass.
-- [ ] The direct-sync schema persists one stable prefix under the source lock;
+- [x] The direct-sync schema persists one stable prefix under the source lock;
   concurrent creates cannot reserve the same prefix, and landing/hybrid/legacy
   schemas and layouts are rejected without fallback.
-- [ ] Successful output is printable ASCII bounded to 4096 structurally
+- [x] Successful output is printable ASCII bounded to 4096 structurally
   validated destination ref names of at most 1024 raw bytes each and fixed
   12-character lowercase hexadecimal OIDs.
-- [ ] Adversarial commit subjects cannot inject terminal output because
+- [x] Adversarial commit subjects cannot inject terminal output because
   subjects are never read or printed; C1, bidi, ESC, CR, LF, invalid UTF-8, and
   raw diagnostics are escaped or suppressed deterministically.
-- [ ] Current state retains the selected seed snapshot but has no staging,
+- [x] Current state retains the selected seed snapshot but has no staging,
   landing, or landing-session synchronization state, and no landing-era
   compatibility implementation remains.
 
@@ -535,15 +535,15 @@ without production telemetry, and align all user-facing documentation.
    suite with an absolute `PYTHONPATH`.
 
 **Acceptance Criteria:**
-- [ ] The non-skipped real `helloworld` flow ends with `git branch -r` and
+- [x] The non-skipped real `helloworld` flow ends with `git branch -r` and
   `git log <prefix>/<branch>` succeeding without a follow-up promotion command.
-- [ ] Captured pack object membership proves the first delta is not resent;
+- [x] Captured pack object membership proves the first delta is not resent;
   unchanged sync emits no packfile.
-- [ ] Fresh state has the selected one-time seed snapshot but no additional
+- [x] Fresh state has the selected one-time seed snapshot but no additional
   persistent synchronization object database.
-- [ ] README, man page, and all help surfaces contain no landing/manual
+- [x] README, man page, and all help surfaces contain no landing/manual
   promotion or `git-fetch`/`sync` command guidance.
-- [ ] Docs and the complete repository suite pass with absolute `PYTHONPATH`.
+- [x] Docs and the complete repository suite pass with absolute `PYTHONPATH`.
 
 **Validation:**
 ```bash
@@ -566,35 +566,35 @@ PYTHONPATH="$(pwd -P)/src" python3 -m pytest -q tests
 
 _What must be verified on dev after merge. The QA agent tests each criterion._
 
-- [ ] From a clean `helloworld` repository, commit on guest `master`, exit, and
+- [x] From a clean `helloworld` repository, commit on guest `master`, exit, and
   observe the commit at `sbx/master` with `git branch -r` and `git log`.
-- [ ] Create two sandboxes plus an existing `sbx` remote and verify readable,
+- [x] Create two sandboxes plus an existing `sbx` remote and verify readable,
   shortest-unique, stable prefixes with no cross-prefix updates or pruning;
   repeat with concurrent creation and configured fetch destinations, and
   verify full-identity exhaustion fails closed. Confirm this is ordinary
   effective Git namespace discovery, not a host-config policy scan.
-- [ ] Rebase and delete guest branches, then verify the sandbox prefix mirrors
+- [x] Rebase and delete guest branches, then verify the sandbox prefix mirrors
   the guest while `FETCH_HEAD`, host local branches, tags, configured remotes,
   unrelated refs, `HEAD`, index, and working tree remain unchanged. Assert the
   owned wildcard, atomic/prune, no-tags/submodules/FETCH_HEAD/maintenance/
   commit-graph, disabled-hooks, and object-checking fetch options.
-- [ ] Force guest protocol/object/resource/ref failures and verify destination
+- [x] Force guest protocol/object/resource/ref failures and verify destination
   refs roll back atomically and managed removal is refused. Do not add trusted
   host configuration or repository-state security-policy cases; invalid host
   state may fail through ordinary Git/LibreSBX error handling.
-- [ ] Decode the test-only observed packs for the
+- [x] Decode the test-only observed packs for the
   large-first/small-second/unchanged-third fixture and confirm first-only OIDs
   are absent from the second pack and no third pack exists. Confirm sync never
   reads the persistent seed and creates no staging or landing object database.
-- [ ] Verify the landing/staging managers, result fields, manifest fields,
+- [x] Verify the landing/staging managers, result fields, manifest fields,
   promotion output, and landing-era/old-state fixtures are absent; newly
   created sandboxes use only direct-sync state.
-- [ ] Verify successful output is bounded printable ASCII containing escaped
+- [x] Verify successful output is bounded printable ASCII containing escaped
   ref bytes and abbreviated hexadecimal OIDs only. Exercise U+009B, U+202E,
   ESC, CR, LF, invalid UTF-8, backslash, adversarial subjects, and raw
   Git/proxy diagnostics; no literal control/bidi byte or raw diagnostic reaches
   captured terminal output.
-- [ ] Run the explicit real-Microsandbox command without skips, `tests/test_docs.py`,
+- [x] Run the explicit real-Microsandbox command without skips, `tests/test_docs.py`,
   and the complete repository suite from an absolute `PYTHONPATH`.
 
 ---
@@ -862,6 +862,25 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   assertion; targeted re-review returned SHIP.
 - **Integrated validation:** Real Microsandbox: 6 passed, zero skipped;
   documentation: 14 passed; complete suite: 680 passed, 2 optional skips.
+
+### Final aggregate execution review
+
+- **Reviewed candidate:** `64e6ccd3f16d0340b442ccc0feff0d38d83aecfc`
+- **Final remediation:** `0ff742bfbbdd036bbe53ccdd2908c93fec54dd3b`
+- **Baseline/main:** `bd34ee896c9392a693bb5fd6c6cd2e4b7b836592`
+- **Verdict:** **SHIP** after one final cleanup loop
+- **Evidence:** The final lifecycle and scope gates verified every acceptance
+  criterion, the direct owned-ref fetch boundary, strict pre-release schema
+  replacement, creation-only seed, automatic lifecycle behavior, bounded safe
+  reporting, real incremental negotiation, and the absence of live landing,
+  staging, promotion, compatibility, or manual-sync paths.
+- **Cleanup disposition:** One reviewer found dormant landing-era residue:
+  two orphaned validators, an unused limit field, an unused push-race fixture,
+  and a stale test name. The remediation removed 102 net lines, added exact AST
+  architecture guards, and passed targeted independent re-review.
+- **Final exact-tree validation:** Focused Git-return/architecture tests:
+  106 passed; real Microsandbox: 6 passed, zero skipped; complete suite:
+  680 passed, 2 optional skips; `git diff --check` clean.
 
 ---
 
