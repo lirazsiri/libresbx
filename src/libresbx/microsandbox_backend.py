@@ -385,21 +385,10 @@ class MicrosandboxPlan:
             os.path.basename(workspace_source).lower(),
         )
         project = project.strip("-")[:32] or "project"
-        effective_command = tuple(command)
-        if (
-            agent_payload is not None
-            and effective_command
-            and effective_command[0] == agent_payload.agent
-        ):
-            effective_command = (
-                agent_payload.executable,
-                *effective_command[1:],
-            )
-
         return cls(
             cwd=workspace_cwd,
             host_cwd=canonical_cwd,
-            command=effective_command,
+            command=tuple(command),
             sandbox_name=f"sbx-{project}-{identity[:12]}",
             identity=identity,
             image=effective_image,

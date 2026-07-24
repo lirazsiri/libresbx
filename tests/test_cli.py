@@ -1,5 +1,6 @@
 """CLI argument parsing and help/usage output."""
 
+import shlex
 import subprocess
 import sys
 from dataclasses import replace
@@ -640,8 +641,15 @@ class TestUsage:
             ("claude", "/opt/libresbx/host-tools/claude/claude"),
         ],
     )
+    @pytest.mark.parametrize("explicit_template", [False, True])
     def test_builtin_dry_run_prefers_injected_local_agent(
-        self, tmp_path, monkeypatch, capsys, agent, guest_target
+        self,
+        tmp_path,
+        monkeypatch,
+        capsys,
+        agent,
+        guest_target,
+        explicit_template,
     ):
         home = tmp_path / "home"
         _microsandbox(home)
@@ -660,8 +668,13 @@ class TestUsage:
             return subprocess.CompletedProcess(argv, 0, version, b"")
 
         monkeypatch.chdir(tmp_path)
+        invocation = (
+            ["--dry-run", "--template", agent, agent]
+            if explicit_template
+            else ["--dry-run", agent]
+        )
         result = main(
-            ["--dry-run", agent, "", "two words", "--option-like"],
+            [*invocation, "", "two words", "--option-like"],
             environment={"HOME": str(home), "PATH": str(command.parent)},
             microsandbox_dependencies=MicrosandboxDependencies(
                 host_agents=HostAgentDependencies(
@@ -677,7 +690,18 @@ class TestUsage:
         assert f"{command}:{guest_target}:ro" in rendered
         assert f'{agent}=exec {guest_target} "$@"' in rendered
         assert "npm install --global" not in rendered
-        assert rendered.rstrip().endswith("'' 'two words' --option-like")
+        execute = rendered.split("# execute\n", 1)[1]
+        assert guest_target not in execute
+        injected = {
+            "codex": "--dangerously-bypass-approvals-and-sandbox",
+            "claude": "--dangerously-skip-permissions",
+        }
+        expected = (
+            [agent, "", "two words", "--option-like"]
+            if explicit_template
+            else [agent, injected[agent], "", "two words", "--option-like"]
+        )
+        assert shlex.split(execute)[-len(expected) :] == expected
 
     @pytest.mark.parametrize(
         ("agent", "recipe"),

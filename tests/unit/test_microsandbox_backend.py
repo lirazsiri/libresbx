@@ -130,6 +130,24 @@ def _builtin_plan(tmp_path, agent, *, local=False, command=None):
     )
 
 
+def _guest_path_is_projected(argv, guest_path):
+    candidate = os.path.normpath(guest_path)
+    for index, argument in enumerate(argv[:-1]):
+        if argument not in {"--mount-dir", "--mount-file"}:
+            continue
+        specification = argv[index + 1].rsplit(":", 2)
+        destination = specification[1]
+        destination = os.path.normpath(destination)
+        if argument == "--mount-file" and candidate == destination:
+            return True
+        if argument == "--mount-dir" and (
+            candidate == destination
+            or candidate.startswith(f"{destination}{os.path.sep}")
+        ):
+            return True
+    return False
+
+
 @pytest.mark.parametrize("descriptor", [1, 2])
 def test_untrusted_probe_capture_retains_only_limit_plus_overflow_byte(descriptor):
     completed = _run_with_bounded_output(
@@ -189,11 +207,12 @@ def test_local_builtin_create_mounts_only_payload_read_only_and_registers_script
 ):
     source = str(tmp_path / f"{agent}-payload")
     payload = _payload(agent, source=source, directory=directory)
+    forwarded = ("", "two words", "--option-like")
     template = builtin_template(agent)
     assert template is not None
     plan = _plan(
         tmp_path,
-        command=(agent, "prompt"),
+        command=(agent, *forwarded),
         agent=agent,
         template=replace(template, runs=()),
         agent_payload=payload,
@@ -217,7 +236,45 @@ def test_local_builtin_create_mounts_only_payload_read_only_and_registers_script
     assert ("--mkdir", parent) in tuple(zip(argv, argv[1:]))
     assert plan.template is not None and plan.template.runs == ()
     assert all("npm install" not in argument for argument in argv)
-    assert plan.command == (payload.executable, "prompt")
+    assert plan.command == (agent, *forwarded)
+    assert plan.exec_argv("/usr/bin/msb")[-len(plan.command) :] == plan.command
+    assert payload.executable not in plan.exec_argv("/usr/bin/msb")
+
+
+@pytest.mark.parametrize(
+    ("agent", "directory"),
+    [("codex", True), ("codex", False), ("claude", False)],
+    ids=["official-codex-directory", "direct-codex-elf", "claude-elf"],
+)
+def test_bounded_local_payload_hides_sibling_at_corresponding_guest_path(
+    tmp_path, agent, directory
+):
+    source = tmp_path / f"{agent}-payload"
+    if directory:
+        source.mkdir()
+    else:
+        source.write_bytes(b"ELF fixture")
+    sentinel = source.with_name("host-sibling-sentinel")
+    sentinel.write_text("must stay outside the guest projection")
+    payload = _payload(agent, source=str(source), directory=directory)
+    template = builtin_template(agent)
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        command=(agent,),
+        agent=agent,
+        template=replace(template, runs=()),
+        agent_payload=payload,
+    )
+
+    argv = plan.create_argv("/usr/bin/msb")
+    guest_sentinel = os.path.join(
+        os.path.dirname(payload.guest_source), sentinel.name
+    )
+
+    assert payload.mount_specification in argv
+    assert str(sentinel) not in argv
+    assert not _guest_path_is_projected(argv, guest_sentinel)
 
 
 def test_local_builtin_leaves_a_custom_overlay_entrypoint_unchanged(tmp_path):
