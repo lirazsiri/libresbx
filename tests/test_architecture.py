@@ -524,6 +524,30 @@ def test_planned_and_observed_dependency_graphs_are_acyclic_and_separate():
         )
 
 
+def test_git_return_is_direct_to_host_refs_with_no_second_sync_object_database():
+    git_return = (PACKAGE / "git_return.py").read_text()
+    cli = (PACKAGE / "cli.py").read_text()
+    functions = {
+        node.name
+        for node in ast.walk(ast.parse(git_return))
+        if isinstance(node, ast.FunctionDef)
+    }
+
+    assert {
+        "allocate_remote_tracking_prefix",
+        "direct_sync_guest_heads",
+        "synchronize_generation",
+    } <= functions
+    assert "refs/remotes" in git_return
+    assert "--atomic" in git_return
+    assert "--prune" in git_return
+    assert "git_seed_mode" in git_return
+    assert "sync.git" not in git_return
+    assert "landings" not in git_return
+    assert "synchronize_generation(isolated.state, isolated.transport)" in cli
+    assert "provider_command in {\"exec\", \"stop\", \"rm\"}" in cli
+
+
 def test_runtime_and_document_normalization_have_exact_alias_aware_owners():
     observed = set()
     for module, path in source_modules().items():

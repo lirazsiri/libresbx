@@ -66,6 +66,10 @@ more creation time and disk space, but source-side in-place object corruption
 cannot affect it. Seed mode is saved by `--save` and is part of sandbox
 identity.
 
+After managed workloads, LibreSBX automatically mirrors guest branches into
+remote-tracking refs in the host repository. The host checkout and local
+branches are left unchanged.
+
 Useful options:
 
 | Option | Purpose |
@@ -89,8 +93,8 @@ reference.
 
 ## Command model
 
-LibreSBX has a small set of explicit commands: `run`, `ls`, `exec`, `git-fetch`,
-`stop`, `rm`, `cp`, `version`, `diagnose` (alias: `doctor`), and `help`.
+LibreSBX has a small set of explicit commands: `run`, `ls`, `exec`, `stop`,
+`rm`, `cp`, `version`, `diagnose` (alias: `doctor`), and `help`.
 
 If the first word is not one of those commands, LibreSBX treats the whole line
 as a workload to run. These pairs are equivalent:
@@ -160,22 +164,30 @@ not receive them. Paths supplied with `--bind` are separate live host mounts
 and remain directly writable.
 
 LibreSBX returns changed branches after managed `run` and `exec`, and before
-managed `stop` and `rm`. It never updates the host repository automatically.
-Instead, it keeps the result separate and prints the Git commands needed to
-review or import it. You can request this at any time with:
+managed `stop` and `rm`. It mirrors them directly into remote-tracking refs in
+the host repository, while leaving the host checkout and local branches
+unchanged. The usual prefix is `sbx`; if that name is already occupied,
+LibreSBX allocates a collision-free variant and prints the selected
+`refs/remotes/...` namespace.
 
 ```bash
-sbx git-fetch [SELECTOR]
+git branch -r
+git log sbx/main
+git diff HEAD..sbx/main
 ```
 
-If LibreSBX cannot return the branches safely, it refuses to stop or remove the
-sandbox so the work is not silently discarded.
+Use the printed prefix in place of `sbx` when LibreSBX selected a variant.
+Force-updated guest branches move the corresponding remote-tracking refs, and
+deleted guest branches remove them. Successful sandbox removal leaves the last
+returned refs available for review. If synchronization fails, LibreSBX refuses
+to stop or remove the sandbox so the work is not silently discarded; a failed
+runtime removal likewise retains its isolated state and returned refs.
 
 The snapshot does not automatically pick up later host changes. To refresh it,
-return any guest work and explicitly remove the sandbox before relaunching:
+let the managed lifecycle return any guest work, then remove the sandbox and
+relaunch:
 
 ```bash
-sbx git-fetch [SELECTOR]
 sbx rm SELECTOR
 # launch again from the host worktree
 ```
@@ -450,7 +462,6 @@ requiring Docker:
 | `sbx run ...` | Run a named template or arbitrary command |
 | `sbx ls [SELECTOR]` | List sandboxes for the current directory by default |
 | `sbx exec ...` | Execute a command in a sandbox |
-| `sbx git-fetch [SELECTOR]` | Fetch changed branches from an isolated workspace |
 | `sbx stop [SELECTOR]` | Stop sandboxes for the current directory by default |
 | `sbx rm [--force] SELECTOR` | Remove selected sandboxes |
 | `sbx cp ...` | Copy between the host and a sandbox |
@@ -465,18 +476,17 @@ sbx run -- python3 -m pytest -q
 sbx ls --json
 sbx ls /                       # List sandboxes from every directory
 sbx exec -it -e TERM -w /workspace devbox -- bash
-sbx git-fetch devbox
 sbx stop devbox
 sbx rm --force devbox
 sbx cp ./report.txt devbox:/workspace/report.txt
 ```
 
-For `ls`, `git-fetch`, `stop`, and `rm`, a selector is either a name fragment or
-an existing directory. A directory selects sandboxes launched from that
-directory; `.` means the current directory, and `/` selects sandboxes from all
-directories. `ls`, `git-fetch`, and `stop` default to `.`. `git-fetch` requires
-exactly one match. Because removal is destructive, `rm` always requires an
-explicit selector and rejects multiple matches unless `--force` is supplied.
+For `ls`, `stop`, and `rm`, a selector is either a name fragment or an existing
+directory. A directory selects sandboxes launched from that directory; `.`
+means the current directory, and `/` selects sandboxes from all directories.
+`ls` and `stop` default to `.`. Because removal is destructive, `rm` always
+requires an explicit selector and rejects multiple matches unless `--force` is
+supplied.
 
 For `run`, write a relative workspace as `./project`, not `project`. Arguments
 after `--` are passed unchanged. Run `sbx help COMMAND` for each command's

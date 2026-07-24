@@ -50,10 +50,6 @@ Execute a command in a sandbox. Supports interactive input, a terminal,
 environment values, a working directory, and a user. See
 .BR "sbx help exec" .
 .TP
-.B git-fetch
-Fetch changed branches from a managed isolated workspace without changing the
-host repository or sandbox.
-.TP
 .B stop
 Stop one or more sandboxes.
 .TP
@@ -90,7 +86,6 @@ If the first word is not
 .BR run ,
 .BR ls ,
 .BR exec ,
-.BR git-fetch ,
 .BR stop ,
 .BR rm ,
 .BR cp ,
@@ -120,7 +115,6 @@ sbx ls [\--json] [\-q|\--quiet] [SELECTOR]
 sbx exec [\-i|\--interactive] [\-t|\--tty] [\-e ENV|\--env ENV]
          [\-w DIR|\--workdir DIR] [\-u USER|\--user USER]
          NAME [\--] COMMAND [ARG...]
-sbx git-fetch [SELECTOR]
 sbx stop [SELECTOR]
 sbx rm [\-f|\--force] SELECTOR
 sbx cp LOCAL NAME:/absolute/path
@@ -132,7 +126,6 @@ sbx doctor
 .PP
 For
 .BR ls ,
-.BR git-fetch ,
 .BR stop ,
 and
 .BR rm ,
@@ -141,10 +134,9 @@ directory selects sandboxes launched from that directory;
 .B .
 means the current directory, and
 .B /
-selects sandboxes from all directories. List, Git fetch, and stop default to
-the current directory. Git fetch requires exactly one match. Removal always
-requires an explicit selector and rejects a selector with multiple matches
-unless
+selects sandboxes from all directories. List and stop default to the current
+directory. Removal always requires an explicit selector and rejects a selector
+with multiple matches unless
 .B \--force
 is supplied.
 .PP
@@ -613,21 +605,32 @@ and before managed
 .B stop
 and
 .BR rm .
-It stores the result separately and never updates the host repository
-automatically. The CLI prints the Git commands needed to review or import the
-result. To return branches at any time, run:
+It mirrors them directly into remote-tracking refs in the host repository while
+leaving the host checkout and local branches unchanged. The usual prefix is
+.BR sbx .
+If that name is occupied, LibreSBX allocates a collision-free variant and
+prints the selected
+.B refs/remotes/...
+namespace. Review returned work with ordinary Git commands:
 .PP
 .nf
-sbx git-fetch [SELECTOR]
+git branch \-r
+git log sbx/main
+git diff HEAD..sbx/main
 .fi
 .PP
-If LibreSBX cannot return the branches safely, it refuses to stop or remove the
-sandbox so the work is not silently discarded.
+Use the printed prefix instead of
+.B sbx
+when LibreSBX selected a variant. Force-updated and deleted guest branches move
+or remove their corresponding remote-tracking refs. Successful sandbox removal
+leaves the last returned refs available for review. If synchronization fails,
+LibreSBX refuses to stop or remove the sandbox so work is not silently
+discarded. A failed runtime removal likewise retains the isolated state and
+returned refs.
 .PP
 The snapshot does not automatically receive later host changes. To refresh it:
 .PP
 .nf
-sbx git-fetch [SELECTOR]
 sbx rm SELECTOR
 # launch again from the host worktree
 .fi
@@ -681,7 +684,6 @@ sbx \--verbose dev
 sbx run codex ./project \-- \--model gpt-5
 sbx ls \--json
 sbx exec \-it devbox \-- bash
-sbx git-fetch devbox
 sbx stop devbox
 sbx rm \--force devbox
 sbx cp ./report.txt devbox:/workspace/report.txt

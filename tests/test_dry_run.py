@@ -54,12 +54,25 @@ class TestKvmWorkspacePolicyDryRun:
         assert "# guest-root /workspace/project" in result.stdout
         assert "# guest-cwd /workspace/project" in result.stdout
         assert "# snapshot isolated persistent creation copy" in result.stdout
+        assert "# git-return automatic managed lifecycle" in result.stdout
+        assert "# git-return-target direct host remote-tracking refs" in result.stdout
+        assert "# git-return-prefix collision-free allocation at creation" in result.stdout
+        assert "# git-seed-mode fast" in result.stdout
         assert "# active-state " in result.stdout
         assert (
             f"{state}/libresbx/sandboxes/sbx-project-" in result.stdout
         )
         assert "<generation>" not in result.stdout
         assert "# mask " not in result.stdout
+        assert not marker.exists()
+
+        hardened = run_sandbox(
+            ["--git-seed-mode", "hardened", "--dry-run", "true"],
+            cwd=project,
+            env={"HOME": str(home), "XDG_STATE_HOME": str(state)},
+        )
+        assert hardened.returncode == 0, hardened.stderr
+        assert "# git-seed-mode hardened" in hardened.stdout
         assert not marker.exists()
 
     def test_live_git_preview_distinguishes_active_and_skipped_absent_masks(

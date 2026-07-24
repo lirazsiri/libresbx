@@ -2054,6 +2054,14 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
         ]
         if policy.isolated:
             workspace_lines.append("# snapshot isolated persistent creation copy")
+            workspace_lines.extend(
+                (
+                    "# git-return automatic managed lifecycle",
+                    "# git-return-target direct host remote-tracking refs",
+                    "# git-return-prefix collision-free allocation at creation",
+                    f"# git-seed-mode {policy.git_seed_mode.value}",
+                )
+            )
             if plan.state_root is not None:
                 workspace_lines.append(
                     "# active-state "

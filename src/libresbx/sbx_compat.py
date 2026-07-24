@@ -106,9 +106,10 @@ Commands:
 Any other first word is a workload, so 'sbx python3 script.py' is an implicit
 'sbx run -- python3 script.py'. 'sbx codex' and 'sbx claude' are shortcuts for
 'sbx run codex' and 'sbx run claude'.
-
 Lifecycle commands operate on sandboxes; no Docker runtime is used. This is
 not full Docker compatibility.
+Managed Git lifecycle commands automatically update collision-free host
+remote-tracking refs without changing the host checkout or local branches.
 Run 'sbx help COMMAND' for syntax.
 """
 
@@ -138,7 +139,8 @@ Options:
 """,
     "exec": """Usage: sbx exec [OPTIONS] NAME [--] COMMAND [ARG...]
 
-Execute a command in a sandbox.
+Execute a command in a sandbox. Managed isolated Git branches are synchronized
+to host remote-tracking refs after the command.
 
 Options:
   -i, --interactive       Keep input open
@@ -151,13 +153,15 @@ Short flags -it and -ti may be combined.
 """,
     "stop": """Usage: sbx stop [SELECTOR]
 
-Stop sandboxes launched from the current directory by default. SELECTOR may be
-an existing directory or a sandbox name fragment; use / to select all sandboxes.
+Synchronize managed isolated Git branches, then stop sandboxes launched from
+the current directory by default. SELECTOR may be an existing directory or a
+sandbox name fragment; use / to select all sandboxes.
 """,
     "rm": """Usage: sbx rm [OPTIONS] SELECTOR
 
-Remove sandboxes selected by name or launch directory. An ambiguous selector
-requires --force.
+Synchronize managed isolated Git branches, then remove sandboxes selected by
+name or launch directory. Returned host remote-tracking refs remain available.
+An ambiguous selector requires --force.
 
 Options:
   -f, --force     Allow removal when SELECTOR matches more than one sandbox

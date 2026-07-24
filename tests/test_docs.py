@@ -138,7 +138,6 @@ def test_compatibility_contract_is_discoverable_without_bloating_top_level_help(
         "run",
         "ls",
         "exec",
-        "git-fetch",
         "stop",
         "rm",
         "cp",
@@ -194,6 +193,11 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
     assert "-m, --memory SIZE" in run_help
     assert "copy NAME from the host" in exec_help
     assert "Short flags -it and -ti may be combined" in exec_help
+    assert "synchronized to host remote-tracking refs" in exec_help
+    assert "Synchronize managed isolated Git branches" in compatibility_help_text(
+        "stop"
+    )
+    assert "Returned host remote-tracking refs remain available" in rm_help
     assert "Allow removal when SELECTOR matches more than one sandbox" in rm_help
     assert "Check local sandbox prerequisites" in diagnose_help
     assert "This command is read-only" in diagnose_help
@@ -225,46 +229,65 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
 
 def test_public_docs_explain_the_isolated_git_user_contract():
     root = Path(__file__).parents[1]
-    readme = " ".join((root / "README.md").read_text().split())
-    manual = " ".join((root / "sbx.1").read_text().split())
-    fetch_help = " ".join(compatibility_help_text("git-fetch").split())
+    raw_readme = (root / "README.md").read_text()
+    raw_manual = (root / "sbx.1").read_text()
+    readme = " ".join(raw_readme.split())
+    manual = " ".join(raw_manual.replace("\\-", "-").split())
 
-    assert "sbx git-fetch [SELECTOR]" in fetch_help
-    assert "defaults to the current directory" in fetch_help
-    assert "result is kept separate" in fetch_help
-    assert "original repository and sandbox are unchanged" in fetch_help
-    assert "Exactly one sandbox must match" in fetch_help
     for document in (readme, manual):
         for phrase in (
             "own writable snapshot",
             "modify the host checkout",
             "Review returned commits",
             "untracked and ignored files",
-            "--no-git-isolation"
-            if document is readme
-            else "\\--no\\-git\\-isolation",
+            "--no-git-isolation",
             "live-mount",
-            "sbx git-fetch [SELECTOR]",
-            "never updates the host repository automatically",
-            "does not automatically" if document is readme else "does not automatically receive",
-            "refuses to stop or remove",
+            "automatically" if document is readme else "after managed",
+            "remote-tracking refs",
+            "collision-free",
+            "host checkout and local branches unchanged",
+            "git branch -r",
+            "Force-updated",
+            "deleted guest branches",
+            "Successful sandbox removal",
+            "failed runtime removal",
+            "does not automatically",
             "refuses to launch and explains why",
             "cannot be saved",
             "not a security boundary",
         ):
             assert phrase.casefold() in document.casefold(), phrase
 
-    assert "--live-workspace" not in readme
-    assert "live\\-workspace" not in manual
+    for stale_guidance in (
+        "git-fetch",
+        "Git landing",
+        "landing repository",
+        "manual promotion",
+        "prints the Git commands needed",
+        "keeps the result separate",
+    ):
+        assert stale_guidance.casefold() not in raw_readme.casefold()
+        assert stale_guidance.casefold() not in raw_manual.casefold()
+        assert stale_guidance.casefold() not in HELP_TEXT.casefold()
+
+    assert "--live-workspace" not in raw_readme
+    assert "live\\-workspace" not in raw_manual
     for hidden_detail in (
         "git-upload-pack",
         "disposable staging",
-        "refs/remotes/sbx-",
         "XDG_STATE_HOME",
         "mask-skipped absent",
     ):
-        assert hidden_detail.casefold() not in readme.casefold()
-        assert hidden_detail.casefold() not in manual.casefold()
+        assert hidden_detail.casefold() not in raw_readme.casefold()
+        assert hidden_detail.casefold() not in raw_manual.casefold()
+
+    compact_help = " ".join(HELP_TEXT.split())
+    assert "automatically update collision-free host remote-tracking refs" in compact_help
+    assert "host checkout or local branches" in compact_help
+    for document in (readme, manual):
+        assert "fast" in document
+        assert "hardened" in document
+        assert "sandbox identity" in document
 
 
 def test_template_option_and_directive_do_not_drift_between_public_surfaces():
