@@ -68,7 +68,7 @@ payload can be resolved.
 - Add focused unit/contract coverage, an opt-in real Microsandbox proof for
   exact versions/effective read-only behavior/latency, a repeatable benchmark
   protocol, user documentation, and the required package version bump from
-  `0.2.0` to `0.3.0`.
+  the rebased `0.4.1` baseline to `0.5.0`.
 
 ### OUT
 
@@ -181,7 +181,7 @@ payload can be resolved.
   observations, not repeated baselines.
 - [ ] User documentation explains local-first behavior and network fallback
   without exposing irrelevant implementation detail, the full non-real test
-  suite passes, and `pyproject.toml` reports version `0.3.0`.
+  suite passes, and `pyproject.toml` reports version `0.5.0`.
 
 ## Execution Strategy
 
@@ -195,7 +195,7 @@ payload can be resolved.
 
 | Group | Agent | Complexity | Model | Description |
 |-------|-------|------------|-------|-------------|
-| 2 | engineer | 2 — real-runtime timing is environment-sensitive; package version/release surface changes | `engineer-standard` / high | Prove the complete feature on real Microsandbox, document the user behavior, bump to 0.3.0, and run regression gates. |
+| 2 | engineer | 2 — real-runtime timing is environment-sensitive; package version/release surface changes | `engineer-standard` / high | Prove the complete feature on real Microsandbox, document the user behavior, bump to 0.5.0 after rebasing onto the current 0.4.1 release, and run regression gates. |
 
 Complexity scoring rubric: score each group independently and record the total plus a short rationale in **Complexity**. Add:
 
@@ -301,7 +301,7 @@ python -m pytest -q \
 ### Group 2: Real-runtime proof and release surfaces
 
 **Goal:** Demonstrate the version, immutability, fallback, and latency outcomes
-end to end, then ship the behavior as LibreSBX 0.3.0.
+end to end, then ship the behavior as LibreSBX 0.5.0.
 
 **Deliverables:**
 1. Add an explicit opt-in real Microsandbox test that resolves the installed
@@ -314,7 +314,7 @@ end to end, then ship the behavior as LibreSBX 0.3.0.
 2. Cover the missing-local fallback at the CLI/session contract boundary
    without requiring a registry download in the default suite.
 3. Update `README.md` and `sbx.1` with concise local-first/fallback behavior,
-   update documentation assertions, and bump `[project].version` to `0.3.0`.
+   update documentation assertions, and bump `[project].version` to `0.5.0`.
 4. Record the benchmark protocol and evidence: working directory
    `/home/z/projects/helloworld`, empty
    `XDG_CONFIG_HOME=/tmp/libresbx-perf-empty-config`, cached built-in images,
@@ -350,7 +350,7 @@ end to end, then ship the behavior as LibreSBX 0.3.0.
 - [ ] Documentation states that compatible host tools are mounted read-only,
   that missing/incompatible local tools fall back to network installation, and
   that custom templates are unaffected.
-- [ ] Package metadata is exactly `0.3.0`; the complete non-real suite passes,
+- [ ] Package metadata is exactly `0.5.0`; the complete non-real suite passes,
   and real-test cleanup verifies that no test sandbox remains.
 
 **Validation:**
@@ -505,6 +505,23 @@ review before approval.
 - **Validation:** Real proof: 2 passed in 44.31 seconds; complete suite:
   749 passed, 10 optional skips; `0.3.0` sdist and wheel build passed on the
   exact candidate. Integrated complete suite: 749 passed, 10 optional skips.
+
+### 2026-07-24 — Post-rebase aggregate validation
+
+- **Target commit:** `a5a091fae8df1af2c512f283b9f610e9649e2e0e`
+- **Current-main baseline:** `951df2a6057fad1643293c66b097486050dd43b4`
+- **Evidence:** Rebased onto the current `0.4.1` main line and applied the
+  repository's pre-release semantic-versioning policy, producing `0.5.0`.
+  The complete suite passed with 776 tests and 10 optional skips. The genuine
+  installed-console real proof passed both agents in 44.20 seconds, preserved
+  the exact pre-test runtime/state/ref inventory, and left no candidate
+  sandbox behind.
+- **Final retained benchmark:** Codex `0.145.0`:
+  `[1.11, 1.02, 0.99, 1.00, 0.96]` seconds, median `1.00`;
+  Claude Code `2.1.216`:
+  `[1.56, 1.50, 1.50, 1.44, 1.54]` seconds, median `1.50`.
+  The `0.5.0` wheel and source distribution built successfully, and the wheel
+  metadata reports `Version: 0.5.0`.
 
 ---
 
