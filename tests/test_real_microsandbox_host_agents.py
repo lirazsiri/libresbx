@@ -11,7 +11,6 @@ import stat
 import subprocess
 import sys
 import tempfile
-import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -24,16 +23,26 @@ IMAGES = {
     "codex": "docker/sandbox-templates:codex",
     "claude": "docker/sandbox-templates:claude-code",
 }
-BASELINES = {"codex": 9.98, "claude": 10.85}
+BASELINES = {
+    "codex": "9.98s (Codex host/guest 0.145.0)",
+    "claude": "10.85s (Claude host 2.1.216/registry guest 2.1.195)",
+}
 RUNS_PER_AGENT = 5
 MAXIMUM_SECONDS = 3.0
 SOURCE_ROOT = Path(__file__).parents[1]
+PERFORMANCE_WORKSPACE = Path("/home/z/projects/helloworld")
+PERFORMANCE_CONFIG_HOME = Path("/tmp/libresbx-perf-empty-config")
+TIME_EXECUTABLE = Path("/usr/bin/time")
 
 
 @dataclass(frozen=True)
 class RealRuntime:
     msb: Path
+    sbx: Path
     home: Path
+    workspace: Path
+    workspace_head: bytes
+    config_home: Path
     environment: dict[str, str]
     payloads: dict[str, HostAgentPayload]
     versions: dict[str, subprocess.CompletedProcess[bytes]]
@@ -80,6 +89,169 @@ def _required_resolved_path(variable: str, *, directory: bool) -> Path:
     if not directory and not os.access(path, os.X_OK):
         pytest.fail(f"{variable} must be executable: {path}")
     return path
+
+
+def _required_fixed_directory(path: Path, purpose: str) -> Path:
+    try:
+        resolved = path.resolve(strict=True)
+        observed = path.stat()
+    except OSError as error:
+        pytest.fail(f"{purpose} is unavailable: {path}: {error}")
+    if resolved != path:
+        pytest.fail(f"{purpose} must already be resolved: {path} -> {resolved}")
+    if not stat.S_ISDIR(observed.st_mode):
+        pytest.fail(f"{purpose} must name a directory: {path}")
+    return path
+
+
+def _require_empty_config_home() -> bool:
+    created = False
+    try:
+        PERFORMANCE_CONFIG_HOME.mkdir(mode=0o700)
+        created = True
+    except FileExistsError:
+        pass
+    config_home = _required_fixed_directory(
+        PERFORMANCE_CONFIG_HOME, "benchmark XDG_CONFIG_HOME"
+    )
+    contents = sorted(item.name for item in config_home.iterdir())
+    assert not contents, (
+        "benchmark XDG_CONFIG_HOME must be empty; refusing to delete "
+        f"unexpected contents from {config_home}: {contents!r}"
+    )
+    return created
+
+
+def _install_candidate(venv: Path) -> Path:
+    setup_environment = dict(os.environ)
+    setup_environment.pop("PYTHONPATH", None)
+    setup_environment.update(
+        {
+            "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+            "PIP_NO_CACHE_DIR": "1",
+        }
+    )
+    for operation, command in (
+        (
+            "create isolated candidate venv",
+            [
+                sys.executable,
+                "-m",
+                "venv",
+                "--system-site-packages",
+                str(venv),
+            ],
+        ),
+        (
+            "verify local candidate build backend",
+            [
+                str(venv / "bin" / "python"),
+                "-c",
+                "import setuptools, wheel",
+            ],
+        ),
+        (
+            "install exact candidate source",
+            [
+                str(venv / "bin" / "python"),
+                "-m",
+                "pip",
+                "install",
+                "--no-build-isolation",
+                "--no-deps",
+                str(SOURCE_ROOT),
+            ],
+        ),
+    ):
+        result = _run(
+            command,
+            cwd=SOURCE_ROOT,
+            environment=setup_environment,
+            timeout=180,
+        )
+        assert result.returncode == 0, (
+            f"{operation} failed: exit={result.returncode}, "
+            f"stdout={result.stdout!r}, stderr={result.stderr!r}"
+        )
+    sbx = venv / "bin" / "sbx"
+    assert sbx.is_file() and os.access(sbx, os.X_OK), (
+        f"candidate install did not generate an executable sbx entry point: {sbx}"
+    )
+    return sbx
+
+
+def _read_elapsed(path: Path, result: subprocess.CompletedProcess[bytes]) -> float:
+    try:
+        raw = path.read_bytes()
+    except OSError as error:
+        pytest.fail(
+            f"GNU time did not write elapsed evidence to {path}: {error}; "
+            f"exit={result.returncode}, stdout={result.stdout!r}, "
+            f"stderr={result.stderr!r}"
+        )
+    match = re.fullmatch(rb"elapsed=([0-9]+(?:\.[0-9]+)?)\n", raw)
+    assert match is not None, (
+        f"GNU time returned invalid elapsed evidence: {raw!r}; "
+        f"exit={result.returncode}, stdout={result.stdout!r}, "
+        f"stderr={result.stderr!r}"
+    )
+    return float(match.group(1))
+
+
+def _timing_summary(
+    agent: str,
+    timings: list[float],
+    version: subprocess.CompletedProcess[bytes],
+) -> str:
+    if not timings:
+        distribution = "runs=[]"
+    else:
+        ordered = sorted(timings)
+        median = ordered[len(ordered) // 2]
+        distribution = (
+            f"runs={[round(value, 3) for value in timings]!r}, "
+            f"first={timings[0]:.3f}s, median={median:.3f}s, "
+            f"min={min(timings):.3f}s, max={max(timings):.3f}s, "
+            f"spread={max(timings) - min(timings):.3f}s"
+        )
+    return (
+        f"{agent}: supplied baseline(single cold observation)="
+        f"{BASELINES[agent]}, observed exact host/guest version="
+        f"(stdout={version.stdout!r}, stderr={version.stderr!r}), "
+        f"{distribution}"
+    )
+
+
+def _assert_exact_stdout(
+    *,
+    agent: str,
+    run_number: int,
+    result: subprocess.CompletedProcess[bytes],
+    host_version: subprocess.CompletedProcess[bytes],
+    sandbox_name: str,
+    workspace_head: bytes,
+) -> None:
+    guest_version = result.stdout[: len(host_version.stdout)]
+    assert guest_version == host_version.stdout, (
+        f"{agent} run {run_number} version stdout differs: "
+        f"host={host_version.stdout!r}, guest={guest_version!r}, "
+        f"complete_stdout={result.stdout!r}"
+    )
+    sync_report = result.stdout[len(host_version.stdout) :]
+    name = re.escape(os.fsencode(sandbox_name))
+    short_head = re.escape(workspace_head[:12])
+    expected = re.compile(
+        rb"Git refs synchronized for "
+        + name
+        + rb" under (?P<namespace>refs/remotes/[a-z0-9][a-z0-9._-]*):\n"
+        + rb"created (?P=namespace)/master "
+        + short_head
+        + rb"\n"
+    )
+    assert expected.fullmatch(sync_report) is not None, (
+        f"{agent} run {run_number} returned unexpected stdout after the exact "
+        f"version output: {sync_report!r}"
+    )
 
 
 def _json_result(
@@ -190,25 +362,52 @@ def real_runtime():
 
     msb = _required_resolved_path("LIBRESBX_TEST_MSB", directory=False)
     home = _required_resolved_path("LIBRESBX_TEST_MSB_HOME", directory=True)
-    with tempfile.TemporaryDirectory(
-        prefix="libresbx-perf-empty-config-",
-        dir="/tmp",
-    ) as config:
+    workspace = _required_fixed_directory(
+        PERFORMANCE_WORKSPACE, "benchmark working directory"
+    )
+    assert TIME_EXECUTABLE.is_file() and os.access(TIME_EXECUTABLE, os.X_OK), (
+        f"benchmark requires executable GNU time at {TIME_EXECUTABLE}"
+    )
+    config_created = _require_empty_config_home()
+    try:
+        candidate_directory = tempfile.TemporaryDirectory(
+            prefix="libresbx-candidate-",
+            dir="/tmp",
+        )
+        candidate_root = Path(candidate_directory.name)
+        sbx = _install_candidate(candidate_root / "venv")
         environment = dict(os.environ)
+        environment.pop("PYTHONPATH", None)
         environment.update(
             {
                 "HOME": str(home),
-                "XDG_CONFIG_HOME": config,
-                "PATH": f"{msb.parent}{os.pathsep}{environment.get('PATH', '')}",
-                "PYTHONPATH": (
-                    f"{SOURCE_ROOT / 'src'}{os.pathsep}"
-                    f"{environment.get('PYTHONPATH', '')}"
-                ).rstrip(os.pathsep),
+                "XDG_CONFIG_HOME": str(PERFORMANCE_CONFIG_HOME),
+                "PATH": (
+                    f"{sbx.parent}{os.pathsep}{msb.parent}{os.pathsep}"
+                    f"{environment.get('PATH', '')}"
+                ),
             }
         )
         discovered_msb = shutil.which("msb", path=environment["PATH"])
         assert discovered_msb is not None
         assert Path(discovered_msb).resolve(strict=True) == msb
+        discovered_sbx = shutil.which("sbx", path=environment["PATH"])
+        assert discovered_sbx is not None
+        assert Path(discovered_sbx).resolve(strict=True) == sbx
+        workspace_head_result = _run(
+            ["git", "rev-parse", "--verify", "HEAD"],
+            cwd=workspace,
+            environment=environment,
+        )
+        assert workspace_head_result.returncode == 0, (
+            f"benchmark workspace HEAD is unavailable: "
+            f"stdout={workspace_head_result.stdout!r}, "
+            f"stderr={workspace_head_result.stderr!r}"
+        )
+        workspace_head = workspace_head_result.stdout.rstrip(b"\n")
+        assert re.fullmatch(rb"[0-9a-f]{40}|[0-9a-f]{64}", workspace_head), (
+            f"benchmark workspace HEAD is invalid: {workspace_head!r}"
+        )
 
         doctor = _run(
             [str(msb), "doctor"],
@@ -271,7 +470,23 @@ def real_runtime():
             payloads[agent] = payload
             versions[agent] = version
 
-        yield RealRuntime(msb, home, environment, payloads, versions)
+        yield RealRuntime(
+            msb,
+            sbx,
+            home,
+            workspace,
+            workspace_head,
+            PERFORMANCE_CONFIG_HOME,
+            environment,
+            payloads,
+            versions,
+        )
+    finally:
+        _require_empty_config_home()
+        if config_created:
+            PERFORMANCE_CONFIG_HOME.rmdir()
+        if "candidate_directory" in locals():
+            candidate_directory.cleanup()
 
 
 @pytest.mark.parametrize("agent", ["codex", "claude"])
@@ -282,37 +497,42 @@ def test_real_host_agent_projection_is_read_only_fast_and_exact(
     payload = real_runtime.payloads[agent]
     host_version = real_runtime.versions[agent]
     timings: list[float] = []
-    with tempfile.TemporaryDirectory(
-        prefix=f"lbxha-{agent[0]}-",
-        dir=real_runtime.home,
-    ) as workspace_raw:
-        workspace = Path(workspace_raw)
-        prefix = _project_prefix(workspace)
-        command = [
-            sys.executable,
-            "-m",
-            "libresbx.cli",
-            "--new",
-            agent,
-            "--version",
-        ]
-        expected_warning = (
-            b"# Warning: not a Git worktree; the sandbox can modify this directory.\n"
-        )
-
+    workspace = real_runtime.workspace
+    prefix = _project_prefix(workspace)
+    seen_names: set[str] = set()
+    timing_directory = Path(real_runtime.sbx).parents[1] / "timings"
+    timing_directory.mkdir(exist_ok=True)
+    try:
         for run_number in range(1, RUNS_PER_AGENT + 1):
+            _require_empty_config_home()
             before_names = _list_names(real_runtime)
             before_source = _snapshot(Path(payload.source))
             owned_names: set[str] = set()
+            timing_path = timing_directory / f"{agent}-{run_number}.txt"
+            assert not timing_path.exists(), timing_path
+            command = [
+                str(TIME_EXECUTABLE),
+                "-f",
+                "elapsed=%e",
+                "-o",
+                str(timing_path),
+                "env",
+                f"XDG_CONFIG_HOME={real_runtime.config_home}",
+                "sbx",
+                "--new",
+                "--template",
+                agent,
+                agent,
+                "--version",
+            ]
             try:
-                started = time.perf_counter()
                 result = _run(
                     command,
                     cwd=workspace,
                     environment=real_runtime.environment,
                     timeout=30,
                 )
-                elapsed = time.perf_counter() - started
+                elapsed = _read_elapsed(timing_path, result)
                 timings.append(elapsed)
 
                 after_names = _list_names(real_runtime)
@@ -326,12 +546,23 @@ def test_real_host_agent_projection_is_read_only_fast_and_exact(
                     f"stdout={result.stdout!r}, stderr={result.stderr!r}, "
                     f"new={sorted(owned_names)!r}"
                 )
-                assert result.stdout == host_version.stdout
-                assert result.stderr == expected_warning + host_version.stderr
+                assert result.stderr == host_version.stderr
                 assert len(owned_names) == 1, (
                     f"{agent} run {run_number} created {sorted(owned_names)!r}"
                 )
                 name = next(iter(owned_names))
+                assert name not in seen_names, (
+                    f"{agent} run {run_number} reused prior clean-run name {name!r}"
+                )
+                seen_names.add(name)
+                _assert_exact_stdout(
+                    agent=agent,
+                    run_number=run_number,
+                    result=result,
+                    host_version=host_version,
+                    sandbox_name=name,
+                    workspace_head=real_runtime.workspace_head,
+                )
                 inspected = _inspect(real_runtime, name)
                 active = inspected.get("active_config")
                 assert isinstance(active, dict), inspected
@@ -394,16 +625,13 @@ def test_real_host_agent_projection_is_read_only_fast_and_exact(
                         if name.startswith(prefix)
                     }
                 _remove_and_require_absent(real_runtime, owned_names)
+                _require_empty_config_home()
+    finally:
+        print(_timing_summary(agent, timings, host_version))
 
+    assert len(timings) == RUNS_PER_AGENT
     ordered = sorted(timings)
     median = ordered[len(ordered) // 2]
-    summary = (
-        f"{agent}: baseline(single)={BASELINES[agent]:.2f}s, "
-        f"runs={[round(value, 3) for value in timings]!r}, "
-        f"first={timings[0]:.3f}s, median={median:.3f}s, "
-        f"min={min(timings):.3f}s, max={max(timings):.3f}s, "
-        f"spread={max(timings) - min(timings):.3f}s"
-    )
-    print(summary)
+    summary = _timing_summary(agent, timings, host_version)
     assert timings[0] <= MAXIMUM_SECONDS, summary
     assert median <= MAXIMUM_SECONDS, summary
