@@ -1,4 +1,4 @@
-.TH LIBRESBX 1 "2026-07-18" "LibreSBX 0.4.0" "User Commands"
+.TH LIBRESBX 1 "2026-07-24" "LibreSBX 0.6.0" "User Commands"
 .SH NAME
 libresbx, sbx \- run coding agents and commands in isolated sandboxes
 .SH SYNOPSIS
@@ -105,11 +105,28 @@ LibreSBX treats the whole line as a workload to run. For example:
 sbx python3 script.py     = sbx run -- python3 script.py
 sbx codex                 = sbx run codex
 sbx claude                = sbx run claude
-sbx ./project             = open a shell with ./project as the workspace
+sbx path/to/project codex = run Codex in the provided project directory
+sbx path/to/project python app.py
+                          = run python app.py in the provided project directory
+sbx path/to/project       = open a shell in the provided project directory
 .fi
 .PP
-A sole directory operand selects that directory as the workspace. Its
-associated template entrypoint is used when configured. Otherwise LibreSBX
+Managed invocations have this form:
+.PP
+.nf
+sbx [PROJECT_DIR] [TEMPLATE|EXECUTABLE] [ARG...]
+.fi
+.PP
+Provide
+.I PROJECT_DIR
+as the first argument to select a project directory. Otherwise LibreSBX uses
+the current working directory. After choosing the project directory, the
+remaining arguments name a template or executable and its arguments.
+.PP
+If only
+.I PROJECT_DIR
+is provided, its associated template entrypoint is used when configured.
+Otherwise LibreSBX
 opens
 .B $SHELL
 when the guest provides it, then tries
@@ -124,6 +141,7 @@ are built-in template names, not additional top-level commands.
 .SH COMMAND SYNTAX
 .PP
 .nf
+sbx [PROJECT_DIR] [TEMPLATE|EXECUTABLE] [ARG...]
 sbx run [\-c N|\--cpus N] [\-m SIZE|\--memory SIZE] claude|codex [WORKSPACE] [\-- ARGS...]
 sbx run [\-c N|\--cpus N] [\-m SIZE|\--memory SIZE] \-- COMMAND [ARG...]
 sbx ls [\--json] [\-q|\--quiet] [SELECTOR]
@@ -692,7 +710,7 @@ sbx \--template codex /bin/bash   # Open a shell in the Codex template
 sbx claude
 
 # Run ordinary commands
-sbx ./project
+sbx path/to/project
 sbx python3 script.py
 sbx \--no\-net npm test
 sbx \--bind /data/output \--ro\-bind /data/reference make

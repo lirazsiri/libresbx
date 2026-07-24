@@ -732,6 +732,53 @@ class TestUsage:
         assert execute.rstrip().endswith("project-tool --interactive")
         assert "libresbx-shell" not in execute
 
+    def test_directory_operand_precedes_executable_and_arguments(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        home = tmp_path / "home"
+        _microsandbox(home)
+        monkeypatch.chdir(tmp_path)
+
+        assert main(
+            ["--dry-run", "project", "python3", "script.py", "--verbose"],
+            environment={"HOME": str(home)},
+        ) == 0
+        rendered = capsys.readouterr().out
+        execute = rendered.split("# execute\n", 1)[1]
+
+        assert f"--workdir /sandboxed/{project.name}" in execute
+        assert execute.rstrip().endswith("python3 script.py --verbose")
+
+    def test_directory_operand_precedes_named_template_and_arguments(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        home = tmp_path / "home"
+        xdg = tmp_path / "xdg"
+        _microsandbox(home)
+        template = _named_template(
+            xdg,
+            "tooling",
+            'ENTRYPOINT ["project-tool", "--interactive"]\n',
+        )
+        monkeypatch.chdir(tmp_path)
+
+        assert main(
+            ["--dry-run", "project", "tooling", "--session", "one"],
+            environment={"HOME": str(home), "XDG_CONFIG_HOME": str(xdg)},
+        ) == 0
+        rendered = capsys.readouterr().out
+        execute = rendered.split("# execute\n", 1)[1]
+
+        assert f"# resolved-file {template}" in rendered
+        assert f"--workdir /sandboxed/{project.name}" in execute
+        assert execute.rstrip().endswith(
+            "project-tool --interactive --session one"
+        )
+
     @pytest.mark.parametrize(
         ("stdin_tty", "stdout_tty", "mode"),
         (

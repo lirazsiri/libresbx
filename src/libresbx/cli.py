@@ -98,9 +98,9 @@ Options:
   -h, --help                        Show this help
 
 Examples:
-  sbx codex                       Shortcut for: sbx run codex
-  sbx run codex ./project -- --continue
-  sbx exec -it NAME sh
+  sbx codex                       Run Codex in the current directory
+  sbx path/to/project codex       Run Codex in path/to/project
+  sbx path/to/project             Open a shell in path/to/project
 Lifecycle: CLI > project config > global config > default keepalive; global file ~/.config/libresbx/config.
 See 'man sbx' or README.md for configuration file formats.
 """
@@ -869,8 +869,8 @@ def main(
             return 0
 
         cwd = route.workspace or os.getcwd()
-        directory_shell = False
-        if route.workspace is None and len(command) == 1:
+        directory_workspace = False
+        if route.workspace is None and command:
             directory_route = resolve_workspace(
                 ManagedRequest((), workspace=command[0]),
                 outer_cwd=cwd,
@@ -878,8 +878,8 @@ def main(
             )
             if directory_route.workspace is not None:
                 cwd = directory_route.workspace
-                command = ()
-                directory_shell = True
+                command = command[1:]
+                directory_workspace = True
         try:
             store = ConfigStore(
                 cwd,
@@ -924,7 +924,7 @@ def main(
             print(f"Wrote {path}")
             return 0
 
-        if not command and options.template is None and not directory_shell:
+        if not command and options.template is None and not directory_workspace:
             raise InfrastructureFailure(
                 "Usage: libresbx (or sbx) [--help] [--no-net] "
                 "<command> [args]"
@@ -943,7 +943,7 @@ def main(
             home=runtime_environment.get("HOME"),
             xdg_config_home=_host_config_home(runtime_environment),
         )
-        if directory_shell and not resolved_command:
+        if directory_workspace and not resolved_command:
             resolved_command = _interactive_shell_command(
                 runtime_environment.get("SHELL")
             )

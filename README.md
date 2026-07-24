@@ -39,11 +39,13 @@ well.
 ## Quick start
 
 ```bash
-sbx codex                          # run the built-in Codex template's default entrypoint
-sbx --template codex /bin/bash     # open a shell in that template instead
-sbx claude                         # shorthand for: sbx run claude
-sbx ./project                      # open a shell with ./project as the workspace
-sbx python3 script.py              # run an ordinary command
+sbx codex                          # run Codex in the current directory
+sbx --template codex /bin/bash     # replace the template entrypoint
+sbx path/to/project codex          # run Codex in the provided project directory
+sbx python3 script.py              # run a command in the current directory
+sbx path/to/project python3 script.py
+                                   # run a command in the provided project directory
+sbx path/to/project                # open a shell in the provided project directory
 sbx --no-net npm test              # run without network access
 sbx --dry-run command arg          # preview without starting anything
 sbx --cpus 4 --memory 8G --save    # make these options sticky for this project
@@ -53,10 +55,20 @@ sbx --cpus 4 --memory 8G --save    # make these options sticky for this project
 a sandbox. Later commands in that project reuse the saved options; explicit
 command-line options still take precedence.
 
-A sole directory operand selects that directory as the workspace. Its
-associated template entrypoint is used when configured; otherwise LibreSBX
-opens `$SHELL` when the guest provides it, falling back to `/bin/bash` and then
-`/bin/sh`.
+Managed invocations have the form:
+
+```text
+sbx [PROJECT_DIR] [TEMPLATE|EXECUTABLE] [ARG...]
+```
+
+Provide `PROJECT_DIR` as the first argument to select a project directory.
+Otherwise, LibreSBX uses the current working directory. After choosing the
+project directory, the remaining arguments name a template or executable and
+its arguments.
+
+If only `PROJECT_DIR` is provided, its associated template entrypoint is used
+when configured. Otherwise LibreSBX opens `$SHELL` when the guest provides it,
+falling back to `/bin/bash` and then `/bin/sh`.
 
 The guest workspace is writable. For a supported Git worktree it is an
 isolated copy. `--disable-git-isolation` instead live-mounts the host
