@@ -217,7 +217,7 @@ def test_direct_sync_report_is_bounded_and_counts_omitted_entries(
     assert lines[-1] == "5 additional ref transition(s) omitted."
 
 
-def _real_isolated_runtime(tmp_path, home, *, cwd_label="/workspace"):
+def _real_isolated_runtime(tmp_path, home, *, cwd_label="/sandbox/real-source"):
     root = tmp_path / "real-source"
     root.mkdir()
     subprocess.run(("git", "init", "-q", str(root)), check=True)
@@ -432,7 +432,7 @@ def test_lifecycle_runtime_loading_never_performs_seed_io(
     (home / ".local").chmod(0o700)
     binary = _executable(home / ".local" / "bin" / "msb")
     _root, _state, document = _real_isolated_runtime(
-        tmp_path, home, cwd_label="/workspace/real-source"
+        tmp_path, home, cwd_label="/sandbox/real-source"
     )
 
     real_open = builtins.open

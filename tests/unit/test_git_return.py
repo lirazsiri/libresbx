@@ -526,8 +526,8 @@ def test_supported_repository_selects_isolated_root_and_relative_guest_cwd(tmp_p
 
     assert policy.mode is WorkspaceMode.ISOLATED_GIT
     assert policy.source_root == str(root)
-    assert policy.guest_root == "/workspace/project"
-    assert policy.guest_cwd == "/workspace/project/src/pkg"
+    assert policy.guest_root == "/sandbox/project"
+    assert policy.guest_cwd == "/sandbox/project/src/pkg"
     assert policy.masks == ()
     assert policy.repository is not None
     assert policy.repository.seed_roots == (_git(root, "rev-parse", "HEAD"),)
@@ -542,8 +542,8 @@ def test_isolated_guest_root_uses_host_repository_basename(tmp_path):
 
     policy = plan_workspace(str(nested))
 
-    assert policy.guest_root == "/workspace/helloworld"
-    assert policy.guest_cwd == "/workspace/helloworld/src/pkg"
+    assert policy.guest_root == "/sandbox/helloworld"
+    assert policy.guest_cwd == "/sandbox/helloworld/src/pkg"
 
 
 def test_live_opt_out_uses_repository_root_and_has_distinct_policy(tmp_path):
@@ -993,7 +993,7 @@ def test_reuse_validates_seed_refs_fsck_and_alternates(tmp_path):
         )
 
 
-def test_reuse_accepts_legacy_fixed_guest_root_after_default_changed(tmp_path):
+def test_reuse_rejects_old_guest_root_after_default_changed(tmp_path):
     root = _repository(tmp_path)
     renamed = root.with_name("libresbx")
     root.rename(renamed)
@@ -1012,15 +1012,15 @@ def test_reuse_accepts_legacy_fixed_guest_root_after_default_changed(tmp_path):
         created_at="2026-07-18T00:00:00Z",
     )
 
-    loaded = load_generation(
-        layout,
-        sandbox_name="box",
-        identity="b" * 64,
-        policy=policy,
-    )
+    with pytest.raises(GitWorkspaceError, match="does not match this launch"):
+        load_generation(
+            layout,
+            sandbox_name="box",
+            identity="b" * 64,
+            policy=policy,
+        )
 
-    assert loaded.manifest.guest_root == "/workspace/project"
-    assert policy.guest_root == "/workspace/libresbx"
+    assert policy.guest_root == "/sandbox/libresbx"
 
 
 def test_reuse_rejects_nonlegacy_guest_root_mismatch(tmp_path):
@@ -1064,7 +1064,7 @@ def test_runtime_labels_load_isolated_generation_without_rediscovery(tmp_path):
         MANAGED_LABEL: "true",
         IDENTITY_LABEL: "f" * 64,
         WORKSPACE_MODE_LABEL: "isolated-git",
-        CWD_LABEL: "/workspace/project",
+        CWD_LABEL: "/sandbox/project",
         HOST_CWD_LABEL: str(root),
         GENERATION_LABEL: state.manifest.generation,
     }
