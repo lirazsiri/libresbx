@@ -86,6 +86,14 @@ def _managed_labels(plan, *, identity, host_cwd=None, guest_cwd=None):
     }
 
 
+def _agent_labels(plan, *, identity, agent, template_digest):
+    return {
+        **_managed_labels(plan, identity=identity),
+        "sbx.agent": agent,
+        "sbx.template-digest": template_digest,
+    }
+
+
 def test_fresh_plan_has_distinct_persistent_name_and_identity(tmp_path):
     plan = _plan(tmp_path)
 
@@ -161,6 +169,118 @@ def test_default_selection_reuses_only_the_requested_workspace_mode(tmp_path):
 
     assert existing is True
     assert selected.sandbox_name == "sbx-project-live"
+
+
+@pytest.mark.parametrize(
+    ("agent", "candidate_agent", "candidate_digest"),
+    (
+        ("claude", "codex", "x" * 64),
+        ("codex", "codex", "x" * 64),
+    ),
+)
+def test_builtin_agent_selection_ignores_incompatible_workspace_sandbox(
+    tmp_path, agent, candidate_agent, candidate_digest
+):
+    template = _template(tmp_path / agent, digest=agent[0] * 64)
+    plan = _plan(
+        tmp_path,
+        command=(agent,),
+        agent=agent,
+        template=template,
+        template_selector=agent,
+    )
+    records = [
+        {"name": "sbx-project-incompatible", "created_at": "2026-07-20T10:00:00Z"}
+    ]
+    labels = {
+        records[0]["name"]: _agent_labels(
+            plan,
+            identity="9" * 64,
+            agent=candidate_agent,
+            template_digest=candidate_digest,
+        )
+    }
+
+    selected, existing = select_microsandbox_plan(
+        plan,
+        selector=None,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=_selection_dependencies(records, labels),
+    )
+
+    assert existing is False
+    assert selected is plan
+    assert selected.template is template
+
+
+@pytest.mark.parametrize("agent", ("claude", "codex"))
+def test_builtin_agent_selection_reuses_matching_toolchain_without_template(
+    tmp_path, agent
+):
+    template = _template(tmp_path / agent, digest=agent[0] * 64)
+    plan = _plan(
+        tmp_path,
+        command=(agent,),
+        agent=agent,
+        template=template,
+        template_selector=agent,
+    )
+    records = [
+        {"name": "sbx-project-compatible", "created_at": "2026-07-20T10:00:00Z"}
+    ]
+    labels = {
+        records[0]["name"]: _agent_labels(
+            plan,
+            identity="8" * 64,
+            agent=agent,
+            template_digest=template.digest,
+        )
+    }
+
+    selected, existing = select_microsandbox_plan(
+        plan,
+        selector=None,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=_selection_dependencies(records, labels),
+    )
+
+    assert existing is True
+    assert selected.sandbox_name == records[0]["name"]
+    assert selected.template is None
+    assert selected.template_selector is None
+
+
+@pytest.mark.parametrize("agent", ("claude", "codex"))
+def test_explicit_builtin_agent_selector_rejects_incompatible_toolchain(
+    tmp_path, agent
+):
+    template = _template(tmp_path / agent, digest=agent[0] * 64)
+    plan = _plan(
+        tmp_path,
+        command=(agent,),
+        agent=agent,
+        template=template,
+        template_selector=agent,
+    )
+    records = [
+        {"name": "sbx-project-target", "created_at": "2026-07-20T10:00:00Z"}
+    ]
+    labels = {
+        records[0]["name"]: _managed_labels(plan, identity="7" * 64),
+    }
+
+    with pytest.raises(
+        InfrastructureFailure, match=rf"incompatible {agent} agent toolchain"
+    ):
+        select_microsandbox_plan(
+            plan,
+            selector="target",
+            executable="/usr/bin/msb",
+            environment={},
+            dependencies=_selection_dependencies(records, labels),
+        )
 
 
 def test_explicit_selector_rejects_a_different_workspace_mode(tmp_path):
@@ -433,6 +553,23 @@ def test_plan_maps_live_writes_private_copies_resources_and_network(tmp_path):
     assert f"{copied}:{copied}" in argv
     assert plan.projections[-1].mode is ProjectionMode.READ_ONLY
     assert plan.exec_argv("/usr/bin/msb")[-2:] == ("python3", "-V")
+
+
+@pytest.mark.parametrize("agent", ("claude", "codex"))
+def test_builtin_agent_create_labels_toolchain(tmp_path, agent):
+    template = _template(tmp_path / agent, digest=agent[0] * 64)
+    plan = _plan(
+        tmp_path,
+        command=(agent,),
+        agent=agent,
+        template=template,
+        template_selector=agent,
+    )
+
+    argv = plan.create_argv("/usr/bin/msb")
+
+    assert f"sbx.agent={agent}" in argv
+    assert f"sbx.template-digest={template.digest}" in argv
 
 
 def test_agent_defaults_use_host_cpus_and_half_memory_before_identity(

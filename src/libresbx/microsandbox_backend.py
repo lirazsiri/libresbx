@@ -36,6 +36,8 @@ _HARDWIRED_DEFAULT_IMAGE = "node:22-bookworm"
 EMPTY_MASK_FILE = os.path.join(os.path.dirname(__file__), "_empty")
 _IDENTITY_LABEL = "sbx.identity"
 _MANAGED_LABEL = "sbx.managed"
+_AGENT_LABEL = "sbx.agent"
+_TEMPLATE_DIGEST_LABEL = "sbx.template-digest"
 _CWD_LABEL = CWD_LABEL
 _HOST_CWD_LABEL = HOST_CWD_LABEL
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
@@ -401,6 +403,15 @@ class MicrosandboxPlan:
                     f"{WORKSPACE_MODE_LABEL}={self.workspace_policy.mode.value}",
                 )
             )
+        if self.agent is not None and self.template is not None:
+            argv.extend(
+                (
+                    "--label",
+                    f"{_AGENT_LABEL}={self.agent}",
+                    "--label",
+                    f"{_TEMPLATE_DIGEST_LABEL}={self.template.digest}",
+                )
+            )
         for name, value in runtime_labels:
             argv.extend(("--label", f"{name}={value}"))
         if self.cpus is not None:
@@ -631,6 +642,12 @@ def select_microsandbox_plan(
         )
     candidates = mode_candidates
 
+    if selector is None and plan.agent is not None and plan.template is not None:
+        compatible_candidates = [
+            item for item in candidates if _agent_toolchain_matches(plan, item[1])
+        ]
+        candidates = compatible_candidates
+
     selected: tuple[Mapping[str, object], Mapping[str, object]] | None = None
     if selector is None:
         workspace = [
@@ -664,6 +681,16 @@ def select_microsandbox_plan(
         return plan, False
 
     record, labels = selected
+    if (
+        selector is not None
+        and plan.agent is not None
+        and plan.template is not None
+        and not _agent_toolchain_matches(plan, labels)
+    ):
+        raise _failure(
+            f"Sandbox selector {selector!r} matches an incompatible "
+            f"{plan.agent} agent toolchain"
+        )
     name = record.get("name")
     identity = labels.get(_IDENTITY_LABEL)
     guest_cwd = labels.get(_CWD_LABEL)
@@ -685,6 +712,20 @@ def select_microsandbox_plan(
             template_selector=None,
         ),
         True,
+    )
+
+
+def _agent_toolchain_matches(
+    plan: MicrosandboxPlan, labels: Mapping[str, object]
+) -> bool:
+    """Recognize an equivalent built-in agent environment, including old exact plans."""
+
+    if labels.get(_IDENTITY_LABEL) == plan.identity:
+        return True
+    return (
+        labels.get(_AGENT_LABEL) == plan.agent
+        and plan.template is not None
+        and labels.get(_TEMPLATE_DIGEST_LABEL) == plan.template.digest
     )
 
 
