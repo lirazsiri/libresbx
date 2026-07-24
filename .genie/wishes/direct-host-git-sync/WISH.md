@@ -86,6 +86,9 @@ discovery, not security enforcement.
   the index, and the working tree remain unchanged.
 - Run automatic synchronization after managed `run`/`exec` and before managed
   `stop`/`rm`; a failed pre-removal sync must prevent managed removal.
+- Delete the public `git-fetch` command and hidden `sync` alias. They are
+  unreleased compatibility surface with no current user story once managed
+  lifecycle synchronization is automatic.
 - Replace landing-path and promotion-command output with a bounded concise list
   of host remote-tracking refs updated or removed. After structural validation,
   encode ref names from their raw bytes into deterministic printable ASCII:
@@ -235,9 +238,10 @@ records below remain audit evidence only and do not impose compatibility work.
   while `FETCH_HEAD`, host local branches, `HEAD`, index contents, working-tree
   status, tags, configured remotes, and unrelated remote-tracking refs remain
   unchanged.
-- [ ] Guest protocol failure, object-check failure, byte/time/disk limit
-  failure, or an atomic ref-update failure reports synchronization failure and
-  leaves all destination refs at their previous OIDs.
+- [ ] Guest protocol failure, object-check failure, protocol-byte/time/process/
+  file-limit failure, ordinary host `ENOSPC`, or an atomic ref-update failure
+  reports synchronization failure and leaves all destination refs at their
+  previous OIDs.
 - [ ] Prefix allocation discovers ordinary effective remote names,
   top-level remote-tracking prefixes, and remote fetch destinations and selects
   a readable unused namespace. No host-config policy or security preflight is
@@ -254,10 +258,11 @@ records below remain audit evidence only and do not impose compatibility work.
   commands, and tests are deleted; newly created sandboxes use only the
   direct-sync format.
 - [ ] CLI output and documentation mention the updated host refs and contain no
-  promotion instruction. Output contains only bounded, deterministically
-  ASCII-escaped ref names and abbreviated hexadecimal OIDs, never commit
-  subjects or raw Git/proxy diagnostics. C1 U+009B, bidi U+202E, ESC, CR, and
-  LF appear only as ASCII `\xHH` byte escapes.
+  promotion instruction or manual `git-fetch`/`sync` command. Output contains
+  only bounded, deterministically ASCII-escaped ref names and abbreviated
+  hexadecimal OIDs, never commit subjects or raw Git/proxy diagnostics. C1
+  U+009B, bidi U+202E, ESC, CR, and LF appear only as ASCII `\xHH` byte
+  escapes.
 
 ## Execution Strategy
 
@@ -265,7 +270,7 @@ records below remain audit evidence only and do not impose compatibility work.
 
 | Group | Agent | Complexity | Model | Description |
 |-------|-------|------------|-------|-------------|
-| 1 | engineer | 2 — naming and current manifest state | `engineer-standard` / high | Add ordinary collision-free prefix allocation and persistence for newly created direct-sync sandboxes only. |
+| 1 | engineer | 2 — unwired namespace allocation | `engineer-standard` / high | Build and test the collision-free prefix allocator and source lock without changing persisted state. |
 
 ### Wave 2 (sequential, after Wave 1)
 
@@ -287,38 +292,31 @@ records below remain audit evidence only and do not impose compatibility work.
 
 ## Execution Groups
 
-### Group 1: Allocate and persist sandbox-owned host ref prefixes
+### Group 1: Build sandbox-owned host ref prefix allocation
 
-**Goal:** Give each newly created isolated sandbox a stable, readable,
-collision-free `refs/remotes/` namespace using ordinary trusted-host Git
-discovery.
+**Goal:** Build and test the deterministic prefix allocator and source lock as
+unwired helpers, leaving the current manifest and lifecycle untouched until the
+single replacement cutover.
 
 **Deliverables:**
-1. Add a required manifest field for the allocated host remote-tracking
-   prefix. Do not add a default, fallback loader, or migration for manifests
-   that lack it.
-2. Implement deterministic allocation that prefers `sbx`. For fallback, read
+1. Implement a validated prefix value and deterministic allocator that prefers
+   `sbx`. For fallback, read
    the full validated lowercase hexadecimal `GenerationManifest.identity`,
    start with its first character, and expand one character at a time until
    `sbx-<fragment>` is unique. `--new` must use the identity recomputed for the
-   new plan and persisted into that new manifest. If all candidates through
-   `sbx-<full-identity>` are occupied, fail closed.
-3. Add a canonical-source-repository lock. Hold it across scanning remote
-   names, configured fetch destination refspecs, existing top-level
-   `refs/remotes/*` prefixes, and other manifests; allocation; a final
-   revalidation; and atomic manifest persistence.
-4. Use normal effective Git configuration/ref semantics to discover configured
+   new plan. If all candidates through `sbx-<full-identity>` are occupied, fail
+   closed.
+2. Add a canonical-source-repository lock helper for the later cutover to hold
+   across collision discovery, allocation, final revalidation, and manifest
+   persistence. Group 1 tests lock exclusion but does not write a manifest.
+3. Use normal effective Git configuration/ref semantics to discover configured
    remote names, top-level remote-tracking prefixes, and fetch destinations.
    Keep this helper limited to extracting candidate namespace collisions; do
    not classify, reject, sanitize, or secure trusted host configuration.
-5. Treat a manifest without the required prefix as unsupported pre-release
-   developer state. Do not add a fallback loader or migration path; landing
-   fields are removed later in the single activation cutover.
-6. Add focused tests for the common case, configured remote names, existing
+4. Add focused tests for the common case, configured remote names, existing
    top-level refs, wildcard and exact fetch destinations under normal Git
-   semantics, stable reuse, required current manifest fields, `--new`,
-   full-identity exhaustion, and two concurrent LibreSBX creates. Add no
-   landing-era fixture or migration test.
+   semantics, `--new`, full-identity exhaustion, and lock exclusion. Add no
+   manifest mutation, landing-era fixture, or migration test.
 
 **Acceptance Criteria:**
 - [ ] A collision-free repository allocates exactly `sbx`.
@@ -326,22 +324,18 @@ discovery.
   character and produces the shortest unique fallback; it never parses the
   project-name/display-name component.
 - [ ] `--new` receives a prefix based on its recomputed manifest identity.
-- [ ] Reloading a sandbox preserves its prefix.
-- [ ] A manifest cannot claim a prefix already owned by a different sandbox for
-  the same source repository.
 - [ ] Occupation of `sbx-<full-identity>` produces a deterministic allocation
-  failure and no manifest reservation.
-- [ ] Concurrent creation cannot persist the same prefix twice.
-- [ ] The current manifest requires the prefix and has no missing-prefix
-  compatibility loader.
+  failure.
+- [ ] The source lock excludes concurrent allocator critical sections.
 - [ ] Namespace discovery is a narrow UX helper and introduces no host-config
   security policy or preflight.
+- [ ] Group 1 changes no manifest schema or persisted sandbox state.
 
 **Validation:**
 ```bash
 PYTHONPATH="$(pwd -P)/src" python3 -m pytest -q \
   tests/unit/test_git_return.py \
-  -k 'prefix or manifest or runtime_labels or concurrent or obsolete'
+  -k 'prefix or namespace or source_lock'
 ```
 
 **depends-on:** none
@@ -358,8 +352,8 @@ unwired so the replacement of `synchronize_generation`, `SyncResult`, CLI, and
 lifecycle call sites happens once in Group 3. The new internal
 `direct_sync_guest_heads(...) -> DirectSyncResult` API is invoked only by its
 focused contract tests. `DirectSyncResult` carries the allocated prefix,
-updated/removed ref names as raw bytes with validated full OIDs, and the
-existing transfer indicator; it prints nothing.
+updated/removed ref names as raw bytes with validated full OIDs; it prints
+nothing and has no compatibility-only transfer indicator.
 
 **Deliverables:**
 1. Implement the unwired direct engine with a direct guest transport URL, not a
@@ -375,9 +369,10 @@ existing transfer indicator; it prints nothing.
    operational failure. Add no host repository/configuration security
    preflight or policy.
 3. Retain the constrained upload-pack proxy and enforce protocol, stderr,
-   wall-time, idle-time, CPU, memory, file-size, open-file, and destination disk
-   limits around guest `git-upload-pack`. The host invokes the generated
-   `ext::` URL directly rather than creating a configured remote.
+   wall-time, idle-time, CPU, memory, per-file size, and open-file limits around
+   guest `git-upload-pack`. The host invokes the generated `ext::` URL directly
+   rather than creating a configured remote. Do not introduce a destination
+   quota or scanner; ordinary host `ENOSPC` is a bounded operational failure.
 4. Let `--prune` reconcile deleted guest branches only through the owned
    wildcard destination. Do not run any second ref transaction after the
    atomic fetch.
@@ -425,11 +420,14 @@ PYTHONPATH="$(pwd -P)/src" python3 -m pytest -q \
 boundaries and report only safe, bounded host refs.
 
 **Deliverables:**
-1. In one replacement cutover, replace landing-based `SyncResult` fields with
-   the `DirectSyncResult` prefix and updated/removed-ref fields, switch the
-   existing `synchronize_generation` API to the direct engine, and update every
+1. In one replacement cutover, bump the generation manifest to the direct-sync
+   schema and require its allocated prefix. Under the Group 1 source lock,
+   perform collision discovery, allocation, final revalidation, and atomic
+   manifest persistence. Replace landing-based `SyncResult` fields with the
+   `DirectSyncResult` prefix and updated/removed-ref fields, switch the existing
+   `synchronize_generation` API to the direct engine, and update every
    lifecycle/CLI caller and current-format test. Do not retain an adapter,
-   alternate result shape, or old-manifest branch.
+   alternate result shape, hybrid schema, or old-manifest branch.
 2. Run automatic direct sync after managed `run`/`exec` and before managed
    `stop`/`rm`, preserving the existing failure semantics. A failed final sync
    prevents removal and retains the live sandbox.
@@ -449,10 +447,16 @@ boundaries and report only safe, bounded host refs.
 5. Preserve `fast`/`hardened` creation and direct guest-copy validation against
    recorded repository metadata while deleting landing session state,
    manifest fields, managers, commands, result types, and obsolete tests.
-   Landing-era manifests are unsupported and receive no migration loader.
-6. Update CLI and compatibility help behavior and tests so `git-fetch`/`sync`
-   describes automatic host remote-tracking refs rather than a separate
-   landing or manual promotion step.
+   Specifically remove `SESSION_LABEL`, `session_id`, `landing_namespace`,
+   `landing_path`, the `_resolve_generation_directory` old-layout fallback,
+   the legacy-layout branch in `discard_generation`, the missing
+   `git_seed_mode` fallback, and
+   `test_legacy_identity_generation_layout_remains_loadable_and_removable`.
+   Strictly reject landing, hybrid, and legacy directory/schema shapes without
+   adapters or fixtures.
+6. Delete the public `git-fetch` command and hidden `sync` alias plus their
+   selector, lifecycle, help, documentation, and test branches. Automatic
+   synchronization at managed lifecycle boundaries is the only sync UX.
 7. Add current-format lifecycle tests for run, exec, stop, successful removal,
    failed-removal retention, and updated/removed refs. Add byte-level encoder
    and CLI capture tests covering UTF-8 encodings of C1 U+009B and bidi U+202E,
@@ -464,6 +468,9 @@ boundaries and report only safe, bounded host refs.
   automatically, and failed final sync blocks `rm`.
 - [ ] `SyncResult`, `synchronize_generation`, all callers, CLI reporting, and
   engine activation change together and the CLI gates pass.
+- [ ] The direct-sync schema persists one stable prefix under the source lock;
+  concurrent creates cannot reserve the same prefix, and landing/hybrid/legacy
+  schemas and layouts are rejected without fallback.
 - [ ] Successful output is printable ASCII bounded to 4096 structurally
   validated destination ref names of at most 1024 raw bytes each and fixed
   12-character lowercase hexadecimal OIDs.
@@ -477,6 +484,7 @@ boundaries and report only safe, bounded host refs.
 **Validation:**
 ```bash
 PYTHONPATH="$(pwd -P)/src" python3 -m pytest -q \
+  tests/unit/test_git_return.py tests/contract/test_git_return_transport.py \
   tests/test_cli.py tests/test_cli_contract.py tests/test_dry_run.py \
   tests/unit/test_sbx_compat.py
 ```
@@ -501,12 +509,14 @@ without production telemetry, and align all user-facing documentation.
    contains second-delta OIDs but none of the first-only OIDs, and the third
    produces zero packfile bytes and zero pack objects. Do not add production
    counters or telemetry.
-3. Update README, `sbx.1`, CLI/compatibility help, docs assertions, dry-run
+3. Update README, `sbx.1`, CLI and Docker-style help, docs assertions, dry-run
    expectations, and architecture assertions to describe direct host refs,
-   collision handling, automatic lifecycle behavior, and retained seed modes,
-   with no landing/manual-promotion instructions.
-4. Run the real proof with explicit absolute `LIBRESBX_TEST_MSB` and
-   `LIBRESBX_TEST_MSB_HOME` paths and a pinned
+   collision handling, automatic lifecycle behavior, and retained seed modes.
+   Remove landing/manual-promotion guidance and every `git-fetch`/`sync`
+   command reference.
+4. Resolve `/home/z/.local/bin/msb` before invoking the real test so
+   `LIBRESBX_TEST_MSB` receives an absolute non-symlink executable path. Use an
+   explicit absolute `LIBRESBX_TEST_MSB_HOME` and pinned
    `LIBRESBX_TEST_MSB_IMAGE=docker/sandbox-templates:codex`. Release evidence is
    valid only when the direct-sync and incremental tests pass without skips.
 5. Run `tests/test_docs.py` explicitly, then the exact complete repository
@@ -520,13 +530,13 @@ without production telemetry, and align all user-facing documentation.
 - [ ] Fresh state has the selected one-time seed snapshot but no additional
   persistent synchronization object database.
 - [ ] README, man page, and all help surfaces contain no landing/manual
-  promotion guidance.
+  promotion or `git-fetch`/`sync` command guidance.
 - [ ] Docs and the complete repository suite pass with absolute `PYTHONPATH`.
 
 **Validation:**
 ```bash
 env \
-  LIBRESBX_TEST_MSB=/home/z/.local/bin/msb \
+  LIBRESBX_TEST_MSB="$(readlink -f /home/z/.local/bin/msb)" \
   LIBRESBX_TEST_MSB_HOME=/home/z/.microsandbox \
   LIBRESBX_TEST_MSB_IMAGE=docker/sandbox-templates:codex \
   PYTHONPATH="$(pwd -P)/src" \
@@ -565,8 +575,8 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   are absent from the second pack and no third pack exists. Confirm sync never
   reads the persistent seed and creates no staging or landing object database.
 - [ ] Verify the landing/staging managers, result fields, manifest fields,
-  promotion output, and compatibility tests are absent; newly created
-  sandboxes use only direct-sync state.
+  promotion output, and landing-era/old-state fixtures are absent; newly
+  created sandboxes use only direct-sync state.
 - [ ] Verify successful output is bounded printable ASCII containing escaped
   ref bytes and abbreviated hexadecimal OIDs only. Exercise U+009B, U+202E,
   ESC, CR, LF, invalid UTF-8, backslash, adversarial subjects, and raw
@@ -708,6 +718,25 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   quota scanner, while preserving atomic ref failure and the accepted
   unreachable-object residue tradeoff. Retain the test-only pack recorder
   because it directly proves the requested incremental-transfer behavior.
+
+### Pre-release replacement plan review — 2026-07-24T03:08:26Z
+
+- **Context:** Plan review after removing landing backward compatibility
+- **Target commit:** `3d207742fdd0a4cdc8542be47551615e7decc0c5`
+- **Baseline/main:** `baf652f7b5f1d058c9e6409c9e46955cbb15ef56`
+- **Reviewed SHA-256:** `ece3e1d33ce732cdd3c22e714badeab7a9d67fca54c51bdb84fc9a1d92708631`
+- **Verdict:** **FIX-FIRST**
+- **HIGH gaps:** Group 1 created a temporary hybrid manifest; the deletion
+  contract did not name every existing old-layout/session/fallback branch; and
+  an undefined destination-disk limit invited a quota subsystem.
+- **MEDIUM gaps:** Remove the unjustified manual `git-fetch`/`sync` surface and
+  unused transfer indicator, rerun allocator/transport gates at activation,
+  resolve the real-runtime executable path, and distinguish old-state fixtures
+  from unrelated `sbx_compat` coverage.
+- **Corrective route:** Apply the `overdesigned-plan` route in this wish:
+  keep allocation unwired until one strict schema cutover, explicitly delete
+  all named old-state paths, use existing process/protocol/file limits plus
+  ordinary `ENOSPC`, and remove unsupported compatibility surface.
 
 ---
 
