@@ -8,6 +8,7 @@ supplies validated runtime identity and lifecycle moments.
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import fcntl
 import json
@@ -293,6 +294,7 @@ def load_generation(
         identity=identity,
         generation=None,
         dependencies=dependencies,
+        validate_seed=True,
     )
     manifest = state.manifest
     expected = {
@@ -389,6 +391,7 @@ def load_runtime_generation(
         identity=identity,
         generation=generation,
         dependencies=dependencies,
+        validate_seed=False,
     )
     manifest = state.manifest
     if (
@@ -423,6 +426,7 @@ def _load_generation_at(
     identity: str,
     generation: str | None,
     dependencies: GitDependencies | None,
+    validate_seed: bool,
 ) -> GenerationState:
     directory = _sandbox_state_directory(layout, sandbox_name)
     legacy = os.path.join(layout.sandboxes, identity)
@@ -454,8 +458,9 @@ def _load_generation_at(
     RemoteTrackingPrefix(manifest.remote_tracking_prefix.value)
     _validate_manifest_seeds(manifest)
     seed_git = os.path.join(directory, "seed.git")
-    _validate_private_directory(seed_git)
-    _validate_seed_snapshot(seed_git, manifest, dependencies)
+    if validate_seed:
+        _validate_private_directory(seed_git)
+        _validate_seed_snapshot(seed_git, manifest, dependencies)
     return GenerationState(directory, manifest_path, seed_git, manifest)
 
 
@@ -739,13 +744,9 @@ def synchronize_generation(
     deps = dependencies or SyncDependencies()
     with _generation_lock(state):
         try:
-            _validate_sync_state(state, active_limits, deps)
-        except GitSyncFailure as error:
-            if error.category == "resource-limit":
-                raise
-            raise GitSyncFailure("object-check") from error
+            _validate_sync_state(state)
         except (OSError, ValueError, GitWorkspaceError) as error:
-            raise GitSyncFailure("object-check") from error
+            raise GitSyncFailure("host-operation") from error
         return direct_sync_guest_heads(
             state.manifest.source_root,
             state.manifest.remote_tracking_prefix,
@@ -776,28 +777,16 @@ def _generation_lock(state: GenerationState) -> Iterator[None]:
         os.close(descriptor)
 
 
-def _validate_sync_state(
-    state: GenerationState, limits: SyncLimits, deps: SyncDependencies
-) -> None:
+def _validate_sync_state(state: GenerationState) -> None:
     layout = _state_layout_for_generation(state)
     _validate_state_directory_chain(layout, state.directory)
     _validate_private_directory(state.directory)
-    _validate_private_directory(state.seed_git_dir)
     if os.path.realpath(state.manifest_path) != os.path.join(
         state.directory, "manifest.json"
     ):
         raise GitWorkspaceError("isolated manifest path changed before sync")
     RemoteTrackingPrefix(state.manifest.remote_tracking_prefix.value)
     _validate_manifest_seeds(state.manifest)
-    _validate_private_tree(
-        state.seed_git_dir,
-        "immutable seed repository",
-        shared_objects=state.manifest.git_seed_mode is GitSeedMode.FAST,
-    )
-    _validate_generated_git_config(state.seed_git_dir, "seed", limits, deps)
-    _validate_seed_snapshot(
-        state.seed_git_dir, state.manifest, GitDependencies(run=deps.run)
-    )
 
 
 def _sync_git(
@@ -839,8 +828,13 @@ def _sync_git(
         raise
     except (subprocess.TimeoutExpired, GitWorkspaceError) as error:
         raise GitSyncFailure("resource-limit") from error
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        raise GitSyncFailure(failure_category) from error
+    except OSError as error:
+        category = (
+            "resource-limit" if _resource_exhaustion(error) else "host-operation"
+        )
+        raise GitSyncFailure(category) from error
+    except (ValueError, subprocess.SubprocessError) as error:
+        raise GitSyncFailure("host-operation") from error
     stdout = completed.stdout or ""
     stderr = completed.stderr or ""
     if len(stdout.encode("utf-8", "replace")) > effective_stdout_limit:
@@ -848,8 +842,68 @@ def _sync_git(
     if len(stderr.encode("utf-8", "replace")) > limits.stderr_bytes:
         raise GitSyncFailure("resource-limit")
     if completed.returncode not in allowed:
-        raise GitSyncFailure(failure_category)
+        category = (
+            _classify_fetch_failure(completed)
+            if failure_category == "transport"
+            else failure_category
+        )
+        raise GitSyncFailure(category)
     return completed
+
+
+def _resource_exhaustion(error: OSError) -> bool:
+    return error.errno in {
+        errno.EDQUOT,
+        errno.EFBIG,
+        errno.EMFILE,
+        errno.ENFILE,
+        errno.ENOMEM,
+        errno.ENOSPC,
+    }
+
+
+def _classify_fetch_failure(
+    completed: subprocess.CompletedProcess[str],
+) -> str:
+    """Classify bounded fetch diagnostics without rendering their contents."""
+
+    diagnostic = completed.stderr or ""
+    if completed.returncode < 0 or any(
+        marker in diagnostic
+        for marker in (
+            "libresbx Git transport: guest Git protocol exceeded ",
+            "libresbx Git transport: guest Git transport exceeded ",
+            "libresbx Git transport: guest git-upload-pack exited due to signal ",
+            "No space left on device",
+            "Disk quota exceeded",
+            "File too large",
+            "Cannot allocate memory",
+            "Too many open files",
+        )
+    ):
+        return "resource-limit"
+    if completed.returncode == 254 or any(
+        marker in diagnostic
+        for marker in (
+            "error: cannot lock ref ",
+            "fatal: cannot lock ref ",
+            "atomic transaction failed",
+            "unable to update local ref",
+        )
+    ):
+        return "ref-transaction"
+    if any(
+        marker in diagnostic
+        for marker in (
+            "fatal: protocol error: bad pack header",
+            "fatal: pack has bad object at offset ",
+            "fatal: fetch-pack: invalid index-pack output",
+            "error: object file ",
+            "fsck error in ",
+        )
+    ):
+        return "object-check"
+    return "transport"
 
 
 def _read_direct_sync_refs(
@@ -941,20 +995,6 @@ def _validate_direct_sync_ref(
         or (enforce_display_limit and len(name) > limits.ref_name_bytes)
         or len(name) == len(namespace)
     ):
-        raise GitSyncFailure("ref-transaction")
-    try:
-        completed = subprocess.run(
-            ("git", "check-ref-format", os.fsdecode(name)),
-            env=_sanitized_git_environment(),
-            check=False,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=limits.wall_seconds,
-        )
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        raise GitSyncFailure("host-operation") from error
-    if completed.returncode != 0:
         raise GitSyncFailure("ref-transaction")
 
 

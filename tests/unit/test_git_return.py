@@ -1,5 +1,6 @@
 """Git workspace policy and private-state contracts."""
 
+import errno
 import json
 import os
 import stat
@@ -20,6 +21,7 @@ from libresbx.git_return import (
     MANAGED_LABEL,
     WORKSPACE_MODE_LABEL,
     GitWorkspaceError,
+    GitSyncFailure,
     GitSeedMode,
     GuestGitTransport,
     MaskKind,
@@ -27,6 +29,7 @@ from libresbx.git_return import (
     SeedHead,
     StateLayout,
     SyncLimits,
+    SyncDependencies,
     WorkspaceMode,
     allocate_remote_tracking_prefix,
     create_generation,
@@ -281,7 +284,9 @@ def test_direct_sync_rejects_unallocated_prefix_before_git_io(monkeypatch):
         )
 
 
-def test_source_lock_excludes_concurrent_critical_sections(tmp_path):
+def test_source_lock_excludes_concurrent_critical_sections(tmp_path, monkeypatch):
+    import libresbx.git_return as git_return
+
     root = _repository(tmp_path)
     alias = tmp_path / "project-alias"
     alias.symlink_to(root, target_is_directory=True)
@@ -289,7 +294,19 @@ def test_source_lock_excludes_concurrent_critical_sections(tmp_path):
     first_entered = threading.Event()
     release_first = threading.Event()
     second_started = threading.Event()
+    second_attempted_lock = threading.Event()
     second_entered = threading.Event()
+    real_flock = git_return.fcntl.flock
+
+    def observed_flock(descriptor, operation):
+        if (
+            threading.current_thread() is second
+            and operation == git_return.fcntl.LOCK_EX
+        ):
+            second_attempted_lock.set()
+        return real_flock(descriptor, operation)
+
+    monkeypatch.setattr(git_return.fcntl, "flock", observed_flock)
 
     def hold_first():
         with source_repository_lock(layout, str(root)):
@@ -308,6 +325,7 @@ def test_source_lock_excludes_concurrent_critical_sections(tmp_path):
     second.start()
     assert first_entered.wait(timeout=5)
     assert second_started.wait(timeout=5)
+    assert second_attempted_lock.wait(timeout=5)
     assert not second_entered.wait(timeout=0.1)
     release_first.set()
     first.join(timeout=5)
@@ -316,6 +334,85 @@ def test_source_lock_excludes_concurrent_critical_sections(tmp_path):
     assert not first.is_alive()
     assert not second.is_alive()
     assert second_entered.is_set()
+
+
+@pytest.mark.parametrize(
+    ("failure", "category"),
+    [
+        (
+            subprocess.CompletedProcess(
+                (),
+                128,
+                "",
+                "fatal: protocol error: bad pack header\nhostile guest text",
+            ),
+            "object-check",
+        ),
+        (
+            subprocess.CompletedProcess(
+                (), 254, "", "error: cannot lock ref 'hostile-ref'"
+            ),
+            "ref-transaction",
+        ),
+        (OSError(errno.ENOSPC, "hostile path"), "resource-limit"),
+        (
+            subprocess.CompletedProcess(
+                (), 128, "", "fatal: No space left on device: hostile path"
+            ),
+            "resource-limit",
+        ),
+        (OSError(errno.EIO, "hostile path"), "host-operation"),
+        (
+            subprocess.CompletedProcess((), 128, "", "hostile guest diagnostic"),
+            "transport",
+        ),
+    ],
+)
+def test_direct_fetch_maps_failures_to_fixed_safe_categories(
+    tmp_path, failure, category
+):
+    root = _repository(tmp_path)
+
+    def fail_fetch(argv, **_kwargs):
+        assert "fetch" in argv
+        if isinstance(failure, OSError):
+            raise failure
+        return failure
+
+    with pytest.raises(GitSyncFailure) as caught:
+        direct_sync_guest_heads(
+            str(root),
+            RemoteTrackingPrefix("sbx"),
+            GuestGitTransport("/usr/bin/msb", "box", "/workspace"),
+            dependencies=SyncDependencies(run=fail_fetch),
+        )
+
+    assert caught.value.category == category
+    assert str(caught.value) == GitSyncFailure._MESSAGES[category]
+    assert "hostile" not in str(caught.value)
+
+
+def test_ref_enumeration_does_not_treat_display_cap_as_sync_limit(monkeypatch):
+    import libresbx.git_return as git_return
+
+    oid = b"a" * 40
+    output = b"".join(
+        oid + b"\0refs/remotes/sbx/branch-" + str(index).encode() + b"\n"
+        for index in range(4100)
+    )
+    monkeypatch.setattr(
+        git_return,
+        "_run_bounded_command_bytes",
+        lambda *args, **kwargs: subprocess.CompletedProcess(
+            args[0], 0, output, b""
+        ),
+    )
+
+    refs = git_return._read_direct_sync_refs(
+        "/host/source", RemoteTrackingPrefix("sbx"), SyncLimits()
+    )
+
+    assert len(refs) == 4100
 
 
 def test_empty_non_git_path_selects_warned_live_policy_and_skips_absent_masks(

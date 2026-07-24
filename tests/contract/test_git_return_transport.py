@@ -1,5 +1,6 @@
 """Real Git 2.43 transport/publication contracts for guest return."""
 
+import builtins
 import os
 import shutil
 import subprocess
@@ -239,6 +240,49 @@ def test_generation_synchronization_uses_persisted_direct_prefix(tmp_path):
     assert _git(root, "rev-parse", f"{result.prefix.namespace}/main") == seed
 
 
+def test_generation_synchronization_never_performs_seed_io(tmp_path, monkeypatch):
+    root = _seed_repository(tmp_path)
+    state, guest = _private_state(tmp_path, root)
+
+    def reject_seed_path(path):
+        try:
+            value = os.fsdecode(os.fspath(path))
+        except TypeError:
+            return
+        if "seed.git" in value:
+            pytest.fail(f"synchronization performed seed I/O: {value}")
+
+    real_open = builtins.open
+    real_os_open = os.open
+    real_lstat = os.lstat
+    real_walk = os.walk
+
+    def guarded_open(path, *args, **kwargs):
+        reject_seed_path(path)
+        return real_open(path, *args, **kwargs)
+
+    def guarded_os_open(path, *args, **kwargs):
+        reject_seed_path(path)
+        return real_os_open(path, *args, **kwargs)
+
+    def guarded_lstat(path, *args, **kwargs):
+        reject_seed_path(path)
+        return real_lstat(path, *args, **kwargs)
+
+    def guarded_walk(path, *args, **kwargs):
+        reject_seed_path(path)
+        return real_walk(path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", guarded_open)
+    monkeypatch.setattr(os, "open", guarded_os_open)
+    monkeypatch.setattr(os, "lstat", guarded_lstat)
+    monkeypatch.setattr(os, "walk", guarded_walk)
+
+    result = synchronize_generation(state, _transport(tmp_path, guest))
+
+    assert result.prefix == state.manifest.remote_tracking_prefix
+
+
 def test_direct_fetch_mirrors_create_advance_rewrite_and_delete(tmp_path):
     root = _seed_repository(tmp_path)
     seed = _git(root, "rev-parse", "HEAD")
@@ -441,7 +485,7 @@ def test_direct_fetch_protocol_failure_preserves_old_refs(tmp_path):
     limits = SyncLimits(protocol_bytes=128)
     assert _ref_report_size(root, prefix.namespace) < limits.protocol_bytes
 
-    with pytest.raises(GitWorkspaceError, match="transport"):
+    with pytest.raises(GitWorkspaceError, match="resource limit"):
         direct_sync_guest_heads(
             str(root),
             prefix,
@@ -472,7 +516,7 @@ def test_direct_fetch_rejects_incomplete_guest_object_graph_atomically(tmp_path)
     _git(guest, "update-ref", "refs/heads/main", commit)
     host_before = _host_snapshot_with_fetch_head_sentinel(root)
 
-    with pytest.raises(GitWorkspaceError):
+    with pytest.raises(GitWorkspaceError, match="object check"):
         direct_sync_guest_heads(str(root), prefix, transport)
 
     assert _git(root, "rev-parse", _direct_ref(prefix, "main")) == seed
@@ -495,7 +539,7 @@ def test_direct_fetch_ref_lock_failure_is_atomic(tmp_path):
     lock = root / ".git" / "refs" / "remotes" / "sbx" / "main.lock"
     lock.write_text("occupied")
     try:
-        with pytest.raises(GitWorkspaceError):
+        with pytest.raises(GitWorkspaceError, match="ref transaction"):
             direct_sync_guest_heads(str(root), prefix, transport)
     finally:
         lock.unlink()
