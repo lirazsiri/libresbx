@@ -68,7 +68,7 @@ payload can be resolved.
 - Add focused unit/contract coverage, an opt-in real Microsandbox proof for
   exact versions/effective read-only behavior/latency, a repeatable benchmark
   protocol, user documentation, and the required package version bump from
-  the rebased `0.4.1` baseline to `0.5.0`.
+  the final rebased `0.6.0` baseline to `0.7.0`.
 
 ### OUT
 
@@ -181,7 +181,7 @@ payload can be resolved.
   observations, not repeated baselines.
 - [ ] User documentation explains local-first behavior and network fallback
   without exposing irrelevant implementation detail, the full non-real test
-  suite passes, and `pyproject.toml` reports version `0.5.0`.
+  suite passes, and `pyproject.toml` reports version `0.7.0`.
 
 ## Execution Strategy
 
@@ -195,7 +195,7 @@ payload can be resolved.
 
 | Group | Agent | Complexity | Model | Description |
 |-------|-------|------------|-------|-------------|
-| 2 | engineer | 2 — real-runtime timing is environment-sensitive; package version/release surface changes | `engineer-standard` / high | Prove the complete feature on real Microsandbox, document the user behavior, bump to 0.5.0 after rebasing onto the current 0.4.1 release, and run regression gates. |
+| 2 | engineer | 2 — real-runtime timing is environment-sensitive; package version/release surface changes | `engineer-standard` / high | Prove the complete feature on real Microsandbox, document the user behavior, bump to 0.7.0 after the final rebase onto the current 0.6.0 release, and run regression gates. |
 
 Complexity scoring rubric: score each group independently and record the total plus a short rationale in **Complexity**. Add:
 
@@ -301,7 +301,7 @@ python -m pytest -q \
 ### Group 2: Real-runtime proof and release surfaces
 
 **Goal:** Demonstrate the version, immutability, fallback, and latency outcomes
-end to end, then ship the behavior as LibreSBX 0.5.0.
+end to end, then ship the behavior as LibreSBX 0.7.0.
 
 **Deliverables:**
 1. Add an explicit opt-in real Microsandbox test that resolves the installed
@@ -314,7 +314,7 @@ end to end, then ship the behavior as LibreSBX 0.5.0.
 2. Cover the missing-local fallback at the CLI/session contract boundary
    without requiring a registry download in the default suite.
 3. Update `README.md` and `sbx.1` with concise local-first/fallback behavior,
-   update documentation assertions, and bump `[project].version` to `0.5.0`.
+   update documentation assertions, and bump `[project].version` to `0.7.0`.
 4. Record the benchmark protocol and evidence: working directory
    `/home/z/projects/helloworld`, empty
    `XDG_CONFIG_HOME=/tmp/libresbx-perf-empty-config`, cached built-in images,
@@ -350,7 +350,7 @@ end to end, then ship the behavior as LibreSBX 0.5.0.
 - [ ] Documentation states that compatible host tools are mounted read-only,
   that missing/incompatible local tools fall back to network installation, and
   that custom templates are unaffected.
-- [ ] Package metadata is exactly `0.5.0`; the complete non-real suite passes,
+- [ ] Package metadata is exactly `0.7.0`; the complete non-real suite passes,
   and real-test cleanup verifies that no test sandbox remains.
 
 **Validation:**
@@ -522,6 +522,24 @@ review before approval.
   `[1.56, 1.50, 1.50, 1.44, 1.54]` seconds, median `1.50`.
   The `0.5.0` wheel and source distribution built successfully, and the wheel
   metadata reports `Version: 0.5.0`.
+
+### 2026-07-24 — Final-main rebase validation
+
+- **Target commit before evidence update:** `45ab2656a5047eedfac0bc799a984c13f96fe991`
+- **Current-main baseline:** `5720610cf27e4d4144d75178ee3055bfa2160d69`
+- **Evidence:** Rebased onto the subsequently advanced `0.6.0` main line,
+  retained the current-main directory-first behavior, and applied the
+  pre-release semantic-versioning policy as `0.7.0`. The genuine installed-
+  console proof still passed both agents in 44.66 seconds, including ten fresh
+  launches, exact version parity, effective read-only/EROFS checks, unchanged
+  host payloads, and exact runtime/state/ref cleanup. The `0.7.0` wheel and
+  source distribution built successfully.
+- **Regression disposition:** 779 tests passed with 10 optional skips and the
+  two current-main failures deselected. Both failures reproduce unchanged on
+  baseline `5720610`: its directory-first help update left one characterization
+  assertion expecting the removed `sbx run codex ...` example, and one real
+  tooling-template test deliberately removes the source tree from the
+  subprocess import path. Neither failure is in the host-agent projection diff.
 
 ---
 
