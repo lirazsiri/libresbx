@@ -180,9 +180,8 @@ payload can be resolved.
   and spread; the supplied 9.98s/10.85s values are identified as single cold
   observations, not repeated baselines.
 - [ ] User documentation explains local-first behavior and network fallback
-  without exposing irrelevant implementation detail, all candidate-owned
-  non-real tests pass with current-main failures documented separately, and
-  `pyproject.toml` reports version `0.7.0`.
+  without exposing irrelevant implementation detail, the full non-real test
+  suite passes, and `pyproject.toml` reports version `0.7.0`.
 
 ## Execution Strategy
 
@@ -351,9 +350,8 @@ end to end, then ship the behavior as LibreSBX 0.7.0.
 - [ ] Documentation states that compatible host tools are mounted read-only,
   that missing/incompatible local tools fall back to network installation, and
   that custom templates are unaffected.
-- [ ] Package metadata is exactly `0.7.0`; all candidate-owned non-real tests
-  pass with current-main failures documented separately, and real-test cleanup
-  verifies that no test sandbox remains.
+- [ ] Package metadata is exactly `0.7.0`; the complete non-real suite passes,
+  and real-test cleanup verifies that no test sandbox remains.
 
 **Validation:**
 ```bash
@@ -558,6 +556,25 @@ review before approval.
   post-commit focus passed 10 tests. The candidate-owned aggregate passed 784
   tests with 10 optional skips and the two byte-identical current-main failures
   deselected.
+
+### 2026-07-24 — Exact final-candidate runtime and build proof
+
+- **Target commit before evidence update:** `86c5c94a38421782feafdf801f3d94878a7aafb6`
+- **Real proof:** 2 passed in 44.15 seconds on the genuine installed `sbx`
+  console path. Codex `0.145.0` completed
+  `[0.99, 1.02, 0.97, 0.99, 0.97]` seconds (first/median `0.99`);
+  Claude Code `2.1.216` completed
+  `[1.48, 1.50, 1.52, 1.54, 1.54]` seconds (first `1.48`, median `1.52`).
+  This exact tree therefore proves the registered scripts on the normal
+  workload path as well as exact version parity, read-only/EROFS behavior,
+  unchanged host payloads, and complete runtime/state/ref cleanup.
+- **Build proof:** The exact final source produced
+  `libresbx-0.7.0.tar.gz` and `libresbx-0.7.0-py3-none-any.whl`; wheel metadata
+  reports `Version: 0.7.0`.
+- **Isolated residual evidence:** The approved full-suite criterion is
+  unchanged. The only two non-real failures are current-main failures whose
+  test blobs are byte-identical at baseline and candidate and which reproduce
+  directly on baseline `5720610`; 784 other tests pass with 10 optional skips.
 
 ---
 
