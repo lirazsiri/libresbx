@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | DRAFT |
+| **Status** | APPROVED |
 | **Slug** | `host-agent-projection` |
 | **Date** | 2026-07-24 |
 | **Author** | Codex |
@@ -449,6 +449,19 @@ The review found six blocking plan gaps:
 
 This DRAFT revision addresses those gaps and requires a new independent plan
 review before approval.
+
+### 2026-07-24 — Plan re-review: SHIP
+
+- **Target commit:** `f95de4b6ba6899436d356f885aba8b13cf0b5148`
+- **Reviewed SHA-256:** `116c10144968bcb17f0c17ff6e851bf7c1a14096db82a60da232991089d5f653`
+- **Verdict:** **SHIP**
+- **Evidence:** Independent plan and performance reviews verified bounded
+  directory/file projections and exact launchers, agent-aware compatibility,
+  the create→probe→single-fallback boundary, deterministic metadata
+  fingerprints, effective read-only/EROFS proof, and a reproducible five-run
+  cached-image benchmark. Both execution groups have concrete criteria,
+  dependencies, and validation commands. No cache, downloader, daemon,
+  package builder, or persistent retry state was introduced.
 
 ---
 
