@@ -181,6 +181,25 @@ class StateLayout:
     def mask_directory(self) -> str:
         return os.path.join(self.root, "masks", "empty-directory")
 
+    @property
+    def source_locks(self) -> str:
+        return os.path.join(self.root, "locks", "sources")
+
+
+@dataclass(frozen=True)
+class RemoteTrackingPrefix:
+    """One allocator-produced top-level name below ``refs/remotes``."""
+
+    value: str
+
+    def __post_init__(self) -> None:
+        if not re.fullmatch(r"sbx(?:-[0-9a-f]{1,64})?", self.value):
+            raise GitWorkspaceError("host remote-tracking prefix is invalid")
+
+    @property
+    def namespace(self) -> str:
+        return f"refs/remotes/{self.value}"
+
 
 @dataclass(frozen=True)
 class GenerationManifest:
@@ -2570,6 +2589,153 @@ def _git(
 
 def _git_text(deps: GitDependencies, cwd: str, arguments: Sequence[str]) -> str:
     return _git(deps, cwd, arguments).stdout.strip()
+
+
+def discover_remote_tracking_prefixes(
+    source_root: str,
+    *,
+    dependencies: GitDependencies | None = None,
+) -> frozenset[str]:
+    """Return configured or existing top-level ``refs/remotes`` prefixes.
+
+    Entries containing ``*`` come directly from configured fetch destinations
+    and retain Git's single-wildcard matching semantics.
+    """
+
+    deps = dependencies or GitDependencies()
+    occupied: set[str] = set()
+
+    remotes = _git(deps, source_root, ("remote",))
+    for name in remotes.stdout.splitlines():
+        prefix = name.split("/", 1)[0]
+        if prefix:
+            occupied.add(prefix)
+
+    refs = _git(
+        deps,
+        source_root,
+        ("for-each-ref", "--format=%(refname)", "refs/remotes"),
+    )
+    for name in refs.stdout.splitlines():
+        prefix = _remote_tracking_top_level(name)
+        if prefix is not None:
+            occupied.add(prefix)
+
+    fetches = _git(
+        deps,
+        source_root,
+        ("config", "--null", "--get-regexp", r"^remote\..*\.fetch$"),
+        check=False,
+    )
+    if fetches.returncode not in {0, 1}:
+        detail = (fetches.stderr or fetches.stdout or "Git command failed").strip()
+        raise GitWorkspaceError(detail)
+    for entry in fetches.stdout.split("\0"):
+        if not entry:
+            continue
+        try:
+            _, refspec = entry.split("\n", 1)
+        except ValueError as error:
+            raise GitWorkspaceError(
+                "Git returned an invalid configured fetch destination"
+            ) from error
+        if refspec.startswith("+"):
+            refspec = refspec[1:]
+        if refspec.startswith("^") or ":" not in refspec:
+            continue
+        destination = refspec.split(":", 1)[1]
+        prefix = _remote_tracking_top_level(destination)
+        if prefix is not None:
+            occupied.add(prefix)
+    return frozenset(occupied)
+
+
+def allocate_remote_tracking_prefix(
+    source_root: str,
+    identity: str,
+    *,
+    dependencies: GitDependencies | None = None,
+) -> RemoteTrackingPrefix:
+    """Choose ``sbx`` or the shortest identity-derived collision-free fallback."""
+
+    if len(identity) != 64 or any(
+        character not in "0123456789abcdef" for character in identity
+    ):
+        raise GitWorkspaceError(
+            "sandbox identity must be 64 lowercase hexadecimal characters"
+        )
+    occupied = discover_remote_tracking_prefixes(
+        source_root, dependencies=dependencies
+    )
+    common = RemoteTrackingPrefix("sbx")
+    if not _remote_tracking_prefix_is_occupied(common.value, occupied):
+        return common
+    for length in range(1, len(identity) + 1):
+        candidate = RemoteTrackingPrefix(f"sbx-{identity[:length]}")
+        if not _remote_tracking_prefix_is_occupied(candidate.value, occupied):
+            return candidate
+    raise GitWorkspaceError(
+        "all identity-derived host remote-tracking prefixes are occupied"
+    )
+
+
+def _remote_tracking_top_level(refname: str) -> str | None:
+    marker = "refs/remotes/"
+    if not refname.startswith(marker):
+        return None
+    value = refname[len(marker) :].split("/", 1)[0]
+    return value or None
+
+
+def _remote_tracking_prefix_is_occupied(
+    candidate: str, occupied: frozenset[str]
+) -> bool:
+    for pattern in occupied:
+        if "*" not in pattern:
+            if pattern == candidate:
+                return True
+            continue
+        before, after = pattern.split("*", 1)
+        if (
+            len(candidate) >= len(before) + len(after)
+            and candidate.startswith(before)
+            and candidate.endswith(after)
+        ):
+            return True
+    return False
+
+
+@contextmanager
+def source_repository_lock(
+    layout: StateLayout, source_root: str
+) -> Iterator[None]:
+    """Exclude concurrent host updates for one canonical source repository."""
+
+    if not os.path.isabs(source_root):
+        raise GitWorkspaceError("source repository path must be absolute")
+    initialize_state_layout(layout)
+    lock_parent = os.path.dirname(layout.source_locks)
+    _ensure_private_directory(lock_parent)
+    _ensure_private_directory(layout.source_locks)
+    _validate_state_directory_chain(layout, layout.source_locks)
+    canonical = os.path.realpath(source_root)
+    key = hashlib.sha256(os.fsencode(canonical)).hexdigest()
+    path = os.path.join(layout.source_locks, f"{key}.lock")
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(path, flags, 0o600)
+    locked = False
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise GitWorkspaceError("source repository lock is unsafe")
+        os.fchmod(descriptor, 0o600)
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        locked = True
+        yield
+    finally:
+        if locked:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+        os.close(descriptor)
 
 
 def _resolved_git_path(

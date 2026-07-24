@@ -5,6 +5,7 @@ import os
 import stat
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -22,11 +23,14 @@ from libresbx.git_return import (
     GitSeedMode,
     GuestGitTransport,
     MaskKind,
+    RemoteTrackingPrefix,
     SeedHead,
     StateLayout,
     SyncLimits,
     WorkspaceMode,
+    allocate_remote_tracking_prefix,
     create_generation,
+    discover_remote_tracking_prefixes,
     discard_generation,
     discover_repository,
     initialize_state_layout,
@@ -37,6 +41,7 @@ from libresbx.git_return import (
     recover_stale_generation,
     remote_ext_url,
     run_byte_proxy,
+    source_repository_lock,
     validate_guest_repository_copy,
 )
 
@@ -66,6 +71,142 @@ def _repository(tmp_path):
     _git(root, "add", "tracked")
     _git(root, "commit", "-qm", "seed")
     return root
+
+
+def test_remote_tracking_prefix_common_case_uses_sbx(tmp_path):
+    root = _repository(tmp_path)
+
+    prefix = allocate_remote_tracking_prefix(str(root), "a" * 64)
+
+    assert prefix == RemoteTrackingPrefix("sbx")
+    assert prefix.namespace == "refs/remotes/sbx"
+    assert discover_remote_tracking_prefixes(str(root)) == frozenset()
+
+
+def test_remote_tracking_prefix_accounts_for_configured_remote_names(tmp_path):
+    root = _repository(tmp_path)
+    _git(root, "remote", "add", "sbx", "https://example.invalid/repository.git")
+
+    prefix = allocate_remote_tracking_prefix(str(root), "a" * 64)
+
+    assert prefix.value == "sbx-a"
+    assert "sbx" in discover_remote_tracking_prefixes(str(root))
+
+
+def test_remote_tracking_prefix_accounts_for_existing_namespace_refs(tmp_path):
+    root = _repository(tmp_path)
+    head = _git(root, "rev-parse", "HEAD")
+    _git(root, "update-ref", "refs/remotes/sbx/topic", head)
+
+    prefix = allocate_remote_tracking_prefix(str(root), "b" * 64)
+
+    assert prefix.value == "sbx-b"
+    assert "sbx" in discover_remote_tracking_prefixes(str(root))
+
+
+@pytest.mark.parametrize(
+    ("source", "destination"),
+    [
+        ("refs/heads/*", "refs/remotes/sbx/*"),
+        ("refs/heads/main", "refs/remotes/sbx/main"),
+    ],
+)
+def test_remote_tracking_prefix_accounts_for_wildcard_and_exact_fetch_destinations(
+    tmp_path, source, destination
+):
+    root = _repository(tmp_path)
+    _git(
+        root,
+        "config",
+        "remote.upstream.fetch",
+        f"+{source}:{destination}",
+    )
+
+    prefix = allocate_remote_tracking_prefix(str(root), "c" * 64)
+
+    assert prefix.value == "sbx-c"
+    assert "sbx" in discover_remote_tracking_prefixes(str(root))
+
+
+def test_remote_tracking_prefix_uses_shortest_unique_identity_fragment(tmp_path):
+    root = _repository(tmp_path)
+    for name in ("sbx", "sbx-a", "sbx-aa"):
+        _git(
+            root,
+            "config",
+            "--add",
+            "remote.reserved.fetch",
+            f"+refs/heads/main:refs/remotes/{name}/main",
+        )
+
+    prefix = allocate_remote_tracking_prefix(str(root), "aab" + "c" * 61)
+
+    assert prefix.value == "sbx-aab"
+
+
+def test_remote_tracking_prefix_rejects_invalid_identity(tmp_path):
+    root = _repository(tmp_path)
+
+    with pytest.raises(GitWorkspaceError, match="lowercase hexadecimal"):
+        allocate_remote_tracking_prefix(str(root), "A" * 64)
+    with pytest.raises(GitWorkspaceError, match="prefix is invalid"):
+        RemoteTrackingPrefix("../sbx")
+
+
+def test_remote_tracking_prefix_full_namespace_exhaustion_is_deterministic(tmp_path):
+    root = _repository(tmp_path)
+    identity = "d" * 64
+    for name in ("sbx", *(f"sbx-{identity[:length]}" for length in range(1, 65))):
+        _git(
+            root,
+            "config",
+            "--add",
+            "remote.reserved.fetch",
+            f"+refs/heads/main:refs/remotes/{name}/main",
+        )
+
+    with pytest.raises(
+        GitWorkspaceError,
+        match="all identity-derived host remote-tracking prefixes are occupied",
+    ):
+        allocate_remote_tracking_prefix(str(root), identity)
+
+
+def test_source_lock_excludes_concurrent_critical_sections(tmp_path):
+    root = _repository(tmp_path)
+    alias = tmp_path / "project-alias"
+    alias.symlink_to(root, target_is_directory=True)
+    layout = StateLayout(str(tmp_path / "state"))
+    first_entered = threading.Event()
+    release_first = threading.Event()
+    second_started = threading.Event()
+    second_entered = threading.Event()
+
+    def hold_first():
+        with source_repository_lock(layout, str(root)):
+            first_entered.set()
+            assert release_first.wait(timeout=5)
+
+    def enter_second():
+        assert first_entered.wait(timeout=5)
+        second_started.set()
+        with source_repository_lock(layout, str(alias)):
+            second_entered.set()
+
+    first = threading.Thread(target=hold_first)
+    second = threading.Thread(target=enter_second)
+    first.start()
+    second.start()
+    assert first_entered.wait(timeout=5)
+    assert second_started.wait(timeout=5)
+    assert not second_entered.wait(timeout=0.1)
+    release_first.set()
+    first.join(timeout=5)
+    second.join(timeout=5)
+
+    assert not first.is_alive()
+    assert not second.is_alive()
+    assert second_entered.is_set()
 
 
 def test_empty_non_git_path_selects_warned_live_policy_and_skips_absent_masks(
