@@ -2,11 +2,19 @@
 
 import json
 import os
+import stat
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
-from libresbx.host_agents import HostAgentDependencies, resolve_host_agent
+from libresbx.host_agents import (
+    HostAgentDependencies,
+    HostAgentVersion,
+    VERSION_OUTPUT_LIMIT,
+    _fingerprint,
+    resolve_host_agent,
+)
 
 
 def _elf(path):
@@ -19,11 +27,54 @@ def _elf(path):
     return path
 
 
-def _dependencies(command, *, version_status=0, version_output=None, **overrides):
+def _official_codex_install(tmp_path):
+    root = tmp_path / "lib" / "node_modules" / "@openai" / "codex"
+    launcher = root / "bin" / "codex.js"
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text("#!/usr/bin/env node\n")
+    launcher.chmod(0o755)
+    (root / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "@openai/codex",
+                "optionalDependencies": {"@openai/codex-linux-x64": "1.2.3"},
+            }
+        )
+    )
+    platform_root = root / "node_modules" / "@openai" / "codex-linux-x64"
+    platform_root.mkdir(parents=True)
+    (platform_root / "package.json").write_text(
+        json.dumps({"name": "@openai/codex-linux-x64"})
+    )
+    target = platform_root / "vendor" / "x86_64-unknown-linux-musl"
+    command = _elf(target / "bin" / "codex")
+    support = target / "codex-package.json"
+    support.write_text("{}")
+    return launcher, target, command, support
+
+
+def _dependencies(
+    command,
+    *,
+    version_status=0,
+    version_output=None,
+    version_error=b"",
+    **overrides,
+):
     def run(argv, **kwargs):
         assert tuple(argv) == (str(argv[0]), "--version")
-        marker = version_output or f"{command.name} 1.2.3"
-        return subprocess.CompletedProcess(argv, version_status, marker, "")
+        assert kwargs["capture_output"] is True
+        assert kwargs["stdin"] is subprocess.DEVNULL
+        assert kwargs["timeout"] == 10
+        assert "text" not in kwargs
+        marker = (
+            version_output
+            if version_output is not None
+            else f"{command.name} 1.2.3".encode()
+        )
+        return subprocess.CompletedProcess(
+            argv, version_status, marker, version_error
+        )
 
     values = {
         "which": lambda _name, _path: str(command),
@@ -51,38 +102,26 @@ def test_direct_elf_resolves_only_the_canonical_executable(tmp_path, agent):
     assert payload is not None
     assert payload.source == str(command)
     assert payload.directory is False
-    assert payload.guest_source == f"/opt/libresbx/host-tools/{agent}"
+    destination = {
+        "codex": "/opt/libresbx/host-tools/codex/bin/codex",
+        "claude": "/opt/libresbx/host-tools/claude/claude",
+    }[agent]
+    assert payload.guest_source == destination
     assert payload.executable == payload.guest_source
     assert payload.mount_specification == (
-        f"{command}:/opt/libresbx/host-tools/{agent}:ro"
+        f"{command}:{destination}:ro"
     )
     assert payload.script == (
-        f'{agent}=exec /opt/libresbx/host-tools/{agent} "$@"'
+        f'{agent}=exec {destination} "$@"'
+    )
+    assert payload.version == HostAgentVersion(
+        0, f"{alias.name} 1.2.3".encode(), b""
     )
 
 
 def test_official_codex_npm_layout_mounts_only_the_bounded_musl_target(tmp_path):
-    root = tmp_path / "lib" / "node_modules" / "@openai" / "codex"
-    launcher = root / "bin" / "codex.js"
-    launcher.parent.mkdir(parents=True)
-    launcher.write_text("#!/usr/bin/env node\n")
-    launcher.chmod(0o755)
-    (root / "package.json").write_text(
-        json.dumps(
-            {
-                "name": "@openai/codex",
-                "optionalDependencies": {"@openai/codex-linux-x64": "1.2.3"},
-            }
-        )
-    )
-    platform_root = root / "node_modules" / "@openai" / "codex-linux-x64"
-    platform_root.mkdir(parents=True)
-    (platform_root / "package.json").write_text(
-        json.dumps({"name": "@openai/codex-linux-x64"})
-    )
-    target = platform_root / "vendor" / "x86_64-unknown-linux-musl"
-    command = _elf(target / "bin" / "codex")
-    (target / "codex-package.json").write_text("{}")
+    launcher, target, command, _support = _official_codex_install(tmp_path)
+    platform_root = target.parents[1]
     sibling = platform_root / "vendor" / "aarch64-unknown-linux-musl" / "secret"
     sibling.parent.mkdir(parents=True)
     sibling.write_text("not exposed")
@@ -90,7 +129,7 @@ def test_official_codex_npm_layout_mounts_only_the_bounded_musl_target(tmp_path)
     payload = resolve_host_agent(
         "codex",
         environment={"PATH": "/unused"},
-        dependencies=_dependencies(launcher, version_output="codex-cli 1.2.3"),
+        dependencies=_dependencies(launcher, version_output=b"codex-cli 1.2.3"),
     )
 
     assert payload is not None
@@ -104,9 +143,109 @@ def test_official_codex_npm_layout_mounts_only_the_bounded_musl_target(tmp_path)
     assert command.exists()
 
 
-def test_fingerprint_is_sorted_metadata_and_excludes_atime(tmp_path):
+def test_payload_retains_byte_exact_host_status_stdout_and_stderr(tmp_path):
+    command = _elf(tmp_path / "claude")
+    payload = resolve_host_agent(
+        "claude",
+        environment={},
+        dependencies=_dependencies(
+            command,
+            version_output=b"claude-cli 1.2.3\x00\n",
+            version_error=b"diagnostic:\xff\n",
+        ),
+    )
+
+    assert payload is not None
+    assert payload.version == HostAgentVersion(
+        0, b"claude-cli 1.2.3\x00\n", b"diagnostic:\xff\n"
+    )
+
+
+def test_directory_fingerprint_is_traversal_order_independent(tmp_path):
+    launcher, _target, _command, _support = _official_codex_install(tmp_path)
+    dependencies = _dependencies(launcher, version_output=b"codex-cli 1.2.3")
+    first = resolve_host_agent("codex", environment={}, dependencies=dependencies)
+    assert first is not None
+
+    reverse = HostAgentDependencies(
+        **{
+            **dependencies.__dict__,
+            "listdir": lambda path: list(reversed(os.listdir(path))),
+        }
+    )
+    second = resolve_host_agent("codex", environment={}, dependencies=reverse)
+
+    assert second is not None
+    assert second.fingerprint == first.fingerprint
+
+
+def test_directory_fingerprint_detects_entry_type_change(tmp_path):
+    launcher, _target, _command, support = _official_codex_install(tmp_path)
+    dependencies = _dependencies(launcher, version_output=b"codex-cli 1.2.3")
+    first = resolve_host_agent("codex", environment={}, dependencies=dependencies)
+    assert first is not None
+
+    support.unlink()
+    support.mkdir()
+    second = resolve_host_agent("codex", environment={}, dependencies=dependencies)
+
+    assert second is not None
+    assert second.fingerprint != first.fingerprint
+
+
+def test_directory_fingerprint_detects_relative_path_change_alone(tmp_path):
+    launcher, target, _command, support = _official_codex_install(tmp_path)
+    dependencies = _dependencies(launcher, version_output=b"codex-cli 1.2.3")
+    first = resolve_host_agent("codex", environment={}, dependencies=dependencies)
+    assert first is not None
+    target_metadata = target.stat()
+    support.rename(target / "renamed-package.json")
+    os.utime(
+        target,
+        ns=(target_metadata.st_atime_ns, target_metadata.st_mtime_ns),
+    )
+
+    second = resolve_host_agent("codex", environment={}, dependencies=dependencies)
+
+    assert second is not None
+    assert second.fingerprint != first.fingerprint
+
+
+@pytest.mark.parametrize("entry_kind", ["symlink", "fifo"])
+def test_directory_payload_rejects_symlink_and_special_entries(tmp_path, entry_kind):
+    launcher, target, _command, _support = _official_codex_install(tmp_path)
+    entry = target / "unsafe"
+    if entry_kind == "symlink":
+        entry.symlink_to(target / "codex-package.json")
+    else:
+        os.mkfifo(entry)
+
+    assert (
+        resolve_host_agent(
+            "codex",
+            environment={},
+            dependencies=_dependencies(
+                launcher, version_output=b"codex-cli 1.2.3"
+            ),
+        )
+        is None
+    )
+
+
+def test_directory_payload_rejects_traversal_names_from_enumerator(tmp_path):
+    launcher, _target, _command, _support = _official_codex_install(tmp_path)
+    dependencies = _dependencies(
+        launcher,
+        version_output=b"codex-cli 1.2.3",
+        listdir=lambda _path: [".."],
+    )
+
+    assert resolve_host_agent("codex", environment={}, dependencies=dependencies) is None
+
+
+def test_fingerprint_is_stable_and_excludes_atime(tmp_path):
     command = _elf(tmp_path / "codex")
-    dependencies = _dependencies(command, version_output="codex-cli 1.2.3")
+    dependencies = _dependencies(command, version_output=b"codex-cli 1.2.3")
 
     first = resolve_host_agent("codex", environment={}, dependencies=dependencies)
     assert first is not None
@@ -126,6 +265,105 @@ def test_fingerprint_is_sorted_metadata_and_excludes_atime(tmp_path):
 
     assert first.fingerprint == second.fingerprint
     assert third.fingerprint != first.fingerprint
+
+
+def test_fingerprint_changes_for_source_version_path_mode_size_and_mtime(tmp_path):
+    first_command = _elf(tmp_path / "one" / "codex")
+    second_command = _elf(tmp_path / "two" / "codex")
+    first_stat = first_command.stat()
+    os.chmod(second_command, first_stat.st_mode)
+    os.utime(
+        second_command,
+        ns=(first_stat.st_atime_ns, first_stat.st_mtime_ns),
+    )
+
+    def resolve(command, output=b"codex-cli 1.2.3"):
+        payload = resolve_host_agent(
+            "codex",
+            environment={},
+            dependencies=_dependencies(command, version_output=output),
+        )
+        assert payload is not None
+        return payload.fingerprint
+
+    baseline = resolve(first_command)
+    assert resolve(second_command) != baseline
+    assert resolve(first_command, b"codex-cli 1.2.4") != baseline
+
+    renamed = tmp_path / "one" / "renamed"
+    first_command.rename(renamed)
+    assert resolve(renamed) != baseline
+    renamed.rename(first_command)
+
+    first_command.chmod(0o700)
+    mode_changed = resolve(first_command)
+    assert mode_changed != baseline
+    first_command.chmod(0o755)
+
+    first_command.write_bytes(first_command.read_bytes() + b"x")
+    first_command.chmod(0o755)
+    size_changed = resolve(first_command)
+    assert size_changed != baseline
+
+    metadata = first_command.stat()
+    os.utime(
+        first_command,
+        ns=(metadata.st_atime_ns, metadata.st_mtime_ns + 1),
+    )
+    assert resolve(first_command) != size_changed
+
+
+@pytest.mark.parametrize("changed_field", ["path", "type", "mode", "size", "mtime"])
+def test_fingerprint_detects_each_entry_field_independently(changed_field):
+    root = SimpleNamespace(
+        st_mode=stat.S_IFDIR | 0o755,
+        st_size=20,
+        st_mtime_ns=30,
+    )
+    entry = {
+        "kind": "file",
+        "mode": 0o755,
+        "size": 40,
+        "mtime": 50,
+    }
+    name = "entry"
+
+    def fingerprint():
+        def lstat(path):
+            if path == "/payload":
+                return root
+            file_type = (
+                stat.S_IFDIR if entry["kind"] == "directory" else stat.S_IFREG
+            )
+            return SimpleNamespace(
+                st_mode=file_type | entry["mode"],
+                st_size=entry["size"],
+                st_mtime_ns=entry["mtime"],
+            )
+
+        return _fingerprint(
+            "/payload",
+            directory=True,
+            version=HostAgentVersion(0, b"codex-cli 1.2.3\n", b""),
+            dependencies=HostAgentDependencies(
+                lstat=lstat,
+                listdir=lambda path: [name] if path == "/payload" else [],
+            ),
+        )
+
+    baseline = fingerprint()
+    if changed_field == "path":
+        name = "renamed"
+    elif changed_field == "type":
+        entry["kind"] = "directory"
+    elif changed_field == "mode":
+        entry["mode"] = 0o700
+    elif changed_field == "size":
+        entry["size"] = 41
+    else:
+        entry["mtime"] = 51
+
+    assert fingerprint() != baseline
 
 
 @pytest.mark.parametrize(
@@ -155,13 +393,36 @@ def test_invalid_elf_or_version_error_chooses_fallback(tmp_path):
         )
         is None
     )
-
     _elf(command)
     assert (
         resolve_host_agent(
             "claude",
             environment={},
             dependencies=_dependencies(command, version_status=2),
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    ("stdout", "stderr"),
+    [
+        (b"codex " + b"x" * VERSION_OUTPUT_LIMIT, b""),
+        (b"codex", b"x" * (VERSION_OUTPUT_LIMIT + 1)),
+    ],
+)
+def test_oversized_host_version_output_chooses_fallback(tmp_path, stdout, stderr):
+    command = _elf(tmp_path / "codex")
+
+    assert (
+        resolve_host_agent(
+            "codex",
+            environment={},
+            dependencies=_dependencies(
+                command,
+                version_output=stdout,
+                version_error=stderr,
+            ),
         )
         is None
     )

@@ -32,6 +32,7 @@ from .git_return import (
 from .host_agents import (
     HostAgentDependencies,
     HostAgentPayload,
+    VERSION_OUTPUT_LIMIT,
     fallback_compatibility,
 )
 from .models import CommandOutcome, ProjectionMode
@@ -46,6 +47,8 @@ _HOST_CWD_LABEL = HOST_CWD_LABEL
 _AGENT_KIND_LABEL = "sbx.agent-kind"
 _AGENT_MODE_LABEL = "sbx.agent-mode"
 _AGENT_PAYLOAD_LABEL = "sbx.agent-payload"
+_AGENT_COMPATIBILITY_VERSION_LABEL = "sbx.agent-compatibility-version"
+_AGENT_COMPATIBILITY_VERSION = "1"
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _MEMORY = re.compile(r"([1-9][0-9]*)([mMgG])\Z")
@@ -294,7 +297,11 @@ class MicrosandboxPlan:
         agent_compatibility = (
             agent_payload.compatibility
             if agent_payload is not None
-            else fallback_compatibility(builtin_agent)
+            else fallback_compatibility(
+                builtin_agent,
+                recipe=template.runs[0].command,
+                image=effective_image,
+            )
             if builtin_agent is not None
             else None
         )
@@ -363,7 +370,10 @@ class MicrosandboxPlan:
         if template is not None:
             identity_document["template_digest"] = template.digest
         if agent_compatibility is not None:
-            identity_document["agent_compatibility"] = agent_compatibility
+            identity_document["agent_compatibility"] = {
+                "version": _AGENT_COMPATIBILITY_VERSION,
+                "tuple": agent_compatibility,
+            }
         encoded = json.dumps(
             identity_document, sort_keys=True, separators=(",", ":")
         ).encode()
@@ -432,6 +442,13 @@ class MicrosandboxPlan:
             )
         if self.agent_compatibility is not None:
             kind, mode, fingerprint = self.agent_compatibility
+            argv.extend(
+                (
+                    "--label",
+                    f"{_AGENT_COMPATIBILITY_VERSION_LABEL}="
+                    f"{_AGENT_COMPATIBILITY_VERSION}",
+                )
+            )
             argv.extend(("--label", f"{_AGENT_KIND_LABEL}={kind}"))
             argv.extend(("--label", f"{_AGENT_MODE_LABEL}={mode}"))
             argv.extend(("--label", f"{_AGENT_PAYLOAD_LABEL}={fingerprint}"))
@@ -506,7 +523,10 @@ class MicrosandboxPlan:
             option = "--mount-dir" if mask.kind is MaskKind.DIRECTORY else "--mount-file"
             argv.extend((option, f"{mask.source}:{mask.destination}:ro"))
         if self.agent_payload is not None:
-            argv.extend(("--mkdir", "/opt/libresbx/host-tools"))
+            parent = os.path.dirname(self.agent_payload.guest_source)
+            if parent not in created_directories:
+                argv.extend(("--mkdir", parent))
+                created_directories.add(parent)
             argv.extend(
                 (
                     self.agent_payload.mount_option,
@@ -592,7 +612,7 @@ class MicrosandboxPlan:
     def agent_probe_argv(self, executable: str) -> tuple[str, ...] | None:
         """Probe the exact selected built-in agent before any workload."""
 
-        if self.agent_compatibility is None or self.agent is None:
+        if self.agent_payload is None:
             return None
         return (
             executable,
@@ -603,7 +623,7 @@ class MicrosandboxPlan:
             "10s",
             self.sandbox_name,
             "--",
-            self.agent,
+            self.agent_payload.executable,
             "--version",
         )
 
@@ -614,6 +634,70 @@ class MicrosandboxDependencies:
 
     run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run
     host_agents: HostAgentDependencies | None = None
+    bounded_run: Callable[..., subprocess.CompletedProcess[bytes]] | None = None
+
+
+def _run_with_bounded_output(
+    argv: Sequence[str],
+    *,
+    env: Mapping[str, str],
+    timeout: float,
+    output_limit: int,
+) -> subprocess.CompletedProcess[bytes]:
+    """Run one untrusted-output probe without retaining more than its limit."""
+
+    if output_limit <= 0:
+        raise ValueError("output limit must be positive")
+    process = subprocess.Popen(
+        argv,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert process.stdout is not None
+    assert process.stderr is not None
+    overflow = threading.Event()
+    captured = [bytearray(), bytearray()]
+
+    def read(stream, destination: bytearray) -> None:
+        while True:
+            chunk = stream.read(min(8192, output_limit + 1 - len(destination)))
+            if not chunk:
+                return
+            destination.extend(chunk)
+            if len(destination) > output_limit:
+                overflow.set()
+                try:
+                    process.terminate()
+                except ProcessLookupError:
+                    pass
+                return
+
+    readers = (
+        threading.Thread(target=read, args=(process.stdout, captured[0]), daemon=True),
+        threading.Thread(target=read, args=(process.stderr, captured[1]), daemon=True),
+    )
+    for reader in readers:
+        reader.start()
+    try:
+        returncode = process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+        for reader in readers:
+            reader.join()
+        raise
+    for reader in readers:
+        reader.join()
+    if overflow.is_set():
+        # Preserve one byte beyond the limit so the caller can classify this
+        # exact failure without retaining an unbounded guest stream.
+        captured[0] = captured[0][: output_limit + 1]
+        captured[1] = captured[1][: output_limit + 1]
+    return subprocess.CompletedProcess(
+        argv, returncode, bytes(captured[0]), bytes(captured[1])
+    )
 
 
 def fresh_microsandbox_plan(
@@ -772,9 +856,13 @@ def _agent_compatibility_labels(
         labels.get(_AGENT_MODE_LABEL),
         labels.get(_AGENT_PAYLOAD_LABEL),
     )
-    if values == (None, None, None):
+    version = labels.get(_AGENT_COMPATIBILITY_VERSION_LABEL)
+    if values == (None, None, None) and version is None:
         return None
-    if all(isinstance(value, str) for value in values):
+    if (
+        version == _AGENT_COMPATIBILITY_VERSION
+        and all(isinstance(value, str) and value for value in values)
+    ):
         kind, mode, fingerprint = values
         return kind, mode, fingerprint
     return ("", "invalid", "")
@@ -1445,6 +1533,12 @@ class MicrosandboxSession:
         self.executable = executable
         self._environment = dict(host_environment)
         self._run = (dependencies or MicrosandboxDependencies()).run
+        self._bounded_probe_run = (
+            dependencies.bounded_run
+            if dependencies is not None and dependencies.bounded_run is not None
+            else None
+        )
+        self._use_default_bounded_probe = dependencies is None
         self._progress = progress
         self._progress_interval = progress_interval
         self._verbose = verbose
@@ -1558,27 +1652,63 @@ class MicrosandboxSession:
         argv = self.plan.agent_probe_argv(self.executable)
         assert argv is not None
         try:
-            completed = self._run(
-                argv,
-                env=self._environment,
-                check=False,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
+            if self._use_default_bounded_probe:
+                completed = _run_with_bounded_output(
+                    argv,
+                    env=self._environment,
+                    timeout=15,
+                    output_limit=VERSION_OUTPUT_LIMIT,
+                )
+            elif self._bounded_probe_run is not None:
+                completed = self._bounded_probe_run(
+                    argv,
+                    env=self._environment,
+                    timeout=15,
+                    output_limit=VERSION_OUTPUT_LIMIT,
+                )
+            else:
+                completed = self._run(
+                    argv,
+                    env=self._environment,
+                    check=False,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    timeout=15,
+                )
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             raise _failure(
                 f"Could not verify {self.plan.agent} in Microsandbox: {error}"
             ) from error
-        if completed.returncode != 0:
-            detail = (
-                completed.stderr
-                or completed.stdout
-                or f"status {completed.returncode}"
-            ).strip()
+        stdout = completed.stdout or b""
+        stderr = completed.stderr or b""
+        if not isinstance(stdout, bytes) or not isinstance(stderr, bytes):
             raise _failure(
-                f"Could not verify {self.plan.agent} in Microsandbox: {detail}"
+                f"Could not verify {self.plan.agent} in Microsandbox: "
+                "version probe returned non-byte output"
+            )
+        if len(stdout) > VERSION_OUTPUT_LIMIT or len(stderr) > VERSION_OUTPUT_LIMIT:
+            raise _failure(
+                f"Could not verify {self.plan.agent} in Microsandbox: "
+                "version probe output exceeded the limit"
+            )
+        expected = self.plan.agent_payload
+        assert expected is not None
+        actual = (completed.returncode, stdout, stderr)
+        required = (
+            expected.version.status,
+            expected.version.stdout,
+            expected.version.stderr,
+        )
+        if actual != required:
+            detail_source = stderr or stdout
+            detail = (
+                detail_source.decode("utf-8", "replace").strip()
+                if detail_source
+                else f"status {completed.returncode}"
+            )
+            raise _failure(
+                f"Could not verify {self.plan.agent} in Microsandbox: "
+                f"version result mismatch ({detail})"
             )
 
     def _create(self) -> None:

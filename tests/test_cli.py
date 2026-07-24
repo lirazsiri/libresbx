@@ -12,6 +12,7 @@ from libresbx.cli import main, parse_args
 from libresbx.config import ConfigStore
 from libresbx.errors import InfrastructureFailure
 from libresbx.git_return import plan_workspace as real_plan_workspace
+from libresbx.host_agents import HostAgentDependencies
 from libresbx.microsandbox_backend import MicrosandboxDependencies
 
 
@@ -614,16 +615,101 @@ class TestUsage:
         _microsandbox(home)
         _named_template(xdg, "codex", "ENV OVERLAY=enabled\n")
         monkeypatch.chdir(tmp_path)
+        discoveries = []
 
         result = main(
             ["--dry-run", "codex"],
             environment={"HOME": str(home), "XDG_CONFIG_HOME": str(xdg)},
+            microsandbox_dependencies=MicrosandboxDependencies(
+                host_agents=HostAgentDependencies(
+                    which=lambda *args: discoveries.append(args) or None
+                )
+            ),
         )
         rendered = capsys.readouterr().out
 
         assert result == 0
+        assert discoveries == []
         assert "docker/sandbox-templates:codex" in rendered
         assert "OVERLAY=<redacted>" in rendered
+
+    @pytest.mark.parametrize(
+        ("agent", "guest_target"),
+        [
+            ("codex", "/opt/libresbx/host-tools/codex/bin/codex"),
+            ("claude", "/opt/libresbx/host-tools/claude/claude"),
+        ],
+    )
+    def test_builtin_dry_run_prefers_injected_local_agent(
+        self, tmp_path, monkeypatch, capsys, agent, guest_target
+    ):
+        home = tmp_path / "home"
+        _microsandbox(home)
+        command = tmp_path / "host-bin" / agent
+        command.parent.mkdir()
+        header = bytearray(64)
+        header[:7] = b"\x7fELF\x02\x01\x01"
+        header[18:20] = (62).to_bytes(2, "little")
+        command.write_bytes(header)
+        command.chmod(0o755)
+        version = f"{agent}-cli 1.2.3\n".encode()
+        host_calls = []
+
+        def host_run(argv, **kwargs):
+            host_calls.append((tuple(argv), kwargs))
+            return subprocess.CompletedProcess(argv, 0, version, b"")
+
+        monkeypatch.chdir(tmp_path)
+        result = main(
+            ["--dry-run", agent, "", "two words", "--option-like"],
+            environment={"HOME": str(home), "PATH": str(command.parent)},
+            microsandbox_dependencies=MicrosandboxDependencies(
+                host_agents=HostAgentDependencies(
+                    which=lambda _name, _path: str(command),
+                    run=host_run,
+                )
+            ),
+        )
+        rendered = capsys.readouterr().out
+
+        assert result == 0
+        assert len(host_calls) == 1
+        assert f"{command}:{guest_target}:ro" in rendered
+        assert f'{agent}=exec {guest_target} "$@"' in rendered
+        assert "npm install --global" not in rendered
+        assert rendered.rstrip().endswith("'' 'two words' --option-like")
+
+    @pytest.mark.parametrize(
+        ("agent", "recipe"),
+        [
+            ("codex", "npm install --global @openai/codex@latest"),
+            (
+                "claude",
+                "npm install --global @anthropic-ai/claude-code@latest",
+            ),
+        ],
+    )
+    def test_builtin_dry_run_uses_network_fallback_when_injected_lookup_is_missing(
+        self, tmp_path, monkeypatch, capsys, agent, recipe
+    ):
+        home = tmp_path / "home"
+        _microsandbox(home)
+        monkeypatch.chdir(tmp_path)
+
+        result = main(
+            ["--dry-run", agent],
+            environment={"HOME": str(home), "PATH": "/missing"},
+            microsandbox_dependencies=MicrosandboxDependencies(
+                host_agents=HostAgentDependencies(
+                    which=lambda _name, _path: None
+                )
+            ),
+        )
+        rendered = capsys.readouterr().out
+
+        assert result == 0
+        assert recipe in rendered
+        assert "/opt/libresbx/host-tools" not in rendered
 
     def test_named_claude_template_retains_agent_behavior(
         self, tmp_path, monkeypatch, capsys

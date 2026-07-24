@@ -9,6 +9,7 @@ import platform
 import shutil
 import stat
 import subprocess
+from base64 import b64encode
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Literal
@@ -17,6 +18,7 @@ from typing import Literal
 _CODEX_TARGET = "x86_64-unknown-linux-musl"
 _CODEX_PLATFORM_PACKAGE = "@openai/codex-linux-x64"
 _GUEST_ROOT = "/opt/libresbx/host-tools"
+VERSION_OUTPUT_LIMIT = 64 * 1024
 
 
 def _which(command: str, path: str | None) -> str | None:
@@ -37,9 +39,18 @@ class HostAgentDependencies:
     lstat: Callable[[str], os.stat_result] = os.lstat
     listdir: Callable[[str], list[str]] = os.listdir
     read_bytes: Callable[[str, int | None], bytes] = _read_bytes
-    run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run
+    run: Callable[..., subprocess.CompletedProcess[bytes]] = subprocess.run
     system: Callable[[], str] = platform.system
     machine: Callable[[], str] = platform.machine
+
+
+@dataclass(frozen=True)
+class HostAgentVersion:
+    """The bounded, byte-exact result of one host ``--version`` probe."""
+
+    status: int
+    stdout: bytes
+    stderr: bytes
 
 
 @dataclass(frozen=True)
@@ -51,6 +62,7 @@ class HostAgentPayload:
     directory: bool
     executable: str
     guest_source: str
+    version: HostAgentVersion
     fingerprint: str
 
     @property
@@ -94,7 +106,11 @@ def resolve_host_agent(
         if _is_linux_x86_64_elf(command, deps):
             source = command
             directory = False
-            guest_source = f"{_GUEST_ROOT}/{agent}"
+            guest_source = (
+                f"{_GUEST_ROOT}/codex/bin/codex"
+                if agent == "codex"
+                else f"{_GUEST_ROOT}/claude/claude"
+            )
             guest_executable = guest_source
             version_executable = command
         elif agent == "codex":
@@ -111,15 +127,22 @@ def resolve_host_agent(
         else:
             return None
 
-        if not _valid_version(agent, version_executable, deps):
+        version = _probe_version(agent, version_executable, deps)
+        if version is None:
             return None
-        fingerprint = _fingerprint(source, directory=directory, dependencies=deps)
+        fingerprint = _fingerprint(
+            source,
+            directory=directory,
+            version=version,
+            dependencies=deps,
+        )
         return HostAgentPayload(
             agent=agent,
             source=source,
             directory=directory,
             executable=guest_executable,
             guest_source=guest_source,
+            version=version,
             fingerprint=fingerprint,
         )
     # Host reuse is an optional fast path. Any discovery or validation failure
@@ -201,44 +224,48 @@ def _is_linux_x86_64_elf(
     )
 
 
-def _valid_version(
+def _probe_version(
     agent: str, executable: str, dependencies: HostAgentDependencies
-) -> bool:
+) -> HostAgentVersion | None:
     try:
         completed = dependencies.run(
             (executable, "--version"),
             check=False,
             capture_output=True,
-            text=True,
             stdin=subprocess.DEVNULL,
             timeout=10,
         )
     except (OSError, ValueError, subprocess.SubprocessError):
-        return False
-    output = f"{completed.stdout or ''}\n{completed.stderr or ''}".lower()
-    marker = "claude" if agent == "claude" else "codex"
-    return completed.returncode == 0 and marker in output
+        return None
+    stdout = completed.stdout or b""
+    stderr = completed.stderr or b""
+    if not isinstance(stdout, bytes) or not isinstance(stderr, bytes):
+        return None
+    if len(stdout) > VERSION_OUTPUT_LIMIT or len(stderr) > VERSION_OUTPUT_LIMIT:
+        return None
+    marker = agent.encode("ascii")
+    if completed.returncode != 0 or marker not in (stdout + b"\n" + stderr).lower():
+        return None
+    return HostAgentVersion(completed.returncode, stdout, stderr)
 
 
 def _fingerprint(
     source: str,
     *,
     directory: bool,
+    version: HostAgentVersion,
     dependencies: HostAgentDependencies,
 ) -> str:
     entries: list[tuple[str, str, int, int, int]] = []
 
     def visit(path: str, relative: str) -> None:
         metadata = dependencies.lstat(path)
-        kind = (
-            "directory"
-            if stat.S_ISDIR(metadata.st_mode)
-            else "file"
-            if stat.S_ISREG(metadata.st_mode)
-            else "symlink"
-            if stat.S_ISLNK(metadata.st_mode)
-            else "other"
-        )
+        if stat.S_ISDIR(metadata.st_mode):
+            kind = "directory"
+        elif stat.S_ISREG(metadata.st_mode):
+            kind = "file"
+        else:
+            raise ValueError("payload contains a symlink or special entry")
         entries.append(
             (
                 relative,
@@ -250,18 +277,56 @@ def _fingerprint(
         )
         if kind == "directory":
             for name in sorted(dependencies.listdir(path)):
-                visit(os.path.join(path, name), name if relative == "." else f"{relative}/{name}")
+                if (
+                    not name
+                    or name in {".", ".."}
+                    or os.path.basename(name) != name
+                    or "/" in name
+                ):
+                    raise ValueError("payload traversal returned an invalid entry")
+                visit(
+                    os.path.join(path, name),
+                    name if relative == "." else f"{relative}/{name}",
+                )
 
     visit(source, ".")
     if not directory and entries[0][1] != "file":
         raise ValueError("direct payload is not a regular file")
-    encoded = json.dumps(entries, separators=(",", ":"), ensure_ascii=True).encode()
+    entries.sort(key=lambda item: (item[0], item[1]))
+    encoded = json.dumps(
+        {
+            "source": source,
+            "version": {
+                "status": version.status,
+                "stdout": b64encode(version.stdout).decode("ascii"),
+                "stderr": b64encode(version.stderr).decode("ascii"),
+            },
+            "entries": entries,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+    ).encode()
     return hashlib.sha256(encoded).hexdigest()
 
 
-def fallback_compatibility(agent: str) -> tuple[str, str, str]:
+def fallback_compatibility(
+    agent: str, *, recipe: str, image: str
+) -> tuple[str, str, str]:
     """Return the compatibility identity for the existing npm fallback."""
 
     if agent not in {"codex", "claude"}:
         raise ValueError("unknown built-in agent")
-    return (agent, "fallback", "")
+    if not recipe or not image:
+        raise ValueError("fallback recipe and image must not be empty")
+    encoded = json.dumps(
+        {
+            "version": 1,
+            "agent": agent,
+            "recipe": recipe,
+            "image": image,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+    return (agent, "fallback", hashlib.sha256(encoded).hexdigest())
