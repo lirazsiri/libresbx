@@ -22,6 +22,7 @@ from .environment_templates import (
     BUILTIN_TEMPLATE_ENTRYPOINTS,
     ResolvedTemplate,
     builtin_template,
+    overlay_builtin_template,
     resolve_template,
     template_exists,
 )
@@ -398,7 +399,6 @@ def _run_microsandbox(
         resolved_template is not None
         and resolved_template.builtin_agent is not None
     ):
-        fallback_template = resolved_template
         agent_payload = resolve_host_agent(
             resolved_template.builtin_agent,
             environment=runtime_environment,
@@ -406,8 +406,20 @@ def _run_microsandbox(
                 dependencies.host_agents if dependencies is not None else None
             ),
         )
+        fallback_run = resolved_template.agent_fallback_run
+        if fallback_run is None:
+            raise InfrastructureFailure(
+                "Invalid built-in agent fallback preparation.",
+                stream=OutputStream.STDERR,
+            )
+        network_template = replace(
+            resolved_template,
+            runs=(fallback_run, *resolved_template.runs),
+        )
         if agent_payload is not None:
-            resolved_template = replace(resolved_template, runs=())
+            fallback_template = network_template
+        else:
+            resolved_template = network_template
 
     try:
         workspace_policy = plan_workspace(
@@ -1033,15 +1045,7 @@ def _lookup_named_template(
             if template.image is None:
                 base = builtin_template(name)
                 if base is not None and base.image is not None:
-                    template = ResolvedTemplate(
-                        template.path,
-                        base.image,
-                        template.copies,
-                        template.digest,
-                        template.runs,
-                        template.environment,
-                        template.entrypoint,
-                    )
+                    template = overlay_builtin_template(name, template)
             return template
     return builtin_template(name)
 

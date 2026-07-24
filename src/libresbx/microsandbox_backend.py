@@ -295,12 +295,14 @@ class MicrosandboxPlan:
             builtin_agent is None or agent_payload.agent != builtin_agent
         ):
             raise ValueError("host agent payload requires matching built-in provenance")
+        if builtin_agent is not None and template.agent_fallback_run is None:
+            raise ValueError("built-in agent template requires fallback preparation")
         agent_compatibility = (
             agent_payload.compatibility
             if agent_payload is not None
             else fallback_compatibility(
                 builtin_agent,
-                recipe=template.runs[0].command,
+                recipe=template.agent_fallback_run.command,
                 image=effective_image,
             )
             if builtin_agent is not None
@@ -1546,18 +1548,6 @@ class MicrosandboxSession:
             action = "Reconnected to"
 
         created = record is None
-        if created and self.plan.template is not None and self.plan.template.runs:
-            try:
-                self._prepare_template()
-            except InfrastructureFailure as primary:
-                self._report_state_loss_warning("template preparation failed")
-                try:
-                    self._guarded_remove()
-                except InfrastructureFailure as cleanup:
-                    raise _failure(
-                        f"{primary.message}\nCleanup also failed: {cleanup.message}"
-                    ) from primary
-                raise
         if self.plan.agent_probe_argv(self.executable) is not None:
             try:
                 self._probe_agent()
@@ -1596,6 +1586,18 @@ class MicrosandboxSession:
                 self._fallback_plan = None
                 self._fallback_workspace_hooks = None
                 return self.execute()
+        if created and self.plan.template is not None and self.plan.template.runs:
+            try:
+                self._prepare_template()
+            except InfrastructureFailure as primary:
+                self._report_state_loss_warning("template preparation failed")
+                try:
+                    self._guarded_remove()
+                except InfrastructureFailure as cleanup:
+                    raise _failure(
+                        f"{primary.message}\nCleanup also failed: {cleanup.message}"
+                    ) from primary
+                raise
         self._report(f"Executing command in Microsandbox '{self.plan.sandbox_name}'.")
         completed = self._run(
             self.plan.exec_argv(self.executable),

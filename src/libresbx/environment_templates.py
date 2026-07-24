@@ -36,6 +36,7 @@ __all__ = [
     "TemplateCopy",
     "TemplateRun",
     "builtin_template",
+    "overlay_builtin_template",
     "resolve_template",
     "template_exists",
 ]
@@ -71,6 +72,7 @@ class ResolvedTemplate:
     environment: tuple[tuple[str, str], ...] = ()
     entrypoint: tuple[str, ...] | None = None
     builtin_agent: Literal["codex", "claude"] | None = None
+    agent_fallback_run: TemplateRun | None = None
 
 
 @dataclass(frozen=True)
@@ -194,10 +196,45 @@ def builtin_template(name: str) -> ResolvedTemplate | None:
         "claude": "@anthropic-ai/claude-code@latest",
         "codex": "@openai/codex@latest",
     }[name]
-    runs = (TemplateRun(f"npm install --global {package}", 1, verbose=True),)
-    digest = _template_digest(image, (), runs, ())
+    fallback_run = TemplateRun(
+        f"npm install --global {package}", 1, verbose=True
+    )
+    digest = _template_digest(image, (), (fallback_run,), ())
     return ResolvedTemplate(
-        None, image, (), digest, runs, (), entrypoint, builtin_agent=name
+        None,
+        image,
+        (),
+        digest,
+        (),
+        (),
+        entrypoint,
+        builtin_agent=name,
+        agent_fallback_run=fallback_run,
+    )
+
+
+def overlay_builtin_template(
+    name: str, overlay: ResolvedTemplate
+) -> ResolvedTemplate:
+    """Compose one no-FROM named template over a shipped agent template."""
+
+    base = builtin_template(name)
+    if base is None or overlay.image is not None:
+        raise ValueError("built-in overlays require a known agent and no FROM")
+    hasher = hashlib.sha256()
+    _frame(hasher, b"libresbx-builtin-template-overlay-v1")
+    _frame(hasher, base.digest.encode("ascii"))
+    _frame(hasher, overlay.digest.encode("ascii"))
+    return ResolvedTemplate(
+        overlay.path,
+        base.image,
+        overlay.copies,
+        hasher.hexdigest(),
+        overlay.runs,
+        overlay.environment,
+        overlay.entrypoint if overlay.entrypoint is not None else base.entrypoint,
+        builtin_agent=base.builtin_agent,
+        agent_fallback_run=base.agent_fallback_run,
     )
 
 

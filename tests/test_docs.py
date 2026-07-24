@@ -32,8 +32,9 @@ def test_builtin_host_agent_fast_path_and_fallback_are_documented():
         assert "compatible local Linux x86-64 agent installation" in document
         assert "read-only mount" in document
         assert "missing or incompatible" in document
-        assert "existing network installation instead" in document
-        assert "Custom templates and overlays are unaffected" in document
+        assert "network installation before" in document
+        assert "template standalone" in document
+        assert "without automatic host-agent" in document
 from libresbx.sbx_compat import help_text as compatibility_help_text
 
 

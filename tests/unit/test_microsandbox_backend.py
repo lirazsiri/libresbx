@@ -119,8 +119,9 @@ def _builtin_plan(tmp_path, agent, *, local=False, command=None):
     template = builtin_template(agent)
     assert template is not None
     payload = _payload(agent, directory=agent == "codex") if local else None
-    if local:
-        template = replace(template, runs=())
+    if not local:
+        assert template.agent_fallback_run is not None
+        template = replace(template, runs=(template.agent_fallback_run,))
     return _plan(
         tmp_path,
         command=command or (agent, "prompt"),
@@ -318,12 +319,16 @@ def test_fallback_fingerprint_covers_exact_recipe_and_effective_image(tmp_path):
     template = builtin_template("codex")
     assert template is not None
     baseline = _plan(tmp_path, agent="codex", template=template)
+    changed_fallback = TemplateRun(
+        "npm install --global @openai/codex@1.2.3", 1
+    )
     changed_recipe = _plan(
         tmp_path,
         agent="codex",
         template=replace(
             template,
-            runs=(TemplateRun("npm install --global @openai/codex@1.2.3", 1),),
+            runs=(changed_fallback,),
+            agent_fallback_run=changed_fallback,
         ),
     )
     changed_image = _plan(
@@ -2674,11 +2679,14 @@ class AgentFallbackRunner:
                     else expected.version.stderr
                 ),
             )
-        assert self.fallback.template is not None
-        if argv == self.fallback.preparation_argv(
-            "/usr/bin/msb", self.fallback.template.runs[0]
-        ):
-            return subprocess.CompletedProcess(argv, 0, "", "")
+        for plan in (self.local, self.fallback):
+            if plan.template is None:
+                continue
+            if any(
+                argv == plan.preparation_argv("/usr/bin/msb", instruction)
+                for instruction in plan.template.runs
+            ):
+                return subprocess.CompletedProcess(argv, 0, "", "")
         if argv == self.local.exec_argv("/usr/bin/msb"):
             return subprocess.CompletedProcess(
                 argv, self.local_workload_status, "", ""
@@ -2686,6 +2694,82 @@ class AgentFallbackRunner:
         if argv == self.fallback.exec_argv("/usr/bin/msb"):
             return subprocess.CompletedProcess(argv, 0, "", "")
         raise AssertionError(argv)
+
+
+def _overlay_agent_plans(tmp_path):
+    base = builtin_template("codex")
+    assert base is not None
+    assert base.agent_fallback_run is not None
+    custom_run = TemplateRun("echo custom-overlay", 20, verbose=True)
+    fallback_template = replace(
+        base, runs=(base.agent_fallback_run, custom_run)
+    )
+    local_template = replace(base, runs=(custom_run,))
+    local = _plan(
+        tmp_path,
+        command=("codex", "prompt"),
+        agent="codex",
+        template=local_template,
+        agent_payload=_payload("codex", directory=True),
+    )
+    fallback = _plan(
+        tmp_path,
+        command=("codex", "prompt"),
+        agent="codex",
+        template=fallback_template,
+    )
+    return local, fallback, custom_run
+
+
+def test_local_overlay_probes_before_custom_preparation(tmp_path):
+    local, fallback, custom_run = _overlay_agent_plans(tmp_path)
+    runner = AgentFallbackRunner(local, fallback, fail_local_probe=False)
+    session = MicrosandboxSession(
+        local,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        fallback_plan=fallback,
+    )
+
+    assert session.execute().exit_code == 0
+    commands = [call[0] for call in runner.calls]
+    custom = local.preparation_argv("/usr/bin/msb", custom_run)
+    fallback_install = fallback.preparation_argv(
+        "/usr/bin/msb", fallback.template.runs[0]
+    )
+
+    assert commands.index(local.agent_probe_argv("/usr/bin/msb")) < commands.index(
+        custom
+    ) < commands.index(local.exec_argv("/usr/bin/msb"))
+    assert fallback_install not in commands
+
+
+def test_failed_local_overlay_probe_runs_fallback_install_then_custom_setup(
+    tmp_path,
+):
+    local, fallback, custom_run = _overlay_agent_plans(tmp_path)
+    runner = AgentFallbackRunner(local, fallback)
+    session = MicrosandboxSession(
+        local,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        fallback_plan=fallback,
+    )
+
+    assert session.execute().exit_code == 0
+    commands = [call[0] for call in runner.calls]
+    local_custom = local.preparation_argv("/usr/bin/msb", custom_run)
+    fallback_install = fallback.preparation_argv(
+        "/usr/bin/msb", fallback.template.runs[0]
+    )
+    fallback_custom = fallback.preparation_argv("/usr/bin/msb", custom_run)
+
+    assert local_custom not in commands
+    assert commands.index(fallback_install) < commands.index(
+        fallback_custom
+    ) < commands.index(fallback.exec_argv("/usr/bin/msb"))
 
 
 def test_new_local_probe_failure_removes_then_runs_one_network_fallback(tmp_path):

@@ -337,13 +337,17 @@ Named templates are looked up in this order:
 
 A project-local or global template named `claude` or `codex` overlays that
 built-in template. If it omits `FROM`, it keeps the corresponding built-in
-image while applying its own `COPY`, `RUN`, `ENV`, and `ENTRYPOINT` instructions.
+image and managed agent behavior while applying its own `COPY`, `RUN`, `ENV`,
+and `ENTRYPOINT` instructions. LibreSBX validates and exposes a compatible
+local Linux x86-64 agent installation through a read-only mount first, then
+executes the overlay's preparation. If the local agent is missing or
+incompatible, LibreSBX performs the built-in network
+installation before the overlay's preparation. Do not add an agent
+self-install or update command to such an overlay.
 
-For the unmodified built-in `claude` and `codex` templates, LibreSBX reuses a
-compatible local Linux x86-64 agent installation through a read-only mount.
-If the local agent is missing or incompatible, LibreSBX uses the built-in
-template's existing network installation instead. Custom templates and
-overlays are unaffected.
+An explicit `FROM` makes a `claude` or `codex` template standalone: it uses
+the selected image without automatic host-agent mounting or network fallback.
+Other custom templates remain standalone.
 
 You can also select a file explicitly:
 
@@ -395,8 +399,10 @@ FROM node@sha256:175215a1f306ed5df592434b99cc2019f70624373fe49cb659240a618a846ae
 ```
 
 A digest is optional; give one for a reproducible pin, or a bare tag to track
-upstream. `FROM` may appear at most once. Omit it to use LibreSBX's default
-image, `$SBX_DEFAULT_IMAGE` if set, else a plain `node:22-bookworm`.
+upstream. `FROM` may appear at most once. In a named `claude` or `codex`
+overlay, omit it to retain the corresponding managed built-in template. Other
+templates that omit it use LibreSBX's default image, `$SBX_DEFAULT_IMAGE` if
+set, else a plain `node:22-bookworm`.
 
 #### `COPY`
 

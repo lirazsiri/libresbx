@@ -1,4 +1,4 @@
-.TH LIBRESBX 1 "2026-07-24" "LibreSBX 0.7.0" "User Commands"
+.TH LIBRESBX 1 "2026-07-25" "LibreSBX 0.8.0" "User Commands"
 .SH NAME
 libresbx, sbx \- run coding agents and commands in isolated sandboxes
 .SH SYNOPSIS
@@ -470,16 +470,21 @@ or
 overlays the corresponding built-in template. If it omits
 .BR FROM ,
 it retains that built-in image while applying its own preparation,
-environment, and entrypoint instructions.
+environment, and entrypoint instructions. LibreSBX first validates and exposes
+a compatible local Linux x86-64 agent installation through a read-only mount,
+then executes the overlay preparation. If the local agent is missing or
+incompatible, it performs the built-in network
+installation before the overlay preparation. Such an overlay should not
+install or update the agent itself.
 .PP
-For the unmodified built-in
+An explicit
+.B FROM
+makes a
 .B claude
-and
+or
 .B codex
-templates, LibreSBX reuses a compatible local Linux x86-64 agent installation
-through a read-only mount. If the local agent is missing or incompatible,
-LibreSBX uses the built-in template's existing network installation instead.
-Custom templates and overlays are unaffected.
+template standalone. It uses the selected image without automatic host-agent
+mounting or network fallback. Other custom templates remain standalone.
 .PP
 Use
 .B "\--template name \--save"
@@ -508,7 +513,12 @@ workload starts.
 Optional; may appear once. Select an OCI image, with an optional pinned
 SHA-256 digest. Without
 .BR FROM ,
-LibreSBX uses
+named
+.B claude
+and
+.B codex
+overlays retain the corresponding managed built-in template. Other templates
+use
 .BR SBX_DEFAULT_IMAGE ,
 or a plain
 .B node:22-bookworm

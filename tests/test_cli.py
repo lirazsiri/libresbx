@@ -608,13 +608,17 @@ class TestUsage:
         assert calls == []
         assert "'run' requires a command" in captured.err
 
-    def test_named_agent_overlay_without_from_keeps_builtin_image(
+    def test_named_agent_overlay_without_from_uses_fallback_then_custom_runs(
         self, tmp_path, monkeypatch, capsys
     ):
         home = tmp_path / "home"
         xdg = tmp_path / "xdg"
         _microsandbox(home)
-        _named_template(xdg, "codex", "ENV OVERLAY=enabled\n")
+        _named_template(
+            xdg,
+            "codex",
+            "RUN echo custom-overlay\nENV OVERLAY=enabled\n",
+        )
         monkeypatch.chdir(tmp_path)
         discoveries = []
 
@@ -630,9 +634,113 @@ class TestUsage:
         rendered = capsys.readouterr().out
 
         assert result == 0
-        assert discoveries == []
+        assert discoveries == [("codex", None)]
         assert "docker/sandbox-templates:codex" in rendered
         assert "OVERLAY=<redacted>" in rendered
+        assert rendered.index(
+            "npm install --global @openai/codex@latest"
+        ) < rendered.index("echo custom-overlay")
+
+    @pytest.mark.parametrize(
+        ("agent", "guest_target"),
+        [
+            ("codex", "/opt/libresbx/host-tools/codex/bin/codex"),
+            ("claude", "/opt/libresbx/host-tools/claude/claude"),
+        ],
+    )
+    @pytest.mark.parametrize("explicit_template", [False, True])
+    def test_named_agent_overlay_without_from_mounts_host_and_keeps_custom_runs(
+        self,
+        tmp_path,
+        monkeypatch,
+        capsys,
+        agent,
+        guest_target,
+        explicit_template,
+    ):
+        home = tmp_path / "home"
+        xdg = tmp_path / "xdg"
+        _microsandbox(home)
+        _named_template(
+            xdg,
+            agent,
+            f'RUN echo custom-{agent}\nENTRYPOINT ["{agent}", "--custom"]\n',
+        )
+        command = tmp_path / "host-bin" / agent
+        command.parent.mkdir()
+        header = bytearray(64)
+        header[:7] = b"\x7fELF\x02\x01\x01"
+        header[18:20] = (62).to_bytes(2, "little")
+        command.write_bytes(header)
+        command.chmod(0o755)
+        version = f"{agent} 1.2.3\n".encode()
+        monkeypatch.chdir(tmp_path)
+        invocation = (
+            ["--template", agent, agent]
+            if explicit_template
+            else [agent]
+        )
+
+        result = main(
+            ["--dry-run", *invocation, "prompt"],
+            environment={
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(xdg),
+                "PATH": str(command.parent),
+            },
+            microsandbox_dependencies=MicrosandboxDependencies(
+                host_agents=HostAgentDependencies(
+                    which=lambda _name, _path: str(command),
+                    bounded_run=lambda argv, **kwargs: subprocess.CompletedProcess(
+                        argv, 0, version, b""
+                    ),
+                )
+            ),
+        )
+        rendered = capsys.readouterr().out
+
+        assert result == 0
+        assert f"{command}:{guest_target}:ro" in rendered
+        assert f"RUN 'echo custom-{agent}'" in rendered
+        assert "npm install --global" not in rendered
+        execute = rendered.split("# execute\n", 1)[1]
+        expected = (
+            [agent, "prompt"]
+            if explicit_template
+            else [agent, "--custom", "prompt"]
+        )
+        assert shlex.split(execute)[-len(expected) :] == expected
+
+    def test_named_agent_template_with_from_remains_standalone(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        home = tmp_path / "home"
+        xdg = tmp_path / "xdg"
+        _microsandbox(home)
+        _named_template(
+            xdg,
+            "codex",
+            'FROM node:22-bookworm\nENTRYPOINT ["codex", "--custom"]\n',
+        )
+        discoveries = []
+        monkeypatch.chdir(tmp_path)
+
+        result = main(
+            ["--dry-run", "codex"],
+            environment={"HOME": str(home), "XDG_CONFIG_HOME": str(xdg)},
+            microsandbox_dependencies=MicrosandboxDependencies(
+                host_agents=HostAgentDependencies(
+                    which=lambda *args: discoveries.append(args) or None
+                )
+            ),
+        )
+        rendered = capsys.readouterr().out
+
+        assert result == 0
+        assert discoveries == []
+        assert "node:22-bookworm" in rendered
+        assert "/opt/libresbx/host-tools" not in rendered
+        assert "npm install --global" not in rendered
 
     @pytest.mark.parametrize(
         ("agent", "guest_target"),

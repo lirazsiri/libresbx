@@ -10,6 +10,7 @@ from libresbx.environment_templates import (
     TemplateCopy,
     TemplateRun,
     builtin_template,
+    overlay_builtin_template,
     resolve_template,
     template_exists,
 )
@@ -26,19 +27,17 @@ def test_builtin_agent_templates_update_clis_to_latest_with_verbose_output():
 
     assert codex is not None
     assert codex.builtin_agent == "codex"
-    assert codex.runs == (
-        TemplateRun(
-            "npm install --global @openai/codex@latest", 1, verbose=True
-        ),
+    assert codex.runs == ()
+    assert codex.agent_fallback_run == TemplateRun(
+        "npm install --global @openai/codex@latest", 1, verbose=True
     )
     assert claude is not None
     assert claude.builtin_agent == "claude"
-    assert claude.runs == (
-        TemplateRun(
-            "npm install --global @anthropic-ai/claude-code@latest",
-            1,
-            verbose=True,
-        ),
+    assert claude.runs == ()
+    assert claude.agent_fallback_run == TemplateRun(
+        "npm install --global @anthropic-ai/claude-code@latest",
+        1,
+        verbose=True,
     )
 
 
@@ -48,6 +47,27 @@ def test_user_template_never_claims_builtin_provenance(tmp_path):
     resolved = resolve(template)
 
     assert resolved.builtin_agent is None
+    assert resolved.agent_fallback_run is None
+
+
+def test_builtin_overlay_inherits_agent_fallback_and_keeps_custom_setup(tmp_path):
+    template = write_template(
+        tmp_path / "codex",
+        'RUN echo custom\nENV CUSTOM=yes\nENTRYPOINT ["codex", "--custom"]\n',
+    )
+    resolved = resolve(template)
+
+    overlay = overlay_builtin_template("codex", resolved)
+    base = builtin_template("codex")
+
+    assert base is not None
+    assert overlay.image == base.image
+    assert overlay.builtin_agent == "codex"
+    assert overlay.agent_fallback_run == base.agent_fallback_run
+    assert overlay.runs == (TemplateRun("echo custom", 1),)
+    assert overlay.environment == (("CUSTOM", "yes"),)
+    assert overlay.entrypoint == ("codex", "--custom")
+    assert overlay.digest not in {base.digest, resolved.digest}
 
 
 def resolve(path, *, cwd=None, home=None, xdg_config_home=None):
