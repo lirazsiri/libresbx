@@ -71,6 +71,7 @@ NORMALIZATION_OWNERS = frozenset(
             "os.path.commonpath",
         ),
         ("git_return", "plan_workspace", "os.path.realpath"),
+        ("git_return", "source_repository_lock", "os.path.realpath"),
         ("git_return", "_discover_worktree_location", "os.path.realpath"),
         ("git_return", "discover_repository", "os.path.realpath"),
         ("git_return", "GuestGitTransport", "os.path.abspath"),
