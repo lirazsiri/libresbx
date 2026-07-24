@@ -59,6 +59,25 @@ Do not reintroduce Docker Sandbox/SBX, Kata, a custom VMM/controller, or
 home-grown kernel and root-filesystem machinery unless the user explicitly
 reopens that architectural decision.
 
+## Versioning
+
+Use Semantic Versioning, with the `[project].version` value in
+`pyproject.toml` as the single source of truth. For stable `1.x` and later
+releases, increment MAJOR for incompatible changes, MINOR for backward-
+compatible user-visible features, and PATCH for backward-compatible bug fixes.
+While the project is on `0.x`, increment MINOR for either incompatible changes
+or user-visible features, and PATCH for backward-compatible bug fixes.
+
+Include the appropriate version bump in the same change as a user-visible
+feature, fix, or incompatibility before shipping it. Tests, refactors, and
+documentation-only changes do not require a bump. Do not add speculative bumps
+or bump a version again when the current change already contains the required
+bump.
+
+Versions must be valid PEP 440 package versions for PyPI. If a prerelease is
+needed, use PEP 440 notation such as `1.2.0rc1`. Any release tag, title, or other
+version claim must identify the same version as the package metadata.
+
 ## Genie worktree workflow
 
 All repository-mutating work in progress managed by Genie must happen in a
