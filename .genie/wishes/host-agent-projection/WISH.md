@@ -463,6 +463,25 @@ review before approval.
   dependencies, and validation commands. No cache, downloader, daemon,
   package builder, or persistent retry state was introduced.
 
+### 2026-07-24 — Group 1 execution review: SHIP
+
+- **Target commit:** `1b80d1220242833dd7dfa8be6e4eebecc5392896`
+- **Integrated baseline:** `80eda5fc5af89d36b528fd0a6c59096eca23da6d`
+- **Verdict:** **SHIP** after two fix loops
+- **Evidence:** Independent execution and quality reviews verified exact
+  bounded host/guest version parity, canonical bounded mounts, fixed argument-
+  forwarding scripts, stable source/version/metadata fingerprints, versioned
+  agent/mode/payload compatibility, exact-name selection, stopped-state
+  restoration, and the single pre-workload fallback boundary. No workload
+  replay, cache, downloader, daemon, or persistent retry state was added.
+- **Fix-loop disposition:** The first loop corrected incomplete version
+  comparison, fingerprints, fallback identity, mount destinations, forbidden
+  payload entries, and missing boundary tests. The second added truly streaming
+  probe limits, restored exact selector precedence and stopped reuse state, and
+  stopped converting programming defects into network fallback.
+- **Integrated validation:** Required Group 1 suite: 343 passed.
+  Exact-candidate full suite: 747 passed, 8 optional skips.
+
 ---
 
 ## Files to Create/Modify
