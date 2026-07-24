@@ -813,6 +813,18 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   relaxing exact set equality. Independent review found no gaps; the focused
   test passed once and the architecture suite passed 15 tests.
 
+### Execution amendment review
+
+- **Target commit:** `f96b74feb9f8111304b3545e3fb0a7a2c3dc3179`
+- **Reviewed WISH SHA-256:** `1ba4130107bf11806a292e8f44c6b97e328820b4c040444b9925754c57a7661a`
+- **Verdict:** **SHIP**
+- **Evidence:** Git 2.43 exposes no batch mode for `check-ref-format`.
+  Independent review approved one bounded trusted-host `for-each-ref`
+  enumeration as Git's structural ref-store boundary, followed by exact raw
+  ownership-prefix, nonempty-suffix, length, and safe-rendering checks. This
+  removes per-ref process amplification without adding a second ref parser or
+  changing the requested UX.
+
 ---
 
 ## Files to Create/Modify
