@@ -313,9 +313,59 @@ class TestUsage:
                 not line or line.startswith("# ") for line in captured.err.splitlines()
             )
         else:
-            assert "not a Git worktree" in captured.err
-            assert "live mode is not a security boundary" in captured.err
-            assert "Absent denylist paths are not protected" in captured.err
+            assert captured.err == (
+                "# Warning: not a Git worktree; "
+                "the sandbox can modify this directory.\n"
+            )
+
+    def test_non_git_warning_is_concise_flushed_and_precedes_execution(
+        self, tmp_path, monkeypatch
+    ):
+        home = tmp_path / "home"
+        _microsandbox(home)
+        monkeypatch.chdir(tmp_path)
+        warning = (
+            "# Warning: not a Git worktree; "
+            "the sandbox can modify this directory.\n"
+        )
+
+        class RecordingStderr:
+            def __init__(self):
+                self.text = ""
+                self.flushes = []
+
+            def write(self, text):
+                self.text += text
+                return len(text)
+
+            def flush(self):
+                self.flushes.append(self.text)
+
+            def isatty(self):
+                return False
+
+        stderr = RecordingStderr()
+        monkeypatch.setattr(sys, "stderr", stderr)
+
+        def run(argv, **kwargs):
+            argv = tuple(argv)
+            if argv[1] == "list":
+                return subprocess.CompletedProcess(argv, 0, "[]", "")
+            if argv[1] == "exec" and "chown" not in argv:
+                assert stderr.text == warning
+                assert warning in stderr.flushes
+                print("# workload started", file=sys.stderr)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        result = main(
+            ["true"],
+            environment={"HOME": str(home)},
+            microsandbox_dependencies=_microsandbox_dependencies(run),
+        )
+
+        assert result == 0
+        assert stderr.text == warning + "# workload started\n"
+        assert stderr.text.count(warning) == 1
 
     def test_named_template_entrypoint_appends_args_and_redacts_environment(
         self, tmp_path, monkeypatch, capsys

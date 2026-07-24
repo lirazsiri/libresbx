@@ -479,6 +479,8 @@ def _run_microsandbox(
         dependencies=dependencies,
         workspace_hooks=hooks,
     )
+    if workspace_policy.warning:
+        print(f"# {workspace_policy.warning}", file=sys.stderr, flush=True)
     try:
         outcome = session.execute()
     finally:
@@ -526,13 +528,9 @@ def _run_microsandbox(
     if sync_failure is not None and _outcome_succeeded(outcome):
         raise sync_failure
     policy_notices = (
-        (f"\n# {workspace_policy.warning}\n",)
-        if workspace_policy.warning
-        else (
-            (f"\n# {_stale_snapshot_notice()}\n",)
-            if options.verbose
-            else ()
-        )
+        (f"\n# {_stale_snapshot_notice()}\n",)
+        if options.verbose and not workspace_policy.warning
+        else ()
     )
     notices = policy_notices + (
         tuple(f"\n# {notice}\n" for notice in session.notices)

@@ -473,7 +473,10 @@ def test_empty_non_git_path_selects_warned_live_policy_and_skips_absent_masks(
     policy = plan_workspace(str(tmp_path))
 
     assert policy.mode is WorkspaceMode.LIVE_NON_GIT
-    assert policy.warning is not None
+    assert policy.warning == (
+        "Warning: not a Git worktree; "
+        "the sandbox can modify this directory."
+    )
     assert policy.live_mask_error is None
     assert policy.masks == ()
     assert [(mask.relative_path, mask.kind) for mask in policy.skipped_masks] == [
@@ -487,9 +490,6 @@ def test_empty_non_git_path_selects_warned_live_policy_and_skips_absent_masks(
         (".warp", MaskKind.DIRECTORY),
         (".vscode", MaskKind.DIRECTORY),
     ]
-    assert "Absent denylist paths are not protected" in policy.warning
-    assert ".mcp.json" in policy.warning
-    assert ".vscode" in policy.warning
     assert not (tmp_path / ".mcp.json").exists()
     assert not (tmp_path / ".codex").exists()
     assert not (tmp_path / ".git").exists()
@@ -542,7 +542,10 @@ def test_live_opt_out_uses_repository_root_and_has_distinct_policy(tmp_path):
     assert policy.mode is WorkspaceMode.LIVE_GIT
     assert policy.source_root == str(root)
     assert policy.guest_cwd == str(nested)
-    assert policy.warning is not None
+    assert policy.warning == (
+        "Warning: Git isolation is disabled; "
+        "the sandbox can modify this repository."
+    )
     assert policy.repository is None
     assert {mask.relative_path for mask in policy.masks} == {
         ".git/config",

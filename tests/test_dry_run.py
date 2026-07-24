@@ -113,7 +113,10 @@ class TestKvmWorkspacePolicyDryRun:
                 f"# mask-skipped absent {kind} {project / relative}"
                 in result.stdout
             )
-        assert "Absent denylist paths are not protected" in result.stderr
+        assert (
+            "Warning: Git isolation is disabled; "
+            "the sandbox can modify this repository."
+        ) in result.stderr
         assert "launch-blocked:" not in result.stderr
 
     def test_live_git_preview_reports_existing_symlink_as_launch_blocked(

@@ -748,7 +748,10 @@ def test_real_live_masks_block_writes_without_host_mutation(
         assert executed.stderr.count("Read-only file system") == len(MASK_FILES) + len(
             MASK_DIRECTORIES
         )
-        assert "guest can modify host files directly" in executed.stderr
+        assert (
+            "# Warning: Git isolation is disabled; "
+            "the sandbox can modify this repository.\n"
+        ) in executed.stderr
     finally:
         _cleanup_exact_sandbox(
             msb,
@@ -785,7 +788,10 @@ def test_real_live_launch_skips_absent_masks_without_host_creation(
     assert preview.returncode == 0, (preview.stdout, preview.stderr)
     assert f"# mask-skipped absent file {absent[0]}" in preview.stdout
     assert f"# mask-skipped absent directory {absent[1]}" in preview.stdout
-    assert "Absent denylist paths are not protected" in preview.stderr
+    assert (
+        "Warning: Git isolation is disabled; "
+        "the sandbox can modify this repository."
+    ) in preview.stderr
     _preflight(msb, cwd=tmp_path, environment=environment, sandbox_name=sandbox_name)
 
     try:

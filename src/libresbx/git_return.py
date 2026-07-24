@@ -152,24 +152,12 @@ class WorkspacePolicy:
     def warning(self) -> str | None:
         if self.mode is WorkspaceMode.ISOLATED_GIT:
             return None
-        reason = (
-            "--no-git-isolation was requested"
-            if self.mode is WorkspaceMode.LIVE_GIT
-            else "the launch directory is not a Git worktree"
-        )
-        protection = (
-            "Existing known control-plane paths are masked"
-            if self.masks
-            else "No known control-plane paths currently exist to mask"
-        )
-        skipped = ""
-        if self.skipped_masks:
-            paths = ", ".join(mask.relative_path for mask in self.skipped_masks)
-            skipped = f" Absent denylist paths are not protected: {paths}."
         return (
-            f"Warning: {reason}; the guest can modify host files directly. "
-            f"{protection}, but live mode is not a security boundary."
-            f"{skipped}"
+            "Warning: Git isolation is disabled; "
+            "the sandbox can modify this repository."
+            if self.mode is WorkspaceMode.LIVE_GIT
+            else "Warning: not a Git worktree; "
+            "the sandbox can modify this directory."
         )
 
 
