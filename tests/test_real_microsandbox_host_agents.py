@@ -229,37 +229,16 @@ def _timing_summary(
     )
 
 
-def _parse_exact_stdout(
+def _assert_exact_stdout(
     *,
     agent: str,
     run_number: int,
     result: subprocess.CompletedProcess[bytes],
     host_version: subprocess.CompletedProcess[bytes],
-    workspace_head: bytes,
-) -> tuple[str, str]:
-    guest_version = result.stdout[: len(host_version.stdout)]
-    assert guest_version == host_version.stdout, (
+) -> None:
+    assert result.stdout == host_version.stdout, (
         f"{agent} run {run_number} version stdout differs: "
-        f"host={host_version.stdout!r}, guest={guest_version!r}, "
-        f"complete_stdout={result.stdout!r}"
-    )
-    sync_report = result.stdout[len(host_version.stdout) :]
-    short_head = re.escape(workspace_head[:12])
-    expected = re.compile(
-        rb"Git refs synchronized for "
-        rb"(?P<sandbox>sbx-helloworld-[a-z0-9-]+) under "
-        rb"(?P<namespace>refs/remotes/sbx(?:-[0-9a-f]{1,64})?):\n"
-        + rb"created (?P=namespace)/master "
-        + short_head
-        + rb"\n"
-    )
-    matched = expected.fullmatch(sync_report)
-    assert matched is not None, (
-        f"{agent} run {run_number} returned unexpected stdout after the exact "
-        f"version output: {sync_report!r}"
-    )
-    return os.fsdecode(matched.group("sandbox")), os.fsdecode(
-        matched.group("namespace")
+        f"host={host_version.stdout!r}, guest={result.stdout!r}"
     )
 
 
@@ -545,7 +524,8 @@ def real_runtime():
         pytest.skip("set LIBRESBX_REAL_HOST_AGENTS=1 for the real host-agent proof")
 
     msb = _required_resolved_path("LIBRESBX_TEST_MSB", directory=False)
-    home = _required_resolved_path("LIBRESBX_TEST_MSB_HOME", directory=True)
+    home = _required_resolved_path("HOME", directory=True)
+    msb_home = _required_resolved_path("LIBRESBX_TEST_MSB_HOME", directory=True)
     workspace = _required_fixed_directory(
         PERFORMANCE_WORKSPACE, "benchmark working directory"
     )
@@ -567,6 +547,7 @@ def real_runtime():
         environment.update(
             {
                 "HOME": str(home),
+                "MSB_HOME": str(msb_home),
                 "XDG_CONFIG_HOME": str(PERFORMANCE_CONFIG_HOME),
                 "XDG_STATE_HOME": str(state_home),
                 "PATH": (
@@ -727,12 +708,11 @@ def test_real_host_agent_projection_is_read_only_fast_and_exact(
                 timings.append(elapsed)
 
                 after_names = _list_names(real_runtime)
-                reported_name, reported_namespace = _parse_exact_stdout(
+                _assert_exact_stdout(
                     agent=agent,
                     run_number=run_number,
                     result=result,
                     host_version=host_version,
-                    workspace_head=real_runtime.workspace_head,
                 )
                 assert result.returncode == host_version.returncode, (
                     f"{agent} run {run_number} failed after {elapsed:.3f}s: "
@@ -743,11 +723,12 @@ def test_real_host_agent_projection_is_read_only_fast_and_exact(
                     f"{agent} run {run_number} stderr differs: "
                     f"host={host_version.stderr!r}, guest={result.stderr!r}"
                 )
-                assert after_names.difference(before_names) == {reported_name}, (
-                    f"{agent} run {run_number} reported {reported_name!r} but "
-                    f"runtime inventory added "
-                    f"{sorted(after_names.difference(before_names))!r}"
+                new_names = after_names.difference(before_names)
+                assert len(new_names) == 1, (
+                    f"{agent} run {run_number} created "
+                    f"{sorted(new_names)!r}"
                 )
+                reported_name = next(iter(new_names))
                 assert reported_name not in seen_names, (
                     f"{agent} run {run_number} reused prior clean-run name "
                     f"{reported_name!r}"
@@ -756,10 +737,12 @@ def test_real_host_agent_projection_is_read_only_fast_and_exact(
                 active, state = _validated_generation(
                     real_runtime, reported_name
                 )
+                reported_namespace = state.manifest.remote_tracking_prefix.namespace
                 assert (
-                    state.manifest.remote_tracking_prefix.namespace
-                    == reported_namespace
+                    real_runtime.workspace_head.decode("ascii")
+                    in state.manifest.seed_roots
                 )
+                assert _remote_refs(real_runtime) == before_refs
                 assert _state_inventory(real_runtime) == (
                     *before_state,
                     (reported_name, "directory"),
