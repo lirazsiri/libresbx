@@ -216,6 +216,16 @@ tests, and local developer state are not a supported migration input; existing
 development sandboxes must be discarded and recreated. Historical review
 records below remain audit evidence only and do not impose compatibility work.
 
+## Execution Amendment
+
+Git 2.43 has no batch mode for `git check-ref-format`; invoking it once per
+guest-controlled ref creates process amplification proportional to the
+namespace size. During execution, structural validation therefore uses one
+bounded trusted-host `git for-each-ref` enumeration of refs already accepted by
+Git's ref store, followed by exact raw-byte ownership-prefix, nonempty-suffix,
+and length checks before deterministic ASCII rendering. Do not implement a
+per-ref subprocess loop or a second ref parser.
+
 ## Success Criteria
 
 - [ ] After committing on guest `master` and exiting `sbx codex`,
@@ -432,12 +442,14 @@ boundaries and report only safe, bounded host refs.
    `stop`/`rm`, preserving the existing failure semantics. A failed final sync
    prevents removal and retains the live sandbox.
 3. Replace landing paths, inspection commands, and manual-promotion output with
-   updated/removed destination refs. Validate raw ref bytes against the owned
-   namespace with `git check-ref-format`, cap output at 4096 entries and 1024
-   bytes per ref, preserve printable ASCII `0x20..0x7e` except encode backslash
-   as `\\`, and encode every other byte as uppercase `\xHH`. Do not normalize
-   or emit Unicode: UTF-8 U+009B becomes `\xC2\x9B`, U+202E becomes
-   `\xE2\x80\xAE`, and ESC/CR/LF become `\x1B`, `\x0D`, and `\x0A`.
+   updated/removed destination refs. Structurally validate them through one
+   bounded trusted-host `git for-each-ref` enumeration, then enforce the exact
+   raw owned-namespace prefix, a nonempty suffix, and the 1024-byte per-ref
+   limit without per-ref subprocesses. Cap displayed output at 4096 entries,
+   preserve printable ASCII `0x20..0x7e` except encode backslash as `\\`, and
+   encode every other byte as uppercase `\xHH`. Do not normalize or emit
+   Unicode: UTF-8 U+009B becomes `\xC2\x9B`, U+202E becomes `\xE2\x80\xAE`,
+   and ESC/CR/LF become `\x1B`, `\x0D`, and `\x0A`.
 4. Print only fixed 12-character lowercase hexadecimal old/new OIDs. Suppress
    bounded raw Git/proxy stdout and stderr, including in failure paths, and
    emit fixed host-generated categories for transport, resource-limit,
