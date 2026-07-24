@@ -842,6 +842,27 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   overlong-ref display coupling. The approved execution amendment uses bounded
   trusted-host ref enumeration instead of per-ref validation subprocesses.
 
+### Group 4 final execution review
+
+- **Target commits:** `50d424d867578d6b9206e888c2b9339a63d0891c`,
+  `c535f27fb0b6b64b115eac127ad6bd830343ab48`
+- **Integrated baseline:** `47e1fa2bba52b2da8245652bf2745552347a9752`
+- **Verdict:** **SHIP** after one documentation fix loop
+- **Evidence:** Independent execution and quality reviews found no implementation
+  or test-evidence gaps. The real Microsandbox proof covers collision-safe
+  direct host refs, ordinary `git branch -r`/`log`/`diff` inspection, forced
+  updates, deletion, failed-removal retention, and decoded first, incremental,
+  and unchanged upload-pack transfers. State inspection proves synchronization
+  adds no landing, staging repository, or production transfer telemetry.
+  README, man page, CLI help, dry-run output, and architecture assertions now
+  describe only automatic direct synchronization.
+- **Fix-loop disposition:** DX review found one stale README sentence describing
+  the creation seed as return infrastructure. The fix states that the seed is
+  creation-only and direct synchronization never reads it, with a regression
+  assertion; targeted re-review returned SHIP.
+- **Integrated validation:** Real Microsandbox: 6 passed, zero skipped;
+  documentation: 14 passed; complete suite: 680 passed, 2 optional skips.
+
 ---
 
 ## Files to Create/Modify
