@@ -482,6 +482,30 @@ review before approval.
 - **Integrated validation:** Required Group 1 suite: 343 passed.
   Exact-candidate full suite: 747 passed, 8 optional skips.
 
+### 2026-07-24 — Group 2 execution review: SHIP
+
+- **Target commit:** `95f0c3000a3e71c43f632a16977479109733b1e4`
+- **Integrated baseline:** `51b161cac0d07f4d8f3189c0534cdb868c4cbf6d`
+- **Verdict:** **SHIP** after two fix loops
+- **Evidence:** Independent execution and performance reviews verified the
+  genuine installed `sbx` console boundary, exact host/guest versions, five
+  fresh cached-image launches per agent, effective read-only mounts, guest-root
+  EROFS, unchanged host payloads, and exact runtime/state/ref cleanup.
+  Documentation and package/man-page metadata consistently report `0.3.0`.
+- **Final retained benchmark:** Codex `0.145.0`:
+  `[1.05, 0.99, 1.06, 0.97, 1.34]` seconds, first/median `1.05`;
+  Claude Code `2.1.216`:
+  `[1.50, 1.50, 1.47, 1.50, 1.51]` seconds, first/median `1.50`.
+  Both pass the 3.0-second gate versus the single prior observations of
+  9.98 seconds and 10.85 seconds.
+- **Fix-loop disposition:** The first loop replaced an internal Python-module
+  benchmark with the exact external GNU-time/user-command boundary. The second
+  isolated LibreSBX state, used lifecycle cleanup, compare-deleted only the
+  proven-new ref namespace, and asserted complete pre/post inventory equality.
+- **Validation:** Real proof: 2 passed in 44.31 seconds; complete suite:
+  749 passed, 10 optional skips; `0.3.0` sdist and wheel build passed on the
+  exact candidate. Integrated complete suite: 749 passed, 10 optional skips.
+
 ---
 
 ## Files to Create/Modify
