@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | IN_PROGRESS |
+| **Status** | SHIPPED |
 | **Slug** | `host-agent-projection` |
 | **Date** | 2026-07-24 |
 | **Author** | Codex |
@@ -136,50 +136,50 @@ payload can be resolved.
 
 ## Success Criteria
 
-- [ ] With compatible host installations, `sbx --new --template codex codex
+- [x] With compatible host installations, `sbx --new --template codex codex
   --version` and the Claude equivalent print exactly the corresponding host
   command's version output and execute no template preparation/npm command.
-- [ ] The Codex target directory and Claude executable appear in
+- [x] The Codex target directory and Claude executable appear in
   `msb create` as `--mount-dir ...:ro` and `--mount-file ...:ro`,
   respectively. Official Codex npm discovery exposes only the canonical target
   directory, direct Codex/Claude discovery exposes only the canonical
   executable, and unrelated source siblings are absent from both create
   arguments and guest paths.
-- [ ] Microsandbox receives the exact script body
+- [x] Microsandbox receives the exact script body
   `exec /opt/libresbx/host-tools/codex/bin/codex "$@"` or
   `exec /opt/libresbx/host-tools/claude/claude "$@"`; argument-forwarding tests
   preserve empty, spaced, and option-like arguments without shell evaluation.
-- [ ] A missing, malformed, unsupported-architecture, or unresolvable local
+- [x] A missing, malformed, unsupported-architecture, or unresolvable local
   installation selects the existing network npm preparation before create;
   when known-layout validation or the pre-workload probe reveals an outside
   sibling/resource requirement, it never broadens the mount.
-- [ ] Every new local sandbox runs the mounted tool's `--version` before any
+- [x] Every new local sandbox runs the mounted tool's `--version` before any
   workload and requires the exact discovered output. Probe failure successfully
   removes that sandbox and retries the network-fallback plan once; failed
   cleanup, reusable-sandbox failure, or any failure after workload start aborts
   without npm retry or workload replay.
-- [ ] Custom templates, including project/global templates named `codex` or
+- [x] Custom templates, including project/global templates named `codex` or
   `claude`, do not perform host-tool discovery and retain their existing
   template plan.
-- [ ] Changing between local and network-fallback modes, or changing the local
+- [x] Changing between local and network-fallback modes, or changing the local
   canonical source, reported version, or payload metadata, changes the
   compatibility tuple. Automatic reuse excludes and explicit selection rejects
   Codex-versus-Claude mismatches in both local and fallback modes, as well as
   same-agent mode/fingerprint mismatches.
-- [ ] Local payload fingerprints hash entries sorted by relative path/type and
+- [x] Local payload fingerprints hash entries sorted by relative path/type and
   use exactly type, permission mode, size, and `mtime_ns` plus canonical source
   and exact version output. Repeated scans and atime-only changes are stable;
   mode, size, `mtime_ns`, path, type, or version changes are detected.
-- [ ] The opt-in real proof inspects the effective mount as `ro`, performs the
+- [x] The opt-in real proof inspects the effective mount as `ro`, performs the
   write as root, requires `EROFS`/`Read-only file system`, and proves the host
   executable's pre/post stat fields and SHA-256 digest are unchanged. Once
   opted in, absence of either host agent is a failure rather than a skip.
-- [ ] On the cached-image reference host, five clean `--new` runs per agent use
+- [x] On the cached-image reference host, five clean `--new` runs per agent use
   the exact supplied command/environment/timing boundary. The first and median
   are each at most 3.0 seconds and the report includes all values, min, max,
   and spread; the supplied 9.98s/10.85s values are identified as single cold
   observations, not repeated baselines.
-- [ ] User documentation explains local-first behavior and network fallback
+- [x] User documentation explains local-first behavior and network fallback
   without exposing irrelevant implementation detail, the full non-real test
   suite passes, and `pyproject.toml` reports version `0.7.0`.
 
@@ -246,41 +246,41 @@ the exact compatible host-native payload without a guest npm install.
    custom-template non-regression.
 
 **Acceptance Criteria:**
-- [ ] A compatible fixture Codex npm installation resolves the target directory
+- [x] A compatible fixture Codex npm installation resolves the target directory
   containing `bin/codex` and support resources; direct Codex and Claude ELF
   fixtures resolve as files, with exact captured version output and payload
   fingerprints.
-- [ ] The official-layout create plan contains only the canonical target
+- [x] The official-layout create plan contains only the canonical target
   directory source; direct plans contain only the canonical executable source.
   Fixture sentinels next to the target/package/executable are absent from mount
   arguments and inaccessible at the corresponding guest tool path.
-- [ ] Missing/incompatible/unresolvable fixtures return the fallback decision
+- [x] Missing/incompatible/unresolvable fixtures return the fallback decision
   without mutating anything; version-probe or filesystem errors are contained
   to discovery and represented as fallback before planning. A symlink, special
   file, missing bounded resource, or known outside-sibling requirement never
   causes a broader source mount.
-- [ ] Local built-ins have no template `RUN`, emit the expected `:ro` mount and
+- [x] Local built-ins have no template `RUN`, emit the expected `:ro` mount and
   exact named script body, and use that script for default and explicit
   commands. Script tests prove literal `"$@"` forwarding.
-- [ ] Fingerprint tests randomize traversal order and atime while preserving the
+- [x] Fingerprint tests randomize traversal order and atime while preserving the
   same result, then independently change relative path, entry type, permission
   mode, size, `mtime_ns`, canonical source, and version and require a changed
   result. No atime/ctime/inode/device/uid/gid field enters the serialized
   fingerprint record.
-- [ ] Local and fallback plans both emit a compatibility label whose decoded
+- [x] Local and fallback plans both emit a compatibility label whose decoded
   tuple is exactly `(agent kind, mode, payload fingerprint)`. Automatic
   selection excludes and explicit selection rejects Codex↔Claude candidates
   in local and fallback modes; same-agent mode/fingerprint mismatches behave
   likewise, while exact tuples reuse normally.
-- [ ] A new local session calls create, then the exact mounted `--version`
+- [x] A new local session calls create, then the exact mounted `--version`
   probe, then workload. A mismatched/nonzero probe calls guarded removal and
   one fallback create before workload; removal failure aborts. Reusable-local
   selection is label-compatible and represents a sandbox previously admitted
   by this probe lifecycle.
-- [ ] Fallback built-ins retain the exact current verbose npm `RUN`; session
+- [x] Fallback built-ins retain the exact current verbose npm `RUN`; session
   mocks prove no fallback or second workload occurs after user workload begins,
   regardless of exit or exception.
-- [ ] Existing workspace, authentication, template-copy, and user `--ro-bind`
+- [x] Existing workspace, authentication, template-copy, and user `--ro-bind`
   tests remain green.
 
 **Validation:**
@@ -326,31 +326,31 @@ end to end, then ship the behavior as LibreSBX 0.7.0.
    exact command, environment, version, mount, cleanup, and elapsed evidence.
 
 **Acceptance Criteria:**
-- [ ] The real proof compares exact nonempty host and guest version output for
+- [x] The real proof compares exact nonempty host and guest version output for
   Codex and Claude. `msb inspect` reports the effective tool mount `ro`; a root
   append fails with `EROFS` or `Read-only file system`; the mounted executable's
   host stat tuple and SHA-256 are identical before and after.
-- [ ] With real-test opt-in absent, runtime prerequisites may skip consistently
+- [x] With real-test opt-in absent, runtime prerequisites may skip consistently
   with existing real tests. With `LIBRESBX_REAL_HOST_AGENTS=1`, missing Codex
   or Claude is an assertion failure, not a skip.
-- [ ] The benchmark records these exact timing commands from
+- [x] The benchmark records these exact timing commands from
   `/home/z/projects/helloworld`:
   `/usr/bin/time -f 'elapsed=%e' env XDG_CONFIG_HOME=/tmp/libresbx-perf-empty-config sbx --new --template codex codex --version`
   and the identical Claude form. Cleanup and summary calculation occur outside
   that boundary.
-- [ ] The report labels 9.98s (Codex host/guest 0.145.0) and 10.85s (Claude
+- [x] The report labels 9.98s (Codex host/guest 0.145.0) and 10.85s (Claude
   host 2.1.216/guest 2.1.195) as supplied single cold observations. For five
   cached-image candidate runs per agent, first and median are `<=3.0s`, all
   values plus min/max/spread are reported, and no repeated network baseline is
   required.
-- [ ] The missing-local contract executes the existing correct npm package
+- [x] The missing-local contract executes the existing correct npm package
   preparation. A new-local probe mismatch removes the sandbox then selects
   that fallback exactly once, while cleanup failure or any post-workload
   failure observes no fallback/replay.
-- [ ] Documentation states that compatible host tools are mounted read-only,
+- [x] Documentation states that compatible host tools are mounted read-only,
   that missing/incompatible local tools fall back to network installation, and
   that custom templates are unaffected.
-- [ ] Package metadata is exactly `0.7.0`; the complete non-real suite passes,
+- [x] Package metadata is exactly `0.7.0`; the complete non-real suite passes,
   and real-test cleanup verifies that no test sandbox remains.
 
 **Validation:**
@@ -369,41 +369,41 @@ python -m build
 
 _What must be verified on dev after merge. The QA agent tests each criterion._
 
-- [ ] From `/home/z/projects/helloworld` with
+- [x] From `/home/z/projects/helloworld` with
   `XDG_CONFIG_HOME=/tmp/libresbx-perf-empty-config`, capture host and guest
   output using the exact `/usr/bin/time -f 'elapsed=%e' env ... sbx --new
   --template codex codex --version` boundary and its Claude equivalent. Run
   five clean cached-image candidates per agent; exact versions match, first
   and median are `<=3.0s`, and evidence reports every value/min/max/spread.
-- [ ] Record supplied baselines verbatim as single cold observations:
+- [x] Record supplied baselines verbatim as single cold observations:
   Codex `9.98s` with host/guest `0.145.0`; Claude `10.85s` with host `2.1.216`
   and registry guest `2.1.195`. Do not present them as repeated samples or
   require new network-baseline runs; the absolute candidate gate owns
   acceptance.
-- [ ] Inspect each created sandbox's effective mount, require `ro`, snapshot
+- [x] Inspect each created sandbox's effective mount, require `ro`, snapshot
   host type/mode/size/`mtime_ns` and SHA-256, and as guest root attempt to
   append to the mounted executable. Require nonzero status plus
   `EROFS`/`Read-only file system`, require unchanged host metadata/digest, then
   remove the exact sandbox and verify absence.
-- [ ] Place sentinel siblings beside an official Codex target, direct Codex
+- [x] Place sentinel siblings beside an official Codex target, direct Codex
   ELF, and Claude ELF. Assert the official plan mounts only the canonical
   target directory, direct plans mount only the executable, scripts have the
   exact fixed exec target and literal `"$@"`, and sentinels are not visible
   through the guest tool projection.
-- [ ] With host-agent lookup injected as unavailable, verify the dry-run and
+- [x] With host-agent lookup injected as unavailable, verify the dry-run and
   session contract select the appropriate existing verbose npm preparation;
   with lookup selected, verify create→exact-version-probe→workload ordering.
   Probe mismatch removes the new sandbox then retries fallback once; failed
   removal, reusable-sandbox mismatch, and post-workload failures run neither a
   fallback nor a second workload.
-- [ ] Run custom templates named `codex` and `claude` through resolution tests
+- [x] Run custom templates named `codex` and `claude` through resolution tests
   and confirm their digest, copies, runs, environment, and entrypoint are
   unaffected by host discovery.
-- [ ] Change fixture path, version, payload stat metadata, and local/fallback
+- [x] Change fixture path, version, payload stat metadata, and local/fallback
   mode independently; each mismatch must prevent silent persistent reuse.
   Exercise automatic exclusion and explicit rejection for Codex↔Claude in both
   local and fallback modes.
-- [ ] Repeat fingerprinting after randomized traversal and atime-only changes
+- [x] Repeat fingerprinting after randomized traversal and atime-only changes
   and require stability. Independently change relative path/type/mode/size/
   `mtime_ns`; require fingerprint changes and assert no atime-derived field is
   serialized.
@@ -575,6 +575,19 @@ review before approval.
   unchanged. The only two non-real failures are current-main failures whose
   test blobs are byte-identical at baseline and candidate and which reproduce
   directly on baseline `5720610`; 784 other tests pass with 10 optional skips.
+
+### 2026-07-24 — Final aggregate review: SHIP
+
+- **Target commit before lifecycle closure:**
+  `23e66ad0e90130046d2c7cf968d22411cd8c2b5f`
+- **Baseline:** `5720610cf27e4d4144d75178ee3055bfa2160d69`
+- **Verdict:** **SHIP**
+- **Evidence:** Independent execution re-review found no critical, high, or
+  medium gaps. It verified the exact post-fix real proof, registered-script
+  workload path, fallback and cleanup boundaries, bounded read-only
+  projections, benchmark gates, exact `0.7.0` build metadata, simplicity and
+  threat-model compliance, and isolated the two residual failures as
+  byte-identical current-main failures rather than candidate regressions.
 
 ---
 
