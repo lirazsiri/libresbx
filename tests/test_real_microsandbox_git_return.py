@@ -761,9 +761,27 @@ def test_real_live_masks_block_writes_without_host_mutation(
         )
 
 
-@pytest.mark.parametrize("git_worktree", [False, True])
+@pytest.mark.parametrize(
+    ("git_worktree", "expected_warning"),
+    [
+        (
+            False,
+            "# Warning: not a Git worktree; "
+            "the sandbox can modify this directory.\n",
+        ),
+        (
+            True,
+            "# Warning: Git isolation is disabled; "
+            "the sandbox can modify this repository.\n",
+        ),
+    ],
+)
 def test_real_live_launch_skips_absent_masks_without_host_creation(
-    tmp_path, real_live_project, real_non_git_project, git_worktree
+    tmp_path,
+    real_live_project,
+    real_non_git_project,
+    git_worktree,
+    expected_warning,
 ):
     msb, msb_home, image = _runtime_inputs()
     environment = _environment(tmp_path, msb, msb_home, image)
@@ -788,10 +806,7 @@ def test_real_live_launch_skips_absent_masks_without_host_creation(
     assert preview.returncode == 0, (preview.stdout, preview.stderr)
     assert f"# mask-skipped absent file {absent[0]}" in preview.stdout
     assert f"# mask-skipped absent directory {absent[1]}" in preview.stdout
-    assert (
-        "Warning: Git isolation is disabled; "
-        "the sandbox can modify this repository."
-    ) in preview.stderr
+    assert expected_warning in preview.stderr
     _preflight(msb, cwd=tmp_path, environment=environment, sandbox_name=sandbox_name)
 
     try:
@@ -805,6 +820,7 @@ def test_real_live_launch_skips_absent_masks_without_host_creation(
             script,
         )
         assert executed.returncode == 0, (executed.stdout, executed.stderr)
+        assert executed.stderr == expected_warning
         assert all(not path.exists() for path in absent)
 
         written = _cli(
