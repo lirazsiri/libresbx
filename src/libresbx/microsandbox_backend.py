@@ -20,6 +20,7 @@ from .environment_templates import BUILTIN_TEMPLATE_IMAGES, ResolvedTemplate, Te
 from .errors import InfrastructureFailure, OutputStream
 from .git_return import (
     CWD_LABEL,
+    GitSyncFailure,
     HOST_CWD_LABEL,
     MaskKind,
     StateLayout,
@@ -738,6 +739,24 @@ class _InspectedSandbox:
     labels: Mapping[str, object]
 
 
+class _LifecyclePreparationFailure(InfrastructureFailure):
+    """A pre-lifecycle synchronization failure with known restoration state."""
+
+    def __init__(
+        self,
+        primary: InfrastructureFailure | None,
+        *,
+        runtime_restored: bool,
+    ) -> None:
+        safe_message = _safe_git_sync_message(primary)
+        super().__init__(
+            safe_message or "Git synchronization failed.",
+            stream=OutputStream.STDERR,
+        )
+        self.primary = primary
+        self.runtime_restored = runtime_restored
+
+
 def execute_provider_command(
     provider_argv: Sequence[str],
     *,
@@ -797,22 +816,18 @@ def execute_provider_command(
             raise _failure(f"No sandboxes match selector {selector!r}")
         if (
             selector is not None
-            and command in {"git-fetch", "rm"}
+            and command == "rm"
             and len(names) > 1
             and not selector_force
         ):
-            resolution = (
-                "use a more specific selector"
-                if command == "git-fetch"
-                else "use --force to remove all matches"
-            )
             raise _failure(
-                f"Selector {selector!r} matches {len(names)} sandboxes; {resolution}"
+                f"Selector {selector!r} matches {len(names)} sandboxes; "
+                "use --force to remove all matches"
             )
         if selector is not None:
             selected_names = tuple(names)
             operation = (*debug_prefix, *operation[len(debug_prefix) :], *names)
-    if lifecycle_hooks is not None and command in {"git-fetch", "stop", "rm"}:
+    if lifecycle_hooks is not None and command in {"stop", "rm"}:
         return _execute_lifecycle_operation(
             command,
             operation,
@@ -888,23 +903,24 @@ def _execute_lifecycle_operation(
         inspected = _inspect_lifecycle_target(run, executable, environment, name)
         isolated = hooks.load_isolated(name, inspected.labels)
         if isolated is None:
-            if command == "git-fetch":
-                raise _failure(
-                    f"Microsandbox {name!r} is not a managed isolated Git sandbox"
-                )
             continue
-        result = _synchronize_lifecycle_target(
-            inspected,
-            isolated,
-            run=run,
-            executable=executable,
-            environment=environment,
-            hooks=hooks,
-        )
+        try:
+            result = _synchronize_lifecycle_target(
+                inspected,
+                isolated,
+                run=run,
+                executable=executable,
+                environment=environment,
+                hooks=hooks,
+            )
+        except _LifecyclePreparationFailure as error:
+            raise _pre_lifecycle_failure(command, error) from error
+        except InfrastructureFailure as error:
+            raise _pre_lifecycle_failure(
+                command,
+                _LifecyclePreparationFailure(error, runtime_restored=False),
+            ) from error
         synchronized.append((inspected, isolated, result))
-
-    if command == "git-fetch":
-        return CommandOutcome(exit_code=0)
 
     if command == "stop":
         already_stopped = {
@@ -925,17 +941,59 @@ def _execute_lifecycle_operation(
             if inspected.status == "Running"
         ]
         if running_isolated:
+            try:
+                _run_provider_checked(
+                    run,
+                    (executable, "stop", *running_isolated),
+                    environment,
+                    "stop sandbox before removal",
+                )
+            except InfrastructureFailure as error:
+                raise _provider_lifecycle_failure(command) from error
+
+    def restore_running_after_failed_removal() -> None:
+        originally_running = [
+            inspected.name
+            for inspected, _isolated, _result in synchronized
+            if inspected.status == "Running"
+        ]
+        if originally_running:
             _run_provider_checked(
                 run,
-                (executable, "stop", *running_isolated),
+                (executable, "start", "--quiet", *originally_running),
                 environment,
-                "stop sandbox before removal",
+                "restore running sandbox after failed removal",
             )
 
-    completed = _run_provider(
-        run, (executable, *operation), environment, f"{command} sandbox"
-    )
+    if synchronized:
+        try:
+            completed = _run_provider_quiet(
+                run, (executable, *operation), environment
+            )
+        except InfrastructureFailure as primary:
+            if command == "rm":
+                try:
+                    restore_running_after_failed_removal()
+                except InfrastructureFailure:
+                    pass
+            raise _provider_lifecycle_failure(command) from primary
+    else:
+        completed = _run_provider(
+            run, (executable, *operation), environment, f"{command} sandbox"
+        )
     outcome = CommandOutcome.from_returncode(completed.returncode)
+    if synchronized and completed.returncode != 0:
+        if command == "rm":
+            try:
+                restore_running_after_failed_removal()
+            except InfrastructureFailure:
+                pass
+        raise _provider_lifecycle_failure(command)
+    if synchronized:
+        if completed.stdout:
+            sys.stdout.write(completed.stdout)
+        if completed.stderr:
+            sys.stderr.write(completed.stderr)
     if command == "rm" and completed.returncode == 0:
         for _inspected, isolated, result in synchronized:
             hooks.removed(isolated, result)
@@ -1008,18 +1066,24 @@ def _synchronize_lifecycle_target(
     status = inspected.status
     temporarily_started = status == "Stopped"
     if temporarily_started:
-        _run_provider_checked(
-            run,
-            (executable, "start", "--quiet", inspected.name),
-            environment,
-            "temporarily start sandbox for Git synchronization",
-        )
+        try:
+            _run_provider_checked(
+                run,
+                (executable, "start", "--quiet", inspected.name),
+                environment,
+                "temporarily start sandbox for Git synchronization",
+            )
+        except InfrastructureFailure as primary:
+            raise _LifecyclePreparationFailure(
+                primary, runtime_restored=False
+            ) from primary
     elif status != "Running":
         raise _failure(
             f"Microsandbox {inspected.name!r} is {status!r}, not synchronizable"
         )
     try:
         result = hooks.synchronize(isolated)
+        hooks.report_sync(inspected.name, result)
     except InfrastructureFailure as primary:
         if temporarily_started:
             try:
@@ -1030,20 +1094,68 @@ def _synchronize_lifecycle_target(
                     "restore stopped sandbox after failed Git synchronization",
                 )
             except InfrastructureFailure as cleanup:
-                raise _failure(
-                    f"{primary.message}\nCould not restore stopped sandbox: "
-                    f"{cleanup.message}"
-                ) from primary
-        raise
-    hooks.report_sync(inspected.name, result)
+                raise _LifecyclePreparationFailure(
+                    primary, runtime_restored=False
+                ) from cleanup
+        raise _LifecyclePreparationFailure(
+            primary, runtime_restored=True
+        ) from primary
     if temporarily_started:
-        _run_provider_checked(
-            run,
-            (executable, "stop", inspected.name),
-            environment,
-            "restore stopped sandbox after Git synchronization",
-        )
+        try:
+            _run_provider_checked(
+                run,
+                (executable, "stop", inspected.name),
+                environment,
+                "restore stopped sandbox after Git synchronization",
+            )
+        except InfrastructureFailure as primary:
+            raise _LifecyclePreparationFailure(
+                None, runtime_restored=False
+            ) from primary
     return result
+
+
+def _safe_git_sync_message(
+    failure: InfrastructureFailure | None,
+) -> str | None:
+    if failure is None:
+        return None
+    allowed = frozenset(GitSyncFailure._MESSAGES.values())
+    return failure.message if failure.message in allowed else None
+
+
+def _pre_lifecycle_failure(
+    command: str,
+    failure: _LifecyclePreparationFailure,
+) -> InfrastructureFailure:
+    context = []
+    safe_message = _safe_git_sync_message(failure.primary)
+    if safe_message is not None:
+        context.append(safe_message)
+    if failure.runtime_restored:
+        consequence = (
+            f"Managed {command} failed before the requested operation was attempted. "
+            "Isolated state was preserved and the original sandbox runtime state "
+            "was retained or restored; repair the failure and retry."
+        )
+    else:
+        consequence = (
+            f"Managed {command} failed before the requested operation was attempted. "
+            "Isolated state was preserved, but the sandbox runtime state could not "
+            "be restored; inspect the sandbox, repair the failure, and retry."
+        )
+    return _failure("\n".join((*context, consequence)))
+
+
+def _provider_lifecycle_failure(command: str) -> InfrastructureFailure:
+    affected_state = (
+        "runtime/removal status" if command == "rm" else "runtime status"
+    )
+    return _failure(
+        f"Managed {command} failed after Microsandbox was invoked. Isolated state "
+        f"was preserved, but sandbox {affected_state} may have changed; inspect "
+        "the sandbox, repair the failure, and retry."
+    )
 
 
 def _inspect_lifecycle_target(run, executable, environment, name) -> _InspectedSandbox:
@@ -1159,7 +1271,13 @@ def _run_provider_captured(run, argv, environment, operation):
 
 def _run_provider_checked(run, argv, environment, operation):
     try:
-        completed = run(argv, env=environment, check=False)
+        completed = run(
+            argv,
+            env=environment,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
     except (OSError, ValueError) as error:
         raise _failure(f"Could not {operation}: {error}") from error
     if completed.returncode != 0:
@@ -1167,6 +1285,19 @@ def _run_provider_checked(run, argv, environment, operation):
             f"Could not {operation}; Microsandbox exited with status "
             f"{completed.returncode}"
         )
+
+
+def _run_provider_quiet(run, argv, environment):
+    try:
+        return run(
+            argv,
+            env=environment,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, ValueError) as error:
+        raise _failure("Managed lifecycle operation could not be started") from error
 
 
 def _inspection_config(

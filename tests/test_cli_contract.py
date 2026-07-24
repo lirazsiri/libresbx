@@ -1,5 +1,6 @@
 """Final CLI-to-runner outcome contracts outside the retained inventory."""
 
+import builtins
 import os
 import json
 import subprocess
@@ -9,19 +10,22 @@ from types import SimpleNamespace
 
 import pytest
 
+import libresbx.cli as cli
 from libresbx.cli import main
 from libresbx.config import ConfigStore
+from libresbx.errors import InfrastructureFailure
 from libresbx.git_return import (
     CWD_LABEL,
+    DirectSyncRef,
+    DirectSyncResult,
     GENERATION_LABEL,
+    GitSyncFailure,
     GitWorkspaceError,
     HOST_CWD_LABEL,
     IDENTITY_LABEL,
     MANAGED_LABEL,
-    SESSION_LABEL,
-    SeedHead,
+    RemoteTrackingPrefix,
     StateLayout,
-    SyncResult,
     WORKSPACE_MODE_LABEL,
     create_generation,
     plan_workspace as real_plan_workspace,
@@ -57,20 +61,17 @@ def _preview_live_policy(monkeypatch):
 
 
 def _isolated_runtime(tmp_path, *, status="Running"):
-    session = "2" * 32
     generation = "1" * 32
     identity = "a" * 64
-    landing = tmp_path / "state" / "landings" / session / "landing.git"
+    prefix = RemoteTrackingPrefix("sbx")
     manifest = SimpleNamespace(
         sandbox_name="box",
         identity=identity,
         generation=generation,
-        session_id=session,
         source_root=str(tmp_path / "source repo"),
         guest_root="/workspace",
         relative_cwd=".",
-        landing_namespace=f"refs/remotes/sbx-{session}",
-        landing_path=str(landing),
+        remote_tracking_prefix=prefix,
     )
     state = SimpleNamespace(manifest=manifest)
     labels = {
@@ -80,13 +81,140 @@ def _isolated_runtime(tmp_path, *, status="Running"):
         "sbx.cwd": "/workspace",
         "sbx.host-cwd": str(tmp_path / "source repo"),
         "sbx.generation": generation,
-        "sbx.git-session": session,
     }
     document = {
         "status": status,
         "active_config": {"labels": labels},
     }
-    return state, document, landing
+    return state, document, prefix
+
+
+def _unchanged_sync():
+    return DirectSyncResult(RemoteTrackingPrefix("sbx"), (), ())
+
+
+def _pre_lifecycle_failure(command, category, *, restored=True):
+    consequence = (
+        "Isolated state was preserved and the original sandbox runtime state "
+        "was retained or restored; repair the failure and retry."
+        if restored
+        else "Isolated state was preserved, but the sandbox runtime state could "
+        "not be restored; inspect the sandbox, repair the failure, and retry."
+    )
+    return (
+        f"Git synchronization failed ({category}).\n"
+        f"Managed {command} failed before the requested operation was attempted. "
+        f"{consequence}"
+    )
+
+
+def _provider_lifecycle_failure(command):
+    affected = "runtime/removal status" if command == "rm" else "runtime status"
+    return (
+        f"Managed {command} failed after Microsandbox was invoked. Isolated state "
+        f"was preserved, but sandbox {affected} may have changed; inspect the "
+        "sandbox, repair the failure, and retry."
+    )
+
+
+def test_direct_sync_report_escapes_raw_ref_bytes_without_reading_commits(
+    tmp_path, monkeypatch, capsys
+):
+    state, _document, prefix = _isolated_runtime(tmp_path)
+    calls = []
+    monkeypatch.setattr(
+        "libresbx.git_return.subprocess.run",
+        lambda *args, **kwargs: calls.append(args) or pytest.fail(
+            "reporting must not launch per-ref processes"
+        ),
+    )
+    names = (
+        b"refs/remotes/sbx/c1-\xc2\x9b",
+        b"refs/remotes/sbx/bidi-\xe2\x80\xae",
+        b"refs/remotes/sbx/invalid-\xff",
+    )
+    result = DirectSyncResult(
+        prefix,
+        tuple(DirectSyncRef(name, None, "a" * 40) for name in names),
+        (
+            DirectSyncRef(
+                b"refs/remotes/sbx/deleted",
+                "b" * 40,
+                None,
+            ),
+        ),
+    )
+
+    cli._report_sync("box", SimpleNamespace(state=state), result)
+
+    output = capsys.readouterr().out
+    assert r"c1-\xC2\x9B" in output
+    assert r"bidi-\xE2\x80\xAE" in output
+    assert r"invalid-\xFF" in output
+    assert "removed refs/remotes/sbx/deleted bbbbbbbbbbbb" in output
+    assert "removed refs/remotes/sbx/deleted bbbbbbbbbbbb ->" not in output
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [b"escape-\x1b", b"return-\r", b"newline-\n", b"back\\slash"],
+)
+def test_direct_sync_report_ascii_escapes_control_and_backslash_bytes(
+    tmp_path, capsys, suffix
+):
+    state, _document, prefix = _isolated_runtime(tmp_path)
+    result = DirectSyncResult(
+        prefix,
+        (DirectSyncRef(b"refs/remotes/sbx/" + suffix, None, "a" * 40),),
+        (),
+    )
+
+    cli._report_sync("box", SimpleNamespace(state=state), result)
+
+    output = capsys.readouterr().out
+    expected = (
+        suffix.replace(b"\\", b"\\\\")
+        .replace(b"\x1b", b"\\x1B")
+        .replace(b"\r", b"\\x0D")
+        .replace(b"\n", b"\\x0A")
+        .decode("ascii")
+    )
+    assert expected in output
+
+
+def test_direct_sync_report_is_bounded_and_counts_omitted_entries(
+    tmp_path, capsys
+):
+    state, _document, prefix = _isolated_runtime(tmp_path)
+    updated = (
+        *tuple(
+            DirectSyncRef(
+                f"refs/remotes/sbx/branch-{index:04d}".encode(),
+                None,
+                "a" * 40,
+            )
+            for index in range(4100)
+        ),
+        DirectSyncRef(
+            b"refs/remotes/sbx/aaa/"
+            + (b"x" * 100 + b"/") * 10
+            + (b"x" * 100),
+            None,
+            "a" * 40,
+        ),
+    )
+
+    cli._report_sync(
+        "box",
+        SimpleNamespace(state=state),
+        DirectSyncResult(prefix, updated, ()),
+    )
+
+    lines = capsys.readouterr().out.splitlines()
+    assert len([line for line in lines if line.startswith("created ")]) == 4096
+    assert not any("refs/remotes/sbx/aaa/" in line for line in lines)
+    assert lines[-1] == "5 additional ref transition(s) omitted."
 
 
 def _real_isolated_runtime(tmp_path, home, *, cwd_label="/workspace"):
@@ -126,7 +254,6 @@ def _real_isolated_runtime(tmp_path, home, *, cwd_label="/workspace"):
         CWD_LABEL: cwd_label,
         HOST_CWD_LABEL: str(root),
         GENERATION_LABEL: state.manifest.generation,
-        SESSION_LABEL: state.manifest.session_id,
     }
     return root, state, {"status": "Running", "active_config": {"labels": labels}}
 
@@ -216,238 +343,13 @@ def test_compatibility_lifecycle_exec_starts_stopped_target(tmp_path):
     assert "capture_output" not in calls[-1][1]
 
 
-def test_sync_temporarily_starts_stopped_isolated_sandbox_and_prints_exact_git_commands(
-    tmp_path, monkeypatch, capsys
-):
-    home = tmp_path / "home"
-    (home / ".local" / "bin").mkdir(parents=True)
-    binary = _executable(home / ".local" / "bin" / "msb")
-    state, document, landing = _isolated_runtime(tmp_path, status="Stopped")
-    calls = []
-
-    def run(argv, **kwargs):
-        calls.append(tuple(argv))
-        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
-        if argv[1] == "inspect":
-            stdout = json.dumps(document)
-        return subprocess.CompletedProcess(argv, 0, stdout, "")
-
-    monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
-    monkeypatch.setattr(
-        "libresbx.cli.synchronize_generation",
-        lambda loaded, transport: SyncResult(
-            True,
-            (SeedHead("refs/heads/topic", "b" * 40),),
-            str(landing),
-            True,
-        ),
-    )
-
-    result = main(
-        ["git-fetch", "box"],
-        environment={"HOME": str(home)},
-        microsandbox_dependencies=_microsandbox_dependencies(run),
-    )
-    output = capsys.readouterr().out
-
-    assert result == 0
-    assert calls == [
-        (str(binary), "list", "--format", "json"),
-        (str(binary), "inspect", "--format", "json", "box"),
-        (str(binary), "start", "--quiet", "box"),
-        (str(binary), "stop", "box"),
-    ]
-    assert f"Git landing updated: {landing}" in output
-    assert f"git --git-dir={landing} branch -r" in output
-    assert f"sbx-{state.manifest.session_id}/topic" in output
-    assert f"git -C '{state.manifest.source_root}' fetch {landing}" in output
-
-
-def test_git_fetch_without_selector_fetches_unique_current_directory_match(
-    tmp_path, monkeypatch
-):
-    project = tmp_path / "project"
-    project.mkdir()
-    home = tmp_path / "home"
-    (home / ".local" / "bin").mkdir(parents=True)
-    _executable(home / ".local" / "bin" / "msb")
-    state, document, _landing = _isolated_runtime(tmp_path)
-    document["active_config"]["labels"][HOST_CWD_LABEL] = str(project)
-    calls = []
-    synchronized = []
-
-    def run(argv, **kwargs):
-        calls.append(tuple(argv))
-        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
-        if argv[1] == "inspect":
-            stdout = json.dumps(document)
-        return subprocess.CompletedProcess(argv, 0, stdout, "")
-
-    monkeypatch.chdir(project)
-    monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
-    monkeypatch.setattr(
-        "libresbx.cli.synchronize_generation",
-        lambda *args: synchronized.append(args) or SyncResult(False, (), None, False),
-    )
-
-    result = main(
-        ["git-fetch"],
-        environment={"HOME": str(home)},
-        microsandbox_dependencies=_microsandbox_dependencies(run),
-    )
-
-    assert result == 0
-    assert synchronized
-    assert calls[:3] == [
-        (str(home / ".local" / "bin" / "msb"), "list", "--format", "json"),
-        (
-            str(home / ".local" / "bin" / "msb"),
-            "inspect",
-            "--format",
-            "json",
-            "box",
-        ),
-        (
-            str(home / ".local" / "bin" / "msb"),
-            "inspect",
-            "--format",
-            "json",
-            "box",
-        ),
-    ]
-
-
-def test_git_fetch_without_selector_rejects_ambiguous_current_directory(
-    tmp_path, monkeypatch, capsys
-):
-    project = tmp_path / "project"
-    project.mkdir()
-    home = tmp_path / "home"
-    (home / ".local" / "bin").mkdir(parents=True)
-    _executable(home / ".local" / "bin" / "msb")
-    calls = []
-
-    def run(argv, **kwargs):
-        calls.append(tuple(argv))
-        if argv[1] == "list":
-            stdout = json.dumps([{"name": "one"}, {"name": "two"}])
-        else:
-            stdout = json.dumps(
-                {
-                    "active_config": {
-                        "labels": {
-                            "sbx.managed": "true",
-                            "sbx.host-cwd": str(project),
-                        }
-                    }
-                }
-            )
-        return subprocess.CompletedProcess(argv, 0, stdout, "")
-
-    monkeypatch.chdir(project)
-    result = main(
-        ["git-fetch"],
-        environment={"HOME": str(home)},
-        microsandbox_dependencies=_microsandbox_dependencies(run),
-    )
-
-    assert result == 1
-    error = capsys.readouterr().err
-    assert "Selector '.' matches 2 sandboxes" in error
-    assert "use a more specific selector" in error
-    assert all(call[1] != "start" for call in calls)
-
-
-def test_successful_sync_reports_landing_before_stopped_state_restore_failure(
-    tmp_path, monkeypatch, capsys
-):
-    home = tmp_path / "home"
-    (home / ".local" / "bin").mkdir(parents=True)
-    _executable(home / ".local" / "bin" / "msb")
-    state, document, landing = _isolated_runtime(tmp_path, status="Stopped")
-    calls = []
-
-    def run(argv, **kwargs):
-        calls.append(tuple(argv))
-        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
-        if argv[1] == "inspect":
-            stdout = json.dumps(document)
-        returncode = 9 if argv[1] == "stop" else 0
-        return subprocess.CompletedProcess(argv, returncode, stdout, "")
-
-    monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
-    monkeypatch.setattr(
-        "libresbx.cli.synchronize_generation",
-        lambda *a, **k: SyncResult(
-            True,
-            (SeedHead("refs/heads/topic", "b" * 40),),
-            str(landing),
-            True,
-        ),
-    )
-
-    result = main(
-        ["git-fetch", "box"],
-        environment={"HOME": str(home)},
-        microsandbox_dependencies=_microsandbox_dependencies(run),
-    )
-    captured = capsys.readouterr()
-
-    assert result == 1
-    assert f"Git landing updated: {landing}" in captured.out
-    assert "restore stopped sandbox" in captured.err
-    assert calls[-2:] == [
-        (str(home / ".local" / "bin" / "msb"), "start", "--quiet", "box"),
-        (str(home / ".local" / "bin" / "msb"), "stop", "box"),
-    ]
-
-
-def test_sync_and_restore_failures_preserve_both_diagnostics_and_running_state(
-    tmp_path, monkeypatch, capsys
-):
-    home = tmp_path / "home"
-    (home / ".local" / "bin").mkdir(parents=True)
-    binary = _executable(home / ".local" / "bin" / "msb")
-    state, document, _landing = _isolated_runtime(tmp_path, status="Stopped")
-    calls = []
-
-    def run(argv, **kwargs):
-        calls.append(tuple(argv))
-        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
-        if argv[1] == "inspect":
-            stdout = json.dumps(document)
-        returncode = 8 if argv[1] == "stop" else 0
-        return subprocess.CompletedProcess(argv, returncode, stdout, "")
-
-    monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
-    monkeypatch.setattr(
-        "libresbx.cli.synchronize_generation",
-        lambda *a, **k: (_ for _ in ()).throw(GitWorkspaceError("sync primary")),
-    )
-
-    result = main(
-        ["git-fetch", "box"],
-        environment={"HOME": str(home)},
-        microsandbox_dependencies=_microsandbox_dependencies(run),
-    )
-    error = capsys.readouterr().err
-
-    assert result == 1
-    assert "sync primary" in error
-    assert "Could not restore stopped sandbox" in error
-    assert calls[-2:] == [
-        (str(binary), "start", "--quiet", "box"),
-        (str(binary), "stop", "box"),
-    ]
-
-
 def test_failed_pre_stop_sync_refuses_stop_and_restores_stopped_target(
     tmp_path, monkeypatch, capsys
 ):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     binary = _executable(home / ".local" / "bin" / "msb")
-    state, document, _landing = _isolated_runtime(tmp_path, status="Stopped")
+    state, document, _prefix = _isolated_runtime(tmp_path, status="Stopped")
     calls = []
 
     def run(argv, **kwargs):
@@ -475,16 +377,18 @@ def test_failed_pre_stop_sync_refuses_stop_and_restores_stopped_target(
         (str(binary), "stop", "box"),
     ]
     assert calls.count((str(binary), "stop", "box")) == 1
-    assert "guest raced" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert error.strip() == _pre_lifecycle_failure("stop", "host operation")
+    assert "guest raced" not in error
 
 
-def test_successful_pre_stop_sync_does_not_stop_originally_stopped_target_twice(
-    tmp_path, monkeypatch
+def test_failed_pre_stop_report_restores_stopped_target(
+    tmp_path, monkeypatch, capsys
 ):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     binary = _executable(home / ".local" / "bin" / "msb")
-    state, document, _landing = _isolated_runtime(tmp_path, status="Stopped")
+    state, document, prefix = _isolated_runtime(tmp_path, status="Stopped")
     calls = []
 
     def run(argv, **kwargs):
@@ -497,7 +401,519 @@ def test_successful_pre_stop_sync_does_not_stop_originally_stopped_target_twice(
     monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
     monkeypatch.setattr(
         "libresbx.cli.synchronize_generation",
-        lambda *a, **k: SyncResult(False, (), None, False),
+        lambda *a, **k: DirectSyncResult(
+            RemoteTrackingPrefix("sbx-a"),
+            (DirectSyncRef(b"refs/remotes/sbx-a/topic", None, "a" * 40),),
+            (),
+        ),
+    )
+
+    assert main(
+        ["stop", "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    ) == 1
+
+    assert calls[-2:] == [
+        (str(binary), "start", "--quiet", "box"),
+        (str(binary), "stop", "box"),
+    ]
+    assert capsys.readouterr().err.strip() == _pre_lifecycle_failure(
+        "stop", "ref transaction"
+    )
+
+
+def test_lifecycle_runtime_loading_never_performs_seed_io(
+    tmp_path, monkeypatch
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    home.chmod(0o700)
+    (home / ".local").chmod(0o700)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    _root, _state, document = _real_isolated_runtime(
+        tmp_path, home, cwd_label="/workspace/project"
+    )
+
+    real_open = builtins.open
+    real_os_open = os.open
+    real_lstat = os.lstat
+    real_walk = os.walk
+
+    def reject_seed_path(path):
+        try:
+            value = os.fsdecode(os.fspath(path))
+        except TypeError:
+            return
+        if "seed.git" in value:
+            pytest.fail(f"lifecycle performed seed I/O: {value}")
+
+    def guarded_open(path, *args, **kwargs):
+        reject_seed_path(path)
+        return real_open(path, *args, **kwargs)
+
+    def guarded_os_open(path, *args, **kwargs):
+        reject_seed_path(path)
+        return real_os_open(path, *args, **kwargs)
+
+    def guarded_lstat(path, *args, **kwargs):
+        reject_seed_path(path)
+        return real_lstat(path, *args, **kwargs)
+
+    def guarded_walk(path, *args, **kwargs):
+        reject_seed_path(path)
+        return real_walk(path, *args, **kwargs)
+
+    def run(argv, **kwargs):
+        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
+        if argv[1] == "inspect":
+            stdout = json.dumps(document)
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.setattr(builtins, "open", guarded_open)
+    monkeypatch.setattr(os, "open", guarded_os_open)
+    monkeypatch.setattr(os, "lstat", guarded_lstat)
+    monkeypatch.setattr(os, "walk", guarded_walk)
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation",
+        lambda *a, **k: _unchanged_sync(),
+    )
+
+    assert main(
+        ["stop", "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    ) == 0
+    assert binary.exists()
+
+
+def test_managed_reuse_hook_repeatedly_avoids_seed_io(tmp_path, monkeypatch):
+    root = tmp_path / "project"
+    root.mkdir()
+    subprocess.run(("git", "init", "-q", "-b", "main", str(root)), check=True)
+    (root / "tracked").write_text("seed\n")
+    subprocess.run(("git", "-C", str(root), "add", "tracked"), check=True)
+    subprocess.run(
+        (
+            "git",
+            "-C",
+            str(root),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "seed",
+        ),
+        check=True,
+    )
+    policy = real_plan_workspace(str(root))
+    layout = StateLayout(str(tmp_path / "state"))
+    plan = cli.MicrosandboxPlan.build(
+        str(root), workspace_policy=policy, state_layout=layout
+    )
+    state = create_generation(
+        layout,
+        sandbox_name=plan.sandbox_name,
+        identity=plan.identity,
+        policy=policy,
+        created_at="2026-07-24T00:00:00Z",
+    )
+    labels = {
+        MANAGED_LABEL: "true",
+        IDENTITY_LABEL: plan.identity,
+        WORKSPACE_MODE_LABEL: "isolated-git",
+        CWD_LABEL: policy.guest_cwd,
+        HOST_CWD_LABEL: str(root),
+        GENERATION_LABEL: state.manifest.generation,
+    }
+    hooks = cli._isolated_workspace_hooks(plan, policy, layout)
+
+    real_open = builtins.open
+    real_os_open = os.open
+    real_lstat = os.lstat
+    real_walk = os.walk
+
+    def reject_seed_path(path):
+        try:
+            value = os.fsdecode(os.fspath(path))
+        except TypeError:
+            return
+        if "seed.git" in value:
+            pytest.fail(f"reuse hook performed seed I/O: {value}")
+
+    def guarded_open(path, *args, **kwargs):
+        reject_seed_path(path)
+        return real_open(path, *args, **kwargs)
+
+    def guarded_os_open(path, *args, **kwargs):
+        reject_seed_path(path)
+        return real_os_open(path, *args, **kwargs)
+
+    def guarded_lstat(path, *args, **kwargs):
+        reject_seed_path(path)
+        return real_lstat(path, *args, **kwargs)
+
+    def guarded_walk(path, *args, **kwargs):
+        reject_seed_path(path)
+        return real_walk(path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", guarded_open)
+    monkeypatch.setattr(os, "open", guarded_os_open)
+    monkeypatch.setattr(os, "lstat", guarded_lstat)
+    monkeypatch.setattr(os, "walk", guarded_walk)
+    monkeypatch.setattr(
+        "libresbx.git_return._validate_seed_snapshot",
+        lambda *args, **kwargs: pytest.fail("reuse hook validated seed.git"),
+    )
+
+    hooks.validate_reuse(labels)
+    hooks.validate_reuse(labels)
+
+
+@pytest.mark.parametrize("status", ["Running", "Stopped"])
+def test_failed_pre_rm_sync_preserves_sandbox_without_invoking_rm(
+    tmp_path, monkeypatch, capsys, status
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    state, document, _prefix = _isolated_runtime(tmp_path, status=status)
+    calls = []
+    discarded = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
+        if argv[1] == "inspect":
+            stdout = json.dumps(document)
+        return subprocess.CompletedProcess(
+            argv, 0, stdout, "hostile raw provider diagnostic"
+        )
+
+    monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation",
+        lambda *a, **k: (_ for _ in ()).throw(
+            GitWorkspaceError("hostile raw guest diagnostic")
+        ),
+    )
+    monkeypatch.setattr(
+        "libresbx.cli.discard_generation",
+        lambda *args: discarded.append(args),
+    )
+
+    assert main(
+        ["rm", "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    ) == 1
+
+    assert not any(call[1] == "rm" for call in calls)
+    assert discarded == []
+    if status == "Stopped":
+        assert calls[-2:] == [
+            (str(binary), "start", "--quiet", "box"),
+            (str(binary), "stop", "box"),
+        ]
+    error = capsys.readouterr().err
+    assert error.strip() == _pre_lifecycle_failure("rm", "host operation")
+    assert "hostile" not in error
+
+
+@pytest.mark.parametrize("status", ["Running", "Stopped"])
+@pytest.mark.parametrize("failure_mode", ["exit", "spawn"])
+def test_failed_provider_rm_preserves_state_and_restores_original_status(
+    tmp_path, monkeypatch, capsys, status, failure_mode
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    state, document, _prefix = _isolated_runtime(tmp_path, status=status)
+    calls = []
+    discarded = []
+    current_status = status
+
+    def run(argv, **kwargs):
+        nonlocal current_status
+        calls.append(tuple(argv))
+        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
+        if argv[1] == "inspect":
+            document["status"] = current_status
+            stdout = json.dumps(document)
+        elif argv[1] == "start":
+            current_status = "Running"
+        elif argv[1] == "stop":
+            current_status = "Stopped"
+        elif argv[1] == "rm":
+            if failure_mode == "spawn":
+                raise OSError("hostile raw removal process error")
+            return subprocess.CompletedProcess(
+                argv, 73, "", "hostile raw removal diagnostic and subject"
+            )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation",
+        lambda *a, **k: _unchanged_sync(),
+    )
+    monkeypatch.setattr(
+        "libresbx.cli.discard_generation",
+        lambda *args: discarded.append(args),
+    )
+
+    assert main(
+        ["rm", "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    ) == 1
+
+    assert any(call[1] == "rm" for call in calls)
+    assert discarded == []
+    assert current_status == status
+    error = capsys.readouterr().err
+    assert error.strip() == _provider_lifecycle_failure("rm")
+    assert "hostile" not in error
+
+
+@pytest.mark.parametrize("command", ["stop", "rm"])
+def test_failed_provider_stop_before_destructive_operation_is_fixed_and_safe(
+    tmp_path, monkeypatch, capsys, command
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    state, document, _prefix = _isolated_runtime(tmp_path, status="Running")
+    calls = []
+    discarded = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
+        if argv[1] == "inspect":
+            stdout = json.dumps(document)
+        if argv[1] == "stop":
+            return subprocess.CompletedProcess(
+                argv, 74, "", "hostile provider diagnostic and subject"
+            )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation",
+        lambda *a, **k: _unchanged_sync(),
+    )
+    monkeypatch.setattr(
+        "libresbx.cli.discard_generation",
+        lambda *args: discarded.append(args),
+    )
+
+    assert main(
+        [command, "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    ) == 1
+
+    assert discarded == []
+    assert not any(call[1] == "rm" for call in calls)
+    error = capsys.readouterr().err
+    assert error.strip() == _provider_lifecycle_failure(command)
+    assert "hostile" not in error
+
+
+@pytest.mark.parametrize("command", ["stop", "rm"])
+@pytest.mark.parametrize("category", tuple(GitSyncFailure._MESSAGES))
+def test_managed_lifecycle_preserves_only_allowlisted_sync_categories(
+    tmp_path, monkeypatch, capsys, command, category
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    state, document, _prefix = _isolated_runtime(tmp_path)
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
+        if argv[1] == "inspect":
+            stdout = json.dumps(document)
+        return subprocess.CompletedProcess(
+            argv, 0, stdout, "hostile provider diagnostic"
+        )
+
+    monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation",
+        lambda *a, **k: (_ for _ in ()).throw(GitSyncFailure(category)),
+    )
+
+    assert main(
+        [command, "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    ) == 1
+
+    assert not any(call[1] == command for call in calls)
+    error = capsys.readouterr().err.strip()
+    assert error == _pre_lifecycle_failure(
+        command, category.replace("-", " ")
+    )
+    assert "hostile" not in error
+
+
+@pytest.mark.parametrize("command", ["stop", "rm"])
+def test_stopped_lifecycle_sync_and_restoration_failures_keep_safe_state_warning(
+    tmp_path, monkeypatch, capsys, command
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    state, document, _prefix = _isolated_runtime(tmp_path, status="Stopped")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
+        if argv[1] == "inspect":
+            stdout = json.dumps(document)
+        if argv[1] == "stop":
+            return subprocess.CompletedProcess(
+                argv, 91, "", "hostile compensating stop diagnostic"
+            )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation",
+        lambda *a, **k: (_ for _ in ()).throw(GitSyncFailure("object-check")),
+    )
+
+    assert main(
+        [command, "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    ) == 1
+
+    assert calls[-2:] == [
+        (str(binary), "start", "--quiet", "box"),
+        (str(binary), "stop", "box"),
+    ]
+    assert not any(call[1] == "rm" for call in calls)
+    error = capsys.readouterr().err.strip()
+    assert error == _pre_lifecycle_failure(
+        command, "object check", restored=False
+    )
+    assert "hostile" not in error
+
+
+@pytest.mark.parametrize("command", ["stop", "rm"])
+def test_multi_target_provider_failure_reports_runtime_state_as_uncertain(
+    tmp_path, monkeypatch, capsys, command
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    state, document, _prefix = _isolated_runtime(tmp_path)
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": "box-a"}, {"name": "box-b"}])
+        elif argv[1] == "inspect":
+            stdout = json.dumps(document)
+        else:
+            stdout = ""
+        if argv[1] == command:
+            return subprocess.CompletedProcess(
+                argv, 82, "", "hostile partial provider diagnostic"
+            )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation",
+        lambda *a, **k: _unchanged_sync(),
+    )
+
+    assert main(
+        [command, *(["--force"] if command == "rm" else []), "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    ) == 1
+
+    assert capsys.readouterr().err.strip() == _provider_lifecycle_failure(command)
+
+
+@pytest.mark.parametrize("command", ["stop", "rm"])
+def test_multi_target_second_sync_failure_never_attempts_provider_operation(
+    tmp_path, monkeypatch, capsys, command
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    state, document, _prefix = _isolated_runtime(tmp_path)
+    calls = []
+    sync_calls = 0
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": "box-a"}, {"name": "box-b"}])
+        elif argv[1] == "inspect":
+            stdout = json.dumps(document)
+        else:
+            stdout = ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    def synchronize(*_args, **_kwargs):
+        nonlocal sync_calls
+        sync_calls += 1
+        if sync_calls == 2:
+            raise GitSyncFailure("transport")
+        return _unchanged_sync()
+
+    monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
+    monkeypatch.setattr("libresbx.cli.synchronize_generation", synchronize)
+
+    assert main(
+        [command, *(["--force"] if command == "rm" else []), "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    ) == 1
+
+    assert sync_calls == 2
+    assert not any(
+        call[1] == command
+        for call in calls
+    )
+    assert capsys.readouterr().err.strip() == _pre_lifecycle_failure(
+        command, "transport"
+    )
+
+
+def test_successful_pre_stop_sync_does_not_stop_originally_stopped_target_twice(
+    tmp_path, monkeypatch
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    state, document, _prefix = _isolated_runtime(tmp_path, status="Stopped")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
+        if argv[1] == "inspect":
+            stdout = json.dumps(document)
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation",
+        lambda *a, **k: _unchanged_sync(),
     )
 
     result = main(
@@ -520,7 +936,7 @@ def test_multi_target_stop_filters_only_originally_stopped_isolated_target(
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     binary = _executable(home / ".local" / "bin" / "msb")
-    state, isolated_document, _landing = _isolated_runtime(
+    state, isolated_document, _prefix = _isolated_runtime(
         tmp_path, status="Stopped"
     )
     isolated_document["name"] = "target-isolated"
@@ -559,7 +975,7 @@ def test_multi_target_stop_filters_only_originally_stopped_isolated_target(
     monkeypatch.setattr("libresbx.cli.load_runtime_generation", load_runtime)
     monkeypatch.setattr(
         "libresbx.cli.synchronize_generation",
-        lambda *a, **k: SyncResult(False, (), None, False),
+        lambda *a, **k: _unchanged_sync(),
     )
 
     result = main(
@@ -582,7 +998,6 @@ def test_destructive_lifecycle_fails_closed_for_incomplete_isolated_binding(
     (home / ".local" / "bin").mkdir(parents=True)
     binary = _executable(home / ".local" / "bin" / "msb")
     generation = "1" * 32
-    session = "2" * 32
     labels = {
         MANAGED_LABEL: "true",
         IDENTITY_LABEL: "e" * 64,
@@ -590,11 +1005,9 @@ def test_destructive_lifecycle_fails_closed_for_incomplete_isolated_binding(
         CWD_LABEL: "/workspace",
         HOST_CWD_LABEL: str(tmp_path / "source"),
         GENERATION_LABEL: generation,
-        SESSION_LABEL: session,
     }
     if state_case == "stripped-private-markers":
         labels.pop(GENERATION_LABEL)
-        labels.pop(SESSION_LABEL)
     document = {"status": "Running", "active_config": {"labels": labels}}
     calls = []
 
@@ -678,7 +1091,7 @@ def test_isolated_cwd_binding_fails_closed_for_name_and_directory_selectors(
 
     selector = "box" if selector_kind == "name" else str(root)
     result = main(
-        ["git-fetch", selector],
+        ["stop", selector],
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(run),
     )
@@ -687,13 +1100,13 @@ def test_isolated_cwd_binding_fails_closed_for_name_and_directory_selectors(
     assert "workspace labels" in capsys.readouterr().err
 
 
-def test_managed_rm_syncs_stops_retains_landing_and_discards_active_generation(
+def test_managed_rm_syncs_stops_reports_transitions_and_discards_active_generation(
     tmp_path, monkeypatch, capsys
 ):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     binary = _executable(home / ".local" / "bin" / "msb")
-    state, document, landing = _isolated_runtime(tmp_path)
+    state, document, prefix = _isolated_runtime(tmp_path)
     calls = []
     discarded = []
 
@@ -707,11 +1120,16 @@ def test_managed_rm_syncs_stops_retains_landing_and_discards_active_generation(
     monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
     monkeypatch.setattr(
         "libresbx.cli.synchronize_generation",
-        lambda *a, **k: SyncResult(
-            False,
-            (SeedHead("refs/heads/topic", "b" * 40),),
-            str(landing),
-            False,
+        lambda *a, **k: DirectSyncResult(
+            prefix,
+            (
+                DirectSyncRef(
+                    b"refs/remotes/sbx/topic",
+                    "a" * 40,
+                    "b" * 40,
+                ),
+            ),
+            (),
         ),
     )
     monkeypatch.setattr(
@@ -731,7 +1149,10 @@ def test_managed_rm_syncs_stops_retains_landing_and_discards_active_generation(
         (str(binary), "rm", "box"),
     ]
     assert discarded and discarded[0][0] is state
-    assert f"Retained Git landing after removal: {landing}" in capsys.readouterr().out
+    assert (
+        "updated refs/remotes/sbx/topic aaaaaaaaaaaa -> bbbbbbbbbbbb"
+        in capsys.readouterr().out
+    )
 
 
 @pytest.mark.parametrize(
@@ -744,7 +1165,7 @@ def test_post_exec_sync_failure_obeys_workload_exit_precedence(
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     _executable(home / ".local" / "bin" / "msb")
-    state, document, _landing = _isolated_runtime(tmp_path)
+    state, document, _prefix = _isolated_runtime(tmp_path)
 
     def run(argv, **kwargs):
         stdout = json.dumps(document) if argv[1] == "inspect" else ""
@@ -765,7 +1186,8 @@ def test_post_exec_sync_failure_obeys_workload_exit_precedence(
 
     assert result == expected
     error = capsys.readouterr().err
-    assert "sync broke" in error
+    assert "Git synchronization failed (host operation)." in error
+    assert "sync broke" not in error
     assert (
         "Isolated snapshot: unchanged; remove it and relaunch to refresh from host."
         in error
@@ -784,7 +1206,7 @@ def test_managed_run_post_sync_obeys_the_same_exit_precedence(
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     _executable(home / ".local" / "bin" / "msb")
-    state, _document, _landing = _isolated_runtime(tmp_path)
+    state, _document, _prefix = _isolated_runtime(tmp_path)
     policy = SimpleNamespace(isolated=True, masks=(), warning=None)
     plan = SimpleNamespace(sandbox_name="box", identity="a" * 64)
 
@@ -807,7 +1229,7 @@ def test_managed_run_post_sync_obeys_the_same_exit_precedence(
     def synchronize(*args, **kwargs):
         if sync_fails:
             raise GitWorkspaceError("run sync broke")
-        return SyncResult(False, (), None, False)
+        return _unchanged_sync()
 
     monkeypatch.setattr("libresbx.cli.plan_workspace", lambda *a, **k: policy)
     monkeypatch.setattr("libresbx.cli.MicrosandboxPlan.build", lambda *a, **k: plan)
@@ -828,14 +1250,14 @@ def test_managed_run_post_sync_obeys_the_same_exit_precedence(
     assert result == expected
     captured = capsys.readouterr()
     if sync_fails:
-        assert "run sync broke" in captured.err
+        assert "Git synchronization failed (host operation)." in captured.err
+        assert "run sync broke" not in captured.err
         assert ("also failed after workload failure" in captured.err) is (
             workload_status != 0
         )
     else:
         assert captured.out == ""
         assert ("Isolated snapshot:" in captured.err) is verbose
-        assert "no landing repository retained" not in captured.err
 
 
 @pytest.mark.parametrize("configured_at", ["global", "project", "cli"])
@@ -975,7 +1397,7 @@ def test_autostop_runs_after_sync_with_deterministic_failure_precedence(
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     _executable(home / ".local" / "bin" / "msb")
-    state, _document, _landing = _isolated_runtime(tmp_path)
+    state, _document, _prefix = _isolated_runtime(tmp_path)
     policy = SimpleNamespace(isolated=True, masks=(), warning=None)
     plan = SimpleNamespace(sandbox_name="box", identity="a" * 64)
     events = []
@@ -1001,7 +1423,7 @@ def test_autostop_runs_after_sync_with_deterministic_failure_precedence(
         events.append("sync")
         if sync_fails:
             raise GitWorkspaceError("sync broke")
-        return SyncResult(False, (), None, False)
+        return _unchanged_sync()
 
     monkeypatch.setattr("libresbx.cli.plan_workspace", lambda *a, **k: policy)
     monkeypatch.setattr("libresbx.cli.MicrosandboxPlan.build", lambda *a, **k: plan)
@@ -1025,7 +1447,8 @@ def test_autostop_runs_after_sync_with_deterministic_failure_precedence(
     else:
         assert "stop broke" not in error
     if sync_fails:
-        assert "sync broke" in error
+        assert "Git synchronization failed (host operation)." in error
+        assert "sync broke" not in error
     else:
         assert "sync broke" not in error
     if stop_fails and workload_status:
@@ -1035,25 +1458,32 @@ def test_autostop_runs_after_sync_with_deterministic_failure_precedence(
 
 
 @pytest.mark.parametrize(
-    ("guest_failure", "diagnostic"),
+    ("guest_failure", "diagnostic", "raw_diagnostic"),
     [
-        ("missing-git", "probe guest Git object format failed: git not found"),
+        (
+            "missing-git",
+            "probe guest Git object format failed",
+            "guest-secret",
+        ),
         (
             "missing-upload-pack",
-            "probe guest git-upload-pack failed: git-upload-pack not found",
+            "probe guest git-upload-pack failed",
+            "upload-secret",
         ),
         (
             "nonexecutable-upload-pack",
-            "probe guest git-upload-pack failed: git-upload-pack is not executable",
+            "probe guest git-upload-pack failed",
+            "executable-secret",
         ),
         (
             "object-format",
             "guest Git object format does not match the immutable seed",
+            None,
         ),
     ],
 )
 def test_new_isolated_sandbox_rejects_incompatible_guest_git_and_cleans_up(
-    tmp_path, monkeypatch, capsys, guest_failure, diagnostic
+    tmp_path, monkeypatch, capsys, guest_failure, diagnostic, raw_diagnostic
 ):
     project = tmp_path / "project"
     project.mkdir()
@@ -1123,7 +1553,9 @@ def test_new_isolated_sandbox_rejects_incompatible_guest_git_and_cleans_up(
                 return subprocess.CompletedProcess(argv, 0, "", "")
             if "--show-object-format=storage" in command:
                 if guest_failure == "missing-git":
-                    return subprocess.CompletedProcess(argv, 127, "", "git not found\n")
+                    return subprocess.CompletedProcess(
+                        argv, 127, "", "guest-secret\x1b[31m\r\n"
+                    )
                 guest_format = (
                     "sha256"
                     if guest_failure == "object-format"
@@ -1133,11 +1565,11 @@ def test_new_isolated_sandbox_rejects_incompatible_guest_git_and_cleans_up(
             if command[:2] == ("/usr/bin/test", "-x"):
                 if guest_failure == "missing-upload-pack":
                     return subprocess.CompletedProcess(
-                        argv, 1, "", "git-upload-pack not found\n"
+                        argv, 1, "", "upload-secret\x1b[31m\r\n"
                     )
                 if guest_failure == "nonexecutable-upload-pack":
                     return subprocess.CompletedProcess(
-                        argv, 1, "", "git-upload-pack is not executable\n"
+                        argv, 1, "", "executable-secret\x1b[31m\r\n"
                     )
                 return subprocess.CompletedProcess(argv, 0, "", "")
             workload_calls.append(command)
@@ -1168,6 +1600,9 @@ def test_new_isolated_sandbox_rejects_incompatible_guest_git_and_cleans_up(
     error = capsys.readouterr().err
     assert "Isolated Git copy validation failed" in error
     assert diagnostic in error
+    if raw_diagnostic is not None:
+        assert raw_diagnostic not in error
+        assert "\x1b" not in error
     assert "Use --no-git-isolation only after reviewing the risk" in error
 
 

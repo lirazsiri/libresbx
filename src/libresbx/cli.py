@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import os
-import shlex
 import signal
 import sys
 from collections.abc import Mapping, Sequence
@@ -27,18 +26,23 @@ from .environment_templates import (
     template_exists,
 )
 from .git_return import (
+    DirectSyncRef,
+    DirectSyncResult,
     GenerationState,
     GuestGitTransport,
     GitWorkspaceError,
+    GitSyncFailure,
+    SyncLimits,
     StateLayout,
     WorkspacePolicy,
     create_generation,
     discard_generation,
+    encode_direct_sync_ref,
     initialize_state_layout,
+    load_generation,
     load_runtime_generation,
     plan_workspace,
     recover_stale_generation,
-    SyncResult,
     synchronize_generation,
     validate_guest_repository_copy,
 )
@@ -593,6 +597,13 @@ def _isolated_workspace_hooks(
                 labels=labels,
             )
             if runtime_state is not None:
+                runtime_state = load_generation(
+                    layout,
+                    sandbox_name=plan.sandbox_name,
+                    identity=plan.identity,
+                    policy=policy,
+                    validate_seed=False,
+                )
                 runtime_state.validate_runtime_labels(labels)
         except GitWorkspaceError as error:
             raise InfrastructureFailure(
@@ -621,51 +632,86 @@ def _stale_snapshot_notice() -> str:
     return "Isolated snapshot: unchanged; remove it and relaunch to refresh from host."
 
 
-def _synchronize_isolated(isolated: _IsolatedLifecycle) -> SyncResult:
+def _synchronize_isolated(isolated: _IsolatedLifecycle) -> DirectSyncResult:
     try:
         return synchronize_generation(isolated.state, isolated.transport)
+    except GitSyncFailure as error:
+        raise InfrastructureFailure(
+            str(error), stream=OutputStream.STDERR
+        ) from error
     except (OSError, ValueError, GitWorkspaceError) as error:
         raise InfrastructureFailure(
-            f"Git synchronization failed: {error}", stream=OutputStream.STDERR
+            "Git synchronization failed (host operation).",
+            stream=OutputStream.STDERR,
         ) from error
 
 
 def _report_sync(
     sandbox_name: str,
     isolated: _IsolatedLifecycle,
-    result: SyncResult,
+    result: DirectSyncResult,
 ) -> None:
-    state = isolated.state
     if not result.changed:
         return
-    if result.landing_path is None:
-        print(f"Git landing removed for {sandbox_name}: no guest changes remain.")
-        return
-    print(f"Git landing updated: {result.landing_path}")
-    print("Inspect with:")
-    print(shlex.join(("git", f"--git-dir={result.landing_path}", "branch", "-r")))
-    for head in result.desired_heads:
-        branch = head.name.removeprefix("refs/heads/")
-        remote_name = f"sbx-{state.manifest.session_id}/{branch}"
-        landing_ref = f"{state.manifest.landing_namespace}/{branch}"
-        print(
-            shlex.join(
-                ("git", f"--git-dir={result.landing_path}", "log", remote_name)
-            )
+    expected = isolated.state.manifest.remote_tracking_prefix
+    if result.prefix != expected:
+        raise InfrastructureFailure(
+            "Git synchronization failed (ref transaction).",
+            stream=OutputStream.STDERR,
         )
-        print("Promote explicitly with:")
-        print(
-            shlex.join(
-                (
-                    "git",
-                    "-C",
-                    state.manifest.source_root,
-                    "fetch",
-                    result.landing_path,
-                    f"{landing_ref}:{landing_ref}",
+    transitions: list[tuple[str, DirectSyncRef]] = [
+        ("created" if item.old_oid is None else "updated", item)
+        for item in result.updated
+    ]
+    transitions.extend(("removed", item) for item in result.removed)
+    transitions.sort(key=lambda item: (item[1].name, item[0]))
+    rendered: list[str] = []
+    omitted = 0
+    display_limit = SyncLimits().ref_name_bytes
+    try:
+        for kind, item in transitions:
+            if not isinstance(item.name, bytes):
+                raise GitSyncFailure("ref-transaction")
+            if len(item.name) > display_limit or len(rendered) >= 4096:
+                omitted += 1
+                continue
+            name = encode_direct_sync_ref(item.name, result.prefix)
+            if kind == "created":
+                if item.new_oid is None:
+                    raise GitSyncFailure("ref-transaction")
+                rendered.append(f"created {name} {_short_oid(item.new_oid)}")
+            elif kind == "updated":
+                if item.old_oid is None or item.new_oid is None:
+                    raise GitSyncFailure("ref-transaction")
+                rendered.append(
+                    f"updated {name} {_short_oid(item.old_oid)} -> "
+                    f"{_short_oid(item.new_oid)}"
                 )
-            )
-        )
+            else:
+                if item.old_oid is None or item.new_oid is not None:
+                    raise GitSyncFailure("ref-transaction")
+                rendered.append(f"removed {name} {_short_oid(item.old_oid)}")
+    except (GitSyncFailure, ValueError) as error:
+        raise InfrastructureFailure(
+            "Git synchronization failed (ref transaction).",
+            stream=OutputStream.STDERR,
+        ) from error
+    print(
+        f"Git refs synchronized for {sandbox_name} "
+        f"under {result.prefix.namespace}:"
+    )
+    for line in rendered:
+        print(line)
+    if omitted:
+        print(f"{omitted} additional ref transition(s) omitted.")
+
+
+def _short_oid(value: str) -> str:
+    if len(value) not in {40, 64} or any(
+        character not in "0123456789abcdef" for character in value
+    ):
+        raise ValueError("invalid object ID")
+    return value[:12]
 
 
 def _provider_lifecycle_hooks(
@@ -695,18 +741,18 @@ def _provider_lifecycle_hooks(
             ),
         )
 
-    def synchronize(isolated: object) -> SyncResult:
+    def synchronize(isolated: object) -> DirectSyncResult:
         assert isinstance(isolated, _IsolatedLifecycle)
         return _synchronize_isolated(isolated)
 
     def report(sandbox_name: str, value: object) -> None:
         isolated = last_isolated[sandbox_name]
-        assert isinstance(value, SyncResult)
+        assert isinstance(value, DirectSyncResult)
         _report_sync(sandbox_name, isolated, value)
 
     def removed(isolated: object, value: object) -> None:
         assert isinstance(isolated, _IsolatedLifecycle)
-        assert isinstance(value, SyncResult)
+        assert isinstance(value, DirectSyncResult)
         try:
             discard_generation(isolated.state, layout)
         except (OSError, ValueError, GitWorkspaceError) as error:
@@ -714,8 +760,6 @@ def _provider_lifecycle_hooks(
                 f"Sandbox was removed, but isolated state cleanup failed: {error}",
                 stream=OutputStream.STDERR,
             ) from error
-        if value.landing_path is not None:
-            print(f"Retained Git landing after removal: {value.landing_path}")
 
     def report_stale(sandbox_name: str, isolated: object) -> None:
         assert isinstance(isolated, _IsolatedLifecycle)
@@ -782,7 +826,7 @@ def main(
                 else route.argv[0]
             )
             lifecycle_hooks = None
-            if provider_command in {"git-fetch", "exec", "stop", "rm"}:
+            if provider_command in {"exec", "stop", "rm"}:
                 try:
                     state_layout = StateLayout.from_environment(runtime_environment)
                 except GitWorkspaceError as error:

@@ -56,14 +56,13 @@ _UNSUPPORTED_COMMANDS = {
 _LIFECYCLE_COMMANDS = {
     "ls",
     "exec",
-    "git-fetch",
     "stop",
     "rm",
     "cp",
     "version",
     "diagnose",
 }
-_COMMAND_ALIASES = {"doctor": "diagnose", "sync": "git-fetch"}
+_COMMAND_ALIASES = {"doctor": "diagnose"}
 
 
 class CompatibilityError(ValueError):
@@ -97,7 +96,6 @@ Commands:
   run       Run a managed profile or command
   ls        List sandboxes
   exec      Run a command in a sandbox
-  git-fetch Fetch changed Git branches from an isolated workspace
   stop      Stop one or more sandboxes
   rm        Remove selected sandboxes
   cp        Copy between the host and a sandbox
@@ -150,12 +148,6 @@ Options:
   -u, --user USER         Run as a user
 
 Short flags -it and -ti may be combined.
-""",
-    "git-fetch": """Usage: sbx git-fetch [SELECTOR]
-
-Fetch committed branch changes from a managed isolated workspace. SELECTOR
-defaults to the current directory. The result is kept separate; the original
-repository and sandbox are unchanged. Exactly one sandbox must match.
 """,
     "stop": """Usage: sbx stop [SELECTOR]
 
@@ -256,7 +248,6 @@ def classify(
     parser = {
         "ls": _parse_ls,
         "exec": _parse_exec,
-        "git-fetch": _parse_git_fetch,
         "stop": _parse_stop,
         "rm": _parse_rm,
         "cp": _parse_cp,
@@ -490,18 +481,6 @@ def _parse_stop(operands: tuple[str, ...]) -> ProviderRequest:
     if not selector:
         raise CompatibilityError("stop SELECTOR must not be empty")
     return ProviderRequest(("stop",), selector=selector)
-
-
-def _parse_git_fetch(operands: tuple[str, ...]) -> ProviderRequest:
-    flag = next((token for token in operands if token.startswith("-")), None)
-    if flag is not None:
-        raise _unsupported_option("git-fetch", flag, "sbx git-fetch [SELECTOR]")
-    if len(operands) > 1:
-        raise CompatibilityError("git-fetch accepts at most one SELECTOR")
-    selector = operands[0] if operands else "."
-    if not selector:
-        raise CompatibilityError("git-fetch SELECTOR must not be empty")
-    return ProviderRequest(("git-fetch",), selector=selector)
 
 
 def _parse_rm(operands: tuple[str, ...]) -> ProviderRequest:
