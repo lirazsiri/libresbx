@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | DRAFT |
+| **Status** | APPROVED |
 | **Slug** | `direct-host-git-sync` |
 | **Date** | 2026-07-23 |
 | **Author** | Codex + user |
@@ -681,6 +681,29 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 - **Disposition:** Preserve prior reviews as history, return the wish to DRAFT,
   remove trusted-host policy/preflight requirements, and retain only
   guest-boundary controls plus ordinary namespace UX discovery.
+
+### Plan re-review after authorized simplification — 2026-07-24T02:34:55Z
+
+- **Context:** Fresh independent plan review after the user-authorized
+  correction
+- **Target commit:** `81293dbd45c0107a6a2ad3cf9267b859cc24dda8`
+- **Baseline/main:** `a75d22be1b00fddc5d580c681f7dc1c80197fc65`
+- **Reviewed SHA-256:** `f6c93fee668ac3ef45d6a5c6f02fa01e40cf6de1063ce64b4893724b1054170f`
+- **Verdict:** **SHIP**
+- **Evidence:** Detached target and baseline ancestry, artifact digest, file
+  inventory, Markdown structure, dependency chain, Git/API names, and
+  `git diff --check` passed. No CRITICAL, HIGH, or MEDIUM plan gaps remained.
+  The simplified plan follows the project threat model, keeps the four groups
+  independently shippable, and preserves the requested direct incremental Git
+  UX without staging, landing, promotion, or trusted-host policy machinery.
+- **Execution clarifications:** Keep full OIDs in `DirectSyncResult`, represent
+  deletions without a fabricated new OID, and report deterministic omission
+  counts after the 4,096-entry display cap. Include existing CLI/lifecycle
+  compatibility tests in Group 2 validation. Express resource bounds using
+  existing protocol and process limits rather than inventing a destination
+  quota scanner, while preserving atomic ref failure and the accepted
+  unreachable-object residue tradeoff. Retain the test-only pack recorder
+  because it directly proves the requested incremental-transfer behavior.
 
 ---
 
