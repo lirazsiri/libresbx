@@ -540,6 +540,8 @@ class GuestGitTransport:
     guest_root: str
     python_executable: str = sys.executable
     proxy_module: str = os.path.abspath(__file__)
+    home: str = "/nonexistent"
+    msb_home: str | None = None
 
     def validate(self) -> None:
         if not isinstance(self.python_executable, str) or not os.path.isabs(
@@ -570,6 +572,13 @@ class GuestGitTransport:
             or "\r" in self.guest_root
         ):
             raise GitWorkspaceError("guest repository path is unsafe for Git transport")
+        for label, value in (("HOME", self.home), ("MSB_HOME", self.msb_home)):
+            if value is not None and (
+                not isinstance(value, str)
+                or not value
+                or any(character in value for character in ("\0", "\r", "\n"))
+            ):
+                raise GitWorkspaceError(f"{label} is unsafe for Git transport")
 
 
 @dataclass(frozen=True)
@@ -632,6 +641,13 @@ def remote_ext_url(
         transport.sandbox_name,
         "--guest-root",
         transport.guest_root,
+        "--home",
+        transport.home,
+        *(
+            ("--msb-home", transport.msb_home)
+            if transport.msb_home is not None
+            else ()
+        ),
         "--protocol-bytes",
         str(active_limits.protocol_bytes),
         "--stderr-bytes",
@@ -702,6 +718,7 @@ def direct_sync_guest_heads(
         active_limits,
         "fetch guest branches directly",
         failure_category="transport",
+        transport=transport,
     )
     after = _read_direct_sync_refs(source_root, validated_prefix, active_limits)
     updated = tuple(
@@ -791,8 +808,9 @@ def _sync_git(
     allowed: tuple[int, ...] = (0,),
     stdout_limit: int | None = None,
     failure_category: str = "host-operation",
+    transport: GuestGitTransport | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    environment = _sanitized_git_environment()
+    environment = _sanitized_git_environment(transport)
     command = ("git", "-C", cwd, *arguments)
     effective_stdout_limit = (
         limits.protocol_bytes if stdout_limit is None else stdout_limit
@@ -1130,10 +1148,12 @@ def _run_bounded_command_bytes(
     )
 
 
-def _sanitized_git_environment() -> dict[str, str]:
+def _sanitized_git_environment(
+    transport: GuestGitTransport | None = None,
+) -> dict[str, str]:
     environment = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "HOME": os.environ.get("HOME", "/nonexistent"),
+        "HOME": transport.home if transport is not None else "/nonexistent",
         "LC_ALL": "C",
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": "/dev/null",
@@ -1141,7 +1161,7 @@ def _sanitized_git_environment() -> dict[str, str]:
         "GIT_TERMINAL_PROMPT": "0",
         "GIT_PROTOCOL_FROM_USER": "1",
     }
-    msb_home = os.environ.get("MSB_HOME")
+    msb_home = transport.msb_home if transport is not None else None
     if msb_home:
         # The fixed msb executable and its state root jointly identify the
         # running Microsandbox instance.  Dropping a configured state root
@@ -1195,6 +1215,11 @@ def run_byte_proxy(
         if not key.startswith("GIT_")
     }
     child_environment.setdefault("PATH", "/usr/bin:/bin")
+    child_environment["HOME"] = transport.home
+    if transport.msb_home is None:
+        child_environment.pop("MSB_HOME", None)
+    else:
+        child_environment["MSB_HOME"] = transport.msb_home
     argv = (
         transport.msb_executable,
         "exec",
@@ -1534,6 +1559,8 @@ def _proxy_parser() -> argparse.ArgumentParser:
     parser.add_argument("--msb", required=True)
     parser.add_argument("--sandbox", required=True)
     parser.add_argument("--guest-root", required=True)
+    parser.add_argument("--home", required=True)
+    parser.add_argument("--msb-home")
     parser.add_argument("--protocol-bytes", required=True, type=int)
     parser.add_argument("--stderr-bytes", required=True, type=int)
     parser.add_argument("--wall-seconds", required=True, type=float)
@@ -1558,7 +1585,12 @@ def _proxy_main(argv: Sequence[str]) -> int:
         child_open_files=values.open_files,
     )
     transport = GuestGitTransport(
-        values.msb, values.sandbox, values.guest_root, sys.executable
+        values.msb,
+        values.sandbox,
+        values.guest_root,
+        sys.executable,
+        home=values.home,
+        msb_home=values.msb_home,
     )
     try:
         return run_byte_proxy(transport, limits)

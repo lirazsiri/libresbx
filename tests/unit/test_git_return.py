@@ -256,7 +256,7 @@ def test_direct_sync_uses_generated_proxy_and_exact_fetch_contract(
                 "+refs/heads/*:refs/remotes/sbx-a/*",
             ),
             {
-                "env": git_return._sanitized_git_environment(),
+                "env": git_return._sanitized_git_environment(transport),
                 "check": False,
                 "capture_output": True,
                 "text": True,
@@ -1281,19 +1281,28 @@ def test_host_git_subprocess_receives_resource_bounds_and_private_umask():
     }
 
 
-def test_sanitized_git_environment_preserves_only_the_microsandbox_state_selector(
+def test_sanitized_git_environment_uses_only_the_transport_state_selector(
     monkeypatch,
 ):
     import libresbx.git_return as git_return
 
-    monkeypatch.setenv("MSB_HOME", "/private/msb-state")
+    monkeypatch.setenv("HOME", "/ambient/home")
+    monkeypatch.setenv("MSB_HOME", "/ambient/msb-state")
     monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
     monkeypatch.setenv("GIT_CONFIG_KEY_0", "protocol.ext.allow")
     monkeypatch.setenv("GIT_CONFIG_VALUE_0", "always")
+    transport = GuestGitTransport(
+        "/usr/bin/msb",
+        "box",
+        "/workspace",
+        home="/selected/home",
+        msb_home="/selected/msb-state",
+    )
 
-    environment = git_return._sanitized_git_environment()
+    environment = git_return._sanitized_git_environment(transport)
 
-    assert environment["MSB_HOME"] == "/private/msb-state"
+    assert environment["HOME"] == "/selected/home"
+    assert environment["MSB_HOME"] == "/selected/msb-state"
     assert "GIT_CONFIG_COUNT" not in environment
     assert "GIT_CONFIG_KEY_0" not in environment
     assert "GIT_CONFIG_VALUE_0" not in environment

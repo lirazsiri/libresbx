@@ -71,7 +71,12 @@ def _private_state(tmp_path, root):
 
 
 def _fake_msb(
-    tmp_path, guest, expected_guest_root="/workspace/project", directory=None
+    tmp_path,
+    guest,
+    expected_guest_root="/workspace/project",
+    directory=None,
+    expected_home=None,
+    expected_msb_home=None,
 ):
     tool_directory = tmp_path if directory is None else directory
     tool_directory.mkdir(parents=True, exist_ok=True)
@@ -81,6 +86,10 @@ def _fake_msb(
         "import os, sys\n"
         f"assert sys.argv == [sys.argv[0], 'exec', '--quiet', '--stream', "
         f"'sbx-test', '--', '/usr/bin/git-upload-pack', {expected_guest_root!r}]\n"
+        f"assert {expected_home!r} is None or os.environ.get('HOME') == "
+        f"{expected_home!r}\n"
+        f"assert {expected_msb_home!r} is None or os.environ.get('MSB_HOME') == "
+        f"{expected_msb_home!r}\n"
         f"os.execv('/usr/bin/git-upload-pack', "
         f"['git-upload-pack', {str(guest)!r}])\n"
     )
@@ -238,6 +247,39 @@ def test_generation_synchronization_uses_persisted_direct_prefix(tmp_path):
         ),
     )
     assert _git(root, "rev-parse", f"{result.prefix.namespace}/main") == seed
+
+
+def test_direct_sync_uses_transport_state_environment_not_process_globals(
+    tmp_path, monkeypatch
+):
+    root = _seed_repository(tmp_path)
+    _state, guest = _private_state(tmp_path, root)
+    selected_home = str(tmp_path / "selected-home")
+    selected_msb_home = str(tmp_path / "selected-msb-home")
+    monkeypatch.setenv("HOME", str(tmp_path / "ambient-home"))
+    monkeypatch.setenv("MSB_HOME", str(tmp_path / "ambient-msb-home"))
+    transport = GuestGitTransport(
+        _fake_msb(
+            tmp_path,
+            guest,
+            expected_home=selected_home,
+            expected_msb_home=selected_msb_home,
+        ),
+        "sbx-test",
+        "/workspace/project",
+        python_executable=sys.executable,
+        home=selected_home,
+        msb_home=selected_msb_home,
+    )
+
+    result = direct_sync_guest_heads(
+        str(root), RemoteTrackingPrefix("sbx"), transport
+    )
+
+    assert result.changed
+    assert _git(root, "rev-parse", "refs/remotes/sbx/main") == _git(
+        guest, "rev-parse", "refs/heads/main"
+    )
 
 
 def test_generation_synchronization_accepts_long_ref_after_fetch_and_on_reuse(

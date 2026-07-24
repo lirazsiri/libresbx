@@ -493,6 +493,8 @@ def _run_microsandbox(
                 msb_executable=executable,
                 sandbox_name=active_state[0].manifest.sandbox_name,
                 guest_root=active_state[0].manifest.guest_root,
+                home=home,
+                msb_home=runtime_environment.get("MSB_HOME") or None,
             ),
         )
         try:
@@ -715,6 +717,7 @@ def _short_oid(value: str) -> str:
 def _provider_lifecycle_hooks(
     layout: StateLayout,
     executable: str,
+    runtime_environment: Mapping[str, str],
 ) -> MicrosandboxLifecycleHooks:
     def load_isolated(
         sandbox_name: str, labels: Mapping[str, object]
@@ -736,6 +739,8 @@ def _provider_lifecycle_hooks(
                 msb_executable=executable,
                 sandbox_name=state.manifest.sandbox_name,
                 guest_root=state.manifest.guest_root,
+                home=runtime_environment["HOME"],
+                msb_home=runtime_environment.get("MSB_HOME") or None,
             ),
         )
 
@@ -833,7 +838,7 @@ def main(
                         stream=OutputStream.STDERR,
                     ) from error
                 lifecycle_hooks = _provider_lifecycle_hooks(
-                    state_layout, executable
+                    state_layout, executable, runtime_environment
                 )
             outcome = execute_provider_command(
                 route.argv,
