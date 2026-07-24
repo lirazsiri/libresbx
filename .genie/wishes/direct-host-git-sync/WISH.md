@@ -2,12 +2,12 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | APPROVED |
+| **Status** | DRAFT |
 | **Slug** | `direct-host-git-sync` |
 | **Date** | 2026-07-23 |
 | **Author** | Codex + user |
 | **Appetite** | medium |
-| **Branch** | `wish/direct-host-git-sync` |
+| **Branch** | `wish/direct-host-git-sync-prerelease` |
 | **Repos touched** | `libresbx` |
 | **Design** | _No brainstorm — direct wish_ |
 
@@ -103,14 +103,13 @@ discovery, not security enforcement.
   `seed.git` or its objects.
 - Remove creation and runtime dependence on a disposable staging bare
   repository, persistent landing repository, landing session ID, and manual
-  promotion command.
-- Load existing generation manifests safely. For a still-existing legacy
-  sandbox, allocate and persist its ordinary prefix under the source lock, then
-  direct-fetch the current guest. A successful direct fetch activates the host
-  refs independently of the legacy landing. Never inspect, rewrite, move, or
-  delete any legacy landing artifact in this wish; leave it untouched for
-  manual recovery whether branches match, rewrite, delete, or fetch fails. Do
-  not add a migration phase, cleanup marker, or other persisted migration state.
+  promotion command. Delete the obsolete landing/staging implementation,
+  manifest fields, output types, and tests rather than retaining dormant
+  compatibility paths.
+- Make the direct-sync manifest shape the only supported pre-release state
+  format. Existing developer sandboxes created with the landing-era format
+  must be discarded and recreated; do not add legacy loading, migration,
+  preservation, equivalence checking, cleanup markers, or recovery refs.
 - Add unit, contract, CLI, and real-Microsandbox coverage for the ref namespace,
   direct-fetch safety boundary, lifecycle behavior, and incremental transfer.
 - Update README and man-page documentation to describe host refs as the result
@@ -136,9 +135,9 @@ discovery, not security enforcement.
   passed every check.
 - No rejection of rebased or unrelated committed guest history solely because
   it is not a fast-forward from the creation snapshot.
-- No automatic deletion of any legacy landing artifact, whether its sandbox is
-  live or historical and whether its refs match current host refs. All remain
-  untouched for manual recovery.
+- No backward-compatible loading or migration of landing-era pre-release
+  manifests. Old developer state is disposable and may be removed manually
+  before recreating a sandbox.
 - No configured Git remote entry is created; the feature owns refs beneath
   `refs/remotes/` only.
 - No quarantine repository in this wish; adding one requires measured evidence
@@ -158,7 +157,7 @@ discovery, not security enforcement.
 | 6 | Mirror all guest local branches and permit rewrites only inside the owned prefix. | A remote-tracking namespace should represent the guest's current committed branch set, including rebases and deletion, without imposing an unstated fast-forward policy. |
 | 7 | Use the owned wildcard refspec, atomic/prune, no-tags/submodules/FETCH_HEAD/maintenance/commit-graph options, disabled hooks, bounded guest proxy, and Git object checking. | Each control directly constrains untrusted guest input or guarantees the requested no-unrelated-side-effects behavior; none scans trusted host configuration. |
 | 8 | Retain the committed one-time `fast`/`hardened` seed snapshot, but remove it from the sync data path. | The seed modes remain by user request. Guest-copy validation uses recorded repository metadata, while direct fetch negotiates against the source repository without reading the seed. |
-| 9 | Never automatically inspect, modify, move, or delete a legacy landing artifact. | Direct host refs activate independently; leaving historical artifacts untouched is the simplest data-safe manual-recovery rule and adds no migration state. |
+| 9 | Make a clean pre-release state-format break and delete landing-era code instead of supporting or migrating it. | LibreSBX has not released this behavior and has no compatibility consumers; one current format is simpler than a legacy branch, migration, or preservation contract. |
 | 10 | Accept malformed or unchecked unreachable residue after a rejected fetch. | The user accepts that direct fetch may leave unreachable residue and a later fetch may not recheck an object already present. Ordinary Git GC mitigates it; quarantine stays out unless measurement and a new decision reopen scope. |
 
 ## Simplicity Case
@@ -186,10 +185,10 @@ discovery, not security enforcement.
   added only if measured interrupted large-pack retries create material user
   pain.
 - **Complexity removed:** Per-sync seed hydration, staging lifecycle and full
-  fsck, new landing repositories and session IDs, promotion commands, legacy
-  landing equivalence/cleanup state, repeated guest-to-host cumulative delta
-  transfer, trusted-host security inventory/policy, and per-sync repository
-  security revalidation.
+  fsck, landing repositories and session IDs, promotion commands, all
+  landing-era manifest/loading/reporting/test paths, repeated guest-to-host
+  cumulative delta transfer, trusted-host security inventory/policy, and
+  per-sync repository security revalidation.
 
 ## Dependencies
 
@@ -204,6 +203,15 @@ user directed this wish to adopt the project-wide threat model in commit
 `a75d22b` and remove the overdesigned trusted-host defenses. Earlier review
 records remain below as historical evidence; their host-config attacker
 assumptions do not govern this DRAFT.
+
+## Pre-release Replacement Decision
+
+On 2026-07-24, the user clarified that LibreSBX has not released the landing
+behavior and has no compatibility consumers. This revision therefore replaces
+that behavior outright. Landing-era manifests, synchronization code, output,
+tests, and local developer state are not a supported migration input; existing
+development sandboxes must be discarded and recreated. Historical review
+records below remain audit evidence only and do not impose compatibility work.
 
 ## Success Criteria
 
@@ -242,10 +250,9 @@ assumptions do not govern this DRAFT.
   evidence rather than relying on wall-clock timing.
 - [ ] New sandbox state contains the selected one-time seed snapshot but no
   staging bare repository, landing repository, or landing session directory.
-- [ ] A legacy live sandbox can complete a direct sync and expose its current
-  guest heads through the allocated host prefix while its legacy landing
-  remains byte-for-byte untouched for manual recovery in matching, rewritten,
-  deleted, multibranch, and failed-fetch cases.
+- [ ] Landing-era manifest fields, loaders, synchronization code, reporting,
+  commands, and tests are deleted; newly created sandboxes use only the
+  direct-sync format.
 - [ ] CLI output and documentation mention the updated host refs and contain no
   promotion instruction. Output contains only bounded, deterministically
   ASCII-escaped ref names and abbreviated hexadecimal OIDs, never commit
@@ -258,7 +265,7 @@ assumptions do not govern this DRAFT.
 
 | Group | Agent | Complexity | Model | Description |
 |-------|-------|------------|-------|-------------|
-| 1 | engineer | 2 — naming and manifest compatibility | `engineer-standard` / high | Add ordinary collision-free prefix allocation, persistence, and legacy-manifest compatibility while retaining historical landings. |
+| 1 | engineer | 2 — naming and current manifest state | `engineer-standard` / high | Add ordinary collision-free prefix allocation and persistence for newly created direct-sync sandboxes only. |
 
 ### Wave 2 (sequential, after Wave 1)
 
@@ -270,7 +277,7 @@ assumptions do not govern this DRAFT.
 
 | Group | Agent | Complexity | Model | Description |
 |-------|-------|------------|-------|-------------|
-| 3 | engineer | 3 — atomic lifecycle cutover and terminal-safe UX | `engineer-standard` / high | Atomically adapt `SyncResult`, `synchronize_generation`, all callers, CLI/reporting, and activate direct sync for new and legacy generations. |
+| 3 | engineer | 3 — replacement cutover and terminal-safe UX | `engineer-standard` / high | Replace the landing pipeline, manifest shape, callers, and reporting with direct sync and delete obsolete compatibility code. |
 
 ### Wave 4 (sequential, after Wave 3)
 
@@ -282,13 +289,14 @@ assumptions do not govern this DRAFT.
 
 ### Group 1: Allocate and persist sandbox-owned host ref prefixes
 
-**Goal:** Give every new or legacy isolated sandbox a stable, readable,
+**Goal:** Give each newly created isolated sandbox a stable, readable,
 collision-free `refs/remotes/` namespace using ordinary trusted-host Git
 discovery.
 
 **Deliverables:**
-1. Add a manifest field for the allocated host remote-tracking prefix, with
-   schema loading rules for existing manifests that lack it.
+1. Add a required manifest field for the allocated host remote-tracking
+   prefix. Do not add a default, fallback loader, or migration for manifests
+   that lack it.
 2. Implement deterministic allocation that prefers `sbx`. For fallback, read
    the full validated lowercase hexadecimal `GenerationManifest.identity`,
    start with its first character, and expand one character at a time until
@@ -303,13 +311,14 @@ discovery.
    remote names, top-level remote-tracking prefixes, and fetch destinations.
    Keep this helper limited to extracting candidate namespace collisions; do
    not classify, reject, sanitize, or secure trusted host configuration.
-5. Continue loading legacy manifest fields, persist the ordinary prefix field,
-   and leave every historical landing file, ref, field, and mode untouched. Add
-   no migration state, equivalence check, cleanup, or recovery-ref format.
+5. Treat a manifest without the required prefix as unsupported pre-release
+   developer state. Do not add a fallback loader or migration path; landing
+   fields are removed later in the single activation cutover.
 6. Add focused tests for the common case, configured remote names, existing
    top-level refs, wildcard and exact fetch destinations under normal Git
-   semantics, stable reuse, legacy manifests/artifact preservation, `--new`,
-   full-identity exhaustion, and two concurrent LibreSBX creates.
+   semantics, stable reuse, required current manifest fields, `--new`,
+   full-identity exhaustion, and two concurrent LibreSBX creates. Add no
+   landing-era fixture or migration test.
 
 **Acceptance Criteria:**
 - [ ] A collision-free repository allocates exactly `sbx`.
@@ -323,8 +332,8 @@ discovery.
 - [ ] Occupation of `sbx-<full-identity>` produces a deterministic allocation
   failure and no manifest reservation.
 - [ ] Concurrent creation cannot persist the same prefix twice.
-- [ ] Legacy manifests gain only the ordinary prefix field; every legacy
-  landing artifact and existing landing field remains untouched.
+- [ ] The current manifest requires the prefix and has no missing-prefix
+  compatibility loader.
 - [ ] Namespace discovery is a narrow UX helper and introduces no host-config
   security policy or preflight.
 
@@ -332,7 +341,7 @@ discovery.
 ```bash
 PYTHONPATH="$(pwd -P)/src" python3 -m pytest -q \
   tests/unit/test_git_return.py \
-  -k 'prefix or manifest or runtime_labels or concurrent or legacy'
+  -k 'prefix or manifest or runtime_labels or concurrent or obsolete'
 ```
 
 **depends-on:** none
@@ -344,10 +353,9 @@ PYTHONPATH="$(pwd -P)/src" python3 -m pytest -q \
 **Goal:** Implement one bounded host-controlled direct-fetch engine that mirrors
 committed guest branches atomically, without activating it in lifecycle code.
 
-**Compatibility boundary:** Through the end of this group, the existing
-`synchronize_generation`, `SyncResult`, CLI, and lifecycle call sites remain
-wired to the current landing behavior and their existing tests continue to
-pass. The new internal
+**Activation boundary:** Through the end of this group, the new engine remains
+unwired so the replacement of `synchronize_generation`, `SyncResult`, CLI, and
+lifecycle call sites happens once in Group 3. The new internal
 `direct_sync_guest_heads(...) -> DirectSyncResult` API is invoked only by its
 focused contract tests. `DirectSyncResult` carries the allocated prefix,
 updated/removed ref names as raw bytes with validated full OIDs, and the
@@ -377,11 +385,11 @@ existing transfer indicator; it prints nothing.
    hydration, staging fsck, staging publication, landing leases, and landing
    result fields. Add an I/O tripwire proving the engine never opens, reads,
    copies, or hydrates `seed.git`.
-6. Add real-Git contract tests for new and legacy generation creation,
-   advancement, rewrite, deletion, prefix isolation, guest protocol/object
-   failure, resource limits, and atomic ref failure. Assert the expected fetch
-   flags, owned refspec, built-in object checking, and generated guest proxy
-   invocation without adding trusted-host security-policy cases.
+6. Add real-Git contract tests for branch creation, advancement, rewrite,
+   deletion, prefix isolation, guest protocol/object failure, resource limits,
+   and atomic ref failure. Assert the expected fetch flags, owned refspec,
+   built-in object checking, and generated guest proxy invocation without
+   adding trusted-host security-policy or old-state compatibility cases.
 7. Snapshot before and after each contract case and assert byte-for-byte
    equality for an existing or absent `FETCH_HEAD`, tag refs, configured
    remotes/config, unrelated refs and remote-tracking namespaces, `HEAD`, the
@@ -390,7 +398,7 @@ existing transfer indicator; it prints nothing.
 **Acceptance Criteria:**
 - [ ] A direct engine call makes every guest local branch available beneath the
    allocated host prefix without changing any host local branch or worktree
-   state, while existing lifecycle behavior remains unchanged.
+   state; the engine remains unwired until the replacement cutover.
 - [ ] Rewrites and deletions affect only the owned prefix.
 - [ ] Any failed fetch leaves every destination ref at its pre-sync OID.
 - [ ] The new engine creates no staging or landing repository and performs no
@@ -413,17 +421,15 @@ PYTHONPATH="$(pwd -P)/src" python3 -m pytest -q \
 
 ### Group 3: Activate lifecycle synchronization and safe reporting
 
-**Goal:** After both new and legacy inputs are ready, atomically activate direct
-fetch at existing lifecycle boundaries and report only safe, bounded host refs.
+**Goal:** Replace the pre-release landing pipeline at existing lifecycle
+boundaries and report only safe, bounded host refs.
 
 **Deliverables:**
-1. In one compatibility cutover, adapt the existing `SyncResult` from landing
-   fields to the `DirectSyncResult` prefix and updated/removed-ref fields,
-   switch the existing `synchronize_generation` API to the direct engine, and
-   update every lifecycle/CLI caller and test for both new and legacy states.
-   No committed intermediate state may expose a changed `SyncResult` while
-   callers still expect landing fields, or activate the engine before legacy
-   loading, reporting, and failure semantics are adapted.
+1. In one replacement cutover, replace landing-based `SyncResult` fields with
+   the `DirectSyncResult` prefix and updated/removed-ref fields, switch the
+   existing `synchronize_generation` API to the direct engine, and update every
+   lifecycle/CLI caller and current-format test. Do not retain an adapter,
+   alternate result shape, or old-manifest branch.
 2. Run automatic direct sync after managed `run`/`exec` and before managed
    `stop`/`rm`, preserving the existing failure semantics. A failed final sync
    prevents removal and retains the live sandbox.
@@ -441,20 +447,20 @@ fetch at existing lifecycle boundaries and report only safe, bounded host refs.
    read or render commit subjects, author fields, or guest-controlled
    diagnostics.
 5. Preserve `fast`/`hardened` creation and direct guest-copy validation against
-   recorded repository metadata while removing landing session state from
-   new-generation lifecycle code. Existing legacy landing artifacts and fields
-   remain untouched.
+   recorded repository metadata while deleting landing session state,
+   manifest fields, managers, commands, result types, and obsolete tests.
+   Landing-era manifests are unsupported and receive no migration loader.
 6. Update CLI and compatibility help behavior and tests so `git-fetch`/`sync`
    describes automatic host remote-tracking refs rather than a separate
    landing or manual promotion step.
-7. Add new- and legacy-lifecycle tests for run, exec, stop, successful removal,
+7. Add current-format lifecycle tests for run, exec, stop, successful removal,
    failed-removal retention, and updated/removed refs. Add byte-level encoder
    and CLI capture tests covering UTF-8 encodings of C1 U+009B and bidi U+202E,
    literal ESC, CR, LF, invalid UTF-8, backslash, oversized/count-limited
    output, hostile commit subjects, and malicious raw Git/proxy diagnostics.
 
 **Acceptance Criteria:**
-- [ ] Managed run/exec/stop synchronize new and legacy generations
+- [ ] Managed run/exec/stop synchronize current-format generations
   automatically, and failed final sync blocks `rm`.
 - [ ] `SyncResult`, `synchronize_generation`, all callers, CLI reporting, and
   engine activation change together and the CLI gates pass.
@@ -464,8 +470,9 @@ fetch at existing lifecycle boundaries and report only safe, bounded host refs.
 - [ ] Adversarial commit subjects cannot inject terminal output because
   subjects are never read or printed; C1, bidi, ESC, CR, LF, invalid UTF-8, and
   raw diagnostics are escaped or suppressed deterministically.
-- [ ] New state retains the selected seed snapshot but has no staging, landing,
-  or landing-session synchronization state; legacy landings remain untouched.
+- [ ] Current state retains the selected seed snapshot but has no staging,
+  landing, or landing-session synchronization state, and no landing-era
+  compatibility implementation remains.
 
 **Validation:**
 ```bash
@@ -557,11 +564,9 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   large-first/small-second/unchanged-third fixture and confirm first-only OIDs
   are absent from the second pack and no third pack exists. Confirm sync never
   reads the persistent seed and creates no staging or landing object database.
-- [ ] Use existing live legacy sandboxes with matching, rewritten, deleted, and
-  multibranch landings plus a failed-fetch case. Verify direct host refs
-  activate on success while every landing tree remains byte-for-byte untouched
-  and existing legacy landing manifest fields retain their exact values in all
-  cases.
+- [ ] Verify the landing/staging managers, result fields, manifest fields,
+  promotion output, and compatibility tests are absent; newly created
+  sandboxes use only direct-sync state.
 - [ ] Verify successful output is bounded printable ASCII containing escaped
   ref bytes and abbreviated hexadecimal OIDs only. Exercise U+009B, U+202E,
   ESC, CR, LF, invalid UTF-8, backslash, adversarial subjects, and raw
@@ -582,7 +587,6 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 | Trusted host repository or configuration state may be invalid or change in ways Git cannot use. | Low | Treat this as an ordinary operational failure under the project threat model; do not add host-state security scans or policy machinery. |
 | A structurally valid guest ref or raw Git diagnostic could contain terminal controls or bidi text. | High | Carry ref names as bytes, deterministically ASCII-escape all non-printable/non-ASCII bytes, suppress raw diagnostics, and test C1, bidi, ESC, CR, LF, invalid UTF-8, and output bounds. |
 | The retained seed modes could accidentally remain coupled to the sync transport and reintroduce full-seed I/O. | Medium | Keep guest-copy validation direct and contract-test with an I/O tripwire that sync never opens, reads, copies, or hydrates `seed.git`. |
-| Legacy landing cleanup could remove the only reference to a commit or require crash-sensitive transition state. | High | Never inspect, modify, move, or delete a legacy landing in this wish; snapshot-test that all artifacts remain untouched. |
 
 ---
 
