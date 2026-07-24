@@ -2889,12 +2889,7 @@ def _harden_tree(root: str, *, shared_objects: bool = False) -> None:
                 raise GitWorkspaceError("isolated Git state contains an unsafe file")
             if info.st_uid != os.getuid():
                 raise GitWorkspaceError("isolated Git state has an unexpected owner")
-            if shared_objects and _within(path, object_root):
-                if stat.S_IMODE(info.st_mode) & 0o022:
-                    raise GitWorkspaceError(
-                        "fast seed contains a group/other-writable shared object"
-                    )
-            else:
+            if not (shared_objects and _within(path, object_root)):
                 os.chmod(path, 0o600, follow_symlinks=False)
 
 

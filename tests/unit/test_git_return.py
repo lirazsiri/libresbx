@@ -831,6 +831,27 @@ def test_fast_seed_is_default_and_records_shared_object_policy(tmp_path):
     assert stat.S_IMODE(source_object.stat().st_mode) == source_mode
 
 
+def test_fast_seed_accepts_group_writable_pack_metadata(tmp_path):
+    root = _repository(tmp_path)
+    _git(root, "gc", "--quiet")
+    _git(root, "update-server-info")
+    pack_metadata = root / ".git" / "objects" / "info" / "packs"
+    pack_metadata.chmod(0o664)
+    policy = plan_workspace(str(root))
+    layout = StateLayout(str(tmp_path / "state"))
+
+    state = create_generation(
+        layout,
+        sandbox_name="sbx-project-group-writable",
+        identity="b" * 64,
+        policy=policy,
+        created_at="2026-07-25T00:00:00Z",
+    )
+
+    assert state.manifest.git_seed_mode is GitSeedMode.FAST
+    assert stat.S_IMODE(pack_metadata.stat().st_mode) == 0o664
+
+
 def test_hardened_seed_does_not_share_source_object_inodes(tmp_path):
     root = _repository(tmp_path)
     policy = plan_workspace(str(root), git_seed_mode="hardened")
