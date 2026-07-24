@@ -757,6 +757,23 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   OID. When the 4,096-entry display cap truncates output, report a deterministic
   omitted-entry count.
 
+### Group 1 execution review — 2026-07-24T03:29:52Z
+
+- **Target commit:** `56bf4c3834a2eab0c16f21953c2aab5f10bb6490`
+- **Integrated baseline:** `5d95f5fe8a32cdbcd1f086ec330f346e3e8a9b13`
+- **Verdict:** **SHIP**
+- **Evidence:** The diff is limited to `git_return.py` and its unit tests.
+  Independent review verified validated prefix values, deterministic
+  shortest-fragment allocation, trusted-host namespace discovery, canonical
+  source locking, and the absence of manifest/schema/lifecycle wiring.
+  Integrated focused validation passed: 9 tests, 49 deselected. The engineer's
+  exact candidate also passed the complete Git-return unit file (58 tests) and
+  unit suite (395 tests).
+- **Quality advisory:** The implementation passed security, maintainability,
+  performance, and scope review. Group 3 integration coverage should make lock
+  contention scheduling explicit; partial-glob and `--new` integration
+  evidence remain part of the downstream cutover tests.
+
 ---
 
 ## Files to Create/Modify
