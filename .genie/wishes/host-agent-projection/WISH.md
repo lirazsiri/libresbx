@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | APPROVED |
+| **Status** | IN_PROGRESS |
 | **Slug** | `host-agent-projection` |
 | **Date** | 2026-07-24 |
 | **Author** | Codex |
