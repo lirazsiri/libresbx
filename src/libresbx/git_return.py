@@ -687,11 +687,12 @@ def direct_sync_guest_heads(
     if not isinstance(prefix, RemoteTrackingPrefix):
         raise GitWorkspaceError("direct synchronization prefix was not allocated")
     validated_prefix = RemoteTrackingPrefix(prefix.value)
+    deps = dependencies or SyncDependencies()
     before = _read_direct_sync_refs(source_root, validated_prefix, active_limits)
     remote = remote_ext_url(transport, active_limits)
     refspec = f"+refs/heads/*:{validated_prefix.namespace}/*"
     _sync_git(
-        dependencies or SyncDependencies(),
+        deps,
         source_root,
         (
             "-c",
@@ -720,6 +721,14 @@ def direct_sync_guest_heads(
         failure_category="transport",
         transport=transport,
     )
+    fetched = _read_direct_sync_refs(source_root, validated_prefix, active_limits)
+    _prune_merged_direct_sync_refs(
+        deps,
+        source_root,
+        validated_prefix,
+        fetched,
+        active_limits,
+    )
     after = _read_direct_sync_refs(source_root, validated_prefix, active_limits)
     updated = tuple(
         DirectSyncRef(name, before.get(name), new_oid)
@@ -732,6 +741,101 @@ def direct_sync_guest_heads(
         if name not in after
     )
     return DirectSyncResult(validated_prefix, updated, removed)
+
+
+def _prune_merged_direct_sync_refs(
+    deps: SyncDependencies,
+    source_root: str,
+    prefix: RemoteTrackingPrefix,
+    refs: Mapping[bytes, str],
+    limits: SyncLimits,
+) -> None:
+    """Remove guest branches whose commit tips are already merged into main."""
+
+    main_name = os.fsencode(f"{prefix.namespace}/main")
+    main_oid = refs.get(main_name)
+    if main_oid is None:
+        return
+    object_type = _sync_git(
+        deps,
+        source_root,
+        ("cat-file", "-t", main_oid),
+        limits,
+        "inspect synchronized guest main",
+        stdout_limit=32,
+    ).stdout.strip()
+    if object_type != "commit":
+        return
+    completed = _sync_git(
+        deps,
+        source_root,
+        (
+            "for-each-ref",
+            "--format=%(objectname)",
+            f"--merged={main_oid}",
+            prefix.namespace,
+        ),
+        limits,
+        "inspect guest branches merged into main",
+    )
+    merged_oids = set(completed.stdout.splitlines())
+    if any(
+        len(oid) not in {40, 64}
+        or any(character not in "0123456789abcdef" for character in oid)
+        for oid in merged_oids
+    ):
+        raise GitSyncFailure("ref-transaction")
+    merged = tuple(
+        (name, oid)
+        for name, oid in sorted(refs.items())
+        if name != main_name and oid in merged_oids
+    )
+    if not merged:
+        return
+    payload = b"".join(
+        b"delete " + name + b"\0" + oid.encode("ascii") + b"\0"
+        for name, oid in merged
+    )
+    command = ("git", "-C", source_root, "update-ref", "--stdin", "-z")
+    environment = _sanitized_git_environment()
+    try:
+        if deps.run is subprocess.run:
+            deleted = _run_bounded_command_bytes(
+                command,
+                environment,
+                stdout_limit=limits.stderr_bytes,
+                stderr_limit=limits.stderr_bytes,
+                limits=limits,
+                operation="remove guest branches merged into main",
+                input_bytes=payload,
+            )
+        else:
+            deleted = deps.run(
+                command,
+                input=payload,
+                env=environment,
+                check=False,
+                capture_output=True,
+                text=False,
+                timeout=limits.wall_seconds,
+            )
+    except _GitResourceLimitError as error:
+        raise GitSyncFailure("resource-limit") from error
+    except (
+        OSError,
+        ValueError,
+        GitWorkspaceError,
+        subprocess.SubprocessError,
+    ) as error:
+        raise GitSyncFailure("ref-transaction") from error
+    stdout = deleted.stdout or b""
+    stderr = deleted.stderr or b""
+    if (
+        deleted.returncode != 0
+        or len(stdout) > limits.stderr_bytes
+        or len(stderr) > limits.stderr_bytes
+    ):
+        raise GitSyncFailure("ref-transaction")
 
 
 def synchronize_generation(
@@ -1059,19 +1163,29 @@ def _run_bounded_command_bytes(
     stderr_limit: int,
     limits: SyncLimits,
     operation: str,
+    input_bytes: bytes | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     """Capture a bounded Git command without decoding raw ref names."""
 
-    process = subprocess.Popen(
-        tuple(argv),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        env=dict(environment),
-        bufsize=0,
-        start_new_session=True,
-        preexec_fn=_child_resource_limits(limits, private_umask=True),
-    )
+    input_file = None
+    if input_bytes is not None:
+        input_file = tempfile.TemporaryFile()
+        input_file.write(input_bytes)
+        input_file.seek(0)
+    try:
+        process = subprocess.Popen(
+            tuple(argv),
+            stdin=input_file if input_file is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=dict(environment),
+            bufsize=0,
+            start_new_session=True,
+            preexec_fn=_child_resource_limits(limits, private_umask=True),
+        )
+    finally:
+        if input_file is not None:
+            input_file.close()
     assert process.stdout is not None and process.stderr is not None
     group_identity = _capture_process_group_identity(
         process, (process.stdout, process.stderr)

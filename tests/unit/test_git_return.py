@@ -194,12 +194,24 @@ def test_direct_sync_uses_generated_proxy_and_exact_fetch_contract(
                 b"refs/remotes/sbx-a/created": new,
                 b"refs/remotes/sbx-a/main": new,
             },
+            {
+                b"refs/remotes/sbx-a/created": new,
+                b"refs/remotes/sbx-a/main": new,
+            },
         )
     )
     monkeypatch.setattr(
         git_return,
         "_read_direct_sync_refs",
         lambda source_root, active_prefix, limits: next(snapshots),
+    )
+    pruned = []
+    monkeypatch.setattr(
+        git_return,
+        "_prune_merged_direct_sync_refs",
+        lambda deps, source_root, active_prefix, refs, limits: pruned.append(
+            (source_root, active_prefix, refs)
+        ),
     )
     commands = []
 
@@ -228,6 +240,16 @@ def test_direct_sync_uses_generated_proxy_and_exact_fetch_contract(
     assert result.removed == (
         DirectSyncRef(b"refs/remotes/sbx-a/old", old, None),
     )
+    assert pruned == [
+        (
+            "/host/project",
+            prefix,
+            {
+                b"refs/remotes/sbx-a/created": new,
+                b"refs/remotes/sbx-a/main": new,
+            },
+        )
+    ]
     assert commands == [
         (
             (

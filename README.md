@@ -68,8 +68,9 @@ source-side in-place object corruption cannot affect it. Seed mode is saved by
 `--save` and is part of sandbox identity.
 
 After managed workloads, LibreSBX automatically mirrors guest branches into
-remote-tracking refs in the host repository. The host checkout and local
-branches are left unchanged.
+remote-tracking refs in the host repository. Guest branches already merged
+into guest `main` are omitted. The host checkout and local branches are left
+unchanged.
 
 Useful options:
 
@@ -178,11 +179,12 @@ git diff HEAD..sbx/main
 ```
 
 Use the printed prefix in place of `sbx` when LibreSBX selected a variant.
-Force-updated guest branches move the corresponding remote-tracking refs, and
-deleted guest branches remove them. Successful sandbox removal leaves the last
-returned refs available for review. If synchronization fails, LibreSBX refuses
-to stop or remove the sandbox so the work is not silently discarded; a failed
-runtime removal likewise retains its isolated state and returned refs.
+Force-updated guest branches move the corresponding remote-tracking refs.
+Deleted guest branches remove them, as do guest branches once merged into
+guest `main`. Successful sandbox removal leaves the last returned refs
+available for review. If synchronization fails, LibreSBX refuses to stop or
+remove the sandbox so the work is not silently discarded; a failed runtime
+removal likewise retains its isolated state and returned refs.
 
 The snapshot does not automatically pick up later host changes. To refresh it,
 let the managed lifecycle return any guest work, then remove the sandbox and

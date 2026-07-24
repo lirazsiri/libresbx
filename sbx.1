@@ -1,4 +1,4 @@
-.TH LIBRESBX 1 "2026-07-18" "LibreSBX 0.2.1" "User Commands"
+.TH LIBRESBX 1 "2026-07-18" "LibreSBX 0.3.0" "User Commands"
 .SH NAME
 libresbx, sbx \- run coding agents and commands in isolated sandboxes
 .SH SYNOPSIS
@@ -627,11 +627,14 @@ git diff HEAD..sbx/main
 Use the printed prefix instead of
 .B sbx
 when LibreSBX selected a variant. Force-updated and deleted guest branches move
-or remove their corresponding remote-tracking refs. Successful sandbox removal
-leaves the last returned refs available for review. If synchronization fails,
-LibreSBX refuses to stop or remove the sandbox so work is not silently
-discarded. A failed runtime removal likewise retains the isolated state and
-returned refs.
+or remove their corresponding remote-tracking refs. Guest branches already
+merged into guest
+.B main
+are omitted, and previously returned refs are removed when their branches
+become merged. Successful sandbox removal leaves the last returned refs
+available for review. If synchronization fails, LibreSBX refuses to stop or
+remove the sandbox so work is not silently discarded. A failed runtime removal
+likewise retains the isolated state and returned refs.
 .PP
 The snapshot does not automatically receive later host changes. To refresh it:
 .PP

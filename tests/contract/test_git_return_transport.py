@@ -287,7 +287,11 @@ def test_generation_synchronization_accepts_long_ref_after_fetch_and_on_reuse(
 ):
     root = _seed_repository(tmp_path)
     state, guest = _private_state(tmp_path, root)
+    seed = _git(guest, "rev-parse", "HEAD")
+    (guest / "tracked").write_text("long branch\n")
+    _git(guest, "commit", "-qam", "long branch")
     oid = _git(guest, "rev-parse", "HEAD")
+    _git(guest, "reset", "--hard", seed)
     branch = "/".join(
         f"segment-{index:02d}-" + ("x" * 90) for index in range(11)
     )
@@ -402,6 +406,82 @@ def test_direct_fetch_mirrors_create_advance_rewrite_and_delete(tmp_path):
     assert _host_snapshot(root) == host_before
 
 
+def test_direct_fetch_omits_and_removes_branches_merged_into_guest_main(tmp_path):
+    root = _seed_repository(tmp_path)
+    seed = _git(root, "rev-parse", "HEAD")
+    _state, guest = _private_state(tmp_path, root)
+    prefix = RemoteTrackingPrefix("sbx")
+    transport = _transport(tmp_path, guest)
+    _git(guest, "branch", "already-merged", "main")
+    raw_merged = b"refs/heads/already-merged-\xff"
+    subprocess.run(
+        (
+            b"git",
+            b"-C",
+            os.fsencode(guest),
+            b"update-ref",
+            raw_merged,
+            seed.encode("ascii"),
+        ),
+        check=True,
+        capture_output=True,
+    )
+
+    first = direct_sync_guest_heads(str(root), prefix, transport)
+
+    assert first.updated == (
+        DirectSyncRef(os.fsencode(_direct_ref(prefix, "main")), None, seed),
+    )
+    assert (
+        subprocess.run(
+            (
+                "git",
+                "-C",
+                str(root),
+                "show-ref",
+                "--verify",
+                "--quiet",
+                _direct_ref(prefix, "already-merged"),
+            )
+        ).returncode
+        == 1
+    )
+    assert (
+        subprocess.run(
+            (
+                b"git",
+                b"-C",
+                os.fsencode(root),
+                b"show-ref",
+                b"--verify",
+                b"--quiet",
+                b"refs/remotes/sbx/already-merged-\xff",
+            )
+        ).returncode
+        == 1
+    )
+
+    _git(guest, "checkout", "-qb", "topic")
+    (guest / "tracked").write_text("topic\n")
+    _git(guest, "commit", "-qam", "topic")
+    topic = _git(guest, "rev-parse", "HEAD")
+    _git(guest, "checkout", "-q", "main")
+    unmerged = direct_sync_guest_heads(str(root), prefix, transport)
+    assert unmerged.updated == (
+        DirectSyncRef(os.fsencode(_direct_ref(prefix, "topic")), None, topic),
+    )
+
+    _git(guest, "merge", "--ff-only", "topic")
+    merged = direct_sync_guest_heads(str(root), prefix, transport)
+
+    assert merged.updated == (
+        DirectSyncRef(os.fsencode(_direct_ref(prefix, "main")), seed, topic),
+    )
+    assert merged.removed == (
+        DirectSyncRef(os.fsencode(_direct_ref(prefix, "topic")), topic, None),
+    )
+
+
 def test_direct_fetch_does_not_access_seed_git(tmp_path):
     root = _seed_repository(tmp_path)
     state, guest = _private_state(tmp_path, root)
@@ -422,6 +502,10 @@ def test_direct_fetch_reports_non_utf8_ref_names_as_raw_bytes(tmp_path):
     seed = _git(root, "rev-parse", "HEAD")
     _state, guest = _private_state(tmp_path, root)
     raw_head = b"refs/heads/raw-\xff"
+    (guest / "tracked").write_text("unmerged raw branch\n")
+    _git(guest, "commit", "-qam", "unmerged raw branch")
+    raw_oid = _git(guest, "rev-parse", "HEAD")
+    _git(guest, "reset", "--hard", seed)
     subprocess.run(
         (
             b"git",
@@ -429,7 +513,7 @@ def test_direct_fetch_reports_non_utf8_ref_names_as_raw_bytes(tmp_path):
             os.fsencode(guest),
             b"update-ref",
             raw_head,
-            seed.encode("ascii"),
+            raw_oid.encode("ascii"),
         ),
         check=True,
         capture_output=True,
@@ -441,7 +525,7 @@ def test_direct_fetch_reports_non_utf8_ref_names_as_raw_bytes(tmp_path):
     )
 
     assert (
-        DirectSyncRef(b"refs/remotes/sbx/raw-\xff", None, seed)
+        DirectSyncRef(b"refs/remotes/sbx/raw-\xff", None, raw_oid)
         in result.updated
     )
     assert _host_snapshot(root) == host_before
@@ -481,13 +565,11 @@ def test_direct_fetch_reports_large_ref_set_within_protocol_limit(tmp_path):
     _update_refs(
         root,
         (
-            ("refs/remotes/sbx/main", seed),
-            *(
-                (f"refs/remotes/sbx/{name}", seed)
-                for name in names[:3500]
-            ),
+            (f"refs/remotes/sbx/{name}", seed)
+            for name in names[:3500]
         ),
     )
+    _git(guest, "update-ref", "-d", "refs/heads/main")
     _update_refs(
         guest,
         ((f"refs/heads/{name}", seed) for name in names),
@@ -652,7 +734,10 @@ def test_direct_fetch_ref_lock_failure_is_atomic(tmp_path):
     _state, guest = _private_state(tmp_path, root)
     prefix = RemoteTrackingPrefix("sbx")
     transport = _transport(tmp_path, guest)
-    _git(guest, "branch", "feature")
+    _git(guest, "checkout", "-qb", "feature")
+    (guest / "tracked").write_text("feature\n")
+    _git(guest, "commit", "-qam", "feature")
+    _git(guest, "checkout", "-q", "main")
     direct_sync_guest_heads(str(root), prefix, transport)
     old_feature = _git(root, "rev-parse", _direct_ref(prefix, "feature"))
     (guest / "tracked").write_text("changed\n")
