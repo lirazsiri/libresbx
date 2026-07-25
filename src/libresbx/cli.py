@@ -1107,14 +1107,18 @@ def _resolve_execution(
         if found is not None:
             agent = token if token in BUILTIN_TEMPLATE_ENTRYPOINTS else None
             if found.entrypoint is not None:
-                if found.path is None and agent is not None:
-                    permissive = {
+                permissive = (
+                    {
                         "codex": {
                             "--yolo",
                             "--dangerously-bypass-approvals-and-sandbox",
                         },
                         "claude": {"--dangerously-skip-permissions"},
                     }[agent]
+                    if agent is not None
+                    else set()
+                )
+                if permissive.intersection(found.entrypoint):
                     separator = rest.index("--") if "--" in rest else len(rest)
                     rest = [
                         argument

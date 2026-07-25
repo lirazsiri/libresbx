@@ -542,6 +542,25 @@ class TestUsage:
         assert execute.count(injected) == 1
         assert "--model test" in execute
 
+    def test_builtin_agent_overlay_does_not_duplicate_codex_yolo(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        home = tmp_path / "home"
+        xdg = tmp_path / "xdg"
+        _microsandbox(home)
+        _named_template(xdg, "codex")
+        monkeypatch.chdir(tmp_path)
+
+        assert main(
+            ["--dry-run", "codex", "--yolo", "resume"],
+            environment={"HOME": str(home), "XDG_CONFIG_HOME": str(xdg)},
+        ) == 0
+        execute = capsys.readouterr().out.split("# execute\n", 1)[1]
+
+        assert "--yolo" not in execute
+        assert execute.count("--dangerously-bypass-approvals-and-sandbox") == 1
+        assert execute.rstrip().endswith(" resume")
+
     def test_template_environment_precedence_reaches_kvm_exec(
         self, tmp_path, monkeypatch
     ):
