@@ -8,6 +8,10 @@
 
 - [Transparent KVM isolation](brainstorms/kvm-isolation-backend/VISION.md) — high-level product vision, threat model, experience contract, architectural direction, and dependent-wish roadmap.
 
+## Ready
+
+- [Codex host-mediated credentials](brainstorms/codex-oauth-boundary/DESIGN.md) — reviewed design for non-exportable API-key and OAuth use through Microsandbox's egress-secret boundary, with host-owned refresh.
+
 ## Poured
 
 - [Remove the Bubblewrap backend](wishes/remove-bubblewrap-backend/WISH.md) — SHIPPED locally as a Microsandbox/KVM-only runtime with no backend-selection surface.
