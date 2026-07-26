@@ -451,6 +451,27 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   security and docs lenses supplied the concrete gaps above. The group remains
   in progress through the final permitted fix loop.
 
+### Final execution gate — 2026-07-26T15:04:29+08:00
+
+- **Target:** `97cc28e75d79f131873a9953a47a8039d641605b`
+- **Verdict:** SHIP.
+- **Final gate:** No CRITICAL, HIGH, MEDIUM, or LOW gaps. Shortcut provenance,
+  unreaped process-group identity anchoring, direct-copy cleanup, exact
+  allowlisting, dry-run immutability, live guest/host separation, versioning,
+  documentation, and scope all satisfy the wish.
+- **Security gate:** SHIP. The prior PID/PGID race and explicit-template
+  projection path are closed. One nonblocking operational edge remains if
+  `os.waitid` itself raises despite LibreSBX installing no external child
+  reaper; it is not guest-triggerable in the supported control flow.
+- **Docs gate:** SHIP. Runtime exclusions, guest-local
+  `/home/agent/.claude.json`, conditional metadata behavior, OAuth warnings,
+  and `0.8.3` claims match both public documents.
+- **Orchestrator validation:** Full suite produced `831 passed, 11 skipped` and
+  one Codex help characterization failure. The exact failing test also fails
+  unchanged on base `9d2cfa9`, proving it is pre-existing and unrelated.
+  The opt-in Claude gate passed `3 passed in 24.45s`, with its guarded owned-
+  sandbox cleanup and state/host immutability assertions.
+
 ---
 
 ## Files to Create/Modify
