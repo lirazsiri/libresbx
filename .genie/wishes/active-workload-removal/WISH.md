@@ -591,6 +591,21 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   passed, 10 skipped`; diff check clean. Integrated Group 2 focused gate `403
   passed` on the fast-forwarded wish integration tree.
 
+### 2026-07-26 — Group 3 quality fix loops
+
+- **Initial verdict on `80f93e7`:** **FIX-FIRST** — unusable inspection shapes
+  could be mislabeled as conclusively not applicable, and selector fragments
+  named `quiet` or `verbose` collided with output-option bookkeeping.
+- **Loop 1 verdict on `f1ed234`:** **SHIP** — invalid inspection evidence now
+  remains unknown while a valid configuration with absent or empty labels
+  proves unmanaged state; only recognized output options participate in
+  duplicate/conflict tracking. The approved colored, aligned, sanitized
+  80-column renderer and typed JSON contract are unchanged.
+- **Validation:** targeted regressions `15 passed`; exact candidate focused
+  suite `476 passed`; full suite `899 passed, 10 skipped`; diff check clean.
+  Integrated Group 3 focused gate `476 passed` on the fast-forwarded wish
+  integration tree.
+
 ---
 
 ## Files to Create/Modify
