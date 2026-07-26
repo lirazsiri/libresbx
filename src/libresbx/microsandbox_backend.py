@@ -995,7 +995,7 @@ def execute_provider_command(
         if selector == "/":
             raise _failure(
                 "sync does not accept '/' because it requires exactly one sandbox; "
-                "run 'sbx ls', then retry with an exact name or launch directory"
+                "run 'sbx ls /', then retry with an exact name"
             )
         if safe_sync_provider:
             run = _safe_sync_provider_run(run)
@@ -1024,7 +1024,7 @@ def execute_provider_command(
         names = list(dict.fromkeys(names))
         if selector is not None and not names:
             guidance = (
-                "; run 'sbx ls', then retry with an exact name or launch directory"
+                "; run 'sbx ls /', then retry with an exact name"
                 if command == "sync"
                 else ""
             )
@@ -1049,7 +1049,7 @@ def execute_provider_command(
                 else:
                     raise _failure(
                         f"Selector {selector!r} matches {len(names)} sandboxes; "
-                        "use an exact name from 'sbx ls'"
+                        "run 'sbx ls /', then retry with an exact name"
                     )
             selected_names = tuple(names)
             operation = (*debug_prefix, *operation[len(debug_prefix) :], *names)

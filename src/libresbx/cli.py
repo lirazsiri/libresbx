@@ -875,7 +875,8 @@ def _report_explicit_sync(
         lines.append(
             "Guest branch publication to sandbox-owned host "
             f"{host_destination} failed "
-            f"({_sync_category(outcome.outbound_failure_category)})."
+            f"({_sync_category(outcome.outbound_failure_category)}); retry is "
+            "safe and converges the owned namespaces."
         )
 
     if outcome.inbound is SyncDirectionState.COMPLETED:

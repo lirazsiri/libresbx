@@ -204,6 +204,8 @@ host/<branch> in the guest, when wanted.
 The phases are not atomic. A partial result is retained, and retrying is safe
 and converges both owned namespaces. A stopped sandbox is temporarily started;
 if restoration cannot be confirmed, it may remain running.
+
+If sandbox discovery fails, run `sbx ls /`, then retry with an exact name.
 """,
     "stop": """Usage: sbx stop [SELECTOR]
 
@@ -575,8 +577,8 @@ def _parse_sync(operands: tuple[str, ...]) -> ProviderRequest:
         raise _unsupported_option("sync", flag, "sbx sync SELECTOR")
     if not operands:
         raise CompatibilityError(
-            "sync requires a SELECTOR; run 'sbx ls', then retry with an exact "
-            "sandbox name or launch directory"
+            "sync requires a SELECTOR; run 'sbx ls /', then retry with an exact "
+            "sandbox name"
         )
     if len(operands) != 1:
         raise CompatibilityError("sync requires exactly one SELECTOR")
@@ -586,7 +588,7 @@ def _parse_sync(operands: tuple[str, ...]) -> ProviderRequest:
     if selector == "/":
         raise CompatibilityError(
             "sync does not accept '/' because it requires exactly one sandbox; "
-            "run 'sbx ls', then retry with an exact name or launch directory"
+            "run 'sbx ls /', then retry with an exact name"
         )
     return ProviderRequest(("sync",), selector=selector)
 

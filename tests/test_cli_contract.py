@@ -319,11 +319,8 @@ def test_explicit_sync_rejects_missing_and_ambiguous_selectors_before_inspect(
 
     error = capsys.readouterr().err
     assert message in error
-    if names:
-        assert "use an exact name from 'sbx ls'" in error
-    else:
-        assert "run 'sbx ls'" in error
-        assert "exact name or launch directory" in error
+    assert "run 'sbx ls /'" in error
+    assert "retry with an exact name" in error
     assert "hostile raw selector diagnostic" not in error
     assert all(call[1] != "sync" for call in calls)
 
@@ -347,8 +344,8 @@ def test_explicit_sync_rejects_root_selector_without_provider_activity(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "does not accept '/'" in captured.err
-    assert "run 'sbx ls'" in captured.err
-    assert "exact name or launch directory" in captured.err
+    assert "run 'sbx ls /'" in captured.err
+    assert "retry with an exact name" in captured.err
     assert calls == []
 
 
@@ -358,8 +355,8 @@ def test_explicit_sync_missing_selector_gives_bounded_retry_guidance(capsys):
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "sync requires a SELECTOR" in captured.err
-    assert "run 'sbx ls'" in captured.err
-    assert "exact sandbox name or launch directory" in captured.err
+    assert "run 'sbx ls /'" in captured.err
+    assert "retry with an exact sandbox name" in captured.err
     assert len(captured.err.splitlines()) == 1
 
 
@@ -380,6 +377,7 @@ def test_explicit_sync_help_routes_through_real_main(capsys, argv):
         "not atomic",
         "retrying is safe",
         "may remain running",
+        "run `sbx ls /`, then retry with an exact name",
     ):
         assert fact in normalized
 
@@ -501,8 +499,8 @@ def test_explicit_sync_directory_selector_requires_exactly_one_match(
 
     error = capsys.readouterr().err
     assert message in error
-    if match_count > 1:
-        assert "use an exact name from 'sbx ls'" in error
+    assert "run 'sbx ls /'" in error
+    assert "retry with an exact name" in error
 
 
 @pytest.mark.parametrize(
@@ -569,15 +567,15 @@ def test_explicit_sync_directory_selector_requires_exactly_one_match(
         ),
         (
             MicrosandboxSyncOutcome(
-                outbound=SyncDirectionState.MAY_BE_PARTIAL,
+                outbound=SyncDirectionState.FAILED,
                 inbound=SyncDirectionState.SKIPPED,
                 runtime=SyncRuntimeState.UNCERTAIN,
-                outbound_failure_category="ref-transaction",
+                outbound_failure_category="transport",
             ),
             "err",
             (
-                "may be partial",
-                "retry is safe and converges",
+                "failed (transport)",
+                "retry is safe and converges the owned namespaces",
                 "was skipped",
                 "runtime state is uncertain",
             ),
@@ -652,6 +650,7 @@ def test_explicit_sync_suppresses_raw_outbound_failure_diagnostics(
     error = capsys.readouterr().err
     assert "failed (host operation)" in error
     assert "guest host/* was skipped" in error
+    assert "retry is safe and converges the owned namespaces" in error
     assert "raw hostile" not in error
     assert all(call[1] != "sync" for call in calls)
 
