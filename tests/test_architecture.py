@@ -10,6 +10,7 @@ PLANNED_MODULES = {
     "errors",
     "models",
     "host_agents",
+    "codex_credentials",
     "environment_templates",
     "config",
     "git_return",
@@ -23,13 +24,16 @@ LEGAL_IMPORTS = {
     "models": set(),
     # Optional host-agent discovery is isolated behind injected host seams.
     "host_agents": set(),
+    # Host Codex OAuth handling is isolated behind injected host seams.
+    "codex_credentials": set(),
     # Flat template resolution is an independently usable planning boundary.
-    "environment_templates": {"errors"},
+    "environment_templates": {"codex_credentials", "errors"},
     "config": {"errors"},
     # Git return owns discovery/state policy and has no runtime-adapter dependency.
     "git_return": set(),
     # The optional microVM adapter consumes resolved templates as immutable plans.
     "microsandbox_backend": {
+        "codex_credentials",
         "environment_templates",
         "errors",
         "git_return",
@@ -73,6 +77,11 @@ NORMALIZATION_OWNERS = frozenset(
             "environment_templates",
             "_resolve_builtin_memory",
             "os.path.realpath",
+        ),
+        (
+            "environment_templates",
+            "codex_oauth_facade_template",
+            "posixpath.normpath",
         ),
         (
             "microsandbox_backend",
@@ -450,7 +459,7 @@ def test_environment_template_resolution_is_an_activated_isolated_boundary():
     calls = {qualified for _scope, qualified, _node in uses.calls}
     references = {qualified for _scope, qualified, _node in uses.references}
 
-    assert imports == {"errors"}
+    assert imports == {"codex_credentials", "errors"}
     assert {
         "hashlib.sha256",
         "os.lstat",
