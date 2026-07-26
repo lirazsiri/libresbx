@@ -152,6 +152,43 @@ sbx claude                = sbx run claude
 `codex` and `claude` are built-in template names, not additional top-level
 commands.
 
+## Host clipboard paste
+
+On a local Linux desktop, LibreSBX can turn Ctrl+V into guest-readable image or
+copied-file paths for a managed Codex or Claude session. The bridge activates
+only when all four resolved-plan conditions are true: the agent is exactly
+`codex` or `claude`; terminal mode is enabled; the command is nonempty; and the
+basename of its first word is exactly the selected agent. A command override
+such as `sbx --template codex /bin/bash` or the corresponding Claude override
+therefore does not activate it.
+
+Install `wl-paste` from `wl-clipboard` for Wayland, or `xclip` for X11.
+LibreSBX supports copied local files and directories advertised as
+`text/uri-list` or `x-special/gnome-copied-files`, and clipboard images
+advertised as `image/png`. Each literal Ctrl+V outside an ordinary bracketed
+text paste starts one discovery-and-fetch transaction. There is no polling,
+no fan-out, and no watcher, clipboard history, or background daemon.
+
+For that one key-triggered transaction, LibreSBX uses `msb copy` sequentially
+and only for the active named sandbox, then inserts one generated safe
+`/tmp/libresbx-paste-...` path per successful item. Original host paths are not
+inserted. Successful guest files remain until that sandbox's `/tmp` is cleared
+by its normal lifetime; temporary host PNG staging is removed after the copy
+attempt. No display, Wayland, or X11 socket is exposed to the guest.
+
+Partial file-list failures insert every successful sibling path in clipboard
+order. If no copy succeeds—including an empty or unsupported clipboard, a
+missing reader, a malformed list, or a read/staging/copy failure—LibreSBX
+silently forwards the original Ctrl+V so the agent's native behavior remains
+available. Provider output and clipboard bytes never become prompt input.
+
+Child stdout and stderr remain connected directly to the host terminal; only
+stdin passes through the input-only PTY shim, so rapidly updating TUI output
+does not take an extra relay hop. Ordinary bracketed text paste,
+redirected/noninteractive input, non-agent and generic commands, command
+overrides, `sbx exec`, and `sbx cp` remain unchanged. Host clipboard transfer
+is not supported on macOS, Windows, or remote hosts.
+
 ## Sandbox reuse
 
 LibreSBX reconnects to a persistent sandbox for the launch directory instead

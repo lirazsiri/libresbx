@@ -46,6 +46,7 @@ from libresbx.host_agents import (
     HostAgentVersion,
     VERSION_OUTPUT_LIMIT,
 )
+from libresbx.host_paste import HostPasteDependencies, HostPasteResult
 from libresbx.microsandbox_backend import (
     _InventoryRecord,
     _inventory_display_status,
@@ -3603,6 +3604,53 @@ def test_host_paste_pty_has_exact_four_part_workload_guard(
             if argv == plan.exec_argv("/usr/bin/msb")
         )
         assert workload == {"env": {"TERM": "xterm"}, "check": False}
+
+
+def test_host_paste_pty_uses_the_configured_clipboard_dependency_seam(
+    tmp_path, monkeypatch
+):
+    plan = _plan(
+        tmp_path,
+        command=("codex",),
+        agent="codex",
+        tty=True,
+        host_environment={},
+    )
+    paste_dependencies = HostPasteDependencies(which=lambda _command: None)
+    observed = []
+
+    def fake_host_paste(sandbox_name, *, msb_executable, dependencies):
+        observed.append((sandbox_name, msb_executable, dependencies))
+        return HostPasteResult((), True)
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        stdout = "[]" if argv[1] == "list" else ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    def pty_run(_argv, **kwargs):
+        result = kwargs["paste"]()
+        assert result == HostPasteResult((), True)
+        return 0
+
+    monkeypatch.setattr(
+        "libresbx.microsandbox_backend.host_paste", fake_host_paste
+    )
+    outcome = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(
+            run=run,
+            pty_run=pty_run,
+            host_paste=paste_dependencies,
+        ),
+    ).execute()
+
+    assert outcome.exit_code == 0
+    assert observed == [
+        (plan.sandbox_name, "/usr/bin/msb", paste_dependencies)
+    ]
 
 
 def test_provider_copy_never_uses_managed_host_paste_pty():

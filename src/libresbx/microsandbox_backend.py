@@ -61,7 +61,13 @@ from .host_agents import (
     _run_with_bounded_output,
     fallback_compatibility,
 )
-from .host_paste import PasteTransaction, PtyRunner, host_paste, run_input_pty
+from .host_paste import (
+    HostPasteDependencies,
+    PasteTransaction,
+    PtyRunner,
+    host_paste,
+    run_input_pty,
+)
 from .models import CommandOutcome, ProjectionMode
 
 
@@ -1175,6 +1181,7 @@ class MicrosandboxDependencies:
     bounded_run: Callable[..., subprocess.CompletedProcess[bytes]] | None = None
     codex_credentials: CodexCredentialDependencies | None = None
     pty_run: PtyRunner | None = None
+    host_paste: HostPasteDependencies | None = None
 
 
 def _uses_host_paste_pty(plan: MicrosandboxPlan) -> bool:
@@ -2961,6 +2968,9 @@ class MicrosandboxSession:
             if dependencies is not None and dependencies.pty_run is not None
             else run_input_pty
         )
+        self._host_paste_dependencies = (
+            dependencies.host_paste if dependencies is not None else None
+        )
         self._progress = progress
         self._progress_interval = progress_interval
         self._verbose = verbose
@@ -3098,6 +3108,7 @@ class MicrosandboxSession:
             transaction: PasteTransaction = lambda: host_paste(
                 self.plan.sandbox_name,
                 msb_executable=self.executable,
+                dependencies=self._host_paste_dependencies,
             )
             try:
                 returncode = self._pty_run(

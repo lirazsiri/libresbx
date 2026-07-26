@@ -113,6 +113,58 @@ def test_claude_account_snapshot_boundary_is_precise_on_public_surfaces():
             assert phrase.casefold() in document.casefold(), phrase
 
 
+def test_host_clipboard_paste_contract_is_documented_on_both_public_surfaces():
+    root = Path(__file__).parents[1]
+    raw_readme = (root / "README.md").read_text()
+    raw_manual = (root / "sbx.1").read_text()
+    readme = " ".join(raw_readme.split())
+    manual = " ".join(raw_manual.replace("\\-", "-").split())
+
+    shared_contract = (
+        "all four resolved-plan conditions are true",
+        "terminal mode is enabled",
+        "the command is nonempty",
+        "basename of its first word is exactly the selected agent",
+        "wl-paste",
+        "wl-clipboard",
+        "xclip",
+        "text/uri-list",
+        "x-special/gnome-copied-files",
+        "image/png",
+        "one key-triggered transaction",
+        "no polling",
+        "no fan-out",
+        "only for the active named sandbox",
+        "libresbx-paste-",
+        "normal lifetime",
+        "Partial file-list failures",
+        "silently forwards the original Ctrl+V",
+        "stdout and stderr remain connected directly",
+        "input-only PTY shim",
+        "ordinary bracketed text paste",
+        "redirected",
+        "noninteractive",
+        "non-agent and generic commands",
+        "command overrides",
+        "sbx exec",
+        "sbx cp",
+        "macOS",
+        "Windows",
+        "remote hosts",
+    )
+    for document in (readme, manual):
+        for phrase in shared_contract:
+            assert phrase.casefold() in document.casefold(), phrase
+
+    for agent in ("`codex`", "`claude`"):
+        assert agent in raw_readme
+    assert ".B codex\nor\n.BR claude" in raw_manual
+    for document in (readme, manual):
+        assert "display" in document.casefold()
+        assert "temporary host PNG staging is removed" in document
+        assert "Provider output and clipboard bytes never become prompt input" in document
+
+
 def test_man_page_renders_user_configuration_template_format_and_examples():
     renderer = shutil.which("groff")
     if renderer is None:
