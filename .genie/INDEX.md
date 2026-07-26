@@ -10,15 +10,14 @@ _None._
 
 ## Ready
 
-- [Codex host-mediated credentials](brainstorms/codex-oauth-boundary/DESIGN.md)
-  — reviewed design for non-exportable API-key and OAuth use through
-  Microsandbox's egress boundary. Its
-  [execution wish](wishes/codex-oauth-boundary/WISH.md) is `BLOCKED` pending a
-  released upstream field/route/rotation policy contract.
+_None._
 
 ## Poured
 
-_None._
+- [Codex host-mediated credentials](wishes/codex-oauth-boundary/WISH.md)
+  — approved plan for host-owned refresh authority and destination-bound
+  API-key/OAuth use through exact MSB 0.6.6. Header/path enforcement at allowed
+  OpenAI authorities is explicitly deferred.
 
 ## Archived
 
