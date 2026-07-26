@@ -204,9 +204,13 @@ Use the printed prefix in place of `sbx` when LibreSBX selected a variant.
 Force-updated guest branches move the corresponding remote-tracking refs.
 Deleted guest branches remove them, as do guest branches once merged into
 guest `main`. Successful sandbox removal leaves the last returned refs
-available for review. If synchronization fails, LibreSBX refuses to stop or
-remove the sandbox so the work is not silently discarded; a failed runtime
-removal likewise retains its isolated state and returned refs.
+available for review. Before removal, LibreSBX also refuses an isolated Git
+worktree with staged, unstaged, or untracked changes. Commit wanted work to a
+branch first, or use `sbx rm --force SELECTOR` to discard it explicitly. Ignored
+files do not affect this Git cleanliness check. If synchronization or the
+cleanliness check fails, LibreSBX refuses to stop or remove the sandbox so the
+work is not silently discarded; a failed runtime removal likewise retains its
+isolated state and returned refs.
 
 The snapshot does not automatically pick up later host changes. To refresh it,
 let the managed lifecycle return any guest work, then remove the sandbox and
@@ -499,7 +503,7 @@ requiring Docker:
 | `sbx ls [SELECTOR]` | List sandboxes for the current directory by default |
 | `sbx exec ...` | Execute a command in a sandbox |
 | `sbx stop [SELECTOR]` | Stop sandboxes for the current directory by default |
-| `sbx rm [--force] SELECTOR` | Remove selected sandboxes |
+| `sbx rm [--force] SELECTOR` | Remove selected sandboxes; `--force` permits multiple matches or dirty isolated Git worktrees |
 | `sbx cp ...` | Copy between the host and a sandbox |
 | `sbx version` | Show version information |
 | `sbx diagnose` (alias: `sbx doctor`) | Check local prerequisites |
@@ -522,7 +526,8 @@ directory. A directory selects sandboxes launched from that directory; `.`
 means the current directory, and `/` selects sandboxes from all directories.
 `ls` and `stop` default to `.`. Because removal is destructive, `rm` always
 requires an explicit selector and rejects multiple matches unless `--force` is
-supplied.
+supplied. It also rejects staged, unstaged, or untracked changes in an isolated
+Git worktree unless `--force` explicitly permits discarding them.
 
 For `run`, write a relative workspace as `./project`, not `project`. Arguments
 after `--` are passed unchanged. Run `sbx help COMMAND` for each command's

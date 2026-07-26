@@ -24,6 +24,7 @@ from libresbx.git_return import (
     GitWorkspaceError,
     GitSyncFailure,
     GitSeedMode,
+    GuestStatusDependencies,
     GuestGitTransport,
     MaskKind,
     RemoteTrackingPrefix,
@@ -38,6 +39,7 @@ from libresbx.git_return import (
     discover_remote_tracking_prefixes,
     discard_generation,
     discover_repository,
+    guest_worktree_is_clean,
     initialize_state_layout,
     load_generation,
     load_runtime_generation,
@@ -75,6 +77,64 @@ def _repository(tmp_path):
     _git(root, "add", "tracked")
     _git(root, "commit", "-qm", "seed")
     return root
+
+
+@pytest.mark.parametrize(
+    ("status", "clean"),
+    (
+        (b"", True),
+        (b" M tracked\0", False),
+        (b"M  staged\0", False),
+        (b"?? untracked\0", False),
+    ),
+)
+def test_guest_worktree_cleanliness_uses_porcelain_status(status, clean):
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        return subprocess.CompletedProcess(argv, 0, status, b"")
+
+    transport = GuestGitTransport(
+        "/usr/bin/msb",
+        "box",
+        "/workspace/project",
+        home="/host/home",
+        msb_home="/host/msb",
+    )
+
+    assert guest_worktree_is_clean(
+        transport,
+        dependencies=GuestStatusDependencies(run),
+    ) is clean
+    argv, kwargs = calls[0]
+    assert argv[:5] == (
+        "/usr/bin/msb",
+        "exec",
+        "--no-tty",
+        "--quiet",
+        "box",
+    )
+    assert argv[-5:] == (
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--ignore-submodules=none",
+    )
+    assert kwargs["env"]["MSB_HOME"] == "/host/msb"
+    assert kwargs["text"] is False
+
+
+def test_guest_worktree_cleanliness_fails_closed_on_status_error():
+    def run(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 1, b"", b"hostile guest diagnostic")
+
+    with pytest.raises(GitSyncFailure, match=r"failed \(transport\)"):
+        guest_worktree_is_clean(
+            GuestGitTransport("/usr/bin/msb", "box", "/workspace"),
+            dependencies=GuestStatusDependencies(run),
+        )
 
 
 def test_remote_tracking_prefix_common_case_uses_sbx(tmp_path):

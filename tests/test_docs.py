@@ -213,6 +213,7 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
     )
     assert "Returned host remote-tracking refs remain available" in rm_help
     assert "Allow removal when SELECTOR matches more than one sandbox" in rm_help
+    assert "discard uncommitted guest changes" in rm_help
     assert "Check local sandbox prerequisites" in diagnose_help
     assert "This command is read-only" in diagnose_help
 
@@ -221,6 +222,7 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
         "Arguments after `--` are passed unchanged",
         "sbx exec -it",
         "sbx rm --force",
+        "staged, unstaged, or untracked changes",
         "sbx cp ./report.txt",
         "Run `sbx help COMMAND`",
         "not full Docker compatibility",
@@ -236,6 +238,7 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
         "bare environment name copied from the host",
         "short flags may be combined",
         "allows a selector with multiple matches and may appear before or after",
+        "permits discarding uncommitted isolated Git changes",
         "exactly one endpoint must be inside a sandbox",
     ):
         assert phrase.casefold() in manual.casefold(), phrase

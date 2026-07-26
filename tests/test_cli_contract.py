@@ -625,6 +625,105 @@ def test_failed_pre_rm_sync_preserves_sandbox_without_invoking_rm(
 
 
 @pytest.mark.parametrize("status", ["Running", "Stopped"])
+def test_managed_rm_refuses_dirty_isolated_worktree_without_force(
+    tmp_path, monkeypatch, capsys, status
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    state, document, _prefix = _isolated_runtime(tmp_path, status=status)
+    calls = []
+    sync_calls = []
+    discarded = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
+        if argv[1] == "inspect":
+            stdout = json.dumps(document)
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
+    monkeypatch.setattr(
+        "libresbx.cli.guest_worktree_is_clean",
+        lambda *a, **k: False,
+    )
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation",
+        lambda *a, **k: sync_calls.append((a, k)),
+    )
+    monkeypatch.setattr(
+        "libresbx.cli.discard_generation",
+        lambda *args: discarded.append(args),
+    )
+
+    assert main(
+        ["rm", "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    ) == 1
+
+    assert not any(call[1] == "rm" for call in calls)
+    assert sync_calls == []
+    assert discarded == []
+    if status == "Stopped":
+        assert calls[-2:] == [
+            (str(binary), "start", "--quiet", "box"),
+            (str(binary), "stop", "box"),
+        ]
+    error = capsys.readouterr().err
+    assert (
+        "Sandbox 'box' has uncommitted Git changes; commit them to a branch "
+        "or retry removal with --force."
+    ) in error
+    assert "Managed rm failed before the requested operation was attempted." in error
+
+
+def test_managed_rm_force_skips_dirty_check_but_still_synchronizes(
+    tmp_path, monkeypatch
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    state, document, _prefix = _isolated_runtime(tmp_path)
+    calls = []
+    discarded = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
+        if argv[1] == "inspect":
+            stdout = json.dumps(document)
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
+    monkeypatch.setattr(
+        "libresbx.cli.guest_worktree_is_clean",
+        lambda *a, **k: pytest.fail("forced removal checked worktree cleanliness"),
+    )
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation",
+        lambda *a, **k: _unchanged_sync(),
+    )
+    monkeypatch.setattr(
+        "libresbx.cli.discard_generation",
+        lambda *args: discarded.append(args),
+    )
+
+    assert main(
+        ["rm", "--force", "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    ) == 0
+
+    assert calls[-2:] == [
+        (str(binary), "stop", "box"),
+        (str(binary), "rm", "--force", "box"),
+    ]
+    assert discarded
+
+
+@pytest.mark.parametrize("status", ["Running", "Stopped"])
 @pytest.mark.parametrize("failure_mode", ["exit", "spawn"])
 def test_failed_provider_rm_preserves_state_and_restores_original_status(
     tmp_path, monkeypatch, capsys, status, failure_mode

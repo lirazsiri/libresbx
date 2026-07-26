@@ -868,6 +868,7 @@ class MicrosandboxLifecycleHooks:
     """Opaque isolated-workspace callbacks at provider lifecycle boundaries."""
 
     load_isolated: Callable[[str, Mapping[str, object]], object | None]
+    worktree_is_clean: Callable[[object], bool]
     synchronize: Callable[[object], object]
     report_sync: Callable[[str, object], None]
     report_stale_snapshot: Callable[[str, object], None]
@@ -890,13 +891,17 @@ class _LifecyclePreparationFailure(InfrastructureFailure):
         *,
         runtime_restored: bool,
     ) -> None:
-        safe_message = _safe_git_sync_message(primary)
+        safe_message = _safe_lifecycle_message(primary)
         super().__init__(
             safe_message or "Git synchronization failed.",
             stream=OutputStream.STDERR,
         )
         self.primary = primary
         self.runtime_restored = runtime_restored
+
+
+class _DirtyWorktreeFailure(InfrastructureFailure):
+    """A fixed host-rendered refusal to discard uncommitted guest work."""
 
 
 def execute_provider_command(
@@ -978,6 +983,7 @@ def execute_provider_command(
             executable=executable,
             environment=runtime_environment,
             hooks=lifecycle_hooks,
+            force=selector_force,
         )
     if lifecycle_hooks is not None and command == "exec":
         assert inspect_target is not None
@@ -1037,6 +1043,7 @@ def _execute_lifecycle_operation(
     executable: str,
     environment: Mapping[str, str],
     hooks: MicrosandboxLifecycleHooks,
+    force: bool,
 ) -> CommandOutcome:
     if not names:
         raise _failure(f"{command} requires at least one resolved sandbox")
@@ -1054,6 +1061,7 @@ def _execute_lifecycle_operation(
                 executable=executable,
                 environment=environment,
                 hooks=hooks,
+                require_clean=command == "rm" and not force,
             )
         except _LifecyclePreparationFailure as error:
             raise _pre_lifecycle_failure(command, error) from error
@@ -1204,6 +1212,7 @@ def _synchronize_lifecycle_target(
     executable: str,
     environment: Mapping[str, str],
     hooks: MicrosandboxLifecycleHooks,
+    require_clean: bool = False,
 ) -> object:
     status = inspected.status
     temporarily_started = status == "Stopped"
@@ -1224,6 +1233,11 @@ def _synchronize_lifecycle_target(
             f"Microsandbox {inspected.name!r} is {status!r}, not synchronizable"
         )
     try:
+        if require_clean and not hooks.worktree_is_clean(isolated):
+            raise _DirtyWorktreeFailure(
+                f"Sandbox {inspected.name!r} has uncommitted Git changes; "
+                "commit them to a branch or retry removal with --force."
+            )
         result = hooks.synchronize(isolated)
         hooks.report_sync(inspected.name, result)
     except InfrastructureFailure as primary:
@@ -1266,12 +1280,20 @@ def _safe_git_sync_message(
     return failure.message if failure.message in allowed else None
 
 
+def _safe_lifecycle_message(
+    failure: InfrastructureFailure | None,
+) -> str | None:
+    if isinstance(failure, _DirtyWorktreeFailure):
+        return failure.message
+    return _safe_git_sync_message(failure)
+
+
 def _pre_lifecycle_failure(
     command: str,
     failure: _LifecyclePreparationFailure,
 ) -> InfrastructureFailure:
     context = []
-    safe_message = _safe_git_sync_message(failure.primary)
+    safe_message = _safe_lifecycle_message(failure.primary)
     if safe_message is not None:
         context.append(safe_message)
     if failure.runtime_restored:

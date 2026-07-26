@@ -610,6 +610,11 @@ class SyncDependencies:
 
 
 @dataclass(frozen=True)
+class GuestStatusDependencies:
+    run: Callable[..., subprocess.CompletedProcess[bytes]] = subprocess.run
+
+
+@dataclass(frozen=True)
 class _ProcessGroupIdentity:
     process_group: int
     session: int
@@ -928,6 +933,81 @@ def synchronize_generation(
             limits=active_limits,
             dependencies=deps,
         )
+
+
+def guest_worktree_is_clean(
+    transport: GuestGitTransport,
+    *,
+    limits: SyncLimits | None = None,
+    dependencies: GuestStatusDependencies | None = None,
+) -> bool:
+    """Return whether tracked and untracked guest work is fully committed."""
+
+    active_limits = limits or SyncLimits()
+    active_limits.validate()
+    transport.validate()
+    deps = dependencies or GuestStatusDependencies()
+    command = (
+        transport.msb_executable,
+        "exec",
+        "--no-tty",
+        "--quiet",
+        transport.sandbox_name,
+        "--",
+        "/usr/bin/git",
+        "-c",
+        "core.fsmonitor=false",
+        "-C",
+        transport.guest_root,
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--ignore-submodules=none",
+    )
+    environment = _sanitized_git_environment(transport)
+    operation = "inspect guest worktree"
+    try:
+        if deps.run is subprocess.run:
+            completed = _run_bounded_command_bytes(
+                command,
+                environment,
+                stdout_limit=1,
+                stderr_limit=active_limits.stderr_bytes,
+                limits=active_limits,
+                operation=operation,
+            )
+        else:
+            completed = deps.run(
+                command,
+                env=environment,
+                check=False,
+                capture_output=True,
+                text=False,
+                timeout=active_limits.wall_seconds,
+            )
+    except _GitResourceLimitError as error:
+        if str(error) == f"{operation} exceeded its stdout byte limit":
+            return False
+        raise GitSyncFailure("resource-limit") from error
+    except subprocess.TimeoutExpired as error:
+        raise GitSyncFailure("resource-limit") from error
+    except OSError as error:
+        category = (
+            "resource-limit" if _resource_exhaustion(error) else "host-operation"
+        )
+        raise GitSyncFailure(category) from error
+    except (ValueError, GitWorkspaceError, subprocess.SubprocessError) as error:
+        raise GitSyncFailure("host-operation") from error
+    stdout = completed.stdout or b""
+    stderr = completed.stderr or b""
+    if len(stdout) > 1:
+        return False
+    if len(stderr) > active_limits.stderr_bytes:
+        raise GitSyncFailure("resource-limit")
+    if completed.returncode != 0:
+        raise GitSyncFailure("transport")
+    return not stdout
 
 
 @contextmanager

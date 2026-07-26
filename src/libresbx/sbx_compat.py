@@ -173,10 +173,13 @@ sandbox name fragment; use / to select all sandboxes.
 
 Synchronize managed isolated Git branches, then remove sandboxes selected by
 name or launch directory. Returned host remote-tracking refs remain available.
-An ambiguous selector requires --force.
+Removal refuses isolated Git worktrees with staged, unstaged, or untracked
+changes. An ambiguous selector or intentional dirty-worktree removal requires
+--force.
 
 Options:
-  -f, --force     Allow removal when SELECTOR matches more than one sandbox
+  -f, --force     Allow removal when SELECTOR matches more than one sandbox or
+                  discard uncommitted guest changes
 """,
     "cp": """Usage: sbx cp LOCAL NAME:/absolute/path
        sbx cp NAME:/absolute/path LOCAL

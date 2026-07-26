@@ -1,4 +1,4 @@
-.TH LIBRESBX 1 "2026-07-25" "LibreSBX 0.8.2" "User Commands"
+.TH LIBRESBX 1 "2026-07-26" "LibreSBX 0.9.0" "User Commands"
 .SH NAME
 libresbx, sbx \- run coding agents and commands in isolated sandboxes
 .SH SYNOPSIS
@@ -61,7 +61,8 @@ Stop one or more sandboxes.
 .B rm
 Remove one or more sandboxes. The
 .BR \-f / \--force
-flag permits a selector that matches more than one sandbox.
+flag permits a selector that matches more than one sandbox and explicitly
+discards uncommitted changes in an isolated Git worktree.
 .TP
 .B cp
 Copy files or directories between the host and a sandbox. Exactly one endpoint
@@ -171,6 +172,9 @@ selects sandboxes from all directories. List and stop default to the current
 directory. Removal always requires an explicit selector and rejects a selector
 with multiple matches unless
 .B \--force
+is supplied. Removal also refuses staged, unstaged, or untracked isolated Git
+changes unless
+.B \--force
 is supplied.
 .PP
 For
@@ -213,7 +217,7 @@ For
 .BR rm ,
 .BR \-f / \--force
 allows a selector with multiple matches and may appear before or after the
-selector. For
+selector. It also permits discarding uncommitted isolated Git changes. For
 .BR cp ,
 exactly one endpoint must be inside a sandbox and its path must be absolute.
 .SH SANDBOX REUSE
@@ -684,9 +688,14 @@ merged into guest
 .B main
 are omitted, and previously returned refs are removed when their branches
 become merged. Successful sandbox removal leaves the last returned refs
-available for review. If synchronization fails, LibreSBX refuses to stop or
-remove the sandbox so work is not silently discarded. A failed runtime removal
-likewise retains the isolated state and returned refs.
+available for review. Before removal, LibreSBX also refuses an isolated Git
+worktree with staged, unstaged, or untracked changes. Commit wanted work to a
+branch first, or use
+.B sbx rm --force SELECTOR
+to discard it explicitly. Ignored files do not affect this Git cleanliness
+check. If synchronization or the cleanliness check fails, LibreSBX refuses to
+stop or remove the sandbox so work is not silently discarded. A failed runtime
+removal likewise retains its isolated state and returned refs.
 .PP
 The snapshot does not automatically receive later host changes. To refresh it:
 .PP

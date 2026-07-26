@@ -39,6 +39,7 @@ from .git_return import (
     create_generation,
     discard_generation,
     encode_direct_sync_ref,
+    guest_worktree_is_clean,
     initialize_state_layout,
     load_generation,
     load_runtime_generation,
@@ -705,6 +706,20 @@ def _synchronize_isolated(isolated: _IsolatedLifecycle) -> DirectSyncResult:
         ) from error
 
 
+def _isolated_worktree_is_clean(isolated: _IsolatedLifecycle) -> bool:
+    try:
+        return guest_worktree_is_clean(isolated.transport)
+    except GitSyncFailure as error:
+        raise InfrastructureFailure(
+            str(error), stream=OutputStream.STDERR
+        ) from error
+    except (OSError, ValueError, GitWorkspaceError) as error:
+        raise InfrastructureFailure(
+            "Git synchronization failed (host operation).",
+            stream=OutputStream.STDERR,
+        ) from error
+
+
 def _report_sync(
     sandbox_name: str,
     isolated: _IsolatedLifecycle,
@@ -807,6 +822,10 @@ def _provider_lifecycle_hooks(
         assert isinstance(isolated, _IsolatedLifecycle)
         return _synchronize_isolated(isolated)
 
+    def worktree_is_clean(isolated: object) -> bool:
+        assert isinstance(isolated, _IsolatedLifecycle)
+        return _isolated_worktree_is_clean(isolated)
+
     def report(sandbox_name: str, value: object) -> None:
         isolated = last_isolated[sandbox_name]
         assert isinstance(value, DirectSyncResult)
@@ -839,6 +858,7 @@ def _provider_lifecycle_hooks(
 
     return MicrosandboxLifecycleHooks(
         load_isolated=tracked_load,
+        worktree_is_clean=worktree_is_clean,
         synchronize=synchronize,
         report_sync=report,
         report_stale_snapshot=report_stale,
