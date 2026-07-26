@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | APPROVED |
+| **Status** | IN_PROGRESS |
 | **Slug** | `live-host-git-sync` |
 | **Date** | 2026-07-26 |
 | **Author** | Codex + user |
