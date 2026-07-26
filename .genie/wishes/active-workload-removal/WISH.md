@@ -50,13 +50,14 @@ synchronization, removal ordering, and diagnostics for the interrupted client.
 | # | Decision | Rationale |
 |---|----------|-----------|
 | 1 | Use two advisory `flock` files per validated sandbox name in LibreSBX's existing private host state: an admission gate and a workload lease. | The host is trusted, all participating actors are LibreSBX processes, and off-the-shelf kernel locks give crash-safe release. The short admission lock closes the workload check-to-remove race without owner metadata, a daemon, or persistent recovery state. |
-| 2 | A workload briefly holds the admission gate shared while acquiring the workload lease shared, then releases the gate and retains the workload lease through all sandbox-touching cleanup. A remover acquires every selected admission gate exclusive in sorted name order and holds them through the complete operation. | Once the remover owns the gates, no new workload can enter while leases are checked, waited on, synchronized, or removed. Existing concurrent workloads remain supported by shared workload leases. |
+| 2 | Each workload briefly holds the admission gate shared while acquiring the workload lease shared, then releases the gate and retains its own workload-lease descriptor through all sandbox-touching cleanup. A remover acquires every selected admission gate exclusive in sorted name order and holds them through the complete operation. | Multiple simultaneous workloads on one sandbox remain supported as independent shared holders. Once the remover owns the gates, no new holder can enter while existing holders are checked, waited on, synchronized, or removed. |
 | 3 | Unforced removal acquires all admission gates, tries every workload lease exclusive without blocking, and aborts before synchronization or provider mutation if any lease is busy. | The remover can release any exclusive workload leases already obtained and all gates with no target mutation, so a busy later target cannot produce partial lifecycle effects. |
 | 4 | Forced removal acquires all admission gates, probes every workload lease non-blockingly, inspects every busy target, and stops every busy target reported `Running` before blocking on any busy lease. It then waits for and acquires all workload leases in sorted name order. | Stopping all active provider executions first lets their host clients unwind without deadlocking behind an earlier wait. Synchronization/removal begins only after every selected workload lease is exclusive. |
 | 5 | Forced multi-target cancellation is not atomic: several running targets may be stopped before a later inspection or stop fails, although no synchronization or removal starts until every workload lease is exclusive. | This is the unavoidable emergency-cancellation boundary. The CLI and tests must distinguish it from the stronger unforced no-mutation guarantee. |
-| 6 | After a provider workload returns interrupted or nonzero, its holder probes the admission gate non-blockingly. If removal holds the gate, it prints `Sandbox '<name>' workload ended while removal was pending; final Git synchronization is being completed by the removing process.` and delegates final sync and autostop to the remover while preserving the provider exit code or signal. | Gate contention proves a removal is pending but, without extra durable state, does not precisely attribute the provider result to `--force`; the diagnostic therefore says `removal`, not `forced removal`, and does not claim causation. |
-| 7 | Acquire a managed session's workload lease inside `MicrosandboxSession`, after final create/reuse selection identifies the actual sandbox. Release it before retrying fallback selection, and let `session.close()` release the final selected lease only after normal sync and autostop, or after interruption detection/delegation. | Unused fallback candidate names never appear active, while the actual sandbox stays protected until all caller-owned sandbox-touching cleanup is finished. |
-| 8 | Keep `--force` as both the multiple-match approval and active-workload cancellation approval. | It is the existing destructive opt-in and matches the user's requested emergency-cleanup UX without adding another flag. Documentation must describe both effects. |
+| 6 | After a provider workload returns interrupted or nonzero, its holder probes the admission gate non-blockingly. If removal holds the gate, it prints exactly `Sandbox '<name>' workload ended while removal was pending; LibreSBX will not remove it without a successful final Git synchronization.` as informational stderr, preserves the provider exit code or signal, and continues its existing sync and autostop cleanup attempt while retaining the shared workload lease. | Gate contention proves only that a removal is pending: an unforced remover can refuse the busy target, and a forced multi-target cancellation can fail before acquiring all leases. The client therefore never infers cleanup takeover or abandons its own cleanup. |
+| 7 | Existing workload/cleanup precedence remains authoritative for the client: after a nonzero or interrupted provider result, a sync failure is secondary and safe state is preserved; after a successful provider result, a sync failure is primary. The forced remover waits for the client to release its workload lease and independently performs the authoritative final sync before deletion. | Informational removal detection must not change exit/signal precedence or weaken the rule that deletion requires a successful remover-owned final Git synchronization. |
+| 8 | Acquire a managed session's workload lease inside `MicrosandboxSession`, after final create/reuse selection identifies the actual sandbox. Release it before retrying fallback selection, and let `session.close()` release the final selected lease only after the client's sync and autostop attempt finishes. | Unused fallback candidate names never appear active, while the actual sandbox stays protected until all client-owned sandbox-touching cleanup is finished, including when removal is pending. |
+| 9 | Keep `--force` as both the multiple-match approval and active-workload cancellation approval. | It is the existing destructive opt-in and matches the user's requested emergency-cleanup UX without adding another flag. Documentation must describe both effects. |
 
 ## Simplicity Case
 
@@ -64,7 +65,9 @@ synchronization, removal ordering, and diagnostics for the interrupted client.
   sandbox name in the existing private state root. The admission gate closes
   new-entry races; the workload lease represents sandbox-touching ownership.
   The thin Microsandbox adapter retains provider stop/sync/remove behavior
-  while opaque lifecycle hooks implement the host locks.
+  while opaque lifecycle hooks implement the host locks. The workload client
+  always runs its existing cleanup path; the admission probe adds only a
+  diagnostic and introduces no cleanup handoff state or protocol.
 - **Added machinery:** One lock-directory property, a small `flock` helper for
   the two lock roles, and narrowly scoped lifecycle callbacks. Both lock roles
   are necessary: a workload lease alone cannot prevent new shared holders from
@@ -85,25 +88,34 @@ synchronization, removal ordering, and diagnostics for the interrupted client.
 
 - [ ] A managed run and compatibility `exec` acquire the actual sandbox's
   shared workload lease under its shared admission gate, then retain the
-  workload lease until normal synchronization and autostop finish, or until
-  interruption detection delegates that work to a remover.
+  workload lease until their synchronization and autostop attempt finishes,
+  including when they observe a pending removal.
 - [ ] `sbx rm SELECTOR` fails before Git synchronization, stop, removal, or
   state discard when a selected sandbox has an active lease.
 - [ ] `sbx rm --force SELECTOR` gates every selected name, probes every workload
   lease, stops all busy targets inspected as `Running` before waiting on any
   busy lease, then acquires all workload leases in sorted order, synchronizes
-  managed Git state, removes the sandboxes, and discards state only after
-  successful removal.
+  managed Git state authoritatively, removes the sandboxes only after successful
+  final synchronization, and discards state only after successful removal.
 - [ ] Idle running keepalive sandboxes remain removable without `--force`.
+- [ ] With multiple simultaneous shared workload holders on one sandbox, plain
+  removal rejects while any holder remains. Forced removal closes admission,
+  stops that sandbox once, waits for every holder to release, and cannot begin
+  authoritative sync/removal after only the first holder releases.
 - [ ] Multi-match removal acquires admission gates and workload leases in
   deterministic name order. Unforced removal cannot mutate any target merely
   because a later target is busy; forced removal may stop multiple targets
-  before a later inspection or stop failure, but never syncs or removes until
-  every workload lease is exclusive.
+  before a later inspection or stop failure, but the remover never starts its
+  sync or removal phase until every workload lease is exclusive.
 - [ ] When an interrupted or nonzero workload observes removal holding its
-  admission gate, managed run and compatibility `exec` emit the stable removal
-  diagnostic, preserve provider exit/signal precedence, and skip their own
-  final sync and autostop because the remover owns those actions.
+  admission gate, managed run and compatibility `exec` emit the exact
+  informational diagnostic, preserve provider exit/signal precedence, and
+  continue their own final sync and autostop attempt while holding the workload
+  lease.
+- [ ] Client cleanup preserves existing precedence: a cleanup failure remains
+  secondary to a nonzero/interrupted workload with safe state preserved, while
+  a sync failure after a successful workload remains primary. A remover still
+  performs its own successful authoritative final sync before deletion.
 - [ ] Public help and documentation describe both meanings of `--force`, the
   active-client interruption, and possible loss of uncommitted changes.
 - [ ] `[project].version` advances from `0.8.3` to `0.9.0`.
@@ -141,9 +153,9 @@ workloads while preserving explicit forced cleanup and final Git return.
    lifecycle adapter.
 2. For managed sessions, acquire only the actual create/reuse selection inside
    `MicrosandboxSession`, release before fallback recursion, and keep the final
-   lease until `session.close()` after sync/autostop or
-   interruption/delegation. Apply the same complete ownership boundary to
-   compatibility `exec`.
+   lease until `session.close()` after the client's sync/autostop attempt even
+   when removal is pending. Apply the same complete ownership boundary to
+   compatibility `exec`; the admission probe is diagnostic only.
 3. Acquire all sorted removal admission gates before lifecycle preparation.
    For unforced removal, try all workload exclusives non-blockingly and abort
    without mutation if any are busy. For forced removal, probe all leases,
@@ -157,13 +169,27 @@ workloads while preserving explicit forced cleanup and final Git return.
 - [ ] Lock safety, shared compatibility, exclusive contention, crash-safe
   descriptor cleanup, admission-before-workload acquisition, and deterministic
   multi-name ordering have unit tests.
+- [ ] Same-sandbox multi-holder lock tests prove independent shared ownership:
+  exclusive acquisition remains blocked until the last holder releases.
 - [ ] CLI contract tests prove no-sync/no-provider-mutation rejection,
   idle-unforced removal, all-forced-stops-before-any-wait ordering, the forced
   partial-cancellation boundary, and lease coverage through final sync and
   autostop.
 - [ ] Managed run and compatibility `exec` contract tests prove the stable
-  pending-removal diagnostic, final-sync/autostop delegation, and preservation
-  of provider workload exit-code/signal precedence.
+  pending-removal diagnostic, continued client-owned final sync/autostop, and
+  preservation of provider workload exit-code/signal precedence.
+- [ ] An overlapping unforced refusal test proves the client retains cleanup
+  ownership after the remover releases its gates. A forced multi-target
+  stop/inspection-failure test proves every affected client retains cleanup
+  ownership and no target is deleted without a successful authoritative final
+  sync.
+- [ ] Same-sandbox multi-workload contract tests prove plain removal refuses
+  while any holder remains and forced removal closes admissions, issues one
+  provider stop, waits through the first release, and starts neither sync nor
+  removal until every shared holder releases.
+- [ ] Pending-removal precedence tests prove a sync failure remains secondary
+  after nonzero/interrupted provider outcomes with safe state preserved, and
+  remains primary after a successful provider outcome.
 - [ ] Fallback contract tests prove the discarded candidate lease is released
   before retry and the unused fallback name is never leased.
 - [ ] Existing removal failure recovery and workload exit precedence remain
@@ -192,7 +218,11 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 - [ ] Idle keepalive removal, multi-match selector behavior, failed-sync
   preservation, and provider-native lifecycle behavior remain correct.
 - [ ] A forced multi-target failure may leave earlier busy targets stopped, but
-  leaves every target unsynchronized and unremoved until all leases are held.
+  the remover performs no synchronization and removes no target unless it first
+  holds every workload lease.
+- [ ] Whether removal refuses, succeeds, or fails after stopping a target, each
+  active client attempts its own cleanup before releasing its lease, and the
+  remover never deletes without a successful independent final sync.
 
 ---
 
@@ -203,10 +233,11 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 | Lock acquisition is placed too narrowly and releases before final sandbox-touching cleanup. | High | Assert contention from a second process during synchronization and autostop for run and exec paths; `session.close()` is the release boundary. |
 | Forced removal blocks on one workload before stopping another. | High | Probe all leases first, inspect and stop every busy `Running` target, then wait for workload exclusives in sorted order; test with multiple coordinated holders. |
 | A trusted host client remains wedged after provider stop. | High | Explicit `--force` may wait indefinitely because no timeout or recovery protocol is added. Document this accepted limitation and the manual `msb stop`/`msb rm` emergency alternative for operators willing to bypass LibreSBX final synchronization. |
-| Forced multi-target inspection or stop fails after earlier targets were stopped. | High | Document and contract-test the non-atomic cancellation boundary; do not begin sync/removal until every workload lease is exclusive. |
+| Forced multi-target inspection or stop fails after earlier targets were stopped. | High | Document and contract-test the non-atomic cancellation boundary; each stopped target's client retains cleanup ownership, and the remover does not begin sync/removal until every workload lease is exclusive. |
 | Admission-gate `flock` does not guarantee queued-writer fairness. | Medium | Workload admissions hold the gate only long enough to acquire a shared workload lease. Accept possible starvation under an extreme continuous admission stream rather than add a scheduler, daemon, or durable queue. |
 | A fallback agent plan uses a different sandbox name from the initial plan. | Medium | Acquire inside `MicrosandboxSession` only after actual create/reuse selection; release the selected lease before fallback recursion and acquire the fallback only if it is actually selected. |
-| A nonzero workload overlaps an unforced removal probe. | Medium | The diagnostic states only the observable fact that the workload ended while removal was pending; it does not claim that forced removal caused the provider result. |
+| A nonzero workload overlaps an unforced removal probe. | Medium | The diagnostic states only the observable fact that the workload ended while removal was pending. The client continues cleanup, so refusal leaves no cleanup-owner gap. |
+| A pending forced removal aborts before acquiring every workload lease. | High | Admission contention never authorizes delegation. Every client attempts sync/autostop and retains its shared lease through cleanup; deletion remains conditioned on a later successful remover-owned final sync. |
 | Forced removal loses uncommitted guest edits. | Medium | State this unavoidable destructive boundary in help and documentation; retain final committed-ref synchronization. |
 
 ---
@@ -237,6 +268,20 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   locks, explicit forced cancellation boundaries, exact client contracts, and
   final-session ownership, then submit the committed plan for independent
   re-review.
+
+### 2026-07-26T05:36:21Z — Re-review of `d93a7a2`
+
+- **Verdict:** **FIX-FIRST**
+- **[HIGH] Admission contention cannot transfer cleanup ownership:** The client
+  was allowed to skip sync/autostop whenever the admission gate was blocked,
+  but an overlapping unforced removal may refuse the busy target and a forced
+  multi-target cancellation may fail before becoming cleanup owner. Either path
+  could leave an interrupted client and remover both assuming the other would
+  perform final synchronization.
+- **Corrective route:** Make pending-removal detection informational only,
+  require every workload client to retain its lease through its existing
+  cleanup attempt, and keep authoritative final sync as an independent remover
+  prerequisite for deletion.
 
 ---
 
