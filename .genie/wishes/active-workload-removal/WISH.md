@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | DRAFT |
+| **Status** | APPROVED |
 | **Slug** | `active-workload-removal` |
 | **Date** | 2026-07-26 |
 | **Author** | Codex with user direction |
@@ -282,6 +282,19 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   require every workload client to retain its lease through its existing
   cleanup attempt, and keep authoritative final sync as an independent remover
   prerequisite for deletion.
+
+### 2026-07-26T05:39:59Z — Plan re-review of `76960bc`
+
+- **Verdict:** **SHIP**
+- **Reviewed SHA-256:** `8f372abd944a26e8675abe1914d279153215371ba42862ad547cfd781b0a094a`
+- **Prior gaps resolved:** direct-wish rationale, stable client diagnostic and
+  precedence coverage, forced multi-target ordering, ownership through
+  synchronization/autostop, and the cleanup-delegation race.
+- **Multiple workloads verified:** every workload owns a separate shared
+  descriptor; plain removal refuses until all release; forced removal stops
+  once and cannot synchronize or remove after only the first release.
+- **Verdict basis:** no CRITICAL or HIGH gaps; the proportional two-lock design
+  adds no cleanup-handoff state, daemon, owner registry, or recovery protocol.
 
 ---
 
