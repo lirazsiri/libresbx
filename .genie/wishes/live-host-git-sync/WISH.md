@@ -653,6 +653,29 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   source-of-truth tests for pyproject/wheel/man `0.9.0` agreement and top-level
   `sync` discoverability in source and installed-wheel help.
 
+### Group 3 execution rereview — 2026-07-26
+
+- **Verdict:** **FIX-FIRST**
+- **Target:** commit `1d83d37bbc6e609aed7067976069acf23859bbac`
+- **Evidence:** README, manual, stale-snapshot guidance, concrete allocated-ref
+  examples, installed help, and `0.9.0` source-of-truth gates were corrected.
+  Supplied exact-tree validation passed **346** focused tests and the full
+  subreaper suite passed **892** tests with **10** skips.
+- **HIGH gap:** Two new release tests imported Python 3.11-only `tomllib`,
+  causing collection failure on the supported Python 3.10 CI lane.
+
+### Group 3 final execution rereview — 2026-07-26
+
+- **Verdict:** **SHIP**
+- **Target:** commit `042ba9c45e0f6d4a1002744d475cd8402fbcb3ad`
+- **Evidence:** The corrective diff changes only the two release-test imports
+  to use the already declared `setuptools>=64` pyproject loader. Python 3.10
+  collected all **20** focused cases, passed **19** with only the environment's
+  pre-existing nested-venv smoke test deselected, and the current interpreter
+  passed all **20**. Version comparisons remain anchored to
+  `pyproject.toml`; corrective and cumulative diff checks passed.
+- **Severity-tagged gaps:** none.
+
 ---
 
 ## Files to Create/Modify
