@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | APPROVED |
+| **Status** | IN_PROGRESS |
 | **Slug** | `codex-oauth-boundary` |
 | **Date** | 2026-07-26 |
 | **Author** | Codex + user |
@@ -402,6 +402,23 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   passed.
 - **Safety:** static/read-only review only; no credential, refresh, app-server,
   or MSB lifecycle operation ran.
+
+### Revised Group 2 execution review — 2026-07-26T08:51:19Z
+
+- **Target:** `c954423d3b6e6f0ae04469d7e10f8fd19bae640f`
+- **Tree:** `8f5e45b1ba58037d65bfedfbc7f9974911eeaeae`
+- **Acceptance verdict:** `SHIP`; no CRITICAL, HIGH, MEDIUM, or LOW gaps.
+- **Security verdict:** `SHIP`; expiry, official refresh, account continuity,
+  secret ordering, and Group 1 boundaries remain fail-closed.
+- **Architecture verdict:** `SHIP`; the final tree is the minimum one-shot
+  preflight with no monitor, process controller, stop/resume path, retry state,
+  test-only production seam, or compatibility residue.
+- **Validation:** `PYTHONPATH=src pytest -q
+  tests/unit/test_codex_credentials.py
+  tests/unit/test_microsandbox_backend.py tests/test_cli_contract.py
+  tests/test_cli.py` — `415 passed in 3.10s`.
+- **Safety:** synthetic fixtures and fake subprocesses only; no live auth read,
+  refresh, app-server process, credential mutation, or MSB operation ran.
 
 The following original plan approval and Group 2 execution evidence are
 historical and explicitly superseded by the user-approved preflight-only
