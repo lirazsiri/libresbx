@@ -5,9 +5,11 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
@@ -21,7 +23,18 @@ from libresbx.environment_templates import (
     builtin_template,
 )
 from libresbx.errors import InfrastructureFailure
-from libresbx.git_return import DirtyState, StateLayout, WorkspaceMode, plan_workspace
+from libresbx.git_return import (
+    create_generation,
+    DirectSyncResult,
+    DirtyState,
+    generation_sync_lock,
+    GitSyncFailure,
+    InboundSyncResult,
+    RemoteTrackingPrefix,
+    StateLayout,
+    WorkspaceMode,
+    plan_workspace,
+)
 from libresbx.host_agents import (
     HostAgentPayload,
     HostAgentVersion,
@@ -35,6 +48,9 @@ from libresbx.microsandbox_backend import (
     MicrosandboxLifecycleHooks,
     MicrosandboxPlan,
     MicrosandboxSession,
+    MicrosandboxSyncOutcome,
+    SyncDirectionState,
+    SyncRuntimeState,
     MicrosandboxWorkspaceHooks,
     default_image,
     discover_microsandbox,
@@ -42,10 +58,26 @@ from libresbx.microsandbox_backend import (
     format_dry_run,
     fresh_microsandbox_plan,
     select_microsandbox_plan,
+    _guest_sync_operations,
     _run_with_bounded_output,
 )
 from libresbx.models import ProjectionMode
 from libresbx.sbx_compat import ListOutput
+
+
+def _empty_sync_result() -> DirectSyncResult:
+    return DirectSyncResult(RemoteTrackingPrefix("sbx"), (), (), "0" * 64)
+
+
+def _unused_workload_hooks():
+    return {
+        "acquire_workload": lambda _name: object(),
+        "acquire_removal_admission": lambda _name: object(),
+        "try_acquire_workload_exclusive": lambda _name: object(),
+        "acquire_workload_exclusive": lambda _name: object(),
+        "removal_is_pending": lambda _name: False,
+        "release_lock": lambda _token: None,
+    }
 
 
 def _plan(tmp_path, command=("python3", "-V"), **kwargs):
@@ -1195,8 +1227,12 @@ def test_forced_rm_acquires_reversed_selection_locks_in_sorted_order():
     hooks = MicrosandboxLifecycleHooks(
         load_isolated=lambda _name, _labels: None,
         worktree_is_clean=lambda _isolated: True,
-        synchronize=lambda _isolated: None,
+        synchronization_lock=lambda _isolated: nullcontext(),
+        same_generation=lambda left, right: left is right,
+        synchronize_locked=lambda _isolated: _empty_sync_result(),
+        synchronize_inbound_locked=lambda *_args: InboundSyncResult(),
         report_sync=lambda _name, _result: None,
+        report_explicit_sync=lambda _name, _result: None,
         report_stale_snapshot=lambda _name, _isolated: None,
         removed=lambda _isolated, _result: None,
         acquire_workload=lambda name: acquire("workload", name),
@@ -1256,8 +1292,12 @@ def test_forced_rm_releases_prior_locks_when_mid_acquisition_raises():
     hooks = MicrosandboxLifecycleHooks(
         load_isolated=lambda _name, _labels: None,
         worktree_is_clean=lambda _isolated: True,
-        synchronize=lambda _isolated: None,
+        synchronization_lock=lambda _isolated: nullcontext(),
+        same_generation=lambda left, right: left is right,
+        synchronize_locked=lambda _isolated: _empty_sync_result(),
+        synchronize_inbound_locked=lambda *_args: InboundSyncResult(),
         report_sync=lambda _name, _result: None,
+        report_explicit_sync=lambda _name, _result: None,
         report_stale_snapshot=lambda _name, _isolated: None,
         removed=lambda _isolated, _result: None,
         acquire_workload=lambda name: acquire("workload", name),
@@ -1379,6 +1419,1301 @@ def test_provider_exec_nonzero_start_fails_before_workload():
     assert [call[0] for call in calls] == [
         ("/opt/msb", "inspect", "--format", "json", "box"),
         ("/opt/msb", "start", "--quiet", "box"),
+    ]
+
+
+class LifecycleSyncRunner:
+    def __init__(self, *, status="Running", stop_returncode=0, events=None):
+        self.status = status
+        self.stop_returncode = stop_returncode
+        self.calls = []
+        self.events = [] if events is None else events
+        self.labels = {
+            "sbx.managed": "true",
+            "sbx.workspace-mode": "isolated-git",
+        }
+
+    def __call__(self, argv, **kwargs):
+        argv = tuple(argv)
+        self.calls.append(argv)
+        operation = argv[1]
+        self.events.append(operation)
+        if operation == "list":
+            return subprocess.CompletedProcess(
+                argv, 0, json.dumps([{"name": "box"}]), ""
+            )
+        if operation == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {
+                        "status": self.status,
+                        "active_config": {"labels": self.labels},
+                    }
+                ),
+                "",
+            )
+        if operation == "start":
+            self.status = "Running"
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if operation == "stop":
+            if self.stop_returncode == 0:
+                self.status = "Stopped"
+            return subprocess.CompletedProcess(
+                argv, self.stop_returncode, "", "provider detail"
+            )
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+
+def _sync_hooks(
+    events,
+    reported,
+    *,
+    synchronize=None,
+    inbound=None,
+    shared_lock=None,
+):
+    isolated = object()
+    lock = shared_lock or threading.Lock()
+
+    @contextmanager
+    def synchronization_lock(value):
+        assert value is isolated
+        with lock:
+            events.append("lock-enter")
+            try:
+                yield
+            finally:
+                events.append("lock-exit")
+
+    def default_synchronize(value):
+        assert value is isolated
+        events.append("outbound")
+        return _empty_sync_result()
+
+    def default_inbound(value, _operations):
+        assert value is isolated
+        events.append("inbound")
+        return InboundSyncResult()
+
+    return MicrosandboxLifecycleHooks(
+        load_isolated=lambda name, labels: (
+            isolated
+            if name == "box"
+            and labels.get("sbx.workspace-mode") == "isolated-git"
+            else None
+        ),
+        worktree_is_clean=lambda _isolated: True,
+        synchronization_lock=synchronization_lock,
+        same_generation=lambda left, right: left is right,
+        synchronize_locked=synchronize or default_synchronize,
+        synchronize_inbound_locked=inbound or default_inbound,
+        report_sync=lambda name, result: reported.append((name, result)),
+        report_explicit_sync=lambda name, result: reported.append((name, result)),
+        report_stale_snapshot=lambda *_args: None,
+        removed=lambda *_args: None,
+        **_unused_workload_hooks(),
+    )
+
+
+def _raise_infrastructure_sync_failure(failure):
+    try:
+        raise failure
+    except GitSyncFailure as cause:
+        raise InfrastructureFailure(str(cause)) from cause
+
+
+def test_explicit_sync_running_continuity_and_lock_held_order():
+    events = []
+    reported = []
+    runner = LifecycleSyncRunner(events=events)
+    hooks = _sync_hooks(events, reported)
+
+    outcome = execute_provider_command(
+        ("sync",),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        lifecycle_hooks=hooks,
+    )
+
+    assert outcome.exit_code == 0
+    assert [call[1] for call in runner.calls].count("start") == 0
+    assert [call[1] for call in runner.calls].count("stop") == 0
+    assert events.index("lock-enter") < events.index("outbound")
+    assert events.index("outbound") < events.index("inbound")
+    assert events.index("inbound") < events.index("lock-exit")
+    result = reported[-1][1]
+    assert result.outbound is SyncDirectionState.COMPLETED
+    assert result.inbound is SyncDirectionState.COMPLETED
+    assert result.runtime is SyncRuntimeState.RUNNING
+
+
+def test_explicit_sync_stopped_runtime_is_started_and_restored_once():
+    events = []
+    reported = []
+    runner = LifecycleSyncRunner(status="Stopped", events=events)
+
+    outcome = execute_provider_command(
+        ("sync",),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        lifecycle_hooks=_sync_hooks(events, reported),
+    )
+
+    assert outcome.exit_code == 0
+    operations = [call[1] for call in runner.calls]
+    assert operations.count("start") == 1
+    assert operations.count("stop") == 1
+    assert events.index("lock-enter") < events.index("start")
+    assert events.index("stop") < events.index("lock-exit")
+    assert reported[-1][1].runtime is SyncRuntimeState.RESTORED_STOPPED
+
+
+def test_outbound_partial_failure_skips_inbound_and_retry_converges():
+    events = []
+    reported = []
+    runner = LifecycleSyncRunner(events=events)
+    attempts = 0
+    inbound_calls = 0
+
+    def synchronize(_isolated):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            _raise_infrastructure_sync_failure(
+                GitSyncFailure(
+                    "ref-transaction",
+                    refs_may_have_changed=True,
+                )
+            )
+        return _empty_sync_result()
+
+    def inbound(_isolated, _operations):
+        nonlocal inbound_calls
+        inbound_calls += 1
+        return InboundSyncResult()
+
+    hooks = _sync_hooks(
+        events,
+        reported,
+        synchronize=synchronize,
+        inbound=inbound,
+    )
+    dependencies = MicrosandboxDependencies(run=runner)
+
+    first = execute_provider_command(
+        ("sync",),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=dependencies,
+        lifecycle_hooks=hooks,
+    )
+    second = execute_provider_command(
+        ("sync",),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=dependencies,
+        lifecycle_hooks=hooks,
+    )
+
+    assert first.exit_code == 1
+    assert reported[0][1].outbound is SyncDirectionState.MAY_BE_PARTIAL
+    assert reported[0][1].inbound is SyncDirectionState.SKIPPED
+    assert second.exit_code == 0
+    assert inbound_calls == 1
+
+
+def test_inbound_one_shot_failure_retries_without_losing_outbound_publication():
+    events = []
+    ordinary_reports = []
+    explicit_reports = []
+    runner = LifecycleSyncRunner(events=events)
+    outbound_results = [
+        DirectSyncResult(
+            RemoteTrackingPrefix("sbx"),
+            (),
+            (),
+            "0" * 64,
+        ),
+        DirectSyncResult(
+            RemoteTrackingPrefix("sbx"),
+            (),
+            (),
+            "0" * 64,
+        ),
+    ]
+    inbound_attempts = 0
+
+    def synchronize(_isolated):
+        return outbound_results.pop(0)
+
+    def inbound(_isolated, _operations):
+        nonlocal inbound_attempts
+        inbound_attempts += 1
+        if inbound_attempts == 1:
+            _raise_infrastructure_sync_failure(GitSyncFailure("transport"))
+        return InboundSyncResult()
+
+    hooks = replace(
+        _sync_hooks(events, [], synchronize=synchronize, inbound=inbound),
+        report_sync=lambda name, result: ordinary_reports.append((name, result)),
+        report_explicit_sync=lambda name, result: explicit_reports.append(
+            (name, result)
+        ),
+    )
+    dependencies = MicrosandboxDependencies(run=runner)
+
+    first = execute_provider_command(
+        ("sync",),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=dependencies,
+        lifecycle_hooks=hooks,
+    )
+    first_publication = explicit_reports[0][1].outbound_result
+    second = execute_provider_command(
+        ("sync",),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=dependencies,
+        lifecycle_hooks=hooks,
+    )
+
+    assert first.exit_code == 1
+    assert first_publication is not None
+    assert first_publication.prefix.namespace == "refs/remotes/sbx"
+    assert explicit_reports[0][1].outbound is SyncDirectionState.COMPLETED
+    assert explicit_reports[0][1].inbound is SyncDirectionState.FAILED
+    assert second.exit_code == 0
+    assert explicit_reports[1][1].outbound is SyncDirectionState.COMPLETED
+    assert explicit_reports[1][1].inbound is SyncDirectionState.COMPLETED
+    assert ordinary_reports == []
+
+
+def test_real_git_inbound_retry_preserves_outbound_and_converges(tmp_path):
+    from pathlib import Path
+
+    from libresbx.cli import _provider_lifecycle_hooks
+
+    def git(repository, *arguments):
+        return subprocess.run(
+            ("git", "-C", str(repository), *arguments),
+            check=True,
+            capture_output=True,
+            text=True,
+            env={
+                "PATH": os.environ["PATH"],
+                "HOME": str(repository),
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": "/dev/null",
+            },
+        ).stdout.strip()
+
+    root = tmp_path / "project"
+    root.mkdir()
+    git(root, "init", "-q")
+    git(root, "config", "user.name", "Test User")
+    git(root, "config", "user.email", "test@example.invalid")
+    (root / "tracked").write_text("seed\n")
+    git(root, "add", "tracked")
+    git(root, "commit", "-qm", "seed")
+    git(root, "branch", "-M", "main")
+
+    layout = StateLayout(str(tmp_path / "state"))
+    state = create_generation(
+        layout,
+        sandbox_name="box",
+        identity="d" * 64,
+        policy=plan_workspace(str(root)),
+        created_at="2026-07-26T00:00:00Z",
+    )
+    guest = tmp_path / "guest"
+    git(tmp_path, "clone", "-q", str(root), str(guest))
+    git(guest, "config", "user.name", "Test User")
+    git(guest, "config", "user.email", "test@example.invalid")
+    git(guest, "checkout", "-qb", "guest-topic")
+    (guest / "guest-only").write_text("guest\n")
+    git(guest, "add", "guest-only")
+    git(guest, "commit", "-qm", "guest branch")
+    guest_topic = git(guest, "rev-parse", "refs/heads/guest-topic")
+    git(guest, "checkout", "-q", "main")
+
+    (root / "host-only").write_text("host\n")
+    git(root, "add", "host-only")
+    git(root, "commit", "-qm", "host branch")
+    host_main = git(root, "rev-parse", "refs/heads/main")
+
+    outbound_marker = tmp_path / "outbound-attempts"
+    fake_msb = tmp_path / "msb"
+    fake_msb.write_text(
+        "#!/bin/sh\n"
+        f"printf x >>'{outbound_marker}'\n"
+        f"exec /usr/bin/git-upload-pack '{guest}'\n"
+    )
+    fake_msb.chmod(0o755)
+    labels = {
+        "sbx.managed": "true",
+        "sbx.workspace-mode": "isolated-git",
+        "sbx.identity": state.manifest.identity,
+        "sbx.cwd": state.manifest.guest_root,
+        "sbx.host-cwd": state.manifest.source_root,
+        **dict(state.labels),
+    }
+    copied_guest_bundles = []
+    inbound_attempts = 0
+
+    def run(argv, **kwargs):
+        nonlocal inbound_attempts
+        argv = tuple(argv)
+        operation = argv[1]
+        if operation == "list":
+            return subprocess.CompletedProcess(
+                argv, 0, json.dumps([{"name": "box"}]), ""
+            )
+        if operation == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {
+                        "status": "Running",
+                        "active_config": {"labels": labels},
+                    }
+                ),
+                "",
+            )
+        if operation == "copy":
+            guest_path = argv[3].split(":", 1)[1]
+            shutil.copyfile(argv[2], guest_path)
+            copied_guest_bundles.append(guest_path)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if operation == "exec":
+            command = argv[argv.index("--") + 1 :]
+            if command[0] == "/bin/sh":
+                inbound_attempts += 1
+                if inbound_attempts == 1:
+                    return subprocess.CompletedProcess(
+                        argv, 1, "", "injected one-shot failure"
+                    )
+            completed = subprocess.run(
+                command,
+                cwd=guest,
+                check=False,
+                capture_output=True,
+                text=True,
+                env=kwargs["env"],
+            )
+            return subprocess.CompletedProcess(
+                argv,
+                completed.returncode,
+                completed.stdout,
+                completed.stderr,
+            )
+        raise AssertionError(argv)
+
+    environment = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+    }
+    hooks = _provider_lifecycle_hooks(layout, str(fake_msb), environment)
+    dependencies = MicrosandboxDependencies(run=run)
+
+    first = execute_provider_command(
+        ("sync",),
+        executable=str(fake_msb),
+        selector="box",
+        environment=environment,
+        dependencies=dependencies,
+        lifecycle_hooks=hooks,
+    )
+
+    published = f"{state.manifest.remote_tracking_prefix.namespace}/guest-topic"
+    assert first.exit_code == 1
+    assert inbound_attempts == 1
+    assert outbound_marker.read_text() == "x"
+    assert git(root, "rev-parse", published) == guest_topic
+    assert (
+        git(
+            guest,
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/remotes/host",
+        )
+        == ""
+    )
+    assert all(not os.path.exists(path) for path in copied_guest_bundles)
+
+    second = execute_provider_command(
+        ("sync",),
+        executable=str(fake_msb),
+        selector="box",
+        environment=environment,
+        dependencies=dependencies,
+        lifecycle_hooks=hooks,
+    )
+
+    assert second.exit_code == 0
+    assert inbound_attempts == 2
+    assert outbound_marker.read_text() == "xx"
+    assert git(root, "rev-parse", published) == guest_topic
+    assert git(guest, "rev-parse", "refs/remotes/host/main") == host_main
+    assert (
+        git(
+            guest,
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/remotes/host",
+        )
+        == "refs/remotes/host/main"
+    )
+    assert all(not os.path.exists(path) for path in copied_guest_bundles)
+    assert not [
+        path
+        for path in Path(state.directory).rglob("*")
+        if "rollback" in path.name.lower() or "recovery" in path.name.lower()
+    ]
+
+
+def test_inbound_and_restore_failures_preserve_all_outcome_facts():
+    events = []
+    reported = []
+    runner = LifecycleSyncRunner(
+        status="Stopped",
+        stop_returncode=9,
+        events=events,
+    )
+
+    def inbound(_isolated, _operations):
+        _raise_infrastructure_sync_failure(GitSyncFailure("transport"))
+
+    outcome = execute_provider_command(
+        ("sync",),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        lifecycle_hooks=_sync_hooks(
+            events,
+            reported,
+            inbound=inbound,
+        ),
+    )
+
+    assert outcome.exit_code == 1
+    assert [call[1] for call in runner.calls].count("stop") == 1
+    result = reported[-1][1]
+    assert result.outbound is SyncDirectionState.COMPLETED
+    assert result.inbound is SyncDirectionState.FAILED
+    assert result.inbound_failure_category == "transport"
+    assert result.runtime is SyncRuntimeState.UNCERTAIN
+
+
+def test_cleanup_outcomes_distinguish_best_effort_guest_from_host_failure():
+    guest_events = []
+    guest_reported = []
+    guest_runner = LifecycleSyncRunner(events=guest_events)
+
+    def guest_cleanup_failed(_isolated, _operations):
+        return InboundSyncResult(guest_cleanup_failed=True)
+
+    guest = execute_provider_command(
+        ("sync",),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=guest_runner),
+        lifecycle_hooks=_sync_hooks(
+            guest_events,
+            guest_reported,
+            inbound=guest_cleanup_failed,
+        ),
+    )
+
+    assert guest.exit_code == 0
+    assert guest_reported[-1][1].guest_cleanup_failed is True
+
+    host_events = []
+    host_reported = []
+    host_runner = LifecycleSyncRunner(events=host_events)
+
+    def host_cleanup_failed(_isolated, _operations):
+        _raise_infrastructure_sync_failure(
+            GitSyncFailure(
+                "host-operation",
+                refs_may_have_changed=True,
+                host_cleanup_failed=True,
+            )
+        )
+
+    host = execute_provider_command(
+        ("sync",),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=host_runner),
+        lifecycle_hooks=_sync_hooks(
+            host_events,
+            host_reported,
+            inbound=host_cleanup_failed,
+        ),
+    )
+
+    assert host.exit_code == 1
+    result = host_reported[-1][1]
+    assert result.inbound is SyncDirectionState.COMPLETED
+    assert result.host_cleanup_failed is True
+
+
+def test_explicit_and_lifecycle_sync_critical_sections_serialize():
+    events = []
+    reported = []
+    runner = LifecycleSyncRunner(events=events)
+    shared_lock = threading.Lock()
+    first_entered = threading.Event()
+    release_first = threading.Event()
+    active = 0
+    maximum_active = 0
+    calls = 0
+    guard = threading.Lock()
+
+    def synchronize(_isolated):
+        nonlocal active, maximum_active, calls
+        with guard:
+            calls += 1
+            active += 1
+            maximum_active = max(maximum_active, active)
+            current = calls
+        if current == 1:
+            first_entered.set()
+            assert release_first.wait(timeout=5)
+        with guard:
+            active -= 1
+        return _empty_sync_result()
+
+    hooks = _sync_hooks(
+        events,
+        reported,
+        synchronize=synchronize,
+        shared_lock=shared_lock,
+    )
+    dependencies = MicrosandboxDependencies(run=runner)
+    outcomes = []
+
+    def explicit():
+        outcomes.append(
+            execute_provider_command(
+                ("sync",),
+                executable="/usr/bin/msb",
+                selector="box",
+                environment={},
+                dependencies=dependencies,
+                lifecycle_hooks=hooks,
+            )
+        )
+
+    def lifecycle():
+        outcomes.append(
+            execute_provider_command(
+                ("stop",),
+                executable="/usr/bin/msb",
+                selector="box",
+                environment={},
+                dependencies=dependencies,
+                lifecycle_hooks=hooks,
+            )
+        )
+
+    first = threading.Thread(target=explicit)
+    second = threading.Thread(target=lifecycle)
+    first.start()
+    assert first_entered.wait(timeout=5)
+    second.start()
+    second.join(timeout=0.1)
+    assert second.is_alive()
+    release_first.set()
+    first.join(timeout=5)
+    second.join(timeout=5)
+
+    assert maximum_active == 1
+    assert calls == 2
+    assert len(outcomes) == 2
+
+
+def test_lifecycle_locks_are_canonical_but_sync_and_provider_order_are_preserved():
+    class OrderedRunner:
+        def __init__(self):
+            self.calls = []
+
+        def __call__(self, argv, **_kwargs):
+            argv = tuple(argv)
+            self.calls.append(argv)
+            if argv[1] == "list":
+                records = [
+                    {"name": "zeta"},
+                    {"name": "alpha"},
+                    {"name": "zeta"},
+                ]
+                return subprocess.CompletedProcess(argv, 0, json.dumps(records), "")
+            if argv[1] == "inspect":
+                return subprocess.CompletedProcess(
+                    argv,
+                    0,
+                    json.dumps(
+                        {
+                            "status": "Running",
+                            "active_config": {
+                                "labels": {"generation": argv[-1]}
+                            },
+                        }
+                    ),
+                    "",
+                )
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+    runner = OrderedRunner()
+    isolated = {"alpha": object(), "zeta": object()}
+    acquired = []
+    synchronized = []
+    reported = []
+
+    @contextmanager
+    def lock(value):
+        acquired.append(next(name for name, item in isolated.items() if item is value))
+        yield
+
+    hooks = MicrosandboxLifecycleHooks(
+        load_isolated=lambda name, _labels: isolated[name],
+        worktree_is_clean=lambda _isolated: True,
+        synchronization_lock=lock,
+        same_generation=lambda left, right: left is right,
+        synchronize_locked=lambda value: (
+            synchronized.append(
+                next(name for name, item in isolated.items() if item is value)
+            )
+            or _empty_sync_result()
+        ),
+        synchronize_inbound_locked=lambda *_args: InboundSyncResult(),
+        report_sync=lambda name, _result: reported.append(name),
+        report_explicit_sync=lambda *_args: pytest.fail("wrong reporter"),
+        report_stale_snapshot=lambda *_args: None,
+        removed=lambda *_args: None,
+        **_unused_workload_hooks(),
+    )
+
+    outcome = execute_provider_command(
+        ("stop",),
+        executable="/usr/bin/msb",
+        selector="/",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        lifecycle_hooks=hooks,
+    )
+
+    assert outcome.exit_code == 0
+    assert acquired == ["alpha", "zeta"]
+    assert synchronized == ["zeta", "alpha"]
+    assert reported == ["zeta", "alpha"]
+    assert runner.calls[-1] == (
+        "/usr/bin/msb",
+        "stop",
+        "zeta",
+        "alpha",
+    )
+
+
+def test_recreated_generation_is_rejected_before_sync_provider_or_cleanup():
+    old = object()
+    replacement = object()
+    events = []
+
+    class RecreatedRunner:
+        def __init__(self):
+            self.inspections = 0
+
+        def __call__(self, argv, **_kwargs):
+            argv = tuple(argv)
+            if argv[1] == "list":
+                return subprocess.CompletedProcess(
+                    argv, 0, json.dumps([{"name": "box"}]), ""
+                )
+            if argv[1] == "inspect":
+                self.inspections += 1
+                generation = "old" if self.inspections == 1 else "replacement"
+                return subprocess.CompletedProcess(
+                    argv,
+                    0,
+                    json.dumps(
+                        {
+                            "status": "Running",
+                            "active_config": {
+                                "labels": {"generation": generation}
+                            },
+                        }
+                    ),
+                    "",
+                )
+            events.append(("provider", argv[1]))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+    @contextmanager
+    def lock(value):
+        assert value is old
+        events.append(("lock", "old"))
+        yield
+
+    hooks = MicrosandboxLifecycleHooks(
+        load_isolated=lambda _name, labels: (
+            old if labels["generation"] == "old" else replacement
+        ),
+        worktree_is_clean=lambda _isolated: True,
+        synchronization_lock=lock,
+        same_generation=lambda left, right: left is right,
+        synchronize_locked=lambda _value: events.append(("sync", "called")),
+        synchronize_inbound_locked=lambda *_args: InboundSyncResult(),
+        report_sync=lambda *_args: events.append(("report", "called")),
+        report_explicit_sync=lambda *_args: None,
+        report_stale_snapshot=lambda *_args: None,
+        removed=lambda value, _result: events.append(
+            ("removed", "old" if value is old else "replacement")
+        ),
+        **_unused_workload_hooks(),
+    )
+
+    with pytest.raises(InfrastructureFailure) as caught:
+        execute_provider_command(
+            ("rm",),
+            executable="/usr/bin/msb",
+            selector="box",
+            environment={},
+            dependencies=MicrosandboxDependencies(run=RecreatedRunner()),
+            lifecycle_hooks=hooks,
+        )
+
+    causes = []
+    current = caught.value
+    while current is not None:
+        causes.append(str(current))
+        current = current.__cause__
+    assert any(
+        "generation changed before synchronization" in message
+        for message in causes
+    )
+    assert events == [("lock", "old")]
+
+
+def test_rm_cleanup_receives_the_under_lock_validated_generation():
+    initial = object()
+    validated = object()
+    loads = iter((initial, validated))
+    synchronized = []
+    removed = []
+
+    @contextmanager
+    def lock(value):
+        assert value is initial
+        yield
+
+    runner = LifecycleSyncRunner()
+    hooks = MicrosandboxLifecycleHooks(
+        load_isolated=lambda *_args: next(loads),
+        worktree_is_clean=lambda _isolated: True,
+        synchronization_lock=lock,
+        same_generation=lambda left, right: (
+            left is initial and right is validated
+        ),
+        synchronize_locked=lambda value: (
+            synchronized.append(value)
+            or _empty_sync_result()
+        ),
+        synchronize_inbound_locked=lambda *_args: InboundSyncResult(),
+        report_sync=lambda *_args: None,
+        report_explicit_sync=lambda *_args: None,
+        report_stale_snapshot=lambda *_args: None,
+        removed=lambda value, _result: removed.append(value),
+        **_unused_workload_hooks(),
+    )
+
+    outcome = execute_provider_command(
+        ("rm",),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        lifecycle_hooks=hooks,
+    )
+
+    assert outcome.exit_code == 0
+    assert synchronized == [validated]
+    assert removed == [validated]
+
+
+def test_execute_provider_command_uses_distinct_sync_reporters():
+    ordinary_reports = []
+    explicit_reports = []
+    hooks = replace(
+        _sync_hooks([], []),
+        report_sync=lambda name, result: ordinary_reports.append((name, result)),
+        report_explicit_sync=lambda name, result: explicit_reports.append(
+            (name, result)
+        ),
+    )
+
+    sync = execute_provider_command(
+        ("sync",),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=LifecycleSyncRunner()),
+        lifecycle_hooks=hooks,
+    )
+
+    assert sync.exit_code == 0
+    assert ordinary_reports == []
+    assert len(explicit_reports) == 1
+    assert isinstance(explicit_reports[0][1], MicrosandboxSyncOutcome)
+
+    explicit_reports.clear()
+    stop = execute_provider_command(
+        ("stop",),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=LifecycleSyncRunner()),
+        lifecycle_hooks=hooks,
+    )
+
+    assert stop.exit_code == 0
+    assert len(ordinary_reports) == 1
+    assert isinstance(ordinary_reports[0][1], DirectSyncResult)
+    assert explicit_reports == []
+
+
+def test_explicit_sync_can_run_while_exec_workload_is_active():
+    workload_entered = threading.Event()
+    release_workload = threading.Event()
+    explicit_synced = threading.Event()
+    errors = []
+
+    class ActiveWorkloadRunner(LifecycleSyncRunner):
+        def __call__(self, argv, **kwargs):
+            argv = tuple(argv)
+            if argv[1] == "exec":
+                workload_entered.set()
+                assert release_workload.wait(timeout=5)
+            return super().__call__(argv, **kwargs)
+
+    runner = ActiveWorkloadRunner()
+    hooks = _sync_hooks([], [])
+    original_synchronize = hooks.synchronize_locked
+
+    def synchronize(value):
+        result = original_synchronize(value)
+        if threading.current_thread() is explicit:
+            explicit_synced.set()
+        return result
+
+    hooks = replace(hooks, synchronize_locked=synchronize)
+    dependencies = MicrosandboxDependencies(run=runner)
+
+    def invoke_exec():
+        try:
+            execute_provider_command(
+                ("exec", "box", "--", "sleep", "60"),
+                executable="/usr/bin/msb",
+                inspect_target="box",
+                environment={},
+                dependencies=dependencies,
+                lifecycle_hooks=hooks,
+            )
+        except BaseException as error:
+            errors.append(error)
+
+    def invoke_sync():
+        try:
+            execute_provider_command(
+                ("sync",),
+                executable="/usr/bin/msb",
+                selector="box",
+                environment={},
+                dependencies=dependencies,
+                lifecycle_hooks=hooks,
+            )
+        except BaseException as error:
+            errors.append(error)
+
+    workload = threading.Thread(target=invoke_exec)
+    explicit = threading.Thread(target=invoke_sync)
+    workload.start()
+    assert workload_entered.wait(timeout=5)
+    explicit.start()
+    assert explicit_synced.wait(timeout=5)
+    explicit.join(timeout=5)
+    assert not explicit.is_alive()
+    assert workload.is_alive()
+    release_workload.set()
+    workload.join(timeout=5)
+
+    assert errors == []
+    assert not workload.is_alive()
+
+
+@pytest.mark.parametrize("command", ["stop", "rm"])
+def test_real_generation_lock_covers_provider_lifecycle_and_removed_callback(
+    tmp_path,
+    command,
+    monkeypatch,
+):
+    import libresbx.git_return as git_return
+
+    root = tmp_path / "project"
+    root.mkdir()
+    subprocess.run(("git", "-C", str(root), "init", "-q"), check=True)
+    subprocess.run(
+        ("git", "-C", str(root), "config", "user.name", "Test User"),
+        check=True,
+    )
+    subprocess.run(
+        ("git", "-C", str(root), "config", "user.email", "test@example.invalid"),
+        check=True,
+    )
+    (root / "tracked").write_text("seed\n")
+    subprocess.run(("git", "-C", str(root), "add", "tracked"), check=True)
+    subprocess.run(
+        ("git", "-C", str(root), "commit", "-qm", "seed"), check=True
+    )
+    state = create_generation(
+        StateLayout(str(tmp_path / "state")),
+        sandbox_name="box",
+        identity="c" * 64,
+        policy=plan_workspace(str(root)),
+        created_at="2026-07-26T00:00:00Z",
+    )
+    provider_entered = threading.Event()
+    release_provider = threading.Event()
+    removed_entered = threading.Event()
+    release_removed = threading.Event()
+    explicit_synced = threading.Event()
+    explicit_lock_attempted = threading.Event()
+    errors = []
+    real_flock = git_return.fcntl.flock
+
+    def observed_flock(descriptor, operation):
+        if (
+            threading.current_thread().name == "explicit-sync"
+            and operation == git_return.fcntl.LOCK_EX
+        ):
+            explicit_lock_attempted.set()
+        return real_flock(descriptor, operation)
+
+    monkeypatch.setattr(git_return.fcntl, "flock", observed_flock)
+
+    class BlockingRunner(LifecycleSyncRunner):
+        def __call__(self, argv, **kwargs):
+            argv = tuple(argv)
+            if argv[1] == command and (
+                command == "stop" or len(argv) == 3
+            ):
+                provider_entered.set()
+                assert release_provider.wait(timeout=5)
+            return super().__call__(argv, **kwargs)
+
+    runner = BlockingRunner()
+    sync_calls = 0
+
+    def synchronize(value):
+        nonlocal sync_calls
+        assert value is state
+        sync_calls += 1
+        if sync_calls == 2:
+            explicit_synced.set()
+        return _empty_sync_result()
+
+    def removed(value, _result):
+        assert value is state
+        removed_entered.set()
+        assert release_removed.wait(timeout=5)
+
+    hooks = MicrosandboxLifecycleHooks(
+        load_isolated=lambda *_args: state,
+        worktree_is_clean=lambda _isolated: True,
+        synchronization_lock=generation_sync_lock,
+        same_generation=lambda left, right: left is right,
+        synchronize_locked=synchronize,
+        synchronize_inbound_locked=lambda *_args: InboundSyncResult(),
+        report_sync=lambda *_args: None,
+        report_explicit_sync=lambda *_args: None,
+        report_stale_snapshot=lambda *_args: None,
+        removed=removed,
+        **_unused_workload_hooks(),
+    )
+    dependencies = MicrosandboxDependencies(run=runner)
+
+    def invoke(operation):
+        try:
+            execute_provider_command(
+                (operation,),
+                executable="/usr/bin/msb",
+                selector="box",
+                environment={},
+                dependencies=dependencies,
+                lifecycle_hooks=hooks,
+            )
+        except BaseException as error:
+            errors.append(error)
+
+    lifecycle = threading.Thread(target=invoke, args=(command,))
+    explicit = threading.Thread(
+        target=invoke,
+        args=("sync",),
+        name="explicit-sync",
+    )
+    lifecycle.start()
+    assert provider_entered.wait(timeout=5)
+    explicit.start()
+    assert explicit_lock_attempted.wait(timeout=5)
+    assert not explicit_synced.wait(timeout=0.1)
+    release_provider.set()
+    if command == "rm":
+        assert removed_entered.wait(timeout=5)
+        assert not explicit_synced.wait(timeout=0.1)
+        release_removed.set()
+    lifecycle.join(timeout=5)
+    explicit.join(timeout=5)
+
+    assert errors == []
+    assert not lifecycle.is_alive()
+    assert not explicit.is_alive()
+    assert explicit_synced.is_set()
+
+
+def test_production_generation_lock_blocks_provider_stop_during_explicit_sync(
+    tmp_path,
+):
+    root = tmp_path / "project"
+    root.mkdir()
+    subprocess.run(("git", "-C", str(root), "init", "-q"), check=True)
+    subprocess.run(
+        ("git", "-C", str(root), "config", "user.name", "Test User"),
+        check=True,
+    )
+    subprocess.run(
+        ("git", "-C", str(root), "config", "user.email", "test@example.invalid"),
+        check=True,
+    )
+    (root / "tracked").write_text("seed\n")
+    subprocess.run(("git", "-C", str(root), "add", "tracked"), check=True)
+    subprocess.run(
+        ("git", "-C", str(root), "commit", "-qm", "seed"), check=True
+    )
+    state = create_generation(
+        StateLayout(str(tmp_path / "state")),
+        sandbox_name="box",
+        identity="a" * 64,
+        policy=plan_workspace(str(root)),
+        created_at="2026-07-26T00:00:00Z",
+    )
+    runner = LifecycleSyncRunner()
+    entered = threading.Event()
+    release = threading.Event()
+    outcomes = []
+
+    def synchronize(value):
+        assert value is state
+        entered.set()
+        assert release.wait(timeout=5)
+        return _empty_sync_result()
+
+    hooks = MicrosandboxLifecycleHooks(
+        load_isolated=lambda *_args: state,
+        worktree_is_clean=lambda _isolated: True,
+        synchronization_lock=generation_sync_lock,
+        same_generation=lambda left, right: (
+            left.manifest.sandbox_name,
+            left.manifest.identity,
+            left.manifest.generation,
+        )
+        == (
+            right.manifest.sandbox_name,
+            right.manifest.identity,
+            right.manifest.generation,
+        ),
+        synchronize_locked=synchronize,
+        synchronize_inbound_locked=lambda *_args: InboundSyncResult(),
+        report_sync=lambda *_args: None,
+        report_explicit_sync=lambda *_args: None,
+        report_stale_snapshot=lambda *_args: None,
+        removed=lambda *_args: None,
+        **_unused_workload_hooks(),
+    )
+    dependencies = MicrosandboxDependencies(run=runner)
+
+    explicit = threading.Thread(
+        target=lambda: outcomes.append(
+            execute_provider_command(
+                ("sync",),
+                executable="/usr/bin/msb",
+                selector="box",
+                environment={},
+                dependencies=dependencies,
+                lifecycle_hooks=hooks,
+            )
+        )
+    )
+    lifecycle = threading.Thread(
+        target=lambda: outcomes.append(
+            execute_provider_command(
+                ("stop",),
+                executable="/usr/bin/msb",
+                selector="box",
+                environment={},
+                dependencies=dependencies,
+                lifecycle_hooks=hooks,
+            )
+        )
+    )
+    explicit.start()
+    assert entered.wait(timeout=5)
+    lifecycle.start()
+    lifecycle.join(timeout=0.1)
+    assert lifecycle.is_alive()
+    assert not any(call[1] == "stop" for call in runner.calls)
+    release.set()
+    explicit.join(timeout=5)
+    lifecycle.join(timeout=5)
+
+    assert not explicit.is_alive()
+    assert not lifecycle.is_alive()
+    assert any(call[1] == "stop" for call in runner.calls)
+    assert len(outcomes) == 2
+
+
+def test_lifecycle_hooks_have_separate_explicit_sync_reporting_seam(tmp_path):
+    from libresbx.cli import _provider_lifecycle_hooks
+
+    root = tmp_path / "project"
+    root.mkdir()
+    subprocess.run(("git", "-C", str(root), "init", "-q"), check=True)
+    subprocess.run(
+        ("git", "-C", str(root), "config", "user.name", "Test User"),
+        check=True,
+    )
+    subprocess.run(
+        ("git", "-C", str(root), "config", "user.email", "test@example.invalid"),
+        check=True,
+    )
+    (root / "tracked").write_text("seed\n")
+    subprocess.run(("git", "-C", str(root), "add", "tracked"), check=True)
+    subprocess.run(
+        ("git", "-C", str(root), "commit", "-qm", "seed"), check=True
+    )
+    layout = StateLayout(str(tmp_path / "state"))
+    state = create_generation(
+        layout,
+        sandbox_name="box",
+        identity="b" * 64,
+        policy=plan_workspace(str(root)),
+        created_at="2026-07-26T00:00:00Z",
+    )
+    labels = {
+        "sbx.managed": "true",
+        "sbx.workspace-mode": "isolated-git",
+        "sbx.identity": state.manifest.identity,
+        "sbx.cwd": state.manifest.guest_root,
+        "sbx.host-cwd": state.manifest.source_root,
+        **dict(state.labels),
+    }
+    hooks = _provider_lifecycle_hooks(
+        layout, "/usr/bin/msb", {"HOME": str(tmp_path)}
+    )
+    isolated = hooks.load_isolated("box", labels)
+    assert isolated is not None
+    equal = replace(isolated, state=replace(state))
+    assert hooks.same_generation(isolated, equal)
+    for field, value in (
+        ("sandbox_name", "other-box"),
+        ("identity", "e" * 64),
+        ("generation", "different-generation"),
+    ):
+        different = replace(
+            isolated,
+            state=replace(
+                state,
+                manifest=replace(state.manifest, **{field: value}),
+            ),
+        )
+        assert not hooks.same_generation(isolated, different)
+    hooks.report_explicit_sync(
+        "box",
+        MicrosandboxSyncOutcome(
+            outbound=SyncDirectionState.COMPLETED,
+            inbound=SyncDirectionState.COMPLETED,
+            runtime=SyncRuntimeState.RUNNING,
+            outbound_result=DirectSyncResult(
+                state.manifest.remote_tracking_prefix, (), (), "0" * 64
+            ),
+        ),
+    )
+
+
+def test_guest_sync_operations_use_exact_production_provider_argv():
+    calls = []
+
+    def run(argv, **_kwargs):
+        calls.append(tuple(argv))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    operations = _guest_sync_operations(
+        run,
+        "/usr/bin/msb",
+        {"HOME": "/host/home"},
+        "box",
+    )
+    operations.copy_bundle("/host/heads.bundle", "/tmp/heads.bundle")
+    operations.execute("/workspace/project", ("git", "status"))
+    operations.remove_temporary("/tmp/heads.bundle")
+
+    assert calls == [
+        (
+            "/usr/bin/msb",
+            "copy",
+            "/host/heads.bundle",
+            "box:/tmp/heads.bundle",
+        ),
+        (
+            "/usr/bin/msb",
+            "exec",
+            "--no-tty",
+            "--quiet",
+            "--workdir",
+            "/workspace/project",
+            "box",
+            "--",
+            "git",
+            "status",
+        ),
+        (
+            "/usr/bin/msb",
+            "exec",
+            "--no-tty",
+            "--quiet",
+            "box",
+            "--",
+            "rm",
+            "-f",
+            "--",
+            "/tmp/heads.bundle",
+        ),
     ]
 
 
@@ -1874,10 +3209,14 @@ def test_compat_exec_pending_removal_diagnostic_preserves_sync_precedence(
     hooks = MicrosandboxLifecycleHooks(
         load_isolated=lambda _name, _labels: object(),
         worktree_is_clean=lambda _isolated: True,
-        synchronize=lambda _isolated: (_ for _ in ()).throw(
+        synchronization_lock=lambda _isolated: nullcontext(),
+        same_generation=lambda _left, _right: True,
+        synchronize_locked=lambda _isolated: (_ for _ in ()).throw(
             InfrastructureFailure("sync failed")
         ),
+        synchronize_inbound_locked=lambda *_args: InboundSyncResult(),
         report_sync=lambda _name, _result: None,
+        report_explicit_sync=lambda _name, _result: None,
         report_stale_snapshot=lambda _name, _isolated: events.append("stale"),
         removed=lambda _isolated, _result: None,
         acquire_workload=lambda name: events.append(f"acquire:{name}") or lease,

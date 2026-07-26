@@ -131,6 +131,7 @@ def test_run_new_is_translated_as_a_managed_global():
         (["ls"], ("list",)),
         (["ls", "--json"], ("list",)),
         (["ls", "-q"], ("list",)),
+        (["sync", "box"], ("sync",)),
         (["stop", "box"], ("stop",)),
         (["rm", "box", "--force"], ("rm", "--force")),
         (["cp", "local", "box:/tmp/x"], ("copy", "local", "box:/tmp/x")),
@@ -222,6 +223,7 @@ def test_contextual_lifecycle_commands_default_to_current_directory(command):
         (["stop", "./project"], "./project", False),
         (["ls", "/"], "/", False),
         (["stop", "/"], "/", False),
+        (["sync", "7486"], "7486", False),
         (["rm", "project"], "project", False),
         (["rm", "--force", "project"], "project", True),
     ],
@@ -337,6 +339,11 @@ def test_exec_options_preserve_order_and_resolve_host_environment():
         ["exec", "box"],
         ["exec", "--detach", "box", "cmd"],
         ["exec", "--env", "MISSING", "box", "cmd"],
+        ["sync"],
+        ["sync", ""],
+        ["sync", "one", "two"],
+        ["sync", "--all"],
+        ["sync", "/"],
         ["stop", "--all"],
         ["rm", "one", "two"],
         ["rm", "--all", "--force"],
@@ -490,7 +497,9 @@ def test_post_run_attached_resource_option_suggests_split_form(option):
     "argv",
     [
         ["help", "exec"],
+        ["help", "sync"],
         ["exec", "--help"],
+        ["sync", "--help"],
         ["diagnose", "-h"],
         ["--debug", "exec", "--help"],
         ["doctor", "-h"],
@@ -507,6 +516,29 @@ def test_doctor_help_resolves_to_diagnose():
     assert classify(["help", "doctor"]) == classify(["help", "diagnose"])
 
 
+def test_sync_help_owns_the_complete_exchange_contract():
+    expected = help_text("sync")
+    normalized = " ".join(expected.split())
+    assert classify(["sync", "--help"]) == HelpRequest("sync")
+    assert classify(["help", "sync"]) == HelpRequest("sync")
+    for fact in (
+        "committed branches",
+        "publish first",
+        "host/*",
+        "Neither phase checks out or merges",
+        "existing launch directory",
+        "git branch -r",
+        "git log sbx/main",
+        "git merge sbx/main",
+        "sbx-<hex>",
+        "host/<branch> in the guest",
+        "not atomic",
+        "retrying is safe",
+        "may remain running",
+    ):
+        assert fact in normalized
+
+
 def test_help_is_command_oriented_without_implementation_details():
     top_level = help_text(None)
     assert top_level.startswith("Commands:\n")
@@ -521,6 +553,7 @@ def test_help_is_command_oriented_without_implementation_details():
         "run",
         "ls",
         "exec",
+        "sync",
         "stop",
         "rm",
         "cp",

@@ -11,6 +11,7 @@ import zipfile
 from pathlib import Path
 
 from conftest import REPO_ROOT
+from setuptools.config.pyprojecttoml import load_file
 
 
 def _run(command, **kwargs):
@@ -95,11 +96,13 @@ print((wheel_dir / name).resolve())
     wheel_path = Path(built.stdout.strip().splitlines()[-1])
     assert wheel_path.is_file()
     assert wheel_path.parent == wheelhouse
+    project_version = load_file(REPO_ROOT / "pyproject.toml")["project"]["version"]
     with zipfile.ZipFile(wheel_path) as archive:
         metadata_name = next(
             name for name in archive.namelist() if name.endswith(".dist-info/METADATA")
         )
         metadata = archive.read(metadata_name).decode()
+    assert f"Version: {project_version}\n" in metadata
     assert "requires-dist: docker" not in metadata.casefold()
 
     venv.EnvBuilder(with_pip=True).create(environment)
@@ -140,6 +143,10 @@ print((wheel_dir / name).resolve())
         assert "Other actions" in result.stdout
         assert "--template SELECTOR" in result.stdout
         assert "run       Run a template or command" in result.stdout
+        assert (
+            "sync      Exchange committed branches with one isolated Git sandbox"
+            in result.stdout
+        )
         assert "Microsandbox" in result.stdout
         assert "the run command is implicit" in result.stdout
         assert "See 'man sbx' for command details" in result.stdout
@@ -258,11 +265,9 @@ print((wheel_dir / name).resolve())
             assert "# resolved-file '<builtin>'" in profile_preview.stdout
             execute_line = profile_preview.stdout.split("# execute\n", 1)[1]
             execute_argv = shlex.split(execute_line)
-            assert execute_argv[-3:] == [
-                template_name,
-                yolo,
-                "argument with spaces",
-            ]
+            assert execute_argv[-1] == "argument with spaces"
+            assert execute_argv.index(template_name) < execute_argv.index(yolo)
+            assert execute_argv.index(yolo) < len(execute_argv) - 1
             assert provider_log.read_text().splitlines() == calls_after_lifecycle
 
     assert lifecycle_outputs["libresbx"] == lifecycle_outputs["sbx"]

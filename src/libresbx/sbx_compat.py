@@ -70,6 +70,7 @@ _UNSUPPORTED_COMMANDS = {
 _LIFECYCLE_COMMANDS = {
     "ls",
     "exec",
+    "sync",
     "stop",
     "rm",
     "cp",
@@ -119,6 +120,7 @@ Commands:
   run       Run a template or command
   ls        List sandboxes
   exec      Run a command in a sandbox
+  sync      Exchange committed branches with one isolated Git sandbox
   stop      Stop one or more sandboxes
   rm        Remove selected sandboxes
   cp        Copy between the host and a sandbox
@@ -194,6 +196,23 @@ Short flags -it and -ti may be combined.
 When stdin and stdout are terminals, bash, fish, sh, or zsh with no arguments
 automatically receives a terminal. Explicit -i or -t options take precedence.
 """,
+    "sync": """Usage: sbx sync SELECTOR
+
+Exchange committed branches for one managed isolated Git sandbox selected by
+exact name, unique name fragment, or existing launch directory. Guest branches
+publish first to the sandbox-owned host remote-tracking namespace; host
+branches then replace guest host/*. Neither phase checks out or merges
+branches. Run git branch -r and use the exact concrete prefix printed by
+synchronization; for example, use git log sbx/main or git merge sbx/main.
+Substitute a printed collision-free prefix such as sbx-<hex> when allocated.
+Merge host/<branch> in the guest when wanted.
+
+The phases are not atomic. A partial result is retained, and retrying is safe
+and converges both owned namespaces. A stopped sandbox is temporarily started;
+if restoration cannot be confirmed, it may remain running.
+
+If sandbox discovery fails, run `sbx ls /`, then retry with an exact name.
+""",
     "stop": """Usage: sbx stop [SELECTOR]
 
 Synchronize managed isolated Git branches, then stop sandboxes launched from
@@ -203,7 +222,8 @@ sandbox name fragment; use / to select all sandboxes.
     "rm": """Usage: sbx rm [OPTIONS] SELECTOR
 
 Synchronize managed isolated Git branches, then remove sandboxes selected by
-name or launch directory. Returned host remote-tracking refs remain available.
+name or existing launch directory. Returned host remote-tracking refs remain
+available.
 Removal refuses isolated workspaces with uncommitted Git changes and sandboxes
 with active LibreSBX workloads. Use --force to allow multiple matches, discard
 uncommitted changes, stop active workloads, and wait for final cleanup.
@@ -300,6 +320,7 @@ def classify(
     parser = {
         "ls": _parse_ls,
         "exec": _parse_exec,
+        "sync": _parse_sync,
         "stop": _parse_stop,
         "rm": _parse_rm,
         "cp": _parse_cp,
@@ -565,6 +586,28 @@ def _parse_stop(operands: tuple[str, ...]) -> ProviderRequest:
     if not selector:
         raise CompatibilityError("stop SELECTOR must not be empty")
     return ProviderRequest(("stop",), selector=selector)
+
+
+def _parse_sync(operands: tuple[str, ...]) -> ProviderRequest:
+    flag = next((token for token in operands if token.startswith("-")), None)
+    if flag is not None:
+        raise _unsupported_option("sync", flag, "sbx sync SELECTOR")
+    if not operands:
+        raise CompatibilityError(
+            "sync requires a SELECTOR; run 'sbx ls /', then retry with an exact "
+            "sandbox name"
+        )
+    if len(operands) != 1:
+        raise CompatibilityError("sync requires exactly one SELECTOR")
+    selector = operands[0]
+    if not selector:
+        raise CompatibilityError("sync SELECTOR must not be empty")
+    if selector == "/":
+        raise CompatibilityError(
+            "sync does not accept '/' because it requires exactly one sandbox; "
+            "run 'sbx ls /', then retry with an exact name"
+        )
+    return ProviderRequest(("sync",), selector=selector)
 
 
 def _parse_rm(operands: tuple[str, ...]) -> ProviderRequest:

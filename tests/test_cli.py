@@ -926,7 +926,7 @@ class TestUsage:
 
         assert result == 0
         assert f"COPY {memory} {guest_memory}" in rendered
-        assert f"--copy-file {memory}:{guest_memory}" in rendered
+        assert f"--copy-file {memory}:{guest_memory}" not in rendered
 
     def test_named_claude_template_retains_agent_behavior(
         self, tmp_path, monkeypatch, capsys

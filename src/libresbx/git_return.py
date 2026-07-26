@@ -13,6 +13,7 @@ import hashlib
 import fcntl
 import json
 import os
+import posixpath
 import re
 import resource
 import secrets
@@ -75,13 +76,23 @@ class GitSyncFailure(GitWorkspaceError):
         "host-operation": "Git synchronization failed (host operation).",
     }
 
-    def __init__(self, category: str) -> None:
+    def __init__(
+        self,
+        category: str,
+        *,
+        refs_may_have_changed: bool = False,
+        guest_cleanup_failed: bool = False,
+        host_cleanup_failed: bool = False,
+    ) -> None:
         try:
             message = self._MESSAGES[category]
         except KeyError as error:
             raise ValueError("unknown Git synchronization failure category") from error
         super().__init__(message)
         self.category = category
+        self.refs_may_have_changed = refs_may_have_changed
+        self.guest_cleanup_failed = guest_cleanup_failed
+        self.host_cleanup_failed = host_cleanup_failed
 
 
 class WorkspaceMode(Enum):
@@ -955,6 +966,27 @@ class DirectSyncResult:
 @dataclass(frozen=True)
 class SyncDependencies:
     run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run
+    make_temporary: Callable[[], tuple[int, str]] = lambda: tempfile.mkstemp(
+        prefix="libresbx-host-heads-", suffix=".bundle"
+    )
+    close: Callable[[int], None] = os.close
+    unlink: Callable[[str], None] = os.unlink
+
+
+@dataclass(frozen=True)
+class GuestSyncOperations:
+    """Fixed provider primitives used to refresh refs in an existing guest."""
+
+    copy_bundle: Callable[[str, str], None]
+    execute: Callable[[str, Sequence[str]], None]
+    remove_temporary: Callable[[str], None]
+
+
+@dataclass(frozen=True)
+class InboundSyncResult:
+    """One completed host-head import and its best-effort guest cleanup fact."""
+
+    guest_cleanup_failed: bool = False
 
 
 @dataclass(frozen=True)
@@ -1075,23 +1107,35 @@ def direct_sync_guest_heads(
         failure_category="transport",
         transport=transport,
     )
-    fetched = _read_direct_sync_refs(source_root, validated_prefix, active_limits)
-    fetched_digest = _canonical_ref_digest(fetched)
-    _prune_host_equivalent_direct_sync_refs(
-        deps,
-        source_root,
-        fetched,
-        active_limits,
-    )
-    fetched = _read_direct_sync_refs(source_root, validated_prefix, active_limits)
-    _prune_merged_direct_sync_refs(
-        deps,
-        source_root,
-        validated_prefix,
-        fetched,
-        active_limits,
-    )
-    after = _read_direct_sync_refs(source_root, validated_prefix, active_limits)
+    try:
+        fetched = _read_direct_sync_refs(
+            source_root, validated_prefix, active_limits
+        )
+        fetched_digest = _canonical_ref_digest(fetched)
+        _prune_host_equivalent_direct_sync_refs(
+            deps,
+            source_root,
+            fetched,
+            active_limits,
+        )
+        fetched = _read_direct_sync_refs(
+            source_root, validated_prefix, active_limits
+        )
+        _prune_merged_direct_sync_refs(
+            deps,
+            source_root,
+            validated_prefix,
+            fetched,
+            active_limits,
+        )
+        after = _read_direct_sync_refs(
+            source_root, validated_prefix, active_limits
+        )
+    except GitSyncFailure as error:
+        raise GitSyncFailure(
+            error.category,
+            refs_may_have_changed=True,
+        ) from error
     updated = tuple(
         DirectSyncRef(name, before.get(name), new_oid)
         for name, new_oid in sorted(after.items())
@@ -1290,32 +1334,12 @@ def synchronize_generation(
         raise GitWorkspaceError("Git transport repository does not match isolated state")
     deps = dependencies or SyncDependencies()
     with _generation_lock(state):
-        try:
-            _validate_sync_state(state)
-        except (OSError, ValueError, GitWorkspaceError) as error:
-            raise GitSyncFailure("host-operation") from error
-        try:
-            _invalidate_sync_state(state)
-        except (OSError, ValueError, GitWorkspaceError) as error:
-            raise GitSyncFailure("host-operation") from error
-        result = direct_sync_guest_heads(
-            state.manifest.source_root,
-            state.manifest.remote_tracking_prefix,
+        return synchronize_generation_locked(
+            state,
             transport,
             limits=active_limits,
             dependencies=deps,
         )
-        try:
-            _publish_sync_state(state, result.fetched_digest)
-        except (OSError, ValueError, GitWorkspaceError):
-            # Ref synchronization already succeeded. In particular, a managed
-            # removal must not be denied after its final fetch solely because
-            # this optional future-inventory baseline could not be persisted.
-            try:
-                _invalidate_sync_state(state)
-            except (OSError, ValueError, GitWorkspaceError):
-                pass
-        return result
 
 
 def load_sync_baseline_digest(state: GenerationState) -> str | None:
@@ -1443,6 +1467,263 @@ def guest_worktree_is_clean(
     if completed.returncode != 0:
         raise GitSyncFailure("transport")
     return not stdout
+
+
+@contextmanager
+def generation_sync_lock(state: GenerationState) -> Iterator[None]:
+    """Hold the one generation synchronization lock across provider lifecycle."""
+
+    with _generation_lock(state):
+        yield
+
+
+def synchronize_generation_locked(
+    state: GenerationState,
+    transport: GuestGitTransport,
+    *,
+    limits: SyncLimits | None = None,
+    dependencies: SyncDependencies | None = None,
+) -> DirectSyncResult:
+    """Run the shipped outbound path while the caller holds ``sync.lock``."""
+
+    active_limits = limits or SyncLimits()
+    active_limits.validate()
+    transport.validate()
+    if transport.sandbox_name != state.manifest.sandbox_name:
+        raise GitWorkspaceError("Git transport sandbox does not match isolated state")
+    if transport.guest_root != state.manifest.guest_root:
+        raise GitWorkspaceError("Git transport repository does not match isolated state")
+    deps = dependencies or SyncDependencies()
+    try:
+        _validate_sync_state(state)
+    except (OSError, ValueError, GitWorkspaceError) as error:
+        raise GitSyncFailure("host-operation") from error
+    try:
+        _invalidate_sync_state(state)
+    except (OSError, ValueError, GitWorkspaceError) as error:
+        raise GitSyncFailure("host-operation") from error
+    result = direct_sync_guest_heads(
+        state.manifest.source_root,
+        state.manifest.remote_tracking_prefix,
+        transport,
+        limits=active_limits,
+        dependencies=deps,
+    )
+    try:
+        _publish_sync_state(state, result.fetched_digest)
+    except (OSError, ValueError, GitWorkspaceError):
+        # Ref synchronization already succeeded. In particular, a managed
+        # removal must not be denied after its final fetch solely because
+        # this optional future-inventory baseline could not be persisted.
+        try:
+            _invalidate_sync_state(state)
+        except (OSError, ValueError, GitWorkspaceError):
+            pass
+    return result
+
+
+def synchronize_host_heads_locked(
+    state: GenerationState,
+    operations: GuestSyncOperations,
+    *,
+    limits: SyncLimits | None = None,
+    dependencies: SyncDependencies | None = None,
+) -> InboundSyncResult:
+    """Wholly replace the reserved guest host-ref namespace from host heads."""
+
+    active_limits = limits or SyncLimits()
+    active_limits.validate()
+    deps = dependencies or SyncDependencies()
+    try:
+        _validate_sync_state(state)
+    except (OSError, ValueError, GitWorkspaceError) as error:
+        raise GitSyncFailure("host-operation") from error
+
+    bundle_path: str | None = None
+    guest_path: str | None = None
+    guest_cleanup_failed = False
+    host_cleanup_failed = False
+    primary: GitSyncFailure | None = None
+    completed = False
+    try:
+        bundle_path = build_host_heads_bundle(
+            state.manifest.source_root,
+            limits=active_limits,
+            dependencies=deps,
+        )
+        if bundle_path is not None:
+            guest_path = posixpath.join(
+                "/tmp",
+                f"libresbx-host-heads-{secrets.token_hex(16)}.bundle",
+            )
+            operations.copy_bundle(bundle_path, guest_path)
+        operations.execute(
+            state.manifest.guest_root,
+            (
+                "/bin/sh",
+                "-c",
+                "set -eu\n"
+                "bundle=$1\n"
+                "refs=$(mktemp)\n"
+                "desired=$(mktemp)\n"
+                "existing=$(mktemp)\n"
+                "transaction=$(mktemp)\n"
+                "trap 'rm -f \"$refs\" \"$desired\" \"$existing\" "
+                "\"$transaction\"' EXIT HUP INT TERM\n"
+                "if [ -n \"$bundle\" ]; then\n"
+                "  git -c core.hooksPath=/dev/null bundle unbundle "
+                "\"$bundle\" >\"$refs\"\n"
+                "else\n"
+                "  : >\"$refs\"\n"
+                "fi\n"
+                "while read -r oid ref extra; do\n"
+                "  [ -z \"${extra:-}\" ] || exit 1\n"
+                "  case \"$ref\" in refs/heads/*) ;; *) exit 1 ;; esac\n"
+                "  suffix=${ref#refs/heads/}\n"
+                "  git check-ref-format \"refs/remotes/host/$suffix\"\n"
+                "  printf '%s %s\\n' \"$suffix\" \"$oid\" >>\"$desired\"\n"
+                "done <\"$refs\"\n"
+                "git for-each-ref --format='%(refname)' "
+                "refs/remotes/host >\"$existing\"\n"
+                "{\n"
+                "  printf 'start\\n'\n"
+                "  while read -r ref; do\n"
+                "    [ -n \"$ref\" ] || continue\n"
+                "    suffix=${ref#refs/remotes/host/}\n"
+                "    if ! awk -v suffix=\"$suffix\" "
+                "'$1 == suffix { found=1 } END { exit !found }' "
+                "\"$desired\"; then\n"
+                "      printf 'delete %s\\n' \"$ref\"\n"
+                "    fi\n"
+                "  done <\"$existing\"\n"
+                "  while read -r suffix oid; do\n"
+                "    [ -n \"${suffix:-}\" ] || continue\n"
+                "    printf 'update refs/remotes/host/%s %s\\n' "
+                "\"$suffix\" \"$oid\"\n"
+                "  done <\"$desired\"\n"
+                "  printf 'prepare\\ncommit\\n'\n"
+                "} >\"$transaction\"\n"
+                "git -c core.hooksPath=/dev/null update-ref "
+                "--no-deref --stdin <\"$transaction\"",
+                "libresbx-host-ref-replace",
+                guest_path or "",
+            ),
+        )
+        completed = True
+    except GitSyncFailure as error:
+        primary = error
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        primary = GitSyncFailure("host-operation")
+        primary.__cause__ = error
+    finally:
+        if guest_path is not None:
+            try:
+                operations.remove_temporary(guest_path)
+            except (GitSyncFailure, OSError, ValueError, subprocess.SubprocessError):
+                guest_cleanup_failed = True
+        if bundle_path is not None:
+            try:
+                deps.unlink(bundle_path)
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError):
+                host_cleanup_failed = True
+
+    if primary is not None:
+        raise GitSyncFailure(
+            primary.category,
+            refs_may_have_changed=(
+                primary.refs_may_have_changed or completed
+            ),
+            guest_cleanup_failed=(
+                primary.guest_cleanup_failed or guest_cleanup_failed
+            ),
+            host_cleanup_failed=(
+                primary.host_cleanup_failed or host_cleanup_failed
+            ),
+        ) from primary
+    if host_cleanup_failed:
+        raise GitSyncFailure(
+            "host-operation",
+            refs_may_have_changed=completed,
+            guest_cleanup_failed=guest_cleanup_failed,
+            host_cleanup_failed=True,
+        )
+    return InboundSyncResult(guest_cleanup_failed=guest_cleanup_failed)
+
+
+def build_host_heads_bundle(
+    source_root: str,
+    *,
+    limits: SyncLimits | None = None,
+    dependencies: SyncDependencies | None = None,
+) -> str | None:
+    """Build one temporary standard bundle, or return ``None`` for no heads."""
+
+    active_limits = limits or SyncLimits()
+    active_limits.validate()
+    deps = dependencies or SyncDependencies()
+    listed = _sync_git(
+        deps,
+        source_root,
+        ("for-each-ref", "--format=%(refname)", "refs/heads"),
+        active_limits,
+        "inspect host local branches",
+    )
+    refs = tuple(line for line in listed.stdout.splitlines() if line)
+    if not refs:
+        return None
+    if any(not ref.startswith("refs/heads/") for ref in refs):
+        raise GitSyncFailure("host-operation")
+
+    descriptor: int | None = None
+    path: str | None = None
+    try:
+        descriptor, path = deps.make_temporary()
+        deps.close(descriptor)
+        descriptor = None
+        deps.unlink(path)
+        _sync_git(
+            deps,
+            source_root,
+            ("bundle", "create", path, "--branches"),
+            active_limits,
+            "create host branch bundle",
+        )
+        return path
+    except GitSyncFailure as primary:
+        if path is not None:
+            try:
+                deps.unlink(path)
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError) as cleanup:
+                raise GitSyncFailure(
+                    primary.category,
+                    host_cleanup_failed=True,
+                ) from cleanup
+        raise
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        cleanup_failed = False
+        if path is not None:
+            try:
+                deps.unlink(path)
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError):
+                cleanup_failed = True
+        if cleanup_failed:
+            raise GitSyncFailure(
+                "host-operation",
+                host_cleanup_failed=True,
+            ) from error
+        raise GitSyncFailure("host-operation") from error
+    finally:
+        if descriptor is not None:
+            try:
+                deps.close(descriptor)
+            except OSError:
+                pass
 
 
 @contextmanager

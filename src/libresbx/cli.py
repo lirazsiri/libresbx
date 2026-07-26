@@ -7,6 +7,7 @@ import os
 import signal
 import sys
 from collections.abc import Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
@@ -30,10 +31,12 @@ from .git_return import (
     DirectSyncRef,
     DirectSyncResult,
     GenerationState,
+    GuestSyncOperations,
     GuestGitTransport,
     GitWorkspaceError,
     GitSyncFailure,
     SyncLimits,
+    InboundSyncResult,
     StateLayout,
     WorkspacePolicy,
     acquire_removal_admission,
@@ -50,8 +53,11 @@ from .git_return import (
     plan_workspace,
     probe_sandbox_dirty,
     recover_stale_generation,
+    generation_sync_lock,
     removal_is_pending,
     synchronize_generation,
+    synchronize_generation_locked,
+    synchronize_host_heads_locked,
     try_acquire_workload_exclusive,
     validate_guest_repository_copy,
 )
@@ -63,7 +69,10 @@ from .microsandbox_backend import (
     MicrosandboxLifecycleHooks,
     MicrosandboxPlan,
     MicrosandboxSession,
+    MicrosandboxSyncOutcome,
     MicrosandboxWorkspaceHooks,
+    SyncDirectionState,
+    SyncRuntimeState,
     discover_microsandbox,
     execute_provider_command,
     fresh_microsandbox_plan,
@@ -114,7 +123,6 @@ Invocation-only options:
 
 Other actions:
   -h, --help                        Show this help
-
 Examples:
   sbx codex                       Run Codex in the current directory
   sbx path/to/project codex       Run Codex in path/to/project
@@ -726,7 +734,12 @@ def _outcome_succeeded(outcome: CommandOutcome) -> bool:
 
 
 def _stale_snapshot_notice() -> str:
-    return "Isolated snapshot: unchanged; remove it and relaunch to refresh from host."
+    return (
+        "Isolated snapshot: run 'sbx sync <exact-name>' to exchange committed "
+        "branches without recycling; remove and relaunch only to refresh "
+        "uncommitted host files or other creation-snapshot content that sync "
+        "does not transfer."
+    )
 
 
 def _synchronize_isolated(isolated: _IsolatedLifecycle) -> DirectSyncResult:
@@ -746,6 +759,39 @@ def _synchronize_isolated(isolated: _IsolatedLifecycle) -> DirectSyncResult:
 def _isolated_worktree_is_clean(isolated: _IsolatedLifecycle) -> bool:
     try:
         return guest_worktree_is_clean(isolated.transport)
+    except GitSyncFailure as error:
+        raise InfrastructureFailure(
+            str(error), stream=OutputStream.STDERR
+        ) from error
+    except (OSError, ValueError, GitWorkspaceError) as error:
+        raise InfrastructureFailure(
+            "Git synchronization failed (host operation).",
+            stream=OutputStream.STDERR,
+        ) from error
+
+
+def _synchronize_isolated_locked(
+    isolated: _IsolatedLifecycle,
+) -> DirectSyncResult:
+    try:
+        return synchronize_generation_locked(isolated.state, isolated.transport)
+    except GitSyncFailure as error:
+        raise InfrastructureFailure(
+            str(error), stream=OutputStream.STDERR
+        ) from error
+    except (OSError, ValueError, GitWorkspaceError) as error:
+        raise InfrastructureFailure(
+            "Git synchronization failed (host operation).",
+            stream=OutputStream.STDERR,
+        ) from error
+
+
+def _synchronize_host_heads(
+    isolated: _IsolatedLifecycle,
+    operations: GuestSyncOperations,
+) -> InboundSyncResult:
+    try:
+        return synchronize_host_heads_locked(isolated.state, operations)
     except GitSyncFailure as error:
         raise InfrastructureFailure(
             str(error), stream=OutputStream.STDERR
@@ -825,6 +871,79 @@ def _short_oid(value: str) -> str:
     return value[:12]
 
 
+def _report_explicit_sync(
+    sandbox_name: str,
+    isolated: _IsolatedLifecycle,
+    outcome: MicrosandboxSyncOutcome,
+) -> None:
+    prefix = isolated.state.manifest.remote_tracking_prefix.namespace
+    host_destination = f"{prefix}/*"
+    lines = [f"Git synchronization for {sandbox_name}:"]
+
+    if outcome.outbound is SyncDirectionState.COMPLETED:
+        lines.append(
+            f"Guest branches published to sandbox-owned host {host_destination}."
+        )
+    elif outcome.outbound is SyncDirectionState.MAY_BE_PARTIAL:
+        lines.append(
+            "Guest branch publication to sandbox-owned host "
+            f"{host_destination} failed and may be partial "
+            f"({_sync_category(outcome.outbound_failure_category)}); retry is "
+            "safe and converges the owned namespaces."
+        )
+    else:
+        lines.append(
+            "Guest branch publication to sandbox-owned host "
+            f"{host_destination} failed "
+            f"({_sync_category(outcome.outbound_failure_category)}); retry is "
+            "safe and converges the owned namespaces."
+        )
+
+    if outcome.inbound is SyncDirectionState.COMPLETED:
+        lines.append("Host branches imported into guest host/*.")
+    elif outcome.inbound is SyncDirectionState.SKIPPED:
+        lines.append(
+            "Host branch import into guest host/* was skipped because guest "
+            "publication did not complete."
+        )
+    else:
+        lines.append(
+            "Guest publication above is retained. Host branch import into guest "
+            f"host/* failed ({_sync_category(outcome.inbound_failure_category)}); "
+            "retry is safe."
+        )
+
+    if outcome.host_cleanup_failed:
+        lines.append(
+            "Host temporary-file cleanup failed; both direction facts above are "
+            "retained and retry is safe."
+        )
+    if outcome.guest_cleanup_failed:
+        lines.append(
+            "Guest temporary-file cleanup was incomplete; synchronization results "
+            "are retained."
+        )
+    if outcome.runtime is SyncRuntimeState.UNCERTAIN:
+        lines.append(
+            "Sandbox runtime state is uncertain and it may remain running; inspect "
+            "it before relying on its prior stopped state."
+        )
+
+    stream = sys.stdout if outcome.succeeded else sys.stderr
+    print("\n".join(lines), file=stream)
+
+
+def _sync_category(value: str | None) -> str:
+    categories = {
+        "transport": "transport",
+        "resource-limit": "resource limit",
+        "object-check": "object check",
+        "ref-transaction": "ref transaction",
+        "host-operation": "host operation",
+    }
+    return categories.get(value, "host operation")
+
+
 def _provider_lifecycle_hooks(
     layout: StateLayout,
     executable: str,
@@ -888,9 +1007,43 @@ def _provider_lifecycle_hooks(
             ),
         )
 
-    def synchronize(isolated: object) -> DirectSyncResult:
+    @contextmanager
+    def synchronization_lock(isolated: object):
         assert isinstance(isolated, _IsolatedLifecycle)
-        return _synchronize_isolated(isolated)
+        try:
+            with generation_sync_lock(isolated.state):
+                yield
+        except (OSError, ValueError, GitWorkspaceError) as error:
+            raise InfrastructureFailure(
+                "Sandbox lifecycle synchronization lock failed.",
+                stream=OutputStream.STDERR,
+            ) from error
+
+    def same_generation(left: object, right: object) -> bool:
+        assert isinstance(left, _IsolatedLifecycle)
+        assert isinstance(right, _IsolatedLifecycle)
+        left_manifest = left.state.manifest
+        right_manifest = right.state.manifest
+        return (
+            left_manifest.sandbox_name,
+            left_manifest.identity,
+            left_manifest.generation,
+        ) == (
+            right_manifest.sandbox_name,
+            right_manifest.identity,
+            right_manifest.generation,
+        )
+
+    def synchronize_locked(isolated: object) -> DirectSyncResult:
+        assert isinstance(isolated, _IsolatedLifecycle)
+        return _synchronize_isolated_locked(isolated)
+
+    def synchronize_inbound_locked(
+        isolated: object,
+        operations: GuestSyncOperations,
+    ) -> InboundSyncResult:
+        assert isinstance(isolated, _IsolatedLifecycle)
+        return _synchronize_host_heads(isolated, operations)
 
     def worktree_is_clean(isolated: object) -> bool:
         assert isinstance(isolated, _IsolatedLifecycle)
@@ -900,6 +1053,12 @@ def _provider_lifecycle_hooks(
         isolated = last_isolated[sandbox_name]
         assert isinstance(value, DirectSyncResult)
         _report_sync(sandbox_name, isolated, value)
+
+    def report_explicit(
+        sandbox_name: str, outcome: MicrosandboxSyncOutcome
+    ) -> None:
+        isolated = last_isolated[sandbox_name]
+        _report_explicit_sync(sandbox_name, isolated, outcome)
 
     def removed(isolated: object, value: object) -> None:
         assert isinstance(isolated, _IsolatedLifecycle)
@@ -929,8 +1088,12 @@ def _provider_lifecycle_hooks(
     return MicrosandboxLifecycleHooks(
         load_isolated=tracked_load,
         worktree_is_clean=worktree_is_clean,
-        synchronize=synchronize,
+        synchronization_lock=synchronization_lock,
+        same_generation=same_generation,
+        synchronize_locked=synchronize_locked,
+        synchronize_inbound_locked=synchronize_inbound_locked,
         report_sync=report,
+        report_explicit_sync=report_explicit,
         report_stale_snapshot=report_stale,
         removed=removed,
         acquire_workload=acquire_workload,
@@ -1001,20 +1164,22 @@ def main(
                     "HOME is required to locate Microsandbox.",
                     stream=OutputStream.STDERR,
                 )
-            executable = discover_microsandbox(
-                home=home,
-                environment=runtime_environment,
-                dependencies=microsandbox_dependencies,
-                probe_version=route.argv != ("--version",),
-            )
             provider_command = (
                 route.argv[1]
                 if route.argv[:1] == ("--debug",)
                 else route.argv[0]
             )
+            safe_sync_provider = provider_command == "sync"
+            executable = discover_microsandbox(
+                home=home,
+                environment=runtime_environment,
+                dependencies=microsandbox_dependencies,
+                probe_version=route.argv != ("--version",),
+                safe_sync_provider=safe_sync_provider,
+            )
             lifecycle_hooks = None
             inventory_hooks = None
-            if provider_command in {"list", "exec", "stop", "rm"}:
+            if provider_command in {"list", "exec", "sync", "stop", "rm"}:
                 try:
                     state_layout = StateLayout.from_environment(runtime_environment)
                 except GitWorkspaceError as error:
@@ -1026,7 +1191,7 @@ def main(
                 inventory_hooks = _provider_inventory_hooks(
                     state_layout, executable, runtime_environment
                 )
-            if provider_command in {"exec", "stop", "rm"}:
+            if provider_command in {"exec", "sync", "stop", "rm"}:
                 lifecycle_hooks = _provider_lifecycle_hooks(
                     state_layout, executable, runtime_environment
                 )
@@ -1041,6 +1206,7 @@ def main(
                 lifecycle_hooks=lifecycle_hooks,
                 inventory_hooks=inventory_hooks,
                 list_output=route.list_output,
+                safe_sync_provider=safe_sync_provider,
             )
             return _emit_components(outcome=outcome)
 

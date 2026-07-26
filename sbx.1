@@ -51,6 +51,10 @@ These output modes are mutually exclusive.
 Execute a command in a sandbox. See
 .BR "sbx help exec" .
 .TP
+.B sync
+Exchange committed branches in both directions with one managed isolated Git
+sandbox.
+.TP
 .B stop
 Stop one or more sandboxes.
 .TP
@@ -120,6 +124,7 @@ sbx [OPTIONS] run AGENT [ARG...]
 sbx [OPTIONS] run \-- COMMAND [ARG...]
 sbx ls [OPTIONS] [SELECTOR]
 sbx exec [OPTIONS] SELECTOR [\--] COMMAND [ARG...]
+sbx sync SELECTOR
 sbx stop [SELECTOR]
 sbx rm [OPTIONS] SELECTOR
 sbx cp SOURCE DESTINATION
@@ -149,6 +154,13 @@ requires a selector and refuses multiple matches or uncommitted Git changes
 unless
 .B \--force
 is supplied.
+.PP
+For
+.BR sync ,
+the selector must resolve to exactly one sandbox. It may be an exact name, a
+unique name fragment, or the sandbox's existing launch directory. Use
+.B sbx ls /
+to discover an exact name when needed.
 .PP
 For
 .BR run ,
@@ -799,12 +811,54 @@ check. If synchronization or the cleanliness check fails, LibreSBX refuses to
 stop or remove the sandbox so work is not silently discarded. A failed runtime
 removal likewise retains its isolated state and returned refs.
 .PP
-The snapshot does not automatically receive later host changes. To refresh it:
+Automatic lifecycle return is one-way: it publishes guest branches after
+managed
+.B run
+and
+.BR exec ,
+and before managed
+.B stop
+and
+.BR rm .
+To explicitly exchange committed branches in both directions with an existing
+isolated sandbox, run:
 .PP
 .nf
-sbx rm SELECTOR
-# launch again from the host worktree
+sbx sync SELECTOR
 .fi
+.PP
+The outbound direction runs first and uses the same shipped filtering as
+automatic return: eligible guest branch tips are published into the sandbox's
+allocated host remote-tracking namespace. Run
+.B git branch \-r
+and use the exact concrete prefix printed by synchronization. The usual prefix
+is
+.BR sbx ;
+for example:
+.PP
+.nf
+git log sbx/main
+git merge sbx/main
+.fi
+.PP
+Substitute a printed collision-free prefix such as
+.B sbx-<hex>
+when one was allocated. The inbound direction then replaces the reserved
+guest
+.B host/*
+remote-tracking namespace with the host's local branch tips. Neither direction
+checks out, merges, or rebases anything, and neither changes an index, worktree,
+or local branch. In the guest, merge a host branch manually with
+.B git merge host/branch
+when wanted.
+.PP
+The directions are not globally atomic. If one fails, LibreSBX reports and
+retains the known partial results; a safe retry converges both owned namespaces.
+A running workload and sandbox remain running. A stopped sandbox is temporarily
+started and LibreSBX makes one attempt to restore it. If restoration cannot be
+confirmed, its runtime state is reported as uncertain and it may remain
+running. Synchronization exchanges committed branch tips only. It does not
+transfer tags or uncommitted files, index state, or worktree changes.
 .PP
 If LibreSBX cannot isolate a repository, it refuses to launch and explains why.
 Use
