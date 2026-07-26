@@ -6,6 +6,7 @@ import json
 import subprocess
 import sys
 import threading
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -1777,7 +1778,9 @@ def test_overlapping_client_finishes_cleanup_after_unforced_rm_refusal(
         return _unchanged_sync()
 
     monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
-    monkeypatch.setattr("libresbx.cli.synchronize_generation", synchronize)
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation_locked", synchronize
+    )
 
     client = threading.Thread(
         target=lambda: client_result.append(
@@ -1981,7 +1984,12 @@ def test_forced_multi_target_failure_leaves_affected_clients_to_cleanup(
         return _unchanged_sync()
 
     monkeypatch.setattr("libresbx.cli.load_runtime_generation", load_runtime)
-    monkeypatch.setattr("libresbx.cli.synchronize_generation", synchronize)
+    monkeypatch.setattr(
+        "libresbx.cli.generation_sync_lock", lambda _state: nullcontext()
+    )
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation_locked", synchronize
+    )
 
     clients = [
         threading.Thread(

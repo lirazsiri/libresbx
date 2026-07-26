@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import sys
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -60,6 +60,21 @@ from libresbx.microsandbox_backend import (
 )
 from libresbx.models import ProjectionMode
 from libresbx.sbx_compat import ListOutput
+
+
+def _empty_sync_result() -> DirectSyncResult:
+    return DirectSyncResult(RemoteTrackingPrefix("sbx"), (), (), "0" * 64)
+
+
+def _unused_workload_hooks():
+    return {
+        "acquire_workload": lambda _name: object(),
+        "acquire_removal_admission": lambda _name: object(),
+        "try_acquire_workload_exclusive": lambda _name: object(),
+        "acquire_workload_exclusive": lambda _name: object(),
+        "removal_is_pending": lambda _name: False,
+        "release_lock": lambda _token: None,
+    }
 
 
 def _plan(tmp_path, command=("python3", "-V"), **kwargs):
@@ -1103,8 +1118,12 @@ def test_forced_rm_acquires_reversed_selection_locks_in_sorted_order():
 
     hooks = MicrosandboxLifecycleHooks(
         load_isolated=lambda _name, _labels: None,
-        synchronize=lambda _isolated: None,
+        synchronization_lock=lambda _isolated: nullcontext(),
+        same_generation=lambda left, right: left is right,
+        synchronize_locked=lambda _isolated: _empty_sync_result(),
+        synchronize_inbound_locked=lambda *_args: InboundSyncResult(),
         report_sync=lambda _name, _result: None,
+        report_explicit_sync=lambda _name, _result: None,
         report_stale_snapshot=lambda _name, _isolated: None,
         removed=lambda _isolated, _result: None,
         acquire_workload=lambda name: acquire("workload", name),
@@ -1163,8 +1182,12 @@ def test_forced_rm_releases_prior_locks_when_mid_acquisition_raises():
 
     hooks = MicrosandboxLifecycleHooks(
         load_isolated=lambda _name, _labels: None,
-        synchronize=lambda _isolated: None,
+        synchronization_lock=lambda _isolated: nullcontext(),
+        same_generation=lambda left, right: left is right,
+        synchronize_locked=lambda _isolated: _empty_sync_result(),
+        synchronize_inbound_locked=lambda *_args: InboundSyncResult(),
         report_sync=lambda _name, _result: None,
+        report_explicit_sync=lambda _name, _result: None,
         report_stale_snapshot=lambda _name, _isolated: None,
         removed=lambda _isolated, _result: None,
         acquire_workload=lambda name: acquire("workload", name),
@@ -1357,7 +1380,7 @@ def _sync_hooks(
     def default_synchronize(value):
         assert value is isolated
         events.append("outbound")
-        return DirectSyncResult(RemoteTrackingPrefix("sbx"), (), ())
+        return _empty_sync_result()
 
     def default_inbound(value, _operations):
         assert value is isolated
@@ -1379,6 +1402,7 @@ def _sync_hooks(
         report_explicit_sync=lambda name, result: reported.append((name, result)),
         report_stale_snapshot=lambda *_args: None,
         removed=lambda *_args: None,
+        **_unused_workload_hooks(),
     )
 
 
@@ -1456,7 +1480,7 @@ def test_outbound_partial_failure_skips_inbound_and_retry_converges():
                     refs_may_have_changed=True,
                 )
             )
-        return DirectSyncResult(RemoteTrackingPrefix("sbx"), (), ())
+        return _empty_sync_result()
 
     def inbound(_isolated, _operations):
         nonlocal inbound_calls
@@ -1505,11 +1529,13 @@ def test_inbound_one_shot_failure_retries_without_losing_outbound_publication():
             RemoteTrackingPrefix("sbx"),
             (),
             (),
+            "0" * 64,
         ),
         DirectSyncResult(
             RemoteTrackingPrefix("sbx"),
             (),
             (),
+            "0" * 64,
         ),
     ]
     inbound_attempts = 0
@@ -1862,7 +1888,7 @@ def test_explicit_and_lifecycle_sync_critical_sections_serialize():
             assert release_first.wait(timeout=5)
         with guard:
             active -= 1
-        return DirectSyncResult(RemoteTrackingPrefix("sbx"), (), ())
+        return _empty_sync_result()
 
     hooks = _sync_hooks(
         events,
@@ -1963,13 +1989,14 @@ def test_lifecycle_locks_are_canonical_but_sync_and_provider_order_are_preserved
             synchronized.append(
                 next(name for name, item in isolated.items() if item is value)
             )
-            or DirectSyncResult(RemoteTrackingPrefix("sbx"), (), ())
+            or _empty_sync_result()
         ),
         synchronize_inbound_locked=lambda *_args: InboundSyncResult(),
         report_sync=lambda name, _result: reported.append(name),
         report_explicit_sync=lambda *_args: pytest.fail("wrong reporter"),
         report_stale_snapshot=lambda *_args: None,
         removed=lambda *_args: None,
+        **_unused_workload_hooks(),
     )
 
     outcome = execute_provider_command(
@@ -1990,7 +2017,6 @@ def test_lifecycle_locks_are_canonical_but_sync_and_provider_order_are_preserved
         "stop",
         "zeta",
         "alpha",
-        "zeta",
     )
 
 
@@ -2048,6 +2074,7 @@ def test_recreated_generation_is_rejected_before_sync_provider_or_cleanup():
         removed=lambda value, _result: events.append(
             ("removed", "old" if value is old else "replacement")
         ),
+        **_unused_workload_hooks(),
     )
 
     with pytest.raises(InfrastructureFailure) as caught:
@@ -2093,13 +2120,14 @@ def test_rm_cleanup_receives_the_under_lock_validated_generation():
         ),
         synchronize_locked=lambda value: (
             synchronized.append(value)
-            or DirectSyncResult(RemoteTrackingPrefix("sbx"), (), ())
+            or _empty_sync_result()
         ),
         synchronize_inbound_locked=lambda *_args: InboundSyncResult(),
         report_sync=lambda *_args: None,
         report_explicit_sync=lambda *_args: None,
         report_stale_snapshot=lambda *_args: None,
         removed=lambda value, _result: removed.append(value),
+        **_unused_workload_hooks(),
     )
 
     outcome = execute_provider_command(
@@ -2295,7 +2323,7 @@ def test_real_generation_lock_covers_provider_lifecycle_and_removed_callback(
         sync_calls += 1
         if sync_calls == 2:
             explicit_synced.set()
-        return DirectSyncResult(RemoteTrackingPrefix("sbx"), (), ())
+        return _empty_sync_result()
 
     def removed(value, _result):
         assert value is state
@@ -2312,6 +2340,7 @@ def test_real_generation_lock_covers_provider_lifecycle_and_removed_callback(
         report_explicit_sync=lambda *_args: None,
         report_stale_snapshot=lambda *_args: None,
         removed=removed,
+        **_unused_workload_hooks(),
     )
     dependencies = MicrosandboxDependencies(run=runner)
 
@@ -2388,7 +2417,7 @@ def test_production_generation_lock_blocks_provider_stop_during_explicit_sync(
         assert value is state
         entered.set()
         assert release.wait(timeout=5)
-        return DirectSyncResult(RemoteTrackingPrefix("sbx"), (), ())
+        return _empty_sync_result()
 
     hooks = MicrosandboxLifecycleHooks(
         load_isolated=lambda *_args: state,
@@ -2409,6 +2438,7 @@ def test_production_generation_lock_blocks_provider_stop_during_explicit_sync(
         report_explicit_sync=lambda *_args: None,
         report_stale_snapshot=lambda *_args: None,
         removed=lambda *_args: None,
+        **_unused_workload_hooks(),
     )
     dependencies = MicrosandboxDependencies(run=runner)
 
@@ -2514,7 +2544,7 @@ def test_lifecycle_hooks_have_separate_explicit_sync_reporting_seam(tmp_path):
             inbound=SyncDirectionState.COMPLETED,
             runtime=SyncRuntimeState.RUNNING,
             outbound_result=DirectSyncResult(
-                state.manifest.remote_tracking_prefix, (), ()
+                state.manifest.remote_tracking_prefix, (), (), "0" * 64
             ),
         ),
     )
@@ -3062,10 +3092,14 @@ def test_compat_exec_pending_removal_diagnostic_preserves_sync_precedence(
 
     hooks = MicrosandboxLifecycleHooks(
         load_isolated=lambda _name, _labels: object(),
-        synchronize=lambda _isolated: (_ for _ in ()).throw(
+        synchronization_lock=lambda _isolated: nullcontext(),
+        same_generation=lambda _left, _right: True,
+        synchronize_locked=lambda _isolated: (_ for _ in ()).throw(
             InfrastructureFailure("sync failed")
         ),
+        synchronize_inbound_locked=lambda *_args: InboundSyncResult(),
         report_sync=lambda _name, _result: None,
+        report_explicit_sync=lambda _name, _result: None,
         report_stale_snapshot=lambda _name, _isolated: events.append("stale"),
         removed=lambda _isolated, _result: None,
         acquire_workload=lambda name: events.append(f"acquire:{name}") or lease,

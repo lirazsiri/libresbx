@@ -123,7 +123,6 @@ Invocation-only run options:
 Other actions:
   -s, --save                        Save supplied saved run options, then exit
   -h, --help                        Show this help
-
 Examples:
   sbx codex                       Run Codex in the current directory
   sbx path/to/project codex       Run Codex in path/to/project
