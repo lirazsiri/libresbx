@@ -10,6 +10,8 @@
 
 ## Poured
 
+- [Host-to-guest image and file paste](wishes/host-to-guest-paste/WISH.md) — APPROVED user-triggered input shim using existing Microsandbox copy and guest-path paste, with no clipboard monitoring, output proxy, or host-display exposure.
+
 - [Remove the Bubblewrap backend](wishes/remove-bubblewrap-backend/WISH.md) — SHIPPED locally as a Microsandbox/KVM-only runtime with no backend-selection surface.
 
 - [Git-aware private KVM workspaces with host-mediated return](wishes/kvm-host-mediated-git-return/WISH.md) — APPROVED; 4 execution groups ready.

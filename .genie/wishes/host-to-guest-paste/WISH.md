@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | DRAFT |
+| **Status** | APPROVED |
 | **Slug** | `host-to-guest-paste` |
 | **Date** | 2026-07-26 |
 | **Author** | Codex |
@@ -371,7 +371,30 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
-_The read-only reviewer returns evidence; the invoking orchestrator appends a timestamped block here after plan, execution, and PR reviews._
+### Plan review — 2026-07-26T09:07:49Z
+
+- **Context:** Fix loop 1 re-review of the executable plan against the linked
+  digest-verified design and repository threat model.
+- **Target commit:** `4c40906ed7abd0be07b93a77de13e7ac77cd3eb4`
+- **Target blob:** `aed7cce2e21f6c3e2a06abc48686bfe62af982bb`
+- **Content SHA-256:** `70f008a36016ff98f6419675997e7f5896d014c502ff6447a2722c105915daed`
+- **Reviewer:** `/root/design_review`
+- **Verdict:** **SHIP**
+- **Gaps:** None.
+- **Evidence:** Verified design-review evidence; structural heading,
+  dependency, fence, checkbox, placeholder, and diff checks passed; three ready
+  tasks link to groups 1–3; `PYTHONPATH=src python3 -m pytest -q
+  tests/test_docs.py tests/test_packaging.py` passed (`19 passed`). This
+  repository does not provide a `wishes:lint` script.
+
+Questioner-lens execution cautions were non-blocking and do not change the SHIP
+verdict: use a small fixed internal timeout for clipboard target discovery and
+payload fetch (not for legitimate `msb copy` of large files); require and
+preflight the resolved `LIBRESBX_TEST_MSB` executable alongside the real-test
+home/image; keep active-TUI failures silent; treat an injection write after
+child exit as normal cleanup/outcome handling with no retry or rollback; and
+append the manual Codex/Claude evidence here with terminal, display protocol,
+clipboard provider, agent versions, keystroke, and observed result.
 
 ---
 
