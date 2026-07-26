@@ -88,7 +88,7 @@ Options:
   -r, --ro-bind PATH                Bind or copy PATH read-only
   -c, --cpus COUNT                  Set virtual CPUs
   -m, --memory SIZE                 Set memory
-  --name SELECTOR                   Reattach by sandbox name or unique name fragment
+  --name SELECTOR                   Select a compatible sandbox for this managed run
   --new                             Always create a distinct fresh sandbox
   -a, --autostop / -k, --keepalive  Stop or keep after each session
   --disable-git-isolation           Live-mount the host Git worktree instead of isolating it

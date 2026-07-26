@@ -135,7 +135,7 @@ absolute path. Use ./project instead of project. Arguments after -- are passed
 unchanged.
 
 Options:
-  --name SELECTOR      Reattach to an existing sandbox by name or unique fragment
+  --name SELECTOR      Select a compatible sandbox for this managed run
   --new                Always create a distinct fresh sandbox
   -c, --cpus N         Number of virtual CPUs
   -m, --memory SIZE    Memory limit
@@ -152,7 +152,8 @@ Options:
     "exec": """Usage: sbx exec [OPTIONS] NAME [--] COMMAND [ARG...]
 
 Execute a command in a sandbox. Managed isolated Git branches are synchronized
-to host remote-tracking refs after the command.
+to host remote-tracking refs after the command. NAME is the full sandbox name;
+unlike the managed-run --name selector, exec does not expand name fragments.
 
 Options:
   -i, --interactive       Keep input open

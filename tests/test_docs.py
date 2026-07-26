@@ -38,6 +38,20 @@ def test_builtin_host_agent_fast_path_and_fallback_are_documented():
 from libresbx.sbx_compat import help_text as compatibility_help_text
 
 
+def test_name_help_distinguishes_managed_run_selection_from_exec():
+    root = Path(__file__).parents[1]
+    readme = " ".join((root / "README.md").read_text().split())
+    run_help = " ".join(compatibility_help_text("run").split())
+    exec_help = " ".join(compatibility_help_text("exec").split())
+
+    assert "Select a compatible sandbox for this managed run" in HELP_TEXT
+    assert "Select a compatible sandbox for this managed run" in run_help
+    assert "managed run (including the implicit top-level `run`)" in readme
+    assert "does not expand name fragments" in readme
+    assert "NAME is the full sandbox name" in exec_help
+    assert "exec does not expand name fragments" in exec_help
+
+
 def test_man_page_renders_user_configuration_template_format_and_examples():
     renderer = shutil.which("groff")
     if renderer is None:

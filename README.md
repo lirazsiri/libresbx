@@ -107,7 +107,7 @@ Useful options:
 | `-t`, `--template NAME` | Prepare the sandbox with a template |
 | `--disable-git-isolation` | Live-mount the host Git worktree instead of creating an isolated copy |
 | `-g`, `--git-seed-mode MODE` | Use `fast` (default) or `hardened` Git seed creation |
-| `--name SELECTOR` | Reconnect to a particular existing sandbox |
+| `--name SELECTOR` | Select a compatible existing sandbox for this managed run |
 | `--new` | Create a distinct fresh sandbox |
 | `-s`, `--save` | Save the supplied options for this project |
 | `-d`, `--dry-run` | Preview without acquiring resources |
@@ -140,7 +140,8 @@ of replacing it. If that directory has several sandboxes, the most recently
 created one with the requested Git-isolation mode is selected. A new sandbox
 is created only when the directory has none in that mode.
 
-Use `--name SELECTOR` before the command to reconnect to a particular sandbox:
+For a managed run (including the implicit top-level `run`), use
+`--name SELECTOR` before the workload to select a compatible existing sandbox:
 
 ```bash
 sbx --name 7486 codex
@@ -153,6 +154,10 @@ one match belonging to the current launch directory disambiguates it;
 otherwise LibreSBX reports the matching names and asks for a more specific
 selector. The selected sandbox must match whether `--disable-git-isolation` was
 requested, so live host access is never enabled implicitly.
+
+This option still starts the requested managed workload; it is not a general
+way to run a command inside an existing sandbox. For that, use `sbx exec` with
+the sandbox's full name. Unlike `--name`, `exec` does not expand name fragments.
 
 Pass `--new` when you intentionally want another fresh sandbox, even if the
 launch directory already has one:
@@ -520,6 +525,10 @@ sbx stop devbox
 sbx rm --force devbox
 sbx cp ./report.txt devbox:/workspace/report.txt
 ```
+
+`sbx exec` runs an arbitrary command inside an existing sandbox. Supply the
+sandbox's full name: unlike the managed-run `--name` selector, `exec` does not
+expand name fragments.
 
 For `ls`, `stop`, and `rm`, a selector is either a name fragment or an existing
 directory. A directory selects sandboxes launched from that directory; `.`
