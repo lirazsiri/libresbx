@@ -198,7 +198,8 @@ Exchange committed branches for one managed isolated Git sandbox selected by
 exact name, unique name fragment, or launch directory. Guest branches publish
 first to the sandbox-owned host sbx*/* namespace; host branches then replace
 guest host/*. Neither phase checks out or merges branches. Manually
-merge host/<branch> in the guest when wanted.
+review or merge the printed sbx*/<branch> on the host, or merge
+host/<branch> in the guest, when wanted.
 
 The phases are not atomic. A partial result is retained, and retrying is safe
 and converges both owned namespaces. A stopped sandbox is temporarily started;
@@ -572,6 +573,11 @@ def _parse_sync(operands: tuple[str, ...]) -> ProviderRequest:
     flag = next((token for token in operands if token.startswith("-")), None)
     if flag is not None:
         raise _unsupported_option("sync", flag, "sbx sync SELECTOR")
+    if not operands:
+        raise CompatibilityError(
+            "sync requires a SELECTOR; run 'sbx ls', then retry with an exact "
+            "sandbox name or launch directory"
+        )
     if len(operands) != 1:
         raise CompatibilityError("sync requires exactly one SELECTOR")
     selector = operands[0]
@@ -579,7 +585,8 @@ def _parse_sync(operands: tuple[str, ...]) -> ProviderRequest:
         raise CompatibilityError("sync SELECTOR must not be empty")
     if selector == "/":
         raise CompatibilityError(
-            "sync does not accept '/' because it requires exactly one sandbox"
+            "sync does not accept '/' because it requires exactly one sandbox; "
+            "run 'sbx ls', then retry with an exact name or launch directory"
         )
     return ProviderRequest(("sync",), selector=selector)
 

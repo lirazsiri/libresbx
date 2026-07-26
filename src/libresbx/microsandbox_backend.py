@@ -985,6 +985,7 @@ def execute_provider_command(
         raise ValueError("Microsandbox executable must be an absolute path")
 
     run = (dependencies or MicrosandboxDependencies()).run
+    guest_sync_run = run
     runtime_environment = dict(os.environ if environment is None else environment)
     debug_prefix = ("--debug",) if operation[0] == "--debug" else ()
     prefix = (executable, *debug_prefix)
@@ -993,7 +994,8 @@ def execute_provider_command(
     if command == "sync":
         if selector == "/":
             raise _failure(
-                "sync does not accept '/' because it requires exactly one sandbox"
+                "sync does not accept '/' because it requires exactly one sandbox; "
+                "run 'sbx ls', then retry with an exact name or launch directory"
             )
         if safe_sync_provider:
             run = _safe_sync_provider_run(run)
@@ -1021,7 +1023,14 @@ def execute_provider_command(
         )
         names = list(dict.fromkeys(names))
         if selector is not None and not names:
-            raise _failure(f"No sandboxes match selector {selector!r}")
+            guidance = (
+                "; run 'sbx ls', then retry with an exact name or launch directory"
+                if command == "sync"
+                else ""
+            )
+            raise _failure(
+                f"No sandboxes match selector {selector!r}{guidance}"
+            )
         if (
             selector is not None
             and command == "rm"
@@ -1075,6 +1084,7 @@ def execute_provider_command(
         outcome = _execute_lifecycle_sync(
             selected_names[0],
             run=run,
+            guest_sync_run=guest_sync_run,
             executable=executable,
             environment=runtime_environment,
             hooks=lifecycle_hooks,
@@ -1578,6 +1588,7 @@ def _execute_lifecycle_sync(
     name: str,
     *,
     run,
+    guest_sync_run,
     executable: str,
     environment: Mapping[str, str],
     hooks: MicrosandboxLifecycleHooks,
@@ -1647,7 +1658,7 @@ def _execute_lifecycle_sync(
                         inbound_result = hooks.synchronize_inbound_locked(
                             current_isolated,
                             _guest_sync_operations(
-                                run,
+                                guest_sync_run,
                                 executable,
                                 environment,
                                 name,
@@ -2161,7 +2172,10 @@ def _safe_sync_provider_run(run):
     """Suppress provider-controlled diagnostics for the explicit sync command."""
 
     def safe_run(argv, **kwargs):
-        completed = run(argv, **kwargs)
+        try:
+            completed = run(argv, **kwargs)
+        except (OSError, ValueError) as error:
+            raise _failure("Git synchronization failed (provider).") from error
         if completed.returncode != 0:
             raise _failure("Git synchronization failed (provider).")
         return completed
@@ -3074,6 +3088,8 @@ def _require_supported_microsandbox(
             text=True,
         )
     except (OSError, ValueError) as error:
+        if safe_sync_provider:
+            raise _failure("Git synchronization failed (provider).") from error
         raise _failure(f"Could not determine Microsandbox version: {error}") from error
     if completed.returncode != 0:
         if safe_sync_provider:
