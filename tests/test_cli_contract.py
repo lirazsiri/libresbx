@@ -658,24 +658,20 @@ def test_unforced_rm_refuses_active_workload_before_inspect_sync_or_mutation(
     assert "active LibreSBX workload" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("workspace_kind", ["live", "unmanaged"])
-def test_idle_running_rm_stops_live_and_unmanaged_targets_before_provider_rm(
-    tmp_path, workspace_kind
+@pytest.mark.parametrize("workspace_mode", ["live-git", "live-non-git"])
+def test_idle_running_rm_stops_managed_live_targets_before_provider_rm(
+    tmp_path, workspace_mode
 ):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     binary = _executable(home / ".local" / "bin" / "msb")
-    labels = (
-        {
-            MANAGED_LABEL: "true",
-            IDENTITY_LABEL: "d" * 64,
-            WORKSPACE_MODE_LABEL: "live-non-git",
-            CWD_LABEL: "/host/live",
-            HOST_CWD_LABEL: "/host/live",
-        }
-        if workspace_kind == "live"
-        else {}
-    )
+    labels = {
+        MANAGED_LABEL: "true",
+        IDENTITY_LABEL: "d" * 64,
+        WORKSPACE_MODE_LABEL: workspace_mode,
+        CWD_LABEL: "/host/live",
+        HOST_CWD_LABEL: "/host/live",
+    }
     calls = []
     running = True
 
@@ -712,6 +708,43 @@ def test_idle_running_rm_stops_live_and_unmanaged_targets_before_provider_rm(
         (str(binary), "stop", "box"),
         (str(binary), "rm", "box"),
     ]
+
+
+def test_unforced_rm_preserves_provider_authority_for_unmanaged_running_target(
+    tmp_path
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": "box"}])
+        elif argv[1] == "inspect":
+            stdout = json.dumps(
+                {"status": "Running", "active_config": {"labels": {}}}
+            )
+        else:
+            stdout = ""
+        if argv[1] == "rm":
+            return subprocess.CompletedProcess(
+                argv, 41, "", "provider refuses running removal"
+            )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    assert main(
+        ["rm", "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    ) == 41
+
+    assert calls[-2:] == [
+        (str(binary), "inspect", "--format", "json", "box"),
+        (str(binary), "rm", "box"),
+    ]
+    assert not any(call[1] in {"stop", "start"} for call in calls)
 
 
 def test_overlapping_client_finishes_cleanup_after_unforced_rm_refusal(
@@ -1048,6 +1081,65 @@ def test_failed_provider_rm_preserves_state_and_restores_original_status(
     error = capsys.readouterr().err
     assert error.strip() == _provider_lifecycle_failure("rm")
     assert "hostile" not in error
+
+
+@pytest.mark.parametrize("workspace_mode", ["live-git", "live-non-git"])
+@pytest.mark.parametrize("failure_mode", ["exit", "spawn"])
+def test_failed_managed_live_rm_restores_running_status(
+    tmp_path, capsys, workspace_mode, failure_mode
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    labels = {
+        MANAGED_LABEL: "true",
+        IDENTITY_LABEL: "d" * 64,
+        WORKSPACE_MODE_LABEL: workspace_mode,
+        CWD_LABEL: "/host/live",
+        HOST_CWD_LABEL: "/host/live",
+    }
+    calls = []
+    current_status = "Running"
+
+    def run(argv, **kwargs):
+        nonlocal current_status
+        calls.append(tuple(argv))
+        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
+        if argv[1] == "inspect":
+            stdout = json.dumps(
+                {
+                    "status": current_status,
+                    "active_config": {"labels": labels},
+                }
+            )
+        elif argv[1] == "stop":
+            current_status = "Stopped"
+        elif argv[1] == "start":
+            current_status = "Running"
+        elif argv[1] == "rm":
+            if failure_mode == "spawn":
+                raise OSError("hostile raw removal process error")
+            return subprocess.CompletedProcess(
+                argv, 73, "", "hostile raw removal diagnostic"
+            )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    assert main(
+        ["rm", "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    ) == (1 if failure_mode == "spawn" else 73)
+
+    assert current_status == "Running"
+    assert calls[-3:] == [
+        (str(binary), "stop", "box"),
+        (str(binary), "rm", "box"),
+        (str(binary), "start", "--quiet", "box"),
+    ]
+    error = capsys.readouterr().err
+    assert "hostile" not in error
+    if failure_mode == "spawn":
+        assert error.strip() == _provider_lifecycle_failure("rm")
 
 
 @pytest.mark.parametrize("command", ["stop", "rm"])

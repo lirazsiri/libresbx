@@ -1124,6 +1124,7 @@ def _execute_lifecycle_operation(
             environment=environment,
             hooks=hooks,
             already_stopped=frozenset(already_stopped),
+            stop_unmanaged=force,
         )
     finally:
         for workload in reversed(workload_locks):
@@ -1142,13 +1143,19 @@ def _execute_prepared_lifecycle_operation(
     environment: Mapping[str, str],
     hooks: MicrosandboxLifecycleHooks,
     already_stopped: frozenset[str] = frozenset(),
+    stop_unmanaged: bool = False,
 ) -> CommandOutcome:
     inspected_targets: list[_InspectedSandbox] = []
+    managed_targets: set[str] = set()
     synchronized: list[tuple[_InspectedSandbox, object, object]] = []
     for name in names:
         inspected = _inspect_lifecycle_target(run, executable, environment, name)
         inspected_targets.append(inspected)
         isolated = hooks.load_isolated(name, inspected.labels)
+        # The lifecycle hook validates managed labels even when a live target
+        # has no isolated generation to return.
+        if inspected.labels.get(_MANAGED_LABEL) == "true":
+            managed_targets.add(name)
         if isolated is None:
             continue
         try:
@@ -1181,18 +1188,20 @@ def _execute_prepared_lifecycle_operation(
         command_index = operation.index("stop")
         operation = (*operation[: command_index + 1], *remaining)
 
+    stopped_for_removal: list[str] = []
     if command == "rm":
-        running_targets = [
+        stopped_for_removal = [
             inspected.name
             for inspected in inspected_targets
             if inspected.status == "Running"
             and inspected.name not in already_stopped
+            and (stop_unmanaged or inspected.name in managed_targets)
         ]
-        if running_targets:
+        if stopped_for_removal:
             try:
                 _run_provider_checked(
                     run,
-                    (executable, "stop", *running_targets),
+                    (executable, "stop", *stopped_for_removal),
                     environment,
                     "stop sandbox before removal",
                 )
@@ -1200,36 +1209,31 @@ def _execute_prepared_lifecycle_operation(
                 raise _provider_lifecycle_failure(command) from error
 
     def restore_running_after_failed_removal() -> None:
-        originally_running = [
-            inspected.name
-            for inspected in inspected_targets
-            if inspected.status == "Running"
-            and inspected.name not in already_stopped
-        ]
-        if originally_running:
+        if stopped_for_removal:
             _run_provider_checked(
                 run,
-                (executable, "start", "--quiet", *originally_running),
+                (executable, "start", "--quiet", *stopped_for_removal),
                 environment,
                 "restore running sandbox after failed removal",
             )
 
-    if synchronized:
-        try:
+    try:
+        if synchronized:
             completed = _run_provider_quiet(
                 run, (executable, *operation), environment
             )
-        except InfrastructureFailure as primary:
-            if command == "rm":
-                try:
-                    restore_running_after_failed_removal()
-                except InfrastructureFailure:
-                    pass
+        else:
+            completed = _run_provider(
+                run, (executable, *operation), environment, f"{command} sandbox"
+            )
+    except InfrastructureFailure as primary:
+        if command == "rm":
+            try:
+                restore_running_after_failed_removal()
+            except InfrastructureFailure:
+                pass
             raise _provider_lifecycle_failure(command) from primary
-    else:
-        completed = _run_provider(
-            run, (executable, *operation), environment, f"{command} sandbox"
-        )
+        raise
     outcome = CommandOutcome.from_returncode(completed.returncode)
     if completed.returncode != 0:
         if command == "rm":
