@@ -1,4 +1,4 @@
-.TH LIBRESBX 1 "2026-07-26" "LibreSBX 0.8.4" "User Commands"
+.TH LIBRESBX 1 "2026-07-26" "LibreSBX 0.9.0" "User Commands"
 .SH NAME
 libresbx, sbx \- run coding agents and commands in isolated sandboxes
 .SH SYNOPSIS
@@ -61,7 +61,8 @@ Stop one or more sandboxes.
 .B rm
 Remove one or more sandboxes. The
 .BR \-f / \--force
-flag permits a selector that matches more than one sandbox.
+flag permits a selector that matches more than one sandbox and stops and waits
+for active LibreSBX workloads.
 .TP
 .B cp
 Copy files or directories between the host and a sandbox. Exactly one endpoint
@@ -212,10 +213,45 @@ or
 For
 .BR rm ,
 .BR \-f / \--force
-allows a selector with multiple matches and may appear before or after the
-selector. For
+allows a selector with multiple matches, stops active LibreSBX workloads, and
+may appear before or after the selector. For
 .BR cp ,
 exactly one endpoint must be inside a sandbox and its path must be absolute.
+.SS Workload-aware removal
+Each
+.B run
+or
+.B exec
+is admitted as an independent workload, so several workloads may use the same
+sandbox simultaneously. Plain
+.B rm
+refuses the entire selection before synchronization or provider mutation if
+any selected sandbox has an active LibreSBX workload. A running keepalive
+sandbox with no active workload is idle and remains removable without force.
+.PP
+.B \--force
+has two meanings: it allows a selector with multiple matches, and it cancels
+active workloads before removal. LibreSBX first closes every selected sandbox
+to new workloads, stops every selected sandbox with an active workload, then
+waits for every workload client to finish Git synchronization and autostop
+cleanup. This wait has no timeout and may be indefinite if a client does not
+exit. The remover performs its own final Git synchronization before deletion.
+.PP
+If a workload ends while removal holds admission, its client reports:
+.PP
+.nf
+Sandbox 'NAME' workload ended while removal was pending; LibreSBX will not
+remove it without a successful final Git synchronization.
+.fi
+.PP
+The diagnostic does not skip cleanup. The workload exit status or signal keeps
+precedence over a secondary synchronization failure. Removal preserves
+returned commits, not uncommitted guest edits; uncommitted edits are lost when
+the sandbox is deleted, including after explicit forced removal. Manual
+.B msb stop
+or
+.B msb rm
+bypasses LibreSBX coordination and loses the final-sync guarantee.
 .SH SANDBOX REUSE
 LibreSBX reconnects to a persistent sandbox for the launch directory. If the
 directory has several sandboxes, it selects the most recently created one with

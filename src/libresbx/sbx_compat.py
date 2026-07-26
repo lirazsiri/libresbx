@@ -167,10 +167,11 @@ sandbox name fragment; use / to select all sandboxes.
 
 Synchronize managed isolated Git branches, then remove sandboxes selected by
 name or launch directory. Returned host remote-tracking refs remain available.
-An ambiguous selector requires --force.
+Removal refuses an active LibreSBX workload. An ambiguous selector requires
+--force; force also stops active workloads and waits for their final cleanup.
 
 Options:
-  -f, --force     Allow removal when SELECTOR matches more than one sandbox
+  -f, --force     Allow multiple matches; stop and wait for active workloads
 """,
     "cp": """Usage: sbx cp LOCAL NAME:/absolute/path
        sbx cp NAME:/absolute/path LOCAL

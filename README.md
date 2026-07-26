@@ -527,6 +527,33 @@ means the current directory, and `/` selects sandboxes from all directories.
 requires an explicit selector and rejects multiple matches unless `--force` is
 supplied.
 
+LibreSBX admits each `run` or `exec` as an independent workload, so multiple
+commands may use the same sandbox at once. Plain `rm` refuses the entire
+selection before synchronization or provider mutation when any selected
+sandbox has an active LibreSBX workload. A running keepalive sandbox with no
+active workload is idle and remains removable without force.
+
+`--force` has two meanings: it allows a selector with multiple matches, and it
+cancels active workloads before removal. LibreSBX first closes every selected
+sandbox to new workloads, stops every selected sandbox with an active workload,
+then waits for all of those workload clients to finish their Git
+synchronization and autostop cleanup. That wait has no timeout and may be
+indefinite if a client does not exit. The remover performs its own final Git
+synchronization before deletion.
+
+If a workload ends after removal has closed admission, its client prints:
+
+```text
+Sandbox 'NAME' workload ended while removal was pending; LibreSBX will not remove it without a successful final Git synchronization.
+```
+
+This message is diagnostic: the client still attempts final Git synchronization
+and autostop, and the workload's exit status or signal keeps precedence over a
+secondary synchronization failure. Removal preserves returned commits, not
+uncommitted guest edits; any uncommitted edits are lost when the sandbox is
+deleted, including after explicit forced removal. Running `msb stop` or `msb rm`
+manually bypasses LibreSBX coordination and loses its final-sync guarantee.
+
 For `run`, write a relative workspace as `./project`, not `project`. Arguments
 after `--` are passed unchanged. Run `sbx help COMMAND` for each command's
 supported options.

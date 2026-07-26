@@ -27,6 +27,7 @@ from libresbx.host_agents import (
 )
 from libresbx.microsandbox_backend import (
     MicrosandboxDependencies,
+    MicrosandboxLifecycleHooks,
     MicrosandboxPlan,
     MicrosandboxSession,
     MicrosandboxWorkspaceHooks,
@@ -1254,6 +1255,112 @@ def test_new_live_sandbox_aligns_parent_before_workload(tmp_path):
         plan.workspace_parent_ownership_argv("/usr/bin/msb"),
         plan.exec_argv("/usr/bin/msb"),
     ]
+
+
+def test_session_holds_actual_workload_lease_until_explicit_close(tmp_path):
+    plan = _plan(tmp_path)
+    events = []
+    lease = object()
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        events.append(argv[1])
+        stdout = "[]" if argv[1] == "list" else ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    hooks = SimpleNamespace(
+        acquire_workload=lambda name: (
+            events.append(f"acquire:{name}") or lease
+        ),
+        release_lock=lambda value: events.append(
+            f"release:{value is lease}"
+        ),
+        removal_is_pending=lambda _name: False,
+    )
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+        lifecycle_hooks=hooks,
+    )
+
+    assert session.execute().exit_code == 0
+    assert events[0] == f"acquire:{plan.sandbox_name}"
+    assert not any(str(event).startswith("release:") for event in events)
+    session.close()
+    session.close()
+
+    assert events[-1] == "release:True"
+    assert events.count("release:True") == 1
+
+
+@pytest.mark.parametrize("workload_status", [0, 19])
+def test_compat_exec_pending_removal_diagnostic_preserves_sync_precedence(
+    capsys, workload_status
+):
+    lease = object()
+    events = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {"status": "Running", "active_config": {"labels": {}}}
+                ),
+                "",
+            )
+        if argv[1] == "exec":
+            return subprocess.CompletedProcess(argv, workload_status, "", "")
+        raise AssertionError(argv)
+
+    hooks = MicrosandboxLifecycleHooks(
+        load_isolated=lambda _name, _labels: object(),
+        synchronize=lambda _isolated: (_ for _ in ()).throw(
+            InfrastructureFailure("sync failed")
+        ),
+        report_sync=lambda _name, _result: None,
+        report_stale_snapshot=lambda _name, _isolated: events.append("stale"),
+        removed=lambda _isolated, _result: None,
+        acquire_workload=lambda name: events.append(f"acquire:{name}") or lease,
+        acquire_removal_admission=lambda _name: object(),
+        try_acquire_workload_exclusive=lambda _name: object(),
+        acquire_workload_exclusive=lambda _name: object(),
+        removal_is_pending=lambda _name: True,
+        release_lock=lambda value: events.append(f"release:{value is lease}"),
+    )
+
+    if workload_status:
+        outcome = execute_provider_command(
+            ("exec", "--no-tty", "box", "--", "true"),
+            executable="/usr/bin/msb",
+            dependencies=MicrosandboxDependencies(run=run),
+            lifecycle_hooks=hooks,
+            inspect_target="box",
+        )
+        assert outcome.exit_code == workload_status
+    else:
+        with pytest.raises(InfrastructureFailure, match="Git synchronization failed"):
+            execute_provider_command(
+                ("exec", "--no-tty", "box", "--", "true"),
+                executable="/usr/bin/msb",
+                dependencies=MicrosandboxDependencies(run=run),
+                lifecycle_hooks=hooks,
+                inspect_target="box",
+            )
+
+    assert events[0] == "acquire:box"
+    assert events[-1] == "release:True"
+    error = capsys.readouterr().err
+    assert (
+        "Sandbox 'box' workload ended while removal was pending; LibreSBX will "
+        "not remove it without a successful final Git synchronization."
+    ) in error
+    if workload_status:
+        assert "Git synchronization also failed after workload failure" in error
 
 
 class IsolatedOwnershipRunner:
@@ -2745,6 +2852,33 @@ def test_local_overlay_probes_before_custom_preparation(tmp_path):
     assert fallback_install not in commands
 
 
+def test_successful_local_overlay_never_acquires_unused_fallback_lease(tmp_path):
+    local, fallback, _custom_run = _overlay_agent_plans(tmp_path)
+    runner = AgentFallbackRunner(local, fallback, fail_local_probe=False)
+    events = []
+    hooks = SimpleNamespace(
+        acquire_workload=lambda name: events.append(f"acquire:{name}") or name,
+        release_lock=lambda name: events.append(f"release:{name}"),
+        removal_is_pending=lambda _name: False,
+    )
+    session = MicrosandboxSession(
+        local,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        fallback_plan=fallback,
+        lifecycle_hooks=hooks,
+    )
+
+    assert session.execute().exit_code == 0
+    assert events == [f"acquire:{local.sandbox_name}"]
+    session.close()
+    assert events == [
+        f"acquire:{local.sandbox_name}",
+        f"release:{local.sandbox_name}",
+    ]
+
+
 def test_failed_local_overlay_probe_runs_fallback_install_then_custom_setup(
     tmp_path,
 ):
@@ -2819,6 +2953,37 @@ def test_new_local_probe_failure_removes_then_runs_one_network_fallback(tmp_path
     assert probe_options["stdin"] is subprocess.DEVNULL
     assert probe_options["timeout"] == 15
     assert "text" not in probe_options
+
+
+def test_fallback_releases_local_lease_before_acquiring_actual_fallback(
+    tmp_path,
+):
+    local = _builtin_plan(tmp_path, "codex", local=True)
+    fallback = _builtin_plan(tmp_path, "codex")
+    runner = AgentFallbackRunner(local, fallback)
+    events = []
+    hooks = SimpleNamespace(
+        acquire_workload=lambda name: events.append(f"acquire:{name}") or name,
+        release_lock=lambda name: events.append(f"release:{name}"),
+        removal_is_pending=lambda _name: False,
+    )
+    session = MicrosandboxSession(
+        local,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        fallback_plan=fallback,
+        lifecycle_hooks=hooks,
+    )
+
+    assert session.execute().exit_code == 0
+    assert events == [
+        f"acquire:{local.sandbox_name}",
+        f"release:{local.sandbox_name}",
+        f"acquire:{fallback.sandbox_name}",
+    ]
+    session.close()
+    assert events[-1] == f"release:{fallback.sandbox_name}"
 
 
 def test_new_local_status_zero_wrong_output_removes_then_falls_back(tmp_path):

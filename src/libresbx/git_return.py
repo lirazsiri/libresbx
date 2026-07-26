@@ -194,6 +194,160 @@ class StateLayout:
     def source_locks(self) -> str:
         return os.path.join(self.root, "locks", "sources")
 
+    @property
+    def sandbox_locks(self) -> str:
+        return os.path.join(self.root, "locks", "sandboxes")
+
+
+@dataclass
+class SandboxLock:
+    """One independently opened advisory lock in private host state."""
+
+    descriptor: int
+    path: str
+    _released: bool = False
+
+    def release(self) -> None:
+        if self._released:
+            return
+        try:
+            fcntl.flock(self.descriptor, fcntl.LOCK_UN)
+        finally:
+            os.close(self.descriptor)
+            self._released = True
+
+
+def acquire_workload_lease(layout: StateLayout, sandbox_name: str) -> SandboxLock:
+    """Enter one workload after removal admission, then retain a shared lease."""
+
+    admission = _acquire_sandbox_lock(
+        layout,
+        sandbox_name,
+        "admission",
+        exclusive=False,
+        blocking=True,
+    )
+    assert admission is not None
+    try:
+        workload = _acquire_sandbox_lock(
+            layout,
+            sandbox_name,
+            "workload",
+            exclusive=False,
+            blocking=True,
+        )
+        assert workload is not None
+        return workload
+    finally:
+        admission.release()
+
+
+def acquire_removal_admission(
+    layout: StateLayout, sandbox_name: str
+) -> SandboxLock:
+    """Close one sandbox to new LibreSBX workload admission."""
+
+    admission = _acquire_sandbox_lock(
+        layout,
+        sandbox_name,
+        "admission",
+        exclusive=True,
+        blocking=True,
+    )
+    assert admission is not None
+    return admission
+
+
+def try_acquire_workload_exclusive(
+    layout: StateLayout, sandbox_name: str
+) -> SandboxLock | None:
+    """Probe whether every workload lease for one sandbox has ended."""
+
+    return _acquire_sandbox_lock(
+        layout,
+        sandbox_name,
+        "workload",
+        exclusive=True,
+        blocking=False,
+    )
+
+
+def acquire_workload_exclusive(
+    layout: StateLayout, sandbox_name: str
+) -> SandboxLock:
+    """Wait for every workload lease for one sandbox to end."""
+
+    lock = _acquire_sandbox_lock(
+        layout,
+        sandbox_name,
+        "workload",
+        exclusive=True,
+        blocking=True,
+    )
+    assert lock is not None
+    return lock
+
+
+def removal_is_pending(layout: StateLayout, sandbox_name: str) -> bool:
+    """Diagnose an admission gate held by a pending remover without waiting."""
+
+    lock = _acquire_sandbox_lock(
+        layout,
+        sandbox_name,
+        "admission",
+        exclusive=False,
+        blocking=False,
+    )
+    if lock is None:
+        return True
+    lock.release()
+    return False
+
+
+def _acquire_sandbox_lock(
+    layout: StateLayout,
+    sandbox_name: str,
+    role: str,
+    *,
+    exclusive: bool,
+    blocking: bool,
+) -> SandboxLock | None:
+    if not _SAFE_SANDBOX_NAME.fullmatch(sandbox_name):
+        raise GitWorkspaceError("Microsandbox name is unsafe for host state")
+    if role not in {"admission", "workload"}:
+        raise ValueError("unknown sandbox lock role")
+    initialize_state_layout(layout)
+    lock_parent = os.path.dirname(layout.sandbox_locks)
+    _ensure_private_directory(lock_parent)
+    _ensure_private_directory(layout.sandbox_locks)
+    sandbox_directory = os.path.join(layout.sandbox_locks, sandbox_name)
+    _ensure_private_directory(sandbox_directory)
+    _validate_state_directory_chain(layout, sandbox_directory)
+    path = os.path.join(sandbox_directory, f"{role}.lock")
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(path, flags, 0o600)
+    try:
+        info = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
+            or info.st_nlink != 1
+        ):
+            raise GitWorkspaceError(f"sandbox {role} lock is unsafe")
+        os.fchmod(descriptor, 0o600)
+        operation = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+        if not blocking:
+            operation |= fcntl.LOCK_NB
+        try:
+            fcntl.flock(descriptor, operation)
+        except BlockingIOError:
+            os.close(descriptor)
+            return None
+        return SandboxLock(descriptor, path)
+    except BaseException:
+        os.close(descriptor)
+        raise
+
 
 @dataclass(frozen=True)
 class RemoteTrackingPrefix:

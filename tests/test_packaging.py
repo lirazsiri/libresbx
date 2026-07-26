@@ -17,6 +17,14 @@ def _run(command, **kwargs):
     return subprocess.run(command, capture_output=True, text=True, check=True, **kwargs)
 
 
+def test_package_and_manual_publish_version_0_9_0():
+    project = (REPO_ROOT / "pyproject.toml").read_text()
+    manual = (REPO_ROOT / "sbx.1").read_text()
+
+    assert re.search(r'(?m)^version = "0\.9\.0"$', project)
+    assert '"LibreSBX 0.9.0"' in manual
+
+
 def test_install_man_refreshes_both_manual_names(tmp_path):
     man_dir = tmp_path / "share" / "man" / "man1"
 

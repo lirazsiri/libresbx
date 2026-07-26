@@ -32,6 +32,9 @@ from libresbx.git_return import (
     SyncLimits,
     SyncDependencies,
     WorkspaceMode,
+    acquire_removal_admission,
+    acquire_workload_exclusive,
+    acquire_workload_lease,
     allocate_remote_tracking_prefix,
     create_generation,
     direct_sync_guest_heads,
@@ -43,9 +46,11 @@ from libresbx.git_return import (
     load_runtime_generation,
     plan_workspace,
     recover_stale_generation,
+    removal_is_pending,
     remote_ext_url,
     run_byte_proxy,
     source_repository_lock,
+    try_acquire_workload_exclusive,
     validate_guest_repository_copy,
 )
 
@@ -366,6 +371,67 @@ def test_source_lock_excludes_concurrent_critical_sections(tmp_path, monkeypatch
     assert not first.is_alive()
     assert not second.is_alive()
     assert second_entered.is_set()
+
+
+def test_sandbox_workload_leases_are_independent_shared_descriptors(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    first = acquire_workload_lease(layout, "box")
+    second = acquire_workload_lease(layout, "box")
+
+    try:
+        assert first.descriptor != second.descriptor
+        assert try_acquire_workload_exclusive(layout, "box") is None
+        first.release()
+        assert try_acquire_workload_exclusive(layout, "box") is None
+        second.release()
+        exclusive = try_acquire_workload_exclusive(layout, "box")
+        assert exclusive is not None
+        exclusive.release()
+    finally:
+        first.release()
+        second.release()
+
+
+def test_sandbox_admission_gate_blocks_new_workload_before_lease(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    admission = acquire_removal_admission(layout, "box")
+    acquired = threading.Event()
+    release = threading.Event()
+
+    def enter_workload():
+        lease = acquire_workload_lease(layout, "box")
+        acquired.set()
+        release.wait(timeout=5)
+        lease.release()
+
+    thread = threading.Thread(target=enter_workload)
+    thread.start()
+    try:
+        assert removal_is_pending(layout, "box")
+        assert not acquired.wait(timeout=0.1)
+        admission.release()
+        assert acquired.wait(timeout=5)
+        assert not removal_is_pending(layout, "box")
+    finally:
+        admission.release()
+        release.set()
+        thread.join(timeout=5)
+    assert not thread.is_alive()
+
+
+def test_sandbox_lock_names_and_files_are_validated(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    with pytest.raises(GitWorkspaceError, match="name is unsafe"):
+        acquire_workload_lease(layout, "../escape")
+
+    lease = acquire_workload_lease(layout, "box")
+    workload_path = Path(lease.path)
+    lease.release()
+    workload_path.unlink()
+    workload_path.symlink_to(tmp_path / "elsewhere")
+
+    with pytest.raises(OSError):
+        acquire_workload_exclusive(layout, "box")
 
 
 @pytest.mark.parametrize(

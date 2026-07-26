@@ -4,6 +4,7 @@ import builtins
 import os
 import json
 import subprocess
+import threading
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,6 +28,7 @@ from libresbx.git_return import (
     RemoteTrackingPrefix,
     StateLayout,
     WORKSPACE_MODE_LABEL,
+    acquire_workload_lease,
     create_generation,
     plan_workspace as real_plan_workspace,
 )
@@ -622,6 +624,144 @@ def test_failed_pre_rm_sync_preserves_sandbox_without_invoking_rm(
     error = capsys.readouterr().err
     assert error.strip() == _pre_lifecycle_failure("rm", "host operation")
     assert "hostile" not in error
+
+
+def test_unforced_rm_refuses_active_workload_before_inspect_sync_or_mutation(
+    tmp_path, monkeypatch, capsys
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    layout = StateLayout.from_environment({"HOME": str(home)})
+    workload = acquire_workload_lease(layout, "box")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation",
+        lambda *a, **k: pytest.fail("busy refusal synchronized"),
+    )
+    try:
+        assert main(
+            ["rm", "box"],
+            environment={"HOME": str(home)},
+            microsandbox_dependencies=_microsandbox_dependencies(run),
+        ) == 1
+    finally:
+        workload.release()
+
+    assert [call[1] for call in calls] == ["list"]
+    assert "active LibreSBX workload" in capsys.readouterr().err
+
+
+def test_forced_rm_stops_active_workload_once_and_waits_for_every_holder(
+    tmp_path, monkeypatch
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    layout = StateLayout.from_environment({"HOME": str(home)})
+    first = acquire_workload_lease(layout, "box")
+    second = acquire_workload_lease(layout, "box")
+    calls = []
+    stopped = threading.Event()
+    result = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": "box"}])
+        elif argv[1] == "inspect":
+            stdout = json.dumps(
+                {"status": "Running", "active_config": {"labels": {}}}
+            )
+        else:
+            stdout = ""
+        if argv[1] == "stop":
+            stopped.set()
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    def remove():
+        result.append(
+            main(
+                ["rm", "--force", "box"],
+                environment={"HOME": str(home)},
+                microsandbox_dependencies=_microsandbox_dependencies(run),
+            )
+        )
+
+    thread = threading.Thread(target=remove)
+    thread.start()
+    try:
+        assert stopped.wait(timeout=5)
+        assert calls.count((str(binary), "stop", "box")) == 1
+        assert not any(call[1] == "rm" for call in calls)
+        first.release()
+        thread.join(timeout=0.1)
+        assert thread.is_alive()
+        assert not any(call[1] == "rm" for call in calls)
+        second.release()
+        thread.join(timeout=5)
+    finally:
+        first.release()
+        second.release()
+        thread.join(timeout=5)
+
+    assert result == [0]
+    assert calls.count((str(binary), "stop", "box")) == 1
+    assert sum(call[1] == "rm" for call in calls) == 1
+
+
+def test_forced_multi_target_cancellation_can_stop_earlier_target_then_fail(
+    tmp_path, monkeypatch
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    layout = StateLayout.from_environment({"HOME": str(home)})
+    leases = [
+        acquire_workload_lease(layout, name) for name in ("box-a", "box-b")
+    ]
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": "box-b"}, {"name": "box-a"}])
+        elif argv[1] == "inspect":
+            stdout = json.dumps(
+                {"status": "Running", "active_config": {"labels": {}}}
+            )
+        else:
+            stdout = ""
+        if argv[1:3] == ("stop", "box-b"):
+            return subprocess.CompletedProcess(argv, 9, "", "stop failed")
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation",
+        lambda *a, **k: pytest.fail("partial cancellation synchronized"),
+    )
+    try:
+        assert main(
+            ["rm", "--force", "box"],
+            environment={"HOME": str(home)},
+            microsandbox_dependencies=_microsandbox_dependencies(run),
+        ) == 1
+    finally:
+        for lease in leases:
+            lease.release()
+
+    assert (str(binary), "stop", "box-a") in calls
+    assert (str(binary), "stop", "box-b") in calls
+    assert calls.index((str(binary), "stop", "box-a")) < calls.index(
+        (str(binary), "stop", "box-b")
+    )
+    assert not any(call[1] == "rm" for call in calls)
 
 
 @pytest.mark.parametrize("status", ["Running", "Stopped"])
@@ -1262,6 +1402,67 @@ def test_managed_run_post_sync_obeys_the_same_exit_precedence(
         assert ("Isolated snapshot:" in captured.err) is verbose
 
 
+def test_managed_run_pending_removal_is_diagnostic_and_cleanup_stays_under_lease(
+    tmp_path, monkeypatch, capsys
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    state, _document, _prefix = _isolated_runtime(tmp_path)
+    policy = SimpleNamespace(isolated=True, masks=(), warning=None)
+    plan = SimpleNamespace(sandbox_name="box", identity="a" * 64)
+    events = []
+
+    class Session:
+        notices = ()
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def execute(self):
+            events.append("execute")
+            return CommandOutcome(exit_code=23)
+
+        def removal_is_pending(self):
+            events.append("pending")
+            return True
+
+        def close(self):
+            events.append("close")
+
+    def hooks(_plan, _policy, _layout, *, active):
+        active.append(state)
+        return None
+
+    def synchronize(*args, **kwargs):
+        events.append("sync")
+        raise GitWorkspaceError("hostile sync detail")
+
+    monkeypatch.setattr("libresbx.cli.plan_workspace", lambda *a, **k: policy)
+    monkeypatch.setattr("libresbx.cli.MicrosandboxPlan.build", lambda *a, **k: plan)
+    monkeypatch.setattr(
+        "libresbx.cli.select_microsandbox_plan", lambda value, **kwargs: (value, False)
+    )
+    monkeypatch.setattr("libresbx.cli.MicrosandboxSession", Session)
+    monkeypatch.setattr("libresbx.cli._isolated_workspace_hooks", hooks)
+    monkeypatch.setattr("libresbx.cli.synchronize_generation", synchronize)
+    monkeypatch.chdir(tmp_path)
+
+    assert main(
+        ["true"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(subprocess.run),
+    ) == 23
+
+    assert events == ["execute", "pending", "sync", "close"]
+    assert capsys.readouterr().err.splitlines() == [
+        "Sandbox 'box' workload ended while removal was pending; LibreSBX will "
+        "not remove it without a successful final Git synchronization.",
+        "Git synchronization also failed after workload failure: "
+        "Git synchronization failed (host operation).",
+    ]
+
+
 @pytest.mark.parametrize("configured_at", ["global", "project", "cli"])
 def test_managed_run_autostops_only_when_enabled(
     tmp_path, monkeypatch, configured_at
@@ -1308,7 +1509,7 @@ def test_managed_run_autostops_only_when_enabled(
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(subprocess.run),
     ) == 0
-    assert events == ["execute", "close", "stop"]
+    assert events == ["execute", "stop", "close"]
 
 
 def test_managed_run_keeps_running_by_default(tmp_path, monkeypatch):
@@ -1442,7 +1643,7 @@ def test_autostop_runs_after_sync_with_deterministic_failure_precedence(
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(subprocess.run),
     ) == expected
-    assert events == ["execute", "close", "sync", "stop"]
+    assert events == ["execute", "sync", "stop", "close"]
     error = capsys.readouterr().err
     if stop_fails:
         assert "stop broke" in error

@@ -36,6 +36,9 @@ from .git_return import (
     SyncLimits,
     StateLayout,
     WorkspacePolicy,
+    acquire_removal_admission,
+    acquire_workload_exclusive,
+    acquire_workload_lease,
     create_generation,
     discard_generation,
     encode_direct_sync_ref,
@@ -44,7 +47,9 @@ from .git_return import (
     load_runtime_generation,
     plan_workspace,
     recover_stale_generation,
+    removal_is_pending,
     synchronize_generation,
+    try_acquire_workload_exclusive,
     validate_guest_repository_copy,
 )
 from .host_agents import resolve_host_agent
@@ -536,6 +541,9 @@ def _run_microsandbox(
         if fallback_plan is not None
         else None
     )
+    lifecycle_hooks = _provider_lifecycle_hooks(
+        state_layout, executable, runtime_environment
+    )
 
     session = MicrosandboxSession(
         plan,
@@ -548,69 +556,77 @@ def _run_microsandbox(
         workspace_hooks=hooks,
         fallback_plan=fallback_plan,
         fallback_workspace_hooks=fallback_hooks,
+        lifecycle_hooks=lifecycle_hooks,
     )
     if workspace_policy.warning:
         print(f"# {workspace_policy.warning}", file=sys.stderr, flush=True)
     try:
         outcome = session.execute()
+        plan = getattr(session, "plan", plan)
+        if getattr(session, "removal_is_pending", lambda: False)():
+            print(
+                f"Sandbox '{plan.sandbox_name}' workload ended while removal was "
+                "pending; LibreSBX will not remove it without a successful final "
+                "Git synchronization.",
+                file=sys.stderr,
+            )
+        sync_failure: InfrastructureFailure | None = None
+        if active_state:
+            isolated = _IsolatedLifecycle(
+                active_state[0],
+                GuestGitTransport(
+                    msb_executable=executable,
+                    sandbox_name=active_state[0].manifest.sandbox_name,
+                    guest_root=active_state[0].manifest.guest_root,
+                    home=home,
+                    msb_home=runtime_environment.get("MSB_HOME") or None,
+                ),
+            )
+            try:
+                sync_result = _synchronize_isolated(isolated)
+                _report_sync(plan.sandbox_name, isolated, sync_result)
+            except InfrastructureFailure as error:
+                sync_failure = error
+                if not _outcome_succeeded(outcome):
+                    print(
+                        f"Git synchronization also failed after workload failure: "
+                        f"{error.message}",
+                        file=sys.stderr,
+                    )
+        if _microsandbox_autostop(options, document):
+            try:
+                session.stop()
+            except InfrastructureFailure as error:
+                context = [error.message]
+                if not _outcome_succeeded(outcome):
+                    workload_status = (
+                        f"signal {outcome.signal}"
+                        if outcome.signal is not None
+                        else f"status {outcome.exit_code}"
+                    )
+                    context.append(f"Workload exited with {workload_status}.")
+                if sync_failure is not None:
+                    context.append(
+                        f"Git synchronization also failed: {sync_failure.message}"
+                    )
+                raise InfrastructureFailure(
+                    "\n".join(context), stream=OutputStream.STDERR
+                ) from error
+        if sync_failure is not None and _outcome_succeeded(outcome):
+            raise sync_failure
+        policy_notices = (
+            (f"\n# {_stale_snapshot_notice()}\n",)
+            if options.verbose and not workspace_policy.warning
+            else ()
+        )
+        notices = policy_notices + (
+            tuple(f"\n# {notice}\n" for notice in session.notices)
+            if options.verbose
+            else ()
+        )
+        return _emit_components(outcome=outcome, notices=notices)
     finally:
         session.close()
-    plan = getattr(session, "plan", plan)
-    sync_failure: InfrastructureFailure | None = None
-    if active_state:
-        isolated = _IsolatedLifecycle(
-            active_state[0],
-            GuestGitTransport(
-                msb_executable=executable,
-                sandbox_name=active_state[0].manifest.sandbox_name,
-                guest_root=active_state[0].manifest.guest_root,
-                home=home,
-                msb_home=runtime_environment.get("MSB_HOME") or None,
-            ),
-        )
-        try:
-            sync_result = _synchronize_isolated(isolated)
-            _report_sync(plan.sandbox_name, isolated, sync_result)
-        except InfrastructureFailure as error:
-            sync_failure = error
-            if not _outcome_succeeded(outcome):
-                print(
-                    f"Git synchronization also failed after workload failure: "
-                    f"{error.message}",
-                    file=sys.stderr,
-                )
-    if _microsandbox_autostop(options, document):
-        try:
-            session.stop()
-        except InfrastructureFailure as error:
-            context = [error.message]
-            if not _outcome_succeeded(outcome):
-                workload_status = (
-                    f"signal {outcome.signal}"
-                    if outcome.signal is not None
-                    else f"status {outcome.exit_code}"
-                )
-                context.append(f"Workload exited with {workload_status}.")
-            if sync_failure is not None:
-                context.append(
-                    f"Git synchronization also failed: {sync_failure.message}"
-                )
-            raise InfrastructureFailure(
-                "\n".join(context), stream=OutputStream.STDERR
-            ) from error
-    if sync_failure is not None and _outcome_succeeded(outcome):
-        raise sync_failure
-    policy_notices = (
-        (f"\n# {_stale_snapshot_notice()}\n",)
-        if options.verbose and not workspace_policy.warning
-        else ()
-    )
-    notices = policy_notices + (
-        tuple(f"\n# {notice}\n" for notice in session.notices)
-        if options.verbose
-        else ()
-    )
-    return _emit_components(outcome=outcome, notices=notices)
 
 
 def _isolated_workspace_hooks(
@@ -790,6 +806,39 @@ def _provider_lifecycle_hooks(
     executable: str,
     runtime_environment: Mapping[str, str],
 ) -> MicrosandboxLifecycleHooks:
+    def lock_operation(callback, sandbox_name: str):
+        try:
+            return callback(layout, sandbox_name)
+        except (OSError, ValueError, GitWorkspaceError) as error:
+            raise InfrastructureFailure(
+                f"Sandbox lifecycle lock failed: {error}",
+                stream=OutputStream.STDERR,
+            ) from error
+
+    def acquire_workload(sandbox_name: str) -> object:
+        return lock_operation(acquire_workload_lease, sandbox_name)
+
+    def acquire_admission(sandbox_name: str) -> object:
+        return lock_operation(acquire_removal_admission, sandbox_name)
+
+    def try_workload_exclusive(sandbox_name: str) -> object | None:
+        return lock_operation(try_acquire_workload_exclusive, sandbox_name)
+
+    def acquire_exclusive(sandbox_name: str) -> object:
+        return lock_operation(acquire_workload_exclusive, sandbox_name)
+
+    def pending(sandbox_name: str) -> bool:
+        return bool(lock_operation(removal_is_pending, sandbox_name))
+
+    def release(lock: object) -> None:
+        try:
+            lock.release()
+        except (AttributeError, OSError, ValueError) as error:
+            raise InfrastructureFailure(
+                f"Sandbox lifecycle lock release failed: {error}",
+                stream=OutputStream.STDERR,
+            ) from error
+
     def load_isolated(
         sandbox_name: str, labels: Mapping[str, object]
     ) -> _IsolatedLifecycle | None:
@@ -855,6 +904,12 @@ def _provider_lifecycle_hooks(
         report_sync=report,
         report_stale_snapshot=report_stale,
         removed=removed,
+        acquire_workload=acquire_workload,
+        acquire_removal_admission=acquire_admission,
+        try_acquire_workload_exclusive=try_workload_exclusive,
+        acquire_workload_exclusive=acquire_exclusive,
+        removal_is_pending=pending,
+        release_lock=release,
     )
 
 

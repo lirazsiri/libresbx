@@ -209,7 +209,7 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
         "stop"
     )
     assert "Returned host remote-tracking refs remain available" in rm_help
-    assert "Allow removal when SELECTOR matches more than one sandbox" in rm_help
+    assert "Allow multiple matches; stop and wait for active workloads" in rm_help
     assert "Check local sandbox prerequisites" in diagnose_help
     assert "This command is read-only" in diagnose_help
 
@@ -232,10 +232,35 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
         "selected workspace becomes the project directory",
         "bare environment name copied from the host",
         "short flags may be combined",
-        "allows a selector with multiple matches and may appear before or after",
+        "allows a selector with multiple matches, stops active LibreSBX workloads",
         "exactly one endpoint must be inside a sandbox",
     ):
         assert phrase.casefold() in manual.casefold(), phrase
+
+
+def test_removal_coordination_and_data_loss_boundaries_are_documented():
+    root = Path(__file__).parents[1]
+    readme = " ".join((root / "README.md").read_text().split())
+    manual = " ".join(
+        (root / "sbx.1").read_text().replace("\\-", "-").split()
+    )
+
+    for document in (readme, manual):
+        for phrase in (
+            "independent workload",
+            "same sandbox",
+            "entire selection",
+            "running keepalive sandbox",
+            "two meanings",
+            "may be indefinite",
+            "final Git synchronization before deletion",
+            "workload ended while removal was pending",
+            "uncommitted guest edits",
+            "msb stop",
+            "msb rm",
+            "final-sync guarantee",
+        ):
+            assert phrase.casefold() in document.casefold(), phrase
 
 
 def test_public_docs_explain_the_isolated_git_user_contract():

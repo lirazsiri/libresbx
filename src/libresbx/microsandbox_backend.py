@@ -872,6 +872,12 @@ class MicrosandboxLifecycleHooks:
     report_sync: Callable[[str, object], None]
     report_stale_snapshot: Callable[[str, object], None]
     removed: Callable[[object, object], None]
+    acquire_workload: Callable[[str], object]
+    acquire_removal_admission: Callable[[str], object]
+    try_acquire_workload_exclusive: Callable[[str], object | None]
+    acquire_workload_exclusive: Callable[[str], object]
+    removal_is_pending: Callable[[str], bool]
+    release_lock: Callable[[object], None]
 
 
 @dataclass(frozen=True)
@@ -940,6 +946,7 @@ def execute_provider_command(
             records, names = _resolve_selector(
                 run, prefix, runtime_environment, selector
             )
+            names = list(dict.fromkeys(names))
         if selector is not None and command == "list":
             selected = [record for record in records if record.get("name") in names]
             if "--format" in operation and "json" in operation:
@@ -974,6 +981,7 @@ def execute_provider_command(
             command,
             operation,
             selected_names,
+            force=selector_force,
             run=run,
             executable=executable,
             environment=runtime_environment,
@@ -1033,6 +1041,7 @@ def _execute_lifecycle_operation(
     operation: tuple[str, ...],
     names: tuple[str, ...],
     *,
+    force: bool,
     run,
     executable: str,
     environment: Mapping[str, str],
@@ -1040,6 +1049,96 @@ def _execute_lifecycle_operation(
 ) -> CommandOutcome:
     if not names:
         raise _failure(f"{command} requires at least one resolved sandbox")
+    if command != "rm":
+        return _execute_prepared_lifecycle_operation(
+            command,
+            operation,
+            names,
+            run=run,
+            executable=executable,
+            environment=environment,
+            hooks=hooks,
+        )
+
+    admission_locks: list[object] = []
+    workload_locks: list[object] = []
+    ordered_names = tuple(sorted(names))
+    try:
+        for name in ordered_names:
+            admission_locks.append(hooks.acquire_removal_admission(name))
+        if force:
+            probes: list[object] = []
+            busy_names: list[str] = []
+            try:
+                for name in ordered_names:
+                    probe = hooks.try_acquire_workload_exclusive(name)
+                    if probe is None:
+                        busy_names.append(name)
+                    else:
+                        probes.append(probe)
+            finally:
+                for probe in reversed(probes):
+                    hooks.release_lock(probe)
+            for name in busy_names:
+                inspected = _inspect_lifecycle_target(
+                    run, executable, environment, name
+                )
+                if inspected.status == "Running":
+                    try:
+                        _run_provider_checked(
+                            run,
+                            (executable, "stop", name),
+                            environment,
+                            "stop active workload before forced removal",
+                        )
+                    except InfrastructureFailure as error:
+                        raise _provider_lifecycle_failure(command) from error
+                elif inspected.status != "Stopped":
+                    raise _failure(
+                        f"Microsandbox {name!r} is {inspected.status!r}, "
+                        "not removable"
+                    )
+            for name in ordered_names:
+                workload_locks.append(hooks.acquire_workload_exclusive(name))
+        else:
+            busy_names = []
+            for name in ordered_names:
+                workload = hooks.try_acquire_workload_exclusive(name)
+                if workload is None:
+                    busy_names.append(name)
+                else:
+                    workload_locks.append(workload)
+            if busy_names:
+                raise _failure(
+                    f"Sandbox '{busy_names[0]}' has an active LibreSBX workload; "
+                    "retry after it finishes or use --force to stop it and wait."
+                )
+        return _execute_prepared_lifecycle_operation(
+            command,
+            operation,
+            names,
+            run=run,
+            executable=executable,
+            environment=environment,
+            hooks=hooks,
+        )
+    finally:
+        for workload in reversed(workload_locks):
+            hooks.release_lock(workload)
+        for admission in reversed(admission_locks):
+            hooks.release_lock(admission)
+
+
+def _execute_prepared_lifecycle_operation(
+    command: str,
+    operation: tuple[str, ...],
+    names: tuple[str, ...],
+    *,
+    run,
+    executable: str,
+    environment: Mapping[str, str],
+    hooks: MicrosandboxLifecycleHooks,
+) -> CommandOutcome:
     synchronized: list[tuple[_InspectedSandbox, object, object]] = []
     for name in names:
         inspected = _inspect_lifecycle_target(run, executable, environment, name)
@@ -1151,49 +1250,69 @@ def _execute_lifecycle_exec(
     environment: Mapping[str, str],
     hooks: MicrosandboxLifecycleHooks,
 ) -> CommandOutcome:
-    inspected = _inspect_lifecycle_target(run, executable, environment, name)
-    isolated = hooks.load_isolated(name, inspected.labels)
-    status = inspected.status
-    if status == "Stopped":
-        _run_provider_checked(
-            run,
-            (executable, "start", "--quiet", name),
-            environment,
-            "start sandbox",
-        )
-    elif status != "Running":
-        raise _failure(f"Microsandbox {name!r} is {status!r}, not runnable")
-
-    completed = _run_provider(
-        run, (executable, *operation), environment, "run Microsandbox"
-    )
-    outcome = CommandOutcome.from_returncode(completed.returncode)
-    if isolated is None:
-        return outcome
-    current_isolated = isolated
+    workload = hooks.acquire_workload(name)
     try:
-        refreshed = _inspect_lifecycle_target(run, executable, environment, name)
-        current_isolated = hooks.load_isolated(name, refreshed.labels)
-        if current_isolated is None:
-            raise _failure("isolated Git labels disappeared after sandbox execution")
-        result = _synchronize_lifecycle_target(
-            refreshed,
-            current_isolated,
-            run=run,
-            executable=executable,
-            environment=environment,
-            hooks=hooks,
+        inspected = _inspect_lifecycle_target(run, executable, environment, name)
+        isolated = hooks.load_isolated(name, inspected.labels)
+        status = inspected.status
+        if status == "Stopped":
+            _run_provider_checked(
+                run,
+                (executable, "start", "--quiet", name),
+                environment,
+                "start sandbox",
+            )
+        elif status != "Running":
+            raise _failure(f"Microsandbox {name!r} is {status!r}, not runnable")
+
+        completed = _run_provider(
+            run, (executable, *operation), environment, "run Microsandbox"
         )
-    except InfrastructureFailure as error:
-        hooks.report_stale_snapshot(name, current_isolated)
-        if completed.returncode != 0:
+        outcome = CommandOutcome.from_returncode(completed.returncode)
+        try:
+            pending_removal = hooks.removal_is_pending(name)
+        except InfrastructureFailure:
+            pending_removal = False
+        if pending_removal:
             print(
-                f"Git synchronization also failed after workload failure: {error.message}",
+                f"Sandbox '{name}' workload ended while removal was pending; "
+                "LibreSBX will not remove it without a successful final Git "
+                "synchronization.",
                 file=sys.stderr,
             )
+        if isolated is None:
             return outcome
-        raise
-    return outcome
+        current_isolated = isolated
+        try:
+            refreshed = _inspect_lifecycle_target(
+                run, executable, environment, name
+            )
+            current_isolated = hooks.load_isolated(name, refreshed.labels)
+            if current_isolated is None:
+                raise _failure(
+                    "isolated Git labels disappeared after sandbox execution"
+                )
+            _synchronize_lifecycle_target(
+                refreshed,
+                current_isolated,
+                run=run,
+                executable=executable,
+                environment=environment,
+                hooks=hooks,
+            )
+        except InfrastructureFailure as error:
+            hooks.report_stale_snapshot(name, current_isolated)
+            if completed.returncode != 0:
+                print(
+                    f"Git synchronization also failed after workload failure: "
+                    f"{error.message}",
+                    file=sys.stderr,
+                )
+                return outcome
+            raise
+        return outcome
+    finally:
+        hooks.release_lock(workload)
 
 
 def _synchronize_lifecycle_target(
@@ -1470,6 +1589,7 @@ class MicrosandboxSession:
         workspace_hooks: MicrosandboxWorkspaceHooks | None = None,
         fallback_plan: MicrosandboxPlan | None = None,
         fallback_workspace_hooks: MicrosandboxWorkspaceHooks | None = None,
+        lifecycle_hooks: MicrosandboxLifecycleHooks | None = None,
     ) -> None:
         if not os.path.isabs(executable):
             raise ValueError("Microsandbox executable must be an absolute path")
@@ -1491,9 +1611,15 @@ class MicrosandboxSession:
         self._workspace_hooks = workspace_hooks
         self._fallback_plan = fallback_plan
         self._fallback_workspace_hooks = fallback_workspace_hooks
+        self._lifecycle_hooks = lifecycle_hooks
+        self._workload_lease: object | None = None
         self.notices: tuple[str, ...] = ()
 
     def execute(self) -> CommandOutcome:
+        if self._workload_lease is None and self._lifecycle_hooks is not None:
+            self._workload_lease = self._lifecycle_hooks.acquire_workload(
+                self.plan.sandbox_name
+            )
         records = self._list()
         record = next(
             (item for item in records if item.get("name") == self.plan.sandbox_name),
@@ -1581,6 +1707,7 @@ class MicrosandboxSession:
                     self._workspace_hooks.creation_failed()
                 if self.plan.agent_payload is None or self._fallback_plan is None:
                     raise
+                self._release_workload_lease()
                 self.plan = self._fallback_plan
                 self._workspace_hooks = self._fallback_workspace_hooks
                 self._fallback_plan = None
@@ -2111,6 +2238,25 @@ class MicrosandboxSession:
 
     def close(self) -> None:
         """Persistent Microsandbox state intentionally outlives this invocation."""
+
+        self._release_workload_lease()
+
+    def removal_is_pending(self) -> bool:
+        """Return a diagnostic-only view of the current sandbox admission gate."""
+
+        if self._lifecycle_hooks is None or self._workload_lease is None:
+            return False
+        try:
+            return self._lifecycle_hooks.removal_is_pending(self.plan.sandbox_name)
+        except InfrastructureFailure:
+            return False
+
+    def _release_workload_lease(self) -> None:
+        if self._workload_lease is None or self._lifecycle_hooks is None:
+            return
+        workload = self._workload_lease
+        self._workload_lease = None
+        self._lifecycle_hooks.release_lock(workload)
 
     def stop(self) -> None:
         """Stop the persistent VM without removing its reusable state."""
