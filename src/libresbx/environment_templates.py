@@ -29,6 +29,10 @@ BUILTIN_TEMPLATE_ENTRYPOINTS: dict[str, tuple[str, ...]] = {
     "claude": ("claude", "--dangerously-skip-permissions"),
     "codex": ("codex", "--dangerously-bypass-approvals-and-sandbox"),
 }
+_BUILTIN_TEMPLATE_MEMORIES = {
+    "claude": (".claude/CLAUDE.md", "/home/agent/.claude/CLAUDE.md"),
+    "codex": (".codex/AGENTS.md", "/home/agent/.codex/AGENTS.md"),
+}
 
 __all__ = [
     "BUILTIN_TEMPLATE_IMAGES",
@@ -185,7 +189,7 @@ def template_exists(
     return True
 
 
-def builtin_template(name: str) -> ResolvedTemplate | None:
+def builtin_template(name: str, *, home: str | None = None) -> ResolvedTemplate | None:
     """Return the shipped default template for a known agent name, if any."""
 
     image = BUILTIN_TEMPLATE_IMAGES.get(name)
@@ -199,11 +203,14 @@ def builtin_template(name: str) -> ResolvedTemplate | None:
     fallback_run = TemplateRun(
         f"npm install --global {package}", 1, verbose=True
     )
-    digest = _template_digest(image, (), (fallback_run,), ())
+    memory_copy = _resolve_builtin_memory(name, home)
+    hashed_copies = () if memory_copy is None else (memory_copy,)
+    copies = tuple(item.value for item in hashed_copies)
+    digest = _template_digest(image, hashed_copies, (fallback_run,), ())
     return ResolvedTemplate(
         None,
         image,
-        (),
+        copies,
         digest,
         (),
         (),
@@ -214,11 +221,11 @@ def builtin_template(name: str) -> ResolvedTemplate | None:
 
 
 def overlay_builtin_template(
-    name: str, overlay: ResolvedTemplate
+    name: str, overlay: ResolvedTemplate, *, home: str | None = None
 ) -> ResolvedTemplate:
     """Compose one no-FROM named template over a shipped agent template."""
 
-    base = builtin_template(name)
+    base = builtin_template(name, home=home)
     if base is None or overlay.image is not None:
         raise ValueError("built-in overlays require a known agent and no FROM")
     hasher = hashlib.sha256()
@@ -228,13 +235,26 @@ def overlay_builtin_template(
     return ResolvedTemplate(
         overlay.path,
         base.image,
-        overlay.copies,
+        (*base.copies, *overlay.copies),
         hasher.hexdigest(),
         overlay.runs,
         overlay.environment,
         overlay.entrypoint if overlay.entrypoint is not None else base.entrypoint,
         builtin_agent=base.builtin_agent,
         agent_fallback_run=base.agent_fallback_run,
+    )
+
+
+def _resolve_builtin_memory(name: str, home: str | None) -> _HashedCopy | None:
+    if home is None or not os.path.isabs(home):
+        return None
+    relative_source, destination = _BUILTIN_TEMPLATE_MEMORIES[name]
+    source = os.path.realpath(os.path.join(home, *relative_source.split("/")))
+    if not os.path.isfile(source):
+        return None
+    return _resolve_copy(
+        _ParsedCopy(source, destination, 1),
+        template_path=f"<builtin:{name}>",
     )
 
 

@@ -1,4 +1,4 @@
-.TH LIBRESBX 1 "2026-07-26" "LibreSBX 0.8.3" "User Commands"
+.TH LIBRESBX 1 "2026-07-26" "LibreSBX 0.8.4" "User Commands"
 .SH NAME
 libresbx, sbx \- run coding agents and commands in isolated sandboxes
 .SH SYNOPSIS
@@ -428,6 +428,13 @@ line as a literal command. Two templates,
 and
 .BR codex ,
 ship built in, so this works with no configuration at all.
+.PP
+When present, the built-ins privately copy Codex's global
+.I ~/.codex/AGENTS.md
+or Claude Code's global
+.I ~/.claude/CLAUDE.md
+into the sandbox. Changing that memory selects a new sandbox with the updated
+copy.
 .SS Selecting a template
 A name is resolved in this order:
 .TP

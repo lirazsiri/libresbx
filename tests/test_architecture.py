@@ -70,6 +70,11 @@ NORMALIZATION_OWNERS = frozenset(
             "posixpath.normpath",
         ),
         (
+            "environment_templates",
+            "_resolve_builtin_memory",
+            "os.path.realpath",
+        ),
+        (
             "microsandbox_backend",
             "_paths_overlap",
             "os.path.commonpath",
