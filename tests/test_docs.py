@@ -338,7 +338,7 @@ def test_public_docs_explain_the_isolated_git_user_contract():
             "deleted guest branches",
             "Successful sandbox removal",
             "failed runtime removal",
-            "does not automatically",
+            "Automatic lifecycle return is one-way",
             "refuses to launch and explains why",
             "cannot be saved",
             "not a security boundary",
@@ -359,6 +359,19 @@ def test_public_docs_explain_the_isolated_git_user_contract():
 
     assert "--live-workspace" not in raw_readme
     assert "live\\-workspace" not in raw_manual
+    for document in (readme, manual):
+        for phrase in (
+            "sbx sync SELECTOR",
+            "outbound direction runs first",
+            "reserved guest",
+            "host/*",
+            "not globally atomic",
+            "safe retry converges",
+            "git merge host/branch",
+            "sbx ls /",
+            "does not transfer tags or uncommitted",
+        ):
+            assert phrase.casefold() in document.casefold(), phrase
     for hidden_detail in (
         "git-upload-pack",
         "disposable staging",
