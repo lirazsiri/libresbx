@@ -455,6 +455,24 @@ clipboard provider, agent versions, keystroke, and observed result.
   terminal. The enabled real-runtime test and both manual Ctrl+V checks remain
   unclaimed and required before SHIPPED status.
 
+### Current-main integration — 2026-07-26T11:55:00Z
+
+- **Main base:** `f28d402546aed120bc790d2826e6f1767ea1faab`
+- **Version:** rebased from current-main `0.11.0` and bumped to `0.12.0`.
+- **Focused validation:** `755 passed, 1 expected opt-in skip` across the PTY,
+  backend, CLI, compatibility, docs, packaging, architecture, and default real
+  host-paste test gates.
+- **Explicit-enabled preflight:** with real mode selected and no configured
+  executable, the real test failed (never skipped) at
+  `LIBRESBX_TEST_MSB is required`.
+- **Complete suite:** `1099 passed, 11 skipped, 3 failed`. The three failures
+  are the same unrelated `git_return` descendant `/proc` disappearance timing
+  failures reproduced on clean main before integration; this feature does not
+  modify `git_return`.
+- **Still required:** a zero-skip enabled real-Microsandbox run with explicit
+  resolved runtime inputs, followed by actual Ctrl+V image checks in both real
+  Codex and real Claude on a supported display terminal.
+
 ---
 
 ## Files to Create/Modify
