@@ -114,12 +114,16 @@ position; listener conflicts with different destinations are errors.
 
 After global/project/command-line merge, normalize `--no-net` to deny defaults
 for both directions, then classify outbound connectivity from the effective
-egress policy rather than its spelling: `offline` means default-deny with no
-egress-capable allow rule, `restricted-online` means default-deny with at least
-one egress-capable allow rule, and `online` means default-allow. Both-direction
-rules are egress-capable. Agent admission and destination-scoped secret
-forwarding use this classification; Microsandbox remains the only authority on
-whether any particular endpoint is reachable.
+egress policy rather than its spelling. With no effective policy directive,
+retain Microsandbox's untouched public-internet baseline and classify it
+`restricted-online`. Once any rule/default directive exists, an unset egress
+default resolves to deny without synthesizing the untouched baseline's implicit
+public/DNS allows. For that explicit-policy path, `offline` means default-deny
+with no egress-capable allow rule, `restricted-online` means default-deny with
+at least one egress-capable allow rule, and `online` means default-allow.
+Both-direction rules are egress-capable. Agent admission and
+destination-scoped secret forwarding use this classification; Microsandbox
+remains the only authority on whether any particular endpoint is reachable.
 
 Policy management uses these exact forms:
 
@@ -196,6 +200,9 @@ is not a TTY.
   equivalent `--no-net` and explicit egress-deny allowlists produce the same
   `offline` or `restricted-online` agent-admission and secret-forwarding
   behavior.
+- [ ] An untouched policy remains the provider's agent-capable public-internet
+  baseline; an unset egress default with any effective rule resolves to deny
+  with only the user-supplied egress-capable allows. Tests cover both cases.
 - [ ] Global rules precede project rules under provider first-match semantics;
   project defaults replace configured global defaults; policy/port directives
   save without losing unrelated config and reject malformed or multiline
@@ -279,8 +286,10 @@ Microsandbox policies before untrusted guest code executes.
 - [ ] CLI contract tests prove human/JSON listing and active inspection,
   bounded malformed provider JSON failure, explicit next-sandbox notices, and
   no provider mutation of existing sandboxes.
-- [ ] Agent contract tests prove legacy offline rejection/secret omission and
-  restricted-online allow-rule behavior without host-side endpoint inference.
+- [ ] Agent contract tests prove the untouched provider-default behavior,
+  legacy offline rejection/secret omission, unset-default rule behavior, and
+  spelling-independent restricted-online allowlists without host-side endpoint
+  inference.
 - [ ] Existing no-network, save, selection, and compatibility suites remain
   green.
 
