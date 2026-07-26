@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -1561,6 +1562,192 @@ def test_inbound_one_shot_failure_retries_without_losing_outbound_publication():
     assert ordinary_reports == []
 
 
+def test_real_git_inbound_retry_preserves_outbound_and_converges(tmp_path):
+    from pathlib import Path
+
+    from libresbx.cli import _provider_lifecycle_hooks
+
+    def git(repository, *arguments):
+        return subprocess.run(
+            ("git", "-C", str(repository), *arguments),
+            check=True,
+            capture_output=True,
+            text=True,
+            env={
+                "PATH": os.environ["PATH"],
+                "HOME": str(repository),
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": "/dev/null",
+            },
+        ).stdout.strip()
+
+    root = tmp_path / "project"
+    root.mkdir()
+    git(root, "init", "-q")
+    git(root, "config", "user.name", "Test User")
+    git(root, "config", "user.email", "test@example.invalid")
+    (root / "tracked").write_text("seed\n")
+    git(root, "add", "tracked")
+    git(root, "commit", "-qm", "seed")
+    git(root, "branch", "-M", "main")
+
+    layout = StateLayout(str(tmp_path / "state"))
+    state = create_generation(
+        layout,
+        sandbox_name="box",
+        identity="d" * 64,
+        policy=plan_workspace(str(root)),
+        created_at="2026-07-26T00:00:00Z",
+    )
+    guest = tmp_path / "guest"
+    git(tmp_path, "clone", "-q", str(root), str(guest))
+    git(guest, "config", "user.name", "Test User")
+    git(guest, "config", "user.email", "test@example.invalid")
+    git(guest, "checkout", "-qb", "guest-topic")
+    (guest / "guest-only").write_text("guest\n")
+    git(guest, "add", "guest-only")
+    git(guest, "commit", "-qm", "guest branch")
+    guest_topic = git(guest, "rev-parse", "refs/heads/guest-topic")
+    git(guest, "checkout", "-q", "main")
+
+    (root / "host-only").write_text("host\n")
+    git(root, "add", "host-only")
+    git(root, "commit", "-qm", "host branch")
+    host_main = git(root, "rev-parse", "refs/heads/main")
+
+    outbound_marker = tmp_path / "outbound-attempts"
+    fake_msb = tmp_path / "msb"
+    fake_msb.write_text(
+        "#!/bin/sh\n"
+        f"printf x >>'{outbound_marker}'\n"
+        f"exec /usr/bin/git-upload-pack '{guest}'\n"
+    )
+    fake_msb.chmod(0o755)
+    labels = {
+        "sbx.managed": "true",
+        "sbx.workspace-mode": "isolated-git",
+        "sbx.identity": state.manifest.identity,
+        "sbx.cwd": state.manifest.guest_root,
+        "sbx.host-cwd": state.manifest.source_root,
+        **dict(state.labels),
+    }
+    copied_guest_bundles = []
+    inbound_attempts = 0
+
+    def run(argv, **kwargs):
+        nonlocal inbound_attempts
+        argv = tuple(argv)
+        operation = argv[1]
+        if operation == "list":
+            return subprocess.CompletedProcess(
+                argv, 0, json.dumps([{"name": "box"}]), ""
+            )
+        if operation == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {
+                        "status": "Running",
+                        "active_config": {"labels": labels},
+                    }
+                ),
+                "",
+            )
+        if operation == "copy":
+            guest_path = argv[3].split(":", 1)[1]
+            shutil.copyfile(argv[2], guest_path)
+            copied_guest_bundles.append(guest_path)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if operation == "exec":
+            command = argv[argv.index("--") + 1 :]
+            if command[0] == "/bin/sh":
+                inbound_attempts += 1
+                if inbound_attempts == 1:
+                    return subprocess.CompletedProcess(
+                        argv, 1, "", "injected one-shot failure"
+                    )
+            completed = subprocess.run(
+                command,
+                cwd=guest,
+                check=False,
+                capture_output=True,
+                text=True,
+                env=kwargs["env"],
+            )
+            return subprocess.CompletedProcess(
+                argv,
+                completed.returncode,
+                completed.stdout,
+                completed.stderr,
+            )
+        raise AssertionError(argv)
+
+    environment = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+    }
+    hooks = _provider_lifecycle_hooks(layout, str(fake_msb), environment)
+    dependencies = MicrosandboxDependencies(run=run)
+
+    first = execute_provider_command(
+        ("sync",),
+        executable=str(fake_msb),
+        selector="box",
+        environment=environment,
+        dependencies=dependencies,
+        lifecycle_hooks=hooks,
+    )
+
+    published = f"{state.manifest.remote_tracking_prefix.namespace}/guest-topic"
+    assert first.exit_code == 1
+    assert inbound_attempts == 1
+    assert outbound_marker.read_text() == "x"
+    assert git(root, "rev-parse", published) == guest_topic
+    assert (
+        git(
+            guest,
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/remotes/host",
+        )
+        == ""
+    )
+    assert all(not os.path.exists(path) for path in copied_guest_bundles)
+
+    second = execute_provider_command(
+        ("sync",),
+        executable=str(fake_msb),
+        selector="box",
+        environment=environment,
+        dependencies=dependencies,
+        lifecycle_hooks=hooks,
+    )
+
+    assert second.exit_code == 0
+    assert inbound_attempts == 2
+    assert outbound_marker.read_text() == "xx"
+    assert git(root, "rev-parse", published) == guest_topic
+    assert git(guest, "rev-parse", "refs/remotes/host/main") == host_main
+    assert (
+        git(
+            guest,
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/remotes/host",
+        )
+        == "refs/remotes/host/main"
+    )
+    assert all(not os.path.exists(path) for path in copied_guest_bundles)
+    assert not [
+        path
+        for path in Path(state.directory).rglob("*")
+        if "rollback" in path.name.lower() or "recovery" in path.name.lower()
+    ]
+
+
 def test_inbound_and_restore_failures_preserve_all_outcome_facts():
     events = []
     reported = []
@@ -2043,7 +2230,10 @@ def test_explicit_sync_can_run_while_exec_workload_is_active():
 def test_real_generation_lock_covers_provider_lifecycle_and_removed_callback(
     tmp_path,
     command,
+    monkeypatch,
 ):
+    import libresbx.git_return as git_return
+
     root = tmp_path / "project"
     root.mkdir()
     subprocess.run(("git", "-C", str(root), "init", "-q"), check=True)
@@ -2072,7 +2262,19 @@ def test_real_generation_lock_covers_provider_lifecycle_and_removed_callback(
     removed_entered = threading.Event()
     release_removed = threading.Event()
     explicit_synced = threading.Event()
+    explicit_lock_attempted = threading.Event()
     errors = []
+    real_flock = git_return.fcntl.flock
+
+    def observed_flock(descriptor, operation):
+        if (
+            threading.current_thread().name == "explicit-sync"
+            and operation == git_return.fcntl.LOCK_EX
+        ):
+            explicit_lock_attempted.set()
+        return real_flock(descriptor, operation)
+
+    monkeypatch.setattr(git_return.fcntl, "flock", observed_flock)
 
     class BlockingRunner(LifecycleSyncRunner):
         def __call__(self, argv, **kwargs):
@@ -2127,10 +2329,15 @@ def test_real_generation_lock_covers_provider_lifecycle_and_removed_callback(
             errors.append(error)
 
     lifecycle = threading.Thread(target=invoke, args=(command,))
-    explicit = threading.Thread(target=invoke, args=("sync",))
+    explicit = threading.Thread(
+        target=invoke,
+        args=("sync",),
+        name="explicit-sync",
+    )
     lifecycle.start()
     assert provider_entered.wait(timeout=5)
     explicit.start()
+    assert explicit_lock_attempted.wait(timeout=5)
     assert not explicit_synced.wait(timeout=0.1)
     release_provider.set()
     if command == "rm":
@@ -2283,7 +2490,23 @@ def test_lifecycle_hooks_have_separate_explicit_sync_reporting_seam(tmp_path):
     hooks = _provider_lifecycle_hooks(
         layout, "/usr/bin/msb", {"HOME": str(tmp_path)}
     )
-    assert hooks.load_isolated("box", labels) is not None
+    isolated = hooks.load_isolated("box", labels)
+    assert isolated is not None
+    equal = replace(isolated, state=replace(state))
+    assert hooks.same_generation(isolated, equal)
+    for field, value in (
+        ("sandbox_name", "other-box"),
+        ("identity", "e" * 64),
+        ("generation", "different-generation"),
+    ):
+        different = replace(
+            isolated,
+            state=replace(
+                state,
+                manifest=replace(state.manifest, **{field: value}),
+            ),
+        )
+        assert not hooks.same_generation(isolated, different)
     hooks.report_explicit_sync(
         "box",
         MicrosandboxSyncOutcome(
