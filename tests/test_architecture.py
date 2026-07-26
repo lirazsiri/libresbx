@@ -3,6 +3,10 @@
 import ast
 from pathlib import Path
 
+import pytest
+
+from test_real_microsandbox_host_paste import _raise_primary_or_cleanup
+
 
 PACKAGE = Path(__file__).parents[1] / "src" / "libresbx"
 PLANNED_MODULES = {
@@ -67,6 +71,19 @@ def test_real_host_paste_harness_uses_compatible_owned_cleanup():
 
     assert ".add_note(" not in source
     assert "os.kill(os.getpid(), signal.SIGTERM)" not in source
+
+
+def test_primary_and_cleanup_failures_are_chained_without_exception_notes():
+    primary = ValueError("primary fixture failure")
+    with pytest.raises(AssertionError, match="cleanup also failed") as captured:
+        _raise_primary_or_cleanup(
+            primary,
+            primary.__traceback__,
+            "cleanup fixture failure",
+        )
+    assert captured.value.__cause__ is primary
+    assert "primary fixture failure" in str(captured.value)
+    assert "cleanup fixture failure" in str(captured.value)
 NORMALIZATION_OWNERS = frozenset(
     {
         ("config", "ConfigStore.document_identity", "os.path.expanduser"),

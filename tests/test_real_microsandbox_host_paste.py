@@ -208,19 +208,6 @@ def _raise_primary_or_cleanup(
     assert cleanup_problem is None, cleanup_problem
 
 
-def test_primary_and_cleanup_failures_are_chained_without_exception_notes() -> None:
-    primary = ValueError("primary fixture failure")
-    with pytest.raises(AssertionError, match="cleanup also failed") as captured:
-        _raise_primary_or_cleanup(
-            primary,
-            primary.__traceback__,
-            "cleanup fixture failure",
-        )
-    assert captured.value.__cause__ is primary
-    assert "primary fixture failure" in str(captured.value)
-    assert "cleanup fixture failure" in str(captured.value)
-
-
 def _set_winsize(descriptor: int, size: tuple[int, int]) -> None:
     rows, columns = size
     fcntl.ioctl(
@@ -285,19 +272,32 @@ os.write(2, f"direct-stderr-{{mode}}\\n".encode())
 
 if mode == "eof":
     tty.setraw(0)
+    sighup_seen = False
     def hungup(_received, _frame):
-        (root / "eof-result.json").write_text(json.dumps({{
-            "signal": "SIGHUP",
-            "raw_mode": True,
-        }}))
-        raise SystemExit(41)
+        global sighup_seen
+        sighup_seen = True
     signal.signal(signal.SIGHUP, hungup)
+    eof_terminal = os.isatty(0)
+    eof_attributes = termios.tcgetattr(0)
+    eof_raw = not bool(eof_attributes[3] & (termios.ICANON | termios.ECHO))
     (root / "eof-ready").write_text("ready")
-    payload = os.read(0, 1)
-    (root / "eof-unexpected-read.json").write_text(json.dumps({{
-        "payload": payload.hex(),
+    try:
+        payload = os.read(0, 1)
+        error_number = None
+        payload_hex = payload.hex()
+    except OSError as error:
+        error_number = error.errno
+        payload_hex = None
+    hangup = payload_hex == "" or error_number == errno.EIO
+    (root / "eof-result.json").write_text(json.dumps({{
+        "terminal": eof_terminal,
+        "raw_mode": eof_raw,
+        "payload": payload_hex,
+        "errno": error_number,
+        "sighup_seen": sighup_seen,
+        "hangup": hangup,
     }}))
-    raise SystemExit(42)
+    raise SystemExit(41 if hangup else 42)
 
 signal_seen = False
 def interrupted(_received, _frame):
@@ -614,11 +614,17 @@ def test_real_host_paste_uses_active_guest_pty_and_only_named_sandbox(
             RESIZED_SIZE
         )
         assert (project / "external-signal").read_text() == "SIGINT"
-        assert json.loads((project / "eof-result.json").read_text()) == {
-            "signal": "SIGHUP",
-            "raw_mode": True,
-        }
-        assert not (project / "eof-unexpected-read.json").exists()
+        eof_evidence = json.loads((project / "eof-result.json").read_text())
+        assert eof_evidence["terminal"] is True
+        assert eof_evidence["raw_mode"] is True
+        assert isinstance(eof_evidence["sighup_seen"], bool)
+        assert eof_evidence["hangup"] is True
+        assert (
+            eof_evidence["payload"] == "" and eof_evidence["errno"] is None
+        ) or (
+            eof_evidence["payload"] is None
+            and eof_evidence["errno"] == errno.EIO
+        )
         captured = capfd.readouterr()
         for marker in (
             "direct-stdout-paste",

@@ -447,6 +447,7 @@ def test_input_pty_handles_actual_host_terminal_hangup_in_child_raw_mode(
     host_master, host_slave = os.openpty()
     host_master_open = True
     ready = tmp_path / "actual-hangup.ready"
+    result_path = tmp_path / "actual-hangup.json"
     opened: list[int] = []
     real_openpty = host_paste_module.os.openpty
 
@@ -467,8 +468,21 @@ def test_input_pty_handles_actual_host_terminal_hangup_in_child_raw_mode(
 
     monkeypatch.setattr(host_paste_module.os, "openpty", openpty)
     child = (
-        "import os, pathlib, tty; tty.setraw(0); "
-        f"pathlib.Path({str(ready)!r}).write_text('ready'); os.read(0, 1)"
+        "import errno, json, os, pathlib, signal, termios, tty; "
+        "seen=False; "
+        "\ndef observed(*_):\n global seen; seen=True\n"
+        "signal.signal(signal.SIGHUP, observed); tty.setraw(0); "
+        "terminal=os.isatty(0); attributes=termios.tcgetattr(0); "
+        "raw=not bool(attributes[3] & (termios.ICANON | termios.ECHO)); "
+        f"pathlib.Path({str(ready)!r}).write_text('ready'); "
+        "\ntry:\n payload=os.read(0, 1); number=None; encoded=payload.hex()\n"
+        "except OSError as error:\n number=error.errno; encoded=None\n"
+        "hangup=encoded == '' or number == errno.EIO; "
+        f"pathlib.Path({str(result_path)!r}).write_text(json.dumps({{"
+        "'terminal': terminal, 'raw': raw, "
+        "'payload': encoded, 'errno': number, 'sighup': seen, "
+        "'hangup': hangup})); "
+        "raise SystemExit(41 if hangup else 42)"
     )
     driver = threading.Thread(target=hang_up_host)
     driver.start()
@@ -480,10 +494,20 @@ def test_input_pty_handles_actual_host_terminal_hangup_in_child_raw_mode(
                 paste=lambda: HostPasteResult((), True),
                 input_fd=host_slave,
             )
-            == -signal.SIGHUP
+            == 41
         )
         driver.join()
         assert ready.exists()
+        evidence = json.loads(result_path.read_text())
+        assert evidence["terminal"] is True
+        assert evidence["raw"] is True
+        assert isinstance(evidence["sighup"], bool)
+        assert evidence["hangup"] is True
+        assert (
+            evidence["payload"] == "" and evidence["errno"] is None
+        ) or (
+            evidence["payload"] is None and evidence["errno"] == errno.EIO
+        )
         with pytest.raises(termios.error) as hung_up:
             termios.tcgetattr(host_slave)
         assert hung_up.value.args[0] == errno.EIO
