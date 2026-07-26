@@ -868,7 +868,8 @@ def _report_explicit_sync(
         lines.append(
             "Guest branch publication to sandbox-owned host "
             f"{host_destination} failed and may be partial "
-            f"({_sync_category(outcome.outbound_failure_category)})."
+            f"({_sync_category(outcome.outbound_failure_category)}); retry is "
+            "safe and converges the owned namespaces."
         )
     else:
         lines.append(
@@ -1125,16 +1126,18 @@ def main(
                     "HOME is required to locate Microsandbox.",
                     stream=OutputStream.STDERR,
                 )
+            provider_command = (
+                route.argv[1]
+                if route.argv[:1] == ("--debug",)
+                else route.argv[0]
+            )
+            safe_sync_provider = provider_command == "sync"
             executable = discover_microsandbox(
                 home=home,
                 environment=runtime_environment,
                 dependencies=microsandbox_dependencies,
                 probe_version=route.argv != ("--version",),
-            )
-            provider_command = (
-                route.argv[1]
-                if route.argv[:1] == ("--debug",)
-                else route.argv[0]
+                safe_sync_provider=safe_sync_provider,
             )
             lifecycle_hooks = None
             inventory_hooks = None
@@ -1165,6 +1168,7 @@ def main(
                 lifecycle_hooks=lifecycle_hooks,
                 inventory_hooks=inventory_hooks,
                 list_output=route.list_output,
+                safe_sync_provider=safe_sync_provider,
             )
             return _emit_components(outcome=outcome)
 

@@ -974,6 +974,7 @@ def execute_provider_command(
     lifecycle_hooks: MicrosandboxLifecycleHooks | None = None,
     inventory_hooks: MicrosandboxInventoryHooks | None = None,
     list_output: str | None = None,
+    safe_sync_provider: bool = False,
 ) -> CommandOutcome:
     """Execute exact translated provider argv through the backend process seam."""
 
@@ -989,6 +990,13 @@ def execute_provider_command(
     prefix = (executable, *debug_prefix)
     selected_names: tuple[str, ...] = ()
     command = operation[len(debug_prefix)]
+    if command == "sync":
+        if selector == "/":
+            raise _failure(
+                "sync does not accept '/' because it requires exactly one sandbox"
+            )
+        if safe_sync_provider:
+            run = _safe_sync_provider_run(run)
     if command == "list":
         if operation[len(debug_prefix) :] != ("list",):
             raise ValueError("LibreSBX list options must be parsed locally")
@@ -1010,7 +1018,6 @@ def execute_provider_command(
             prefix,
             runtime_environment,
             selector,
-            names_only=command == "sync",
         )
         names = list(dict.fromkeys(names))
         if selector is not None and not names:
@@ -2106,8 +2113,6 @@ def _resolve_selector(
     prefix,
     environment,
     selector,
-    *,
-    names_only: bool = False,
 ):
     listed = _run_provider_captured(
         run,
@@ -2125,7 +2130,7 @@ def _resolve_selector(
     named = [item for item in records if isinstance(item.get("name"), str)]
     if selector == "/":
         return records, [item["name"] for item in named]
-    if names_only or not os.path.isdir(selector):
+    if not os.path.isdir(selector):
         return records, [item["name"] for item in named if selector in item["name"]]
 
     directory = os.path.realpath(selector)
@@ -2150,6 +2155,18 @@ def _resolve_selector(
         ):
             matches.append(item["name"])
     return records, matches
+
+
+def _safe_sync_provider_run(run):
+    """Suppress provider-controlled diagnostics for the explicit sync command."""
+
+    def safe_run(argv, **kwargs):
+        completed = run(argv, **kwargs)
+        if completed.returncode != 0:
+            raise _failure("Git synchronization failed (provider).")
+        return completed
+
+    return safe_run
 
 
 def _run_provider_captured(run, argv, environment, operation):
@@ -3014,6 +3031,7 @@ def discover_microsandbox(
     environment: Mapping[str, str] | None = None,
     dependencies: MicrosandboxDependencies | None = None,
     probe_version: bool = True,
+    safe_sync_provider: bool = False,
 ) -> str:
     """Find a supported Microsandbox at a conventional absolute path."""
 
@@ -3030,6 +3048,7 @@ def discover_microsandbox(
                     candidate,
                     environment=environment,
                     dependencies=dependencies,
+                    safe_sync_provider=safe_sync_provider,
                 )
             return candidate
     raise _failure(
@@ -3043,6 +3062,7 @@ def _require_supported_microsandbox(
     *,
     environment: Mapping[str, str] | None,
     dependencies: MicrosandboxDependencies | None,
+    safe_sync_provider: bool = False,
 ) -> None:
     run = (dependencies or MicrosandboxDependencies()).run
     try:
@@ -3056,12 +3076,16 @@ def _require_supported_microsandbox(
     except (OSError, ValueError) as error:
         raise _failure(f"Could not determine Microsandbox version: {error}") from error
     if completed.returncode != 0:
+        if safe_sync_provider:
+            raise _failure("Git synchronization failed (provider).")
         detail = (completed.stderr or completed.stdout or "unknown error").strip()
         raise _failure(f"Could not determine Microsandbox version: {detail}")
 
     output = (completed.stdout or completed.stderr or "").strip()
     match = _MICROSANDBOX_VERSION.search(output)
     if match is None:
+        if safe_sync_provider:
+            raise _failure("Git synchronization failed (provider).")
         raise _failure(
             "Could not determine Microsandbox version from 'msb --version' output: "
             f"{output!r}. Install Microsandbox 0.5.3 or newer and retry."

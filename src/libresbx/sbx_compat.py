@@ -120,7 +120,7 @@ Commands:
   run       Run a managed profile or command
   ls        List sandboxes
   exec      Run a command in a sandbox
-  sync      Synchronize isolated Git branches with the host
+  sync      Exchange committed branches with one isolated Git sandbox
   stop      Stop one or more sandboxes
   rm        Remove selected sandboxes
   cp        Copy between the host and a sandbox
@@ -194,9 +194,15 @@ Short flags -it and -ti may be combined.
 """,
     "sync": """Usage: sbx sync SELECTOR
 
-Publish guest branches to sandbox-owned host remote-tracking refs and import
-host branches into the guest host/* namespace. SELECTOR must be one exact
-sandbox name or unique name fragment for a managed isolated Git sandbox.
+Exchange committed branches for one managed isolated Git sandbox selected by
+exact name, unique name fragment, or launch directory. Guest branches publish
+first to the sandbox-owned host sbx*/* namespace; host branches then replace
+guest host/*. Neither phase checks out or merges branches. Manually
+merge host/<branch> in the guest when wanted.
+
+The phases are not atomic. A partial result is retained, and retrying is safe
+and converges both owned namespaces. A stopped sandbox is temporarily started;
+if restoration cannot be confirmed, it may remain running.
 """,
     "stop": """Usage: sbx stop [SELECTOR]
 
@@ -571,6 +577,10 @@ def _parse_sync(operands: tuple[str, ...]) -> ProviderRequest:
     selector = operands[0]
     if not selector:
         raise CompatibilityError("sync SELECTOR must not be empty")
+    if selector == "/":
+        raise CompatibilityError(
+            "sync does not accept '/' because it requires exactly one sandbox"
+        )
     return ProviderRequest(("sync",), selector=selector)
 
 

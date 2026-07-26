@@ -301,6 +301,7 @@ def test_exec_options_preserve_order_and_resolve_host_environment():
         ["sync", ""],
         ["sync", "one", "two"],
         ["sync", "--all"],
+        ["sync", "/"],
         ["stop", "--all"],
         ["rm", "one", "two"],
         ["rm", "--all", "--force"],
@@ -454,7 +455,9 @@ def test_post_run_attached_resource_option_suggests_split_form(option):
     "argv",
     [
         ["help", "exec"],
+        ["help", "sync"],
         ["exec", "--help"],
+        ["sync", "--help"],
         ["diagnose", "-h"],
         ["--debug", "exec", "--help"],
         ["doctor", "-h"],
@@ -469,6 +472,24 @@ def test_per_command_help_is_local(argv):
 def test_doctor_help_resolves_to_diagnose():
     assert classify(["doctor", "-h"]) == classify(["diagnose", "-h"])
     assert classify(["help", "doctor"]) == classify(["help", "diagnose"])
+
+
+def test_sync_help_owns_the_complete_exchange_contract():
+    expected = help_text("sync")
+    normalized = " ".join(expected.split())
+    assert classify(["sync", "--help"]) == HelpRequest("sync")
+    assert classify(["help", "sync"]) == HelpRequest("sync")
+    for fact in (
+        "committed branches",
+        "publish first",
+        "host/*",
+        "Neither phase checks out or merges",
+        "Manually merge host/<branch>",
+        "not atomic",
+        "retrying is safe",
+        "may remain running",
+    ):
+        assert fact in normalized
 
 
 def test_help_is_command_oriented_without_implementation_details():
