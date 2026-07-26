@@ -47,9 +47,7 @@ Run a named template or an arbitrary command. See
 .B ls
 List sandboxes. Supports
 .BR \--json ,
-.BR \-q / \--quiet ,
-and
-.BR \-v / \--verbose .
+.BR \-q / \--quiet .
 These output modes are mutually exclusive.
 .TP
 .B exec
@@ -148,7 +146,7 @@ are built-in template names, not additional top-level commands.
 sbx [PROJECT_DIR] [TEMPLATE|EXECUTABLE] [ARG...]
 sbx run [\-c N|\--cpus N] [\-m SIZE|\--memory SIZE] claude|codex [WORKSPACE] [\-- ARGS...]
 sbx run [\-c N|\--cpus N] [\-m SIZE|\--memory SIZE] \-- COMMAND [ARG...]
-sbx ls [\--json|\-q|\--quiet|\-v|\--verbose] [SELECTOR]
+sbx ls [\--json|\-q|\--quiet] [SELECTOR]
 sbx exec [\-i|\--interactive] [\-t|\--tty] [\-e ENV|\--env ENV]
          [\-w DIR|\--workdir DIR] [\-u USER|\--user USER]
          SELECTOR [\--] COMMAND [ARG...]
@@ -182,38 +180,31 @@ changes unless
 is supplied.
 .PP
 The default list is an aligned
-.B NAME STATUS SESSIONS DIRTY
-table.
-.B SESSIONS
-is the point-in-time count of active LibreSBX workload holders, or
-.B ?
-when a complete count is unavailable.
-.B DIRTY
-is
-.BR yes
-when Git changes are proven,
-.BR no
-when both the branch snapshot and worktree are proven clean,
-.B ?
-when safe inspection is unavailable, and
-.B -
-for unmanaged or non-Git sandboxes. For live Git workspaces,
-.B DIRTY
-describes changes in the trusted host worktree. A running isolated
-.B no
-is a best-effort point-in-time observation; listing never starts a stopped
-sandbox.
-.PP
-.BR \-v / \--verbose
-adds the lower-priority
-.B IMAGE
-column. Default and verbose tables stay within 80 printable ASCII columns,
-sanitizing provider text before layout. On a terminal the header is cyan and
-bold,
+.B NAME IMAGE STATUS CREATED
+table like
+.BR "msb list" ,
+with LibreSBX activity and Git evidence folded into
+.BR STATUS .
 .B Running
-is green and bold, and
+means no active workload. A numeric suffix is the active workload count, so
+.B Running 1
+means one connected workload. A trailing
+.B *
+means Git changes are proven, so
+.B Running 1*
+means one workload and a dirty workspace. Unknown dirtiness does not alter the
+human status; listing never starts a stopped sandbox merely to inspect it.
+During forced removal, a stopped sandbox may briefly retain a numeric suffix
+while the corresponding workload clients finish cleanup. An unknown active
+workload count is rendered as a space followed by
+.BR ? .
+.PP
+The table stays within 80 printable ASCII columns, sanitizing provider text
+before layout. On a terminal the header is cyan and bold,
+.B Running
+statuses are green and bold, and
 .B Stopped
-is dim. Redirected output and
+statuses are dim. Redirected output and
 .B NO_COLOR
 are plain.
 .B \--json
@@ -228,8 +219,7 @@ value from
 or
 .BR n/a .
 .BR \-q / \--quiet
-prints sanitized names only. JSON, quiet, and verbose modes are mutually
-exclusive.
+prints sanitized names only. JSON and quiet modes are mutually exclusive.
 .PP
 For
 .BR run ,
@@ -900,7 +890,6 @@ sbx \--verbose dev
 # Docker-style lifecycle commands
 sbx run codex ./project \-- \--model gpt-5
 sbx ls \--json
-sbx ls \--verbose
 sbx exec \-it devbox \-- bash
 sbx stop devbox
 sbx rm \--force devbox

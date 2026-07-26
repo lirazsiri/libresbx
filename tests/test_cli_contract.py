@@ -2411,6 +2411,10 @@ def test_ls_name_selector_renders_local_colored_inventory(
         {"name": "sbx-alpha-1", "status": "Running", "image": "node"},
         {"name": "sbx-beta-2", "status": "Stopped", "image": "node"},
     ]
+    monkeypatch.setattr(cli, "count_active_workloads", lambda *_args: 1)
+    monkeypatch.setattr(
+        cli, "probe_sandbox_dirty", lambda *_args, **_kwargs: DirtyState.YES
+    )
 
     def run(argv, **kwargs):
         stdout = (
@@ -2432,12 +2436,46 @@ def test_ls_name_selector_renders_local_colored_inventory(
     output = capsys.readouterr().out
     assert result == 0
     assert "\x1b[36;1mNAME" in output
-    assert "\x1b[32;1mRunning" in output
-    assert "SESSIONS" in output
-    assert "DIRTY" in output
-    assert "IMAGE" not in output
+    assert "\x1b[32;1mRunning 1*" in output
+    assert "SESSIONS" not in output
+    assert "DIRTY" not in output
+    assert "IMAGE" in output
+    assert "CREATED" in output
     assert "sbx-alpha-1" in output
     assert "sbx-beta-2" not in output
+
+
+def test_ls_counts_a_real_active_workload_lease_in_status(tmp_path, capsys):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    environment = {"HOME": str(home)}
+    lease = acquire_workload_lease(
+        StateLayout.from_environment(environment),
+        "box",
+    )
+
+    def run(argv, **kwargs):
+        stdout = (
+            json.dumps([{"name": "box", "status": "Running", "image": "node"}])
+            if argv[1] == "list"
+            else json.dumps(
+                {"status": "Running", "active_config": {"labels": {}}}
+            )
+        )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    try:
+        result = main(
+            ["ls", "/"],
+            environment=environment,
+            microsandbox_dependencies=_microsandbox_dependencies(run),
+        )
+    finally:
+        lease.release()
+
+    assert result == 0
+    assert "  Running 1  " in capsys.readouterr().out.splitlines()[1]
 
 
 def test_ls_directory_selector_uses_native_label_filter(tmp_path, capsys):
@@ -2598,57 +2636,31 @@ def test_ls_root_selector_lists_all_sandboxes(tmp_path, capsys):
     assert "two" in output
 
 
-def test_ls_verbose_routes_locally_and_adds_image(
-    tmp_path, monkeypatch, capsys
+@pytest.mark.parametrize("option", ["-v", "--verbose"])
+def test_ls_rejects_removed_verbose_option_before_provider(
+    option, tmp_path, capsys
 ):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
-    binary = _executable(home / ".local" / "bin" / "msb")
+    _executable(home / ".local" / "bin" / "msb")
     calls = []
 
     def run(argv, **kwargs):
         argv = tuple(argv)
         calls.append(argv)
-        command = argv[2] if argv[1] == "--debug" else argv[1]
-        stdout = (
-            json.dumps([{"name": "box", "status": "Stopped", "image": "node"}])
-            if command == "list"
-            else json.dumps(
-                {"status": "Stopped", "config": {"labels": {}}}
-            )
-        )
-        return subprocess.CompletedProcess(argv, 0, stdout, "")
+        return subprocess.CompletedProcess(argv, 0, "", "")
 
-    monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
     result = main(
-        ["--debug", "ls", "box", "-v"],
+        ["ls", "box", option],
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(run),
     )
 
-    assert result == 0
-    assert calls[0] == (
-        str(binary),
-        "--debug",
-        "list",
-        "--format",
-        "json",
+    assert result == 1
+    assert calls == []
+    assert "supported syntax: sbx ls [--json|-q|--quiet] [SELECTOR]" in (
+        capsys.readouterr().err
     )
-    assert calls[1] == (
-        str(binary),
-        "--debug",
-        "inspect",
-        "--format",
-        "json",
-        "box",
-    )
-    assert capsys.readouterr().out.splitlines()[0].split() == [
-        "NAME",
-        "STATUS",
-        "SESSIONS",
-        "DIRTY",
-        "IMAGE",
-    ]
 
 
 def test_directory_selector_stops_every_sandbox_launched_there(tmp_path, monkeypatch):

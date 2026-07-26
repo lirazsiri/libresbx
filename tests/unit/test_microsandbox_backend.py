@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 from dataclasses import replace
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -998,18 +999,8 @@ def test_inventory_quiet_sanitizes_names_without_running_evidence_probes(capsys)
     assert capsys.readouterr().out == "box????e?\n"
 
 
-@pytest.mark.parametrize(
-    ("output", "expected_header"),
-    [
-        (ListOutput.TABLE, ("NAME", "STATUS", "SESSIONS", "DIRTY")),
-        (
-            ListOutput.VERBOSE,
-            ("NAME", "STATUS", "SESSIONS", "DIRTY", "IMAGE"),
-        ),
-    ],
-)
 def test_inventory_tables_sanitize_before_bounded_ascii_layout(
-    output, expected_header, capsys
+    capsys,
 ):
     records = [
         {
@@ -1043,13 +1034,13 @@ def test_inventory_tables_sanitize_before_bounded_ascii_layout(
             sessions=lambda _name: 12,
             dirty=lambda _name, _status, _labels: DirtyState.UNKNOWN,
         ),
-        list_output=output,
+        list_output=ListOutput.TABLE,
     )
 
     rendered = capsys.readouterr().out
     lines = rendered.splitlines()
     assert outcome.exit_code == 0
-    assert tuple(lines[0].split()) == expected_header
+    assert tuple(lines[0].split()) == ("NAME", "IMAGE", "STATUS", "CREATED")
     assert len(lines) == 3
     assert all(len(line) <= 80 for line in lines)
     assert all(
@@ -1060,15 +1051,17 @@ def test_inventory_tables_sanitize_before_bounded_ascii_layout(
     assert "?" in rendered
     assert "..." in rendered
     assert "unknown" in lines[-1]
-    if output is ListOutput.VERBOSE:
-        assert lines[-1].endswith("?")
 
 
 def test_inventory_table_tty_style_snapshot_is_applied_after_layout(
     monkeypatch, capsys
 ):
+    created_at = "2026-07-26T09:15:23.216865324+00:00"
+    created = datetime.fromisoformat(created_at).astimezone().strftime(
+        "%Y-%m-%d %H:%M:%S"
+    )
     records = [
-        {"name": "run", "status": "Running"},
+        {"name": "run", "status": "Running", "created_at": created_at},
         {"name": "stop", "status": "Stopped"},
         {"name": "unknown", "status": None},
         {"name": "paused", "status": "Paused"},
@@ -1083,7 +1076,7 @@ def test_inventory_table_tty_style_snapshot_is_applied_after_layout(
             )
         return subprocess.CompletedProcess(argv, 0, stdout, "")
 
-    sessions = {"run": 2}
+    sessions = {"run": 1, "stop": 1}
     dirty = {
         "run": DirtyState.YES,
         "stop": DirtyState.UNKNOWN,
@@ -1106,11 +1099,11 @@ def test_inventory_table_tty_style_snapshot_is_applied_after_layout(
     )
 
     assert capsys.readouterr().out == (
-        "\x1b[36;1mNAME     STATUS   SESSIONS  DIRTY\x1b[0m\n"
-        "run      \x1b[32;1mRunning\x1b[0m  2         yes\n"
-        "stop     \x1b[2mStopped\x1b[0m  ?         ?\n"
-        "unknown  unknown  ?         -\n"
-        "paused   Paused   ?         no\n"
+        "\x1b[36;1mNAME     IMAGE  STATUS      CREATED\x1b[0m\n"
+        f"run      ?      \x1b[32;1mRunning 1*\x1b[0m  {created}\n"
+        "stop     ?      \x1b[2mStopped 1 \x1b[0m  ?\n"
+        "unknown  ?      unknown     ?\n"
+        "paused   ?      Paused      ?\n"
     )
 
 
@@ -1149,7 +1142,7 @@ def test_inventory_table_is_plain_when_redirected_or_no_color(
     rendered = capsys.readouterr().out
     assert "\x1b" not in rendered
     assert re.sub(r" +", " ", rendered.splitlines()[0]) == (
-        "NAME STATUS SESSIONS DIRTY"
+        "NAME IMAGE STATUS CREATED"
     )
 
 

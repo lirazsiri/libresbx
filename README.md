@@ -522,7 +522,6 @@ Examples:
 sbx run codex ./project -- --model gpt-5
 sbx run -- python3 -m pytest -q
 sbx ls --json
-sbx ls --verbose               # Add the lower-priority IMAGE column
 sbx ls /                       # List sandboxes from every directory
 sbx exec -e TERM -w /workspace devbox -- bash
 sbx stop devbox
@@ -548,23 +547,24 @@ rejects multiple matches unless `--force` is supplied. It also rejects staged,
 unstaged, or untracked changes in an isolated Git worktree unless `--force`
 explicitly permits discarding them.
 
-The default list is an aligned `NAME STATUS SESSIONS DIRTY` table. `SESSIONS`
-is the point-in-time count of active LibreSBX workload holders, or `?` when a
-complete count is unavailable. `DIRTY` is `yes` when Git changes are proven,
-`no` when both the branch snapshot and worktree are proven clean, `?` when
-safe inspection is unavailable, and `-` for unmanaged or non-Git sandboxes.
-For live Git workspaces, `DIRTY` describes changes in the trusted host
-worktree. A running isolated `no` is a best-effort point-in-time observation;
-listing never starts a stopped sandbox.
+The default list is an aligned `NAME IMAGE STATUS CREATED` table like `msb
+list`, with
+LibreSBX activity and Git evidence folded into `STATUS`. `Running` means no
+active workload; a numeric suffix is the active workload count, so `Running 1`
+means one connected workload. A trailing `*` means Git changes are proven, so
+`Running 1*` means one workload and a dirty workspace. Unknown dirtiness does
+not alter the human status; listing never starts a stopped sandbox merely to
+inspect it. During forced removal, a stopped sandbox may briefly retain a
+numeric suffix while the corresponding workload clients finish cleanup. An
+unknown active workload count is rendered as a space followed by `?`.
 
-Use `-v` or `--verbose` to add `IMAGE`. Default and verbose tables stay within
-80 printable ASCII columns, sanitizing provider text before layout. On a
-terminal, the header is cyan and bold, `Running` is green and bold, and
-`Stopped` is dim; redirected output and `NO_COLOR` are plain. `--json`
-preserves full provider fields and adds a nonnegative integer or `null`
-`sessions` value plus a `dirty` value from `yes`, `no`, `unknown`, or `n/a`.
-`-q` or `--quiet` prints sanitized names only. JSON, quiet, and verbose modes
-are mutually exclusive.
+The table stays within 80 printable ASCII columns, sanitizing provider text
+before layout. On a terminal, the header is cyan and bold, `Running` statuses
+are green and bold, and `Stopped` statuses are dim; redirected output and
+`NO_COLOR` are plain. `--json` preserves full provider fields and adds a
+nonnegative integer or `null` `sessions` value plus a `dirty` value from `yes`,
+`no`, `unknown`, or `n/a`. `-q` or `--quiet` prints sanitized names only. JSON
+and quiet modes are mutually exclusive.
 
 LibreSBX admits each `run` or `exec` as an independent workload, so multiple
 commands may use the same sandbox at once. Plain `rm` refuses the entire

@@ -127,7 +127,6 @@ def test_run_new_is_translated_as_a_managed_global():
         (["ls"], ("list",)),
         (["ls", "--json"], ("list",)),
         (["ls", "-q"], ("list",)),
-        (["ls", "--verbose"], ("list",)),
         (["stop", "box"], ("stop",)),
         (["rm", "box", "--force"], ("rm", "--force")),
         (["cp", "local", "box:/tmp/x"], ("copy", "local", "box:/tmp/x")),
@@ -152,7 +151,6 @@ def test_direct_provider_argv(argv, provider):
         (["ls"], ListOutput.TABLE),
         (["ls", "--json", "box"], ListOutput.JSON),
         (["ls", "box", "-q"], ListOutput.QUIET),
-        (["--debug", "ls", "-v", "box"], ListOutput.VERBOSE),
     ],
 )
 def test_ls_output_modes_and_selectors_are_owned_locally(argv, output):
@@ -169,8 +167,7 @@ def test_ls_output_modes_and_selectors_are_owned_locally(argv, output):
     [
         (["ls", "quiet", "--quiet"], "quiet", ListOutput.QUIET),
         (["ls", "-q", "quiet"], "quiet", ListOutput.QUIET),
-        (["ls", "--verbose", "verbose"], "verbose", ListOutput.VERBOSE),
-        (["ls", "verbose", "-v"], "verbose", ListOutput.VERBOSE),
+        (["ls", "verbose"], "verbose", ListOutput.TABLE),
     ],
 )
 def test_ls_selector_text_never_collides_with_canonical_option_aliases(
@@ -187,9 +184,7 @@ def test_ls_selector_text_never_collides_with_canonical_option_aliases(
     "options",
     [
         ("--json", "--quiet"),
-        ("--json", "-v"),
-        ("-q", "--verbose"),
-        ("--json", "--quiet", "--verbose"),
+        ("--json", "-q"),
     ],
 )
 def test_ls_output_modes_are_mutually_exclusive_before_provider_routing(options):
@@ -201,7 +196,6 @@ def test_ls_output_modes_are_mutually_exclusive_before_provider_routing(options)
     "options",
     [
         ("-q", "--quiet"),
-        ("-v", "--verbose"),
         ("--json", "--json"),
     ],
 )
@@ -435,7 +429,7 @@ def test_known_docker_commands_are_actionably_unsupported(command):
             ["ls", "--all"],
             "Docker ls option or operand '--all' is outside LibreSBX's "
             "translation-only boundary; supported syntax: sbx ls "
-            "[--json|-q|--quiet|-v|--verbose] [SELECTOR]. This form is deferred; "
+            "[--json|-q|--quiet] [SELECTOR]. This form is deferred; "
             "use the Microsandbox CLI "
             "directly if it provides the needed primitive.",
         ),

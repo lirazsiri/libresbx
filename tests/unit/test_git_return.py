@@ -573,9 +573,7 @@ def test_workload_inventory_counts_and_decrements_independent_child_leases(
 
         deadline = time.monotonic() + 5
         while (
-            count_active_workloads(
-                layout, "box", proc_namespace_complete=lambda: True
-            )
+            count_active_workloads(layout, "box")
             != 2
         ):
             assert time.monotonic() < deadline
@@ -585,9 +583,7 @@ def test_workload_inventory_counts_and_decrements_independent_child_leases(
         assert children[0].wait(timeout=5) < 0
         deadline = time.monotonic() + 5
         while (
-            count_active_workloads(
-                layout, "box", proc_namespace_complete=lambda: True
-            )
+            count_active_workloads(layout, "box")
             != 1
         ):
             assert time.monotonic() < deadline
@@ -597,9 +593,7 @@ def test_workload_inventory_counts_and_decrements_independent_child_leases(
         assert children[1].wait(timeout=5) < 0
         deadline = time.monotonic() + 5
         while (
-            count_active_workloads(
-                layout, "box", proc_namespace_complete=lambda: True
-            )
+            count_active_workloads(layout, "box")
             != 0
         ):
             assert time.monotonic() < deadline
@@ -643,7 +637,6 @@ def test_workload_inventory_matches_full_device_and_inode_and_filters_modes(
                 layout,
                 "box",
                 proc_locks_path=str(proc_locks),
-                proc_namespace_complete=lambda: True,
             )
             == 2
         )
@@ -676,7 +669,6 @@ def test_workload_inventory_is_unknown_for_malformed_or_ambiguous_exact_record(
                 layout,
                 "box",
                 proc_locks_path=str(proc_locks),
-                proc_namespace_complete=lambda: True,
             )
             is None
         )
@@ -694,7 +686,6 @@ def test_workload_inventory_is_unknown_when_unavailable_or_incomplete(tmp_path):
                 layout,
                 "box",
                 proc_locks_path=str(tmp_path / "missing"),
-                proc_namespace_complete=lambda: True,
             )
             is None
         )
@@ -704,7 +695,6 @@ def test_workload_inventory_is_unknown_when_unavailable_or_incomplete(tmp_path):
                 layout,
                 "box",
                 proc_locks_path=str(proc_locks),
-                proc_namespace_complete=lambda: True,
             )
             is None
         )
@@ -715,7 +705,6 @@ def test_workload_inventory_is_unknown_when_unavailable_or_incomplete(tmp_path):
                 "box",
                 proc_locks_path=str(proc_locks),
                 proc_locks_bytes=32,
-                proc_namespace_complete=lambda: True,
             )
             is None
         )
@@ -749,160 +738,6 @@ def test_bounded_proc_reader_continues_after_arbitrary_short_chunks():
     )
 
 
-def _write_proc_status(path, *, pid, namespace_pids):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(
-        b"Name:\ttest\n"
-        + f"Pid:\t{pid}\n".encode()
-        + b"NSpid:\t"
-        + b"\t".join(str(value).encode() for value in namespace_pids)
-        + b"\n"
-    )
-
-
-def _write_proc_pid_namespaces(proc_root, *, self_inode, init_inode):
-    for relative, inode in (
-        ("self/ns/pid", self_inode),
-        ("1/ns/pid", init_inode),
-    ):
-        path = proc_root / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.symlink_to(f"pid:[{inode}]")
-
-
-def test_proc_locks_namespace_check_proves_complete_root_view(tmp_path):
-    proc_root = tmp_path / "proc"
-    _write_proc_pid_namespaces(
-        proc_root, self_inode=4026531836, init_inode=4026531836
-    )
-    _write_proc_status(proc_root / "self/status", pid=42, namespace_pids=(42,))
-    _write_proc_status(proc_root / "1/status", pid=1, namespace_pids=(1,))
-
-    assert git_return._proc_locks_namespace_is_complete(
-        str(proc_root), current_pid=42
-    )
-
-
-def test_proc_locks_namespace_check_rejects_nested_namespace_inode(tmp_path):
-    proc_root = tmp_path / "proc"
-    _write_proc_pid_namespaces(
-        proc_root, self_inode=4026532444, init_inode=4026532444
-    )
-    _write_proc_status(proc_root / "self/status", pid=42, namespace_pids=(42,))
-    _write_proc_status(proc_root / "1/status", pid=1, namespace_pids=(1,))
-
-    assert (
-        git_return._proc_locks_namespace_is_complete(
-            str(proc_root), current_pid=42
-        )
-        is False
-    )
-
-
-def test_proc_locks_namespace_check_rejects_identity_mismatch(tmp_path):
-    proc_root = tmp_path / "proc"
-    _write_proc_pid_namespaces(
-        proc_root, self_inode=4026531836, init_inode=4026532444
-    )
-    _write_proc_status(proc_root / "self/status", pid=42, namespace_pids=(42,))
-    _write_proc_status(proc_root / "1/status", pid=1, namespace_pids=(1,))
-
-    assert (
-        git_return._proc_locks_namespace_is_complete(
-            str(proc_root), current_pid=42
-        )
-        is False
-    )
-
-
-def test_proc_locks_namespace_check_rejects_incomplete_view(tmp_path):
-    proc_root = tmp_path / "proc"
-    _write_proc_pid_namespaces(
-        proc_root, self_inode=4026531836, init_inode=4026531836
-    )
-    _write_proc_status(
-        proc_root / "self/status", pid=42, namespace_pids=(1042, 42)
-    )
-    _write_proc_status(proc_root / "1/status", pid=1, namespace_pids=(1,))
-
-    assert (
-        git_return._proc_locks_namespace_is_complete(
-            str(proc_root), current_pid=42
-        )
-        is False
-    )
-
-
-@pytest.mark.parametrize("failure", ("unreadable", "malformed"))
-def test_proc_locks_namespace_check_is_unknown_for_ambiguous_evidence(
-    tmp_path, failure
-):
-    proc_root = tmp_path / "proc"
-    _write_proc_pid_namespaces(
-        proc_root, self_inode=4026531836, init_inode=4026531836
-    )
-    if failure == "malformed":
-        _write_proc_status(proc_root / "self/status", pid=42, namespace_pids=(42,))
-        path = proc_root / "1/status"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"Pid:\t1\nNSpid:\tnot-a-pid\n")
-
-    assert (
-        git_return._proc_locks_namespace_is_complete(
-            str(proc_root), current_pid=42
-        )
-        is None
-    )
-
-
-def test_proc_locks_namespace_check_is_unknown_when_readlink_unavailable(tmp_path):
-    proc_root = tmp_path / "proc"
-    _write_proc_status(proc_root / "self/status", pid=42, namespace_pids=(42,))
-    _write_proc_status(proc_root / "1/status", pid=1, namespace_pids=(1,))
-
-    assert (
-        git_return._proc_locks_namespace_is_complete(
-            str(proc_root), current_pid=42
-        )
-        is None
-    )
-
-
-def test_partial_workload_inventory_is_unknown_without_complete_namespace(tmp_path):
-    layout = StateLayout(str(tmp_path / "state"))
-    lease = acquire_workload_lease(layout, "box")
-    omitted_lease = acquire_workload_lease(layout, "box")
-    proc_locks = tmp_path / "proc-locks"
-    try:
-        info = os.fstat(lease.descriptor)
-        identity = (
-            f"{os.major(info.st_dev):02x}:"
-            f"{os.minor(info.st_dev):02x}:{info.st_ino}"
-        )
-        proc_locks.write_text(
-            f"1: FLOCK ADVISORY READ 10 {identity} 0 EOF\n"
-        )
-
-        assert (
-            count_active_workloads(
-                layout, "box", proc_locks_path=str(proc_locks)
-            )
-            is None
-        )
-        assert (
-            count_active_workloads(
-                layout,
-                "box",
-                proc_locks_path=str(proc_locks),
-                proc_namespace_complete=lambda: False,
-            )
-            is None
-        )
-    finally:
-        omitted_lease.release()
-        lease.release()
-
-
 def test_workload_inventory_zero_cross_checks_real_held_lock(tmp_path):
     layout = StateLayout(str(tmp_path / "state"))
     lease = acquire_workload_lease(layout, "box")
@@ -914,7 +749,6 @@ def test_workload_inventory_zero_cross_checks_real_held_lock(tmp_path):
                 layout,
                 "box",
                 proc_locks_path=str(proc_locks),
-                proc_namespace_complete=lambda: True,
             )
             is None
         )

@@ -81,7 +81,7 @@ _CLAUDE_ACCOUNT_FIELDS = (
 )
 _CLAUDE_ACCOUNT_SNAPSHOT_DIRECTORY = "claude-account-snapshots"
 _CLAUDE_ACCOUNT_COPY_TIMEOUT = 30
-_LIST_OUTPUTS = frozenset({"table", "verbose", "json", "quiet"})
+_LIST_OUTPUTS = frozenset({"table", "json", "quiet"})
 
 
 def default_image(environment: Mapping[str, str] | None = None) -> str:
@@ -1745,6 +1745,7 @@ class _InventoryRecord:
     name: str
     status: str
     image: str
+    created: str
     sessions: int | None
     dirty: DirtyState
 
@@ -1826,7 +1827,6 @@ def _execute_inventory_list(
         sys.stdout.write(
             _render_inventory_table(
                 inventory,
-                verbose=output == "verbose",
                 color=sys.stdout.isatty() and "NO_COLOR" not in environment,
             )
         )
@@ -1849,8 +1849,10 @@ def _enrich_inventory_record(
     assert isinstance(name, str)
     status_value = provider.get("status")
     image_value = provider.get("image")
+    created_value = provider.get("created_at")
     status = status_value if isinstance(status_value, str) else "unknown"
     image = image_value if isinstance(image_value, str) else "?"
+    created = _format_inventory_created(created_value)
     sessions: int | None = None
     dirty = DirtyState.UNKNOWN
     labels = (
@@ -1880,7 +1882,7 @@ def _enrich_inventory_record(
                 dirty_candidate = DirtyState.UNKNOWN
             if isinstance(dirty_candidate, DirtyState):
                 dirty = dirty_candidate
-    return _InventoryRecord(provider, name, status, image, sessions, dirty)
+    return _InventoryRecord(provider, name, status, image, created, sessions, dirty)
 
 
 def _inventory_labels(
@@ -1925,28 +1927,30 @@ def _truncate_ascii(value: str, width: int) -> str:
     return f"{value[: width - 3]}..."
 
 
+def _format_inventory_created(value: object) -> str:
+    if not isinstance(value, str):
+        return "?"
+    try:
+        created = datetime.fromisoformat(value)
+    except ValueError:
+        return "?"
+    if created.tzinfo is None:
+        return "?"
+    return created.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+
+
 def _render_inventory_table(
     records: Sequence[_InventoryRecord],
     *,
-    verbose: bool,
     color: bool,
 ) -> str:
-    headers = ["NAME", "STATUS", "SESSIONS", "DIRTY"]
-    if verbose:
-        headers.append("IMAGE")
-    dirty_values = {
-        DirtyState.YES: "yes",
-        DirtyState.NO: "no",
-        DirtyState.UNKNOWN: "?",
-        DirtyState.NOT_APPLICABLE: "-",
-    }
+    headers = ["NAME", "IMAGE", "STATUS", "CREATED"]
     values = [
         [
             _sanitize_ascii(record.name),
-            _sanitize_ascii(record.status),
-            str(record.sessions) if record.sessions is not None else "?",
-            dirty_values[record.dirty],
-            *([_sanitize_ascii(record.image)] if verbose else []),
+            _sanitize_ascii(record.image),
+            _inventory_display_status(record),
+            record.created,
         ]
         for record in records
     ]
@@ -1955,9 +1959,9 @@ def _render_inventory_table(
         for index, header in enumerate(headers)
     ]
     minimum_widths = [len(header) for header in headers]
-    minimum_widths[1] = max(minimum_widths[1], len("unknown"))
+    minimum_widths[3] = 19
     excess = sum(widths) + 2 * (len(widths) - 1) - 80
-    shrink_order = [4, 1, 0, 2, 3] if verbose else [1, 0, 2, 3]
+    shrink_order = [1, 0, 2, 3]
     for index in shrink_order:
         if excess <= 0:
             break
@@ -1974,7 +1978,7 @@ def _render_inventory_table(
     if color:
         header_line = f"\x1b[36;1m{header_line}\x1b[0m"
     lines = [header_line]
-    for row in values:
+    for record, row in zip(records, values):
         cells = [
             _truncate_ascii(value, width)
             for value, width in zip(row, widths)
@@ -1984,12 +1988,25 @@ def _render_inventory_table(
             for index, (value, width) in enumerate(zip(cells, widths))
         ]
         if color:
-            if row[1] == "Running":
-                cells[1] = f"\x1b[32;1m{cells[1]}\x1b[0m"
-            elif row[1] == "Stopped":
-                cells[1] = f"\x1b[2m{cells[1]}\x1b[0m"
+            if record.status == "Running":
+                cells[2] = f"\x1b[32;1m{cells[2]}\x1b[0m"
+            elif record.status == "Stopped":
+                cells[2] = f"\x1b[2m{cells[2]}\x1b[0m"
         lines.append("  ".join(cells))
     return "\n".join(lines) + "\n"
+
+
+def _inventory_display_status(record: _InventoryRecord) -> str:
+    """Compact activity and Git evidence into the provider status value."""
+
+    status = _sanitize_ascii(record.status)
+    if record.sessions:
+        status = f"{status} {record.sessions}"
+    elif record.status == "Running" and record.sessions is None:
+        status = f"{status} ?"
+    if record.dirty is DirtyState.YES:
+        status = f"{status}*"
+    return status
 
 
 def _resolve_selector(run, prefix, environment, selector):

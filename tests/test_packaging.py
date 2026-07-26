@@ -190,7 +190,7 @@ print((wheel_dir / name).resolve())
         assert list_help.stdout.startswith("Usage: sbx ls")
         assert "--json          Print enriched JSON" in list_help.stdout
         assert "-q, --quiet     Print sanitized names only" in list_help.stdout
-        assert "-v, --verbose   Add the IMAGE column" in list_help.stdout
+        assert "--verbose" not in list_help.stdout
         assert "mutually exclusive" in list_help.stdout
         assert provider_log.read_text().splitlines() == calls_after_lifecycle
         list_help_outputs[entry_point] = list_help.stdout

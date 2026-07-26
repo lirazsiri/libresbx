@@ -87,7 +87,6 @@ class ListOutput(str, Enum):
     """LibreSBX-owned list presentation modes."""
 
     TABLE = "table"
-    VERBOSE = "verbose"
     JSON = "json"
     QUIET = "quiet"
 
@@ -154,9 +153,8 @@ an existing directory or a sandbox name fragment; use / to list all sandboxes.
 Options:
   --json          Print enriched JSON
   -q, --quiet     Print sanitized names only
-  -v, --verbose   Add the IMAGE column
 
---json, --quiet, and --verbose are mutually exclusive.
+--json and --quiet are mutually exclusive.
 """,
     "exec": """Usage: sbx exec [OPTIONS] SELECTOR [--] COMMAND [ARG...]
 
@@ -425,9 +423,6 @@ def _parse_ls(operands: tuple[str, ...]) -> ProviderRequest:
         elif token in {"-q", "--quiet"}:
             canonical = "quiet"
             selected = ListOutput.QUIET
-        elif token in {"-v", "--verbose"}:
-            canonical = "verbose"
-            selected = ListOutput.VERBOSE
         elif not token.startswith("-") and selector is None:
             if not token:
                 raise CompatibilityError("ls SELECTOR must not be empty")
@@ -437,14 +432,14 @@ def _parse_ls(operands: tuple[str, ...]) -> ProviderRequest:
             raise _unsupported_option(
                 "ls",
                 token,
-                "sbx ls [--json|-q|--quiet|-v|--verbose] [SELECTOR]",
+                "sbx ls [--json|-q|--quiet] [SELECTOR]",
             )
         if canonical in seen:
             raise CompatibilityError(f"ls option specified more than once: {token}")
         seen.add(canonical)
         if output is not ListOutput.TABLE:
             raise CompatibilityError(
-                "ls --json, --quiet, and --verbose are mutually exclusive"
+                "ls --json and --quiet are mutually exclusive"
             )
         output = selected
     return ProviderRequest(

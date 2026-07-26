@@ -257,8 +257,8 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
     assert "-m, --memory SIZE" in run_help
     assert "--json Print enriched JSON" in ls_help
     assert "-q, --quiet Print sanitized names only" in ls_help
-    assert "-v, --verbose Add the IMAGE column" in ls_help
-    assert "--json, --quiet, and --verbose are mutually exclusive" in ls_help
+    assert "--verbose" not in ls_help
+    assert "--json and --quiet are mutually exclusive" in ls_help
     assert "copy NAME from the host" in exec_help
     assert "Short flags -it and -ti may be combined" in exec_help
     assert "synchronized to host remote-tracking refs" in exec_help
@@ -299,7 +299,7 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
         assert phrase.casefold() in manual.casefold(), phrase
 
 
-def test_inventory_help_and_docs_publish_the_bounded_evidence_contract():
+def test_inventory_help_and_docs_publish_the_operational_status_contract():
     root = Path(__file__).parents[1]
     readme = " ".join((root / "README.md").read_text().split())
     manual = " ".join(
@@ -308,26 +308,24 @@ def test_inventory_help_and_docs_publish_the_bounded_evidence_contract():
 
     for document in (readme, manual):
         for phrase in (
-            "NAME STATUS SESSIONS DIRTY",
-            "point-in-time count",
-            "active LibreSBX workload holders",
-            "safe inspection is unavailable",
-            "unmanaged or non-Git sandboxes",
-            "trusted host worktree",
-            "best-effort point-in-time observation",
+            "NAME IMAGE STATUS CREATED",
+            "Running 1",
+            "Running 1*",
+            "active workload count",
+            "Unknown dirtiness does not alter",
             "never starts a stopped sandbox",
             "80 printable ASCII columns",
             "sanitizing provider text before layout",
             "NO_COLOR",
             "sanitized names only",
-            "JSON, quiet, and verbose modes are mutually exclusive",
+            "JSON and quiet modes are mutually exclusive",
         ):
             assert phrase.casefold() in document.casefold(), phrase
 
     assert "nonnegative integer or `null` `sessions`" in readme
     assert "`yes`, `no`, `unknown`, or `n/a`" in readme
-    assert "sbx ls --verbose" in readme
-    assert "sbx ls \\--verbose" in (root / "sbx.1").read_text()
+    assert "sbx ls --verbose" not in readme
+    assert "sbx ls \\--verbose" not in (root / "sbx.1").read_text()
 
 
 def test_removal_coordination_and_data_loss_boundaries_are_documented():
