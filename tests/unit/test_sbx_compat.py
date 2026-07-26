@@ -401,10 +401,8 @@ def test_help_is_command_oriented_without_implementation_details():
     top_level = help_text(None)
     assert top_level.startswith("Commands:\n")
     assert "diagnose  Check sandbox prerequisites" in top_level
-    assert "Lifecycle commands operate on sandboxes" in top_level
-    assert "'sbx python3 script.py' is an implicit" in top_level
-    assert "'sbx codex' and 'sbx claude' are shortcuts" in top_level
-    assert "Run 'sbx help COMMAND' for syntax" in top_level
+    assert "If COMMAND is not recognized, the run command is implicit" in top_level
+    assert "See 'man sbx' for command details" in top_level
     command_list = top_level.split("\n\n", 1)[0]
     assert "\n  codex " not in command_list
     assert "\n  claude " not in command_list

@@ -115,14 +115,8 @@ Commands:
   diagnose  Check sandbox prerequisites (alias: doctor)
   help      Show help for a command
 
-Any other first word is a workload, so 'sbx python3 script.py' is an implicit
-'sbx run -- python3 script.py'. 'sbx codex' and 'sbx claude' are shortcuts for
-'sbx run codex' and 'sbx run claude'.
-Lifecycle commands operate on sandboxes; no Docker runtime is used. This is
-not full Docker compatibility.
-Managed Git lifecycle commands automatically update collision-free host
-remote-tracking refs without changing the host checkout or local branches.
-Run 'sbx help COMMAND' for syntax.
+If COMMAND is not recognized, the run command is implicit.
+See 'man sbx' for command details.
 """
 
 _COMMAND_HELP = {
