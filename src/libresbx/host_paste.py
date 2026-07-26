@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import errno
+import fcntl
 import os
 import re
 import secrets
@@ -9,12 +11,15 @@ import selectors
 import signal
 import shutil
 import subprocess
+import sys
 import tempfile
+import termios
 import time
-from collections.abc import Callable, Sequence
+import tty
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, TypeAlias
 from urllib.parse import unquote_to_bytes, urlsplit
 
 
@@ -168,6 +173,221 @@ class HostPasteResult:
 
     sequences: tuple[bytes, ...]
     forward_native: bool
+
+
+PasteTransaction: TypeAlias = Callable[[], HostPasteResult]
+
+
+def _disable_slave_echo(descriptor: int) -> None:
+    """Keep PTY echo/control output off the input-only relay."""
+
+    attributes = termios.tcgetattr(descriptor)
+    echo_flags = (
+        termios.ECHO
+        | termios.ECHONL
+        | getattr(termios, "ECHOCTL", 0)
+        | getattr(termios, "ECHOKE", 0)
+        | getattr(termios, "ECHOPRT", 0)
+    )
+    attributes[3] &= ~echo_flags
+    termios.tcsetattr(descriptor, termios.TCSANOW, attributes)
+
+
+def _copy_winsize(source: int, destination: int) -> None:
+    size = fcntl.ioctl(source, termios.TIOCGWINSZ, b"\0" * 8)
+    fcntl.ioctl(destination, termios.TIOCSWINSZ, size)
+
+
+def _make_controlling_terminal() -> None:
+    """Finish the child-side session setup after stdin is the PTY slave."""
+
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+    os.tcsetpgrp(0, os.getpgrp())
+
+
+def _write_all(descriptor: int, payload: bytes) -> bool:
+    """Write one relay unit, treating a closed child PTY as normal cleanup."""
+
+    view = memoryview(payload)
+    while view:
+        try:
+            written = os.write(descriptor, view)
+        except OSError as error:
+            if error.errno in {errno.EIO, errno.EBADF, errno.EPIPE}:
+                return False
+            raise
+        view = view[written:]
+    return True
+
+
+def _configured_eof(descriptor: int) -> bytes:
+    value = termios.tcgetattr(descriptor)[6][termios.VEOF]
+    if isinstance(value, int):
+        return bytes((value,))
+    return value
+
+
+def run_input_pty(
+    argv: Sequence[str],
+    *,
+    environment: Mapping[str, str],
+    paste: PasteTransaction,
+    input_fd: int | None = None,
+) -> int:
+    """Run one child with PTY stdin while inheriting host stdout and stderr.
+
+    The host terminal and PTY descriptors are owned only for this call. The
+    master is never an output transport: slave echo is disabled and any
+    remaining terminal-control bytes are drained and discarded.
+    """
+
+    host_input = sys.stdin.fileno() if input_fd is None else input_fd
+    original_mode = termios.tcgetattr(host_input)
+    master_fd = -1
+    slave_fd = -1
+    selector: selectors.BaseSelector | None = None
+    process: subprocess.Popen[bytes] | None = None
+    previous_handlers: dict[int, signal.Handlers] = {}
+    pending_signals: list[int] = []
+    resize_pending = False
+
+    def forward_signal(received: int, _frame: object) -> None:
+        if process is None:
+            pending_signals.append(received)
+            return
+        try:
+            os.killpg(process.pid, received)
+        except ProcessLookupError:
+            pass
+
+    def request_resize(_received: int, _frame: object) -> None:
+        nonlocal resize_pending
+        resize_pending = True
+
+    try:
+        for received in (
+            signal.SIGHUP,
+            signal.SIGINT,
+            signal.SIGQUIT,
+            signal.SIGTERM,
+        ):
+            previous_handlers[received] = signal.getsignal(received)
+            signal.signal(received, forward_signal)
+        previous_handlers[signal.SIGWINCH] = signal.getsignal(signal.SIGWINCH)
+        signal.signal(signal.SIGWINCH, request_resize)
+
+        tty.setraw(host_input, termios.TCSANOW)
+        master_fd, slave_fd = os.openpty()
+        _disable_slave_echo(slave_fd)
+        _copy_winsize(host_input, slave_fd)
+        process = subprocess.Popen(
+            tuple(argv),
+            stdin=slave_fd,
+            env=environment,
+            close_fds=True,
+            start_new_session=True,
+            preexec_fn=_make_controlling_terminal,
+        )
+        os.close(slave_fd)
+        slave_fd = -1
+        for received in pending_signals:
+            forward_signal(received, None)
+
+        selector = selectors.DefaultSelector()
+        selector.register(host_input, selectors.EVENT_READ, "host")
+        selector.register(master_fd, selectors.EVENT_READ, "master")
+        relay_open = True
+        while process.poll() is None:
+            if resize_pending:
+                resize_pending = False
+                try:
+                    _copy_winsize(host_input, master_fd)
+                except OSError:
+                    pass
+            try:
+                events = selector.select(0.1)
+            except InterruptedError:
+                continue
+            for key, _events in events:
+                if key.data == "master":
+                    try:
+                        control_bytes = os.read(master_fd, 64 * 1024)
+                    except OSError as error:
+                        if error.errno != errno.EIO:
+                            raise
+                        control_bytes = b""
+                    if not control_bytes:
+                        try:
+                            selector.unregister(master_fd)
+                        except KeyError:
+                            pass
+                    continue
+
+                try:
+                    incoming = os.read(host_input, 64 * 1024)
+                except OSError as error:
+                    if error.errno != errno.EIO:
+                        raise
+                    incoming = b""
+                if not incoming:
+                    selector.unregister(host_input)
+                    relay_open = _write_all(master_fd, _configured_eof(master_fd))
+                    continue
+
+                offset = 0
+                for index, byte in enumerate(incoming):
+                    if byte != CTRL_V[0]:
+                        continue
+                    if index > offset and not _write_all(
+                        master_fd, incoming[offset:index]
+                    ):
+                        relay_open = False
+                        break
+                    try:
+                        result = paste()
+                    except Exception:
+                        # The optional transaction never gets to break the TUI.
+                        result = HostPasteResult((), True)
+                    if result.forward_native and not _write_all(master_fd, CTRL_V):
+                        relay_open = False
+                        break
+                    for sequence in result.sequences:
+                        if not _write_all(master_fd, sequence):
+                            relay_open = False
+                            break
+                    if not relay_open:
+                        break
+                    offset = index + 1
+                if relay_open and offset < len(incoming):
+                    relay_open = _write_all(master_fd, incoming[offset:])
+                if not relay_open:
+                    try:
+                        selector.unregister(host_input)
+                    except KeyError:
+                        pass
+        return process.wait()
+    except BaseException:
+        if process is not None and process.poll() is None:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+        raise
+    finally:
+        try:
+            if selector is not None:
+                selector.close()
+            if slave_fd >= 0:
+                os.close(slave_fd)
+            if master_fd >= 0:
+                os.close(master_fd)
+        finally:
+            try:
+                termios.tcsetattr(host_input, termios.TCSANOW, original_mode)
+            finally:
+                for received, handler in previous_handlers.items():
+                    signal.signal(received, handler)
 
 
 def bracketed_paste(path: str) -> bytes:

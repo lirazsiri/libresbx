@@ -43,6 +43,7 @@ from .host_agents import (
     _run_with_bounded_output,
     fallback_compatibility,
 )
+from .host_paste import PasteTransaction, host_paste, run_input_pty
 from .models import CommandOutcome, ProjectionMode
 
 
@@ -644,6 +645,18 @@ class MicrosandboxDependencies:
     run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run
     host_agents: HostAgentDependencies | None = None
     bounded_run: Callable[..., subprocess.CompletedProcess[bytes]] | None = None
+    pty_run: Callable[..., int] | None = None
+
+
+def _uses_host_paste_pty(plan: MicrosandboxPlan) -> bool:
+    """Match only a real interactive managed agent entrypoint."""
+
+    return (
+        plan.agent in {"codex", "claude"}
+        and plan.tty
+        and bool(plan.command)
+        and os.path.basename(plan.command[0]) == plan.agent
+    )
 
 
 def fresh_microsandbox_plan(
@@ -2275,6 +2288,11 @@ class MicrosandboxSession:
             else None
         )
         self._use_default_bounded_probe = dependencies is None
+        self._pty_run = (
+            dependencies.pty_run
+            if dependencies is not None and dependencies.pty_run is not None
+            else run_input_pty
+        )
         self._progress = progress
         self._progress_interval = progress_interval
         self._verbose = verbose
@@ -2396,11 +2414,29 @@ class MicrosandboxSession:
                     ) from primary
                 raise
         self._report(f"Executing command in Microsandbox '{self.plan.sandbox_name}'.")
-        completed = self._run(
-            self.plan.exec_argv(self.executable),
-            env=self._environment,
-            check=False,
-        )
+        if _uses_host_paste_pty(self.plan):
+            transaction: PasteTransaction = lambda: host_paste(
+                self.plan.sandbox_name,
+                msb_executable=self.executable,
+            )
+            try:
+                returncode = self._pty_run(
+                    self.plan.exec_argv(self.executable),
+                    environment=self._environment,
+                    paste=transaction,
+                )
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                raise _failure(f"Could not run Microsandbox: {error}") from error
+            completed = subprocess.CompletedProcess(
+                self.plan.exec_argv(self.executable),
+                returncode,
+            )
+        else:
+            completed = self._run(
+                self.plan.exec_argv(self.executable),
+                env=self._environment,
+                check=False,
+            )
         self.notices = (
             f"{action} persistent Microsandbox '{self.plan.sandbox_name}'. "
             f"Remove it with 'msb rm --force --quiet {self.plan.sandbox_name}'.",
