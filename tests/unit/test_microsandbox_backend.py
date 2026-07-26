@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -19,7 +20,7 @@ from libresbx.environment_templates import (
     builtin_template,
 )
 from libresbx.errors import InfrastructureFailure
-from libresbx.git_return import StateLayout, WorkspaceMode, plan_workspace
+from libresbx.git_return import DirtyState, StateLayout, WorkspaceMode, plan_workspace
 from libresbx.host_agents import (
     HostAgentPayload,
     HostAgentVersion,
@@ -27,6 +28,8 @@ from libresbx.host_agents import (
 )
 from libresbx.microsandbox_backend import (
     MicrosandboxDependencies,
+    MicrosandboxInventoryHooks,
+    MicrosandboxLifecycleHooks,
     MicrosandboxPlan,
     MicrosandboxSession,
     MicrosandboxWorkspaceHooks,
@@ -39,6 +42,7 @@ from libresbx.microsandbox_backend import (
     _run_with_bounded_output,
 )
 from libresbx.models import ProjectionMode
+from libresbx.sbx_compat import ListOutput
 
 
 def _plan(tmp_path, command=("python3", "-V"), **kwargs):
@@ -822,6 +826,449 @@ def test_provider_exec_rejects_ambiguous_name_fragment_before_inspect():
     assert calls == [("/usr/bin/msb", "list", "--format", "json")]
 
 
+def test_inventory_json_filters_names_and_overwrites_typed_owned_fields(capsys):
+    long_image = "node:" + "x" * 120
+    records = [
+        {
+            "name": "box-one",
+            "status": "Running",
+            "image": long_image,
+            "sessions": "provider-value",
+            "dirty": False,
+            "extra": {"kept": True},
+            "provider-text": "\x1b[31mfull界",
+        },
+        {"name": "box-two", "status": "Stopped", "sessions": 99, "dirty": "yes"},
+        {"name": ""},
+        {"name": None},
+        {"name": 7},
+        {"status": "Running"},
+    ]
+    calls = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        calls.append(argv)
+        if argv[1] == "list":
+            return subprocess.CompletedProcess(argv, 0, json.dumps(records), "")
+        assert argv[1] == "inspect"
+        return subprocess.CompletedProcess(
+            argv,
+            0,
+            json.dumps(
+                {
+                    "status": "Running",
+                    "active_config": {"labels": {"inventory-name": argv[-1]}},
+                }
+            ),
+            "",
+        )
+
+    hooks = MicrosandboxInventoryHooks(
+        sessions=lambda name: 4 if name == "box-one" else -1,
+        dirty=lambda name, _status, _labels: (
+            DirtyState.YES
+            if name == "box-one"
+            else DirtyState.NOT_APPLICABLE
+        ),
+    )
+
+    outcome = execute_provider_command(
+        ("list",),
+        executable="/usr/bin/msb",
+        selector="/",
+        dependencies=MicrosandboxDependencies(run=run),
+        inventory_hooks=hooks,
+        list_output=ListOutput.JSON,
+    )
+
+    assert outcome.exit_code == 0
+    assert json.loads(capsys.readouterr().out) == [
+        {
+            "name": "box-one",
+            "status": "Running",
+            "image": long_image,
+            "sessions": 4,
+            "dirty": "yes",
+            "extra": {"kept": True},
+            "provider-text": "\x1b[31mfull界",
+        },
+        {
+            "name": "box-two",
+            "status": "Stopped",
+            "sessions": None,
+            "dirty": "n/a",
+        },
+    ]
+    assert calls == [
+        ("/usr/bin/msb", "list", "--format", "json"),
+        ("/usr/bin/msb", "inspect", "--format", "json", "box-one"),
+        ("/usr/bin/msb", "inspect", "--format", "json", "box-two"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("inspection", "expected_dirty"),
+    [
+        ({"status": "Running"}, "unknown"),
+        ({"status": "Running", "active_config": []}, "unknown"),
+        (
+            {
+                "status": "Running",
+                "active_config": {"labels": ["not", "a", "mapping"]},
+            },
+            "unknown",
+        ),
+        ({"status": "Running", "active_config": {}}, "n/a"),
+        ({"status": "Running", "active_config": {"labels": {}}}, "n/a"),
+        ({"status": "Stopped", "config": {}}, "n/a"),
+        ({"status": "Stopped", "config": {"labels": {}}}, "n/a"),
+        (
+            {"status": "Stopped", "config": {"labels": "malformed"}},
+            "unknown",
+        ),
+    ],
+)
+def test_inventory_inspect_config_distinguishes_unknown_from_unmanaged(
+    inspection, expected_dirty, capsys
+):
+    def run(argv, **kwargs):
+        stdout = (
+            json.dumps([{"name": "box", "status": inspection["status"]}])
+            if argv[1] == "list"
+            else json.dumps(inspection)
+        )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    execute_provider_command(
+        ("list",),
+        executable="/usr/bin/msb",
+        selector="/",
+        dependencies=MicrosandboxDependencies(run=run),
+        inventory_hooks=MicrosandboxInventoryHooks(
+            sessions=lambda _name: 0,
+            dirty=lambda _name, _status, labels: (
+                DirtyState.NOT_APPLICABLE
+                if labels == {}
+                else pytest.fail(f"unexpected labels: {labels!r}")
+            ),
+        ),
+        list_output=ListOutput.JSON,
+    )
+
+    assert json.loads(capsys.readouterr().out) == [
+        {
+            "name": "box",
+            "status": inspection["status"],
+            "sessions": 0,
+            "dirty": expected_dirty,
+        }
+    ]
+
+
+def test_inventory_quiet_sanitizes_names_without_running_evidence_probes(capsys):
+    records = [
+        {"name": "box\n\x1b\t界e\u0301"},
+        {"name": ""},
+        {"name": None},
+        {"status": "Running"},
+    ]
+
+    def run(argv, **kwargs):
+        assert tuple(argv) == ("/usr/bin/msb", "list", "--format", "json")
+        return subprocess.CompletedProcess(argv, 0, json.dumps(records), "")
+
+    hooks = MicrosandboxInventoryHooks(
+        sessions=lambda _name: pytest.fail("quiet mode requested session evidence"),
+        dirty=lambda _name, _status, _labels: pytest.fail(
+            "quiet mode requested dirty evidence"
+        ),
+    )
+
+    outcome = execute_provider_command(
+        ("list",),
+        executable="/usr/bin/msb",
+        selector="/",
+        dependencies=MicrosandboxDependencies(run=run),
+        inventory_hooks=hooks,
+        list_output=ListOutput.QUIET,
+    )
+
+    assert outcome.exit_code == 0
+    assert capsys.readouterr().out == "box????e?\n"
+
+
+@pytest.mark.parametrize(
+    ("output", "expected_header"),
+    [
+        (ListOutput.TABLE, ("NAME", "STATUS", "SESSIONS", "DIRTY")),
+        (
+            ListOutput.VERBOSE,
+            ("NAME", "STATUS", "SESSIONS", "DIRTY", "IMAGE"),
+        ),
+    ],
+)
+def test_inventory_tables_sanitize_before_bounded_ascii_layout(
+    output, expected_header, capsys
+):
+    records = [
+        {
+            "name": "start\x1b\n\t界e\u0301" + "n" * 100,
+            "status": "Run\x00ning" + "s" * 100,
+            "image": "node\x7f界\u0301:" + "i" * 150,
+        },
+        {"name": "missing", "status": 3, "image": None},
+        {"name": None, "status": "Running"},
+        {"status": "Stopped"},
+    ]
+
+    def run(argv, **kwargs):
+        if argv[1] == "list":
+            stdout = json.dumps(records)
+        else:
+            stdout = json.dumps(
+                {
+                    "status": "Running",
+                    "active_config": {"labels": {"sbx.managed": "true"}},
+                }
+            )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    outcome = execute_provider_command(
+        ("list",),
+        executable="/usr/bin/msb",
+        selector="/",
+        dependencies=MicrosandboxDependencies(run=run),
+        inventory_hooks=MicrosandboxInventoryHooks(
+            sessions=lambda _name: 12,
+            dirty=lambda _name, _status, _labels: DirtyState.UNKNOWN,
+        ),
+        list_output=output,
+    )
+
+    rendered = capsys.readouterr().out
+    lines = rendered.splitlines()
+    assert outcome.exit_code == 0
+    assert tuple(lines[0].split()) == expected_header
+    assert len(lines) == 3
+    assert all(len(line) <= 80 for line in lines)
+    assert all(
+        character == "\n" or "\x20" <= character <= "\x7e"
+        for character in rendered
+    )
+    assert "\x1b" not in rendered
+    assert "?" in rendered
+    assert "..." in rendered
+    assert "unknown" in lines[-1]
+    if output is ListOutput.VERBOSE:
+        assert lines[-1].endswith("?")
+
+
+def test_inventory_table_tty_style_snapshot_is_applied_after_layout(
+    monkeypatch, capsys
+):
+    records = [
+        {"name": "run", "status": "Running"},
+        {"name": "stop", "status": "Stopped"},
+        {"name": "unknown", "status": None},
+        {"name": "paused", "status": "Paused"},
+    ]
+
+    def run(argv, **kwargs):
+        if argv[1] == "list":
+            stdout = json.dumps(records)
+        else:
+            stdout = json.dumps(
+                {"status": "Running", "active_config": {"labels": {}}}
+            )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    sessions = {"run": 2}
+    dirty = {
+        "run": DirtyState.YES,
+        "stop": DirtyState.UNKNOWN,
+        "unknown": DirtyState.NOT_APPLICABLE,
+        "paused": DirtyState.NO,
+    }
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+
+    execute_provider_command(
+        ("list",),
+        executable="/usr/bin/msb",
+        selector="/",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+        inventory_hooks=MicrosandboxInventoryHooks(
+            sessions=lambda name: sessions.get(name),
+            dirty=lambda name, _status, _labels: dirty[name],
+        ),
+        list_output=ListOutput.TABLE,
+    )
+
+    assert capsys.readouterr().out == (
+        "\x1b[36;1mNAME     STATUS   SESSIONS  DIRTY\x1b[0m\n"
+        "run      \x1b[32;1mRunning\x1b[0m  2         yes\n"
+        "stop     \x1b[2mStopped\x1b[0m  ?         ?\n"
+        "unknown  unknown  ?         -\n"
+        "paused   Paused   ?         no\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("tty", "environment"),
+    [(False, {}), (True, {"NO_COLOR": ""})],
+)
+def test_inventory_table_is_plain_when_redirected_or_no_color(
+    tty, environment, monkeypatch, capsys
+):
+    records = [{"name": "box", "status": "Running"}]
+
+    def run(argv, **kwargs):
+        if argv[1] == "list":
+            stdout = json.dumps(records)
+        else:
+            stdout = json.dumps(
+                {"status": "Running", "active_config": {"labels": {}}}
+            )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: tty)
+    execute_provider_command(
+        ("list",),
+        executable="/usr/bin/msb",
+        selector="/",
+        environment=environment,
+        dependencies=MicrosandboxDependencies(run=run),
+        inventory_hooks=MicrosandboxInventoryHooks(
+            sessions=lambda _name: 0,
+            dirty=lambda _name, _status, _labels: DirtyState.NOT_APPLICABLE,
+        ),
+        list_output=ListOutput.TABLE,
+    )
+
+    rendered = capsys.readouterr().out
+    assert "\x1b" not in rendered
+    assert re.sub(r" +", " ", rendered.splitlines()[0]) == (
+        "NAME STATUS SESSIONS DIRTY"
+    )
+
+
+def test_forced_rm_acquires_reversed_selection_locks_in_sorted_order():
+    events = []
+
+    def run(argv, **kwargs):
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": "box-b"}, {"name": "box-a"}])
+        elif argv[1] == "inspect":
+            stdout = json.dumps(
+                {"status": "Stopped", "active_config": {"labels": {}}}
+            )
+        else:
+            stdout = ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    def acquire(kind, name):
+        token = f"{kind}:{name}"
+        events.append(f"acquire:{token}")
+        return token
+
+    hooks = MicrosandboxLifecycleHooks(
+        load_isolated=lambda _name, _labels: None,
+        worktree_is_clean=lambda _isolated: True,
+        synchronize=lambda _isolated: None,
+        report_sync=lambda _name, _result: None,
+        report_stale_snapshot=lambda _name, _isolated: None,
+        removed=lambda _isolated, _result: None,
+        acquire_workload=lambda name: acquire("workload", name),
+        acquire_removal_admission=lambda name: acquire("admission", name),
+        try_acquire_workload_exclusive=lambda name: acquire("probe", name),
+        acquire_workload_exclusive=lambda name: acquire("exclusive", name),
+        removal_is_pending=lambda _name: False,
+        release_lock=lambda token: events.append(f"release:{token}"),
+    )
+
+    outcome = execute_provider_command(
+        ("rm", "--force"),
+        executable="/usr/bin/msb",
+        selector="box",
+        selector_force=True,
+        dependencies=MicrosandboxDependencies(run=run),
+        lifecycle_hooks=hooks,
+    )
+
+    assert outcome.exit_code == 0
+    assert events == [
+        "acquire:admission:box-a",
+        "acquire:admission:box-b",
+        "acquire:probe:box-a",
+        "acquire:probe:box-b",
+        "release:probe:box-b",
+        "release:probe:box-a",
+        "acquire:exclusive:box-a",
+        "acquire:exclusive:box-b",
+        "release:exclusive:box-b",
+        "release:exclusive:box-a",
+        "release:admission:box-b",
+        "release:admission:box-a",
+    ]
+
+
+def test_forced_rm_releases_prior_locks_when_mid_acquisition_raises():
+    events = []
+
+    def run(argv, **kwargs):
+        assert argv[1] == "list"
+        return subprocess.CompletedProcess(
+            argv, 0, json.dumps([{"name": "box-b"}, {"name": "box-a"}]), ""
+        )
+
+    def acquire(kind, name):
+        token = f"{kind}:{name}"
+        events.append(f"acquire:{token}")
+        return token
+
+    def probe(name):
+        if name == "box-b":
+            events.append("raise:probe:box-b")
+            raise InfrastructureFailure("probe broke")
+        return acquire("probe", name)
+
+    hooks = MicrosandboxLifecycleHooks(
+        load_isolated=lambda _name, _labels: None,
+        worktree_is_clean=lambda _isolated: True,
+        synchronize=lambda _isolated: None,
+        report_sync=lambda _name, _result: None,
+        report_stale_snapshot=lambda _name, _isolated: None,
+        removed=lambda _isolated, _result: None,
+        acquire_workload=lambda name: acquire("workload", name),
+        acquire_removal_admission=lambda name: acquire("admission", name),
+        try_acquire_workload_exclusive=probe,
+        acquire_workload_exclusive=lambda name: acquire("exclusive", name),
+        removal_is_pending=lambda _name: False,
+        release_lock=lambda token: events.append(f"release:{token}"),
+    )
+
+    with pytest.raises(InfrastructureFailure, match="probe broke"):
+        execute_provider_command(
+            ("rm", "--force"),
+            executable="/usr/bin/msb",
+            selector="box",
+            selector_force=True,
+            dependencies=MicrosandboxDependencies(run=run),
+            lifecycle_hooks=hooks,
+        )
+
+    assert events == [
+        "acquire:admission:box-a",
+        "acquire:admission:box-b",
+        "acquire:probe:box-a",
+        "raise:probe:box-b",
+        "release:probe:box-a",
+        "release:admission:box-b",
+        "release:admission:box-a",
+    ]
+
+
 def test_debug_provider_command_starts_stopped_target_before_exact_argv():
     calls = []
 
@@ -1342,6 +1789,116 @@ def test_new_live_sandbox_aligns_parent_before_workload(tmp_path):
         plan.workspace_parent_ownership_argv("/usr/bin/msb"),
         plan.exec_argv("/usr/bin/msb"),
     ]
+
+
+def test_session_holds_actual_workload_lease_until_explicit_close(tmp_path):
+    plan = _plan(tmp_path)
+    events = []
+    lease = object()
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        events.append(argv[1])
+        stdout = "[]" if argv[1] == "list" else ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    hooks = SimpleNamespace(
+        acquire_workload=lambda name: (
+            events.append(f"acquire:{name}") or lease
+        ),
+        release_lock=lambda value: events.append(
+            f"release:{value is lease}"
+        ),
+        removal_is_pending=lambda _name: False,
+    )
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+        lifecycle_hooks=hooks,
+    )
+
+    assert session.execute().exit_code == 0
+    assert events[0] == f"acquire:{plan.sandbox_name}"
+    assert not any(str(event).startswith("release:") for event in events)
+    session.close()
+    session.close()
+
+    assert events[-1] == "release:True"
+    assert events.count("release:True") == 1
+
+
+@pytest.mark.parametrize("workload_status", [0, 19, -15])
+def test_compat_exec_pending_removal_diagnostic_preserves_sync_precedence(
+    capsys, workload_status
+):
+    lease = object()
+    events = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {"status": "Running", "active_config": {"labels": {}}}
+                ),
+                "",
+            )
+        if argv[1] == "exec":
+            return subprocess.CompletedProcess(argv, workload_status, "", "")
+        raise AssertionError(argv)
+
+    hooks = MicrosandboxLifecycleHooks(
+        load_isolated=lambda _name, _labels: object(),
+        worktree_is_clean=lambda _isolated: True,
+        synchronize=lambda _isolated: (_ for _ in ()).throw(
+            InfrastructureFailure("sync failed")
+        ),
+        report_sync=lambda _name, _result: None,
+        report_stale_snapshot=lambda _name, _isolated: events.append("stale"),
+        removed=lambda _isolated, _result: None,
+        acquire_workload=lambda name: events.append(f"acquire:{name}") or lease,
+        acquire_removal_admission=lambda _name: object(),
+        try_acquire_workload_exclusive=lambda _name: object(),
+        acquire_workload_exclusive=lambda _name: object(),
+        removal_is_pending=lambda _name: True,
+        release_lock=lambda value: events.append(f"release:{value is lease}"),
+    )
+
+    if workload_status:
+        outcome = execute_provider_command(
+            ("exec", "--no-tty", "box", "--", "true"),
+            executable="/usr/bin/msb",
+            dependencies=MicrosandboxDependencies(run=run),
+            lifecycle_hooks=hooks,
+            inspect_target="box",
+        )
+        if workload_status < 0:
+            assert outcome.signal == -workload_status
+        else:
+            assert outcome.exit_code == workload_status
+    else:
+        with pytest.raises(InfrastructureFailure, match="Git synchronization failed"):
+            execute_provider_command(
+                ("exec", "--no-tty", "box", "--", "true"),
+                executable="/usr/bin/msb",
+                dependencies=MicrosandboxDependencies(run=run),
+                lifecycle_hooks=hooks,
+                inspect_target="box",
+            )
+
+    assert events[0] == "acquire:box"
+    assert events[-1] == "release:True"
+    error = capsys.readouterr().err
+    assert (
+        "Sandbox 'box' workload ended while removal was pending; LibreSBX will "
+        "not remove it without a successful final Git synchronization."
+    ) in error
+    if workload_status:
+        assert "Git synchronization also failed after workload failure" in error
 
 
 class IsolatedOwnershipRunner:
@@ -2833,6 +3390,33 @@ def test_local_overlay_probes_before_custom_preparation(tmp_path):
     assert fallback_install not in commands
 
 
+def test_successful_local_overlay_never_acquires_unused_fallback_lease(tmp_path):
+    local, fallback, _custom_run = _overlay_agent_plans(tmp_path)
+    runner = AgentFallbackRunner(local, fallback, fail_local_probe=False)
+    events = []
+    hooks = SimpleNamespace(
+        acquire_workload=lambda name: events.append(f"acquire:{name}") or name,
+        release_lock=lambda name: events.append(f"release:{name}"),
+        removal_is_pending=lambda _name: False,
+    )
+    session = MicrosandboxSession(
+        local,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        fallback_plan=fallback,
+        lifecycle_hooks=hooks,
+    )
+
+    assert session.execute().exit_code == 0
+    assert events == [f"acquire:{local.sandbox_name}"]
+    session.close()
+    assert events == [
+        f"acquire:{local.sandbox_name}",
+        f"release:{local.sandbox_name}",
+    ]
+
+
 def test_failed_local_overlay_probe_runs_fallback_install_then_custom_setup(
     tmp_path,
 ):
@@ -2907,6 +3491,37 @@ def test_new_local_probe_failure_removes_then_runs_one_network_fallback(tmp_path
     assert probe_options["stdin"] is subprocess.DEVNULL
     assert probe_options["timeout"] == 15
     assert "text" not in probe_options
+
+
+def test_fallback_releases_local_lease_before_acquiring_actual_fallback(
+    tmp_path,
+):
+    local = _builtin_plan(tmp_path, "codex", local=True)
+    fallback = _builtin_plan(tmp_path, "codex")
+    runner = AgentFallbackRunner(local, fallback)
+    events = []
+    hooks = SimpleNamespace(
+        acquire_workload=lambda name: events.append(f"acquire:{name}") or name,
+        release_lock=lambda name: events.append(f"release:{name}"),
+        removal_is_pending=lambda _name: False,
+    )
+    session = MicrosandboxSession(
+        local,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        fallback_plan=fallback,
+        lifecycle_hooks=hooks,
+    )
+
+    assert session.execute().exit_code == 0
+    assert events == [
+        f"acquire:{local.sandbox_name}",
+        f"release:{local.sandbox_name}",
+        f"acquire:{fallback.sandbox_name}",
+    ]
+    session.close()
+    assert events[-1] == f"release:{fallback.sandbox_name}"
 
 
 def test_new_local_status_zero_wrong_output_removes_then_falls_back(tmp_path):

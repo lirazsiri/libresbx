@@ -508,7 +508,7 @@ requiring Docker:
 | Command | Purpose |
 |---|---|
 | `sbx run ...` | Run a named template or arbitrary command |
-| `sbx ls [SELECTOR]` | List sandboxes for the current directory by default |
+| `sbx ls [OPTIONS] [SELECTOR]` | List sandboxes for the current directory by default |
 | `sbx exec ...` | Execute a command in a sandbox |
 | `sbx stop [SELECTOR]` | Stop sandboxes for the current directory by default |
 | `sbx rm [--force] SELECTOR` | Remove selected sandboxes; `--force` permits multiple matches or dirty isolated Git worktrees |
@@ -522,6 +522,7 @@ Examples:
 sbx run codex ./project -- --model gpt-5
 sbx run -- python3 -m pytest -q
 sbx ls --json
+sbx ls --verbose               # Add the lower-priority IMAGE column
 sbx ls /                       # List sandboxes from every directory
 sbx exec -e TERM -w /workspace devbox -- bash
 sbx stop devbox
@@ -546,6 +547,51 @@ Because removal is destructive, `rm` always requires an explicit selector and
 rejects multiple matches unless `--force` is supplied. It also rejects staged,
 unstaged, or untracked changes in an isolated Git worktree unless `--force`
 explicitly permits discarding them.
+
+The default list is an aligned `NAME STATUS SESSIONS DIRTY` table. `SESSIONS`
+is the point-in-time count of active LibreSBX workload holders, or `?` when a
+complete count is unavailable. `DIRTY` is `yes` when Git changes are proven,
+`no` when both the branch snapshot and worktree are proven clean, `?` when
+safe inspection is unavailable, and `-` for unmanaged or non-Git sandboxes.
+For live Git workspaces, `DIRTY` describes changes in the trusted host
+worktree. A running isolated `no` is a best-effort point-in-time observation;
+listing never starts a stopped sandbox.
+
+Use `-v` or `--verbose` to add `IMAGE`. Default and verbose tables stay within
+80 printable ASCII columns, sanitizing provider text before layout. On a
+terminal, the header is cyan and bold, `Running` is green and bold, and
+`Stopped` is dim; redirected output and `NO_COLOR` are plain. `--json`
+preserves full provider fields and adds a nonnegative integer or `null`
+`sessions` value plus a `dirty` value from `yes`, `no`, `unknown`, or `n/a`.
+`-q` or `--quiet` prints sanitized names only. JSON, quiet, and verbose modes
+are mutually exclusive.
+
+LibreSBX admits each `run` or `exec` as an independent workload, so multiple
+commands may use the same sandbox at once. Plain `rm` refuses the entire
+selection before synchronization or provider mutation when any selected
+sandbox has an active LibreSBX workload. A running keepalive sandbox with no
+active workload is idle and remains removable without force.
+
+`--force` has two meanings: it allows a selector with multiple matches, and it
+cancels active workloads before removal. LibreSBX first closes every selected
+sandbox to new workloads, stops every selected sandbox with an active workload,
+then waits for all of those workload clients to finish their Git
+synchronization and autostop cleanup. That wait has no timeout and may be
+indefinite if a client does not exit. The remover performs its own final Git
+synchronization before deletion.
+
+If a workload ends after removal has closed admission, its client prints:
+
+```text
+Sandbox 'NAME' workload ended while removal was pending; LibreSBX will not remove it without a successful final Git synchronization.
+```
+
+This message is diagnostic: the client still attempts final Git synchronization
+and autostop, and the workload's exit status or signal keeps precedence over a
+secondary synchronization failure. Removal preserves returned commits, not
+uncommitted guest edits; any uncommitted edits are lost when the sandbox is
+deleted, including after explicit forced removal. Running `msb stop` or `msb rm`
+manually bypasses LibreSBX coordination and loses its final-sync guarantee.
 
 For `run`, write a relative workspace as `./project`, not `project`. Arguments
 after `--` are passed unchanged. Run `sbx help COMMAND` for each command's

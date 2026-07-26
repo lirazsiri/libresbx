@@ -4,6 +4,8 @@ import builtins
 import os
 import json
 import subprocess
+import sys
+import threading
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,6 +20,7 @@ from libresbx.git_return import (
     CWD_LABEL,
     DirectSyncRef,
     DirectSyncResult,
+    DirtyState,
     GENERATION_LABEL,
     GitSyncFailure,
     GitWorkspaceError,
@@ -27,6 +30,7 @@ from libresbx.git_return import (
     RemoteTrackingPrefix,
     StateLayout,
     WORKSPACE_MODE_LABEL,
+    acquire_workload_lease,
     create_generation,
     plan_workspace as real_plan_workspace,
 )
@@ -90,7 +94,7 @@ def _isolated_runtime(tmp_path, *, status="Running"):
 
 
 def _unchanged_sync():
-    return DirectSyncResult(RemoteTrackingPrefix("sbx"), (), ())
+    return DirectSyncResult(RemoteTrackingPrefix("sbx"), (), (), "0" * 64)
 
 
 def _pre_lifecycle_failure(command, category, *, restored=True):
@@ -143,6 +147,7 @@ def test_direct_sync_report_escapes_raw_ref_bytes_without_reading_commits(
                 None,
             ),
         ),
+        "0" * 64,
     )
 
     cli._report_sync("box", SimpleNamespace(state=state), result)
@@ -168,6 +173,7 @@ def test_direct_sync_report_ascii_escapes_control_and_backslash_bytes(
         prefix,
         (DirectSyncRef(b"refs/remotes/sbx/" + suffix, None, "a" * 40),),
         (),
+        "0" * 64,
     )
 
     cli._report_sync("box", SimpleNamespace(state=state), result)
@@ -208,7 +214,7 @@ def test_direct_sync_report_is_bounded_and_counts_omitted_entries(
     cli._report_sync(
         "box",
         SimpleNamespace(state=state),
-        DirectSyncResult(prefix, updated, ()),
+        DirectSyncResult(prefix, updated, (), "0" * 64),
     )
 
     lines = capsys.readouterr().out.splitlines()
@@ -463,6 +469,7 @@ def test_failed_pre_stop_report_restores_stopped_target(
             RemoteTrackingPrefix("sbx-a"),
             (DirectSyncRef(b"refs/remotes/sbx-a/topic", None, "a" * 40),),
             (),
+            "0" * 64,
         ),
     )
 
@@ -680,6 +687,407 @@ def test_failed_pre_rm_sync_preserves_sandbox_without_invoking_rm(
     assert "hostile" not in error
 
 
+def test_unforced_rm_refuses_active_workload_before_inspect_sync_or_mutation(
+    tmp_path, monkeypatch, capsys
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    layout = StateLayout.from_environment({"HOME": str(home)})
+    workload = acquire_workload_lease(layout, "box")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation",
+        lambda *a, **k: pytest.fail("busy refusal synchronized"),
+    )
+    try:
+        assert main(
+            ["rm", "box"],
+            environment={"HOME": str(home)},
+            microsandbox_dependencies=_microsandbox_dependencies(run),
+        ) == 1
+    finally:
+        workload.release()
+
+    assert [call[1] for call in calls] == ["list"]
+    assert "active LibreSBX workload" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("workspace_mode", ["live-git", "live-non-git"])
+def test_idle_running_rm_stops_managed_live_targets_before_provider_rm(
+    tmp_path, workspace_mode
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    labels = {
+        MANAGED_LABEL: "true",
+        IDENTITY_LABEL: "d" * 64,
+        WORKSPACE_MODE_LABEL: workspace_mode,
+        CWD_LABEL: "/host/live",
+        HOST_CWD_LABEL: "/host/live",
+    }
+    calls = []
+    running = True
+
+    def run(argv, **kwargs):
+        nonlocal running
+        calls.append(tuple(argv))
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": "box"}])
+        elif argv[1] == "inspect":
+            stdout = json.dumps(
+                {
+                    "status": "Running" if running else "Stopped",
+                    "active_config": {"labels": labels},
+                }
+            )
+        else:
+            stdout = ""
+        if argv[1] == "stop":
+            running = False
+        if argv[1] == "rm" and running:
+            return subprocess.CompletedProcess(
+                argv, 41, "", "provider refuses running removal"
+            )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    assert main(
+        ["rm", "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    ) == 0
+
+    assert calls[-3:] == [
+        (str(binary), "inspect", "--format", "json", "box"),
+        (str(binary), "stop", "box"),
+        (str(binary), "rm", "box"),
+    ]
+
+
+def test_unforced_rm_preserves_provider_authority_for_unmanaged_running_target(
+    tmp_path
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": "box"}])
+        elif argv[1] == "inspect":
+            stdout = json.dumps(
+                {"status": "Running", "active_config": {"labels": {}}}
+            )
+        else:
+            stdout = ""
+        if argv[1] == "rm":
+            return subprocess.CompletedProcess(
+                argv, 41, "", "provider refuses running removal"
+            )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    assert main(
+        ["rm", "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    ) == 41
+
+    assert calls[-2:] == [
+        (str(binary), "inspect", "--format", "json", "box"),
+        (str(binary), "rm", "box"),
+    ]
+    assert not any(call[1] in {"stop", "start"} for call in calls)
+
+
+def test_overlapping_client_finishes_cleanup_after_unforced_rm_refusal(
+    tmp_path, monkeypatch
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    state, document, _prefix = _isolated_runtime(tmp_path)
+    workload_started = threading.Event()
+    finish_workload = threading.Event()
+    remover_returned = threading.Event()
+    cleanup_finished = threading.Event()
+    client_result = []
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": "box"}])
+        elif argv[1] == "inspect":
+            stdout = json.dumps(document)
+        else:
+            stdout = ""
+        if argv[1] == "exec":
+            workload_started.set()
+            assert finish_workload.wait(timeout=5)
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    def synchronize(*args, **kwargs):
+        assert remover_returned.is_set()
+        cleanup_finished.set()
+        return _unchanged_sync()
+
+    monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
+    monkeypatch.setattr("libresbx.cli.synchronize_generation", synchronize)
+
+    client = threading.Thread(
+        target=lambda: client_result.append(
+            main(
+                ["exec", "box", "--", "true"],
+                environment={"HOME": str(home)},
+                microsandbox_dependencies=_microsandbox_dependencies(run),
+            )
+        )
+    )
+    client.start()
+    try:
+        assert workload_started.wait(timeout=5)
+        assert main(
+            ["rm", "box"],
+            environment={"HOME": str(home)},
+            microsandbox_dependencies=_microsandbox_dependencies(run),
+        ) == 1
+        remover_returned.set()
+        assert not any(call[1] in {"inspect", "stop", "rm"} for call in calls[2:])
+        finish_workload.set()
+        assert cleanup_finished.wait(timeout=5)
+        client.join(timeout=5)
+    finally:
+        finish_workload.set()
+        client.join(timeout=5)
+
+    assert client_result == [0]
+    assert not client.is_alive()
+
+
+def test_forced_rm_stops_active_workload_once_and_waits_for_every_holder(
+    tmp_path, monkeypatch
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    layout = StateLayout.from_environment({"HOME": str(home)})
+    first = acquire_workload_lease(layout, "box")
+    second = acquire_workload_lease(layout, "box")
+    calls = []
+    stopped = threading.Event()
+    result = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": "box"}])
+        elif argv[1] == "inspect":
+            stdout = json.dumps(
+                {"status": "Running", "active_config": {"labels": {}}}
+            )
+        else:
+            stdout = ""
+        if argv[1] == "stop":
+            stopped.set()
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    def remove():
+        result.append(
+            main(
+                ["rm", "--force", "box"],
+                environment={"HOME": str(home)},
+                microsandbox_dependencies=_microsandbox_dependencies(run),
+            )
+        )
+
+    thread = threading.Thread(target=remove)
+    thread.start()
+    try:
+        assert stopped.wait(timeout=5)
+        assert calls.count((str(binary), "stop", "box")) == 1
+        assert not any(call[1] == "rm" for call in calls)
+        first.release()
+        thread.join(timeout=0.1)
+        assert thread.is_alive()
+        assert not any(call[1] == "rm" for call in calls)
+        second.release()
+        thread.join(timeout=5)
+    finally:
+        first.release()
+        second.release()
+        thread.join(timeout=5)
+
+    assert result == [0]
+    assert calls.count((str(binary), "stop", "box")) == 1
+    assert sum(call[1] == "rm" for call in calls) == 1
+
+
+def test_forced_multi_target_cancellation_can_stop_earlier_target_then_fail(
+    tmp_path, monkeypatch
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    layout = StateLayout.from_environment({"HOME": str(home)})
+    leases = [
+        acquire_workload_lease(layout, name) for name in ("box-a", "box-b")
+    ]
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": "box-b"}, {"name": "box-a"}])
+        elif argv[1] == "inspect":
+            stdout = json.dumps(
+                {"status": "Running", "active_config": {"labels": {}}}
+            )
+        else:
+            stdout = ""
+        if argv[1:3] == ("stop", "box-b"):
+            return subprocess.CompletedProcess(argv, 9, "", "stop failed")
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation",
+        lambda *a, **k: pytest.fail("partial cancellation synchronized"),
+    )
+    try:
+        assert main(
+            ["rm", "--force", "box"],
+            environment={"HOME": str(home)},
+            microsandbox_dependencies=_microsandbox_dependencies(run),
+        ) == 1
+    finally:
+        for lease in leases:
+            lease.release()
+
+    assert (str(binary), "stop", "box-a") in calls
+    assert (str(binary), "stop", "box-b") in calls
+    assert calls.index((str(binary), "stop", "box-a")) < calls.index(
+        (str(binary), "stop", "box-b")
+    )
+    assert not any(call[1] == "rm" for call in calls)
+
+
+@pytest.mark.parametrize("failure_mode", ["inspect", "stop"])
+def test_forced_multi_target_failure_leaves_affected_clients_to_cleanup(
+    tmp_path, monkeypatch, failure_mode
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    template_state, template_document, _prefix = _isolated_runtime(tmp_path)
+    states = {}
+    documents = {}
+    for name in ("box-a", "box-b"):
+        manifest = SimpleNamespace(**vars(template_state.manifest))
+        manifest.sandbox_name = name
+        states[name] = SimpleNamespace(manifest=manifest)
+        documents[name] = {
+            **template_document,
+            "active_config": {
+                "labels": {
+                    **template_document["active_config"]["labels"],
+                }
+            },
+        }
+    started = {name: threading.Event() for name in states}
+    finish = {name: threading.Event() for name in states}
+    cleaned = {name: threading.Event() for name in states}
+    client_results = {name: [] for name in states}
+    removal_active = threading.Event()
+    calls = []
+    calls_lock = threading.Lock()
+
+    def run(argv, **kwargs):
+        with calls_lock:
+            calls.append(tuple(argv))
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": "box-b"}, {"name": "box-a"}])
+        elif argv[1] == "inspect":
+            if (
+                failure_mode == "inspect"
+                and removal_active.is_set()
+                and argv[-1] == "box-b"
+            ):
+                return subprocess.CompletedProcess(
+                    argv, 9, "", "inspect failed"
+                )
+            stdout = json.dumps(documents[argv[-1]])
+        else:
+            stdout = ""
+        if argv[1] == "exec":
+            name = next(name for name in states if name in argv)
+            started[name].set()
+            assert finish[name].wait(timeout=5)
+        elif argv[1] == "stop":
+            name = argv[-1]
+            finish[name].set()
+            if failure_mode == "stop" and name == "box-b":
+                return subprocess.CompletedProcess(argv, 9, "", "stop failed")
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    def load_runtime(_layout, *, sandbox_name, labels):
+        return states[sandbox_name]
+
+    def synchronize(state, *args, **kwargs):
+        cleaned[state.manifest.sandbox_name].set()
+        return _unchanged_sync()
+
+    monkeypatch.setattr("libresbx.cli.load_runtime_generation", load_runtime)
+    monkeypatch.setattr("libresbx.cli.synchronize_generation", synchronize)
+
+    clients = [
+        threading.Thread(
+            target=lambda name=name: client_results[name].append(
+                main(
+                    ["exec", name, "--", "true"],
+                    environment={"HOME": str(home)},
+                    microsandbox_dependencies=_microsandbox_dependencies(run),
+                )
+            )
+        )
+        for name in states
+    ]
+    try:
+        for name, client in zip(states, clients, strict=True):
+            client.start()
+            assert started[name].wait(timeout=5)
+        removal_active.set()
+        try:
+            assert main(
+                ["rm", "--force", "box"],
+                environment={"HOME": str(home)},
+                microsandbox_dependencies=_microsandbox_dependencies(run),
+            ) == 1
+        finally:
+            removal_active.clear()
+        for event in finish.values():
+            event.set()
+        assert all(event.wait(timeout=5) for event in cleaned.values())
+        for client in clients:
+            client.join(timeout=5)
+    finally:
+        for event in finish.values():
+            event.set()
+        for client in clients:
+            client.join(timeout=5)
+
+    assert client_results == {"box-a": [0], "box-b": [0]}
+    assert not any(client.is_alive() for client in clients)
+    assert not any(call[1] == "rm" for call in calls)
+
+
 @pytest.mark.parametrize("status", ["Running", "Stopped"])
 def test_managed_rm_refuses_dirty_isolated_worktree_without_force(
     tmp_path, monkeypatch, capsys, status
@@ -833,6 +1241,65 @@ def test_failed_provider_rm_preserves_state_and_restores_original_status(
     error = capsys.readouterr().err
     assert error.strip() == _provider_lifecycle_failure("rm")
     assert "hostile" not in error
+
+
+@pytest.mark.parametrize("workspace_mode", ["live-git", "live-non-git"])
+@pytest.mark.parametrize("failure_mode", ["exit", "spawn"])
+def test_failed_managed_live_rm_restores_running_status(
+    tmp_path, capsys, workspace_mode, failure_mode
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    labels = {
+        MANAGED_LABEL: "true",
+        IDENTITY_LABEL: "d" * 64,
+        WORKSPACE_MODE_LABEL: workspace_mode,
+        CWD_LABEL: "/host/live",
+        HOST_CWD_LABEL: "/host/live",
+    }
+    calls = []
+    current_status = "Running"
+
+    def run(argv, **kwargs):
+        nonlocal current_status
+        calls.append(tuple(argv))
+        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
+        if argv[1] == "inspect":
+            stdout = json.dumps(
+                {
+                    "status": current_status,
+                    "active_config": {"labels": labels},
+                }
+            )
+        elif argv[1] == "stop":
+            current_status = "Stopped"
+        elif argv[1] == "start":
+            current_status = "Running"
+        elif argv[1] == "rm":
+            if failure_mode == "spawn":
+                raise OSError("hostile raw removal process error")
+            return subprocess.CompletedProcess(
+                argv, 73, "", "hostile raw removal diagnostic"
+            )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    assert main(
+        ["rm", "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    ) == (1 if failure_mode == "spawn" else 73)
+
+    assert current_status == "Running"
+    assert calls[-3:] == [
+        (str(binary), "stop", "box"),
+        (str(binary), "rm", "box"),
+        (str(binary), "start", "--quiet", "box"),
+    ]
+    error = capsys.readouterr().err
+    assert "hostile" not in error
+    if failure_mode == "spawn":
+        assert error.strip() == _provider_lifecycle_failure("rm")
 
 
 @pytest.mark.parametrize("command", ["stop", "rm"])
@@ -1287,6 +1754,7 @@ def test_managed_rm_syncs_stops_reports_transitions_and_discards_active_generati
                 ),
             ),
             (),
+            "0" * 64,
         ),
     )
     monkeypatch.setattr(
@@ -1422,6 +1890,67 @@ def test_managed_run_post_sync_obeys_the_same_exit_precedence(
         assert ("Isolated snapshot:" in captured.err) is verbose
 
 
+def test_managed_run_pending_removal_is_diagnostic_and_cleanup_stays_under_lease(
+    tmp_path, monkeypatch, capsys
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    state, _document, _prefix = _isolated_runtime(tmp_path)
+    policy = SimpleNamespace(isolated=True, masks=(), warning=None)
+    plan = SimpleNamespace(sandbox_name="box", identity="a" * 64)
+    events = []
+
+    class Session:
+        notices = ()
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def execute(self):
+            events.append("execute")
+            return CommandOutcome(exit_code=23)
+
+        def removal_is_pending(self):
+            events.append("pending")
+            return True
+
+        def close(self):
+            events.append("close")
+
+    def hooks(_plan, _policy, _layout, *, active):
+        active.append(state)
+        return None
+
+    def synchronize(*args, **kwargs):
+        events.append("sync")
+        raise GitWorkspaceError("hostile sync detail")
+
+    monkeypatch.setattr("libresbx.cli.plan_workspace", lambda *a, **k: policy)
+    monkeypatch.setattr("libresbx.cli.MicrosandboxPlan.build", lambda *a, **k: plan)
+    monkeypatch.setattr(
+        "libresbx.cli.select_microsandbox_plan", lambda value, **kwargs: (value, False)
+    )
+    monkeypatch.setattr("libresbx.cli.MicrosandboxSession", Session)
+    monkeypatch.setattr("libresbx.cli._isolated_workspace_hooks", hooks)
+    monkeypatch.setattr("libresbx.cli.synchronize_generation", synchronize)
+    monkeypatch.chdir(tmp_path)
+
+    assert main(
+        ["true"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(subprocess.run),
+    ) == 23
+
+    assert events == ["execute", "pending", "sync", "close"]
+    assert capsys.readouterr().err.splitlines() == [
+        "Sandbox 'box' workload ended while removal was pending; LibreSBX will "
+        "not remove it without a successful final Git synchronization.",
+        "Git synchronization also failed after workload failure: "
+        "Git synchronization failed (host operation).",
+    ]
+
+
 @pytest.mark.parametrize("configured_at", ["global", "project", "cli"])
 def test_managed_run_autostops_only_when_enabled(
     tmp_path, monkeypatch, configured_at
@@ -1468,7 +1997,7 @@ def test_managed_run_autostops_only_when_enabled(
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(subprocess.run),
     ) == 0
-    assert events == ["execute", "close", "stop"]
+    assert events == ["execute", "stop", "close"]
 
 
 def test_managed_run_keeps_running_by_default(tmp_path, monkeypatch):
@@ -1602,7 +2131,7 @@ def test_autostop_runs_after_sync_with_deterministic_failure_precedence(
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(subprocess.run),
     ) == expected
-    assert events == ["execute", "close", "sync", "stop"]
+    assert events == ["execute", "sync", "stop", "close"]
     error = capsys.readouterr().err
     if stop_fails:
         assert "stop broke" in error
@@ -1816,14 +2345,39 @@ def test_exec_payload_ending_in_version_still_requires_supported_microsandbox(
     assert "0.5.2 is too old" in capsys.readouterr().err
 
 
-def test_ls_name_selector_filters_json_inventory(tmp_path, capsys):
+def test_ls_name_selector_filters_and_enriches_json_inventory(
+    tmp_path, monkeypatch, capsys
+):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     _executable(home / ".local" / "bin" / "msb")
-    records = [{"name": "sbx-alpha-1"}, {"name": "sbx-beta-2"}]
+    records = [
+        {"name": "sbx-alpha-1", "status": "Running", "image": "node"},
+        {"name": "sbx-beta-2", "status": "Stopped", "image": "python"},
+    ]
+    calls = []
+    monkeypatch.setattr(
+        cli,
+        "count_active_workloads",
+        lambda _layout, sandbox_name: 6 if sandbox_name == "sbx-alpha-1" else 0,
+    )
+    monkeypatch.setattr(
+        cli,
+        "probe_sandbox_dirty",
+        lambda _layout, **_kwargs: DirtyState.YES,
+    )
 
     def run(argv, **kwargs):
-        return subprocess.CompletedProcess(argv, 0, json.dumps(records), "")
+        argv = tuple(argv)
+        calls.append(argv)
+        stdout = (
+            json.dumps(records)
+            if argv[1] == "list"
+            else json.dumps(
+                {"status": "Running", "active_config": {"labels": {}}}
+            )
+        )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
 
     result = main(
         ["ls", "alpha", "--json"],
@@ -1832,24 +2386,43 @@ def test_ls_name_selector_filters_json_inventory(tmp_path, capsys):
     )
 
     assert result == 0
-    assert json.loads(capsys.readouterr().out) == [records[0]]
+    assert json.loads(capsys.readouterr().out) == [
+        {**records[0], "sessions": 6, "dirty": "yes"}
+    ]
+    assert calls == [
+        (str(home / ".local" / "bin" / "msb"), "list", "--format", "json"),
+        (
+            str(home / ".local" / "bin" / "msb"),
+            "inspect",
+            "--format",
+            "json",
+            "sbx-alpha-1",
+        ),
+    ]
 
 
-def test_ls_name_selector_preserves_native_colored_table(tmp_path, capsys):
+def test_ls_name_selector_renders_local_colored_inventory(
+    tmp_path, monkeypatch, capsys
+):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     _executable(home / ".local" / "bin" / "msb")
-    records = [{"name": "sbx-alpha-1"}, {"name": "sbx-beta-2"}]
-    native = (
-        "\x1b[36;1mNAME          IMAGE    STATUS\x1b[0m\n"
-        "sbx-alpha-1   node     \x1b[32;1mrunning\x1b[0m\n"
-        "sbx-beta-2    node     \x1b[2mstopped\x1b[0m\n"
-    )
+    records = [
+        {"name": "sbx-alpha-1", "status": "Running", "image": "node"},
+        {"name": "sbx-beta-2", "status": "Stopped", "image": "node"},
+    ]
 
     def run(argv, **kwargs):
-        stdout = json.dumps(records) if "--format" in argv else native
+        stdout = (
+            json.dumps(records)
+            if argv[1] == "list"
+            else json.dumps(
+                {"status": "Running", "active_config": {"labels": {}}}
+            )
+        )
         return subprocess.CompletedProcess(argv, 0, stdout, "")
 
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     result = main(
         ["ls", "alpha"],
         environment={"HOME": str(home)},
@@ -1859,7 +2432,10 @@ def test_ls_name_selector_preserves_native_colored_table(tmp_path, capsys):
     output = capsys.readouterr().out
     assert result == 0
     assert "\x1b[36;1mNAME" in output
-    assert "\x1b[32;1mrunning" in output
+    assert "\x1b[32;1mRunning" in output
+    assert "SESSIONS" in output
+    assert "DIRTY" in output
+    assert "IMAGE" not in output
     assert "sbx-alpha-1" in output
     assert "sbx-beta-2" not in output
 
@@ -1873,8 +2449,16 @@ def test_ls_directory_selector_uses_native_label_filter(tmp_path, capsys):
     calls = []
 
     def run(argv, **kwargs):
-        calls.append((tuple(argv), kwargs))
-        return subprocess.CompletedProcess(argv, 0, "native output\n", "")
+        argv = tuple(argv)
+        calls.append((argv, kwargs))
+        stdout = (
+            json.dumps([{"name": "box", "status": "Stopped"}])
+            if argv[1] == "list"
+            else json.dumps(
+                {"status": "Stopped", "config": {"labels": {}}}
+            )
+        )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
 
     result = main(
         ["ls", str(project)],
@@ -1888,14 +2472,31 @@ def test_ls_directory_selector_uses_native_label_filter(tmp_path, capsys):
             (
                 str(binary),
                 "list",
+                "--format",
+                "json",
                 "--label",
                 "sbx.managed=true",
                 "--label",
                 f"sbx.host-cwd={project}",
             ),
-            {"env": {"HOME": str(home)}, "check": False},
-        )
+            {
+                "env": {"HOME": str(home)},
+                "check": False,
+                "capture_output": True,
+                "text": True,
+            },
+        ),
+        (
+            (str(binary), "inspect", "--format", "json", "box"),
+            {
+                "env": {"HOME": str(home)},
+                "check": False,
+                "capture_output": True,
+                "text": True,
+            },
+        ),
     ]
+    assert "NAME" in capsys.readouterr().out
 
 
 def test_ls_without_selector_uses_current_directory_label(
@@ -1909,8 +2510,16 @@ def test_ls_without_selector_uses_current_directory_label(
     calls = []
 
     def run(argv, **kwargs):
-        calls.append((tuple(argv), kwargs))
-        return subprocess.CompletedProcess(argv, 0, "native output\n", "")
+        argv = tuple(argv)
+        calls.append((argv, kwargs))
+        stdout = (
+            json.dumps([{"name": "box", "status": "Running"}])
+            if argv[1] == "list"
+            else json.dumps(
+                {"status": "Running", "active_config": {"labels": {}}}
+            )
+        )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
 
     monkeypatch.chdir(project)
     result = main(
@@ -1920,19 +2529,32 @@ def test_ls_without_selector_uses_current_directory_label(
     )
 
     assert result == 0
-    assert calls == [
+    assert calls[0] == (
         (
-            (
-                str(binary),
-                "list",
-                "--label",
-                "sbx.managed=true",
-                "--label",
-                f"sbx.host-cwd={project}",
-            ),
-            {"env": {"HOME": str(home)}, "check": False},
-        )
-    ]
+            str(binary),
+            "list",
+            "--format",
+            "json",
+            "--label",
+            "sbx.managed=true",
+            "--label",
+            f"sbx.host-cwd={project}",
+        ),
+        {
+            "env": {"HOME": str(home)},
+            "check": False,
+            "capture_output": True,
+            "text": True,
+        },
+    )
+    assert calls[1][0] == (
+        str(binary),
+        "inspect",
+        "--format",
+        "json",
+        "box",
+    )
+    assert "box" in capsys.readouterr().out
 
 
 def test_ls_root_selector_lists_all_sandboxes(tmp_path, capsys):
@@ -1942,8 +2564,21 @@ def test_ls_root_selector_lists_all_sandboxes(tmp_path, capsys):
     calls = []
 
     def run(argv, **kwargs):
-        calls.append((tuple(argv), kwargs))
-        return subprocess.CompletedProcess(argv, 0, "native output\n", "")
+        argv = tuple(argv)
+        calls.append((argv, kwargs))
+        stdout = (
+            json.dumps(
+                [
+                    {"name": "one", "status": "Running"},
+                    {"name": "two", "status": "Stopped"},
+                ]
+            )
+            if argv[1] == "list"
+            else json.dumps(
+                {"status": "Running", "active_config": {"labels": {}}}
+            )
+        )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
 
     result = main(
         ["ls", "/"],
@@ -1952,8 +2587,67 @@ def test_ls_root_selector_lists_all_sandboxes(tmp_path, capsys):
     )
 
     assert result == 0
-    assert calls == [
-        ((str(binary), "list"), {"env": {"HOME": str(home)}, "check": False})
+    assert calls[0][0] == (
+        str(binary),
+        "list",
+        "--format",
+        "json",
+    )
+    output = capsys.readouterr().out
+    assert "one" in output
+    assert "two" in output
+
+
+def test_ls_verbose_routes_locally_and_adds_image(
+    tmp_path, monkeypatch, capsys
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    calls = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        calls.append(argv)
+        command = argv[2] if argv[1] == "--debug" else argv[1]
+        stdout = (
+            json.dumps([{"name": "box", "status": "Stopped", "image": "node"}])
+            if command == "list"
+            else json.dumps(
+                {"status": "Stopped", "config": {"labels": {}}}
+            )
+        )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
+    result = main(
+        ["--debug", "ls", "box", "-v"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    )
+
+    assert result == 0
+    assert calls[0] == (
+        str(binary),
+        "--debug",
+        "list",
+        "--format",
+        "json",
+    )
+    assert calls[1] == (
+        str(binary),
+        "--debug",
+        "inspect",
+        "--format",
+        "json",
+        "box",
+    )
+    assert capsys.readouterr().out.splitlines()[0].split() == [
+        "NAME",
+        "STATUS",
+        "SESSIONS",
+        "DIRTY",
+        "IMAGE",
     ]
 
 

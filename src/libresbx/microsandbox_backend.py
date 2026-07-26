@@ -22,6 +22,7 @@ from .environment_templates import BUILTIN_TEMPLATE_IMAGES, ResolvedTemplate, Te
 from .errors import InfrastructureFailure, OutputStream
 from .git_return import (
     CWD_LABEL,
+    DirtyState,
     GitSyncFailure,
     HOST_CWD_LABEL,
     MaskKind,
@@ -54,7 +55,6 @@ _AGENT_PAYLOAD_LABEL = "sbx.agent-payload"
 _AGENT_COMPATIBILITY_VERSION_LABEL = "sbx.agent-compatibility-version"
 _AGENT_COMPATIBILITY_VERSION = "1"
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
-_ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _MEMORY = re.compile(r"([1-9][0-9]*)([mMgG])\Z")
 _MAX_CPUS = 256
 _MAX_DEFAULT_MEMORY_MIB = 32 * 1024
@@ -81,6 +81,7 @@ _CLAUDE_ACCOUNT_FIELDS = (
 )
 _CLAUDE_ACCOUNT_SNAPSHOT_DIRECTORY = "claude-account-snapshots"
 _CLAUDE_ACCOUNT_COPY_TIMEOUT = 30
+_LIST_OUTPUTS = frozenset({"table", "verbose", "json", "quiet"})
 
 
 def default_image(environment: Mapping[str, str] | None = None) -> str:
@@ -1079,6 +1080,20 @@ class MicrosandboxLifecycleHooks:
     report_sync: Callable[[str, object], None]
     report_stale_snapshot: Callable[[str, object], None]
     removed: Callable[[object, object], None]
+    acquire_workload: Callable[[str], object]
+    acquire_removal_admission: Callable[[str], object]
+    try_acquire_workload_exclusive: Callable[[str], object | None]
+    acquire_workload_exclusive: Callable[[str], object]
+    removal_is_pending: Callable[[str], bool]
+    release_lock: Callable[[object], None]
+
+
+@dataclass(frozen=True)
+class MicrosandboxInventoryHooks:
+    """Typed, read-only evidence callbacks for LibreSBX-owned list output."""
+
+    sessions: Callable[[str], int | None]
+    dirty: Callable[[str, str | None, Mapping[str, object]], DirtyState]
 
 
 @dataclass(frozen=True)
@@ -1120,6 +1135,8 @@ def execute_provider_command(
     environment: Mapping[str, str] | None = None,
     dependencies: MicrosandboxDependencies | None = None,
     lifecycle_hooks: MicrosandboxLifecycleHooks | None = None,
+    inventory_hooks: MicrosandboxInventoryHooks | None = None,
+    list_output: str | None = None,
 ) -> CommandOutcome:
     """Execute exact translated provider argv through the backend process seam."""
 
@@ -1135,36 +1152,26 @@ def execute_provider_command(
     prefix = (executable, *debug_prefix)
     selected_names: tuple[str, ...] = ()
     command = operation[len(debug_prefix)]
+    if command == "list":
+        if operation[len(debug_prefix) :] != ("list",):
+            raise ValueError("LibreSBX list options must be parsed locally")
+        if selector not in {None, "/"} and os.path.isdir(selector):
+            selector = os.path.realpath(selector)
+        return _execute_inventory_list(
+            selector=selector,
+            output=list_output or "table",
+            run=run,
+            prefix=prefix,
+            environment=runtime_environment,
+            hooks=inventory_hooks,
+        )
+    if list_output is not None:
+        raise ValueError("list output mode requires the list command")
     if selector is not None:
-        if command == "list" and selector == "/":
-            selector = None
-        elif command == "list" and os.path.isdir(selector):
-            operation = (
-                *operation,
-                "--label",
-                f"{_MANAGED_LABEL}=true",
-                "--label",
-                f"{_HOST_CWD_LABEL}={os.path.realpath(selector)}",
-            )
-            selector = None
-        else:
-            records, names = _resolve_selector(
-                run, prefix, runtime_environment, selector
-            )
-        if selector is not None and command == "list":
-            selected = [record for record in records if record.get("name") in names]
-            if "--format" in operation and "json" in operation:
-                sys.stdout.write(json.dumps(selected) + "\n")
-            elif "--quiet" in operation:
-                for name in names:
-                    sys.stdout.write(f"{name}\n")
-            else:
-                sys.stdout.write(
-                    _render_native_selected_list(
-                        run, prefix, runtime_environment, names
-                    )
-                )
-            return CommandOutcome(exit_code=0)
+        _records, names = _resolve_selector(
+            run, prefix, runtime_environment, selector
+        )
+        names = list(dict.fromkeys(names))
         if selector is not None and not names:
             raise _failure(f"No sandboxes match selector {selector!r}")
         if (
@@ -1199,11 +1206,11 @@ def execute_provider_command(
             command,
             operation,
             selected_names,
+            force=selector_force,
             run=run,
             executable=executable,
             environment=runtime_environment,
             hooks=lifecycle_hooks,
-            force=selector_force,
         )
     if lifecycle_hooks is not None and command == "exec":
         assert inspect_target is not None
@@ -1287,18 +1294,124 @@ def _execute_lifecycle_operation(
     operation: tuple[str, ...],
     names: tuple[str, ...],
     *,
+    force: bool,
+    run,
+    executable: str,
+    environment: Mapping[str, str],
+    hooks: MicrosandboxLifecycleHooks,
+) -> CommandOutcome:
+    if not names:
+        raise _failure(f"{command} requires at least one resolved sandbox")
+    if command != "rm":
+        return _execute_prepared_lifecycle_operation(
+            command,
+            operation,
+            names,
+            run=run,
+            executable=executable,
+            environment=environment,
+            hooks=hooks,
+            force=force,
+        )
+
+    admission_locks: list[object] = []
+    workload_locks: list[object] = []
+    ordered_names = tuple(sorted(names))
+    try:
+        for name in ordered_names:
+            admission_locks.append(hooks.acquire_removal_admission(name))
+        already_stopped: set[str] = set()
+        if force:
+            probes: list[object] = []
+            busy_names: list[str] = []
+            try:
+                for name in ordered_names:
+                    probe = hooks.try_acquire_workload_exclusive(name)
+                    if probe is None:
+                        busy_names.append(name)
+                    else:
+                        probes.append(probe)
+            finally:
+                for probe in reversed(probes):
+                    hooks.release_lock(probe)
+            for name in busy_names:
+                inspected = _inspect_lifecycle_target(
+                    run, executable, environment, name
+                )
+                if inspected.status == "Running":
+                    try:
+                        _run_provider_checked(
+                            run,
+                            (executable, "stop", name),
+                            environment,
+                            "stop active workload before forced removal",
+                        )
+                        already_stopped.add(name)
+                    except InfrastructureFailure as error:
+                        raise _provider_lifecycle_failure(command) from error
+                elif inspected.status != "Stopped":
+                    raise _failure(
+                        f"Microsandbox {name!r} is {inspected.status!r}, "
+                        "not removable"
+                    )
+            for name in ordered_names:
+                workload_locks.append(hooks.acquire_workload_exclusive(name))
+        else:
+            busy_names = []
+            for name in ordered_names:
+                workload = hooks.try_acquire_workload_exclusive(name)
+                if workload is None:
+                    busy_names.append(name)
+                else:
+                    workload_locks.append(workload)
+            if busy_names:
+                raise _failure(
+                    f"Sandbox '{busy_names[0]}' has an active LibreSBX workload; "
+                    "retry after it finishes or use --force to stop it and wait."
+                )
+        return _execute_prepared_lifecycle_operation(
+            command,
+            operation,
+            names,
+            run=run,
+            executable=executable,
+            environment=environment,
+            hooks=hooks,
+            force=force,
+            already_stopped=frozenset(already_stopped),
+            stop_unmanaged=force,
+        )
+    finally:
+        for workload in reversed(workload_locks):
+            hooks.release_lock(workload)
+        for admission in reversed(admission_locks):
+            hooks.release_lock(admission)
+
+
+def _execute_prepared_lifecycle_operation(
+    command: str,
+    operation: tuple[str, ...],
+    names: tuple[str, ...],
+    *,
     run,
     executable: str,
     environment: Mapping[str, str],
     hooks: MicrosandboxLifecycleHooks,
     force: bool,
+    already_stopped: frozenset[str] = frozenset(),
+    stop_unmanaged: bool = False,
 ) -> CommandOutcome:
-    if not names:
-        raise _failure(f"{command} requires at least one resolved sandbox")
+    inspected_targets: list[_InspectedSandbox] = []
+    managed_targets: set[str] = set()
     synchronized: list[tuple[_InspectedSandbox, object, object]] = []
     for name in names:
         inspected = _inspect_lifecycle_target(run, executable, environment, name)
+        inspected_targets.append(inspected)
         isolated = hooks.load_isolated(name, inspected.labels)
+        # The lifecycle hook validates managed labels even when a live target
+        # has no isolated generation to return.
+        if inspected.labels.get(_MANAGED_LABEL) == "true":
+            managed_targets.add(name)
         if isolated is None:
             continue
         try:
@@ -1332,17 +1445,20 @@ def _execute_lifecycle_operation(
         command_index = operation.index("stop")
         operation = (*operation[: command_index + 1], *remaining)
 
+    stopped_for_removal: list[str] = []
     if command == "rm":
-        running_isolated = [
+        stopped_for_removal = [
             inspected.name
-            for inspected, _isolated, _result in synchronized
+            for inspected in inspected_targets
             if inspected.status == "Running"
+            and inspected.name not in already_stopped
+            and (stop_unmanaged or inspected.name in managed_targets)
         ]
-        if running_isolated:
+        if stopped_for_removal:
             try:
                 _run_provider_checked(
                     run,
-                    (executable, "stop", *running_isolated),
+                    (executable, "stop", *stopped_for_removal),
                     environment,
                     "stop sandbox before removal",
                 )
@@ -1350,42 +1466,39 @@ def _execute_lifecycle_operation(
                 raise _provider_lifecycle_failure(command) from error
 
     def restore_running_after_failed_removal() -> None:
-        originally_running = [
-            inspected.name
-            for inspected, _isolated, _result in synchronized
-            if inspected.status == "Running"
-        ]
-        if originally_running:
+        if stopped_for_removal:
             _run_provider_checked(
                 run,
-                (executable, "start", "--quiet", *originally_running),
+                (executable, "start", "--quiet", *stopped_for_removal),
                 environment,
                 "restore running sandbox after failed removal",
             )
 
-    if synchronized:
-        try:
+    try:
+        if synchronized:
             completed = _run_provider_quiet(
                 run, (executable, *operation), environment
             )
-        except InfrastructureFailure as primary:
-            if command == "rm":
-                try:
-                    restore_running_after_failed_removal()
-                except InfrastructureFailure:
-                    pass
-            raise _provider_lifecycle_failure(command) from primary
-    else:
-        completed = _run_provider(
-            run, (executable, *operation), environment, f"{command} sandbox"
-        )
-    outcome = CommandOutcome.from_returncode(completed.returncode)
-    if synchronized and completed.returncode != 0:
+        else:
+            completed = _run_provider(
+                run, (executable, *operation), environment, f"{command} sandbox"
+            )
+    except InfrastructureFailure as primary:
         if command == "rm":
             try:
                 restore_running_after_failed_removal()
             except InfrastructureFailure:
                 pass
+            raise _provider_lifecycle_failure(command) from primary
+        raise
+    outcome = CommandOutcome.from_returncode(completed.returncode)
+    if completed.returncode != 0:
+        if command == "rm":
+            try:
+                restore_running_after_failed_removal()
+            except InfrastructureFailure:
+                pass
+    if synchronized and completed.returncode != 0:
         raise _provider_lifecycle_failure(command)
     if synchronized:
         if completed.stdout:
@@ -1407,49 +1520,69 @@ def _execute_lifecycle_exec(
     environment: Mapping[str, str],
     hooks: MicrosandboxLifecycleHooks,
 ) -> CommandOutcome:
-    inspected = _inspect_lifecycle_target(run, executable, environment, name)
-    isolated = hooks.load_isolated(name, inspected.labels)
-    status = inspected.status
-    if status == "Stopped":
-        _run_provider_checked(
-            run,
-            (executable, "start", "--quiet", name),
-            environment,
-            "start sandbox",
-        )
-    elif status != "Running":
-        raise _failure(f"Microsandbox {name!r} is {status!r}, not runnable")
-
-    completed = _run_provider(
-        run, (executable, *operation), environment, "run Microsandbox"
-    )
-    outcome = CommandOutcome.from_returncode(completed.returncode)
-    if isolated is None:
-        return outcome
-    current_isolated = isolated
+    workload = hooks.acquire_workload(name)
     try:
-        refreshed = _inspect_lifecycle_target(run, executable, environment, name)
-        current_isolated = hooks.load_isolated(name, refreshed.labels)
-        if current_isolated is None:
-            raise _failure("isolated Git labels disappeared after sandbox execution")
-        result = _synchronize_lifecycle_target(
-            refreshed,
-            current_isolated,
-            run=run,
-            executable=executable,
-            environment=environment,
-            hooks=hooks,
+        inspected = _inspect_lifecycle_target(run, executable, environment, name)
+        isolated = hooks.load_isolated(name, inspected.labels)
+        status = inspected.status
+        if status == "Stopped":
+            _run_provider_checked(
+                run,
+                (executable, "start", "--quiet", name),
+                environment,
+                "start sandbox",
+            )
+        elif status != "Running":
+            raise _failure(f"Microsandbox {name!r} is {status!r}, not runnable")
+
+        completed = _run_provider(
+            run, (executable, *operation), environment, "run Microsandbox"
         )
-    except InfrastructureFailure as error:
-        hooks.report_stale_snapshot(name, current_isolated)
-        if completed.returncode != 0:
+        outcome = CommandOutcome.from_returncode(completed.returncode)
+        try:
+            pending_removal = hooks.removal_is_pending(name)
+        except InfrastructureFailure:
+            pending_removal = False
+        if pending_removal:
             print(
-                f"Git synchronization also failed after workload failure: {error.message}",
+                f"Sandbox '{name}' workload ended while removal was pending; "
+                "LibreSBX will not remove it without a successful final Git "
+                "synchronization.",
                 file=sys.stderr,
             )
+        if isolated is None:
             return outcome
-        raise
-    return outcome
+        current_isolated = isolated
+        try:
+            refreshed = _inspect_lifecycle_target(
+                run, executable, environment, name
+            )
+            current_isolated = hooks.load_isolated(name, refreshed.labels)
+            if current_isolated is None:
+                raise _failure(
+                    "isolated Git labels disappeared after sandbox execution"
+                )
+            _synchronize_lifecycle_target(
+                refreshed,
+                current_isolated,
+                run=run,
+                executable=executable,
+                environment=environment,
+                hooks=hooks,
+            )
+        except InfrastructureFailure as error:
+            hooks.report_stale_snapshot(name, current_isolated)
+            if completed.returncode != 0:
+                print(
+                    f"Git synchronization also failed after workload failure: "
+                    f"{error.message}",
+                    file=sys.stderr,
+                )
+                return outcome
+            raise
+        return outcome
+    finally:
+        hooks.release_lock(workload)
 
 
 def _synchronize_lifecycle_target(
@@ -1599,6 +1732,259 @@ def _run_provider(run, argv, environment, operation):
         raise _failure(f"Could not {operation}: {error}") from error
 
 
+@dataclass(frozen=True)
+class _InventoryRecord:
+    provider: Mapping[str, object]
+    name: str
+    status: str
+    image: str
+    sessions: int | None
+    dirty: DirtyState
+
+
+def _execute_inventory_list(
+    *,
+    selector: str | None,
+    output: str,
+    run,
+    prefix: Sequence[str],
+    environment: Mapping[str, str],
+    hooks: MicrosandboxInventoryHooks | None,
+) -> CommandOutcome:
+    if output not in _LIST_OUTPUTS:
+        raise ValueError("invalid LibreSBX list output mode")
+    list_argv = [*prefix, "list", "--format", "json"]
+    name_fragment: str | None = None
+    if selector not in {None, "/"}:
+        if os.path.isdir(selector):
+            list_argv.extend(
+                (
+                    "--label",
+                    f"{_MANAGED_LABEL}=true",
+                    "--label",
+                    f"{_HOST_CWD_LABEL}={selector}",
+                )
+            )
+        else:
+            name_fragment = selector
+
+    listed = _run_provider_captured(
+        run,
+        tuple(list_argv),
+        environment,
+        "list sandboxes",
+    )
+    try:
+        document = json.loads(listed.stdout)
+    except (TypeError, json.JSONDecodeError) as error:
+        raise _failure("Microsandbox returned invalid list JSON") from error
+    if not isinstance(document, list) or any(
+        not isinstance(item, dict) for item in document
+    ):
+        raise _failure("Microsandbox list JSON is not an array of objects")
+
+    records = [
+        item
+        for item in document
+        if _valid_inventory_name(item.get("name"))
+        and (
+            name_fragment is None
+            or name_fragment in item["name"]
+        )
+    ]
+    if output == "quiet":
+        for item in records:
+            sys.stdout.write(f"{_sanitize_ascii(item['name'])}\n")
+        return CommandOutcome(exit_code=0)
+
+    inventory = tuple(
+        _enrich_inventory_record(
+            item,
+            run=run,
+            prefix=prefix,
+            environment=environment,
+            hooks=hooks,
+        )
+        for item in records
+    )
+    if output == "json":
+        encoded = []
+        for item in inventory:
+            provider = dict(item.provider)
+            provider["sessions"] = item.sessions
+            provider["dirty"] = item.dirty.value
+            encoded.append(provider)
+        sys.stdout.write(json.dumps(encoded) + "\n")
+    else:
+        sys.stdout.write(
+            _render_inventory_table(
+                inventory,
+                verbose=output == "verbose",
+                color=sys.stdout.isatty() and "NO_COLOR" not in environment,
+            )
+        )
+    return CommandOutcome(exit_code=0)
+
+
+def _valid_inventory_name(value: object) -> bool:
+    return isinstance(value, str) and bool(value)
+
+
+def _enrich_inventory_record(
+    provider: Mapping[str, object],
+    *,
+    run,
+    prefix: Sequence[str],
+    environment: Mapping[str, str],
+    hooks: MicrosandboxInventoryHooks | None,
+) -> _InventoryRecord:
+    name = provider["name"]
+    assert isinstance(name, str)
+    status_value = provider.get("status")
+    image_value = provider.get("image")
+    status = status_value if isinstance(status_value, str) else "unknown"
+    image = image_value if isinstance(image_value, str) else "?"
+    sessions: int | None = None
+    dirty = DirtyState.UNKNOWN
+    labels = (
+        _inventory_labels(run, prefix, environment, name)
+        if hooks is not None
+        else None
+    )
+    if hooks is not None:
+        try:
+            candidate = hooks.sessions(name)
+        except (InfrastructureFailure, OSError, ValueError):
+            candidate = None
+        if (
+            isinstance(candidate, int)
+            and not isinstance(candidate, bool)
+            and candidate >= 0
+        ):
+            sessions = candidate
+        if labels is not None:
+            try:
+                dirty_candidate = hooks.dirty(
+                    name,
+                    status_value if isinstance(status_value, str) else None,
+                    labels,
+                )
+            except (InfrastructureFailure, OSError, ValueError):
+                dirty_candidate = DirtyState.UNKNOWN
+            if isinstance(dirty_candidate, DirtyState):
+                dirty = dirty_candidate
+    return _InventoryRecord(provider, name, status, image, sessions, dirty)
+
+
+def _inventory_labels(
+    run,
+    prefix: Sequence[str],
+    environment: Mapping[str, str],
+    name: str,
+) -> Mapping[str, object] | None:
+    try:
+        inspected = _run_provider_captured(
+            run,
+            (*prefix, "inspect", "--format", "json", name),
+            environment,
+            "inspect sandbox for inventory",
+        )
+        document = json.loads(inspected.stdout)
+    except (InfrastructureFailure, TypeError, json.JSONDecodeError):
+        return None
+    if not isinstance(document, dict):
+        return None
+    active = _inspection_config(document)
+    if not isinstance(active, dict):
+        return None
+    if "labels" not in active:
+        return {}
+    labels = active["labels"]
+    return labels if isinstance(labels, dict) else None
+
+
+def _sanitize_ascii(value: str) -> str:
+    return "".join(
+        character if "\x20" <= character <= "\x7e" else "?"
+        for character in value
+    )
+
+
+def _truncate_ascii(value: str, width: int) -> str:
+    if len(value) <= width:
+        return value
+    if width <= 3:
+        return value[:width]
+    return f"{value[: width - 3]}..."
+
+
+def _render_inventory_table(
+    records: Sequence[_InventoryRecord],
+    *,
+    verbose: bool,
+    color: bool,
+) -> str:
+    headers = ["NAME", "STATUS", "SESSIONS", "DIRTY"]
+    if verbose:
+        headers.append("IMAGE")
+    dirty_values = {
+        DirtyState.YES: "yes",
+        DirtyState.NO: "no",
+        DirtyState.UNKNOWN: "?",
+        DirtyState.NOT_APPLICABLE: "-",
+    }
+    values = [
+        [
+            _sanitize_ascii(record.name),
+            _sanitize_ascii(record.status),
+            str(record.sessions) if record.sessions is not None else "?",
+            dirty_values[record.dirty],
+            *([_sanitize_ascii(record.image)] if verbose else []),
+        ]
+        for record in records
+    ]
+    widths = [
+        max(len(header), *(len(row[index]) for row in values))
+        for index, header in enumerate(headers)
+    ]
+    minimum_widths = [len(header) for header in headers]
+    minimum_widths[1] = max(minimum_widths[1], len("unknown"))
+    excess = sum(widths) + 2 * (len(widths) - 1) - 80
+    shrink_order = [4, 1, 0, 2, 3] if verbose else [1, 0, 2, 3]
+    for index in shrink_order:
+        if excess <= 0:
+            break
+        available = widths[index] - minimum_widths[index]
+        reduction = min(excess, available)
+        widths[index] -= reduction
+        excess -= reduction
+    assert excess <= 0
+
+    header_line = "  ".join(
+        header.ljust(width) if index < len(headers) - 1 else header
+        for index, (header, width) in enumerate(zip(headers, widths))
+    )
+    if color:
+        header_line = f"\x1b[36;1m{header_line}\x1b[0m"
+    lines = [header_line]
+    for row in values:
+        cells = [
+            _truncate_ascii(value, width)
+            for value, width in zip(row, widths)
+        ]
+        cells = [
+            value.ljust(width) if index < len(cells) - 1 else value
+            for index, (value, width) in enumerate(zip(cells, widths))
+        ]
+        if color:
+            if row[1] == "Running":
+                cells[1] = f"\x1b[32;1m{cells[1]}\x1b[0m"
+            elif row[1] == "Stopped":
+                cells[1] = f"\x1b[2m{cells[1]}\x1b[0m"
+        lines.append("  ".join(cells))
+    return "\n".join(lines) + "\n"
+
+
 def _resolve_selector(run, prefix, environment, selector):
     listed = _run_provider_captured(
         run,
@@ -1641,27 +2027,6 @@ def _resolve_selector(run, prefix, environment, selector):
         ):
             matches.append(item["name"])
     return records, matches
-
-
-def _render_native_selected_list(run, prefix, environment, names: Sequence[str]) -> str:
-    if not names:
-        return ""
-    render_environment = dict(environment)
-    if sys.stdout.isatty() and "NO_COLOR" not in render_environment:
-        render_environment["CLICOLOR_FORCE"] = "1"
-    rendered = _run_provider_captured(
-        run, (*prefix, "list"), render_environment, "render sandbox list"
-    ).stdout
-    lines = rendered.splitlines(keepends=True)
-    if not lines:
-        return ""
-    selected = set(names)
-    rows = [
-        line
-        for line in lines[1:]
-        if _ANSI_ESCAPE.sub("", line).split(maxsplit=1)[0] in selected
-    ]
-    return "".join((lines[0], *rows))
 
 
 def _run_provider_captured(run, argv, environment, operation):
@@ -1740,6 +2105,7 @@ class MicrosandboxSession:
         workspace_hooks: MicrosandboxWorkspaceHooks | None = None,
         fallback_plan: MicrosandboxPlan | None = None,
         fallback_workspace_hooks: MicrosandboxWorkspaceHooks | None = None,
+        lifecycle_hooks: MicrosandboxLifecycleHooks | None = None,
     ) -> None:
         if not os.path.isabs(executable):
             raise ValueError("Microsandbox executable must be an absolute path")
@@ -1761,9 +2127,15 @@ class MicrosandboxSession:
         self._workspace_hooks = workspace_hooks
         self._fallback_plan = fallback_plan
         self._fallback_workspace_hooks = fallback_workspace_hooks
+        self._lifecycle_hooks = lifecycle_hooks
+        self._workload_lease: object | None = None
         self.notices: tuple[str, ...] = ()
 
     def execute(self) -> CommandOutcome:
+        if self._workload_lease is None and self._lifecycle_hooks is not None:
+            self._workload_lease = self._lifecycle_hooks.acquire_workload(
+                self.plan.sandbox_name
+            )
         records = self._list()
         record = next(
             (item for item in records if item.get("name") == self.plan.sandbox_name),
@@ -1851,6 +2223,7 @@ class MicrosandboxSession:
                     self._workspace_hooks.creation_failed()
                 if self.plan.agent_payload is None or self._fallback_plan is None:
                     raise
+                self._release_workload_lease()
                 self.plan = self._fallback_plan
                 self._workspace_hooks = self._fallback_workspace_hooks
                 self._fallback_plan = None
@@ -2414,6 +2787,25 @@ class MicrosandboxSession:
 
     def close(self) -> None:
         """Persistent Microsandbox state intentionally outlives this invocation."""
+
+        self._release_workload_lease()
+
+    def removal_is_pending(self) -> bool:
+        """Return a diagnostic-only view of the current sandbox admission gate."""
+
+        if self._lifecycle_hooks is None or self._workload_lease is None:
+            return False
+        try:
+            return self._lifecycle_hooks.removal_is_pending(self.plan.sandbox_name)
+        except InfrastructureFailure:
+            return False
+
+    def _release_workload_lease(self) -> None:
+        if self._workload_lease is None or self._lifecycle_hooks is None:
+            return
+        workload = self._workload_lease
+        self._workload_lease = None
+        self._lifecycle_hooks.release_lock(workload)
 
     def stop(self) -> None:
         """Stop the persistent VM without removing its reusable state."""

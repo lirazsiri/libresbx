@@ -1,8 +1,10 @@
 """Git workspace policy and private-state contracts."""
 
 import errno
+import io
 import json
 import os
+import select
 import stat
 import subprocess
 import sys
@@ -13,9 +15,12 @@ from pathlib import Path
 
 import pytest
 
+import libresbx.git_return as git_return
 from libresbx.git_return import (
     GENERATION_LABEL,
     CWD_LABEL,
+    DirtyState,
+    DirectSyncResult,
     DirectSyncRef,
     HOST_CWD_LABEL,
     IDENTITY_LABEL,
@@ -33,8 +38,12 @@ from libresbx.git_return import (
     SyncLimits,
     SyncDependencies,
     WorkspaceMode,
+    acquire_removal_admission,
+    acquire_workload_exclusive,
+    acquire_workload_lease,
     allocate_remote_tracking_prefix,
     create_generation,
+    count_active_workloads,
     direct_sync_guest_heads,
     discover_remote_tracking_prefixes,
     discard_generation,
@@ -43,11 +52,16 @@ from libresbx.git_return import (
     initialize_state_layout,
     load_generation,
     load_runtime_generation,
+    load_sync_baseline_digest,
     plan_workspace,
     recover_stale_generation,
+    removal_is_pending,
     remote_ext_url,
     run_byte_proxy,
     source_repository_lock,
+    synchronize_generation,
+    probe_sandbox_dirty,
+    try_acquire_workload_exclusive,
     validate_guest_repository_copy,
 )
 
@@ -310,6 +324,12 @@ def test_direct_sync_uses_generated_proxy_and_exact_fetch_contract(
     assert result.removed == (
         DirectSyncRef(b"refs/remotes/sbx-a/old", old, None),
     )
+    assert result.fetched_digest == git_return._canonical_ref_digest(
+        {
+            b"refs/remotes/sbx-a/created": new,
+            b"refs/remotes/sbx-a/main": new,
+        }
+    )
     assert pruned == [
         (
             "/host/project",
@@ -357,6 +377,47 @@ def test_direct_sync_uses_generated_proxy_and_exact_fetch_contract(
         )
     ]
     assert capsys.readouterr() == ("", "")
+
+
+def test_direct_sync_digest_captures_post_fetch_mapping_before_prune_aba(
+    monkeypatch,
+):
+    import libresbx.git_return as git_return
+
+    prefix = RemoteTrackingPrefix("sbx")
+    before = {b"refs/remotes/sbx/main": "a" * 40}
+    fetched = {
+        b"refs/remotes/sbx/main": "b" * 40,
+        b"refs/remotes/sbx/topic": "c" * 40,
+    }
+    snapshots = iter((before, fetched, before, before))
+    monkeypatch.setattr(
+        git_return,
+        "_read_direct_sync_refs",
+        lambda *_args: next(snapshots),
+    )
+    monkeypatch.setattr(
+        git_return,
+        "_prune_host_equivalent_direct_sync_refs",
+        lambda *_args: None,
+    )
+    monkeypatch.setattr(
+        git_return,
+        "_prune_merged_direct_sync_refs",
+        lambda *_args: None,
+    )
+    result = direct_sync_guest_heads(
+        "/host/project",
+        prefix,
+        GuestGitTransport("/usr/bin/msb", "box", "/workspace"),
+        dependencies=SyncDependencies(
+            run=lambda argv, **_kwargs: subprocess.CompletedProcess(argv, 0, "", "")
+        ),
+    )
+
+    assert result.changed is False
+    assert result.fetched_digest == git_return._canonical_ref_digest(fetched)
+    assert result.fetched_digest != git_return._canonical_ref_digest(before)
 
 
 def test_direct_sync_rejects_unallocated_prefix_before_git_io(monkeypatch):
@@ -426,6 +487,481 @@ def test_source_lock_excludes_concurrent_critical_sections(tmp_path, monkeypatch
     assert not first.is_alive()
     assert not second.is_alive()
     assert second_entered.is_set()
+
+
+def test_sandbox_workload_leases_are_independent_shared_descriptors(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    first = acquire_workload_lease(layout, "box")
+    second = acquire_workload_lease(layout, "box")
+
+    try:
+        assert first.descriptor != second.descriptor
+        assert try_acquire_workload_exclusive(layout, "box") is None
+        first.release()
+        assert try_acquire_workload_exclusive(layout, "box") is None
+        second.release()
+        exclusive = try_acquire_workload_exclusive(layout, "box")
+        assert exclusive is not None
+        exclusive.release()
+    finally:
+        first.release()
+        second.release()
+
+
+def test_sandbox_workload_lease_is_released_after_holder_is_killed(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    child = subprocess.Popen(
+        (
+            sys.executable,
+            "-c",
+            (
+                "import signal, sys\n"
+                "from libresbx.git_return import StateLayout, acquire_workload_lease\n"
+                "lease = acquire_workload_lease(StateLayout(sys.argv[1]), 'box')\n"
+                "print('ready', flush=True)\n"
+                "signal.pause()\n"
+            ),
+            layout.root,
+        ),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert child.stdout is not None
+    try:
+        readable, _, _ = select.select((child.stdout,), (), (), 5)
+        assert readable, child.stderr.read() if child.stderr is not None else ""
+        assert child.stdout.readline().strip() == "ready"
+        assert try_acquire_workload_exclusive(layout, "box") is None
+
+        child.kill()
+        assert child.wait(timeout=5) < 0
+        exclusive = try_acquire_workload_exclusive(layout, "box")
+        assert exclusive is not None
+        exclusive.release()
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=5)
+
+
+def test_workload_inventory_counts_and_decrements_independent_child_leases(
+    tmp_path,
+):
+    layout = StateLayout(str(tmp_path / "state"))
+    children = []
+    script = (
+        "import signal, sys\n"
+        "from libresbx.git_return import StateLayout, acquire_workload_lease\n"
+        "lease = acquire_workload_lease(StateLayout(sys.argv[1]), 'box')\n"
+        "print('ready', flush=True)\n"
+        "signal.pause()\n"
+    )
+    try:
+        for _ in range(2):
+            child = subprocess.Popen(
+                (sys.executable, "-c", script, layout.root),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            children.append(child)
+            assert child.stdout is not None
+            readable, _, _ = select.select((child.stdout,), (), (), 5)
+            assert readable, child.stderr.read() if child.stderr is not None else ""
+            assert child.stdout.readline().strip() == "ready"
+
+        deadline = time.monotonic() + 5
+        while (
+            count_active_workloads(
+                layout, "box", proc_namespace_complete=lambda: True
+            )
+            != 2
+        ):
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+
+        children[0].kill()
+        assert children[0].wait(timeout=5) < 0
+        deadline = time.monotonic() + 5
+        while (
+            count_active_workloads(
+                layout, "box", proc_namespace_complete=lambda: True
+            )
+            != 1
+        ):
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+
+        children[1].kill()
+        assert children[1].wait(timeout=5) < 0
+        deadline = time.monotonic() + 5
+        while (
+            count_active_workloads(
+                layout, "box", proc_namespace_complete=lambda: True
+            )
+            != 0
+        ):
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=5)
+
+
+def test_workload_inventory_matches_full_device_and_inode_and_filters_modes(
+    tmp_path,
+):
+    layout = StateLayout(str(tmp_path / "state"))
+    lease = acquire_workload_lease(layout, "box")
+    proc_locks = tmp_path / "proc-locks"
+    try:
+        info = os.fstat(lease.descriptor)
+        major = os.major(info.st_dev)
+        minor = os.minor(info.st_dev)
+        inode = info.st_ino
+        identity = f"{major:02x}:{minor:02x}:{inode}"
+        same_inode_other_device = f"{major + 1:02x}:{minor:02x}:{inode}"
+        proc_locks.write_text(
+            "\n".join(
+                (
+                    f"1: FLOCK ADVISORY READ 101 {same_inode_other_device} 0 EOF",
+                    f"2: FLOCK ADVISORY WRITE 102 {identity} 0 EOF",
+                    f"3: -> FLOCK ADVISORY READ 103 {identity} 0 EOF",
+                    f"4: FLOCK ADVISORY READ 104 {identity} 0 EOF",
+                    f"5: FLOCK ADVISORY READ 105 {identity} 0 EOF",
+                    "6: FLOCK ADVISORY READ 106 00:01:999 0 EOF",
+                )
+            )
+            + "\n"
+        )
+
+        assert (
+            count_active_workloads(
+                layout,
+                "box",
+                proc_locks_path=str(proc_locks),
+                proc_namespace_complete=lambda: True,
+            )
+            == 2
+        )
+    finally:
+        lease.release()
+
+
+@pytest.mark.parametrize(
+    "document",
+    (
+        "{identity} malformed record\n",
+        "1: FLOCK ADVISORY READ 10 {identity} {identity} 0 EOF\n",
+    ),
+)
+def test_workload_inventory_is_unknown_for_malformed_or_ambiguous_exact_record(
+    tmp_path, document
+):
+    layout = StateLayout(str(tmp_path / "state"))
+    lease = acquire_workload_lease(layout, "box")
+    proc_locks = tmp_path / "proc-locks"
+    try:
+        info = os.fstat(lease.descriptor)
+        identity = (
+            f"{os.major(info.st_dev):02x}:"
+            f"{os.minor(info.st_dev):02x}:{info.st_ino}"
+        )
+        proc_locks.write_text(document.format(identity=identity))
+        assert (
+            count_active_workloads(
+                layout,
+                "box",
+                proc_locks_path=str(proc_locks),
+                proc_namespace_complete=lambda: True,
+            )
+            is None
+        )
+    finally:
+        lease.release()
+
+
+def test_workload_inventory_is_unknown_when_unavailable_or_incomplete(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    lease = acquire_workload_lease(layout, "box")
+    proc_locks = tmp_path / "proc-locks"
+    try:
+        assert (
+            count_active_workloads(
+                layout,
+                "box",
+                proc_locks_path=str(tmp_path / "missing"),
+                proc_namespace_complete=lambda: True,
+            )
+            is None
+        )
+        proc_locks.write_bytes(b"1: FLOCK ADVISORY READ 10 00:01:999 0 EOF")
+        assert (
+            count_active_workloads(
+                layout,
+                "box",
+                proc_locks_path=str(proc_locks),
+                proc_namespace_complete=lambda: True,
+            )
+            is None
+        )
+        proc_locks.write_bytes(b"x" * 33)
+        assert (
+            count_active_workloads(
+                layout,
+                "box",
+                proc_locks_path=str(proc_locks),
+                proc_locks_bytes=32,
+                proc_namespace_complete=lambda: True,
+            )
+            is None
+        )
+    finally:
+        lease.release()
+
+
+class _ShortReader(io.BytesIO):
+    def __init__(self, chunks):
+        super().__init__()
+        self._chunks = iter(chunks)
+
+    def read(self, size=-1):
+        try:
+            return next(self._chunks)
+        except StopIteration:
+            return b""
+
+
+def test_bounded_proc_reader_continues_after_arbitrary_short_chunks():
+    reader = _ShortReader(
+        (
+            b"\n",
+            b"1: FLOCK ADVISORY READ 10 00:01:999 ",
+            b"0 EOF\n",
+        )
+    )
+
+    assert git_return._read_bounded_stream(reader, 128) == (
+        b"\n1: FLOCK ADVISORY READ 10 00:01:999 0 EOF\n"
+    )
+
+
+def _write_proc_status(path, *, pid, namespace_pids):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(
+        b"Name:\ttest\n"
+        + f"Pid:\t{pid}\n".encode()
+        + b"NSpid:\t"
+        + b"\t".join(str(value).encode() for value in namespace_pids)
+        + b"\n"
+    )
+
+
+def _write_proc_pid_namespaces(proc_root, *, self_inode, init_inode):
+    for relative, inode in (
+        ("self/ns/pid", self_inode),
+        ("1/ns/pid", init_inode),
+    ):
+        path = proc_root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.symlink_to(f"pid:[{inode}]")
+
+
+def test_proc_locks_namespace_check_proves_complete_root_view(tmp_path):
+    proc_root = tmp_path / "proc"
+    _write_proc_pid_namespaces(
+        proc_root, self_inode=4026531836, init_inode=4026531836
+    )
+    _write_proc_status(proc_root / "self/status", pid=42, namespace_pids=(42,))
+    _write_proc_status(proc_root / "1/status", pid=1, namespace_pids=(1,))
+
+    assert git_return._proc_locks_namespace_is_complete(
+        str(proc_root), current_pid=42
+    )
+
+
+def test_proc_locks_namespace_check_rejects_nested_namespace_inode(tmp_path):
+    proc_root = tmp_path / "proc"
+    _write_proc_pid_namespaces(
+        proc_root, self_inode=4026532444, init_inode=4026532444
+    )
+    _write_proc_status(proc_root / "self/status", pid=42, namespace_pids=(42,))
+    _write_proc_status(proc_root / "1/status", pid=1, namespace_pids=(1,))
+
+    assert (
+        git_return._proc_locks_namespace_is_complete(
+            str(proc_root), current_pid=42
+        )
+        is False
+    )
+
+
+def test_proc_locks_namespace_check_rejects_identity_mismatch(tmp_path):
+    proc_root = tmp_path / "proc"
+    _write_proc_pid_namespaces(
+        proc_root, self_inode=4026531836, init_inode=4026532444
+    )
+    _write_proc_status(proc_root / "self/status", pid=42, namespace_pids=(42,))
+    _write_proc_status(proc_root / "1/status", pid=1, namespace_pids=(1,))
+
+    assert (
+        git_return._proc_locks_namespace_is_complete(
+            str(proc_root), current_pid=42
+        )
+        is False
+    )
+
+
+def test_proc_locks_namespace_check_rejects_incomplete_view(tmp_path):
+    proc_root = tmp_path / "proc"
+    _write_proc_pid_namespaces(
+        proc_root, self_inode=4026531836, init_inode=4026531836
+    )
+    _write_proc_status(
+        proc_root / "self/status", pid=42, namespace_pids=(1042, 42)
+    )
+    _write_proc_status(proc_root / "1/status", pid=1, namespace_pids=(1,))
+
+    assert (
+        git_return._proc_locks_namespace_is_complete(
+            str(proc_root), current_pid=42
+        )
+        is False
+    )
+
+
+@pytest.mark.parametrize("failure", ("unreadable", "malformed"))
+def test_proc_locks_namespace_check_is_unknown_for_ambiguous_evidence(
+    tmp_path, failure
+):
+    proc_root = tmp_path / "proc"
+    _write_proc_pid_namespaces(
+        proc_root, self_inode=4026531836, init_inode=4026531836
+    )
+    if failure == "malformed":
+        _write_proc_status(proc_root / "self/status", pid=42, namespace_pids=(42,))
+        path = proc_root / "1/status"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"Pid:\t1\nNSpid:\tnot-a-pid\n")
+
+    assert (
+        git_return._proc_locks_namespace_is_complete(
+            str(proc_root), current_pid=42
+        )
+        is None
+    )
+
+
+def test_proc_locks_namespace_check_is_unknown_when_readlink_unavailable(tmp_path):
+    proc_root = tmp_path / "proc"
+    _write_proc_status(proc_root / "self/status", pid=42, namespace_pids=(42,))
+    _write_proc_status(proc_root / "1/status", pid=1, namespace_pids=(1,))
+
+    assert (
+        git_return._proc_locks_namespace_is_complete(
+            str(proc_root), current_pid=42
+        )
+        is None
+    )
+
+
+def test_partial_workload_inventory_is_unknown_without_complete_namespace(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    lease = acquire_workload_lease(layout, "box")
+    omitted_lease = acquire_workload_lease(layout, "box")
+    proc_locks = tmp_path / "proc-locks"
+    try:
+        info = os.fstat(lease.descriptor)
+        identity = (
+            f"{os.major(info.st_dev):02x}:"
+            f"{os.minor(info.st_dev):02x}:{info.st_ino}"
+        )
+        proc_locks.write_text(
+            f"1: FLOCK ADVISORY READ 10 {identity} 0 EOF\n"
+        )
+
+        assert (
+            count_active_workloads(
+                layout, "box", proc_locks_path=str(proc_locks)
+            )
+            is None
+        )
+        assert (
+            count_active_workloads(
+                layout,
+                "box",
+                proc_locks_path=str(proc_locks),
+                proc_namespace_complete=lambda: False,
+            )
+            is None
+        )
+    finally:
+        omitted_lease.release()
+        lease.release()
+
+
+def test_workload_inventory_zero_cross_checks_real_held_lock(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    lease = acquire_workload_lease(layout, "box")
+    proc_locks = tmp_path / "proc-locks"
+    proc_locks.write_bytes(b"")
+    try:
+        assert (
+            count_active_workloads(
+                layout,
+                "box",
+                proc_locks_path=str(proc_locks),
+                proc_namespace_complete=lambda: True,
+            )
+            is None
+        )
+    finally:
+        lease.release()
+
+
+def test_sandbox_admission_gate_blocks_new_workload_before_lease(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    admission = acquire_removal_admission(layout, "box")
+    acquired = threading.Event()
+    release = threading.Event()
+
+    def enter_workload():
+        lease = acquire_workload_lease(layout, "box")
+        acquired.set()
+        release.wait(timeout=5)
+        lease.release()
+
+    thread = threading.Thread(target=enter_workload)
+    thread.start()
+    try:
+        assert removal_is_pending(layout, "box")
+        assert not acquired.wait(timeout=0.1)
+        admission.release()
+        assert acquired.wait(timeout=5)
+        assert not removal_is_pending(layout, "box")
+    finally:
+        admission.release()
+        release.set()
+        thread.join(timeout=5)
+    assert not thread.is_alive()
+
+
+def test_sandbox_lock_names_and_files_are_validated(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    with pytest.raises(GitWorkspaceError, match="name is unsafe"):
+        acquire_workload_lease(layout, "../escape")
+
+    lease = acquire_workload_lease(layout, "box")
+    workload_path = Path(lease.path)
+    lease.release()
+    workload_path.unlink()
+    workload_path.symlink_to(tmp_path / "elsewhere")
+
+    with pytest.raises(OSError):
+        acquire_workload_exclusive(layout, "box")
 
 
 @pytest.mark.parametrize(
@@ -1291,6 +1827,387 @@ def test_stale_generation_recovery_requires_absent_runtime_labels(tmp_path):
     assert not Path(state.directory).exists()
     assert Path(state.directory).parent == Path(layout.sandboxes)
     assert Path(layout.sandboxes).is_dir()
+
+
+def test_successful_generation_sync_publishes_versioned_baseline_after_pruning(
+    tmp_path, monkeypatch
+):
+    import libresbx.git_return as git_return
+
+    root = _repository(tmp_path)
+    policy = plan_workspace(str(root))
+    layout = StateLayout(str(tmp_path / "state"))
+    state = create_generation(
+        layout,
+        sandbox_name="box",
+        identity="a" * 64,
+        policy=policy,
+        created_at="2026-07-26T00:00:00Z",
+    )
+    manifest_before = Path(state.manifest_path).read_bytes()
+    fetched = {b"refs/remotes/sbx/topic": "b" * 40}
+    result = DirectSyncResult(
+        state.manifest.remote_tracking_prefix,
+        (),
+        (),
+        git_return._canonical_ref_digest(fetched),
+    )
+    events = []
+
+    def synced(*_args, **_kwargs):
+        events.append(("sync", Path(state.sync_state_path).exists()))
+        return result
+
+    real_atomic_json = git_return._atomic_json
+
+    def published(path, document):
+        events.append(("publish", Path(state.sync_state_path).exists()))
+        real_atomic_json(path, document)
+
+    monkeypatch.setattr(git_return, "direct_sync_guest_heads", synced)
+    monkeypatch.setattr(git_return, "_atomic_json", published)
+
+    actual = synchronize_generation(
+        state,
+        GuestGitTransport("/usr/bin/msb", "box", state.manifest.guest_root),
+    )
+
+    assert actual == result
+    assert events == [("sync", False), ("publish", False)]
+    assert json.loads(Path(state.sync_state_path).read_text()) == {
+        "schema_version": 1,
+        "fetched_digest": result.fetched_digest,
+    }
+    assert load_sync_baseline_digest(state) == result.fetched_digest
+    assert Path(state.manifest_path).read_bytes() == manifest_before
+
+
+def test_failed_generation_sync_withholds_prior_baseline(tmp_path, monkeypatch):
+    import libresbx.git_return as git_return
+
+    root = _repository(tmp_path)
+    policy = plan_workspace(str(root))
+    layout = StateLayout(str(tmp_path / "state"))
+    state = create_generation(
+        layout,
+        sandbox_name="box",
+        identity="b" * 64,
+        policy=policy,
+        created_at="2026-07-26T00:00:00Z",
+    )
+    Path(state.sync_state_path).write_text(
+        json.dumps({"schema_version": 1, "fetched_digest": "c" * 64})
+    )
+    Path(state.sync_state_path).chmod(0o600)
+
+    def fail(*_args, **_kwargs):
+        assert not Path(state.sync_state_path).exists()
+        raise GitSyncFailure("transport")
+
+    monkeypatch.setattr(git_return, "direct_sync_guest_heads", fail)
+
+    with pytest.raises(GitSyncFailure, match="transport"):
+        synchronize_generation(
+            state,
+            GuestGitTransport("/usr/bin/msb", "box", state.manifest.guest_root),
+        )
+
+    assert not Path(state.sync_state_path).exists()
+    assert load_sync_baseline_digest(state) is None
+
+
+def test_sync_baseline_persistence_failure_keeps_ref_result_and_unknown_state(
+    tmp_path, monkeypatch
+):
+    import libresbx.git_return as git_return
+
+    root = _repository(tmp_path)
+    policy = plan_workspace(str(root))
+    layout = StateLayout(str(tmp_path / "state"))
+    state = create_generation(
+        layout,
+        sandbox_name="box",
+        identity="c" * 64,
+        policy=policy,
+        created_at="2026-07-26T00:00:00Z",
+    )
+    Path(state.sync_state_path).write_text(
+        json.dumps({"schema_version": 1, "fetched_digest": "d" * 64})
+    )
+    Path(state.sync_state_path).chmod(0o600)
+    result = DirectSyncResult(
+        state.manifest.remote_tracking_prefix,
+        (
+            DirectSyncRef(
+                b"refs/remotes/sbx/topic",
+                None,
+                "e" * 40,
+            ),
+        ),
+        (),
+        "f" * 64,
+    )
+
+    def synced(*_args, **_kwargs):
+        assert not Path(state.sync_state_path).exists()
+        return result
+
+    monkeypatch.setattr(git_return, "direct_sync_guest_heads", synced)
+    monkeypatch.setattr(
+        git_return,
+        "_atomic_json",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("disk failed")),
+    )
+
+    actual = synchronize_generation(
+        state,
+        GuestGitTransport("/usr/bin/msb", "box", state.manifest.guest_root),
+    )
+
+    assert actual is result
+    assert actual.updated
+    assert not Path(state.sync_state_path).exists()
+    assert load_sync_baseline_digest(state) is None
+
+
+@pytest.mark.parametrize(
+    ("branches", "worktree", "expected"),
+    (
+        (DirtyState.YES, DirtyState.YES, DirtyState.YES),
+        (DirtyState.YES, DirtyState.NO, DirtyState.YES),
+        (DirtyState.YES, DirtyState.UNKNOWN, DirtyState.YES),
+        (DirtyState.NO, DirtyState.YES, DirtyState.YES),
+        (DirtyState.UNKNOWN, DirtyState.YES, DirtyState.YES),
+        (DirtyState.NO, DirtyState.NO, DirtyState.NO),
+        (DirtyState.NO, DirtyState.UNKNOWN, DirtyState.UNKNOWN),
+        (DirtyState.UNKNOWN, DirtyState.NO, DirtyState.UNKNOWN),
+        (DirtyState.UNKNOWN, DirtyState.UNKNOWN, DirtyState.UNKNOWN),
+    ),
+)
+def test_dirty_evidence_truth_table(branches, worktree, expected):
+    import libresbx.git_return as git_return
+
+    assert git_return._combine_dirty_states(branches, worktree) is expected
+
+
+@pytest.mark.parametrize("change", ("staged", "unstaged", "untracked"))
+def test_live_git_dirty_detects_staged_unstaged_and_untracked_changes(
+    tmp_path, change
+):
+    root = _repository(tmp_path)
+    if change == "staged":
+        (root / "tracked").write_text("staged\n")
+        _git(root, "add", "tracked")
+    elif change == "unstaged":
+        (root / "tracked").write_text("unstaged\n")
+    else:
+        (root / "untracked").write_text("untracked\n")
+
+    assert probe_sandbox_dirty(
+        StateLayout(str(tmp_path / "state")),
+        sandbox_name="box",
+        status="Stopped",
+        labels={
+            MANAGED_LABEL: "true",
+            WORKSPACE_MODE_LABEL: WorkspaceMode.LIVE_GIT.value,
+            HOST_CWD_LABEL: str(root),
+        },
+        msb_executable="/usr/bin/msb",
+        environment={},
+    ) is DirtyState.YES
+
+
+def test_live_git_clean_and_failure_are_no_and_unknown_with_optional_locks(
+    tmp_path,
+):
+    root = _repository(tmp_path)
+    calls = []
+
+    def bounded(argv, environment, **kwargs):
+        calls.append((tuple(argv), environment, kwargs))
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    labels = {
+        MANAGED_LABEL: "true",
+        WORKSPACE_MODE_LABEL: WorkspaceMode.LIVE_GIT.value,
+        HOST_CWD_LABEL: str(root),
+    }
+    assert probe_sandbox_dirty(
+        StateLayout(str(tmp_path / "state")),
+        sandbox_name="box",
+        status="Running",
+        labels=labels,
+        msb_executable="/usr/bin/msb",
+        environment={},
+        run_bounded=bounded,
+    ) is DirtyState.NO
+    assert calls[0][1]["GIT_OPTIONAL_LOCKS"] == "0"
+    assert calls[0][0][:3] == ("git", "-C", str(root))
+
+    def failed(argv, _environment, **_kwargs):
+        return subprocess.CompletedProcess(argv, 128, b"", b"not a repository")
+
+    assert probe_sandbox_dirty(
+        StateLayout(str(tmp_path / "state")),
+        sandbox_name="box",
+        status="Running",
+        labels=labels,
+        msb_executable="/usr/bin/msb",
+        environment={},
+        run_bounded=failed,
+    ) is DirtyState.UNKNOWN
+
+
+def _isolated_inventory_fixture(tmp_path):
+    import libresbx.git_return as git_return
+
+    root = _repository(tmp_path)
+    policy = plan_workspace(str(root))
+    layout = StateLayout(str(tmp_path / "state"))
+    state = create_generation(
+        layout,
+        sandbox_name="box",
+        identity="9" * 64,
+        policy=policy,
+        created_at="2026-07-26T00:00:00Z",
+    )
+    oid = _git(root, "rev-parse", "HEAD")
+    fetched = {
+        os.fsencode(f"{state.manifest.remote_tracking_prefix.namespace}/main"): oid
+    }
+    digest = git_return._canonical_ref_digest(fetched)
+    Path(state.sync_state_path).write_text(
+        json.dumps({"schema_version": 1, "fetched_digest": digest}) + "\n"
+    )
+    Path(state.sync_state_path).chmod(0o600)
+    labels = {
+        MANAGED_LABEL: "true",
+        WORKSPACE_MODE_LABEL: WorkspaceMode.ISOLATED_GIT.value,
+        IDENTITY_LABEL: state.manifest.identity,
+        GENERATION_LABEL: state.manifest.generation,
+        CWD_LABEL: state.manifest.guest_root,
+        HOST_CWD_LABEL: state.manifest.source_root,
+    }
+    return layout, state, labels, oid
+
+
+def test_stopped_isolated_dirty_is_unknown_without_start_or_exec(tmp_path):
+    layout, _state, labels, _oid = _isolated_inventory_fixture(tmp_path)
+
+    assert probe_sandbox_dirty(
+        layout,
+        sandbox_name="box",
+        status="Stopped",
+        labels=labels,
+        msb_executable="/usr/bin/msb",
+        environment={},
+        run_bounded=lambda *_args, **_kwargs: pytest.fail(
+            "stopped inventory must not execute or start the guest"
+        ),
+    ) is DirtyState.UNKNOWN
+
+
+@pytest.mark.parametrize(
+    ("branch_output", "status_output", "expected"),
+    (
+        ("matching", b"", DirtyState.NO),
+        ("drift", b"malformed", DirtyState.YES),
+        ("malformed", b"M  tracked\0", DirtyState.YES),
+        ("malformed", b"", DirtyState.UNKNOWN),
+        ("matching", b"malformed", DirtyState.UNKNOWN),
+    ),
+)
+def test_running_isolated_dirty_combines_strict_branch_and_worktree_evidence(
+    tmp_path, branch_output, status_output, expected
+):
+    layout, state, labels, oid = _isolated_inventory_fixture(tmp_path)
+    calls = []
+
+    def bounded(argv, environment, **kwargs):
+        calls.append((tuple(argv), environment, kwargs))
+        if "for-each-ref" in argv:
+            if branch_output == "matching":
+                stdout = f"{oid}\0refs/heads/main\n".encode()
+            elif branch_output == "drift":
+                stdout = f"{'a' * 40}\0refs/heads/main\n".encode()
+            else:
+                stdout = b"a" * 40 + b"\0refs/heads/../bad\n"
+        else:
+            assert "status" in argv
+            stdout = status_output
+        return subprocess.CompletedProcess(argv, 0, stdout, b"")
+
+    assert probe_sandbox_dirty(
+        layout,
+        sandbox_name="box",
+        status="Running",
+        labels=labels,
+        msb_executable="/usr/bin/msb",
+        environment={"HOME": str(tmp_path), "MSB_HOME": "/runtime"},
+        run_bounded=bounded,
+    ) is expected
+    assert len(calls) == 2
+    for argv, environment, kwargs in calls:
+        assert argv[:7] == (
+            "/usr/bin/msb",
+            "exec",
+            "--no-tty",
+            "--quiet",
+            "--timeout",
+            "5s",
+            "--env",
+        )
+        assert argv[-1] in {"refs/heads", "--ignore-submodules=none"}
+        assert environment["GIT_OPTIONAL_LOCKS"] == "0"
+        assert environment["MSB_HOME"] == "/runtime"
+        assert kwargs["limits"].wall_seconds == 10.0
+        assert kwargs["limits"].child_cpu_seconds == 5
+        assert kwargs["stdout_limit"] == 1024 * 1024
+
+
+def test_running_guest_probe_rejects_oversized_untrusted_output(tmp_path):
+    layout, _state, labels, _oid = _isolated_inventory_fixture(tmp_path)
+
+    def bounded(argv, _environment, **kwargs):
+        stdout = (
+            b"x" * (kwargs["stdout_limit"] + 1)
+            if "for-each-ref" in argv
+            else b""
+        )
+        return subprocess.CompletedProcess(argv, 0, stdout, b"")
+
+    assert probe_sandbox_dirty(
+        layout,
+        sandbox_name="box",
+        status="Running",
+        labels=labels,
+        msb_executable="/usr/bin/msb",
+        environment={},
+        run_bounded=bounded,
+    ) is DirtyState.UNKNOWN
+
+
+def test_non_git_and_unmanaged_dirty_evidence_is_not_applicable(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    assert probe_sandbox_dirty(
+        layout,
+        sandbox_name="box",
+        status="Running",
+        labels={
+            MANAGED_LABEL: "true",
+            WORKSPACE_MODE_LABEL: WorkspaceMode.LIVE_NON_GIT.value,
+        },
+        msb_executable="/usr/bin/msb",
+        environment={},
+    ) is DirtyState.NOT_APPLICABLE
+    assert probe_sandbox_dirty(
+        layout,
+        sandbox_name="foreign",
+        status="Running",
+        labels={},
+        msb_executable="/usr/bin/msb",
+        environment={},
+    ) is DirtyState.NOT_APPLICABLE
 
 
 @pytest.mark.parametrize("operation", ["load", "recover", "discard"])

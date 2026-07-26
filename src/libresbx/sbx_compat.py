@@ -11,6 +11,7 @@ import os
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from enum import Enum
 
 
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
@@ -82,6 +83,15 @@ class CompatibilityError(ValueError):
     """An argv shape rejected locally before provider activity."""
 
 
+class ListOutput(str, Enum):
+    """LibreSBX-owned list presentation modes."""
+
+    TABLE = "table"
+    VERBOSE = "verbose"
+    JSON = "json"
+    QUIET = "quiet"
+
+
 @dataclass(frozen=True)
 class ManagedRequest:
     argv: tuple[str, ...]
@@ -94,6 +104,7 @@ class ProviderRequest:
     inspect_target: str | None = None
     selector: str | None = None
     selector_force: bool = False
+    list_output: ListOutput | None = None
 
 
 @dataclass(frozen=True)
@@ -141,8 +152,11 @@ List sandboxes launched from the current directory by default. SELECTOR may be
 an existing directory or a sandbox name fragment; use / to list all sandboxes.
 
 Options:
-  --json          Print JSON
-  -q, --quiet     Print names only
+  --json          Print enriched JSON
+  -q, --quiet     Print sanitized names only
+  -v, --verbose   Add the IMAGE column
+
+--json, --quiet, and --verbose are mutually exclusive.
 """,
     "exec": """Usage: sbx exec [OPTIONS] SELECTOR [--] COMMAND [ARG...]
 
@@ -172,12 +186,14 @@ sandbox name fragment; use / to select all sandboxes.
 Synchronize managed isolated Git branches, then remove sandboxes selected by
 name or launch directory. Returned host remote-tracking refs remain available.
 Removal refuses isolated Git worktrees with staged, unstaged, or untracked
-changes. An ambiguous selector or intentional dirty-worktree removal requires
---force.
+changes and refuses an active LibreSBX workload. An ambiguous selector or
+intentional dirty-worktree removal requires --force; force also stops active
+workloads and waits for their final cleanup.
 
 Options:
   -f, --force     Allow removal when SELECTOR matches more than one sandbox or
-                  discard uncommitted guest changes
+                  discard uncommitted guest changes; stop and wait for active
+                  workloads
 """,
     "cp": """Usage: sbx cp LOCAL NAME:/absolute/path
        sbx cp NAME:/absolute/path LOCAL
@@ -289,6 +305,7 @@ def classify(
         inspect_target=request.inspect_target,
         selector=request.selector,
         selector_force=request.selector_force,
+        list_output=request.list_output,
     )
 
 
@@ -398,28 +415,42 @@ def _is_workspace_candidate(token: str) -> bool:
 
 
 def _parse_ls(operands: tuple[str, ...]) -> ProviderRequest:
-    translated: list[str] = ["list"]
+    output = ListOutput.TABLE
     seen: set[str] = set()
     selector: str | None = None
     for token in operands:
-        canonical = "quiet" if token in {"-q", "--quiet"} else token
-        if canonical in seen:
-            raise CompatibilityError(f"ls option specified more than once: {token}")
-        seen.add(canonical)
         if token == "--json":
-            translated.extend(("--format", "json"))
+            canonical = "json"
+            selected = ListOutput.JSON
         elif token in {"-q", "--quiet"}:
-            translated.append("--quiet")
+            canonical = "quiet"
+            selected = ListOutput.QUIET
+        elif token in {"-v", "--verbose"}:
+            canonical = "verbose"
+            selected = ListOutput.VERBOSE
         elif not token.startswith("-") and selector is None:
             if not token:
                 raise CompatibilityError("ls SELECTOR must not be empty")
             selector = token
+            continue
         else:
             raise _unsupported_option(
-                "ls", token, "sbx ls [--json] [-q|--quiet] [SELECTOR]"
+                "ls",
+                token,
+                "sbx ls [--json|-q|--quiet|-v|--verbose] [SELECTOR]",
             )
+        if canonical in seen:
+            raise CompatibilityError(f"ls option specified more than once: {token}")
+        seen.add(canonical)
+        if output is not ListOutput.TABLE:
+            raise CompatibilityError(
+                "ls --json, --quiet, and --verbose are mutually exclusive"
+            )
+        output = selected
     return ProviderRequest(
-        tuple(translated), selector=selector if selector is not None else "."
+        ("list",),
+        selector=selector if selector is not None else ".",
+        list_output=output,
     )
 
 
