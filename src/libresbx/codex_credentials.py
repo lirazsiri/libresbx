@@ -10,7 +10,6 @@ import math
 import os
 import selectors
 import subprocess
-import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -29,10 +28,6 @@ _LOCK_POLL_SECONDS = 0.05
 
 class CodexCredentialFailure(RuntimeError):
     """A redacted failure at the trusted host credential boundary."""
-
-
-def _wait(stopped: threading.Event, timeout: float) -> bool:
-    return stopped.wait(timeout)
 
 
 class CodexAppServerProcess(Protocol):
@@ -259,7 +254,7 @@ def _refresh_with_codex_app_server(
 
 @dataclass(frozen=True)
 class CodexCredentialDependencies:
-    """Injected clock, process, wait, and lock-poll seams for one invocation."""
+    """Injected clock, process, and lock-poll seams for one preflight."""
 
     refresh: Callable[[Mapping[str, str]], None] | None = None
     app_server: Callable[
@@ -268,7 +263,6 @@ class CodexCredentialDependencies:
     wall_clock: Callable[[], float] = time.time
     monotonic: Callable[[], float] = time.monotonic
     sleep: Callable[[float], None] = time.sleep
-    wait: Callable[[threading.Event, float], bool] = _wait
 
 
 @dataclass(frozen=True)
@@ -288,10 +282,9 @@ class CodexOAuthReconciliation:
 
     credentials: CodexOAuthCredentials = field(repr=False)
     refreshed: bool
-    changed: bool
 
 
-class CodexOAuthSupervisor:
+class CodexOAuthPreflight:
     """Invocation-scoped refresh coordinator for one selected host auth state."""
 
     def __init__(
@@ -327,7 +320,7 @@ class CodexOAuthSupervisor:
             self._acquire_lock(descriptor)
             before = self._load_selected()
             if not self.needs_refresh(before):
-                return CodexOAuthReconciliation(before, False, False)
+                return CodexOAuthReconciliation(before, False)
             try:
                 if self._dependencies.refresh is None:
                     _refresh_with_codex_app_server(
@@ -348,11 +341,7 @@ class CodexOAuthSupervisor:
                 raise CodexCredentialFailure(
                     "host Codex did not produce a usable ChatGPT access token"
                 )
-            return CodexOAuthReconciliation(
-                after,
-                True,
-                after.access_token != before.access_token,
-            )
+            return CodexOAuthReconciliation(after, True)
         finally:
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_UN)
@@ -363,33 +352,10 @@ class CodexOAuthSupervisor:
         """Whether the trusted expiry is inside the configured refresh window."""
 
         expires_at = credentials.expires_at
-        return (
-            expires_at is not None
-            and expires_at
-            <= self._dependencies.wall_clock() + self._refresh_lead_seconds
+        assert expires_at is not None
+        return expires_at <= (
+            self._dependencies.wall_clock() + self._refresh_lead_seconds
         )
-
-    def seconds_until_refresh(
-        self, credentials: CodexOAuthCredentials
-    ) -> float | None:
-        """Return a deterministic wait duration for the invocation monitor."""
-
-        if credentials.expires_at is None:
-            return None
-        return max(
-            0.0,
-            credentials.expires_at
-            - self._dependencies.wall_clock()
-            - self._refresh_lead_seconds,
-        )
-
-    def wait(
-        self, stopped: threading.Event, credentials: CodexOAuthCredentials
-    ) -> bool:
-        """Wait until refresh is due; true means invocation shutdown won."""
-
-        delay = self.seconds_until_refresh(credentials)
-        return True if delay is None else self._dependencies.wait(stopped, delay)
 
     def _open_lock(self) -> int:
         try:
@@ -425,19 +391,29 @@ class CodexOAuthSupervisor:
 
     def _load_selected(self) -> CodexOAuthCredentials:
         try:
-            credentials = load_codex_oauth_credentials(self._auth_path)
+            credentials = load_codex_oauth_credentials(
+                self._auth_path, inspect_expiry=True
+            )
         except (OSError, ValueError) as error:
             raise CodexCredentialFailure(
-                "host Codex authentication could not be reconciled"
+                "host Codex authentication could not be reconciled; sign in "
+                "with host Codex again or update host Codex"
             ) from error
         if credentials.account_id != self._selected_account_id:
             raise CodexCredentialFailure(
                 "host Codex ChatGPT account changed during this invocation"
             )
+        if credentials.expires_at is None:
+            raise CodexCredentialFailure(
+                "host Codex access-token expiry is unavailable; sign in with "
+                "host Codex again or update host Codex"
+            )
         return credentials
 
 
-def load_codex_oauth_credentials(path: str) -> CodexOAuthCredentials:
+def load_codex_oauth_credentials(
+    path: str, *, inspect_expiry: bool = False
+) -> CodexOAuthCredentials:
     """Load canonical host OAuth state without retaining refresh or ID tokens."""
 
     auth_path = Path(path)
@@ -481,7 +457,9 @@ def load_codex_oauth_credentials(path: str) -> CodexOAuthCredentials:
         facade_json=json.dumps(
             facade, sort_keys=True, separators=(",", ":"), ensure_ascii=True
         ),
-        expires_at=_access_token_expiry(access_token),
+        expires_at=(
+            _access_token_expiry(access_token) if inspect_expiry else None
+        ),
     )
 
 
@@ -546,7 +524,7 @@ def _base64url_json(value: dict[str, Any]) -> str:
 
 
 def _access_token_expiry(access_token: str) -> float | None:
-    """Read a JWT expiry when present while retaining opaque-token support."""
+    """Read trusted JWT expiry for invocation preflight."""
 
     parts = access_token.split(".")
     if len(parts) != 3:

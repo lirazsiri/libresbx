@@ -2943,7 +2943,7 @@ def test_post_exec_sync_failure_obeys_workload_exit_precedence(
     [(0, False, 0), (0, True, 1), (19, True, 19)],
 )
 @pytest.mark.parametrize("verbose", [False, True])
-def test_managed_run_post_sync_obeys_the_same_exit_precedence(
+def test_managed_run_has_no_rotation_sync_suppression_and_obeys_exit_precedence(
     tmp_path, monkeypatch, capsys, workload_status, sync_fails, expected, verbose
 ):
     home = tmp_path / "home"
@@ -3113,9 +3113,7 @@ def test_managed_run_autostops_only_when_enabled(
     assert events == ["execute", "stop", "close"]
 
 
-def test_managed_run_keeps_running_and_emits_important_notice_by_default(
-    tmp_path, monkeypatch, capsys
-):
+def test_managed_run_keeps_running_by_default(tmp_path, monkeypatch):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     _executable(home / ".local" / "bin" / "msb")
@@ -3125,7 +3123,6 @@ def test_managed_run_keeps_running_and_emits_important_notice_by_default(
 
     class Session:
         notices = ()
-        important_notices = ("synthetic resume guidance",)
         def __init__(self, *args, **kwargs): pass
         def execute(self): return CommandOutcome(exit_code=0)
         def close(self): events.append("close")
@@ -3145,7 +3142,6 @@ def test_managed_run_keeps_running_and_emits_important_notice_by_default(
         microsandbox_dependencies=_microsandbox_dependencies(subprocess.run),
     ) == 0
     assert events == ["close"]
-    assert "synthetic resume guidance" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("configured_at", ["global", "project"])

@@ -652,9 +652,6 @@ def _run_microsandbox(
             tuple(f"\n# {notice}\n" for notice in session.notices)
             if options.verbose
             else ()
-        ) + tuple(
-            f"\n# {notice}\n"
-            for notice in getattr(session, "important_notices", ())
         )
         return _emit_components(outcome=outcome, notices=notices)
     finally:

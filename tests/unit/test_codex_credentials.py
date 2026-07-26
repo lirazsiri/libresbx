@@ -17,7 +17,7 @@ from libresbx.codex_credentials import (
     CodexCredentialDependencies,
     CodexCredentialFailure,
     CodexOAuthCredentials,
-    CodexOAuthSupervisor,
+    CodexOAuthPreflight,
     load_codex_oauth_credentials,
 )
 
@@ -203,19 +203,48 @@ def test_credentials_are_immutable(tmp_path):
 
 def test_access_token_expiry_is_parsed_from_trusted_jwt(tmp_path):
     credentials = load_codex_oauth_credentials(
-        str(_write_auth(tmp_path / "auth.json", access_token=_access_token(1234)))
+        str(_write_auth(tmp_path / "auth.json", access_token=_access_token(1234))),
+        inspect_expiry=True,
     )
 
     assert credentials.expires_at == 1234.0
 
 
-def test_supervisor_uses_deterministic_clock_without_unnecessary_refresh(tmp_path):
+@pytest.mark.parametrize(
+    "access_token",
+    (
+        ACCESS_SENTINEL,
+        ".".join((_encoded({}), _encoded({}), "synthetic-signature")),
+        "header.not-json.synthetic-signature",
+    ),
+)
+def test_preflight_rejects_unknown_expiry_with_redacted_guidance(
+    tmp_path, access_token
+):
+    auth = _write_auth(tmp_path / "auth.json", access_token=access_token)
+    preflight = CodexOAuthPreflight(
+        str(auth),
+        selected_account_id=ACCOUNT_ID,
+        environment={},
+        dependencies=CodexCredentialDependencies(wall_clock=lambda: 1_000),
+    )
+
+    with pytest.raises(CodexCredentialFailure) as caught:
+        preflight.reconcile()
+
+    message = str(caught.value)
+    assert "sign in with host Codex again or update host Codex" in message
+    assert access_token not in message
+    assert ACCOUNT_ID not in message
+
+
+def test_preflight_uses_deterministic_clock_without_unnecessary_refresh(tmp_path):
     auth = _write_auth(
         tmp_path / "auth.json",
         access_token=_access_token(10_000),
     )
     refreshes = []
-    supervisor = CodexOAuthSupervisor(
+    preflight = CodexOAuthPreflight(
         str(auth),
         selected_account_id=ACCOUNT_ID,
         environment={"HOME": str(tmp_path)},
@@ -225,15 +254,13 @@ def test_supervisor_uses_deterministic_clock_without_unnecessary_refresh(tmp_pat
         ),
     )
 
-    result = supervisor.reconcile()
+    result = preflight.reconcile()
 
     assert result.refreshed is False
-    assert result.changed is False
     assert refreshes == []
-    assert supervisor.seconds_until_refresh(result.credentials) == 8_700
 
 
-def test_supervisor_delegates_refresh_then_rereads_canonical_state(tmp_path):
+def test_preflight_delegates_refresh_then_rereads_canonical_state(tmp_path):
     auth = _write_auth(
         tmp_path / "auth.json",
         access_token=_access_token(1_100),
@@ -244,7 +271,7 @@ def test_supervisor_delegates_refresh_then_rereads_canonical_state(tmp_path):
         environments.append(environment)
         _write_auth(auth, access_token=_access_token(10_000))
 
-    supervisor = CodexOAuthSupervisor(
+    preflight = CodexOAuthPreflight(
         str(auth),
         selected_account_id=ACCOUNT_ID,
         environment={"HOME": str(tmp_path), "PATH": "/synthetic"},
@@ -254,22 +281,21 @@ def test_supervisor_delegates_refresh_then_rereads_canonical_state(tmp_path):
         ),
     )
 
-    result = supervisor.reconcile()
+    result = preflight.reconcile()
 
     assert result.refreshed is True
-    assert result.changed is True
     assert result.credentials.expires_at == 10_000
     assert environments == [{"HOME": str(tmp_path), "PATH": "/synthetic"}]
 
 
-def test_supervisor_rejects_account_mismatch_before_refresh(tmp_path):
+def test_preflight_rejects_account_mismatch_before_refresh(tmp_path):
     auth = _write_auth(
         tmp_path / "auth.json",
         access_token=_access_token(1_100),
         account_id="different-synthetic-account",
     )
     refreshes = []
-    supervisor = CodexOAuthSupervisor(
+    preflight = CodexOAuthPreflight(
         str(auth),
         selected_account_id=ACCOUNT_ID,
         environment={},
@@ -280,13 +306,13 @@ def test_supervisor_rejects_account_mismatch_before_refresh(tmp_path):
     )
 
     with pytest.raises(CodexCredentialFailure, match="account changed") as caught:
-        supervisor.reconcile()
+        preflight.reconcile()
 
     assert refreshes == []
     assert "different-synthetic-account" not in str(caught.value)
 
 
-def test_supervisor_rejects_account_mismatch_after_refresh(tmp_path):
+def test_preflight_rejects_account_mismatch_after_refresh(tmp_path):
     auth = _write_auth(
         tmp_path / "auth.json",
         access_token=_access_token(1_100),
@@ -299,7 +325,7 @@ def test_supervisor_rejects_account_mismatch_after_refresh(tmp_path):
             account_id="rotated-to-different-synthetic-account",
         )
 
-    supervisor = CodexOAuthSupervisor(
+    preflight = CodexOAuthPreflight(
         str(auth),
         selected_account_id=ACCOUNT_ID,
         environment={},
@@ -310,14 +336,14 @@ def test_supervisor_rejects_account_mismatch_after_refresh(tmp_path):
     )
 
     with pytest.raises(CodexCredentialFailure, match="account changed") as caught:
-        supervisor.reconcile()
+        preflight.reconcile()
 
     rendered = str(caught.value)
     assert ACCOUNT_ID not in rendered
     assert "rotated-to-different-synthetic-account" not in rendered
 
 
-def test_concurrent_supervisors_delegate_at_most_one_necessary_refresh(tmp_path):
+def test_concurrent_preflights_delegate_at_most_one_necessary_refresh(tmp_path):
     auth = _write_auth(
         tmp_path / "auth.json",
         access_token=_access_token(1_100),
@@ -336,8 +362,8 @@ def test_concurrent_supervisors_delegate_at_most_one_necessary_refresh(tmp_path)
         refresh=refresh,
         wall_clock=lambda: 1_000,
     )
-    supervisors = tuple(
-        CodexOAuthSupervisor(
+    preflights = tuple(
+        CodexOAuthPreflight(
             str(auth),
             selected_account_id=ACCOUNT_ID,
             environment={},
@@ -348,7 +374,7 @@ def test_concurrent_supervisors_delegate_at_most_one_necessary_refresh(tmp_path)
     results = []
     threads = tuple(
         threading.Thread(target=lambda item=item: results.append(item.reconcile()))
-        for item in supervisors
+        for item in preflights
     )
 
     for thread in threads:
@@ -429,7 +455,7 @@ def test_app_server_exchange_orders_official_handshake_and_is_redacted(tmp_path)
         return original_receive(timeout)
 
     process.receive = receive
-    supervisor = CodexOAuthSupervisor(
+    preflight = CodexOAuthPreflight(
         str(auth),
         selected_account_id=ACCOUNT_ID,
         environment={"HOME": str(tmp_path)},
@@ -439,7 +465,7 @@ def test_app_server_exchange_orders_official_handshake_and_is_redacted(tmp_path)
         ),
     )
 
-    assert supervisor.reconcile().changed is True
+    assert preflight.reconcile().refreshed is True
 
     argv, environment = calls[0]
     assert argv == ("codex", "app-server", "--listen", "stdio://")
@@ -471,7 +497,7 @@ def test_app_server_initialize_failure_is_redacted_and_fail_closed(
     original = _access_token(1_100)
     auth = _write_auth(tmp_path / "auth.json", access_token=original)
     process = FakeAppServerProcess((response,))
-    supervisor = CodexOAuthSupervisor(
+    preflight = CodexOAuthPreflight(
         str(auth),
         selected_account_id=ACCOUNT_ID,
         environment={},
@@ -482,7 +508,7 @@ def test_app_server_initialize_failure_is_redacted_and_fail_closed(
     )
 
     with pytest.raises(CodexCredentialFailure) as caught:
-        supervisor.reconcile()
+        preflight.reconcile()
 
     assert [message["method"] for message in process.messages] == ["initialize"]
     assert process.finished is False
@@ -563,7 +589,7 @@ def test_app_server_output_limit_is_enforced_during_fake_stream_read(
         FakeSelector,
     )
     monkeypatch.setattr("libresbx.codex_credentials.os.read", read)
-    supervisor = CodexOAuthSupervisor(
+    preflight = CodexOAuthPreflight(
         str(auth),
         selected_account_id=ACCOUNT_ID,
         environment={},
@@ -571,7 +597,7 @@ def test_app_server_output_limit_is_enforced_during_fake_stream_read(
     )
 
     with pytest.raises(CodexCredentialFailure) as caught:
-        supervisor.reconcile()
+        preflight.reconcile()
 
     assert fake_process.terminated is True
     assert remaining == [0]
@@ -601,7 +627,7 @@ def test_lock_wait_allows_one_slow_in_bound_refresh_window_without_real_sleep(
             raise BlockingIOError
 
     monkeypatch.setattr("libresbx.codex_credentials.fcntl.flock", flock)
-    supervisor = CodexOAuthSupervisor(
+    preflight = CodexOAuthPreflight(
         str(auth),
         selected_account_id=ACCOUNT_ID,
         environment={},
@@ -612,7 +638,7 @@ def test_lock_wait_allows_one_slow_in_bound_refresh_window_without_real_sleep(
         ),
     )
 
-    result = supervisor.reconcile()
+    result = preflight.reconcile()
 
     assert result.credentials.access_token == _access_token(10_000)
     assert clock[0] > CODEX_APP_SERVER_TIMEOUT_SECONDS
@@ -628,7 +654,7 @@ def test_refresh_process_failure_is_redacted_and_does_not_replace_source(
     def refresh(_environment):
         raise RuntimeError(f"failure containing {REFRESH_SENTINEL}")
 
-    supervisor = CodexOAuthSupervisor(
+    preflight = CodexOAuthPreflight(
         str(auth),
         selected_account_id=ACCOUNT_ID,
         environment={},
@@ -639,29 +665,7 @@ def test_refresh_process_failure_is_redacted_and_does_not_replace_source(
     )
 
     with pytest.raises(CodexCredentialFailure) as caught:
-        supervisor.reconcile()
+        preflight.reconcile()
 
     assert REFRESH_SENTINEL not in str(caught.value)
     assert load_codex_oauth_credentials(str(auth)).access_token == original
-
-
-def test_supervisor_shutdown_wait_is_injected_and_bounded(tmp_path):
-    auth = _write_auth(
-        tmp_path / "auth.json",
-        access_token=_access_token(10_000),
-    )
-    waits = []
-    stopped = threading.Event()
-    supervisor = CodexOAuthSupervisor(
-        str(auth),
-        selected_account_id=ACCOUNT_ID,
-        environment={},
-        dependencies=CodexCredentialDependencies(
-            wall_clock=lambda: 1_000,
-            wait=lambda event, delay: waits.append((event, delay)) or True,
-        ),
-    )
-    credentials = load_codex_oauth_credentials(str(auth))
-
-    assert supervisor.wait(stopped, credentials) is True
-    assert waits == [(stopped, 8_700)]

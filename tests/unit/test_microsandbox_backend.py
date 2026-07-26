@@ -4662,16 +4662,11 @@ class CredentialReuseRunner:
         *,
         status="Running",
         modify_status=0,
-        stop_status=0,
-        on_stop=None,
     ):
         self.plan = plan
         self.status = status
         self.modify_status = modify_status
-        self.stop_status = stop_status
-        self.on_stop = on_stop
         self.calls = []
-        self.monitor_rotation = threading.Event()
         self.filesystem_sentinel = object()
 
     def __call__(self, argv, **kwargs):
@@ -4699,18 +4694,8 @@ class CredentialReuseRunner:
                 "",
             )
         if operation == "modify":
-            if sum(call[0][1] == "modify" for call in self.calls) >= 2:
-                self.monitor_rotation.set()
             return subprocess.CompletedProcess(
                 argv, self.modify_status, "", ""
-            )
-        if operation == "stop":
-            if self.stop_status == 0:
-                self.status = "Stopped"
-                if self.on_stop is not None:
-                    self.on_stop()
-            return subprocess.CompletedProcess(
-                argv, self.stop_status, "", ""
             )
         if operation == "start":
             self.status = "Running"
@@ -4718,69 +4703,6 @@ class CredentialReuseRunner:
         if operation == "exec":
             return subprocess.CompletedProcess(argv, 0, "", "")
         raise AssertionError(argv)
-
-
-class BlockingExecProcess:
-    """Synthetic local exec client whose guest ends only at sandbox stop."""
-
-    def __init__(
-        self,
-        argv,
-        environment,
-        *,
-        on_timed_wait=None,
-        allow_client_close=True,
-    ):
-        self.argv = tuple(argv)
-        self.environment = dict(environment)
-        self.on_timed_wait = on_timed_wait
-        self.allow_client_close = allow_client_close
-        self.client_termination_requested = threading.Event()
-        self.client_force_requested = threading.Event()
-        self.sandbox_stopped = threading.Event()
-        self._done = threading.Event()
-        self._returncode = -15
-
-    def wait(self, timeout=None):
-        if timeout is not None and not self._done.is_set():
-            if self.on_timed_wait is not None:
-                self.on_timed_wait()
-            raise subprocess.TimeoutExpired(self.argv, timeout)
-        if not self._done.wait(timeout):
-            raise subprocess.TimeoutExpired(self.argv, timeout)
-        return self._returncode
-
-    def terminate(self):
-        self.client_termination_requested.set()
-        if self.allow_client_close:
-            self._done.set()
-
-    def kill(self):
-        self.client_force_requested.set()
-        self._returncode = -9
-        if self.allow_client_close:
-            self._done.set()
-
-    def stop_sandbox(self):
-        self.sandbox_stopped.set()
-        self._done.set()
-
-
-class BlockingExecFactory:
-    def __init__(self, *, on_timed_wait=None, allow_client_close=True):
-        self.processes = []
-        self.on_timed_wait = on_timed_wait
-        self.allow_client_close = allow_client_close
-
-    def __call__(self, argv, environment):
-        process = BlockingExecProcess(
-            argv,
-            environment,
-            on_timed_wait=self.on_timed_wait,
-            allow_client_close=self.allow_client_close,
-        )
-        self.processes.append(process)
-        return process
 
 
 def test_codex_secret_create_uses_narrow_child_environment(tmp_path):
@@ -4819,7 +4741,7 @@ def test_codex_secret_create_uses_narrow_child_environment(tmp_path):
 
 def test_oauth_secret_source_is_child_environment_only(tmp_path):
     home = tmp_path / "home"
-    _write_oauth_auth(home)
+    _write_oauth_auth(home, access_token=_oauth_access_token(10_000))
     template = builtin_template("codex")
     assert template is not None
     plan = _plan(
@@ -4834,7 +4756,12 @@ def test_oauth_secret_source_is_child_environment_only(tmp_path):
         plan,
         executable="/usr/bin/msb",
         host_environment={"HOME": str(home)},
-        dependencies=MicrosandboxDependencies(run=runner),
+        dependencies=MicrosandboxDependencies(
+            run=runner,
+            codex_credentials=CodexCredentialDependencies(
+                wall_clock=lambda: 1_000,
+            ),
+        ),
     )
 
     assert session.execute().exit_code == 0
@@ -4842,13 +4769,13 @@ def test_oauth_secret_source_is_child_environment_only(tmp_path):
     create_call = next(call for call in runner.calls if call[0][1] == "create")
     assert (
         create_call[1]["env"]["CODEX_OAUTH_ACCESS_TOKEN"]
-        == "synthetic-access-sentinel"
+        == _oauth_access_token(10_000)
     )
     for argv, options in runner.calls:
         if argv[1] != "create":
             assert "CODEX_OAUTH_ACCESS_TOKEN" not in options["env"]
         rendered = " ".join(argv)
-        assert "synthetic-access-sentinel" not in rendered
+        assert _oauth_access_token(10_000) not in rendered
         assert "synthetic-refresh-sentinel" not in rendered
         assert "synthetic-id-sentinel" not in rendered
 
@@ -4965,7 +4892,7 @@ def test_oauth_reuse_refreshes_and_modifies_before_start(tmp_path):
     assert str(auth) not in rendered
 
 
-def test_running_oauth_reuse_stops_before_rotation_and_requires_resume(tmp_path):
+def test_running_oauth_reuse_modifies_for_future_connections_without_stop(tmp_path):
     home = tmp_path / "home"
     _write_oauth_auth(home, access_token=_oauth_access_token(1_100))
     template = builtin_template("codex")
@@ -4999,62 +4926,17 @@ def test_running_oauth_reuse_stops_before_rotation_and_requires_resume(tmp_path)
     assert session.execute().exit_code == 0
 
     operations = [argv[1] for argv, _options in runner.calls]
-    assert operations.index("stop") < operations.index("modify")
+    assert operations.index("modify") < operations.index("exec")
+    assert "stop" not in operations
     assert "start" not in operations
-    assert "exec" not in operations
-    assert runner.status == "Stopped"
+    assert runner.status == "Running"
     assert runner.plan.sandbox_name == plan.sandbox_name
     assert runner.filesystem_sentinel is filesystem_sentinel
-    notice = session.important_notices[0]
-    assert "sbx codex resume --last" in notice
-    assert "sandbox and guest filesystem were preserved" in notice
-    assert "synthetic-account" not in notice
-    assert "synthetic-access" not in notice
-
-
-def test_running_oauth_reuse_stop_failure_does_not_rotate_or_resume(tmp_path):
-    home = tmp_path / "home"
-    _write_oauth_auth(home, access_token=_oauth_access_token(1_100))
-    template = builtin_template("codex")
-    assert template is not None
-    plan = _plan(
-        tmp_path,
-        command=("codex",),
-        agent="codex",
-        template=replace(template, runs=()),
-        host_environment={"HOME": str(home)},
+    modify = next(call for call in runner.calls if call[0][1] == "modify")
+    assert (
+        modify[1]["env"]["CODEX_OAUTH_ACCESS_TOKEN"]
+        == _oauth_access_token(10_000)
     )
-    runner = CredentialReuseRunner(plan, status="Running", stop_status=9)
-
-    def refresh(_environment):
-        _write_oauth_auth(home, access_token=_oauth_access_token(10_000))
-
-    session = MicrosandboxSession(
-        plan,
-        executable="/usr/bin/msb",
-        host_environment={"HOME": str(home)},
-        dependencies=MicrosandboxDependencies(
-            run=runner,
-            codex_credentials=CodexCredentialDependencies(
-                refresh=refresh,
-                wall_clock=lambda: 1_000,
-            ),
-        ),
-    )
-
-    with pytest.raises(
-        InfrastructureFailure,
-        match="must be stopped successfully before retrying",
-    ):
-        session.execute()
-
-    operations = [argv[1] for argv, _options in runner.calls]
-    assert "stop" in operations
-    assert "modify" not in operations
-    assert "start" not in operations
-    assert "exec" not in operations
-    assert runner.status == "Running"
-    assert session.important_notices == ()
 
 
 @pytest.mark.parametrize("failure", ("mismatch", "refresh"))
@@ -5111,96 +4993,8 @@ def test_oauth_reconciliation_failure_neither_modifies_starts_nor_executes(
     assert "different-synthetic-account" not in repr(runner.calls)
 
 
-def test_running_oauth_rotation_requires_redacted_new_connection_resume(tmp_path):
-    home = tmp_path / "home"
-    _write_oauth_auth(
-        home,
-        access_token=_oauth_access_token(10_000),
-    )
-    template = builtin_template("codex")
-    assert template is not None
-    plan = _plan(
-        tmp_path,
-        command=("codex",),
-        agent="codex",
-        template=replace(template, runs=()),
-        host_environment={"HOME": str(home)},
-    )
-    runner = CredentialReuseRunner(plan)
-    exec_process = BlockingExecFactory()
-    clock = [1_000.0]
-    waits = 0
-
-    def wait(stopped, _delay):
-        nonlocal waits
-        waits += 1
-        if waits == 1:
-            clock[0] = 9_800.0
-            return False
-        return stopped.wait(0.1)
-
-    exec_process.on_timed_wait = lambda: wait(threading.Event(), 0)
-    runner.on_stop = lambda: exec_process.processes[0].stop_sandbox()
-
-    def refresh(_environment):
-        _write_oauth_auth(
-            home,
-            access_token=_oauth_access_token(20_000),
-        )
-
-    session = MicrosandboxSession(
-        plan,
-        executable="/usr/bin/msb",
-        host_environment={"HOME": str(home)},
-        dependencies=MicrosandboxDependencies(
-            run=runner,
-            exec_process=exec_process,
-            codex_credentials=CodexCredentialDependencies(
-                refresh=refresh,
-                wall_clock=lambda: clock[0],
-                wait=wait,
-            ),
-        ),
-    )
-
-    assert session.execute().signal == 15
-
-    modify_calls = [
-        call for call in runner.calls if call[0][1] == "modify"
-    ]
-    assert len(modify_calls) == 2
-    operations = [argv[1] for argv, _options in runner.calls]
-    stop_index = operations.index("stop")
-    assert stop_index < max(
-        index for index, operation in enumerate(operations)
-        if operation == "modify"
-    )
-    assert operations.count("exec") == 0
-    assert runner.status == "Stopped"
-    assert (
-        modify_calls[-1][1]["env"]["CODEX_OAUTH_ACCESS_TOKEN"]
-        == _oauth_access_token(20_000)
-    )
-    assert len(exec_process.processes) == 1
-    assert exec_process.processes[0].sandbox_stopped.is_set()
-    assert exec_process.processes[0].client_termination_requested.is_set()
-    assert not exec_process.processes[0].client_force_requested.is_set()
-    assert len(session.important_notices) == 1
-    notice = session.important_notices[0]
-    assert "sandbox and guest filesystem were preserved" in notice
-    assert "new connection" in notice
-    assert "sbx codex resume --last" in notice
-    assert "synthetic-account" not in notice
-    assert "synthetic-access" not in notice
-    assert not any(
-        thread.name == "libresbx-codex-credentials" and thread.is_alive()
-        for thread in threading.enumerate()
-    )
-
-
-def test_running_oauth_rotation_stop_failure_keeps_old_secret_and_no_resume(
-    tmp_path,
-):
+@pytest.mark.parametrize("status", ("Running", "Stopped"))
+def test_unknown_oauth_expiry_prevents_modify_start_and_exec(tmp_path, status):
     home = tmp_path / "home"
     _write_oauth_auth(home, access_token=_oauth_access_token(10_000))
     template = builtin_template("codex")
@@ -5212,67 +5006,73 @@ def test_running_oauth_rotation_stop_failure_keeps_old_secret_and_no_resume(
         template=replace(template, runs=()),
         host_environment={"HOME": str(home)},
     )
-    runner = CredentialReuseRunner(plan, stop_status=9)
-    exec_process = BlockingExecFactory()
-    clock = [1_000.0]
-
-    def timed_wait():
-        clock[0] = 9_800.0
-
-    exec_process.on_timed_wait = timed_wait
-
-    def refresh(_environment):
-        _write_oauth_auth(home, access_token=_oauth_access_token(20_000))
-
+    _write_oauth_auth(home, access_token="synthetic-opaque-access")
+    runner = CredentialReuseRunner(plan, status=status)
     session = MicrosandboxSession(
         plan,
         executable="/usr/bin/msb",
         host_environment={"HOME": str(home)},
         dependencies=MicrosandboxDependencies(
             run=runner,
-            exec_process=exec_process,
             codex_credentials=CodexCredentialDependencies(
-                refresh=refresh,
-                wall_clock=lambda: clock[0],
+                wall_clock=lambda: 1_000,
             ),
         ),
     )
 
-    with pytest.raises(
-        InfrastructureFailure,
-        match="must be stopped successfully before retrying",
-    ):
+    with pytest.raises(InfrastructureFailure) as caught:
+        session.execute()
+
+    message = str(caught.value)
+    assert "sign in with host Codex again or update host Codex" in message
+    assert "synthetic-opaque-access" not in message
+    operations = [argv[1] for argv, _options in runner.calls]
+    assert "modify" not in operations
+    assert "start" not in operations
+    assert "exec" not in operations
+
+
+@pytest.mark.parametrize("status", ("Running", "Stopped"))
+def test_oauth_modify_failure_neither_starts_nor_executes(tmp_path, status):
+    home = tmp_path / "home"
+    _write_oauth_auth(home, access_token=_oauth_access_token(10_000))
+    template = builtin_template("codex")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        command=("codex",),
+        agent="codex",
+        template=replace(template, runs=()),
+        host_environment={"HOME": str(home)},
+    )
+    runner = CredentialReuseRunner(plan, status=status, modify_status=9)
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"HOME": str(home)},
+        dependencies=MicrosandboxDependencies(
+            run=runner,
+            codex_credentials=CodexCredentialDependencies(
+                wall_clock=lambda: 1_000,
+            ),
+        ),
+    )
+
+    with pytest.raises(InfrastructureFailure, match="reconcile Codex secret"):
         session.execute()
 
     operations = [argv[1] for argv, _options in runner.calls]
-    assert operations.count("modify") == 1
-    assert operations.count("stop") == 1
+    assert "modify" in operations
+    assert "stop" not in operations
     assert "start" not in operations
-    assert "rm" not in operations
-    assert runner.status == "Running"
-    assert exec_process.processes[0].client_termination_requested.is_set()
-    assert not exec_process.processes[0].sandbox_stopped.is_set()
-    assert session.important_notices == ()
-
-    retry_at = len(runner.calls)
-    runner.stop_status = 0
-
-    assert session.execute().exit_code == 0
-
-    retry_operations = [
-        argv[1] for argv, _options in runner.calls[retry_at:]
-    ]
-    assert retry_operations.index("stop") < retry_operations.index("modify")
-    assert "start" not in retry_operations
-    assert "exec" not in retry_operations
-    assert runner.status == "Stopped"
-    assert len(exec_process.processes) == 1
-    assert "sbx codex resume --last" in session.important_notices[0]
+    assert "exec" not in operations
 
 
-def test_two_oauth_sessions_each_apply_one_shared_refresh_and_reconnect(tmp_path):
+def test_concurrent_oauth_invocations_refresh_once_and_reconcile_selected_sandboxes(
+    tmp_path,
+):
     home = tmp_path / "home"
-    _write_oauth_auth(home, access_token=_oauth_access_token(10_000))
+    _write_oauth_auth(home, access_token=_oauth_access_token(1_100))
     template = builtin_template("codex")
     assert template is not None
     base_plan = _plan(
@@ -5287,67 +5087,32 @@ def test_two_oauth_sessions_each_apply_one_shared_refresh_and_reconnect(tmp_path
         fresh_microsandbox_plan(base_plan, nonce="second"),
     )
     runners = tuple(CredentialReuseRunner(plan) for plan in plans)
-    processes = tuple(BlockingExecFactory() for _plan_item in plans)
-    clock = [1_000.0]
-    initially_applied = threading.Barrier(2)
-    due = threading.Barrier(2)
     refresh_count = 0
+    refresh_started = threading.Event()
 
     def refresh(_environment):
         nonlocal refresh_count
         refresh_count += 1
-        _write_oauth_auth(home, access_token=_oauth_access_token(20_000))
+        refresh_started.set()
+        time.sleep(0.02)
+        _write_oauth_auth(home, access_token=_oauth_access_token(10_000))
 
-    def make_wait():
-        first = True
-
-        def wait(stopped, _delay):
-            nonlocal first
-            if first:
-                first = False
-                clock[0] = 9_800.0
-                due.wait(timeout=1)
-                return False
-            return stopped.wait(0.1)
-
-        return wait
-
-    def synchronize_initial_apply(runner):
-        def run(argv, **kwargs):
-            completed = runner(argv, **kwargs)
-            if tuple(argv)[1] == "modify":
-                initially_applied.wait(timeout=1)
-            return completed
-
-        return run
-
-    waits = tuple(make_wait() for _plan_item in plans)
-    for process, wait in zip(processes, waits, strict=True):
-        process.on_timed_wait = lambda wait=wait: wait(threading.Event(), 0)
-
+    dependencies = CodexCredentialDependencies(
+        refresh=refresh,
+        wall_clock=lambda: 1_000,
+    )
     sessions = tuple(
         MicrosandboxSession(
             plan,
             executable="/usr/bin/msb",
             host_environment={"HOME": str(home)},
             dependencies=MicrosandboxDependencies(
-                run=synchronize_initial_apply(runner),
-                exec_process=process,
-                codex_credentials=CodexCredentialDependencies(
-                    refresh=refresh,
-                    wall_clock=lambda: clock[0],
-                    wait=wait,
-                ),
+                run=runner,
+                codex_credentials=dependencies,
             ),
         )
-        for plan, runner, process, wait in zip(
-            plans, runners, processes, waits, strict=True
-        )
+        for plan, runner in zip(plans, runners, strict=True)
     )
-    for runner, process in zip(runners, processes, strict=True):
-        runner.on_stop = lambda process=process: process.processes[
-            0
-        ].stop_sandbox()
     outcomes = []
     failures = []
 
@@ -5363,227 +5128,45 @@ def test_two_oauth_sessions_each_apply_one_shared_refresh_and_reconnect(tmp_path
     )
     for thread in threads:
         thread.start()
+    assert refresh_started.wait(1)
     for thread in threads:
-        thread.join(2)
+        thread.join(1)
 
     assert all(not thread.is_alive() for thread in threads)
     assert failures == []
     assert refresh_count == 1
     assert len(outcomes) == 2
-    assert all(outcome.signal == 15 for outcome in outcomes)
-    for runner, process, session in zip(
-        runners, processes, sessions, strict=True
-    ):
-        modify_calls = [
-            call for call in runner.calls if call[0][1] == "modify"
-        ]
-        assert len(modify_calls) == 2
+    assert all(outcome.exit_code == 0 for outcome in outcomes)
+    for plan, runner in zip(plans, runners, strict=True):
+        operations = [argv[1] for argv, _options in runner.calls]
+        assert operations.index("modify") < operations.index("exec")
+        assert "stop" not in operations
+        modify = next(call for call in runner.calls if call[0][1] == "modify")
+        assert plan.sandbox_name in modify[0]
         assert (
-            modify_calls[-1][1]["env"]["CODEX_OAUTH_ACCESS_TOKEN"]
-            == _oauth_access_token(20_000)
+            modify[1]["env"]["CODEX_OAUTH_ACCESS_TOKEN"]
+            == _oauth_access_token(10_000)
         )
-        assert len(process.processes) == 1
-        assert process.processes[0].sandbox_stopped.is_set()
-        assert process.processes[0].client_termination_requested.is_set()
-        assert "sbx codex resume --last" in session.important_notices[0]
 
 
-def test_oauth_monitor_failure_cancels_never_returning_exec(tmp_path):
-    home = tmp_path / "home"
-    _write_oauth_auth(home, access_token=_oauth_access_token(10_000))
-    template = builtin_template("codex")
-    assert template is not None
-    plan = _plan(
-        tmp_path,
-        command=("codex",),
-        agent="codex",
-        template=replace(template, runs=()),
-        host_environment={"HOME": str(home)},
-    )
-    runner = CredentialReuseRunner(plan)
-    exec_process = BlockingExecFactory()
-    waits = 0
-    clock = [1_000.0]
-
-    def wait(stopped, _delay):
-        nonlocal waits
-        waits += 1
-        if waits == 1:
-            clock[0] = 9_800.0
-            return False
-        return stopped.wait(0.1)
-
-    exec_process.on_timed_wait = lambda: wait(threading.Event(), 0)
-
-    def fail_refresh(_environment):
-        raise OSError("synthetic refresh failure")
+def test_codex_preflight_has_no_monitor_or_process_control_seams(tmp_path):
+    fields = MicrosandboxDependencies.__dataclass_fields__
+    assert "exec_process" not in fields
 
     session = MicrosandboxSession(
-        plan,
-        executable="/usr/bin/msb",
-        host_environment={"HOME": str(home)},
-        dependencies=MicrosandboxDependencies(
-            run=runner,
-            exec_process=exec_process,
-            codex_credentials=CodexCredentialDependencies(
-                refresh=fail_refresh,
-                wall_clock=lambda: clock[0],
-                wait=wait,
-            ),
-        ),
-    )
-
-    with pytest.raises(InfrastructureFailure, match="resume --last"):
-        session.execute()
-
-    assert len(exec_process.processes) == 1
-    assert exec_process.processes[0].client_termination_requested.is_set()
-    assert not exec_process.processes[0].client_force_requested.is_set()
-    assert runner.status == "Stopped"
-    assert any(argv[1] == "stop" for argv, _options in runner.calls)
-    assert not any(argv[1] == "rm" for argv, _options in runner.calls)
-    assert session.important_notices == ()
-
-
-def test_client_disconnect_failure_does_not_emit_resume_guidance(
-    tmp_path, monkeypatch
-):
-    plan = _plan(tmp_path)
-    session = MicrosandboxSession(
-        plan,
+        _plan(tmp_path),
         executable="/usr/bin/msb",
         host_environment={},
-        dependencies=MicrosandboxDependencies(run=lambda *_args, **_kwargs: None),
-    )
-    process = BlockingExecProcess(
-        ("/usr/bin/msb", "exec"),
-        {},
-        allow_client_close=False,
-    )
-    monkeypatch.setattr(
-        "libresbx.microsandbox_backend._CODEX_CLIENT_TERMINATE_SECONDS",
-        0.01,
-    )
-    monkeypatch.setattr(
-        "libresbx.microsandbox_backend._CODEX_CLIENT_KILL_SECONDS",
-        0.01,
-    )
-
-    with pytest.raises(
-        InfrastructureFailure,
-        match="Keep the sandbox stopped",
-    ):
-        session._disconnect_codex_client(process)
-
-    assert process.client_termination_requested.is_set()
-    assert process.client_force_requested.is_set()
-    assert not process.sandbox_stopped.is_set()
-    assert session.important_notices == ()
-
-
-def test_active_codex_exec_refuses_second_generation(tmp_path):
-    home = tmp_path / "home"
-    _write_oauth_auth(home, access_token=_oauth_access_token(10_000))
-    template = builtin_template("codex")
-    assert template is not None
-    plan = _plan(
-        tmp_path,
-        command=("codex",),
-        agent="codex",
-        template=replace(template, runs=()),
-        host_environment={"HOME": str(home)},
-    )
-    runner = CredentialReuseRunner(plan)
-    factory = BlockingExecFactory()
-    session = MicrosandboxSession(
-        plan,
-        executable="/usr/bin/msb",
-        host_environment={"HOME": str(home)},
         dependencies=MicrosandboxDependencies(
-            run=runner,
-            exec_process=factory,
-            codex_credentials=CodexCredentialDependencies(
-                wall_clock=lambda: 1_000,
-            ),
+            run=lambda *_args, **_kwargs: None
         ),
     )
-    session._codex_exec_process = BlockingExecProcess(("owned",), {})
 
-    with pytest.raises(
-        InfrastructureFailure,
-        match="prior managed Codex guest exec is still active",
-    ):
-        session.execute()
-
-    assert factory.processes == []
-    assert runner.calls == []
-
-
-def test_overlapping_codex_execute_refuses_before_provider_inspection(tmp_path):
-    home = tmp_path / "home"
-    _write_oauth_auth(home, access_token=_oauth_access_token(10_000))
-    template = builtin_template("codex")
-    assert template is not None
-    plan = _plan(
-        tmp_path,
-        command=("codex",),
-        agent="codex",
-        template=replace(template, runs=()),
-        host_environment={"HOME": str(home)},
-    )
-    runner = CredentialReuseRunner(plan)
-    session = MicrosandboxSession(
-        plan,
-        executable="/usr/bin/msb",
-        host_environment={"HOME": str(home)},
-        dependencies=MicrosandboxDependencies(
-            run=runner,
-            codex_credentials=CodexCredentialDependencies(
-                wall_clock=lambda: 1_000,
-            ),
-        ),
-    )
-    assert session._codex_execute_lock.acquire(blocking=False)
-    try:
-        with pytest.raises(
-            InfrastructureFailure,
-            match="generation is already active",
-        ):
-            session.execute()
-    finally:
-        session._codex_execute_lock.release()
-
-    assert runner.calls == []
-
-
-def test_close_has_bounded_teardown_and_no_codex_monitor_thread(tmp_path):
-    home = tmp_path / "home"
-    _write_oauth_auth(home, access_token=_oauth_access_token(10_000))
-    template = builtin_template("codex")
-    assert template is not None
-    plan = _plan(
-        tmp_path,
-        command=("codex",),
-        agent="codex",
-        template=replace(template, runs=()),
-        host_environment={"HOME": str(home)},
-    )
-    runner = CredentialReuseRunner(plan)
-    session = MicrosandboxSession(
-        plan,
-        executable="/usr/bin/msb",
-        host_environment={"HOME": str(home)},
-        dependencies=MicrosandboxDependencies(run=runner),
-    )
-    started = time.monotonic()
-    session.close()
-
-    assert time.monotonic() - started < 0.1
-    assert not any(
-        thread.name == "libresbx-codex-credentials"
-        for thread in threading.enumerate()
-    )
-
+    assert not hasattr(session, "_codex_exec_process")
+    assert not hasattr(session, "_codex_resume_required")
+    assert not hasattr(session, "_supervise_codex_exec")
+    assert not hasattr(session, "_disconnect_codex_client")
+    assert not hasattr(session, "important_notices")
 
 @pytest.mark.parametrize(
     ("version_output", "version_error"),
