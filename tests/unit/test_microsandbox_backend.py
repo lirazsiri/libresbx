@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from libresbx.codex_credentials import CodexCredentialDependencies
 from libresbx.environment_templates import (
     ResolvedTemplate,
     TemplateCopy,
@@ -189,7 +190,19 @@ def _guest_path_is_projected(argv, guest_path):
     return False
 
 
-def _write_oauth_auth(home, *, account_id="synthetic-account"):
+def _oauth_access_token(expiry):
+    payload = base64.urlsafe_b64encode(
+        json.dumps({"exp": expiry}).encode()
+    ).rstrip(b"=").decode()
+    return f"header.{payload}.synthetic-access-signature"
+
+
+def _write_oauth_auth(
+    home,
+    *,
+    account_id="synthetic-account",
+    access_token="synthetic-access-sentinel",
+):
     payload = base64.urlsafe_b64encode(
         json.dumps(
             {
@@ -208,7 +221,7 @@ def _write_oauth_auth(home, *, account_id="synthetic-account"):
                 "auth_mode": "chatgpt",
                 "tokens": {
                     "id_token": f"header.{payload}.synthetic-id-sentinel",
-                    "access_token": "synthetic-access-sentinel",
+                    "access_token": access_token,
                     "refresh_token": "synthetic-refresh-sentinel",
                     "account_id": account_id,
                 },
@@ -4622,6 +4635,65 @@ class CredentialBoundaryRunner:
         raise AssertionError(argv)
 
 
+def _credential_reuse_inspection(plan, *, status):
+    schema, auth_mode, account_identity = plan.codex_credential_boundary
+    labels = {
+        "sbx.managed": "true",
+        "sbx.identity": plan.identity,
+        "sbx.codex-boundary-schema": schema,
+        "sbx.codex-auth-mode": auth_mode,
+        "sbx.codex-account-id": account_identity,
+    }
+    key = "config" if status == "Stopped" else "active_config"
+    return {
+        "status": status,
+        key: {"labels": labels},
+    }
+
+
+class CredentialReuseRunner:
+    def __init__(self, plan, *, status="Running", modify_status=0):
+        self.plan = plan
+        self.status = status
+        self.modify_status = modify_status
+        self.calls = []
+        self.monitor_rotation = threading.Event()
+
+    def __call__(self, argv, **kwargs):
+        argv = tuple(argv)
+        self.calls.append((argv, kwargs))
+        operation = argv[1]
+        if operation == "--version":
+            return subprocess.CompletedProcess(
+                argv, 0, "Microsandbox CLI v0.6.6", ""
+            )
+        if operation == "list":
+            return subprocess.CompletedProcess(
+                argv, 0, json.dumps([{"name": self.plan.sandbox_name}]), ""
+            )
+        if operation == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    _credential_reuse_inspection(
+                        self.plan,
+                        status=self.status,
+                    )
+                ),
+                "",
+            )
+        if operation == "modify":
+            if sum(call[0][1] == "modify" for call in self.calls) >= 2:
+                self.monitor_rotation.set()
+            return subprocess.CompletedProcess(
+                argv, self.modify_status, "", ""
+            )
+        if operation in {"start", "exec"}:
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        raise AssertionError(argv)
+
+
 def test_codex_secret_create_uses_narrow_child_environment(tmp_path):
     template = builtin_template("codex")
     assert template is not None
@@ -4690,6 +4762,250 @@ def test_oauth_secret_source_is_child_environment_only(tmp_path):
         assert "synthetic-access-sentinel" not in rendered
         assert "synthetic-refresh-sentinel" not in rendered
         assert "synthetic-id-sentinel" not in rendered
+
+
+@pytest.mark.parametrize("status", ("Running", "Stopped"))
+def test_api_key_reuse_modifies_secret_before_exec_or_start(tmp_path, status):
+    plan = _plan(
+        tmp_path,
+        command=("codex",),
+        agent="codex",
+        host_environment={"OPENAI_API_KEY": "changed-synthetic-api-key"},
+    )
+    runner = CredentialReuseRunner(plan, status=status)
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"OPENAI_API_KEY": "changed-synthetic-api-key"},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    assert session.execute().exit_code == 0
+
+    operations = [argv[1] for argv, _options in runner.calls]
+    modify_index = operations.index("modify")
+    assert modify_index < operations.index("exec")
+    if status == "Stopped":
+        assert modify_index < operations.index("start")
+    modify_call = runner.calls[modify_index]
+    assert (
+        modify_call[1]["env"]["OPENAI_API_KEY"]
+        == "changed-synthetic-api-key"
+    )
+    assert modify_call[1]["timeout"] == 15.0
+    assert "changed-synthetic-api-key" not in " ".join(modify_call[0])
+
+
+@pytest.mark.parametrize("status", ("Running", "Stopped"))
+def test_api_key_modify_failure_neither_starts_nor_executes(tmp_path, status):
+    plan = _plan(
+        tmp_path,
+        command=("codex",),
+        agent="codex",
+        host_environment={"OPENAI_API_KEY": "changed-synthetic-api-key"},
+    )
+    runner = CredentialReuseRunner(plan, status=status, modify_status=9)
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"OPENAI_API_KEY": "changed-synthetic-api-key"},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    with pytest.raises(InfrastructureFailure, match="reconcile Codex secret"):
+        session.execute()
+
+    operations = [argv[1] for argv, _options in runner.calls]
+    assert "modify" in operations
+    assert "start" not in operations
+    assert "exec" not in operations
+
+
+def test_oauth_reuse_refreshes_and_modifies_before_start(tmp_path):
+    home = tmp_path / "home"
+    auth = _write_oauth_auth(
+        home,
+        access_token=_oauth_access_token(1_100),
+    )
+    template = builtin_template("codex")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        command=("codex",),
+        agent="codex",
+        template=replace(template, runs=()),
+        host_environment={"HOME": str(home)},
+    )
+    runner = CredentialReuseRunner(plan, status="Stopped")
+    refreshes = []
+
+    def refresh(environment):
+        refreshes.append(environment)
+        _write_oauth_auth(
+            home,
+            access_token=_oauth_access_token(10_000),
+        )
+
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"HOME": str(home)},
+        dependencies=MicrosandboxDependencies(
+            run=runner,
+            codex_credentials=CodexCredentialDependencies(
+                refresh=refresh,
+                wall_clock=lambda: 1_000,
+            ),
+        ),
+    )
+
+    assert session.execute().exit_code == 0
+
+    operations = [argv[1] for argv, _options in runner.calls]
+    assert operations.index("modify") < operations.index("start")
+    assert operations.index("start") < operations.index("exec")
+    modify = next(call for call in runner.calls if call[0][1] == "modify")
+    assert (
+        modify[1]["env"]["CODEX_OAUTH_ACCESS_TOKEN"]
+        == _oauth_access_token(10_000)
+    )
+    assert refreshes == [{"HOME": str(home)}]
+    rendered = repr(runner.calls)
+    assert _oauth_access_token(1_100) not in rendered
+    assert "synthetic-refresh-sentinel" not in rendered
+    assert str(auth) not in rendered
+
+
+@pytest.mark.parametrize("failure", ("mismatch", "refresh"))
+def test_oauth_reconciliation_failure_neither_modifies_starts_nor_executes(
+    tmp_path, failure
+):
+    home = tmp_path / "home"
+    _write_oauth_auth(
+        home,
+        access_token=_oauth_access_token(1_100),
+    )
+    template = builtin_template("codex")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        command=("codex",),
+        agent="codex",
+        template=replace(template, runs=()),
+        host_environment={"HOME": str(home)},
+    )
+    runner = CredentialReuseRunner(plan, status="Stopped")
+
+    if failure == "mismatch":
+        _write_oauth_auth(
+            home,
+            account_id="different-synthetic-account",
+            access_token=_oauth_access_token(10_000),
+        )
+        refresh = lambda _environment: pytest.fail("mismatch refreshed")
+    else:
+        def refresh(_environment):
+            raise OSError("synthetic provider refresh failed")
+
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"HOME": str(home)},
+        dependencies=MicrosandboxDependencies(
+            run=runner,
+            codex_credentials=CodexCredentialDependencies(
+                refresh=refresh,
+                wall_clock=lambda: 1_000,
+            ),
+        ),
+    )
+
+    with pytest.raises(InfrastructureFailure, match="host Codex authentication"):
+        session.execute()
+
+    operations = [argv[1] for argv, _options in runner.calls]
+    assert "modify" not in operations
+    assert "start" not in operations
+    assert "exec" not in operations
+    assert "different-synthetic-account" not in repr(runner.calls)
+
+
+def test_running_oauth_rotation_requires_redacted_new_connection_resume(tmp_path):
+    home = tmp_path / "home"
+    _write_oauth_auth(
+        home,
+        access_token=_oauth_access_token(10_000),
+    )
+    template = builtin_template("codex")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        command=("codex",),
+        agent="codex",
+        template=replace(template, runs=()),
+        host_environment={"HOME": str(home)},
+    )
+    runner = CredentialReuseRunner(plan)
+    clock = [1_000.0]
+    waits = 0
+
+    def wait(stopped, _delay):
+        nonlocal waits
+        waits += 1
+        if waits == 1:
+            clock[0] = 9_800.0
+            return False
+        return stopped.wait(0.1)
+
+    def refresh(_environment):
+        _write_oauth_auth(
+            home,
+            access_token=_oauth_access_token(20_000),
+        )
+
+    original_run = runner
+
+    def run(argv, **kwargs):
+        completed = original_run(argv, **kwargs)
+        if tuple(argv)[1] == "exec":
+            assert runner.monitor_rotation.wait(1)
+        return completed
+
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"HOME": str(home)},
+        dependencies=MicrosandboxDependencies(
+            run=run,
+            codex_credentials=CodexCredentialDependencies(
+                refresh=refresh,
+                wall_clock=lambda: clock[0],
+                wait=wait,
+            ),
+        ),
+    )
+
+    assert session.execute().exit_code == 0
+
+    modify_calls = [
+        call for call in runner.calls if call[0][1] == "modify"
+    ]
+    assert len(modify_calls) == 2
+    assert (
+        modify_calls[-1][1]["env"]["CODEX_OAUTH_ACCESS_TOKEN"]
+        == _oauth_access_token(20_000)
+    )
+    assert len(session.important_notices) == 1
+    notice = session.important_notices[0]
+    assert "sandbox and guest filesystem were preserved" in notice
+    assert "new connection" in notice
+    assert "sbx codex resume --last" in notice
+    assert "synthetic-account" not in notice
+    assert "synthetic-access" not in notice
+    assert not any(
+        thread.name == "libresbx-codex-credentials" and thread.is_alive()
+        for thread in threading.enumerate()
+    )
 
 
 @pytest.mark.parametrize(

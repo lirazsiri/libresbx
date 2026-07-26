@@ -21,7 +21,13 @@ from datetime import datetime, timezone
 from enum import Enum
 
 from .codex_credentials import (
+    CODEX_APP_SERVER_TIMEOUT_SECONDS,
+    CODEX_LOCK_TIMEOUT_SECONDS,
     CODEX_OAUTH_SECRET_ENV,
+    CodexCredentialDependencies,
+    CodexCredentialFailure,
+    CodexOAuthCredentials,
+    CodexOAuthSupervisor,
     load_codex_oauth_credentials,
 )
 from .environment_templates import (
@@ -80,6 +86,13 @@ _MAX_CPUS = 256
 _MAX_DEFAULT_MEMORY_MIB = 32 * 1024
 _MINIMUM_MICROSANDBOX_VERSION = (0, 5, 3)
 _CODEX_BOUNDARY_MICROSANDBOX_VERSION = (0, 6, 6)
+_CODEX_OPERATION_TIMEOUT_SECONDS = 15.0
+_CODEX_MONITOR_TEARDOWN_SECONDS = (
+    CODEX_LOCK_TIMEOUT_SECONDS
+    + CODEX_APP_SERVER_TIMEOUT_SECONDS
+    + _CODEX_OPERATION_TIMEOUT_SECONDS
+    + 1.0
+)
 _MICROSANDBOX_VERSION = re.compile(
     r"(?:^|\s)v?(\d+)\.(\d+)\.(\d+)([-+][0-9A-Za-z.-]+)?(?:\s|$)"
 )
@@ -304,6 +317,8 @@ class MicrosandboxPlan:
     secrets: tuple[tuple[str, str], ...]
     secret_environment: tuple[tuple[str, str], ...] = field(repr=False)
     codex_credential_boundary: tuple[str, str, str] | None
+    codex_auth_path: str | None = field(repr=False)
+    codex_account_id: str | None = field(repr=False)
     agent: str | None
     agent_payload: HostAgentPayload | None
     agent_compatibility: tuple[str, str, str] | None
@@ -478,6 +493,8 @@ class MicrosandboxPlan:
         secrets: list[tuple[str, str]] = []
         secret_environment: list[tuple[str, str]] = []
         codex_credential_boundary: tuple[str, str, str] | None = None
+        codex_auth_path: str | None = None
+        codex_account_id: str | None = None
         api_key = host_values.get("OPENAI_API_KEY")
         if network and agent == "codex" and api_key:
             secrets.append(("OPENAI_API_KEY", "api.openai.com"))
@@ -515,6 +532,8 @@ class MicrosandboxPlan:
                     "oauth",
                     credentials.account_identity,
                 )
+                codex_auth_path = auth_path
+                codex_account_id = credentials.account_id
         anthropic_key = host_values.get("ANTHROPIC_API_KEY")
         if network and agent == "claude" and anthropic_key:
             secrets.append(("ANTHROPIC_API_KEY", "api.anthropic.com"))
@@ -677,6 +696,8 @@ class MicrosandboxPlan:
             secrets=tuple(secrets),
             secret_environment=tuple(secret_environment),
             codex_credential_boundary=codex_credential_boundary,
+            codex_auth_path=codex_auth_path,
+            codex_account_id=codex_account_id,
             agent=agent,
             agent_payload=agent_payload,
             agent_compatibility=agent_compatibility,
@@ -1008,6 +1029,7 @@ class MicrosandboxDependencies:
     run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run
     host_agents: HostAgentDependencies | None = None
     bounded_run: Callable[..., subprocess.CompletedProcess[bytes]] | None = None
+    codex_credentials: CodexCredentialDependencies | None = None
 
 
 def fresh_microsandbox_plan(
@@ -2724,13 +2746,15 @@ class MicrosandboxSession:
             for name, value in host_environment.items()
             if name not in secret_names
         }
-        self._run = (dependencies or MicrosandboxDependencies()).run
+        resolved_dependencies = dependencies or MicrosandboxDependencies()
+        self._run = resolved_dependencies.run
         self._bounded_probe_run = (
-            dependencies.bounded_run
-            if dependencies is not None and dependencies.bounded_run is not None
+            resolved_dependencies.bounded_run
+            if resolved_dependencies.bounded_run is not None
             else None
         )
         self._use_default_bounded_probe = dependencies is None
+        self._codex_dependencies = resolved_dependencies.codex_credentials
         self._progress = progress
         self._progress_interval = progress_interval
         self._verbose = verbose
@@ -2740,6 +2764,13 @@ class MicrosandboxSession:
         self._lifecycle_hooks = lifecycle_hooks
         self._workload_lease: object | None = None
         self.notices: tuple[str, ...] = ()
+        self.important_notices: tuple[str, ...] = ()
+        self._codex_supervisor = self._build_codex_supervisor()
+        self._codex_credentials: CodexOAuthCredentials | None = None
+        self._codex_monitor_stop = threading.Event()
+        self._codex_monitor: threading.Thread | None = None
+        self._codex_monitor_failure: InfrastructureFailure | None = None
+        self._codex_resume_required = False
 
     def execute(self) -> CommandOutcome:
         if self._workload_lease is None and self._lifecycle_hooks is not None:
@@ -2760,6 +2791,7 @@ class MicrosandboxSession:
         )
         started_for_readiness = False
         if record is None:
+            self._reconcile_codex_credentials(reuse=False)
             self._create()
             action = "Created"
         else:
@@ -2771,6 +2803,7 @@ class MicrosandboxSession:
             if self._workspace_hooks is not None:
                 self._workspace_hooks.validate_reuse(self._runtime_labels(inspected))
             status = inspected.get("status")
+            self._reconcile_codex_credentials(reuse=True)
             if status == "Stopped":
                 self._report(
                     f"Starting persistent Microsandbox '{self.plan.sandbox_name}'."
@@ -2860,16 +2893,158 @@ class MicrosandboxSession:
                     ) from primary
                 raise
         self._report(f"Executing command in Microsandbox '{self.plan.sandbox_name}'.")
-        completed = self._run(
-            self.plan.exec_argv(self.executable),
-            env=self._environment,
-            check=False,
-        )
+        exec_argv = self.plan.exec_argv(self.executable)
+        self._start_codex_monitor()
+        try:
+            completed = self._run(
+                exec_argv,
+                env=self._environment,
+                check=False,
+            )
+        finally:
+            self._stop_codex_monitor()
+        if self._codex_monitor_failure is not None:
+            raise self._codex_monitor_failure
         self.notices = (
             f"{action} persistent Microsandbox '{self.plan.sandbox_name}'. "
             f"Remove it with 'msb rm --force --quiet {self.plan.sandbox_name}'.",
         )
+        if self._codex_resume_required:
+            self.important_notices = (
+                "Codex authentication was refreshed. The sandbox and guest "
+                "filesystem were preserved, but the prior Codex connection "
+                "must not be reused. Continue through a new connection with "
+                "'sbx codex resume --last'.",
+            )
         return CommandOutcome.from_returncode(completed.returncode)
+
+    def _build_codex_supervisor(self) -> CodexOAuthSupervisor | None:
+        if self.plan.codex_auth_path is None:
+            return None
+        if self.plan.codex_account_id is None:
+            raise ValueError("Codex OAuth plan has no selected account id")
+        return CodexOAuthSupervisor(
+            self.plan.codex_auth_path,
+            selected_account_id=self.plan.codex_account_id,
+            environment=self._environment,
+            dependencies=self._codex_dependencies,
+        )
+
+    def _reconcile_codex_credentials(self, *, reuse: bool) -> None:
+        boundary = self.plan.codex_credential_boundary
+        if boundary is None:
+            return
+        _schema, auth_mode, _account_identity = boundary
+        if auth_mode == "api-key":
+            if reuse:
+                self._modify_secret("OPENAI_API_KEY")
+            return
+        if auth_mode != "oauth" or self._codex_supervisor is None:
+            raise _failure("Codex OAuth plan has no host credential supervisor.")
+        try:
+            reconciliation = self._codex_supervisor.reconcile()
+        except CodexCredentialFailure as error:
+            raise _failure(
+                f"Could not reconcile host Codex authentication: {error}"
+            ) from error
+        self._set_codex_credentials(reconciliation.credentials)
+        if reuse:
+            self._modify_secret(CODEX_OAUTH_SECRET_ENV)
+
+    def _set_codex_credentials(
+        self, credentials: CodexOAuthCredentials
+    ) -> None:
+        boundary = self.plan.codex_credential_boundary
+        if (
+            boundary is None
+            or boundary[1] != "oauth"
+            or credentials.account_identity != boundary[2]
+        ):
+            raise _failure(
+                "Host Codex authentication no longer matches the selected sandbox."
+            )
+        current = dict(self.plan.secret_environment)
+        if CODEX_OAUTH_SECRET_ENV not in current:
+            raise _failure("Codex OAuth plan has no access-token secret source.")
+        current[CODEX_OAUTH_SECRET_ENV] = credentials.access_token
+        self.plan = replace(
+            self.plan,
+            secret_environment=tuple(
+                (name, current[name])
+                for name, _value in self.plan.secret_environment
+            ),
+        )
+        self._codex_credentials = credentials
+
+    def _modify_secret(self, name: str) -> None:
+        self._checked(
+            self.plan.modify_secret_argv(self.executable, name),
+            "reconcile Codex secret",
+            child_environment=self.plan.secret_child_environment(
+                self._environment
+            ),
+            timeout=_CODEX_OPERATION_TIMEOUT_SECONDS,
+        )
+
+    def _start_codex_monitor(self) -> None:
+        if (
+            self._codex_supervisor is None
+            or self._codex_credentials is None
+            or self._codex_credentials.expires_at is None
+        ):
+            return
+        self._codex_monitor_stop.clear()
+        self._codex_monitor_failure = None
+        self._codex_monitor = threading.Thread(
+            target=self._monitor_codex_credentials,
+            name="libresbx-codex-credentials",
+            daemon=True,
+        )
+        self._codex_monitor.start()
+
+    def _monitor_codex_credentials(self) -> None:
+        assert self._codex_supervisor is not None
+        assert self._codex_credentials is not None
+        credentials = self._codex_credentials
+        try:
+            while not self._codex_supervisor.wait(
+                self._codex_monitor_stop, credentials
+            ):
+                reconciliation = self._codex_supervisor.reconcile()
+                credentials = reconciliation.credentials
+                self._set_codex_credentials(credentials)
+                if reconciliation.changed:
+                    self._modify_secret(CODEX_OAUTH_SECRET_ENV)
+                    self._codex_resume_required = True
+                    return
+        except CodexCredentialFailure as error:
+            self._codex_monitor_failure = _failure(
+                "Host Codex authentication could not be refreshed while the "
+                "guest was running. The sandbox and guest filesystem were "
+                "preserved; repair host Codex authentication and retry "
+                "'sbx codex resume --last'. "
+                f"Credential detail: {error}"
+            )
+        except InfrastructureFailure as error:
+            self._codex_monitor_failure = _failure(
+                "Refreshed Codex authentication could not be applied while the "
+                "guest was running. The sandbox and guest filesystem were "
+                "preserved; repair the failure and retry "
+                f"'sbx codex resume --last'. Credential detail: {error.message}"
+            )
+
+    def _stop_codex_monitor(self) -> None:
+        self._codex_monitor_stop.set()
+        monitor = self._codex_monitor
+        if monitor is None:
+            return
+        monitor.join(_CODEX_MONITOR_TEARDOWN_SECONDS)
+        self._codex_monitor = None
+        if monitor.is_alive() and self._codex_monitor_failure is None:
+            self._codex_monitor_failure = _failure(
+                "Host Codex credential supervision did not stop within its "
+                "bounded teardown window."
+            )
 
     def _probe_agent(self) -> None:
         argv = self.plan.agent_probe_argv(self.executable)
@@ -3439,6 +3614,7 @@ class MicrosandboxSession:
     def close(self) -> None:
         """Persistent Microsandbox state intentionally outlives this invocation."""
 
+        self._stop_codex_monitor()
         self._release_workload_lease()
 
     def removal_is_pending(self) -> bool:
@@ -3531,6 +3707,7 @@ class MicrosandboxSession:
         *,
         child_environment: Mapping[str, str] | None = None,
         waiting: str | None = None,
+        timeout: float | None = None,
     ) -> None:
         stopped = threading.Event()
         reporter: threading.Thread | None = None
@@ -3555,8 +3732,9 @@ class MicrosandboxSession:
                         else child_environment
                     ),
                     check=False,
+                    **({} if timeout is None else {"timeout": timeout}),
                 )
-            except (OSError, ValueError) as error:
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
                 raise _failure(f"Could not {operation}: {error}") from error
         finally:
             stopped.set()

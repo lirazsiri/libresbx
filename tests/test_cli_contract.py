@@ -3113,7 +3113,9 @@ def test_managed_run_autostops_only_when_enabled(
     assert events == ["execute", "stop", "close"]
 
 
-def test_managed_run_keeps_running_by_default(tmp_path, monkeypatch):
+def test_managed_run_keeps_running_and_emits_important_notice_by_default(
+    tmp_path, monkeypatch, capsys
+):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     _executable(home / ".local" / "bin" / "msb")
@@ -3123,6 +3125,7 @@ def test_managed_run_keeps_running_by_default(tmp_path, monkeypatch):
 
     class Session:
         notices = ()
+        important_notices = ("synthetic resume guidance",)
         def __init__(self, *args, **kwargs): pass
         def execute(self): return CommandOutcome(exit_code=0)
         def close(self): events.append("close")
@@ -3142,6 +3145,7 @@ def test_managed_run_keeps_running_by_default(tmp_path, monkeypatch):
         microsandbox_dependencies=_microsandbox_dependencies(subprocess.run),
     ) == 0
     assert events == ["close"]
+    assert "synthetic resume guidance" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("configured_at", ["global", "project"])
