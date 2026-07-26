@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | DRAFT |
+| **Status** | APPROVED |
 | **Slug** | `active-workload-removal` |
 | **Date** | 2026-07-26 |
 | **Author** | Codex with user direction |
@@ -534,6 +534,20 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
 - **Corrective route:** Make Group 1 shippable, split evidence collection and
   rendering into sequential Groups 2 and 3, and define exact digest, lock,
   truth-table, parser, JSON, sanitization, style, and width contracts.
+
+### 2026-07-26T06:05:02Z — Expanded plan re-review of `4db3755`
+
+- **Verdict:** **SHIP**
+- **Reviewed SHA-256:** `8ec70420df58674eb239b44a459ee3d770f52e40baecd2778a8522a87c783867`
+- **Resolved:** exact post-fetch/pre-prune digest and ABA semantics,
+  non-authoritative snapshot persistence failures, Group 1 → 2 → 3
+  dependencies, Group 1 docs/version shippability, full `/proc/locks`
+  identity, renderer sanitization/width/color, DIRTY truth/live behavior, and
+  JSON/parser conflicts.
+- **Verdict basis:** no CRITICAL or HIGH gaps; the compact sync snapshot is
+  necessary because successful synchronization intentionally prunes some
+  returned refs, and no registry, daemon, polling, or guest cooperation was
+  introduced.
 
 ---
 
