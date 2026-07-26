@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | APPROVED |
+| **Status** | IN_PROGRESS |
 | **Slug** | `codex-oauth-boundary` |
 | **Date** | 2026-07-26 |
 | **Author** | Codex + user |
@@ -45,7 +45,7 @@ deferred.
 - Reconnect or restart guest Codex after rotation when current MSB connection
   snapshots require it, preserving the sandbox and guest filesystem workspace.
 - Add deterministic tests, opt-in real boundary coverage, documentation,
-  packaging coverage, and the `0.9.0` feature version bump.
+  packaging coverage, and the `0.11.0` feature version bump.
 
 ### OUT
 
@@ -61,6 +61,16 @@ deferred.
 - Claude or provider-general brokering.
 - Spend quotas, rate limiting, or preventing live authorized compute use.
 - Seamless token replacement on an already-pooled connection.
+
+### Execution safety constraint
+
+- Until the user explicitly authorizes testing with a separate, resettable
+  credential set, implementation and deterministic tests must not refresh,
+  rotate, reconcile, mutate, or exercise any real OpenAI/Codex credential.
+- The credentials used by the active development session are strictly
+  off-limits. Use synthetic sentinels, fixtures, and mocked subprocesses only.
+- Group 3's opt-in real-credential validation remains unexecuted until that
+  explicit authorization and separate credential set are available.
 
 ## Decisions
 
@@ -122,7 +132,7 @@ deferred.
   enforced while header/path restrictions and complete active-guest
   non-exportability are deferred, including the possibility of reflected-token
   exfiltration.
-- [ ] Package metadata advances to `0.9.0`; focused tests, complete tests,
+- [ ] Package metadata advances to `0.11.0`; focused tests, complete tests,
   documentation checks, and packaging checks pass.
 
 ## Execution Strategy
@@ -285,7 +295,7 @@ protection against a compromised guest.
    reconnect, supported MSB behavior, and recovery guidance.
 2. State prominently that field/header/path enforcement and complete
    active-guest non-exportability are deferred.
-3. Bump `pyproject.toml` to `0.9.0` and update packaging expectations.
+3. Bump `pyproject.toml` to `0.11.0` and update packaging expectations.
 4. Run the complete repository, documentation, and package-build gates.
 
 **Acceptance Criteria:**
@@ -354,6 +364,61 @@ The prior `BLOCKED` review applied to the superseded strict
 field/path/next-request-rotation plan and its unreleased upstream dependency.
 This approved plan keeps destination/TLS binding, explicitly defers
 allowed-authority field/path containment, and has no upstream dependency.
+
+### Group 1 execution review — 2026-07-26T05:59:57Z
+
+- **Target:** `94f43c8a3e6eeba1241d5e3ca4b0b93f066bc930`
+- **Tree:** `c14557ccd70e31351a3841e4a9c19fc3d4ac5e51`
+- **Acceptance verdict:** `SHIP`; all five Group 1 criteria pass with no
+  severity-tagged gaps.
+- **Security/supply-chain verdict:** `SHIP`; the preflight environment and
+  split-stream version findings are closed with no remaining findings.
+- **Validation:** `PYTHONPATH=src pytest -q
+  tests/unit/test_codex_credentials.py
+  tests/unit/test_environment_templates.py
+  tests/unit/test_microsandbox_auth_mounts.py
+  tests/unit/test_microsandbox_backend.py tests/test_dry_run.py` — `260 passed
+  in 1.50s`.
+- **Credential safety:** synthetic fixtures and fake subprocesses only; no
+  real credential values, refresh, app-server authentication, or real MSB
+  credential operations were used.
+
+### Group 2 execution review — BLOCKED after fix loop 3/3
+
+- **Current target:** `c0d939190dd11e67ed53750c9a5e60adf37b4582`
+- **Current tree:** `7ec4f7309b9e1779151fb8a88696fc1a4688d97b`
+- **Fix attempts:** `86cd927` (per-session reconciliation and bounded
+  lifecycle), `4f3b9e2` (pinned MSB disconnect handling), and `c0d9391`
+  (same-sandbox stop before OAuth modification).
+- **Verified closures:** cross-session application, official app-server
+  handshake, coherent lock and process bounds, incremental output cap,
+  stop-before-modify ordering, stop-failure behavior, entry-time execution
+  reservation, daemon removal, redaction, and same-sandbox filesystem
+  preservation.
+- **Remaining gap:** after the backend stops the sandbox, modifies the OAuth
+  secret while stopped, and returns resume guidance, the CLI's isolated Git
+  post-processing unconditionally launches a same-name `msb exec`. Pinned MSB
+  0.6.6 starts a stopped sandbox for that command, so the sandbox can restart
+  before the user's explicit Codex resume. The execution reviewer rates this
+  `HIGH`; the security lens rates it `MEDIUM`; both return `FIX-FIRST`.
+- **Cause:** `missing-context`. Fix loop 3 scoped the lifecycle correction to
+  the backend and omitted the existing CLI post-session Git synchronization
+  path.
+- **Corrective route:** with explicit user authorization after the exhausted
+  three-loop budget, propagate a typed "stopped for Codex resume" outcome to
+  the CLI, skip guest Git synchronization for only that outcome, and add an
+  end-to-end synthetic CLI test proving no `msb start` or `msb exec` occurs
+  after rotation.
+- **Validation:** `PYTHONPATH=src pytest -q
+  tests/unit/test_codex_credentials.py
+  tests/unit/test_microsandbox_backend.py tests/test_cli_contract.py
+  tests/test_cli.py` — `417 passed in 3.13s`.
+- **Budget:** fix attempts `3/3`; effort escalations `0/2`; task remains
+  `in_progress`.
+- **Credential safety:** all implementation and review evidence used
+  synthetic files, tokens, clocks, and process runners. No real credential
+  value, Codex refresh, app-server authentication, or real MSB lifecycle
+  operation was used.
 
 ---
 
