@@ -131,14 +131,14 @@ See 'man sbx' for command details.
 """
 
 _COMMAND_HELP = {
-    "run": """Usage: sbx [OPTIONS] run AGENT [WORKSPACE] [-- ARG...]
+    "run": """Usage: sbx [OPTIONS] run AGENT [DIRECTORY] [-- ARG...]
        sbx [OPTIONS] run -- COMMAND [ARG...]
 
 Run an agent or command in a sandbox.
 AGENT is claude or codex.
-WORKSPACE must be an existing directory written as ., .., ./..., ../..., or an
-absolute path. Use ./project instead of project. Arguments after -- are passed
-unchanged.
+DIRECTORY is the host directory to run in and must already exist. Write a
+relative directory as ., .., ./path, or ../path; absolute paths also work.
+Use ./project instead of project. Arguments after -- are passed unchanged.
 
 Options that can be saved (put these before 'run'):
   --no-net                   Block network access
@@ -327,7 +327,7 @@ def classify(
 def resolve_workspace(
     request: ManagedRequest, *, outer_cwd: str, optional: bool = False
 ) -> ManagedRequest:
-    """Validate and resolve the classifier's lexical workspace candidate."""
+    """Validate and resolve the classifier's host-directory candidate."""
 
     if request.workspace is None:
         return request
@@ -336,7 +336,7 @@ def resolve_workspace(
         if optional:
             return ManagedRequest(request.argv)
         raise CompatibilityError(
-            f"run workspace must resolve to an existing directory: {request.workspace}"
+            f"run directory must resolve to an existing directory: {request.workspace}"
         )
     return ManagedRequest(request.argv, resolved)
 
@@ -390,8 +390,8 @@ def _parse_run(arguments: tuple[str, ...]) -> ManagedRequest:
         raise _unsupported_option(
             "run",
             operands[0],
-            "sbx run [-c N|--cpus N] [-m SIZE|--memory SIZE] claude|codex "
-            "[WORKSPACE] [-- ARGS...] or sbx run [OPTIONS] -- COMMAND [ARG...]",
+            "sbx [OPTIONS] run AGENT [DIRECTORY] [-- ARG...] or "
+            "sbx [OPTIONS] run -- COMMAND [ARG...]",
         )
     if operands[0] == "--":
         command = tuple(operands[1:])
@@ -411,12 +411,14 @@ def _parse_run(arguments: tuple[str, ...]) -> ManagedRequest:
     after = [] if separator is None else tail[separator + 1 :]
     candidates = [token for token in before if _is_workspace_candidate(token)]
     if len(candidates) > 1:
-        raise CompatibilityError("run accepts at most one workspace")
+        raise CompatibilityError("run accepts at most one directory")
     workspace = candidates[0] if candidates else None
     if workspace is not None:
         position = before.index(workspace)
         if position != 0 or len(before) != 1:
-            raise CompatibilityError("run workspace must immediately follow the agent and precede --")
+            raise CompatibilityError(
+                "run directory must immediately follow the agent and precede --"
+            )
         agent_args = after
     else:
         agent_args = before + after if separator is not None else before

@@ -418,12 +418,12 @@ def test_known_docker_commands_are_actionably_unsupported(command):
     ("argv", "message"),
     [
         (
-                ["run", "--detach", "codex"],
-                "Docker run option or operand '--detach' is outside LibreSBX's "
-                "translation-only boundary; supported syntax: sbx run [-c N|--cpus N] "
-            "[-m SIZE|--memory SIZE] claude|codex [WORKSPACE] [-- ARGS...] or "
-            "sbx run [OPTIONS] -- COMMAND [ARG...]. This form is deferred; use "
-            "the Microsandbox CLI directly if it provides the needed primitive.",
+            ["run", "--detach", "codex"],
+            "Docker run option or operand '--detach' is outside LibreSBX's "
+            "translation-only boundary; supported syntax: sbx [OPTIONS] run "
+            "AGENT [DIRECTORY] [-- ARG...] or sbx [OPTIONS] run -- COMMAND "
+            "[ARG...]. This form is deferred; use the Microsandbox CLI directly "
+            "if it provides the needed primitive.",
         ),
         (
             ["ls", "--all"],

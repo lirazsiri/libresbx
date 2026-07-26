@@ -39,13 +39,18 @@ from libresbx.sbx_compat import help_text as compatibility_help_text
 
 
 def test_command_syntax_uses_canonical_names_without_alias_duplication():
+    readme = (Path(__file__).parents[1] / "README.md").read_text()
     manual = (Path(__file__).parents[1] / "sbx.1").read_text()
     run_help = compatibility_help_text("run")
 
-    assert "RUN_OPTIONS" not in manual
-    assert "RUN_OPTIONS" not in run_help
+    for document in (readme, manual, run_help):
+        assert "RUN_OPTIONS" not in document
+        assert "[WORKSPACE]" not in document
+        assert "PROJECT_DIR" not in document
     assert "\nlibresbx [OPTIONS]" not in manual
     assert "\nsbx doctor\n" not in manual
+    assert "run AGENT [DIRECTORY]" in manual
+    assert "DIRECTORY is the host directory to run in" in run_help
     assert "sbx cp SOURCE DESTINATION" in manual
     assert "sbx help COMMAND" in manual
 
@@ -316,7 +321,7 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
         "Arguments after",
         "Use",
         "instead of a bare",
-        "selected workspace determines the project configuration",
+        "selected directory determines the project configuration",
         "bare environment name copied from the host",
         "short flags may be combined",
         "refuses multiple matches or uncommitted Git changes",

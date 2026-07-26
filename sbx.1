@@ -102,16 +102,15 @@ sbx path/to/project       = open a shell in the provided project directory
 The general form is:
 .PP
 .nf
-sbx [PROJECT_DIR] [TEMPLATE|EXECUTABLE] [ARG...]
+sbx [DIRECTORY] [TEMPLATE|EXECUTABLE] [ARG...]
 .fi
 .PP
-Use
-.I PROJECT_DIR
-as the first argument to run in another directory. Otherwise LibreSBX uses the
-current directory. The remaining arguments name a template or executable.
+.I DIRECTORY
+is the host directory to run in. Otherwise LibreSBX uses the current directory.
+The remaining arguments name a template or executable.
 .PP
 If only
-.I PROJECT_DIR
+.I DIRECTORY
 is provided, its associated template entrypoint is used when configured.
 Otherwise LibreSBX
 opens
@@ -129,7 +128,7 @@ are built-in template names, not additional top-level commands.
 .PP
 .nf
 sbx [OPTIONS] [DIRECTORY] [COMMAND [ARG...]]
-sbx [OPTIONS] run AGENT [WORKSPACE] [\-- ARG...]
+sbx [OPTIONS] run AGENT [DIRECTORY] [\-- ARG...]
 sbx [OPTIONS] run \-- COMMAND [ARG...]
 sbx ls [OPTIONS] [SELECTOR]
 sbx exec [OPTIONS] SELECTOR [\--] COMMAND [ARG...]
@@ -175,18 +174,21 @@ it must come before the agent name or
 .BR \-- .
 Arguments after
 .B \--
-are passed unchanged. An agent workspace must be
+are passed unchanged. With an explicit
+.BR "run AGENT" ,
+the directory must already exist. A relative directory must be
 .BR . ,
 .BR .. ,
-an existing absolute directory, or begin with
+or begin with
 .B ./
 or
 .BR ../ .
+Absolute paths also work.
 Use
 .B ./project
 instead of a bare
 .BR project .
-The selected workspace determines the project configuration and sandbox reuse.
+The selected directory determines the project configuration and sandbox reuse.
 .PP
 For
 .BR exec ,

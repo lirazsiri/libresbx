@@ -57,15 +57,14 @@ command-line options still take precedence.
 Managed invocations have the form:
 
 ```text
-sbx [PROJECT_DIR] [TEMPLATE|EXECUTABLE] [ARG...]
+sbx [DIRECTORY] [TEMPLATE|EXECUTABLE] [ARG...]
 ```
 
-Provide `PROJECT_DIR` as the first argument to select a project directory.
-Otherwise, LibreSBX uses the current working directory. After choosing the
-project directory, the remaining arguments name a template or executable and
+`DIRECTORY` is the host directory to run in. Otherwise, LibreSBX uses the
+current directory. The remaining arguments name a template or executable and
 its arguments.
 
-If only `PROJECT_DIR` is provided, its associated template entrypoint is used
+If only `DIRECTORY` is provided, its associated template entrypoint is used
 when configured. Otherwise LibreSBX opens `$SHELL` when the guest provides it,
 falling back to `/bin/bash` and then `/bin/sh`.
 
