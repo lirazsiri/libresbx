@@ -3,6 +3,7 @@
 import errno
 import json
 import os
+import select
 import stat
 import subprocess
 import sys
@@ -390,6 +391,43 @@ def test_sandbox_workload_leases_are_independent_shared_descriptors(tmp_path):
     finally:
         first.release()
         second.release()
+
+
+def test_sandbox_workload_lease_is_released_after_holder_is_killed(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    child = subprocess.Popen(
+        (
+            sys.executable,
+            "-c",
+            (
+                "import signal, sys\n"
+                "from libresbx.git_return import StateLayout, acquire_workload_lease\n"
+                "lease = acquire_workload_lease(StateLayout(sys.argv[1]), 'box')\n"
+                "print('ready', flush=True)\n"
+                "signal.pause()\n"
+            ),
+            layout.root,
+        ),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert child.stdout is not None
+    try:
+        readable, _, _ = select.select((child.stdout,), (), (), 5)
+        assert readable, child.stderr.read() if child.stderr is not None else ""
+        assert child.stdout.readline().strip() == "ready"
+        assert try_acquire_workload_exclusive(layout, "box") is None
+
+        child.kill()
+        assert child.wait(timeout=5) < 0
+        exclusive = try_acquire_workload_exclusive(layout, "box")
+        assert exclusive is not None
+        exclusive.release()
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=5)
 
 
 def test_sandbox_admission_gate_blocks_new_workload_before_lease(tmp_path):

@@ -658,6 +658,127 @@ def test_unforced_rm_refuses_active_workload_before_inspect_sync_or_mutation(
     assert "active LibreSBX workload" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("workspace_kind", ["live", "unmanaged"])
+def test_idle_running_rm_stops_live_and_unmanaged_targets_before_provider_rm(
+    tmp_path, workspace_kind
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    labels = (
+        {
+            MANAGED_LABEL: "true",
+            IDENTITY_LABEL: "d" * 64,
+            WORKSPACE_MODE_LABEL: "live-non-git",
+            CWD_LABEL: "/host/live",
+            HOST_CWD_LABEL: "/host/live",
+        }
+        if workspace_kind == "live"
+        else {}
+    )
+    calls = []
+    running = True
+
+    def run(argv, **kwargs):
+        nonlocal running
+        calls.append(tuple(argv))
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": "box"}])
+        elif argv[1] == "inspect":
+            stdout = json.dumps(
+                {
+                    "status": "Running" if running else "Stopped",
+                    "active_config": {"labels": labels},
+                }
+            )
+        else:
+            stdout = ""
+        if argv[1] == "stop":
+            running = False
+        if argv[1] == "rm" and running:
+            return subprocess.CompletedProcess(
+                argv, 41, "", "provider refuses running removal"
+            )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    assert main(
+        ["rm", "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    ) == 0
+
+    assert calls[-3:] == [
+        (str(binary), "inspect", "--format", "json", "box"),
+        (str(binary), "stop", "box"),
+        (str(binary), "rm", "box"),
+    ]
+
+
+def test_overlapping_client_finishes_cleanup_after_unforced_rm_refusal(
+    tmp_path, monkeypatch
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    state, document, _prefix = _isolated_runtime(tmp_path)
+    workload_started = threading.Event()
+    finish_workload = threading.Event()
+    remover_returned = threading.Event()
+    cleanup_finished = threading.Event()
+    client_result = []
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": "box"}])
+        elif argv[1] == "inspect":
+            stdout = json.dumps(document)
+        else:
+            stdout = ""
+        if argv[1] == "exec":
+            workload_started.set()
+            assert finish_workload.wait(timeout=5)
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    def synchronize(*args, **kwargs):
+        assert remover_returned.is_set()
+        cleanup_finished.set()
+        return _unchanged_sync()
+
+    monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
+    monkeypatch.setattr("libresbx.cli.synchronize_generation", synchronize)
+
+    client = threading.Thread(
+        target=lambda: client_result.append(
+            main(
+                ["exec", "box", "--", "true"],
+                environment={"HOME": str(home)},
+                microsandbox_dependencies=_microsandbox_dependencies(run),
+            )
+        )
+    )
+    client.start()
+    try:
+        assert workload_started.wait(timeout=5)
+        assert main(
+            ["rm", "box"],
+            environment={"HOME": str(home)},
+            microsandbox_dependencies=_microsandbox_dependencies(run),
+        ) == 1
+        remover_returned.set()
+        assert not any(call[1] in {"inspect", "stop", "rm"} for call in calls[2:])
+        finish_workload.set()
+        assert cleanup_finished.wait(timeout=5)
+        client.join(timeout=5)
+    finally:
+        finish_workload.set()
+        client.join(timeout=5)
+
+    assert client_result == [0]
+    assert not client.is_alive()
+
+
 def test_forced_rm_stops_active_workload_once_and_waits_for_every_holder(
     tmp_path, monkeypatch
 ):
@@ -761,6 +882,115 @@ def test_forced_multi_target_cancellation_can_stop_earlier_target_then_fail(
     assert calls.index((str(binary), "stop", "box-a")) < calls.index(
         (str(binary), "stop", "box-b")
     )
+    assert not any(call[1] == "rm" for call in calls)
+
+
+@pytest.mark.parametrize("failure_mode", ["inspect", "stop"])
+def test_forced_multi_target_failure_leaves_affected_clients_to_cleanup(
+    tmp_path, monkeypatch, failure_mode
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    template_state, template_document, _prefix = _isolated_runtime(tmp_path)
+    states = {}
+    documents = {}
+    for name in ("box-a", "box-b"):
+        manifest = SimpleNamespace(**vars(template_state.manifest))
+        manifest.sandbox_name = name
+        states[name] = SimpleNamespace(manifest=manifest)
+        documents[name] = {
+            **template_document,
+            "active_config": {
+                "labels": {
+                    **template_document["active_config"]["labels"],
+                }
+            },
+        }
+    started = {name: threading.Event() for name in states}
+    finish = {name: threading.Event() for name in states}
+    cleaned = {name: threading.Event() for name in states}
+    client_results = {name: [] for name in states}
+    removal_active = threading.Event()
+    calls = []
+    calls_lock = threading.Lock()
+
+    def run(argv, **kwargs):
+        with calls_lock:
+            calls.append(tuple(argv))
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": "box-b"}, {"name": "box-a"}])
+        elif argv[1] == "inspect":
+            if (
+                failure_mode == "inspect"
+                and removal_active.is_set()
+                and argv[-1] == "box-b"
+            ):
+                return subprocess.CompletedProcess(
+                    argv, 9, "", "inspect failed"
+                )
+            stdout = json.dumps(documents[argv[-1]])
+        else:
+            stdout = ""
+        if argv[1] == "exec":
+            name = next(name for name in states if name in argv)
+            started[name].set()
+            assert finish[name].wait(timeout=5)
+        elif argv[1] == "stop":
+            name = argv[-1]
+            finish[name].set()
+            if failure_mode == "stop" and name == "box-b":
+                return subprocess.CompletedProcess(argv, 9, "", "stop failed")
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    def load_runtime(_layout, *, sandbox_name, labels):
+        return states[sandbox_name]
+
+    def synchronize(state, *args, **kwargs):
+        cleaned[state.manifest.sandbox_name].set()
+        return _unchanged_sync()
+
+    monkeypatch.setattr("libresbx.cli.load_runtime_generation", load_runtime)
+    monkeypatch.setattr("libresbx.cli.synchronize_generation", synchronize)
+
+    clients = [
+        threading.Thread(
+            target=lambda name=name: client_results[name].append(
+                main(
+                    ["exec", name, "--", "true"],
+                    environment={"HOME": str(home)},
+                    microsandbox_dependencies=_microsandbox_dependencies(run),
+                )
+            )
+        )
+        for name in states
+    ]
+    try:
+        for name, client in zip(states, clients, strict=True):
+            client.start()
+            assert started[name].wait(timeout=5)
+        removal_active.set()
+        try:
+            assert main(
+                ["rm", "--force", "box"],
+                environment={"HOME": str(home)},
+                microsandbox_dependencies=_microsandbox_dependencies(run),
+            ) == 1
+        finally:
+            removal_active.clear()
+        for event in finish.values():
+            event.set()
+        assert all(event.wait(timeout=5) for event in cleaned.values())
+        for client in clients:
+            client.join(timeout=5)
+    finally:
+        for event in finish.values():
+            event.set()
+        for client in clients:
+            client.join(timeout=5)
+
+    assert client_results == {"box-a": [0], "box-b": [0]}
+    assert not any(client.is_alive() for client in clients)
     assert not any(call[1] == "rm" for call in calls)
 
 

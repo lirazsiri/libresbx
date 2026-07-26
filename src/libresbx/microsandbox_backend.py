@@ -1066,6 +1066,7 @@ def _execute_lifecycle_operation(
     try:
         for name in ordered_names:
             admission_locks.append(hooks.acquire_removal_admission(name))
+        already_stopped: set[str] = set()
         if force:
             probes: list[object] = []
             busy_names: list[str] = []
@@ -1091,6 +1092,7 @@ def _execute_lifecycle_operation(
                             environment,
                             "stop active workload before forced removal",
                         )
+                        already_stopped.add(name)
                     except InfrastructureFailure as error:
                         raise _provider_lifecycle_failure(command) from error
                 elif inspected.status != "Stopped":
@@ -1121,6 +1123,7 @@ def _execute_lifecycle_operation(
             executable=executable,
             environment=environment,
             hooks=hooks,
+            already_stopped=frozenset(already_stopped),
         )
     finally:
         for workload in reversed(workload_locks):
@@ -1138,10 +1141,13 @@ def _execute_prepared_lifecycle_operation(
     executable: str,
     environment: Mapping[str, str],
     hooks: MicrosandboxLifecycleHooks,
+    already_stopped: frozenset[str] = frozenset(),
 ) -> CommandOutcome:
+    inspected_targets: list[_InspectedSandbox] = []
     synchronized: list[tuple[_InspectedSandbox, object, object]] = []
     for name in names:
         inspected = _inspect_lifecycle_target(run, executable, environment, name)
+        inspected_targets.append(inspected)
         isolated = hooks.load_isolated(name, inspected.labels)
         if isolated is None:
             continue
@@ -1176,16 +1182,17 @@ def _execute_prepared_lifecycle_operation(
         operation = (*operation[: command_index + 1], *remaining)
 
     if command == "rm":
-        running_isolated = [
+        running_targets = [
             inspected.name
-            for inspected, _isolated, _result in synchronized
+            for inspected in inspected_targets
             if inspected.status == "Running"
+            and inspected.name not in already_stopped
         ]
-        if running_isolated:
+        if running_targets:
             try:
                 _run_provider_checked(
                     run,
-                    (executable, "stop", *running_isolated),
+                    (executable, "stop", *running_targets),
                     environment,
                     "stop sandbox before removal",
                 )
@@ -1195,8 +1202,9 @@ def _execute_prepared_lifecycle_operation(
     def restore_running_after_failed_removal() -> None:
         originally_running = [
             inspected.name
-            for inspected, _isolated, _result in synchronized
+            for inspected in inspected_targets
             if inspected.status == "Running"
+            and inspected.name not in already_stopped
         ]
         if originally_running:
             _run_provider_checked(
@@ -1223,12 +1231,13 @@ def _execute_prepared_lifecycle_operation(
             run, (executable, *operation), environment, f"{command} sandbox"
         )
     outcome = CommandOutcome.from_returncode(completed.returncode)
-    if synchronized and completed.returncode != 0:
+    if completed.returncode != 0:
         if command == "rm":
             try:
                 restore_running_after_failed_removal()
             except InfrastructureFailure:
                 pass
+    if synchronized and completed.returncode != 0:
         raise _provider_lifecycle_failure(command)
     if synchronized:
         if completed.stdout:

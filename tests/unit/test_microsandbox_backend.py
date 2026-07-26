@@ -735,6 +735,120 @@ def test_provider_command_inspects_then_executes_with_inherited_io():
     assert outcome.exit_code == 23
 
 
+def test_forced_rm_acquires_reversed_selection_locks_in_sorted_order():
+    events = []
+
+    def run(argv, **kwargs):
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": "box-b"}, {"name": "box-a"}])
+        elif argv[1] == "inspect":
+            stdout = json.dumps(
+                {"status": "Stopped", "active_config": {"labels": {}}}
+            )
+        else:
+            stdout = ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    def acquire(kind, name):
+        token = f"{kind}:{name}"
+        events.append(f"acquire:{token}")
+        return token
+
+    hooks = MicrosandboxLifecycleHooks(
+        load_isolated=lambda _name, _labels: None,
+        synchronize=lambda _isolated: None,
+        report_sync=lambda _name, _result: None,
+        report_stale_snapshot=lambda _name, _isolated: None,
+        removed=lambda _isolated, _result: None,
+        acquire_workload=lambda name: acquire("workload", name),
+        acquire_removal_admission=lambda name: acquire("admission", name),
+        try_acquire_workload_exclusive=lambda name: acquire("probe", name),
+        acquire_workload_exclusive=lambda name: acquire("exclusive", name),
+        removal_is_pending=lambda _name: False,
+        release_lock=lambda token: events.append(f"release:{token}"),
+    )
+
+    outcome = execute_provider_command(
+        ("rm", "--force"),
+        executable="/usr/bin/msb",
+        selector="box",
+        selector_force=True,
+        dependencies=MicrosandboxDependencies(run=run),
+        lifecycle_hooks=hooks,
+    )
+
+    assert outcome.exit_code == 0
+    assert events == [
+        "acquire:admission:box-a",
+        "acquire:admission:box-b",
+        "acquire:probe:box-a",
+        "acquire:probe:box-b",
+        "release:probe:box-b",
+        "release:probe:box-a",
+        "acquire:exclusive:box-a",
+        "acquire:exclusive:box-b",
+        "release:exclusive:box-b",
+        "release:exclusive:box-a",
+        "release:admission:box-b",
+        "release:admission:box-a",
+    ]
+
+
+def test_forced_rm_releases_prior_locks_when_mid_acquisition_raises():
+    events = []
+
+    def run(argv, **kwargs):
+        assert argv[1] == "list"
+        return subprocess.CompletedProcess(
+            argv, 0, json.dumps([{"name": "box-b"}, {"name": "box-a"}]), ""
+        )
+
+    def acquire(kind, name):
+        token = f"{kind}:{name}"
+        events.append(f"acquire:{token}")
+        return token
+
+    def probe(name):
+        if name == "box-b":
+            events.append("raise:probe:box-b")
+            raise InfrastructureFailure("probe broke")
+        return acquire("probe", name)
+
+    hooks = MicrosandboxLifecycleHooks(
+        load_isolated=lambda _name, _labels: None,
+        synchronize=lambda _isolated: None,
+        report_sync=lambda _name, _result: None,
+        report_stale_snapshot=lambda _name, _isolated: None,
+        removed=lambda _isolated, _result: None,
+        acquire_workload=lambda name: acquire("workload", name),
+        acquire_removal_admission=lambda name: acquire("admission", name),
+        try_acquire_workload_exclusive=probe,
+        acquire_workload_exclusive=lambda name: acquire("exclusive", name),
+        removal_is_pending=lambda _name: False,
+        release_lock=lambda token: events.append(f"release:{token}"),
+    )
+
+    with pytest.raises(InfrastructureFailure, match="probe broke"):
+        execute_provider_command(
+            ("rm", "--force"),
+            executable="/usr/bin/msb",
+            selector="box",
+            selector_force=True,
+            dependencies=MicrosandboxDependencies(run=run),
+            lifecycle_hooks=hooks,
+        )
+
+    assert events == [
+        "acquire:admission:box-a",
+        "acquire:admission:box-b",
+        "acquire:probe:box-a",
+        "raise:probe:box-b",
+        "release:probe:box-a",
+        "release:admission:box-b",
+        "release:admission:box-a",
+    ]
+
+
 def test_debug_provider_command_starts_stopped_target_before_exact_argv():
     calls = []
 
@@ -1295,7 +1409,7 @@ def test_session_holds_actual_workload_lease_until_explicit_close(tmp_path):
     assert events.count("release:True") == 1
 
 
-@pytest.mark.parametrize("workload_status", [0, 19])
+@pytest.mark.parametrize("workload_status", [0, 19, -15])
 def test_compat_exec_pending_removal_diagnostic_preserves_sync_precedence(
     capsys, workload_status
 ):
@@ -1341,7 +1455,10 @@ def test_compat_exec_pending_removal_diagnostic_preserves_sync_precedence(
             lifecycle_hooks=hooks,
             inspect_target="box",
         )
-        assert outcome.exit_code == workload_status
+        if workload_status < 0:
+            assert outcome.signal == -workload_status
+        else:
+            assert outcome.exit_code == workload_status
     else:
         with pytest.raises(InfrastructureFailure, match="Git synchronization failed"):
             execute_provider_command(
