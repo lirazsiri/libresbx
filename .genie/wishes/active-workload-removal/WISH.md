@@ -606,6 +606,21 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   Integrated Group 3 focused gate `476 passed` on the fast-forwarded wish
   integration tree.
 
+### 2026-07-26 — Final gate and mainline rebase
+
+- **Initial aggregate verdict on `3c5ab79`:** **SHIP** — no critical, high, or
+  release-blocking medium gaps across workload ownership, forced-removal
+  ordering, synchronization evidence, inventory truth, terminal rendering,
+  documentation, or versioning. Full suite: `899 passed, 10 skipped`.
+- **Mainline update:** rebased onto `c378d66` (`Copy global agent memories into
+  built-in sandboxes`), preserving its memory-copy implementation and tests.
+  The expected metadata/manual conflict retained this feature's SemVer
+  `0.9.0`.
+- **Post-rebase verdict on `9006295`:** **SHIP** — range and tree review found
+  the feature implementation unchanged, overlapping CLI/docs composed
+  correctly, and the mainline change intact. Post-rebase full suite: `906
+  passed, 10 skipped`; diff check and worktree clean.
+
 ---
 
 ## Files to Create/Modify
