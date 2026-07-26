@@ -96,7 +96,7 @@ layout, and make pending-versus-active network state impossible to confuse.
 | 5 | Show desired and active network state side by side. | Provider configuration is creation-time-only; a single merged view could falsely imply that a security policy is already enforced. |
 | 6 | Treat provider and guest-derived strings as plain bounded text. | The guest and its diagnostics are untrusted and must not inject Textual markup, controls, or unbounded content into the host terminal. |
 | 7 | Ship Textual as the `tui` optional extra. | The TUI is an explicit command and the current core has no runtime dependencies. Minimal/script-only installs should not bear the framework cost; enabled installs get one clear supported dependency set. |
-| 8 | Preserve LibreSBX-managed lifecycle semantics. | The screenshots justify lifecycle controls, but the UI must not create a second meaning for them. New Sandbox is a fresh managed run, Start is a thin managed provider start, and exec/stop/remove retain current synchronization and locking invariants. |
+| 8 | Preserve LibreSBX-managed lifecycle semantics. | The screenshots justify lifecycle controls, but the UI must not create a second meaning for them. New Sandbox is a fresh managed run, Start is a thin shared-service provider start, and exec/stop/remove retain current synchronization and locking invariants. |
 
 ## Lifecycle Contract
 
@@ -107,13 +107,11 @@ layout, and make pending-versus-active network state impossible to confuse.
   command, then invoke the existing managed run path with `--new`. A blank
   command opens the existing managed interactive-shell resolution. This action
   creates and immediately enters a workload; it is not create-only state.
-- **Start:** add `sbx start SELECTOR` as a public thin lifecycle command. It
-  requires exactly one stopped managed sandbox, preserves its existing
+- **Start:** call a shared internal lifecycle service for exactly one stopped
+  managed sandbox. It preserves the sandbox's existing
   filesystem/configuration, participates in the existing removal-admission
   locking contract, and calls provider `start` without running a guest command.
-  This public counterpart is intentional: Start must not be a TUI-only
-  lifecycle capability, and it gives the shared service a scriptable CLI
-  contract with focused acceptance tests.
+  This wish adds no public `sbx start` command.
 - **Stop:** invoke the existing managed `sbx stop SELECTOR` contract, including
   Git return, dirty-state safety, and lifecycle locks.
 - **Exec:** prompt for a command defaulting to the existing interactive shell
@@ -311,9 +309,8 @@ env PATH=/usr/bin:/bin PYTHONPATH="$PWD/src" python3 -m pytest \
 keyboard and mouse affordances while preserving CLI safety and terminal state.
 
 **Deliverables:**
-1. Add the exact `sbx start` contract above, including command classification,
-   help, and parsing in `sbx_compat.py`, and extend the shared service with New
-   Sandbox, start, stop, exec, and remove calls that reuse the existing managed
+1. Extend the shared service with the exact internal Start contract above plus
+   New Sandbox, stop, exec, and remove calls that reuse the existing managed
    run/provider adapter, selector rules, Git-return behavior,
    admission/workload locks, image ownership, and error normalization.
 2. Add visible mnemonic buttons/labels and matching Textual actions for each

@@ -49,11 +49,14 @@ without LibreSBX implementing a proxy, packet filter, or background service.
   `--net-default-egress {allow,deny}` and
   `--net-default-ingress {allow,deny}`. Preserve `--no-net` as Microsandbox's
   deny-by-default shorthand, allow it with narrow allow rules, and reject every
-  simultaneous explicit default locally as redundant or contradictory.
+  simultaneous explicit default in the same config/CLI layer as redundant or
+  contradictory.
 - Persist the same settings through `--save` in the existing global/project
-  config format, merge rules in global-then-project order while project
-  defaults replace global defaults when present, and pass the effective values
-  through `MicrosandboxPlan.create_argv()` to `msb create`.
+  config format. Normalize each layer before merging (`no-net` becomes two deny
+  defaults), merge rules in global-then-project-then-command-line order, and
+  merge semantic defaults by existing CLI-over-project-over-global precedence.
+  Pass the effective values through `MicrosandboxPlan.create_argv()` to
+  `msb create`.
 - Add `sbx policy` list/default/add/remove commands for global or project
   desired state, with stable one-based rule numbers in each rendered snapshot,
   JSON output, and an active-runtime inspection mode backed by `msb inspect`.
@@ -108,16 +111,19 @@ sbx [--no-net]
 ```
 
 `--no-net` is accepted with `--net-rule` and rejected with either explicit
-default. An unset default emits no provider default flag. Exact duplicate rules
-or ports in the same effective configuration are collapsed at their first
-position; listener conflicts with different destinations are errors.
+default in the same layer. Normalize it to two deny defaults before layering,
+so a higher-precedence project or command-line layer overrides lower defaults
+without a false conflict. An unset effective default emits no provider default
+flag. Exact duplicate rules or ports in the same effective configuration are
+collapsed at their first position; listener conflicts with different
+destinations are errors.
 
-After global/project/command-line merge, normalize `--no-net` to deny defaults
-for both directions, then classify outbound connectivity from the effective
-egress policy rather than its spelling. With no effective policy directive,
-retain Microsandbox's untouched public-internet baseline and classify it
-`restricted-online`. Once any rule/default directive exists, an unset egress
-default resolves to deny without synthesizing the untouched baseline's implicit
+After normalized layer merge, classify outbound connectivity from the
+effective egress policy rather than its spelling. With no effective policy
+directive, use a distinct `provider-default` classification: retain
+Microsandbox's untouched public-internet baseline and today's agent/secret
+behavior. Once any rule/default directive exists, an unset egress default
+resolves to deny without synthesizing the untouched baseline's implicit
 public/DNS allows. For that explicit-policy path, `offline` means default-deny
 with no egress-capable allow rule, `restricted-online` means default-deny with
 at least one egress-capable allow rule, and `online` means default-allow.
@@ -140,6 +146,14 @@ exclusive with writable scopes and is read-only active inspection. Desired
 state listing and mutation do not discover or invoke Microsandbox. Active
 inspection does.
 
+Parse comma-separated provider rule lists into atomic canonical rule-token
+rows before merge, numbering, JSON rendering, or active comparison. A
+`--project` snapshot includes inherited global rows followed by project rows
+and identifies each row's owner. Removal may delete only a row owned by the
+selected writable scope. Attempting to remove inherited row `N` fails with
+`rule N is inherited from global scope; use --global to remove it.` Global
+snapshots contain only global rows.
+
 Port management uses these exact forms:
 
 ```text
@@ -150,7 +164,9 @@ sbx ports rm PORT_NUMBER [--global | --project DIRECTORY]
 
 Its scope and provider-discovery behavior match `sbx policy`. Mutations say
 “saved desired configuration; existing sandboxes are unchanged; use
-`sbx --new` to apply it.”
+`sbx --new` to apply it.” Project port snapshots use the same owner-aware
+numbering contract; removing an inherited row fails with
+`port N is inherited from global scope; use --global to remove it.`
 
 Desired policy JSON is one object with `scope`, nullable `default_egress` and
 `default_ingress`, and ordered `rules`; every rule has `number`, canonical
@@ -195,14 +211,18 @@ is not a TTY.
   before the first guest workload runs.
 - [ ] `--no-net` maps to deny-by-default, may be combined with narrow allow
   rules as Microsandbox documents, and locally rejects every simultaneous
-  explicit default as redundant or contradictory.
+  explicit default in the same layer as redundant or contradictory.
 - [ ] Post-merge connectivity classification is spelling-independent:
   equivalent `--no-net` and explicit egress-deny allowlists produce the same
   `offline` or `restricted-online` agent-admission and secret-forwarding
   behavior.
-- [ ] An untouched policy remains the provider's agent-capable public-internet
-  baseline; an unset egress default with any effective rule resolves to deny
-  with only the user-supplied egress-capable allows. Tests cover both cases.
+- [ ] Each layer normalizes before existing CLI-over-project-over-global
+  precedence is applied; higher-layer semantic defaults override lower-layer
+  `--no-net` or explicit defaults without cross-layer conflict.
+- [ ] An untouched policy is classified `provider-default` and preserves the
+  provider's agent-capable public-internet baseline; an unset egress default
+  with any effective rule resolves to deny with only the user-supplied
+  egress-capable allows. Tests cover both cases.
 - [ ] Global rules precede project rules under provider first-match semantics;
   project defaults replace configured global defaults; policy/port directives
   save without losing unrelated config and reject malformed or multiline
@@ -210,6 +230,9 @@ is not a TTY.
 - [ ] `sbx policy` and `sbx ports` support human and JSON desired-state output,
   exact add/remove mutations, global/project scope, and active configuration
   inspection without claiming that an existing sandbox was changed.
+- [ ] Comma-separated rules are normalized to atomic numbered rows; project
+  snapshots identify inherited owners; removal affects only the selected
+  owning scope and returns the exact inherited-row diagnostics above.
 - [ ] Port publishing defaults to loopback, preserves explicit IPv4/IPv6 bind
   addresses and TCP/UDP protocol, rejects zero/out-of-range/ambiguous specs,
   and never silently binds all interfaces.
@@ -278,8 +301,9 @@ Microsandbox policies before untrusted guest code executes.
 
 **Acceptance Criteria:**
 - [ ] Unit tests cover every default/rule grammar branch, conflicting
-  `--no-net` combinations, global/project ordering, duplicate handling,
-  snapshot-local removal, and config round trips.
+  `--no-net` combinations, cross-layer overrides, global/project/CLI ordering,
+  atomic comma-list normalization, inherited-row rejection, duplicate
+  handling, snapshot-local removal, and config round trips.
 - [ ] Backend tests prove exact provider argv ordering, identity changes for
   different desired policies, unchanged default argv, dry-run fidelity, and
   rejection of Microsandbox versions older than 0.6.6.
