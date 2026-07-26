@@ -366,7 +366,7 @@ uv run --extra test pytest -q
    performs the subsequent rereview.
 
 **Acceptance Criteria:**
-- [ ] The final verdict is SHIP with no unresolved high- or medium-severity gap.
+- [x] The final verdict is SHIP with no unresolved high- or medium-severity gap.
 
 **Validation:**
 ```bash
@@ -699,6 +699,29 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
 - **Validation:** The affected combined suite passed **710** tests. The full
   subreaper suite passed **1001** tests with **10** expected opt-in skips;
   `git diff --check` passed and the worktree was clean.
+
+### Group 4 final review — 2026-07-26
+
+- **Verdict:** **FIX-FIRST**
+- **Target:** commit `ac2a13a0346d15495f17187f493436b3cb03850c`
+- **HIGH gap:** Generation synchronization lock entry/exit errors could escape
+  the CLI as raw `GitWorkspaceError` instead of the bounded lifecycle failure
+  contract shared by explicit sync, stop, and removal.
+- **Other governing gaps:** none. The reviewer verified the bundle/ref
+  transaction, generation ABA protection, canonical lock ordering, active
+  workload continuity, selector/output contract, documentation, and `0.11.0`.
+
+### Group 4 final rereview — 2026-07-26
+
+- **Verdict:** **SHIP**
+- **Target:** commit `6399bbd9ce51af12db867f76f703c9307631fb9f`
+- **Evidence:** The production lifecycle hook now converts `OSError`,
+  `ValueError`, and `GitWorkspaceError` raised during real lock entry or exit
+  into one fixed `InfrastructureFailure`. A real-main **18**-case matrix covers
+  sync, stop, and removal across both phases and all three exception classes.
+  The CLI contract passed **192** tests, the backend passed **191**, corrective
+  and aggregate diff checks passed, and the worktree was clean.
+- **Severity-tagged gaps:** none.
 
 ---
 
