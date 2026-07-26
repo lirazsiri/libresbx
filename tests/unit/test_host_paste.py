@@ -2,6 +2,10 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
+import threading
+import time
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -11,6 +15,7 @@ from libresbx.host_paste import (
     BRACKETED_PASTE_START,
     CLIPBOARD_TIMEOUT,
     HostPasteDependencies,
+    _bounded_run,
     bracketed_paste,
     host_paste,
     parse_local_file_list,
@@ -39,7 +44,13 @@ class Fixture:
     def which(self, command: str) -> str | None:
         return f"/usr/bin/{command}" if command == "wl-paste" else None
 
-    def run(self, argv, *, timeout, output_limit):
+    def run(
+        self,
+        argv: Sequence[str],
+        *,
+        timeout: float | None,
+        output_limit: int,
+    ) -> subprocess.CompletedProcess[bytes]:
         argv = tuple(argv)
         self.calls.append((argv, timeout, output_limit))
         if "--list-types" in argv or "TARGETS" in argv:
@@ -54,7 +65,7 @@ class Fixture:
             argv, status, b"raw host path /host/one.txt", b"copy secret"
         )
 
-    def mkstemp(self, **kwargs):
+    def mkstemp(self, **kwargs: object) -> tuple[int, str]:
         path = self.tmp_path / f"stage{kwargs.get('suffix', '')}"
         return os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600), str(path)
 
@@ -110,6 +121,14 @@ def test_parse_local_file_list_accepts_only_local_file_uris(
         ("text/uri-list", b"file:///tmp/%00"),
         ("text/uri-list", b"file:///tmp/%ZZ"),
         ("text/uri-list", b"file:///tmp/a\0"),
+        ("text/uri-list", b"file:///tmp/a\rfile:///tmp/b"),
+        ("text/uri-list", b"file:///tmp/a\vfile:///tmp/b"),
+        ("text/uri-list", b"file:///tmp/a\ffile:///tmp/b"),
+        ("text/uri-list", b" file:///tmp/a"),
+        ("text/uri-list", b"\tfile:///tmp/a"),
+        ("text/uri-list", b"file:/tmp/a"),
+        ("text/uri-list", b"file:///tmp/%1f"),
+        ("text/uri-list", b"file:///tmp/%7f"),
         ("text/uri-list", b"\xff"),
         ("x-special/gnome-copied-files", b"move\nfile:///tmp/a"),
         ("x-special/gnome-copied-files", b"copy\n#not-a-comment"),
@@ -322,3 +341,89 @@ def test_xclip_is_used_shell_free_when_wayland_reader_is_missing(tmp_path):
         "-o",
     )
     assert fixture.calls[1][0][-3:] == ("-t", "text/uri-list", "-o")
+
+
+def test_bounded_run_captures_normal_subprocess_output():
+    threads_before = set(threading.enumerate())
+    completed = _bounded_run(
+        (
+            sys.executable,
+            "-c",
+            "import sys; sys.stdout.buffer.write(b'out'); "
+            "sys.stderr.buffer.write(b'err')",
+        ),
+        timeout=1.0,
+        output_limit=32,
+    )
+    assert completed.returncode == 0
+    assert completed.stdout == b"out"
+    assert completed.stderr == b"err"
+    assert set(threading.enumerate()) == threads_before
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_bounded_run_stops_subprocess_on_output_overflow(stream):
+    completed = _bounded_run(
+        (
+            sys.executable,
+            "-c",
+            f"import sys; sys.{stream}.buffer.write(b'x' * 4096); "
+            f"sys.{stream}.flush()",
+        ),
+        timeout=1.0,
+        output_limit=31,
+    )
+    assert completed.returncode != 0
+    assert len(getattr(completed, stream)) == 32
+
+
+def test_bounded_run_timeout_kills_and_reaps_direct_process(tmp_path):
+    pid_path = tmp_path / "direct.pid"
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        _bounded_run(
+            (
+                sys.executable,
+                "-c",
+                "import os, pathlib, time; "
+                f"pathlib.Path({str(pid_path)!r}).write_text(str(os.getpid())); "
+                "time.sleep(10)",
+            ),
+            timeout=0.2,
+            output_limit=32,
+        )
+    assert time.monotonic() - started < 1.0
+    pid = int(pid_path.read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
+def test_bounded_run_deadline_includes_descendant_pipe_drain(tmp_path):
+    pid_path = tmp_path / "descendant.pid"
+    descendant = (
+        "import os, pathlib, time; "
+        f"pathlib.Path({str(pid_path)!r}).write_text(str(os.getpid())); "
+        "time.sleep(10)"
+    )
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        _bounded_run(
+            (
+                sys.executable,
+                "-c",
+                "import subprocess, sys; "
+                f"subprocess.Popen([sys.executable, '-c', {descendant!r}]); "
+                "print('direct child exited')",
+            ),
+            timeout=0.2,
+            output_limit=128,
+        )
+    assert time.monotonic() - started < 1.0
+    pid = int(pid_path.read_text())
+    status_path = Path(f"/proc/{pid}/status")
+    for _ in range(50):
+        if not status_path.exists() or "\nState:\tZ" in status_path.read_text():
+            break
+        time.sleep(0.01)
+    else:
+        pytest.fail("pipe-inheriting descendant survived process-group termination")

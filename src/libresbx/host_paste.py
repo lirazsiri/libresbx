@@ -5,13 +5,16 @@ from __future__ import annotations
 import os
 import re
 import secrets
+import selectors
+import signal
 import shutil
 import subprocess
 import tempfile
-import threading
-from collections.abc import Callable, Mapping, Sequence
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 from urllib.parse import unquote_to_bytes, urlsplit
 
 
@@ -32,53 +35,89 @@ def _bounded_run(
     timeout: float | None,
     output_limit: int,
 ) -> subprocess.CompletedProcess[bytes]:
-    """Run argv without a shell while retaining at most output_limit bytes."""
+    """Run argv with bounded bytes and a deadline that includes pipe draining.
+
+    This is deliberately separate from the command runner used elsewhere:
+    clipboard reads need byte-exact bounded capture and must stop descendants
+    that inherit a provider's pipes after the direct process exits.
+    """
 
     process = subprocess.Popen(
         argv,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        start_new_session=True,
     )
     assert process.stdout is not None and process.stderr is not None
-    overflow = threading.Event()
     captured = (bytearray(), bytearray())
+    selector = selectors.DefaultSelector()
+    for stream, destination in zip((process.stdout, process.stderr), captured):
+        os.set_blocking(stream.fileno(), False)
+        selector.register(stream, selectors.EVENT_READ, destination)
+    deadline = None if timeout is None else time.monotonic() + timeout
+    overflow = False
+    timed_out = False
 
-    def read(stream, destination: bytearray) -> None:
-        while True:
-            remaining = output_limit + 1 - len(destination)
-            if remaining <= 0:
-                overflow.set()
-                process.kill()
-                return
-            chunk = stream.read(min(8192, remaining))
-            if not chunk:
-                return
-            destination.extend(chunk)
-
-    readers = tuple(
-        threading.Thread(target=read, args=pair, daemon=True)
-        for pair in zip((process.stdout, process.stderr), captured)
-    )
-    for reader in readers:
-        reader.start()
     try:
-        returncode = process.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        process.kill()
+        while selector.get_map() or process.poll() is None:
+            remaining = (
+                None if deadline is None else max(0.0, deadline - time.monotonic())
+            )
+            if remaining == 0:
+                timed_out = True
+                break
+            if not selector.get_map():
+                try:
+                    process.wait(timeout=remaining)
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+                continue
+            for key, _events in selector.select(remaining):
+                destination = key.data
+                capacity = output_limit + 1 - len(destination)
+                if capacity <= 0:
+                    overflow = True
+                    break
+                try:
+                    chunk = os.read(key.fd, min(8192, capacity))
+                except BlockingIOError:
+                    continue
+                if chunk:
+                    destination.extend(chunk)
+                    if len(destination) > output_limit:
+                        overflow = True
+                        break
+                else:
+                    selector.unregister(key.fileobj)
+            if overflow:
+                break
+    finally:
+        if timed_out or overflow:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                if process.poll() is None:
+                    process.kill()
         process.wait()
-        for reader in readers:
-            reader.join()
-        raise
-    for reader in readers:
-        reader.join()
-    if overflow.is_set():
+        selector.close()
+        process.stdout.close()
+        process.stderr.close()
+
+    stdout = bytes(captured[0])
+    stderr = bytes(captured[1])
+    if timed_out:
+        raise subprocess.TimeoutExpired(
+            tuple(argv), timeout, output=stdout, stderr=stderr
+        )
+    returncode = process.returncode
+    if overflow:
         returncode = returncode or 1
     return subprocess.CompletedProcess(
         tuple(argv),
         returncode,
-        bytes(captured[0][: output_limit + 1]),
-        bytes(captured[1][: output_limit + 1]),
+        stdout,
+        stderr,
     )
 
 
@@ -86,12 +125,24 @@ def _which(command: str) -> str | None:
     return shutil.which(command)
 
 
+class BoundedRunner(Protocol):
+    """Signature for the injectable bounded subprocess seam."""
+
+    def __call__(
+        self,
+        argv: Sequence[str],
+        *,
+        timeout: float | None,
+        output_limit: int,
+    ) -> subprocess.CompletedProcess[bytes]: ...
+
+
 @dataclass(frozen=True)
 class HostPasteDependencies:
     """Injected host-tool, staging, and uniqueness seams."""
 
     which: Callable[[str], str | None] = _which
-    run_bounded: Callable[..., subprocess.CompletedProcess[bytes]] = _bounded_run
+    run_bounded: BoundedRunner = _bounded_run
     mkstemp: Callable[..., tuple[int, str]] = tempfile.mkstemp
     unlink: Callable[[str], None] = os.unlink
     token: Callable[[], str] = lambda: secrets.token_hex(8)
@@ -117,10 +168,20 @@ def parse_local_file_list(payload: bytes, mime_type: str) -> tuple[str, ...] | N
 
     if mime_type not in _FILE_TARGETS or b"\0" in payload:
         return None
+    # LF and CRLF are the only separators. Reject controls up front so neither
+    # str.splitlines nor urllib can normalize malformed input into a valid URI.
+    for index, byte in enumerate(payload):
+        if byte == 0x0A:
+            continue
+        if byte == 0x0D and index + 1 < len(payload) and payload[index + 1] == 0x0A:
+            continue
+        if byte < 0x20 or byte == 0x7F:
+            return None
     try:
-        lines = payload.decode("utf-8", "strict").splitlines()
+        lines = payload.decode("utf-8", "strict").split("\n")
     except UnicodeDecodeError:
         return None
+    lines = [line[:-1] if line.endswith("\r") else line for line in lines]
     if mime_type == "x-special/gnome-copied-files":
         if not lines or lines[0] not in {"copy", "cut"}:
             return None
@@ -130,6 +191,10 @@ def parse_local_file_list(payload: bytes, mime_type: str) -> tuple[str, ...] | N
     for line in lines:
         if not line or (mime_type == "text/uri-list" and line.startswith("#")):
             continue
+        if line[0].isspace() or any(character.isspace() for character in line):
+            return None
+        if not line.startswith("file://"):
+            return None
         try:
             uri = urlsplit(line)
             if (
@@ -142,7 +207,7 @@ def parse_local_file_list(payload: bytes, mime_type: str) -> tuple[str, ...] | N
             ):
                 return None
             raw_path = unquote_to_bytes(uri.path)
-            if b"\0" in raw_path:
+            if any(byte < 0x20 or byte == 0x7F for byte in raw_path):
                 return None
             path = os.fsdecode(raw_path)
             if not os.path.isabs(path):
