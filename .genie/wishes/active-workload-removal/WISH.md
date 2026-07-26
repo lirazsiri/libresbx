@@ -9,7 +9,12 @@
 | **Appetite** | medium |
 | **Branch** | `feature/active-workload-removal` |
 | **Repos touched** | `libresbx` |
-| **Design** | _No brainstorm — direct wish; the behavior was already investigated and the user explicitly selected this lifecycle contract, so a separate brainstorm would repeat settled discovery._ |
+| **Design** | _No brainstorm — direct wish_ |
+
+## Direct-Wish Rationale
+
+The behavior was already investigated and the user explicitly selected this
+lifecycle contract, so a separate brainstorm would repeat settled discovery.
 
 ## Summary
 
