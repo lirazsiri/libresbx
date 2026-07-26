@@ -616,6 +616,19 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   exact-name discovery rather than directory-scoped plain `sbx ls`, and a fully
   failed outbound leg should still state that retry is safe.
 
+### Group 2 final execution rereview — 2026-07-26
+
+- **Verdict:** **SHIP**
+- **Target:** commit `3b2523272458a62470bcbec0963d009ff056f637`
+- **Evidence:** Governing, QA, and DX rereviews verified global inventory
+  recovery via `sbx ls /`, safe retry guidance for failed/partial publication,
+  both-side merge help, exact/fragment/directory selection, provider exception
+  suppression, bounded original guest runner behavior, best-effort guest
+  cleanup, outcome ordering, and no native sync forwarding. Diff checks passed;
+  supplied exact-tree validation passed 310 Group 2, 168 backend, and 18 final
+  focused tests.
+- **Severity-tagged governing, QA, and DX gaps:** none.
+
 ---
 
 ## Files to Create/Modify
