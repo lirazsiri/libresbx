@@ -1542,47 +1542,64 @@ def synchronize_host_heads_locked(
             limits=active_limits,
             dependencies=deps,
         )
-        if bundle_path is None:
-            operations.execute(
-                state.manifest.guest_root,
-                (
-                    "/bin/sh",
-                    "-c",
-                    "set -eu\n"
-                    "{ printf 'start\\n'; "
-                    "git for-each-ref --format='delete %(refname)' "
-                    "refs/remotes/host; "
-                    "printf 'prepare\\ncommit\\n'; } | "
-                    "git update-ref --stdin",
-                    "libresbx-host-ref-prune",
-                ),
-            )
-        else:
+        if bundle_path is not None:
             guest_path = posixpath.join(
                 "/tmp",
                 f"libresbx-host-heads-{secrets.token_hex(16)}.bundle",
             )
             operations.copy_bundle(bundle_path, guest_path)
-            operations.execute(
-                state.manifest.guest_root,
-                (
-                    "git",
-                    "-c",
-                    "core.hooksPath=/dev/null",
-                    "fetch",
-                    "--no-write-fetch-head",
-                    "--no-prune-tags",
-                    "--no-write-commit-graph",
-                    "--no-auto-maintenance",
-                    "--no-tags",
-                    "--no-recurse-submodules",
-                    "--atomic",
-                    "--prune",
-                    "--",
-                    guest_path,
-                    "+refs/heads/*:refs/remotes/host/*",
-                ),
-            )
+        operations.execute(
+            state.manifest.guest_root,
+            (
+                "/bin/sh",
+                "-c",
+                "set -eu\n"
+                "bundle=$1\n"
+                "refs=$(mktemp)\n"
+                "desired=$(mktemp)\n"
+                "existing=$(mktemp)\n"
+                "transaction=$(mktemp)\n"
+                "trap 'rm -f \"$refs\" \"$desired\" \"$existing\" "
+                "\"$transaction\"' EXIT HUP INT TERM\n"
+                "if [ -n \"$bundle\" ]; then\n"
+                "  git -c core.hooksPath=/dev/null bundle unbundle "
+                "\"$bundle\" >\"$refs\"\n"
+                "else\n"
+                "  : >\"$refs\"\n"
+                "fi\n"
+                "while read -r oid ref extra; do\n"
+                "  [ -z \"${extra:-}\" ] || exit 1\n"
+                "  case \"$ref\" in refs/heads/*) ;; *) exit 1 ;; esac\n"
+                "  suffix=${ref#refs/heads/}\n"
+                "  git check-ref-format \"refs/remotes/host/$suffix\"\n"
+                "  printf '%s %s\\n' \"$suffix\" \"$oid\" >>\"$desired\"\n"
+                "done <\"$refs\"\n"
+                "git for-each-ref --format='%(refname)' "
+                "refs/remotes/host >\"$existing\"\n"
+                "{\n"
+                "  printf 'start\\n'\n"
+                "  while read -r ref; do\n"
+                "    [ -n \"$ref\" ] || continue\n"
+                "    suffix=${ref#refs/remotes/host/}\n"
+                "    if ! awk -v suffix=\"$suffix\" "
+                "'$1 == suffix { found=1 } END { exit !found }' "
+                "\"$desired\"; then\n"
+                "      printf 'delete %s\\n' \"$ref\"\n"
+                "    fi\n"
+                "  done <\"$existing\"\n"
+                "  while read -r suffix oid; do\n"
+                "    [ -n \"${suffix:-}\" ] || continue\n"
+                "    printf 'update refs/remotes/host/%s %s\\n' "
+                "\"$suffix\" \"$oid\"\n"
+                "  done <\"$desired\"\n"
+                "  printf 'prepare\\ncommit\\n'\n"
+                "} >\"$transaction\"\n"
+                "git -c core.hooksPath=/dev/null update-ref "
+                "--no-deref --stdin <\"$transaction\"",
+                "libresbx-host-ref-replace",
+                guest_path or "",
+            ),
+        )
         completed = True
     except GitSyncFailure as error:
         primary = error

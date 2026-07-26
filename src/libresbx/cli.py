@@ -67,6 +67,7 @@ from .microsandbox_backend import (
     MicrosandboxLifecycleHooks,
     MicrosandboxPlan,
     MicrosandboxSession,
+    MicrosandboxSyncOutcome,
     MicrosandboxWorkspaceHooks,
     discover_microsandbox,
     execute_provider_command,
@@ -931,6 +932,13 @@ def _provider_lifecycle_hooks(
         assert isinstance(value, DirectSyncResult)
         _report_sync(sandbox_name, isolated, value)
 
+    def report_explicit(
+        sandbox_name: str, outcome: MicrosandboxSyncOutcome
+    ) -> None:
+        isolated = last_isolated[sandbox_name]
+        if outcome.outbound_result is not None:
+            _report_sync(sandbox_name, isolated, outcome.outbound_result)
+
     def removed(isolated: object, value: object) -> None:
         assert isinstance(isolated, _IsolatedLifecycle)
         assert isinstance(value, DirectSyncResult)
@@ -962,6 +970,7 @@ def _provider_lifecycle_hooks(
         synchronize_locked=synchronize_locked,
         synchronize_inbound_locked=synchronize_inbound_locked,
         report_sync=report,
+        report_explicit_sync=report_explicit,
         report_stale_snapshot=report_stale,
         removed=removed,
         acquire_workload=acquire_workload,

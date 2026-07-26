@@ -452,10 +452,25 @@ def test_inbound_host_heads_create_force_prune_and_preserve_checkout(tmp_path):
     assert result.guest_cleanup_failed is False
     assert copied and all(not os.path.exists(path) for path in copied)
 
-    (root / "tracked").write_text("rewritten host\n")
-    _git(root, "add", "tracked")
-    _git(root, "commit", "-qm", "host rewrite")
-    rewritten = _git(root, "rev-parse", "HEAD")
+    tree = _git(root, "rev-parse", "HEAD^{tree}")
+    rewritten = subprocess.run(
+        ("git", "-C", str(root), "commit-tree", tree, "-m", "unrelated host rewrite"),
+        check=True,
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": os.environ["PATH"],
+            "HOME": str(root),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+        },
+    ).stdout.strip()
+    _git(root, "update-ref", "refs/heads/main", rewritten)
+    assert subprocess.run(
+        ("git", "-C", str(root), "merge-base", "--is-ancestor", first_main, rewritten),
+        check=False,
+        capture_output=True,
+    ).returncode == 1
     _git(root, "branch", "-D", "topic")
     _git(guest, "update-ref", "refs/remotes/host/guest-created", original_head)
 
@@ -487,7 +502,16 @@ def test_zero_host_heads_skips_bundle_and_atomically_deletes_reserved_refs(
     config_before = (guest / ".git" / "config").read_bytes()
 
     with generation_sync_lock(state):
-        synchronize_host_heads_locked(state, operations)
+        synchronize_host_heads_locked(
+            state,
+            operations,
+            dependencies=SyncDependencies(
+                run=subprocess.run,
+                make_temporary=lambda: pytest.fail(
+                    "zero host heads must not create a bundle"
+                ),
+            ),
+        )
 
     assert copied == []
     assert (
@@ -501,6 +525,132 @@ def test_zero_host_heads_skips_bundle_and_atomically_deletes_reserved_refs(
     )
     assert _git(guest, "rev-parse", "refs/remotes/other/kept") == oid
     assert (guest / ".git" / "config").read_bytes() == config_before
+
+
+@pytest.mark.parametrize("zero_host_heads", [False, True])
+def test_inbound_never_dereferences_reserved_symrefs_into_guest_branches(
+    tmp_path,
+    zero_host_heads,
+):
+    root, state, guest, _copied, operations = _inbound_state_and_guest(tmp_path)
+    guest_head = _git(guest, "rev-parse", "HEAD")
+    _git(guest, "update-ref", "refs/heads/guest-only", guest_head)
+    target = "main" if not zero_host_heads else "stale"
+    _git(
+        guest,
+        "symbolic-ref",
+        f"refs/remotes/host/{target}",
+        "refs/heads/guest-only",
+    )
+    if zero_host_heads:
+        _git(root, "update-ref", "-d", "refs/heads/main")
+
+    with generation_sync_lock(state):
+        synchronize_host_heads_locked(state, operations)
+
+    assert _git(guest, "rev-parse", "refs/heads/guest-only") == guest_head
+    if zero_host_heads:
+        assert subprocess.run(
+            (
+                "git",
+                "-C",
+                str(guest),
+                "symbolic-ref",
+                "--quiet",
+                "refs/remotes/host/stale",
+            ),
+            check=False,
+            capture_output=True,
+        ).returncode == 1
+    else:
+        assert _git(guest, "rev-parse", "refs/remotes/host/main") == _git(
+            root, "rev-parse", "refs/heads/main"
+        )
+        assert subprocess.run(
+            (
+                "git",
+                "-C",
+                str(guest),
+                "symbolic-ref",
+                "--quiet",
+                "refs/remotes/host/main",
+            ),
+            check=False,
+            capture_output=True,
+        ).returncode == 1
+
+
+@pytest.mark.parametrize("zero_host_heads", [False, True])
+def test_inbound_ref_transaction_disables_reference_transaction_hook(
+    tmp_path,
+    zero_host_heads,
+):
+    root, state, guest, _copied, operations = _inbound_state_and_guest(tmp_path)
+    marker = guest / "hook-ran"
+    if zero_host_heads:
+        oid = _git(root, "rev-parse", "HEAD")
+        _git(root, "update-ref", "-d", "refs/heads/main")
+        _git(guest, "update-ref", "refs/remotes/host/stale", oid)
+    hook = guest / ".git" / "hooks" / "reference-transaction"
+    hook.write_text(f"#!/bin/sh\nprintf ran >{marker}\nexit 1\n")
+    hook.chmod(0o755)
+
+    with generation_sync_lock(state):
+        synchronize_host_heads_locked(state, operations)
+
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("zero_host_heads", [False, True])
+def test_inbound_ref_lock_failure_leaves_entire_reserved_namespace_unchanged(
+    tmp_path,
+    zero_host_heads,
+):
+    root, state, guest, _copied, operations = _inbound_state_and_guest(tmp_path)
+    old = _git(guest, "rev-parse", "HEAD")
+    _git(guest, "update-ref", "refs/remotes/host/main", old)
+    _git(guest, "update-ref", "refs/remotes/host/stale", old)
+    if zero_host_heads:
+        _git(root, "update-ref", "-d", "refs/heads/main")
+    else:
+        (root / "tracked").write_text("new host\n")
+        _git(root, "add", "tracked")
+        _git(root, "commit", "-qm", "new host")
+    lock = guest / ".git" / "refs" / "remotes" / "host" / "main.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text("held")
+
+    with generation_sync_lock(state), pytest.raises(GitSyncFailure):
+        synchronize_host_heads_locked(state, operations)
+
+    assert _git(guest, "rev-parse", "refs/remotes/host/main") == old
+    assert _git(guest, "rev-parse", "refs/remotes/host/stale") == old
+
+
+def test_inbound_imports_objects_before_one_no_deref_ref_transaction(tmp_path):
+    root, state, _guest, _copied, operations = _inbound_state_and_guest(tmp_path)
+    commands = []
+
+    def execute(guest_root, command):
+        commands.append(tuple(command))
+        operations.execute(guest_root, command)
+
+    with generation_sync_lock(state):
+        synchronize_host_heads_locked(
+            state,
+            GuestSyncOperations(
+                operations.copy_bundle,
+                execute,
+                operations.remove_temporary,
+            ),
+        )
+
+    assert len(commands) == 1
+    script = commands[0][2]
+    assert "bundle unbundle" in script
+    assert "update-ref --no-deref --stdin" in script
+    assert "git fetch" not in script
+    assert "--atomic" not in script
 
 
 def test_guest_bundle_cleanup_failure_does_not_invalidate_completed_refs(
@@ -631,6 +781,69 @@ def test_outbound_post_fetch_failure_is_marked_possibly_partial(monkeypatch):
 
     assert caught.value.category == "ref-transaction"
     assert caught.value.refs_may_have_changed is True
+
+
+def test_outbound_actual_partial_refs_converge_on_retry(tmp_path, monkeypatch):
+    import libresbx.git_return as git_return
+
+    root = _repository(tmp_path)
+    guest = tmp_path / "guest"
+    subprocess.run(
+        ("git", "clone", "-q", str(root), str(guest)),
+        check=True,
+        capture_output=True,
+    )
+    _git(guest, "config", "user.name", "Test User")
+    _git(guest, "config", "user.email", "test@example.invalid")
+    _git(guest, "checkout", "-qb", "topic")
+    (guest / "tracked").write_text("guest topic\n")
+    _git(guest, "add", "tracked")
+    _git(guest, "commit", "-qm", "guest topic")
+    prefix = RemoteTrackingPrefix("sbx-a")
+    monkeypatch.setattr(git_return, "remote_ext_url", lambda *_args: str(guest))
+    fail_prune = True
+
+    def run(argv, **kwargs):
+        nonlocal fail_prune
+        if "update-ref" in argv and fail_prune:
+            fail_prune = False
+            return subprocess.CompletedProcess(argv, 1, b"", b"locked")
+        return subprocess.run(argv, **kwargs)
+
+    dependencies = SyncDependencies(run=run)
+    transport = GuestGitTransport("/usr/bin/msb", "box", "/workspace")
+    with pytest.raises(GitSyncFailure) as caught:
+        direct_sync_guest_heads(
+            str(root),
+            prefix,
+            transport,
+            dependencies=dependencies,
+        )
+
+    assert caught.value.refs_may_have_changed is True
+    assert _git(
+        root,
+        "for-each-ref",
+        "--format=%(refname)",
+        prefix.namespace,
+    ).splitlines() == [
+        "refs/remotes/sbx-a/master",
+        "refs/remotes/sbx-a/topic",
+    ]
+
+    direct_sync_guest_heads(
+        str(root),
+        prefix,
+        transport,
+        dependencies=dependencies,
+    )
+
+    assert _git(
+        root,
+        "for-each-ref",
+        "--format=%(refname)",
+        prefix.namespace,
+    ) == "refs/remotes/sbx-a/topic"
 
 
 def test_source_lock_excludes_concurrent_critical_sections(tmp_path, monkeypatch):

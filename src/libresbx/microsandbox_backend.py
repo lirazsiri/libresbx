@@ -13,7 +13,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from enum import Enum
@@ -880,7 +880,8 @@ class MicrosandboxLifecycleHooks:
     synchronize_inbound_locked: Callable[
         [object, GuestSyncOperations], InboundSyncResult
     ]
-    report_sync: Callable[[str, object], None]
+    report_sync: Callable[[str, DirectSyncResult], None]
+    report_explicit_sync: Callable[[str, MicrosandboxSyncOutcome], None]
     report_stale_snapshot: Callable[[str, object], None]
     removed: Callable[[object, object], None]
     acquire_workload: Callable[[str], object]
@@ -1053,7 +1054,7 @@ def execute_provider_command(
             environment=runtime_environment,
             hooks=lifecycle_hooks,
         )
-        lifecycle_hooks.report_sync(selected_names[0], outcome)
+        lifecycle_hooks.report_explicit_sync(selected_names[0], outcome)
         return CommandOutcome(exit_code=0 if outcome.succeeded else 1)
     if inspect_target is not None:
         inspected = _run_provider_captured(
@@ -1205,8 +1206,8 @@ def _execute_prepared_lifecycle_operation(
 ) -> CommandOutcome:
     inspected_targets: list[_InspectedSandbox] = []
     managed_targets: set[str] = set()
-    synchronized: list[tuple[_InspectedSandbox, object, object]] = []
-    for name in names:
+    targets: dict[str, tuple[_InspectedSandbox, object]] = {}
+    for name in dict.fromkeys(names):
         inspected = _inspect_lifecycle_target(run, executable, environment, name)
         inspected_targets.append(inspected)
         isolated = hooks.load_isolated(name, inspected.labels)
@@ -1214,26 +1215,66 @@ def _execute_prepared_lifecycle_operation(
         # has no isolated generation to return.
         if inspected.labels.get(_MANAGED_LABEL) == "true":
             managed_targets.add(name)
-        if isolated is None:
-            continue
-        try:
-            result = _synchronize_lifecycle_target(
-                inspected,
-                isolated,
-                run=run,
-                executable=executable,
-                environment=environment,
-                hooks=hooks,
-            )
-        except _LifecyclePreparationFailure as error:
-            raise _pre_lifecycle_failure(command, error) from error
-        except InfrastructureFailure as error:
-            raise _pre_lifecycle_failure(
-                command,
-                _LifecyclePreparationFailure(error, runtime_restored=False),
-            ) from error
-        synchronized.append((inspected, isolated, result))
+        if isolated is not None:
+            targets[name] = (inspected, isolated)
 
+    synchronized: list[tuple[_InspectedSandbox, object, object]] = []
+    with ExitStack() as locks:
+        for name in sorted(targets):
+            _inspected, isolated = targets[name]
+            locks.enter_context(hooks.synchronization_lock(isolated))
+        for name in targets:
+            inspected, isolated = targets[name]
+            try:
+                refreshed, result = _synchronize_lifecycle_target_locked(
+                    inspected,
+                    isolated,
+                    run=run,
+                    executable=executable,
+                    environment=environment,
+                    hooks=hooks,
+                )
+            except _LifecyclePreparationFailure as error:
+                raise _pre_lifecycle_failure(command, error) from error
+            except InfrastructureFailure as error:
+                raise _pre_lifecycle_failure(
+                    command,
+                    _LifecyclePreparationFailure(
+                        error, runtime_restored=False
+                    ),
+                ) from error
+            synchronized.append((refreshed, isolated, result))
+        return _execute_synchronized_lifecycle_transition(
+            command,
+            operation,
+            names,
+            synchronized,
+            inspected_targets=inspected_targets,
+            managed_targets=managed_targets,
+            already_stopped=already_stopped,
+            stop_unmanaged=stop_unmanaged,
+            run=run,
+            executable=executable,
+            environment=environment,
+            hooks=hooks,
+        )
+
+
+def _execute_synchronized_lifecycle_transition(
+    command: str,
+    operation: tuple[str, ...],
+    names: tuple[str, ...],
+    synchronized: list[tuple[_InspectedSandbox, object, object]],
+    *,
+    inspected_targets: list[_InspectedSandbox],
+    managed_targets: set[str],
+    already_stopped: frozenset[str],
+    stop_unmanaged: bool,
+    run,
+    executable: str,
+    environment: Mapping[str, str],
+    hooks: MicrosandboxLifecycleHooks,
+) -> CommandOutcome:
     if command == "stop":
         already_stopped = {
             inspected.name
@@ -1396,53 +1437,92 @@ def _synchronize_lifecycle_target(
     hooks: MicrosandboxLifecycleHooks,
 ) -> object:
     with hooks.synchronization_lock(isolated):
-        refreshed = _inspect_lifecycle_target(
-            run, executable, environment, inspected.name
+        _refreshed, result = _synchronize_lifecycle_target_locked(
+            inspected,
+            isolated,
+            run=run,
+            executable=executable,
+            environment=environment,
+            hooks=hooks,
         )
-        current_isolated = hooks.load_isolated(
-            inspected.name, refreshed.labels
-        )
-        if current_isolated is None:
-            raise _failure(
-                "isolated Git labels disappeared before synchronization"
+        return result
+
+
+def _synchronize_lifecycle_target_locked(
+    inspected: _InspectedSandbox,
+    isolated: object,
+    *,
+    run,
+    executable: str,
+    environment: Mapping[str, str],
+    hooks: MicrosandboxLifecycleHooks,
+) -> tuple[_InspectedSandbox, object]:
+    with _coordinated_locked_runtime(
+        inspected,
+        run=run,
+        executable=executable,
+        environment=environment,
+        hooks=hooks,
+    ) as (refreshed, current_isolated):
+        result = hooks.synchronize_locked(current_isolated)
+        hooks.report_sync(inspected.name, result)
+        return refreshed, result
+
+
+@contextmanager
+def _coordinated_locked_runtime(
+    inspected: _InspectedSandbox,
+    *,
+    run,
+    executable: str,
+    environment: Mapping[str, str],
+    hooks: MicrosandboxLifecycleHooks,
+):
+    """Inspect, optionally start, and restore one runtime under its sync lock."""
+
+    refreshed = _inspect_lifecycle_target(
+        run, executable, environment, inspected.name
+    )
+    current_isolated = hooks.load_isolated(inspected.name, refreshed.labels)
+    if current_isolated is None:
+        raise _failure("isolated Git labels disappeared before synchronization")
+    temporarily_started = refreshed.status == "Stopped"
+    if temporarily_started:
+        try:
+            _run_provider_checked(
+                run,
+                (executable, "start", "--quiet", inspected.name),
+                environment,
+                "temporarily start sandbox for Git synchronization",
             )
-        status = refreshed.status
-        temporarily_started = status == "Stopped"
+        except InfrastructureFailure as primary:
+            raise _LifecyclePreparationFailure(
+                primary, runtime_restored=False
+            ) from primary
+    elif refreshed.status != "Running":
+        raise _failure(
+            f"Microsandbox {inspected.name!r} is "
+            f"{refreshed.status!r}, not synchronizable"
+        )
+    try:
+        yield refreshed, current_isolated
+    except InfrastructureFailure as primary:
         if temporarily_started:
             try:
                 _run_provider_checked(
                     run,
-                    (executable, "start", "--quiet", inspected.name),
+                    (executable, "stop", inspected.name),
                     environment,
-                    "temporarily start sandbox for Git synchronization",
+                    "restore stopped sandbox after failed Git synchronization",
                 )
-            except InfrastructureFailure as primary:
+            except InfrastructureFailure as cleanup:
                 raise _LifecyclePreparationFailure(
                     primary, runtime_restored=False
-                ) from primary
-        elif status != "Running":
-            raise _failure(
-                f"Microsandbox {inspected.name!r} is {status!r}, not synchronizable"
-            )
-        try:
-            result = hooks.synchronize_locked(current_isolated)
-            hooks.report_sync(inspected.name, result)
-        except InfrastructureFailure as primary:
-            if temporarily_started:
-                try:
-                    _run_provider_checked(
-                        run,
-                        (executable, "stop", inspected.name),
-                        environment,
-                        "restore stopped sandbox after failed Git synchronization",
-                    )
-                except InfrastructureFailure as cleanup:
-                    raise _LifecyclePreparationFailure(
-                        primary, runtime_restored=False
-                    ) from cleanup
-            raise _LifecyclePreparationFailure(
-                primary, runtime_restored=True
-            ) from primary
+                ) from cleanup
+        raise _LifecyclePreparationFailure(
+            primary, runtime_restored=True
+        ) from primary
+    else:
         if temporarily_started:
             try:
                 _run_provider_checked(
@@ -1455,7 +1535,6 @@ def _synchronize_lifecycle_target(
                 raise _LifecyclePreparationFailure(
                     None, runtime_restored=False
                 ) from primary
-        return result
 
 
 def _execute_lifecycle_sync(
@@ -1473,104 +1552,77 @@ def _execute_lifecycle_sync(
 
     outbound = SyncDirectionState.FAILED
     inbound = SyncDirectionState.SKIPPED
-    runtime = (
-        SyncRuntimeState.RESTORED_STOPPED
-        if initial.status == "Stopped"
-        else SyncRuntimeState.RUNNING
-    )
+    runtime = SyncRuntimeState.RUNNING
     outbound_result: DirectSyncResult | None = None
     outbound_category: str | None = None
     inbound_category: str | None = None
     guest_cleanup_failed = False
     host_cleanup_failed = False
-    temporarily_started = False
-
     with hooks.synchronization_lock(isolated):
-        inspected = _inspect_lifecycle_target(run, executable, environment, name)
-        current_isolated = hooks.load_isolated(name, inspected.labels)
-        if current_isolated is None:
-            raise _failure("isolated Git labels disappeared before synchronization")
-        if inspected.status == "Stopped":
-            try:
-                _run_provider_checked(
-                    run,
-                    (executable, "start", "--quiet", name),
-                    environment,
-                    "temporarily start sandbox for Git synchronization",
-                )
-                temporarily_started = True
-            except InfrastructureFailure:
-                return MicrosandboxSyncOutcome(
-                    outbound=SyncDirectionState.FAILED,
-                    inbound=SyncDirectionState.SKIPPED,
-                    runtime=SyncRuntimeState.UNCERTAIN,
-                    outbound_failure_category="host-operation",
-                )
-        elif inspected.status != "Running":
-            raise _failure(
-                f"Microsandbox {name!r} is {inspected.status!r}, not synchronizable"
-            )
-
         try:
-            try:
-                outbound_result = hooks.synchronize_locked(current_isolated)
-                outbound = SyncDirectionState.COMPLETED
-            except InfrastructureFailure as error:
-                failure = _find_git_sync_failure(error)
-                outbound = (
-                    SyncDirectionState.MAY_BE_PARTIAL
-                    if failure is not None and failure.refs_may_have_changed
-                    else SyncDirectionState.FAILED
+            with _coordinated_locked_runtime(
+                initial,
+                run=run,
+                executable=executable,
+                environment=environment,
+                hooks=hooks,
+            ) as (inspected, current_isolated):
+                runtime = (
+                    SyncRuntimeState.RESTORED_STOPPED
+                    if inspected.status == "Stopped"
+                    else SyncRuntimeState.RUNNING
                 )
-                outbound_category = (
-                    failure.category
-                    if failure is not None
-                    else "host-operation"
-                )
-            if outbound is SyncDirectionState.COMPLETED:
                 try:
-                    inbound_result = hooks.synchronize_inbound_locked(
-                        current_isolated,
-                        _guest_sync_operations(
-                            run,
-                            executable,
-                            environment,
-                            name,
-                        ),
-                    )
-                    inbound = SyncDirectionState.COMPLETED
-                    guest_cleanup_failed = (
-                        inbound_result.guest_cleanup_failed
-                    )
+                    outbound_result = hooks.synchronize_locked(current_isolated)
+                    outbound = SyncDirectionState.COMPLETED
                 except InfrastructureFailure as error:
                     failure = _find_git_sync_failure(error)
-                    inbound = (
-                        SyncDirectionState.COMPLETED
-                        if failure is not None
-                        and failure.host_cleanup_failed
-                        and failure.refs_may_have_changed
+                    outbound = (
+                        SyncDirectionState.MAY_BE_PARTIAL
+                        if failure is not None and failure.refs_may_have_changed
                         else SyncDirectionState.FAILED
                     )
-                    inbound_category = (
+                    outbound_category = (
                         failure.category
                         if failure is not None
                         else "host-operation"
                     )
-                    if failure is not None:
-                        guest_cleanup_failed = failure.guest_cleanup_failed
-                        host_cleanup_failed = failure.host_cleanup_failed
-        finally:
-            if temporarily_started:
-                try:
-                    _run_provider_checked(
-                        run,
-                        (executable, "stop", name),
-                        environment,
-                        "restore stopped sandbox after Git synchronization",
-                    )
-                    runtime = SyncRuntimeState.RESTORED_STOPPED
-                except InfrastructureFailure:
-                    runtime = SyncRuntimeState.UNCERTAIN
+                if outbound is SyncDirectionState.COMPLETED:
+                    try:
+                        inbound_result = hooks.synchronize_inbound_locked(
+                            current_isolated,
+                            _guest_sync_operations(
+                                run,
+                                executable,
+                                environment,
+                                name,
+                            ),
+                        )
+                        inbound = SyncDirectionState.COMPLETED
+                        guest_cleanup_failed = (
+                            inbound_result.guest_cleanup_failed
+                        )
+                    except InfrastructureFailure as error:
+                        failure = _find_git_sync_failure(error)
+                        inbound = (
+                            SyncDirectionState.COMPLETED
+                            if failure is not None
+                            and failure.host_cleanup_failed
+                            and failure.refs_may_have_changed
+                            else SyncDirectionState.FAILED
+                        )
+                        inbound_category = (
+                            failure.category
+                            if failure is not None
+                            else "host-operation"
+                        )
+                        if failure is not None:
+                            guest_cleanup_failed = failure.guest_cleanup_failed
+                            host_cleanup_failed = failure.host_cleanup_failed
+        except _LifecyclePreparationFailure:
+            runtime = SyncRuntimeState.UNCERTAIN
+            if outbound_result is None and outbound is SyncDirectionState.FAILED:
+                outbound_category = outbound_category or "host-operation"
 
     return MicrosandboxSyncOutcome(
         outbound=outbound,

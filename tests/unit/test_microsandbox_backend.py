@@ -22,8 +22,10 @@ from libresbx.environment_templates import (
 )
 from libresbx.errors import InfrastructureFailure
 from libresbx.git_return import (
+    create_generation,
     DirectSyncResult,
     DirtyState,
+    generation_sync_lock,
     GitSyncFailure,
     InboundSyncResult,
     RemoteTrackingPrefix,
@@ -42,6 +44,7 @@ from libresbx.microsandbox_backend import (
     MicrosandboxLifecycleHooks,
     MicrosandboxPlan,
     MicrosandboxSession,
+    MicrosandboxSyncOutcome,
     SyncDirectionState,
     SyncRuntimeState,
     MicrosandboxWorkspaceHooks,
@@ -51,6 +54,7 @@ from libresbx.microsandbox_backend import (
     format_dry_run,
     fresh_microsandbox_plan,
     select_microsandbox_plan,
+    _guest_sync_operations,
     _run_with_bounded_output,
 )
 from libresbx.models import ProjectionMode
@@ -1370,6 +1374,7 @@ def _sync_hooks(
         synchronize_locked=synchronize or default_synchronize,
         synchronize_inbound_locked=inbound or default_inbound,
         report_sync=lambda name, result: reported.append((name, result)),
+        report_explicit_sync=lambda name, result: reported.append((name, result)),
         report_stale_snapshot=lambda *_args: None,
         removed=lambda *_args: None,
     )
@@ -1651,6 +1656,198 @@ def test_explicit_and_lifecycle_sync_critical_sections_serialize():
     assert maximum_active == 1
     assert calls == 2
     assert len(outcomes) == 2
+
+
+def test_production_generation_lock_blocks_provider_stop_during_explicit_sync(
+    tmp_path,
+):
+    root = tmp_path / "project"
+    root.mkdir()
+    subprocess.run(("git", "-C", str(root), "init", "-q"), check=True)
+    subprocess.run(
+        ("git", "-C", str(root), "config", "user.name", "Test User"),
+        check=True,
+    )
+    subprocess.run(
+        ("git", "-C", str(root), "config", "user.email", "test@example.invalid"),
+        check=True,
+    )
+    (root / "tracked").write_text("seed\n")
+    subprocess.run(("git", "-C", str(root), "add", "tracked"), check=True)
+    subprocess.run(
+        ("git", "-C", str(root), "commit", "-qm", "seed"), check=True
+    )
+    state = create_generation(
+        StateLayout(str(tmp_path / "state")),
+        sandbox_name="box",
+        identity="a" * 64,
+        policy=plan_workspace(str(root)),
+        created_at="2026-07-26T00:00:00Z",
+    )
+    runner = LifecycleSyncRunner()
+    entered = threading.Event()
+    release = threading.Event()
+    outcomes = []
+
+    def synchronize(value):
+        assert value is state
+        entered.set()
+        assert release.wait(timeout=5)
+        return DirectSyncResult(RemoteTrackingPrefix("sbx"), (), ())
+
+    hooks = MicrosandboxLifecycleHooks(
+        load_isolated=lambda *_args: state,
+        synchronization_lock=generation_sync_lock,
+        synchronize_locked=synchronize,
+        synchronize_inbound_locked=lambda *_args: InboundSyncResult(),
+        report_sync=lambda *_args: None,
+        report_explicit_sync=lambda *_args: None,
+        report_stale_snapshot=lambda *_args: None,
+        removed=lambda *_args: None,
+    )
+    dependencies = MicrosandboxDependencies(run=runner)
+
+    explicit = threading.Thread(
+        target=lambda: outcomes.append(
+            execute_provider_command(
+                ("sync",),
+                executable="/usr/bin/msb",
+                selector="box",
+                environment={},
+                dependencies=dependencies,
+                lifecycle_hooks=hooks,
+            )
+        )
+    )
+    lifecycle = threading.Thread(
+        target=lambda: outcomes.append(
+            execute_provider_command(
+                ("stop",),
+                executable="/usr/bin/msb",
+                selector="box",
+                environment={},
+                dependencies=dependencies,
+                lifecycle_hooks=hooks,
+            )
+        )
+    )
+    explicit.start()
+    assert entered.wait(timeout=5)
+    lifecycle.start()
+    lifecycle.join(timeout=0.1)
+    assert lifecycle.is_alive()
+    assert not any(call[1] == "stop" for call in runner.calls)
+    release.set()
+    explicit.join(timeout=5)
+    lifecycle.join(timeout=5)
+
+    assert not explicit.is_alive()
+    assert not lifecycle.is_alive()
+    assert any(call[1] == "stop" for call in runner.calls)
+    assert len(outcomes) == 2
+
+
+def test_lifecycle_hooks_have_separate_explicit_sync_reporting_seam(tmp_path):
+    from libresbx.cli import _provider_lifecycle_hooks
+
+    root = tmp_path / "project"
+    root.mkdir()
+    subprocess.run(("git", "-C", str(root), "init", "-q"), check=True)
+    subprocess.run(
+        ("git", "-C", str(root), "config", "user.name", "Test User"),
+        check=True,
+    )
+    subprocess.run(
+        ("git", "-C", str(root), "config", "user.email", "test@example.invalid"),
+        check=True,
+    )
+    (root / "tracked").write_text("seed\n")
+    subprocess.run(("git", "-C", str(root), "add", "tracked"), check=True)
+    subprocess.run(
+        ("git", "-C", str(root), "commit", "-qm", "seed"), check=True
+    )
+    layout = StateLayout(str(tmp_path / "state"))
+    state = create_generation(
+        layout,
+        sandbox_name="box",
+        identity="b" * 64,
+        policy=plan_workspace(str(root)),
+        created_at="2026-07-26T00:00:00Z",
+    )
+    labels = {
+        "sbx.managed": "true",
+        "sbx.workspace-mode": "isolated-git",
+        "sbx.identity": state.manifest.identity,
+        "sbx.cwd": state.manifest.guest_root,
+        "sbx.host-cwd": state.manifest.source_root,
+        **dict(state.labels),
+    }
+    hooks = _provider_lifecycle_hooks(
+        layout, "/usr/bin/msb", {"HOME": str(tmp_path)}
+    )
+    assert hooks.load_isolated("box", labels) is not None
+    hooks.report_explicit_sync(
+        "box",
+        MicrosandboxSyncOutcome(
+            outbound=SyncDirectionState.COMPLETED,
+            inbound=SyncDirectionState.COMPLETED,
+            runtime=SyncRuntimeState.RUNNING,
+            outbound_result=DirectSyncResult(
+                state.manifest.remote_tracking_prefix, (), ()
+            ),
+        ),
+    )
+
+
+def test_guest_sync_operations_use_exact_production_provider_argv():
+    calls = []
+
+    def run(argv, **_kwargs):
+        calls.append(tuple(argv))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    operations = _guest_sync_operations(
+        run,
+        "/usr/bin/msb",
+        {"HOME": "/host/home"},
+        "box",
+    )
+    operations.copy_bundle("/host/heads.bundle", "/tmp/heads.bundle")
+    operations.execute("/workspace/project", ("git", "status"))
+    operations.remove_temporary("/tmp/heads.bundle")
+
+    assert calls == [
+        (
+            "/usr/bin/msb",
+            "copy",
+            "/host/heads.bundle",
+            "box:/tmp/heads.bundle",
+        ),
+        (
+            "/usr/bin/msb",
+            "exec",
+            "--no-tty",
+            "--quiet",
+            "--workdir",
+            "/workspace/project",
+            "box",
+            "--",
+            "git",
+            "status",
+        ),
+        (
+            "/usr/bin/msb",
+            "exec",
+            "--no-tty",
+            "--quiet",
+            "box",
+            "--",
+            "rm",
+            "-f",
+            "--",
+            "/tmp/heads.bundle",
+        ),
+    ]
 
 
 @pytest.mark.parametrize("stdout", ["not-json", "[]", "{}", '{"status":"Paused"}'])
