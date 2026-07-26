@@ -549,6 +549,32 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   returned refs, and no registry, daemon, polling, or guest cooperation was
   introduced.
 
+### 2026-07-26T06:37:09Z — Group 1 execution review of `9a73306`
+
+- **Verdict:** **SHIP**
+- **Evidence:** exact-tree focused suite `370 passed`; full suite `811 passed,
+  10 skipped`; diff check clean.
+- **Verified:** shared workload ownership, unforced no-mutation refusal, forced
+  stop-all-before-wait ordering, same-sandbox multi-holder behavior, session
+  cleanup and fallback boundaries, diagnostic precedence, removal docs, and
+  package/manual version `0.9.0`.
+
+### 2026-07-26 — Group 1 quality fix loops
+
+- **Initial verdict on `9a73306`:** **FIX-FIRST** — idle managed live/non-Git
+  targets were not stopped before plain provider removal, and direct
+  concurrency evidence was incomplete.
+- **Loop 1 verdict on `9392ec4`:** **FIX-FIRST** — automatic stopping
+  overreached into unmanaged/provider-native targets, and managed live targets
+  were not restored when provider process creation failed.
+- **Loop 2 verdict on `6a0cbfe`:** **SHIP** — plain unmanaged lifecycle
+  authority is preserved; managed live/non-Git targets stop only after
+  exclusivity and restore after provider nonzero or spawn failure; forced
+  authority, synchronization ordering, partial cancellation, lock cleanup, and
+  client-owned cleanup remain intact.
+- **Integrated validation:** Group 1 focused gate `384 passed` on the
+  fast-forwarded wish integration tree.
+
 ---
 
 ## Files to Create/Modify
