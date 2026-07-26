@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import threading
+from contextlib import contextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -20,7 +21,16 @@ from libresbx.environment_templates import (
     builtin_template,
 )
 from libresbx.errors import InfrastructureFailure
-from libresbx.git_return import DirtyState, StateLayout, WorkspaceMode, plan_workspace
+from libresbx.git_return import (
+    DirectSyncResult,
+    DirtyState,
+    GitSyncFailure,
+    InboundSyncResult,
+    RemoteTrackingPrefix,
+    StateLayout,
+    WorkspaceMode,
+    plan_workspace,
+)
 from libresbx.host_agents import (
     HostAgentPayload,
     HostAgentVersion,
@@ -32,6 +42,8 @@ from libresbx.microsandbox_backend import (
     MicrosandboxLifecycleHooks,
     MicrosandboxPlan,
     MicrosandboxSession,
+    SyncDirectionState,
+    SyncRuntimeState,
     MicrosandboxWorkspaceHooks,
     default_image,
     discover_microsandbox,
@@ -1270,6 +1282,375 @@ def test_provider_exec_nonzero_start_fails_before_workload():
         ("/opt/msb", "inspect", "--format", "json", "box"),
         ("/opt/msb", "start", "--quiet", "box"),
     ]
+
+
+class LifecycleSyncRunner:
+    def __init__(self, *, status="Running", stop_returncode=0, events=None):
+        self.status = status
+        self.stop_returncode = stop_returncode
+        self.calls = []
+        self.events = [] if events is None else events
+        self.labels = {
+            "sbx.managed": "true",
+            "sbx.workspace-mode": "isolated-git",
+        }
+
+    def __call__(self, argv, **kwargs):
+        argv = tuple(argv)
+        self.calls.append(argv)
+        operation = argv[1]
+        self.events.append(operation)
+        if operation == "list":
+            return subprocess.CompletedProcess(
+                argv, 0, json.dumps([{"name": "box"}]), ""
+            )
+        if operation == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {
+                        "status": self.status,
+                        "active_config": {"labels": self.labels},
+                    }
+                ),
+                "",
+            )
+        if operation == "start":
+            self.status = "Running"
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if operation == "stop":
+            if self.stop_returncode == 0:
+                self.status = "Stopped"
+            return subprocess.CompletedProcess(
+                argv, self.stop_returncode, "", "provider detail"
+            )
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+
+def _sync_hooks(
+    events,
+    reported,
+    *,
+    synchronize=None,
+    inbound=None,
+    shared_lock=None,
+):
+    isolated = object()
+    lock = shared_lock or threading.Lock()
+
+    @contextmanager
+    def synchronization_lock(value):
+        assert value is isolated
+        with lock:
+            events.append("lock-enter")
+            try:
+                yield
+            finally:
+                events.append("lock-exit")
+
+    def default_synchronize(value):
+        assert value is isolated
+        events.append("outbound")
+        return DirectSyncResult(RemoteTrackingPrefix("sbx"), (), ())
+
+    def default_inbound(value, _operations):
+        assert value is isolated
+        events.append("inbound")
+        return InboundSyncResult()
+
+    return MicrosandboxLifecycleHooks(
+        load_isolated=lambda name, labels: (
+            isolated
+            if name == "box"
+            and labels.get("sbx.workspace-mode") == "isolated-git"
+            else None
+        ),
+        synchronization_lock=synchronization_lock,
+        synchronize_locked=synchronize or default_synchronize,
+        synchronize_inbound_locked=inbound or default_inbound,
+        report_sync=lambda name, result: reported.append((name, result)),
+        report_stale_snapshot=lambda *_args: None,
+        removed=lambda *_args: None,
+    )
+
+
+def _raise_infrastructure_sync_failure(failure):
+    try:
+        raise failure
+    except GitSyncFailure as cause:
+        raise InfrastructureFailure(str(cause)) from cause
+
+
+def test_explicit_sync_running_continuity_and_lock_held_order():
+    events = []
+    reported = []
+    runner = LifecycleSyncRunner(events=events)
+    hooks = _sync_hooks(events, reported)
+
+    outcome = execute_provider_command(
+        ("sync",),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        lifecycle_hooks=hooks,
+    )
+
+    assert outcome.exit_code == 0
+    assert [call[1] for call in runner.calls].count("start") == 0
+    assert [call[1] for call in runner.calls].count("stop") == 0
+    assert events.index("lock-enter") < events.index("outbound")
+    assert events.index("outbound") < events.index("inbound")
+    assert events.index("inbound") < events.index("lock-exit")
+    result = reported[-1][1]
+    assert result.outbound is SyncDirectionState.COMPLETED
+    assert result.inbound is SyncDirectionState.COMPLETED
+    assert result.runtime is SyncRuntimeState.RUNNING
+
+
+def test_explicit_sync_stopped_runtime_is_started_and_restored_once():
+    events = []
+    reported = []
+    runner = LifecycleSyncRunner(status="Stopped", events=events)
+
+    outcome = execute_provider_command(
+        ("sync",),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        lifecycle_hooks=_sync_hooks(events, reported),
+    )
+
+    assert outcome.exit_code == 0
+    operations = [call[1] for call in runner.calls]
+    assert operations.count("start") == 1
+    assert operations.count("stop") == 1
+    assert events.index("lock-enter") < events.index("start")
+    assert events.index("stop") < events.index("lock-exit")
+    assert reported[-1][1].runtime is SyncRuntimeState.RESTORED_STOPPED
+
+
+def test_outbound_partial_failure_skips_inbound_and_retry_converges():
+    events = []
+    reported = []
+    runner = LifecycleSyncRunner(events=events)
+    attempts = 0
+    inbound_calls = 0
+
+    def synchronize(_isolated):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            _raise_infrastructure_sync_failure(
+                GitSyncFailure(
+                    "ref-transaction",
+                    refs_may_have_changed=True,
+                )
+            )
+        return DirectSyncResult(RemoteTrackingPrefix("sbx"), (), ())
+
+    def inbound(_isolated, _operations):
+        nonlocal inbound_calls
+        inbound_calls += 1
+        return InboundSyncResult()
+
+    hooks = _sync_hooks(
+        events,
+        reported,
+        synchronize=synchronize,
+        inbound=inbound,
+    )
+    dependencies = MicrosandboxDependencies(run=runner)
+
+    first = execute_provider_command(
+        ("sync",),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=dependencies,
+        lifecycle_hooks=hooks,
+    )
+    second = execute_provider_command(
+        ("sync",),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=dependencies,
+        lifecycle_hooks=hooks,
+    )
+
+    assert first.exit_code == 1
+    assert reported[0][1].outbound is SyncDirectionState.MAY_BE_PARTIAL
+    assert reported[0][1].inbound is SyncDirectionState.SKIPPED
+    assert second.exit_code == 0
+    assert inbound_calls == 1
+
+
+def test_inbound_and_restore_failures_preserve_all_outcome_facts():
+    events = []
+    reported = []
+    runner = LifecycleSyncRunner(
+        status="Stopped",
+        stop_returncode=9,
+        events=events,
+    )
+
+    def inbound(_isolated, _operations):
+        _raise_infrastructure_sync_failure(GitSyncFailure("transport"))
+
+    outcome = execute_provider_command(
+        ("sync",),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        lifecycle_hooks=_sync_hooks(
+            events,
+            reported,
+            inbound=inbound,
+        ),
+    )
+
+    assert outcome.exit_code == 1
+    assert [call[1] for call in runner.calls].count("stop") == 1
+    result = reported[-1][1]
+    assert result.outbound is SyncDirectionState.COMPLETED
+    assert result.inbound is SyncDirectionState.FAILED
+    assert result.inbound_failure_category == "transport"
+    assert result.runtime is SyncRuntimeState.UNCERTAIN
+
+
+def test_cleanup_outcomes_distinguish_best_effort_guest_from_host_failure():
+    guest_events = []
+    guest_reported = []
+    guest_runner = LifecycleSyncRunner(events=guest_events)
+
+    def guest_cleanup_failed(_isolated, _operations):
+        return InboundSyncResult(guest_cleanup_failed=True)
+
+    guest = execute_provider_command(
+        ("sync",),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=guest_runner),
+        lifecycle_hooks=_sync_hooks(
+            guest_events,
+            guest_reported,
+            inbound=guest_cleanup_failed,
+        ),
+    )
+
+    assert guest.exit_code == 0
+    assert guest_reported[-1][1].guest_cleanup_failed is True
+
+    host_events = []
+    host_reported = []
+    host_runner = LifecycleSyncRunner(events=host_events)
+
+    def host_cleanup_failed(_isolated, _operations):
+        _raise_infrastructure_sync_failure(
+            GitSyncFailure(
+                "host-operation",
+                refs_may_have_changed=True,
+                host_cleanup_failed=True,
+            )
+        )
+
+    host = execute_provider_command(
+        ("sync",),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=host_runner),
+        lifecycle_hooks=_sync_hooks(
+            host_events,
+            host_reported,
+            inbound=host_cleanup_failed,
+        ),
+    )
+
+    assert host.exit_code == 1
+    result = host_reported[-1][1]
+    assert result.inbound is SyncDirectionState.COMPLETED
+    assert result.host_cleanup_failed is True
+
+
+def test_explicit_and_lifecycle_sync_critical_sections_serialize():
+    events = []
+    reported = []
+    runner = LifecycleSyncRunner(events=events)
+    shared_lock = threading.Lock()
+    first_entered = threading.Event()
+    release_first = threading.Event()
+    active = 0
+    maximum_active = 0
+    calls = 0
+    guard = threading.Lock()
+
+    def synchronize(_isolated):
+        nonlocal active, maximum_active, calls
+        with guard:
+            calls += 1
+            active += 1
+            maximum_active = max(maximum_active, active)
+            current = calls
+        if current == 1:
+            first_entered.set()
+            assert release_first.wait(timeout=5)
+        with guard:
+            active -= 1
+        return DirectSyncResult(RemoteTrackingPrefix("sbx"), (), ())
+
+    hooks = _sync_hooks(
+        events,
+        reported,
+        synchronize=synchronize,
+        shared_lock=shared_lock,
+    )
+    dependencies = MicrosandboxDependencies(run=runner)
+    outcomes = []
+
+    def explicit():
+        outcomes.append(
+            execute_provider_command(
+                ("sync",),
+                executable="/usr/bin/msb",
+                selector="box",
+                environment={},
+                dependencies=dependencies,
+                lifecycle_hooks=hooks,
+            )
+        )
+
+    def lifecycle():
+        outcomes.append(
+            execute_provider_command(
+                ("stop",),
+                executable="/usr/bin/msb",
+                selector="box",
+                environment={},
+                dependencies=dependencies,
+                lifecycle_hooks=hooks,
+            )
+        )
+
+    first = threading.Thread(target=explicit)
+    second = threading.Thread(target=lifecycle)
+    first.start()
+    assert first_entered.wait(timeout=5)
+    second.start()
+    second.join(timeout=0.1)
+    assert second.is_alive()
+    release_first.set()
+    first.join(timeout=5)
+    second.join(timeout=5)
+
+    assert maximum_active == 1
+    assert calls == 2
+    assert len(outcomes) == 2
 
 
 @pytest.mark.parametrize("stdout", ["not-json", "[]", "{}", '{"status":"Paused"}'])
