@@ -59,9 +59,9 @@ without LibreSBX implementing a proxy, packet filter, or background service.
   JSON output, and an active-runtime inspection mode backed by `msb inspect`.
 - Add `sbx ports` list/add/remove commands for global or project desired
   state, with JSON output and an active-runtime inspection mode. Require the
-  provider's explicit `HOST_PORT:GUEST_PORT[/PROTOCOL]` or
-  `BIND_ADDR:HOST_PORT:GUEST_PORT[/PROTOCOL]` syntax and default omitted bind
-  addresses to host loopback through Microsandbox.
+  provider's explicit `HOST_PORT:GUEST_PORT[/udp]` or
+  `BIND_ADDR:HOST_PORT:GUEST_PORT[/udp]` syntax (TCP has no suffix) and default
+  omitted bind addresses to host loopback through Microsandbox.
 - State after every config mutation whether a selected existing sandbox is
   unchanged and that `sbx --new` is required to instantiate the new desired
   policy or port set.
@@ -111,6 +111,15 @@ sbx [--no-net]
 default. An unset default emits no provider default flag. Exact duplicate rules
 or ports in the same effective configuration are collapsed at their first
 position; listener conflicts with different destinations are errors.
+
+After global/project/command-line merge, normalize `--no-net` to deny defaults
+for both directions, then classify outbound connectivity from the effective
+egress policy rather than its spelling: `offline` means default-deny with no
+egress-capable allow rule, `restricted-online` means default-deny with at least
+one egress-capable allow rule, and `online` means default-allow. Both-direction
+rules are egress-capable. Agent admission and destination-scoped secret
+forwarding use this classification; Microsandbox remains the only authority on
+whether any particular endpoint is reachable.
 
 Policy management uses these exact forms:
 
@@ -183,6 +192,10 @@ is not a TTY.
 - [ ] `--no-net` maps to deny-by-default, may be combined with narrow allow
   rules as Microsandbox documents, and locally rejects every simultaneous
   explicit default as redundant or contradictory.
+- [ ] Post-merge connectivity classification is spelling-independent:
+  equivalent `--no-net` and explicit egress-deny allowlists produce the same
+  `offline` or `restricted-online` agent-admission and secret-forwarding
+  behavior.
 - [ ] Global rules precede project rules under provider first-match semantics;
   project defaults replace configured global defaults; policy/port directives
   save without losing unrelated config and reject malformed or multiline
@@ -199,12 +212,11 @@ is not a TTY.
   active state remain distinct; comparisons use only the two effective states
   and report unavailable without a trusted selected-sandbox project label or
   valid provider inspection.
-- [ ] Existing `--no-net` without allow rules still rejects built-in agent
-  launches and omits destination-scoped API-key forwarding. `--no-net` with at
-  least one egress allow rule is treated as restricted-online: agent launch is
-  permitted, destination-scoped secret forwarding remains enabled, and the
-  provider policy—not LibreSBX host guessing—decides whether required agent
-  endpoints are reachable.
+- [ ] Effective `offline` policy rejects built-in agent launches and omits
+  destination-scoped API-key forwarding. Effective `restricted-online` or
+  `online` policy permits agent launch and destination-scoped secret
+  forwarding; the provider policy—not LibreSBX host guessing—decides whether
+  required agent endpoints are reachable.
 - [ ] Help, README, man page, dry-run output, tests, and package metadata agree
   on the Microsandbox 0.6.6 minimum and the creation-time-only boundary.
 - [ ] No feature, fix, test, documentation, or packaging change in this wish

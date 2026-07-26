@@ -111,6 +111,9 @@ layout, and make pending-versus-active network state impossible to confuse.
   requires exactly one stopped managed sandbox, preserves its existing
   filesystem/configuration, participates in the existing removal-admission
   locking contract, and calls provider `start` without running a guest command.
+  This public counterpart is intentional: Start must not be a TUI-only
+  lifecycle capability, and it gives the shared service a scriptable CLI
+  contract with focused acceptance tests.
 - **Stop:** invoke the existing managed `sbx stop SELECTOR` contract, including
   Git return, dirty-state safety, and lifecycle locks.
 - **Exec:** prompt for a command defaulting to the existing interactive shell
@@ -197,16 +200,11 @@ layout, and make pending-versus-active network state impossible to confuse.
 |-------|-------|------------|-------|-------------|
 | 2 | engineer | 2 — subjective responsive acceptance (+2) | `engineer-standard` / high | Build the responsive read-only TUI shell with keyboard and mouse interaction. |
 
-### Wave 3 (after Wave 2)
+### Wave 3 (parallel after Wave 2)
 
 | Group | Agent | Complexity | Model | Description |
 |-------|-------|------------|-------|-------------|
 | 3 | engineer | 4 — interactive process lifecycle (+2), subjective terminal acceptance (+2) | `engineer-complex` / high | Add managed lifecycle and terminal-handoff actions. |
-
-### Wave 4 (after Wave 3)
-
-| Group | Agent | Complexity | Model | Description |
-|-------|-------|------------|-------|-------------|
 | 4 | engineer | 4 — stateful config mutations (+2), subjective terminal acceptance (+2) | `engineer-complex` / high | Add policy/port editing, pending-state UX, documentation, and aggregate validation. |
 
 Complexity scoring rubric: score each group independently and record the total plus a short rationale in **Complexity**. Add:
@@ -270,7 +268,9 @@ wide/narrow, keyboard-and-mouse navigable terminal interface.
 
 **Deliverables:**
 1. Add a bounded Textual dependency under `[project.optional-dependencies].tui`,
-   route `sbx tui`, and implement exact missing-extra/non-TTY diagnostics
+   mirror that dependency in the existing `test` extra so current CI's
+   `.[test]` install can collect Pilot tests, route `sbx tui` through
+   `sbx_compat.py`, and implement exact missing-extra/non-TTY diagnostics
    without changing bare `sbx`.
 2. Add `tui.py` with inventory, Overview/Network Rules/Published Ports
    details, wide split layout, narrow drill-down layout, keyboard focus/actions,
@@ -297,8 +297,8 @@ wide/narrow, keyboard-and-mouse navigable terminal interface.
 ```bash
 env PATH=/usr/bin:/bin PYTHONPATH="$PWD/src" python3 -m pytest \
   tests/unit/test_management.py tests/unit/test_tui.py \
-  tests/test_cli.py tests/test_cli_contract.py tests/test_architecture.py \
-  tests/test_packaging.py -q -ra
+  tests/unit/test_sbx_compat.py tests/test_cli.py tests/test_cli_contract.py \
+  tests/test_architecture.py tests/test_packaging.py -q -ra
 ```
 
 **depends-on:** Group 1
@@ -311,9 +311,10 @@ env PATH=/usr/bin:/bin PYTHONPATH="$PWD/src" python3 -m pytest \
 keyboard and mouse affordances while preserving CLI safety and terminal state.
 
 **Deliverables:**
-1. Add the exact `sbx start` contract above and extend the shared service with
-   New Sandbox, start, stop, exec, and remove calls that reuse the existing
-   managed run/provider adapter, selector rules, Git-return behavior,
+1. Add the exact `sbx start` contract above, including command classification,
+   help, and parsing in `sbx_compat.py`, and extend the shared service with New
+   Sandbox, start, stop, exec, and remove calls that reuse the existing managed
+   run/provider adapter, selector rules, Git-return behavior,
    admission/workload locks, image ownership, and error normalization.
 2. Add visible mnemonic buttons/labels and matching Textual actions for each
    operation, enable/disable them from current status, and refresh inventory
@@ -351,7 +352,7 @@ keyboard and mouse affordances while preserving CLI safety and terminal state.
 ```bash
 env PATH=/usr/bin:/bin PYTHONPATH="$PWD/src" python3 -m pytest \
   tests/unit/test_management.py tests/unit/test_tui.py \
-  tests/test_cli.py tests/test_cli_contract.py \
+  tests/unit/test_sbx_compat.py tests/test_cli.py tests/test_cli_contract.py \
   tests/unit/test_microsandbox_backend.py tests/unit/test_git_return.py \
   -q -ra
 ```
@@ -399,7 +400,7 @@ TUI without implying that an existing sandbox was changed.
 env PATH=/usr/bin:/bin PYTHONPATH="$PWD/src" python3 -m pytest -q -ra
 ```
 
-**depends-on:** Group 3
+**depends-on:** Group 2
 
 ---
 
@@ -447,9 +448,11 @@ pyproject.toml
 src/libresbx/management.py
 src/libresbx/tui.py
 src/libresbx/cli.py
+src/libresbx/sbx_compat.py
 src/libresbx/microsandbox_backend.py
 tests/unit/test_management.py
 tests/unit/test_tui.py
+tests/unit/test_sbx_compat.py
 tests/test_cli.py
 tests/test_cli_contract.py
 tests/unit/test_microsandbox_backend.py
