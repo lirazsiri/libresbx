@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import fcntl
+import json
 import os
+import signal
+import struct
 import subprocess
 import sys
+import termios
 import threading
 import time
 from collections.abc import Sequence
@@ -15,11 +20,15 @@ from libresbx.host_paste import (
     BRACKETED_PASTE_END,
     BRACKETED_PASTE_START,
     CLIPBOARD_TIMEOUT,
+    CTRL_V,
     HostPasteDependencies,
+    HostPasteResult,
     _bounded_run,
+    _close_pty_resources,
     bracketed_paste,
     host_paste,
     parse_local_file_list,
+    run_input_pty,
 )
 
 
@@ -82,6 +91,640 @@ class Fixture:
             unlink=self.unlink,
             token=lambda: "abc123",
         )
+
+
+def _set_winsize(descriptor: int, rows: int, columns: int) -> None:
+    fcntl.ioctl(
+        descriptor,
+        termios.TIOCSWINSZ,
+        struct.pack("HHHH", rows, columns, 0, 0),
+    )
+
+
+def _delayed_write(
+    descriptor: int, payload: bytes, delay: float = 0.1
+) -> threading.Thread:
+    def write() -> None:
+        time.sleep(delay)
+        os.write(descriptor, payload)
+
+    thread = threading.Thread(target=write)
+    thread.start()
+    return thread
+
+
+def test_input_pty_preserves_topology_bytes_status_and_inherited_output(
+    monkeypatch, capfd
+):
+    host_master, host_slave = os.openpty()
+    _set_winsize(host_slave, 41, 113)
+    original_mode = termios.tcgetattr(host_slave)
+    stdout_identity = (os.fstat(1).st_dev, os.fstat(1).st_ino)
+    stderr_identity = (os.fstat(2).st_dev, os.fstat(2).st_ino)
+    paste_calls = 0
+    writes: list[bytes] = []
+    real_write_all = host_paste_module._write_all
+
+    def transaction() -> HostPasteResult:
+        nonlocal paste_calls
+        paste_calls += 1
+        return HostPasteResult((b"<paste-one>", b"<paste-two>"), False)
+
+    def recording_write(descriptor: int, payload: bytes) -> bool:
+        writes.append(payload)
+        return real_write_all(descriptor, payload)
+
+    monkeypatch.setattr(host_paste_module, "_write_all", recording_write)
+    incoming = b"plain\x03bytes" + CTRL_V + b"\x1b[200~text\x1b[201~"
+    expected = b"plain\x03bytes<paste-one><paste-two>\x1b[200~text\x1b[201~"
+    child = (
+        "import json, os, tty; "
+        "tty.setraw(0); "
+        f"expected={expected!r}; data=b''; "
+        "\nwhile len(data) < len(expected): data += os.read(0, len(expected)-len(data))\n"
+        "window=os.get_terminal_size(0); size=[window.lines, window.columns]; "
+        "result={'data': data.hex(), 'tty': os.isatty(0), "
+        "'session': os.getsid(0)==os.getpid(), "
+        "'foreground': os.tcgetpgrp(0)==os.getpgrp(), "
+        "'size': size, "
+        "'stdout': [os.fstat(1).st_dev, os.fstat(1).st_ino], "
+        "'stderr': [os.fstat(2).st_dev, os.fstat(2).st_ino]}; "
+        "print(json.dumps(result), flush=True); "
+        "os.write(2, b'direct-stderr\\n'); "
+        "raise SystemExit(17)"
+    )
+    writer = _delayed_write(host_master, incoming)
+    try:
+        returncode = run_input_pty(
+            (sys.executable, "-c", child),
+            environment=dict(os.environ),
+            paste=transaction,
+            input_fd=host_slave,
+        )
+        writer.join()
+        captured = capfd.readouterr()
+        result = json.loads(captured.out)
+
+        assert returncode == 17
+        assert result == {
+            "data": expected.hex(),
+            "tty": True,
+            "session": True,
+            "foreground": True,
+            "size": [41, 113],
+            "stdout": list(stdout_identity),
+            "stderr": list(stderr_identity),
+        }
+        assert captured.err == "direct-stderr\n"
+        assert paste_calls == 1
+        assert b"<paste-one>" in writes
+        assert b"<paste-two>" in writes
+        assert writes.index(b"<paste-one>") + 1 == writes.index(b"<paste-two>")
+        assert termios.tcgetattr(host_slave) == original_mode
+    finally:
+        os.close(host_master)
+        os.close(host_slave)
+
+
+def test_input_pty_preserves_split_bracketed_paste_and_intercepts_outside_ctrl_v(
+    monkeypatch, capfd
+):
+    host_master, host_slave = os.openpty()
+    real_read = host_paste_module.os.read
+    paste_calls = 0
+
+    def one_byte_host_reads(descriptor: int, size: int) -> bytes:
+        if descriptor == host_slave:
+            size = 1
+        return real_read(descriptor, size)
+
+    def transaction() -> HostPasteResult:
+        nonlocal paste_calls
+        paste_calls += 1
+        return HostPasteResult((b"<path>",), False)
+
+    monkeypatch.setattr(host_paste_module.os, "read", one_byte_host_reads)
+    protected = BRACKETED_PASTE_START + b"text" + CTRL_V + BRACKETED_PASTE_END
+    incoming = b"A" + CTRL_V + protected + CTRL_V + b"Z"
+    expected = b"A<path>" + protected + b"<path>Z"
+    child = (
+        "import os, tty; tty.setraw(0); "
+        f"expected={expected!r}; data=b''; "
+        "\nwhile len(data) < len(expected): data += os.read(0, len(expected)-len(data))\n"
+        "print(data.hex(), flush=True)"
+    )
+    writer = _delayed_write(host_master, incoming)
+    try:
+        assert (
+            run_input_pty(
+                (sys.executable, "-c", child),
+                environment=dict(os.environ),
+                paste=transaction,
+                input_fd=host_slave,
+            )
+            == 0
+        )
+        writer.join()
+        assert capfd.readouterr().out == f"{expected.hex()}\n"
+        assert paste_calls == 2
+    finally:
+        os.close(host_master)
+        os.close(host_slave)
+
+
+@pytest.mark.parametrize("payload", [b"\x1b", b"\x1b[2"])
+def test_input_pty_flushes_idle_partial_paste_prefix_promptly(payload, capfd):
+    host_master, host_slave = os.openpty()
+    child = (
+        "import os, tty; tty.setraw(0); "
+        f"payload=os.read(0, {len(payload)}); print(payload.hex(), flush=True)"
+    )
+    writer = _delayed_write(host_master, payload)
+    started = time.monotonic()
+    try:
+        assert (
+            run_input_pty(
+                (sys.executable, "-c", child),
+                environment=dict(os.environ),
+                paste=lambda: HostPasteResult((), True),
+                input_fd=host_slave,
+            )
+            == 0
+        )
+        writer.join()
+        assert time.monotonic() - started < 1.0
+        assert capfd.readouterr().out == f"{payload.hex()}\n"
+    finally:
+        os.close(host_master)
+        os.close(host_slave)
+
+
+def test_input_pty_drains_slave_control_output_without_proxying_it(capfd):
+    host_master, host_slave = os.openpty()
+    child = (
+        "import os, tty; "
+        "terminal=os.open('/dev/tty', os.O_WRONLY); "
+        "payload=b'x'*(1024*1024); "
+        "\nwhile payload:\n"
+        " written=os.write(terminal, payload); payload=payload[written:]\n"
+        "os.close(terminal); tty.setraw(0); "
+        "value=os.read(0, 1); print('direct:' + value.decode(), flush=True)"
+    )
+    writer = _delayed_write(host_master, b"q", delay=0.2)
+    try:
+        assert (
+            run_input_pty(
+                (sys.executable, "-c", child),
+                environment=dict(os.environ),
+                paste=lambda: HostPasteResult((), True),
+                input_fd=host_slave,
+            )
+            == 0
+        )
+        writer.join()
+        captured = capfd.readouterr()
+        assert captured.out == "direct:q\n"
+        assert captured.err == ""
+    finally:
+        os.close(host_master)
+        os.close(host_slave)
+
+
+def test_input_pty_propagates_changed_window_size(capfd):
+    host_master, host_slave = os.openpty()
+    _set_winsize(host_slave, 20, 60)
+    parent_pid = os.getpid()
+    child = (
+        "import json, os, signal; "
+        "\ndef size():\n"
+        " value=os.get_terminal_size(0); return [value.lines, value.columns]\n"
+        "print(json.dumps(['initial', *size()]), flush=True); "
+        "\ndef resized(*_):\n"
+        " print(json.dumps(['changed', *size()]), flush=True); "
+        " raise SystemExit(0)\n"
+        "signal.signal(signal.SIGWINCH, resized); "
+        "\nwhile True: signal.pause()\n"
+    )
+
+    def resize() -> None:
+        time.sleep(0.2)
+        _set_winsize(host_slave, 52, 132)
+        os.kill(parent_pid, signal.SIGWINCH)
+
+    driver = threading.Thread(target=resize)
+    driver.start()
+    try:
+        assert (
+            run_input_pty(
+                (sys.executable, "-c", child),
+                environment=dict(os.environ),
+                paste=lambda: HostPasteResult((), True),
+                input_fd=host_slave,
+            )
+            == 0
+        )
+        driver.join()
+        assert [json.loads(line) for line in capfd.readouterr().out.splitlines()] == [
+            ["initial", 20, 60],
+            ["changed", 52, 132],
+        ]
+    finally:
+        os.close(host_master)
+        os.close(host_slave)
+
+
+def test_input_pty_forwards_external_signal_and_restores_terminal():
+    host_master, host_slave = os.openpty()
+    original_mode = termios.tcgetattr(host_slave)
+    parent_pid = os.getpid()
+    child = "import signal; signal.pause()"
+
+    def terminate() -> None:
+        time.sleep(0.2)
+        os.kill(parent_pid, signal.SIGTERM)
+
+    driver = threading.Thread(target=terminate)
+    driver.start()
+    try:
+        assert (
+            run_input_pty(
+                (sys.executable, "-c", child),
+                environment=dict(os.environ),
+                paste=lambda: HostPasteResult((), True),
+                input_fd=host_slave,
+            )
+            == -signal.SIGTERM
+        )
+        driver.join()
+        assert termios.tcgetattr(host_slave) == original_mode
+    finally:
+        os.close(host_master)
+        os.close(host_slave)
+
+
+def test_input_pty_preserves_literal_veof_and_ctrl_z_in_child_raw_mode(capfd):
+    host_master, host_slave = os.openpty()
+    original_mode = termios.tcgetattr(host_slave)
+    child = (
+        "import os, tty; tty.setraw(0); data=os.read(0, 2); "
+        "print(data.hex(), flush=True)"
+    )
+    writer = _delayed_write(host_master, b"\x04\x1a")
+    try:
+        assert (
+            run_input_pty(
+                (sys.executable, "-c", child),
+                environment=dict(os.environ),
+                paste=lambda: HostPasteResult((), True),
+                input_fd=host_slave,
+            )
+            == 0
+        )
+        writer.join()
+        assert capfd.readouterr().out == "041a\n"
+        assert termios.tcgetattr(host_slave) == original_mode
+    finally:
+        os.close(host_master)
+        os.close(host_slave)
+
+
+@pytest.mark.parametrize("child_raw", [False, True])
+def test_input_pty_models_host_eof_as_terminal_hangup(
+    tmp_path, child_raw, capfd, monkeypatch
+):
+    host_master, host_slave = os.openpty()
+    original_mode = termios.tcgetattr(host_slave)
+    real_read = host_paste_module.os.read
+    ready = tmp_path / ("raw.ready" if child_raw else "canonical.ready")
+    setup = "tty.setraw(0); " if child_raw else ""
+    child = (
+        "import os, pathlib, tty; "
+        f"{setup}"
+        f"pathlib.Path({str(ready)!r}).write_text('ready'); "
+        "os.read(0, 1)"
+    )
+
+    def read(descriptor: int, size: int) -> bytes:
+        if descriptor == host_slave and ready.exists():
+            return b""
+        return real_read(descriptor, size)
+
+    def send_eof() -> None:
+        deadline = time.monotonic() + 3
+        while not ready.exists():
+            if time.monotonic() >= deadline:
+                return
+            time.sleep(0.01)
+        os.write(host_master, b"wake-eof")
+
+    monkeypatch.setattr(host_paste_module.os, "read", read)
+    driver = threading.Thread(target=send_eof)
+    driver.start()
+    try:
+        assert (
+            run_input_pty(
+                (sys.executable, "-c", child),
+                environment=dict(os.environ),
+                paste=lambda: HostPasteResult((), True),
+                input_fd=host_slave,
+            )
+            == -signal.SIGHUP
+        )
+        driver.join()
+        assert ready.exists()
+        assert capfd.readouterr().out == ""
+        assert termios.tcgetattr(host_slave) == original_mode
+    finally:
+        driver.join()
+        os.close(host_master)
+        os.close(host_slave)
+
+
+def test_input_pty_restores_terminal_and_closes_descriptors_on_start_error(
+    monkeypatch
+):
+    host_master, host_slave = os.openpty()
+    original_mode = termios.tcgetattr(host_slave)
+    opened: list[int] = []
+    real_openpty = host_paste_module.os.openpty
+
+    def openpty() -> tuple[int, int]:
+        descriptors = real_openpty()
+        opened.extend(descriptors)
+        return descriptors
+
+    monkeypatch.setattr(host_paste_module.os, "openpty", openpty)
+    try:
+        with pytest.raises(OSError):
+            run_input_pty(
+                ("/definitely/missing/libresbx-child",),
+                environment=dict(os.environ),
+                paste=lambda: HostPasteResult((), True),
+                input_fd=host_slave,
+            )
+        assert termios.tcgetattr(host_slave) == original_mode
+        assert len(opened) == 2
+        for descriptor in opened:
+            with pytest.raises(OSError):
+                os.fstat(descriptor)
+    finally:
+        os.close(host_master)
+        os.close(host_slave)
+
+
+def test_input_pty_treats_injection_after_child_exit_as_cleanup():
+    host_master, host_slave = os.openpty()
+
+    def transaction() -> HostPasteResult:
+        time.sleep(0.2)
+        return HostPasteResult((b"too-late",), False)
+
+    writer = _delayed_write(host_master, CTRL_V, delay=0.01)
+    try:
+        assert (
+            run_input_pty(
+                (sys.executable, "-c", "import time; time.sleep(0.05)"),
+                environment=dict(os.environ),
+                paste=transaction,
+                input_fd=host_slave,
+            )
+            == 0
+        )
+        writer.join()
+    finally:
+        os.close(host_master)
+        os.close(host_slave)
+
+
+def test_input_pty_silently_forwards_native_paste_on_transaction_error(capfd):
+    host_master, host_slave = os.openpty()
+
+    def transaction() -> HostPasteResult:
+        raise RuntimeError("private provider output")
+
+    child = (
+        "import os, tty; tty.setraw(0); "
+        "value=os.read(0, 1); print(value.hex(), flush=True)"
+    )
+    writer = _delayed_write(host_master, CTRL_V)
+    try:
+        assert (
+            run_input_pty(
+                (sys.executable, "-c", child),
+                environment=dict(os.environ),
+                paste=transaction,
+                input_fd=host_slave,
+            )
+            == 0
+        )
+        writer.join()
+        captured = capfd.readouterr()
+        assert captured.out == f"{CTRL_V.hex()}\n"
+        assert captured.err == ""
+    finally:
+        os.close(host_master)
+        os.close(host_slave)
+
+
+def test_input_pty_closes_owned_descriptors_after_normal_exit(monkeypatch):
+    host_master, host_slave = os.openpty()
+    opened: list[int] = []
+    real_openpty = host_paste_module.os.openpty
+
+    def openpty() -> tuple[int, int]:
+        descriptors = real_openpty()
+        opened.extend(descriptors)
+        return descriptors
+
+    monkeypatch.setattr(host_paste_module.os, "openpty", openpty)
+    try:
+        assert (
+            run_input_pty(
+                (sys.executable, "-c", "pass"),
+                environment=dict(os.environ),
+                paste=lambda: HostPasteResult((), True),
+                input_fd=host_slave,
+            )
+            == 0
+        )
+        assert len(opened) == 2
+        for descriptor in opened:
+            with pytest.raises(OSError):
+                os.fstat(descriptor)
+    finally:
+        os.close(host_master)
+        os.close(host_slave)
+
+
+def test_pty_resource_cleanup_attempts_every_close_after_failures(monkeypatch):
+    slave_fd, master_fd = os.pipe()
+    close_calls: list[int] = []
+    real_close = os.close
+
+    class CloseFailure(RuntimeError):
+        pass
+
+    class FailingSelector:
+        def close(self) -> None:
+            raise CloseFailure("selector close failed")
+
+    def close(descriptor: int) -> None:
+        close_calls.append(descriptor)
+        if descriptor == slave_fd:
+            raise CloseFailure("slave close failed")
+        real_close(descriptor)
+
+    monkeypatch.setattr(host_paste_module.os, "close", close)
+    try:
+        with pytest.raises(CloseFailure, match="slave close failed"):
+            _close_pty_resources(FailingSelector(), slave_fd, master_fd)
+        assert close_calls == [slave_fd, master_fd]
+        with pytest.raises(OSError):
+            os.fstat(master_fd)
+    finally:
+        real_close(slave_fd)
+
+
+def test_input_pty_coordinates_job_control_suspend_and_resume(tmp_path):
+    host_master, host_slave = os.openpty()
+    original_mode = termios.tcgetattr(host_slave)
+    child_pid_path = tmp_path / "job-control-child.pid"
+    child = (
+        "import os, pathlib, signal; "
+        "\ndef resumed(*_):\n"
+        " print('child-resumed', flush=True); raise SystemExit(23)\n"
+        "signal.signal(signal.SIGCONT, resumed); "
+        f"pathlib.Path({str(child_pid_path)!r}).write_text(str(os.getpid())); "
+        "\nwhile True: signal.pause()\n"
+    )
+    worker = (
+        "import os, sys; "
+        "from libresbx.host_paste import HostPasteResult, run_input_pty; "
+        f"child={child!r}; "
+        "status=run_input_pty("
+        "(sys.executable, '-c', child), environment=dict(os.environ), "
+        "paste=lambda: HostPasteResult((), True), input_fd=int(sys.argv[1])); "
+        "print(f'runner-status:{status}', flush=True)"
+    )
+    process = subprocess.Popen(
+        (sys.executable, "-c", worker, str(host_slave)),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        pass_fds=(host_slave,),
+        preexec_fn=os.setpgrp,
+        env={**os.environ, "PYTHONPATH": "src"},
+    )
+    try:
+        deadline = time.monotonic() + 3
+        while not child_pid_path.exists():
+            assert process.poll() is None
+            if time.monotonic() >= deadline:
+                pytest.fail("PTY child did not become ready")
+            time.sleep(0.01)
+        child_pid = int(child_pid_path.read_text())
+
+        os.kill(process.pid, signal.SIGTSTP)
+        stopped_status = 0
+        deadline = time.monotonic() + 3
+        while not os.WIFSTOPPED(stopped_status):
+            waited, stopped_status = os.waitpid(
+                process.pid, os.WNOHANG | os.WUNTRACED
+            )
+            if waited == 0:
+                if time.monotonic() >= deadline:
+                    pytest.fail("PTY parent did not stop for job control")
+                time.sleep(0.01)
+        assert os.WSTOPSIG(stopped_status) == signal.SIGTSTP
+        assert termios.tcgetattr(host_slave) == original_mode
+        assert "\nState:\tT" in Path(f"/proc/{child_pid}/status").read_text()
+
+        os.kill(process.pid, signal.SIGCONT)
+        stdout, stderr = process.communicate(timeout=5)
+        assert process.returncode == 0
+        assert stdout.splitlines() == ["child-resumed", "runner-status:23"]
+        assert stderr == ""
+        assert termios.tcgetattr(host_slave) == original_mode
+    finally:
+        if process.poll() is None:
+            os.kill(process.pid, signal.SIGCONT)
+            process.kill()
+            process.wait()
+        os.close(host_master)
+        os.close(host_slave)
+
+
+def test_input_pty_cancels_suspend_when_sigcont_wins_preparation_race(tmp_path):
+    host_master, host_slave = os.openpty()
+    child_pid_path = tmp_path / "early-cont-child.pid"
+    window_path = tmp_path / "early-cont-window"
+    release_path = tmp_path / "early-cont-release"
+    child = (
+        "import os, pathlib, signal; "
+        "\ndef resumed(*_):\n"
+        " print('child-resumed', flush=True); raise SystemExit(29)\n"
+        "signal.signal(signal.SIGCONT, resumed); "
+        f"pathlib.Path({str(child_pid_path)!r}).write_text(str(os.getpid())); "
+        "\nwhile True: signal.pause()\n"
+    )
+    worker = (
+        "import os, pathlib, signal, sys, time; "
+        "import libresbx.host_paste as hp; "
+        "real_signal=hp.signal.signal; "
+        f"window=pathlib.Path({str(window_path)!r}); "
+        f"release=pathlib.Path({str(release_path)!r}); "
+        "\ndef synchronized_signal(received, handler):\n"
+        " if received == signal.SIGTSTP and handler is signal.SIG_DFL:\n"
+        "  window.write_text('ready')\n"
+        "  while not release.exists(): time.sleep(0.005)\n"
+        " return real_signal(received, handler)\n"
+        "hp.signal.signal=synchronized_signal\n"
+        f"child={child!r}\n"
+        "status=hp.run_input_pty("
+        "(sys.executable, '-c', child), environment=dict(os.environ), "
+        "paste=lambda: hp.HostPasteResult((), True), input_fd=int(sys.argv[1]))\n"
+        "print(f'runner-status:{status}', flush=True)"
+    )
+    process = subprocess.Popen(
+        (sys.executable, "-c", worker, str(host_slave)),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        pass_fds=(host_slave,),
+        preexec_fn=os.setpgrp,
+        env={**os.environ, "PYTHONPATH": "src"},
+    )
+    try:
+        deadline = time.monotonic() + 3
+        while not child_pid_path.exists():
+            assert process.poll() is None
+            if time.monotonic() >= deadline:
+                pytest.fail("PTY child did not become ready")
+            time.sleep(0.01)
+
+        os.kill(process.pid, signal.SIGTSTP)
+        while not window_path.exists():
+            assert process.poll() is None
+            if time.monotonic() >= deadline:
+                pytest.fail("suspend preparation window was not reached")
+            time.sleep(0.005)
+        child_pid = int(child_pid_path.read_text())
+        assert "\nState:\tT" in Path(f"/proc/{child_pid}/status").read_text()
+
+        os.kill(process.pid, signal.SIGCONT)
+        time.sleep(0.02)
+        release_path.write_text("continue observed")
+        stdout, stderr = process.communicate(timeout=5)
+        assert process.returncode == 0
+        assert stdout.splitlines() == ["child-resumed", "runner-status:29"]
+        assert stderr == ""
+    finally:
+        if process.poll() is None:
+            os.kill(process.pid, signal.SIGCONT)
+            process.kill()
+            process.wait()
+        os.close(host_master)
+        os.close(host_slave)
 
 
 @pytest.mark.parametrize(
