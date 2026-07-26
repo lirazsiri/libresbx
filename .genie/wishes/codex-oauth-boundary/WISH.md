@@ -322,7 +322,7 @@ infrastructure.
 
 **Validation:**
 ```bash
-LIBRESBX_REAL_MSB_CODEX_SYNTHETIC=1 pytest -q tests/test_real_microsandbox_codex_credentials.py -k synthetic
+PYTHONPATH=src LIBRESBX_REAL_MSB_CODEX_SYNTHETIC=1 pytest -q tests/test_real_microsandbox_codex_credentials.py -k synthetic
 ```
 
 The recorded result must show the named real-MSB smoke test passed with zero
@@ -400,6 +400,25 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 ---
 
 ## Review Results
+
+### Group 3 execution evidence — 2026-07-26
+
+- **Pinned upstream:** Microsandbox revision
+  `2367d506103f87fe733d7252c3202b278eadef88`.
+- **Verified source tests:** `exact_host_requires_dns_pin_for_tls_intercepted_secret`,
+  `tls_intercepted_http_host_must_match_sni`,
+  `tls_intercepted_http2_authority_must_match_sni`,
+  `hostname_source_sni_denies_spoofed_claim_on_unrelated_ip`,
+  `tls_scoped_no_verify_accepts_live_self_signed_upstream`, and
+  `rotate_swaps_value_for_future_loads`.
+- **Targets:** `4a12d0b` (compact production-backed smoke) and `3622cde`
+  (canonical exact-version gate and integration correction).
+- **Validation:** production gate/backend `190 passed`; CLI `82 passed`;
+  opt-in pinned real smoke `2 passed in 5.82s` with zero skips or warnings.
+- **Upstream execution:** Cargo tests did not run because the host lacks
+  `libcap-ng`; the pinned revision and named test sources were verified.
+- **Safety:** synthetic sentinels and isolated child environments only; no live
+  OpenAI/Codex credential was read, refreshed, or sent.
 
 ### Minimal Group 3 plan review — 2026-07-26T10:03:06Z
 

@@ -412,7 +412,7 @@ class TestUsage:
             calls.append((argv, kwargs))
             if argv[1] == "--version":
                 return subprocess.CompletedProcess(
-                    argv, 0, "Microsandbox CLI v0.6.6", ""
+                    argv, 0, "msb 0.6.6\n", ""
                 )
             if argv[1] == "list":
                 return subprocess.CompletedProcess(argv, 0, "[]", "")
@@ -485,7 +485,7 @@ class TestUsage:
             calls.append((argv, kwargs))
             if argv[1] == "--version":
                 return subprocess.CompletedProcess(
-                    argv, 0, "Microsandbox CLI v0.6.6", ""
+                    argv, 0, "msb 0.6.6\n", ""
                 )
             if argv[1] == "list":
                 return subprocess.CompletedProcess(
