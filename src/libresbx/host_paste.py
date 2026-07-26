@@ -178,6 +178,62 @@ class HostPasteResult:
 PasteTransaction: TypeAlias = Callable[[], HostPasteResult]
 
 
+class PtyRunner(Protocol):
+    """Exact injectable signature for the input-only PTY runner."""
+
+    def __call__(
+        self,
+        argv: Sequence[str],
+        *,
+        environment: Mapping[str, str],
+        paste: PasteTransaction,
+        input_fd: int | None = None,
+    ) -> int: ...
+
+
+class _BracketedPasteInput:
+    """Preserve terminal paste events while finding Ctrl+V outside them."""
+
+    def __init__(self) -> None:
+        self._in_paste = False
+        self._delimiter = bytearray()
+
+    def feed(self, payload: bytes) -> tuple[bytes | None, ...]:
+        events: list[bytes | None] = []
+        literal = bytearray()
+
+        def flush_literal() -> None:
+            if literal:
+                events.append(bytes(literal))
+                literal.clear()
+
+        for byte in payload:
+            self._delimiter.append(byte)
+            delimiter = (
+                BRACKETED_PASTE_END if self._in_paste else BRACKETED_PASTE_START
+            )
+            while self._delimiter and not delimiter.startswith(self._delimiter):
+                current = self._delimiter.pop(0)
+                if not self._in_paste and current == CTRL_V[0]:
+                    flush_literal()
+                    events.append(None)
+                else:
+                    literal.append(current)
+            if self._delimiter == delimiter:
+                literal.extend(self._delimiter)
+                self._delimiter.clear()
+                self._in_paste = not self._in_paste
+        flush_literal()
+        return tuple(events)
+
+    def finish(self) -> bytes:
+        """Return an incomplete delimiter prefix unchanged at host EOF."""
+
+        pending = bytes(self._delimiter)
+        self._delimiter.clear()
+        return pending
+
+
 def _disable_slave_echo(descriptor: int) -> None:
     """Keep PTY echo/control output off the input-only relay."""
 
@@ -220,11 +276,23 @@ def _write_all(descriptor: int, payload: bytes) -> bool:
     return True
 
 
-def _configured_eof(descriptor: int) -> bytes:
-    value = termios.tcgetattr(descriptor)[6][termios.VEOF]
-    if isinstance(value, int):
-        return bytes((value,))
-    return value
+def _close_pty_resources(
+    selector: selectors.BaseSelector | None,
+    slave_fd: int,
+    master_fd: int,
+) -> None:
+    """Attempt every owned descriptor cleanup even when an earlier close fails."""
+
+    try:
+        if selector is not None:
+            selector.close()
+    finally:
+        try:
+            if slave_fd >= 0:
+                os.close(slave_fd)
+        finally:
+            if master_fd >= 0:
+                os.close(master_fd)
 
 
 def run_input_pty(
@@ -238,7 +306,9 @@ def run_input_pty(
 
     The host terminal and PTY descriptors are owned only for this call. The
     master is never an output transport: slave echo is disabled and any
-    remaining terminal-control bytes are drained and discarded.
+    remaining terminal-control bytes are drained and discarded. Because a PTY
+    cannot be half-closed, host EOF closes the master and is observable by the
+    child as a conventional terminal hangup in canonical and raw modes.
     """
 
     host_input = sys.stdin.fileno() if input_fd is None else input_fd
@@ -250,6 +320,9 @@ def run_input_pty(
     previous_handlers: dict[int, signal.Handlers] = {}
     pending_signals: list[int] = []
     resize_pending = False
+    suspend_pending = False
+    continue_pending = False
+    parser = _BracketedPasteInput()
 
     def forward_signal(received: int, _frame: object) -> None:
         if process is None:
@@ -264,6 +337,49 @@ def run_input_pty(
         nonlocal resize_pending
         resize_pending = True
 
+    def request_suspend(_received: int, _frame: object) -> None:
+        nonlocal suspend_pending
+        suspend_pending = True
+
+    def request_continue(_received: int, _frame: object) -> None:
+        nonlocal continue_pending
+        continue_pending = True
+
+    def signal_child(received: int) -> None:
+        if process is None:
+            return
+        try:
+            os.killpg(process.pid, received)
+        except ProcessLookupError:
+            pass
+
+    def resume_child() -> None:
+        nonlocal continue_pending, resize_pending
+        tty.setraw(host_input, termios.TCSANOW)
+        if master_fd >= 0:
+            try:
+                _copy_winsize(host_input, master_fd)
+            except OSError:
+                pass
+        resize_pending = False
+        continue_pending = False
+        signal_child(signal.SIGCONT)
+
+    def coordinate_suspend() -> None:
+        nonlocal suspend_pending
+        suspend_pending = False
+        termios.tcsetattr(host_input, termios.TCSANOW, original_mode)
+        # The child is a separate, orphaned session, for which SIGTSTP may be
+        # discarded. SIGSTOP provides the same coordinated suspension without
+        # changing the child's terminal-input semantics.
+        signal_child(signal.SIGSTOP)
+        signal.signal(signal.SIGTSTP, signal.SIG_DFL)
+        try:
+            os.kill(os.getpid(), signal.SIGTSTP)
+        finally:
+            signal.signal(signal.SIGTSTP, request_suspend)
+        resume_child()
+
     try:
         for received in (
             signal.SIGHUP,
@@ -275,6 +391,10 @@ def run_input_pty(
             signal.signal(received, forward_signal)
         previous_handlers[signal.SIGWINCH] = signal.getsignal(signal.SIGWINCH)
         signal.signal(signal.SIGWINCH, request_resize)
+        previous_handlers[signal.SIGTSTP] = signal.getsignal(signal.SIGTSTP)
+        signal.signal(signal.SIGTSTP, request_suspend)
+        previous_handlers[signal.SIGCONT] = signal.getsignal(signal.SIGCONT)
+        signal.signal(signal.SIGCONT, request_continue)
 
         tty.setraw(host_input, termios.TCSANOW)
         master_fd, slave_fd = os.openpty()
@@ -298,6 +418,10 @@ def run_input_pty(
         selector.register(master_fd, selectors.EVENT_READ, "master")
         relay_open = True
         while process.poll() is None:
+            if suspend_pending:
+                coordinate_suspend()
+            elif continue_pending:
+                resume_child()
             if resize_pending:
                 resize_pending = False
                 try:
@@ -310,6 +434,8 @@ def run_input_pty(
                 continue
             for key, _events in events:
                 if key.data == "master":
+                    if master_fd < 0:
+                        continue
                     try:
                         control_bytes = os.read(master_fd, 64 * 1024)
                     except OSError as error:
@@ -331,18 +457,24 @@ def run_input_pty(
                     incoming = b""
                 if not incoming:
                     selector.unregister(host_input)
-                    relay_open = _write_all(master_fd, _configured_eof(master_fd))
+                    pending = parser.finish()
+                    if pending:
+                        _write_all(master_fd, pending)
+                    try:
+                        selector.unregister(master_fd)
+                    except KeyError:
+                        pass
+                    os.close(master_fd)
+                    master_fd = -1
+                    relay_open = False
                     continue
 
-                offset = 0
-                for index, byte in enumerate(incoming):
-                    if byte != CTRL_V[0]:
+                for event in parser.feed(incoming):
+                    if event is not None:
+                        if not _write_all(master_fd, event):
+                            relay_open = False
+                            break
                         continue
-                    if index > offset and not _write_all(
-                        master_fd, incoming[offset:index]
-                    ):
-                        relay_open = False
-                        break
                     try:
                         result = paste()
                     except Exception:
@@ -357,9 +489,6 @@ def run_input_pty(
                             break
                     if not relay_open:
                         break
-                    offset = index + 1
-                if relay_open and offset < len(incoming):
-                    relay_open = _write_all(master_fd, incoming[offset:])
                 if not relay_open:
                     try:
                         selector.unregister(host_input)
@@ -376,12 +505,7 @@ def run_input_pty(
         raise
     finally:
         try:
-            if selector is not None:
-                selector.close()
-            if slave_fd >= 0:
-                os.close(slave_fd)
-            if master_fd >= 0:
-                os.close(master_fd)
+            _close_pty_resources(selector, slave_fd, master_fd)
         finally:
             try:
                 termios.tcsetattr(host_input, termios.TCSANOW, original_mode)
