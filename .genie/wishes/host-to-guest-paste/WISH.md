@@ -126,9 +126,10 @@ is introduced.
   terminal-mode restoration behave correctly while stdout/stderr remain
   inherited.
 - [ ] Empty, unsupported, missing-tool, clipboard-read, staging, and
-  Microsandbox-copy failures preserve the live session, forward Ctrl+V or return
-  a bounded safe failure as specified, disclose no raw host path/tool
-  diagnostics to the guest, and leave no host staging file.
+  Microsandbox-copy failures preserve the live session; the original Ctrl+V is
+  forwarded if and only if zero copies succeed, all successful sibling paths
+  are injected in order, staging is cleaned, and no raw host path, clipboard
+  data, or provider output enters guest input.
 - [ ] Redirected/non-agent/generic execution, ordinary bracketed text paste,
   command overrides such as `sbx --template codex bash` and the corresponding
   Claude override, and existing `sbx cp` behavior remain unchanged under the
@@ -149,19 +150,19 @@ is introduced.
 
 | Group | Agent | Complexity | Model | Description |
 |-------|-------|------------|-------|-------------|
-| 1 | engineer | 2 — stateful clipboard/transfer transaction (+2) | `engineer-standard` / high | Implement bounded clipboard discovery, parsing, staging, copy, injection, cleanup, and deterministic failure semantics. |
+| 1 | engineer | 0 — deterministic transient primitive | `engineer-trivial` / low | Implement bounded clipboard discovery, parsing, staging, copy, injection, cleanup, and deterministic failure semantics. |
 
 ### Wave 2 (after Group 1)
 
 | Group | Agent | Complexity | Model | Description |
 |-------|-------|------------|-------|-------------|
-| 2 | engineer | 2 — stateful PTY lifecycle and guarded routing (+2) | `engineer-standard` / high | Add the split-stream PTY lifecycle and wire it only for verified managed agent workloads. |
+| 2 | engineer | 4 — orchestration/routing (+2) and stateful terminal lifecycle (+2) | `engineer-complex` / high | Add the split-stream PTY lifecycle and wire it only for verified managed agent workloads. |
 
 ### Wave 3 (after Group 2)
 
 | Group | Agent | Complexity | Model | Description |
 |-------|-------|------------|-------|-------------|
-| 3 | engineer | 3 — real runtime orchestration (+2) and release/version work (+1) | `engineer-standard` / high | Prove the real runtime, complete docs and manual terminal gates, bump the version, and run release validation. |
+| 3 | engineer | 6 — real orchestration (+2), subjective manual acceptance (+2), no fully deterministic validation (+1), and release/version work (+1) | `engineer-complex` / high | Prove the real runtime, complete docs and manual terminal gates, bump the version, and run release validation. |
 
 Complexity scoring rubric: score each group independently and record the total plus a short rationale in **Complexity**. Add:
 
