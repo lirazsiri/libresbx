@@ -404,21 +404,14 @@ def _parse_ls(operands: tuple[str, ...]) -> ProviderRequest:
     seen: set[str] = set()
     selector: str | None = None
     for token in operands:
-        canonical = (
-            "quiet"
-            if token in {"-q", "--quiet"}
-            else "verbose"
-            if token in {"-v", "--verbose"}
-            else token
-        )
-        if canonical in seen:
-            raise CompatibilityError(f"ls option specified more than once: {token}")
-        seen.add(canonical)
         if token == "--json":
+            canonical = "json"
             selected = ListOutput.JSON
         elif token in {"-q", "--quiet"}:
+            canonical = "quiet"
             selected = ListOutput.QUIET
         elif token in {"-v", "--verbose"}:
+            canonical = "verbose"
             selected = ListOutput.VERBOSE
         elif not token.startswith("-") and selector is None:
             if not token:
@@ -431,6 +424,9 @@ def _parse_ls(operands: tuple[str, ...]) -> ProviderRequest:
                 token,
                 "sbx ls [--json|-q|--quiet|-v|--verbose] [SELECTOR]",
             )
+        if canonical in seen:
+            raise CompatibilityError(f"ls option specified more than once: {token}")
+        seen.add(canonical)
         if output is not ListOutput.TABLE:
             raise CompatibilityError(
                 "ls --json, --quiet, and --verbose are mutually exclusive"

@@ -165,6 +165,25 @@ def test_ls_output_modes_and_selectors_are_owned_locally(argv, output):
 
 
 @pytest.mark.parametrize(
+    ("argv", "selector", "output"),
+    [
+        (["ls", "quiet", "--quiet"], "quiet", ListOutput.QUIET),
+        (["ls", "-q", "quiet"], "quiet", ListOutput.QUIET),
+        (["ls", "--verbose", "verbose"], "verbose", ListOutput.VERBOSE),
+        (["ls", "verbose", "-v"], "verbose", ListOutput.VERBOSE),
+    ],
+)
+def test_ls_selector_text_never_collides_with_canonical_option_aliases(
+    argv, selector, output
+):
+    request = classify(argv)
+
+    assert isinstance(request, ProviderRequest)
+    assert request.selector == selector
+    assert request.list_output is output
+
+
+@pytest.mark.parametrize(
     "options",
     [
         ("--json", "--quiet"),
@@ -175,6 +194,19 @@ def test_ls_output_modes_and_selectors_are_owned_locally(argv, output):
 )
 def test_ls_output_modes_are_mutually_exclusive_before_provider_routing(options):
     with pytest.raises(CompatibilityError, match="mutually exclusive"):
+        classify(("ls", *options, "box"))
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ("-q", "--quiet"),
+        ("-v", "--verbose"),
+        ("--json", "--json"),
+    ],
+)
+def test_ls_recognized_output_aliases_still_share_duplicate_tracking(options):
+    with pytest.raises(CompatibilityError, match="specified more than once"):
         classify(("ls", *options, "box"))
 
 

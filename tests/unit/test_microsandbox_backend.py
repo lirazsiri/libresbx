@@ -819,6 +819,65 @@ def test_inventory_json_filters_names_and_overwrites_typed_owned_fields(capsys):
     ]
 
 
+@pytest.mark.parametrize(
+    ("inspection", "expected_dirty"),
+    [
+        ({"status": "Running"}, "unknown"),
+        ({"status": "Running", "active_config": []}, "unknown"),
+        (
+            {
+                "status": "Running",
+                "active_config": {"labels": ["not", "a", "mapping"]},
+            },
+            "unknown",
+        ),
+        ({"status": "Running", "active_config": {}}, "n/a"),
+        ({"status": "Running", "active_config": {"labels": {}}}, "n/a"),
+        ({"status": "Stopped", "config": {}}, "n/a"),
+        ({"status": "Stopped", "config": {"labels": {}}}, "n/a"),
+        (
+            {"status": "Stopped", "config": {"labels": "malformed"}},
+            "unknown",
+        ),
+    ],
+)
+def test_inventory_inspect_config_distinguishes_unknown_from_unmanaged(
+    inspection, expected_dirty, capsys
+):
+    def run(argv, **kwargs):
+        stdout = (
+            json.dumps([{"name": "box", "status": inspection["status"]}])
+            if argv[1] == "list"
+            else json.dumps(inspection)
+        )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    execute_provider_command(
+        ("list",),
+        executable="/usr/bin/msb",
+        selector="/",
+        dependencies=MicrosandboxDependencies(run=run),
+        inventory_hooks=MicrosandboxInventoryHooks(
+            sessions=lambda _name: 0,
+            dirty=lambda _name, _status, labels: (
+                DirtyState.NOT_APPLICABLE
+                if labels == {}
+                else pytest.fail(f"unexpected labels: {labels!r}")
+            ),
+        ),
+        list_output=ListOutput.JSON,
+    )
+
+    assert json.loads(capsys.readouterr().out) == [
+        {
+            "name": "box",
+            "status": inspection["status"],
+            "sessions": 0,
+            "dirty": expected_dirty,
+        }
+    ]
+
+
 def test_inventory_quiet_sanitizes_names_without_running_evidence_probes(capsys):
     records = [
         {"name": "box\n\x1b\t界e\u0301"},

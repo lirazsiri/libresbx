@@ -1625,9 +1625,11 @@ def _inventory_labels(
         return None
     active = _inspection_config(document)
     if not isinstance(active, dict):
+        return None
+    if "labels" not in active:
         return {}
-    labels = active.get("labels")
-    return labels if isinstance(labels, dict) else {}
+    labels = active["labels"]
+    return labels if isinstance(labels, dict) else None
 
 
 def _sanitize_ascii(value: str) -> str:
