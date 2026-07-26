@@ -131,15 +131,16 @@ See 'man sbx' for command details.
 """
 
 _COMMAND_HELP = {
-    "run": """Usage: sbx [RUN_OPTIONS] run [--name SELECTOR|--new] [-c N|--cpus N] [-m SIZE|--memory SIZE] claude|codex [WORKSPACE] [-- ARGS...]
-       sbx [RUN_OPTIONS] run [-c N|--cpus N] [-m SIZE|--memory SIZE] -- COMMAND [ARG...]
+    "run": """Usage: sbx [OPTIONS] run AGENT [WORKSPACE] [-- ARG...]
+       sbx [OPTIONS] run -- COMMAND [ARG...]
 
 Run an agent or command in a sandbox.
+AGENT is claude or codex.
 WORKSPACE must be an existing directory written as ., .., ./..., ../..., or an
 absolute path. Use ./project instead of project. Arguments after -- are passed
 unchanged.
 
-Saved run options (put these before 'run'; they also work with --save):
+Options that can be saved (put these before 'run'):
   --no-net                   Block network access
   -b, --bind PATH            Bind PATH read-write
   -r, --ro-bind PATH         Bind or copy PATH read-only
@@ -151,7 +152,7 @@ Saved run options (put these before 'run'; they also work with --save):
   -e, --env NAME=VALUE       Forward an environment variable
   -t, --template SELECTOR    Apply an environment template
 
-Invocation-only run options (put these before 'run'):
+Options for one run (put these before 'run'):
   --name SELECTOR            Select a compatible sandbox for this managed run
   --new                      Always create a distinct fresh sandbox
   --disable-git-isolation    Live-mount the host Git worktree
@@ -161,8 +162,8 @@ Invocation-only run options (put these before 'run'):
 Docker-style position exception: --name, --new, --cpus, and --memory may also
 appear immediately after 'run'.
 
---save is not a run option. For example, 'sbx --cpus 4 --save' updates the
-current project's configuration and exits without starting a sandbox.
+Add --save to save explicitly supplied options for the current project and
+exit without starting a sandbox.
 """,
     "ls": """Usage: sbx ls [OPTIONS] [SELECTOR]
 
@@ -202,18 +203,16 @@ sandbox name fragment; use / to select all sandboxes.
 
 Synchronize managed isolated Git branches, then remove sandboxes selected by
 name or launch directory. Returned host remote-tracking refs remain available.
-Removal refuses isolated Git worktrees with staged, unstaged, or untracked
-changes and refuses an active LibreSBX workload. An ambiguous selector or
-intentional dirty-worktree removal requires --force; force also stops active
-workloads and waits for their final cleanup.
+Removal refuses isolated workspaces with uncommitted Git changes and sandboxes
+with active LibreSBX workloads. Use --force to allow multiple matches, discard
+uncommitted changes, stop active workloads, and wait for final cleanup.
 
 Options:
   -f, --force     Allow removal when SELECTOR matches more than one sandbox or
-                  discard uncommitted guest changes; stop and wait for active
+                  discard uncommitted Git changes; stop and wait for active
                   workloads
 """,
-    "cp": """Usage: sbx cp LOCAL NAME:/absolute/path
-       sbx cp NAME:/absolute/path LOCAL
+    "cp": """Usage: sbx cp SOURCE DESTINATION
 
 Copy files or directories between the host and a sandbox. Exactly one endpoint
 must be inside a sandbox, and its path must be absolute.
@@ -223,7 +222,6 @@ must be inside a sandbox, and its path must be absolute.
 Show version information.
 """,
     "diagnose": """Usage: sbx diagnose
-       sbx doctor
 
 Check local sandbox prerequisites. This command is read-only. 'doctor' is an
 alias for 'diagnose'.

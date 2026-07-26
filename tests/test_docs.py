@@ -38,6 +38,18 @@ def test_builtin_host_agent_fast_path_and_fallback_are_documented():
 from libresbx.sbx_compat import help_text as compatibility_help_text
 
 
+def test_command_syntax_uses_canonical_names_without_alias_duplication():
+    manual = (Path(__file__).parents[1] / "sbx.1").read_text()
+    run_help = compatibility_help_text("run")
+
+    assert "RUN_OPTIONS" not in manual
+    assert "RUN_OPTIONS" not in run_help
+    assert "\nlibresbx [OPTIONS]" not in manual
+    assert "\nsbx doctor\n" not in manual
+    assert "sbx cp SOURCE DESTINATION" in manual
+    assert "sbx help COMMAND" in manual
+
+
 def test_name_help_distinguishes_managed_run_selection_from_exec():
     root = Path(__file__).parents[1]
     readme = " ".join((root / "README.md").read_text().split())
@@ -143,8 +155,8 @@ def test_man_page_renders_user_configuration_template_format_and_examples():
     assert "sbx --cpus 4 --memory 8G --no-net --save" in prose
     assert "Make options sticky for the current project" in prose
     assert "RUN AND CONFIGURATION OPTIONS" in prose
-    assert "Saved run options" in prose
-    assert "Invocation-only run options" in prose
+    assert "Options that can be saved" in prose
+    assert "Options for one run" in prose
     assert "Standalone actions" in prose
     assert "sbx exec -it devbox -- bash" in prose
     assert "not full Docker compatibility" in prose
@@ -224,12 +236,12 @@ def test_compatibility_contract_is_discoverable_without_bloating_top_level_help(
     manual_contract = (
         "not full Docker compatibility",
         "./project",
-        "becomes the project directory",
+        "determines the project configuration",
         "NAME=VALUE",
         "NAME:/absolute/path",
-        "treats the whole line as a workload to run",
+        "is implicit",
         "built-in template names, not additional top-level commands",
-            "most recently created one",
+        "most recently created one",
         "Configuration format",
         "Template configuration file format",
         "Working example",
@@ -265,7 +277,7 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
     assert "Save supplied run options, then exit" in help_text
     assert "Run an agent or command in a sandbox" in run_help
     assert "put these before 'run'" in run_help
-    assert "--save is not a run option" in run_help
+    assert "Add --save to save explicitly supplied options" in run_help
     assert "Use ./project instead of project" in run_help
     assert "Arguments after -- are passed unchanged" in run_help
     assert "-m, --memory SIZE" in run_help
@@ -281,7 +293,7 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
     )
     assert "Returned host remote-tracking refs remain available" in rm_help
     assert "Allow removal when SELECTOR matches more than one sandbox" in rm_help
-    assert "discard uncommitted guest changes" in rm_help
+    assert "discard uncommitted Git changes" in rm_help
     assert "stop and wait for active" in rm_help
     assert "Check local sandbox prerequisites" in diagnose_help
     assert "This command is read-only" in diagnose_help
@@ -291,7 +303,7 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
         "Arguments after `--` are passed unchanged",
         "sbx exec -it",
         "sbx rm --force",
-        "staged, unstaged, or untracked changes",
+        "uncommitted Git changes",
         "sbx cp ./report.txt",
         "Run `sbx help COMMAND`",
         "not full Docker compatibility",
@@ -299,15 +311,15 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
         assert phrase.casefold() in readme.casefold(), phrase
 
     for phrase in (
-        "CPU and memory options must appear after",
+        "appears after",
+        "must come before the agent name",
         "Arguments after",
         "Use",
         "instead of a bare",
-        "selected workspace becomes the project directory",
+        "selected workspace determines the project configuration",
         "bare environment name copied from the host",
         "short flags may be combined",
-        "allows a selector with multiple matches, stops active LibreSBX workloads",
-        "permits discarding uncommitted isolated Git changes",
+        "refuses multiple matches or uncommitted Git changes",
         "exactly one endpoint must be inside a sandbox",
     ):
         assert phrase.casefold() in manual.casefold(), phrase
@@ -373,12 +385,12 @@ def test_inventory_help_and_docs_publish_the_operational_status_contract():
             "Running 1",
             "Running 1*",
             "known active workload count",
-            "Counts are not appended to stopped",
-            "no number does not prove",
-            "Unknown dirtiness does not alter",
+            "Counts are not added to stopped",
+            "No number means the count is unavailable",
+            "does not guarantee a clean workspace",
             "never starts a stopped sandbox",
-            "preserves full provider values",
-            "sanitizing control and non-ASCII characters",
+            "full Microsandbox fields",
+            "sanitizes control and non-ASCII characters",
             "NO_COLOR",
             "sanitized names only",
             "JSON and quiet modes are mutually exclusive",
@@ -400,15 +412,13 @@ def test_removal_coordination_and_data_loss_boundaries_are_documented():
 
     for document in (readme, manual):
         for phrase in (
-            "independent workload",
+            "separate workload",
             "same sandbox",
             "entire selection",
             "running keepalive sandbox",
-            "two meanings",
             "may be indefinite",
             "final Git synchronization before deletion",
-            "workload ended while removal was pending",
-            "uncommitted guest edits",
+            "uncommitted guest changes",
             "msb stop",
             "msb rm",
             "final-sync guarantee",
@@ -540,7 +550,7 @@ def test_template_discovery_and_quick_start_stay_aligned_on_public_surfaces():
 def test_readme_uses_plain_user_paths_and_separates_configuration_from_templates():
     readme = (Path(__file__).parents[1] / "README.md").read_text()
 
-    assert "The installed `sbx` command is a convenience alias" in readme
+    assert "`libresbx` is also installed as a convenience alias" in readme
     assert re.search(r"\bSBX\b", readme) is None
     assert "~/.config/libresbx/config" in readme
     assert "uses `$XDG_CONFIG_HOME` as its configuration home" in readme

@@ -4,9 +4,6 @@ libresbx, sbx \- run coding agents and commands in isolated sandboxes
 .SH SYNOPSIS
 .B sbx
 [\fIOPTIONS\fR] [\fIDIRECTORY\fR] [\fICOMMAND\fR [\fIARG\fR...]]
-.br
-.B libresbx
-[\fIOPTIONS\fR] [\fIDIRECTORY\fR] [\fICOMMAND\fR [\fIARG\fR...]]
 .SH DESCRIPTION
 .B LibreSBX
 runs commands in a persistent Microsandbox microVM.
@@ -16,25 +13,25 @@ copy by default. With
 .BR \--disable\-git\-isolation ,
 LibreSBX instead live-mounts the host Git worktree, so guest changes directly
 affect the host. Non-Git launches also use a live host workspace. Live
-workspaces appear at
-.BR /sandboxed/ directory-name ,
-while isolated Git workspaces appear at
-.BR /sandboxed-git/ repository-name .
+workspaces appear under
+.BR /sandboxed/ ;
+isolated Git workspaces appear under
+.BR /sandboxed-git/ .
 A launch from a nested directory preserves that relative path inside the
 workspace. Public network access is allowed unless
 .B \--no\-net
 is set. A runtime failure is fatal: LibreSBX never falls back to host
 execution.
 .PP
-The
-.B sbx
-and
 .B libresbx
-commands are equivalent.
+is an alias for
+.BR sbx .
 .SH REQUIREMENTS
 Microsandbox mode requires Linux x86-64, access to
 .IR /dev/kvm ,
 and Microsandbox CLI 0.5.3 or newer.
+Check the installation with
+.BR "msb doctor" .
 .PP
 Earlier versions have a host-bind ownership bug that can make mounted project
 directories appear owned by root to non-root image users.
@@ -51,8 +48,7 @@ List sandboxes. Supports
 These output modes are mutually exclusive.
 .TP
 .B exec
-Execute a command in a sandbox. Supports interactive input, a terminal,
-environment values, a working directory, and a user. See
+Execute a command in a sandbox. See
 .BR "sbx help exec" .
 .TP
 .B stop
@@ -89,19 +85,9 @@ Show local help for a command without starting a sandbox.
 These lifecycle commands form a practical Docker Sandbox-style subset, not
 full Docker compatibility. Docker is not required.
 .SH COMMAND MODEL
-If the first word is not
-.BR run ,
-.BR ls ,
-.BR exec ,
-.BR stop ,
-.BR rm ,
-.BR cp ,
-.BR version ,
-.BR diagnose ,
-.BR doctor ,
-or
-.BR help ,
-LibreSBX treats the whole line as a workload to run. For example:
+If the first word is not a command or alias,
+.B run
+is implicit. For example:
 .PP
 .nf
 sbx python3 script.py     = sbx run -- python3 script.py
@@ -113,17 +99,16 @@ sbx path/to/project python app.py
 sbx path/to/project       = open a shell in the provided project directory
 .fi
 .PP
-Managed invocations have this form:
+The general form is:
 .PP
 .nf
 sbx [PROJECT_DIR] [TEMPLATE|EXECUTABLE] [ARG...]
 .fi
 .PP
-Provide
+Use
 .I PROJECT_DIR
-as the first argument to select a project directory. Otherwise LibreSBX uses
-the current working directory. After choosing the project directory, the
-remaining arguments name a template or executable and its arguments.
+as the first argument to run in another directory. Otherwise LibreSBX uses the
+current directory. The remaining arguments name a template or executable.
 .PP
 If only
 .I PROJECT_DIR
@@ -144,18 +129,16 @@ are built-in template names, not additional top-level commands.
 .PP
 .nf
 sbx [OPTIONS] [DIRECTORY] [COMMAND [ARG...]]
-libresbx [OPTIONS] [DIRECTORY] [COMMAND [ARG...]]
-sbx [RUN_OPTIONS] run [\--name SELECTOR|\--new] [\-c N|\--cpus N] [\-m SIZE|\--memory SIZE] claude|codex [WORKSPACE] [\-- ARGS...]
-sbx [RUN_OPTIONS] run [\-c N|\--cpus N] [\-m SIZE|\--memory SIZE] \-- COMMAND [ARG...]
+sbx [OPTIONS] run AGENT [WORKSPACE] [\-- ARG...]
+sbx [OPTIONS] run \-- COMMAND [ARG...]
 sbx ls [OPTIONS] [SELECTOR]
 sbx exec [OPTIONS] SELECTOR [\--] COMMAND [ARG...]
 sbx stop [SELECTOR]
 sbx rm [OPTIONS] SELECTOR
-sbx cp LOCAL NAME:/absolute/path
-sbx cp NAME:/absolute/path LOCAL
+sbx cp SOURCE DESTINATION
 sbx version
 sbx diagnose
-sbx doctor
+sbx help COMMAND
 .fi
 .PP
 For
@@ -165,24 +148,30 @@ For
 and
 .BR rm ,
 a selector may be a sandbox name fragment or an existing directory. A directory
-selects sandboxes launched from that directory;
+selects sandboxes launched there;
 .B .
 means the current directory, and
 .B /
-selects sandboxes from all directories. List and stop default to the current
-directory. Removal always requires an explicit selector and rejects a selector
-with multiple matches unless
-.B \--force
-is supplied. Removal also refuses staged, unstaged, or untracked isolated Git
-changes unless
+selects sandboxes from all directories.
+.B ls
+and
+.B stop
+default to the current directory.
+.B rm
+requires a selector and refuses multiple matches or uncommitted Git changes
+unless
 .B \--force
 is supplied.
 .PP
 For
 .BR run ,
-CPU and memory options must appear after
+when
+.BR \--cpus
+or
+.BR \--memory
+appears after
 .B run
-and before the agent name or
+it must come before the agent name or
 .BR \-- .
 Arguments after
 .B \--
@@ -197,8 +186,7 @@ Use
 .B ./project
 instead of a bare
 .BR project .
-The selected workspace becomes the project directory for configuration,
-templates, mounts, identity, and execution.
+The selected workspace determines the project configuration and sandbox reuse.
 .PP
 For
 .BR exec ,
@@ -231,11 +219,6 @@ takes precedence. Shell commands with arguments, such as
 remain non-interactive by default.
 .PP
 For
-.BR rm ,
-.BR \-f / \--force
-allows a selector with multiple matches, stops active LibreSBX workloads, and
-may appear before or after the selector. It also permits discarding uncommitted
-isolated Git changes. For
 .BR cp ,
 exactly one endpoint must be inside a sandbox and its path must be absolute.
 .SS Workload-aware removal
@@ -243,32 +226,19 @@ Each
 .B run
 or
 .B exec
-is admitted as an independent workload, so several workloads may use the same
-sandbox simultaneously. Plain
+is a separate workload, so several may use the same sandbox at once.
 .B rm
-refuses the entire selection before synchronization or provider mutation if
-any selected sandbox has an active LibreSBX workload. A running keepalive
-sandbox with no active workload is idle and remains removable without force.
+refuses the entire selection if any selected sandbox has an active workload.
+A running keepalive sandbox with no active workload can be removed normally.
 .PP
 .B \--force
-has two meanings: it allows a selector with multiple matches, and it cancels
-active workloads before removal. LibreSBX first closes every selected sandbox
-to new workloads, stops every selected sandbox with an active workload, then
-waits for every workload client to finish Git synchronization and autostop
-cleanup. This wait has no timeout and may be indefinite if a client does not
-exit. The remover performs its own final Git synchronization before deletion.
+allows multiple matches and cancels active workloads. LibreSBX blocks new
+workloads, stops active ones, waits for their Git synchronization and cleanup,
+then performs a final Git synchronization before deletion. The wait has no
+timeout and may be indefinite if a workload client does not exit.
 .PP
-If a workload ends while removal holds admission, its client reports:
-.PP
-.nf
-Sandbox 'NAME' workload ended while removal was pending; LibreSBX will not
-remove it without a successful final Git synchronization.
-.fi
-.PP
-The diagnostic does not skip cleanup. The workload exit status or signal keeps
-precedence over a secondary synchronization failure. Removal preserves
-returned commits, not uncommitted guest edits; uncommitted edits are lost when
-the sandbox is deleted, including after explicit forced removal. Manual
+Removal preserves commits returned to the host, but not uncommitted guest
+changes. Forced removal discards those changes. Manual
 .B msb stop
 or
 .B msb rm
@@ -276,42 +246,43 @@ bypasses LibreSBX coordination and loses the final-sync guarantee.
 .SH LS STATUS OUTPUT
 The default
 .B sbx ls
-output is an aligned
+output is an
 .B NAME IMAGE STATUS CREATED
 table like
 .BR "msb list" ,
-with LibreSBX activity and Git evidence folded into
-.BR STATUS .
+where
+.B STATUS
+combines VM, workload, and Git information.
 .TP
 .B Running
 The VM is running.
 .TP
 .B Running 1
-One LibreSBX workload is connected.
+One workload is active.
 .TP
 .B Running*
-The VM is running and Git changes are proven.
+The VM is running with known uncommitted Git changes.
 .TP
 .B Running 1*
-One workload is connected and Git changes are proven.
+One workload is active, with known uncommitted Git changes.
 .TP
 .B Stopped
 The VM is stopped.
 .PP
-A positive number after
+A number after
 .B Running
-is the known active workload count. Counts are not appended to stopped or
-other provider statuses, and no number does not prove that there are no active
-workload clients when the count is unavailable. A trailing
+is the known active workload count. No number means the count is unavailable,
+not necessarily zero. Counts are not added to stopped or other provider
+statuses. A trailing
 .B *
-means Git changes are proven. No
+means LibreSBX found uncommitted Git changes in the isolated workspace. No
 .B *
-does not prove that a workspace is clean: unknown dirtiness does not alter the
-human status, and listing never starts a stopped sandbox merely to inspect it.
-Other provider statuses are preserved.
+does not guarantee a clean workspace because LibreSBX may be unable to check
+it. In particular, listing never starts a stopped sandbox just to inspect it.
+Other Microsandbox statuses are shown unchanged.
 .PP
-The table preserves full provider values while sanitizing control and non-ASCII
-characters. On a terminal the header is cyan and bold,
+The table sanitizes control and non-ASCII characters. On a terminal the header
+is cyan and bold,
 .B Running
 statuses are green and bold, and
 .B Stopped
@@ -319,7 +290,7 @@ statuses are dim. Redirected output and
 .B NO_COLOR
 are plain.
 .B \--json
-preserves full provider fields and adds a nonnegative integer or null
+preserves the full Microsandbox fields and adds a nonnegative integer or null
 .B sessions
 value plus a
 .B dirty
@@ -374,7 +345,7 @@ and
 .B \--memory
 are also accepted immediately after
 .BR run .
-.SS Saved run options
+.SS Options that can be saved
 The following options may configure one run or be persisted for the current
 project by adding
 .BR \--save .
@@ -402,18 +373,16 @@ or
 .BR 8G .
 .TP
 .BR "\-a, \--autostop" ", " "\-k, \--keepalive"
-Opposite controls for one lifecycle policy.
+Choose whether to stop the reusable sandbox after a workload.
 .B \--autostop
-stops the reusable Microsandbox after the workload and any isolated-workspace
-synchronization;
+stops it after the workload and Git synchronization;
 .B \--keepalive
-leaves it running and overrides configured
+leaves it running and overrides a configured
 .B autostop
-for that invocation. The sandbox is preserved for later reuse, and neither
-option changes its identity.
+for that run. Neither option changes which sandbox is reused.
 When combined with
 .BR \--save ,
-either option writes the project lifecycle setting and exits.
+either option saves the project setting and exits.
 .TP
 .BI "\-e, \--env " "NAME=VALUE"
 Set one KVM environment value. May be repeated.
@@ -432,7 +401,7 @@ shares immutable object files when hard links are supported. Hardened mode
 copies the reachable object graph into an independent seed at the cost of
 additional creation time and disk space. Seed mode is part of sandbox identity
 and may be saved.
-.SS Invocation-only run options
+.SS Options for one run
 These options cannot be saved.
 .TP
 .BI \--name " SELECTOR"
@@ -837,7 +806,7 @@ merged into guest
 are omitted, and previously returned refs are removed when their branches
 become merged. Successful sandbox removal leaves the last returned refs
 available for review. Before removal, LibreSBX also refuses an isolated Git
-worktree with staged, unstaged, or untracked changes. Commit wanted work to a
+worktree with uncommitted Git changes. Commit wanted work to a
 branch first, or use
 .B sbx rm --force SELECTOR
 to discard it explicitly. Ignored files do not affect this Git cleanliness
@@ -940,13 +909,6 @@ sbx stop devbox
 sbx rm \--force devbox
 sbx cp ./report.txt devbox:/workspace/report.txt
 .fi
-.SH DEPENDENCIES
-LibreSBX requires Linux x86-64, read/write access to
-.IR /dev/kvm ,
-and the open-source Microsandbox
-.B msb
-CLI. Validate it with
-.BR "msb doctor" .
 .SH FILES
 .TP
 .I ~/.config/libresbx/config

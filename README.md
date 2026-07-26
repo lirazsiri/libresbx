@@ -4,8 +4,7 @@ LibreSBX runs coding agents and ordinary commands in isolated sandboxes. By
 default, it uses a persistent, hardware-isolated
 [Microsandbox](https://github.com/superradcompany/microsandbox) microVM.
 
-The installed `sbx` command is a convenience alias for `libresbx`. The examples
-below use the shorter command.
+`libresbx` is also installed as a convenience alias. The examples use `sbx`.
 
 In KVM mode, a conventional Git worktree is copied into a private persistent
 workspace by default. Coding agents can edit and commit there without a live
@@ -99,7 +98,7 @@ an explicit `run`: use `sbx --no-net run codex`, not
 `sbx run --no-net codex`. For Docker-style compatibility, `--name`, `--new`,
 `--cpus`, and `--memory` are also accepted immediately after `run`.
 
-Saved run options:
+Options that can be saved:
 
 | Option | Purpose |
 |---|---|
@@ -118,7 +117,7 @@ sbx --cpus 4 codex
 sbx --cpus 4 --save
 ```
 
-Invocation-only run options:
+Options for one run:
 
 | Option | Purpose |
 |---|---|
@@ -128,9 +127,9 @@ Invocation-only run options:
 | `-d`, `--dry-run` | Preview without acquiring resources |
 | `-v`, `--verbose` | Show template preparation commands |
 
-`-s`, `--save` is a standalone configuration action, not a run option. It
-saves only the supplied saved run options and exits. `-h`, `--help` displays
-help and exits. Other commands have their own options; for example, `-v` means
+`-s`, `--save` saves the explicitly supplied options and exits without starting
+a sandbox. `-h`, `--help` displays help and exits. Other commands have their
+own options; for example, `-v` means
 `--verbose` for `sbx ls`, while `-it` belongs only to `sbx exec`.
 
 Run `sbx --help`, `sbx help COMMAND`, or `man sbx` for the full command
@@ -230,7 +229,7 @@ Force-updated guest branches move the corresponding remote-tracking refs.
 Deleted guest branches remove them, as do guest branches once merged into
 guest `main`. Successful sandbox removal leaves the last returned refs
 available for review. Before removal, LibreSBX also refuses an isolated Git
-worktree with staged, unstaged, or untracked changes. Commit wanted work to a
+worktree with uncommitted Git changes. Commit wanted work to a
 branch first, or use `sbx rm --force SELECTOR` to discard it explicitly. Ignored
 files do not affect this Git cleanliness check. If synchronization or the
 cleanliness check fails, LibreSBX refuses to stop or remove the sandbox so the
@@ -563,62 +562,49 @@ an existing directory. A directory selects sandboxes launched from that
 directory; `.` means the current directory, and `/` selects sandboxes from all
 directories. `exec` requires exactly one match. `ls` and `stop` default to `.`.
 Because removal is destructive, `rm` always requires an explicit selector and
-rejects multiple matches unless `--force` is supplied. It also rejects staged,
-unstaged, or untracked changes in an isolated Git worktree unless `--force`
-explicitly permits discarding them.
+rejects multiple matches unless `--force` is supplied. It also rejects
+uncommitted Git changes in an isolated workspace unless `--force` explicitly
+permits discarding them.
 
-The default list is an aligned `NAME IMAGE STATUS CREATED` table like `msb
-list`, with LibreSBX activity and Git evidence folded into `STATUS`:
+The default list is a `NAME IMAGE STATUS CREATED` table like `msb list`.
+`STATUS` combines VM, workload, and Git information:
 
 | Example | Meaning |
 | --- | --- |
 | `Running` | The VM is running. |
-| `Running 1` | One LibreSBX workload is connected. |
-| `Running*` | The VM is running and Git changes are proven. |
-| `Running 1*` | One workload is connected and Git changes are proven. |
+| `Running 1` | One workload is active. |
+| `Running*` | The VM is running with known uncommitted Git changes. |
+| `Running 1*` | One workload is active, with known uncommitted Git changes. |
 | `Stopped` | The VM is stopped. |
 
-A positive number after `Running` is the known active workload count. Counts
-are not appended to stopped or other provider statuses, and no number does not
-prove that there are no active workload clients when the count is unavailable.
-A trailing `*` means Git changes are proven. No `*` does not prove that a
-workspace is clean: unknown dirtiness does not alter the human status, and
-listing never starts a stopped sandbox merely to inspect it. Other provider
-statuses are preserved.
+A number after `Running` is the known active workload count. No number means
+the count is unavailable, not necessarily zero. Counts are not added to
+stopped or other provider statuses. A trailing `*` means LibreSBX found
+uncommitted Git changes in the isolated workspace. No `*` does not guarantee a
+clean workspace because LibreSBX may be unable to check it. In particular,
+listing never starts a stopped sandbox just to inspect it. Other Microsandbox
+statuses are shown unchanged.
 
-The table preserves full provider values while sanitizing control and non-ASCII
-characters. On a terminal, the header is cyan and bold, `Running` statuses are
-green and bold, and `Stopped` statuses are dim; redirected output and
-`NO_COLOR` are plain. `--json` preserves full provider fields and adds a
+The table sanitizes control and non-ASCII characters. On a terminal, the header
+is cyan and bold, `Running` statuses are green and bold, and `Stopped` statuses
+are dim; redirected output and `NO_COLOR` are plain. `--json` preserves the full
+Microsandbox fields and adds a
 nonnegative integer or `null` `sessions` value plus a `dirty` value from `yes`,
 `no`, `unknown`, or `n/a`. `-q` or `--quiet` prints sanitized names only. JSON
 and quiet modes are mutually exclusive.
 
-LibreSBX admits each `run` or `exec` as an independent workload, so multiple
-commands may use the same sandbox at once. Plain `rm` refuses the entire
-selection before synchronization or provider mutation when any selected
-sandbox has an active LibreSBX workload. A running keepalive sandbox with no
-active workload is idle and remains removable without force.
+Each `run` or `exec` is a separate workload, so several may use the same
+sandbox at once. Plain `rm` refuses the entire selection if any selected
+sandbox has an active workload. A running keepalive sandbox with no active
+workload can be removed normally.
 
-`--force` has two meanings: it allows a selector with multiple matches, and it
-cancels active workloads before removal. LibreSBX first closes every selected
-sandbox to new workloads, stops every selected sandbox with an active workload,
-then waits for all of those workload clients to finish their Git
-synchronization and autostop cleanup. That wait has no timeout and may be
-indefinite if a client does not exit. The remover performs its own final Git
-synchronization before deletion.
+`--force` allows multiple matches and cancels active workloads. LibreSBX blocks
+new workloads, stops active ones, waits for their Git synchronization and
+cleanup, then performs a final Git synchronization before deletion. The wait
+has no timeout and may be indefinite if a workload client does not exit.
 
-If a workload ends after removal has closed admission, its client prints:
-
-```text
-Sandbox 'NAME' workload ended while removal was pending; LibreSBX will not remove it without a successful final Git synchronization.
-```
-
-This message is diagnostic: the client still attempts final Git synchronization
-and autostop, and the workload's exit status or signal keeps precedence over a
-secondary synchronization failure. Removal preserves returned commits, not
-uncommitted guest edits; any uncommitted edits are lost when the sandbox is
-deleted, including after explicit forced removal. Running `msb stop` or `msb rm`
+Removal preserves commits returned to the host, but not uncommitted guest
+changes. Forced removal discards those changes. Running `msb stop` or `msb rm`
 manually bypasses LibreSBX coordination and loses its final-sync guarantee.
 
 For `run`, write a relative workspace as `./project`, not `project`. Arguments
