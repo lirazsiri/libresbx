@@ -34,5 +34,5 @@ def test_live_help_is_kvm_only_and_points_to_full_reference():
     assert "Microsandbox microVMs" in result.stdout
     assert "The project directory is writable" in result.stdout
     assert "network is allowed unless --no-net is set" in result.stdout
-    assert "README.md for configuration file formats" in result.stdout
+    assert result.stdout.count("man sbx") == 1
     assert "See 'man sbx' for command details" in result.stdout

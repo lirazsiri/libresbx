@@ -108,8 +108,7 @@ Examples:
   sbx codex                       Run Codex in the current directory
   sbx path/to/project codex       Run Codex in path/to/project
   sbx path/to/project             Open a shell in path/to/project
-Lifecycle: CLI > project config > global config > default keepalive; global file ~/.config/libresbx/config.
-See 'man sbx' or README.md for configuration file formats.
+
 """
 
 

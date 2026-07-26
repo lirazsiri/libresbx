@@ -110,11 +110,12 @@ class TestUsage:
         assert "--autostop" in r.stdout
         assert "--keepalive" in r.stdout
         assert "--disable-git-isolation" in r.stdout
-        assert "CLI > project config > global config > default keepalive" in r.stdout
         assert "Commands:" in r.stdout
         assert "the run command is implicit" in r.stdout
-        assert "See 'man sbx' for command details" in r.stdout
-        assert "See 'man sbx' or README.md" in r.stdout
+        assert r.stdout.count("man sbx") == 1
+        assert r.stdout.endswith(
+            "  sbx path/to/project             Open a shell in path/to/project\n\n"
+        )
         assert len(r.stdout.splitlines()) <= 50
         option_lines = [
             line

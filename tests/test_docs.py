@@ -333,10 +333,9 @@ def test_template_option_and_directive_do_not_drift_between_public_surfaces():
     assert '.BI template " SELECTOR"' in manual
 
 
-def test_lifecycle_precedence_is_explicit_on_every_public_surface():
+def test_lifecycle_precedence_is_explicit_in_detailed_documentation():
     root = Path(__file__).parents[1]
     surfaces = (
-        " ".join(HELP_TEXT.split()),
         " ".join((root / "README.md").read_text().split()),
         " ".join((root / "sbx.1").read_text().split()),
     )
@@ -367,7 +366,7 @@ def test_template_discovery_and_quick_start_stay_aligned_on_public_surfaces():
         assert phrase.casefold() in readme.casefold()
 
     assert "--template SELECTOR" in HELP_TEXT
-    assert "See 'man sbx' or README.md" in HELP_TEXT
+    assert HELP_TEXT.count("man sbx") == 1
 
     manual = (root / "sbx.1").read_text()
     assert "~/.config/libresbx/templates/" in manual
