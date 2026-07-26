@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+import libresbx.host_paste as host_paste_module
 from libresbx.host_paste import (
     BRACKETED_PASTE_END,
     BRACKETED_PASTE_START,
@@ -427,3 +428,60 @@ def test_bounded_run_deadline_includes_descendant_pipe_drain(tmp_path):
         time.sleep(0.01)
     else:
         pytest.fail("pipe-inheriting descendant survived process-group termination")
+
+
+def test_bounded_run_promptly_cleans_up_after_selector_failure(monkeypatch):
+    class SelectorFailure(RuntimeError):
+        pass
+
+    class FailingSelector:
+        def __init__(self) -> None:
+            self.registered: dict[object, object] = {}
+            self.closed = False
+
+        def register(self, stream, _events, destination) -> None:
+            self.registered[stream] = destination
+
+        def get_map(self) -> dict[object, object]:
+            return self.registered
+
+        def select(self, _timeout=None):
+            raise SelectorFailure("injected selector failure")
+
+        def close(self) -> None:
+            self.closed = True
+
+    selectors_created: list[FailingSelector] = []
+    processes: list[subprocess.Popen[bytes]] = []
+    real_popen = subprocess.Popen
+
+    def selector_factory() -> FailingSelector:
+        selector = FailingSelector()
+        selectors_created.append(selector)
+        return selector
+
+    def recording_popen(*args, **kwargs) -> subprocess.Popen[bytes]:
+        process = real_popen(*args, **kwargs)
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(
+        host_paste_module.selectors, "DefaultSelector", selector_factory
+    )
+    monkeypatch.setattr(host_paste_module.subprocess, "Popen", recording_popen)
+
+    started = time.monotonic()
+    with pytest.raises(SelectorFailure, match="injected selector failure"):
+        _bounded_run(
+            (sys.executable, "-c", "import time; time.sleep(10)"),
+            timeout=None,
+            output_limit=32,
+        )
+
+    assert time.monotonic() - started < 1.0
+    assert len(processes) == 1
+    assert processes[0].poll() is not None
+    assert processes[0].stdout is not None and processes[0].stdout.closed
+    assert processes[0].stderr is not None and processes[0].stderr.closed
+    assert len(selectors_created) == 1
+    assert selectors_created[0].closed is True

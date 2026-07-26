@@ -51,15 +51,24 @@ def _bounded_run(
     )
     assert process.stdout is not None and process.stderr is not None
     captured = (bytearray(), bytearray())
-    selector = selectors.DefaultSelector()
-    for stream, destination in zip((process.stdout, process.stderr), captured):
-        os.set_blocking(stream.fileno(), False)
-        selector.register(stream, selectors.EVENT_READ, destination)
+    selector: selectors.BaseSelector | None = None
     deadline = None if timeout is None else time.monotonic() + timeout
     overflow = False
     timed_out = False
 
+    def terminate_and_reap() -> None:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            if process.poll() is None:
+                process.kill()
+        process.wait()
+
     try:
+        selector = selectors.DefaultSelector()
+        for stream, destination in zip((process.stdout, process.stderr), captured):
+            os.set_blocking(stream.fileno(), False)
+            selector.register(stream, selectors.EVENT_READ, destination)
         while selector.get_map() or process.poll() is None:
             remaining = (
                 None if deadline is None else max(0.0, deadline - time.monotonic())
@@ -92,17 +101,22 @@ def _bounded_run(
                     selector.unregister(key.fileobj)
             if overflow:
                 break
-    finally:
         if timed_out or overflow:
+            terminate_and_reap()
+        else:
+            process.wait()
+    except BaseException:
+        terminate_and_reap()
+        raise
+    finally:
+        try:
+            if selector is not None:
+                selector.close()
+        finally:
             try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                if process.poll() is None:
-                    process.kill()
-        process.wait()
-        selector.close()
-        process.stdout.close()
-        process.stderr.close()
+                process.stdout.close()
+            finally:
+                process.stderr.close()
 
     stdout = bytes(captured[0])
     stderr = bytes(captured[1])
