@@ -105,7 +105,7 @@ Run options:
   -t, --template SELECTOR           Apply an environment template
   -s, --save                        Save supplied run options, then exit
 
-Invocation-only run options:
+Invocation-only options:
   --name SELECTOR                   Select a compatible sandbox for this managed run
   --new                             Always create a distinct fresh sandbox
   --disable-git-isolation           Live-mount the host Git worktree instead of isolating it

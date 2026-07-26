@@ -136,7 +136,7 @@ print((wheel_dir / name).resolve())
         assert "libresbx [OPTIONS]" not in result.stdout
         assert "Commands:" in result.stdout
         assert "Run options:" in result.stdout
-        assert "Invocation-only run options" in result.stdout
+        assert "Invocation-only options" in result.stdout
         assert "Other actions" in result.stdout
         assert "--template SELECTOR" in result.stdout
         assert "run       Run a managed profile or command" in result.stdout
