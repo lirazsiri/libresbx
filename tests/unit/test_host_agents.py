@@ -5,6 +5,7 @@ import os
 import stat
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -476,6 +477,45 @@ def test_bounded_probe_timeout_kills_and_reaps_the_real_child(tmp_path):
     pid = int(pid_file.read_text())
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
+
+
+def test_bounded_probe_reaps_descendant_that_inherits_output_pipes(tmp_path):
+    pid_file = tmp_path / "descendant-pid"
+    descendant = "import time;time.sleep(60)"
+    child = (
+        "import os,pathlib,subprocess,sys;"
+        f"process=subprocess.Popen([sys.executable,'-c',{descendant!r}]);"
+        f"pathlib.Path({str(pid_file)!r}).write_text("
+        "f'{os.getpid()} {os.getpgrp()} {process.pid} "
+        "{os.getpgid(process.pid)}');"
+        "os.write(1,b'complete')"
+    )
+    started = time.monotonic()
+
+    completed = _run_with_bounded_output(
+        [sys.executable, "-c", child],
+        timeout=0.5,
+        output_limit=VERSION_OUTPUT_LIMIT,
+    )
+
+    assert time.monotonic() - started < 2
+    assert completed.returncode == 0
+    assert completed.stdout == b"complete"
+    assert completed.stderr == b""
+    direct_pid, process_group, pid, descendant_group = map(
+        int, pid_file.read_text().split()
+    )
+    assert process_group == direct_pid
+    assert descendant_group == process_group
+    reap_deadline = time.monotonic() + 1
+    while True:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        if time.monotonic() >= reap_deadline:
+            pytest.fail("bounded probe descendant was not reaped")
+        time.sleep(0.01)
 
 
 def test_programming_defects_in_discovery_dependencies_surface():

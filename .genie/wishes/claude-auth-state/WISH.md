@@ -416,6 +416,23 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   failing Codex help characterization and its implementation; the orchestrator
   independently reproduces the required gates after remediation.
 
+### Group 2 execution re-review — 2026-07-26T14:28:00+08:00
+
+- **Target:** `c0d18490edbe69d74d31bd011b4ae11bf91efee8`
+- **Verdict:** FIX-FIRST (fix loop 2/3).
+- **Closed:** Production copy timeout/output handling, live output bounds,
+  complete state inventory, version parity, representation privacy, guest
+  structural/mutation proof, host immutability, documentation boundaries, and
+  copy failure topology.
+- **HIGH remaining:** The reused bounded runner waits without a deadline for
+  reader threads after the direct child exits. A descendant can inherit
+  stdout/stderr, keep the pipes open, and hang the live proof indefinitely.
+  Bound the entire process-group/pipe lifecycle and add a descendant-inherits-
+  pipes regression.
+- **Review note:** The primary and QA reviewers returned SHIP, but the security
+  lens supplied a concrete reproducible lifecycle gap. The group remains in
+  progress until that HIGH finding is fixed and independently re-reviewed.
+
 ---
 
 ## Files to Create/Modify

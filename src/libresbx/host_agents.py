@@ -6,10 +6,12 @@ import hashlib
 import json
 import os
 import platform
+import signal
 import shutil
 import stat
 import subprocess
 import threading
+import time
 from base64 import b64encode
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -20,6 +22,7 @@ from typing import Literal
 _CODEX_TARGET = "x86_64-unknown-linux-musl"
 _CODEX_PLATFORM_PACKAGE = "@openai/codex-linux-x64"
 _GUEST_ROOT = "/opt/libresbx/host-tools"
+_READER_CLEANUP_TIMEOUT = 1.0
 VERSION_OUTPUT_LIMIT = 64 * 1024
 
 
@@ -51,24 +54,34 @@ def _run_with_bounded_output(
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        bufsize=0,
+        start_new_session=True,
     )
     assert process.stdout is not None
     assert process.stderr is not None
     overflow = threading.Event()
     captured = [bytearray(), bytearray()]
 
+    def signal_group(signum: int) -> None:
+        try:
+            os.killpg(process.pid, signum)
+        except ProcessLookupError:
+            pass
+
     def read(stream, destination: bytearray) -> None:
         while True:
-            chunk = stream.read(min(8192, output_limit + 1 - len(destination)))
+            try:
+                chunk = stream.read(
+                    min(8192, output_limit + 1 - len(destination))
+                )
+            except (OSError, ValueError):
+                return
             if not chunk:
                 return
             destination.extend(chunk)
             if len(destination) > output_limit:
                 overflow.set()
-                try:
-                    process.terminate()
-                except ProcessLookupError:
-                    pass
+                signal_group(signal.SIGTERM)
                 return
 
     readers = (
@@ -77,16 +90,26 @@ def _run_with_bounded_output(
     )
     for reader in readers:
         reader.start()
+
+    def finish_readers() -> bool:
+        deadline = time.monotonic() + _READER_CLEANUP_TIMEOUT
+        for reader in readers:
+            reader.join(timeout=max(0.0, deadline - time.monotonic()))
+        finished = not any(reader.is_alive() for reader in readers)
+        process.stdout.close()
+        process.stderr.close()
+        return finished
+
     try:
         returncode = process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
-        process.kill()
+        signal_group(signal.SIGKILL)
         process.wait()
-        for reader in readers:
-            reader.join()
+        finish_readers()
         raise
-    for reader in readers:
-        reader.join()
+    signal_group(signal.SIGKILL)
+    if not finish_readers():
+        raise subprocess.TimeoutExpired(argv, timeout)
     if overflow.is_set():
         captured[0] = captured[0][: output_limit + 1]
         captured[1] = captured[1][: output_limit + 1]
