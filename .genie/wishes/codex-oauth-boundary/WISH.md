@@ -411,10 +411,12 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   `hostname_source_sni_denies_spoofed_claim_on_unrelated_ip`,
   `tls_scoped_no_verify_accepts_live_self_signed_upstream`, and
   `rotate_swaps_value_for_future_loads`.
-- **Targets:** `4a12d0b` (compact production-backed smoke) and `3622cde`
-  (canonical exact-version gate and integration correction).
-- **Validation:** production gate/backend `190 passed`; CLI `82 passed`;
-  opt-in pinned real smoke `2 passed in 5.82s` with zero skips or warnings.
+- **Targets:** `4a12d0b` (compact smoke precursor with a manual MSB path),
+  `3622cde` (production-backed smoke and canonical exact-version gate), and
+  `57ce4b0` (aligned CLI fixtures and lifecycle evidence).
+- **Validation:** orchestrator exact-tree rerun: CLI `82 passed in 2.13s`;
+  production gate/backend `190 passed in 1.33s`; opt-in pinned real smoke
+  `2 passed in 11.83s` with zero skips or warnings.
 - **Upstream execution:** Cargo tests did not run because the host lacks
   `libcap-ng`; the pinned revision and named test sources were verified.
 - **Safety:** synthetic sentinels and isolated child environments only; no live
