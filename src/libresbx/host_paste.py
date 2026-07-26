@@ -29,6 +29,7 @@ BRACKETED_PASTE_END = b"\x1b[201~"
 CLIPBOARD_TIMEOUT = 2.0
 OUTPUT_LIMIT = 64 * 1024
 PAYLOAD_LIMIT = 16 * 1024 * 1024
+PASTE_PREFIX_TIMEOUT = 0.05
 _FILE_TARGETS = ("text/uri-list", "x-special/gnome-copied-files")
 _SUPPORTED_TARGETS = (*_FILE_TARGETS, "image/png")
 _TOKEN_RE = re.compile(r"^[a-z0-9]+$")
@@ -197,10 +198,12 @@ class _BracketedPasteInput:
     def __init__(self) -> None:
         self._in_paste = False
         self._delimiter = bytearray()
+        self._deadline: float | None = None
 
     def feed(self, payload: bytes) -> tuple[bytes | None, ...]:
         events: list[bytes | None] = []
         literal = bytearray()
+        now = time.monotonic()
 
         def flush_literal() -> None:
             if literal:
@@ -223,14 +226,33 @@ class _BracketedPasteInput:
                 literal.extend(self._delimiter)
                 self._delimiter.clear()
                 self._in_paste = not self._in_paste
+            if self._delimiter and self._deadline is None:
+                self._deadline = now + PASTE_PREFIX_TIMEOUT
+            elif not self._delimiter:
+                self._deadline = None
         flush_literal()
         return tuple(events)
+
+    def wait_timeout(self) -> float | None:
+        """Bound how long the relay may hold an ambiguous delimiter prefix."""
+
+        if self._deadline is None:
+            return None
+        return max(0.0, self._deadline - time.monotonic())
+
+    def flush_expired(self) -> bytes:
+        """Release a partial delimiter unchanged once its ambiguity expires."""
+
+        if self._deadline is None or time.monotonic() < self._deadline:
+            return b""
+        return self.finish()
 
     def finish(self) -> bytes:
         """Return an incomplete delimiter prefix unchanged at host EOF."""
 
         pending = bytes(self._delimiter)
         self._delimiter.clear()
+        self._deadline = None
         return pending
 
 
@@ -374,6 +396,12 @@ def run_input_pty(
         # changing the child's terminal-input semantics.
         signal_child(signal.SIGSTOP)
         signal.signal(signal.SIGTSTP, signal.SIG_DFL)
+        if continue_pending:
+            # SIGCONT won the preparation race, so do not stop after it has
+            # already expressed the caller's intent to resume.
+            signal.signal(signal.SIGTSTP, request_suspend)
+            resume_child()
+            return
         try:
             os.kill(os.getpid(), signal.SIGTSTP)
         finally:
@@ -396,6 +424,7 @@ def run_input_pty(
         previous_handlers[signal.SIGCONT] = signal.getsignal(signal.SIGCONT)
         signal.signal(signal.SIGCONT, request_continue)
 
+        # Raw mode makes VSUSP/Ctrl+Z an ordinary byte for the active TUI.
         tty.setraw(host_input, termios.TCSANOW)
         master_fd, slave_fd = os.openpty()
         _disable_slave_echo(slave_fd)
@@ -418,6 +447,9 @@ def run_input_pty(
         selector.register(master_fd, selectors.EVENT_READ, "master")
         relay_open = True
         while process.poll() is None:
+            expired = parser.flush_expired()
+            if expired and master_fd >= 0:
+                relay_open = _write_all(master_fd, expired)
             if suspend_pending:
                 coordinate_suspend()
             elif continue_pending:
@@ -429,7 +461,10 @@ def run_input_pty(
                 except OSError:
                     pass
             try:
-                events = selector.select(0.1)
+                wait_timeout = parser.wait_timeout()
+                events = selector.select(
+                    0.1 if wait_timeout is None else min(0.1, wait_timeout)
+                )
             except InterruptedError:
                 continue
             for key, _events in events:
