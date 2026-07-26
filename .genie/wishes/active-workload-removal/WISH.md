@@ -575,6 +575,22 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
 - **Integrated validation:** Group 1 focused gate `384 passed` on the
   fast-forwarded wish integration tree.
 
+### 2026-07-26 — Group 2 quality fix loops
+
+- **Initial verdict on `cd033f6`:** **FIX-FIRST** — an apparently complete
+  `/proc/locks` document could omit holders hidden by PID-namespace filtering.
+- **Loop 1 verdict on `7649204`:** **FIX-FIRST** — single-value `NSpid`
+  records did not distinguish the initial PID namespace from a nested procfs
+  root, allowing a positive count to under-report hidden holders.
+- **Loop 2 verdict on `6a9ba6b`:** **SHIP** — both procfs namespace links must
+  identify Linux's initial PID namespace before lock inventory is trusted;
+  unavailable, malformed, nested, or mismatched evidence remains unknown.
+  Exact digest capture, atomic sync-state publication, bounded guest probes,
+  and conservative dirty-state combination remain intact.
+- **Validation:** exact candidate focused suite `403 passed`; full suite `865
+  passed, 10 skipped`; diff check clean. Integrated Group 2 focused gate `403
+  passed` on the fast-forwarded wish integration tree.
+
 ---
 
 ## Files to Create/Modify
