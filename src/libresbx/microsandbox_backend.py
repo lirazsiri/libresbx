@@ -23,8 +23,6 @@ from enum import Enum
 from typing import Protocol
 
 from .codex_credentials import (
-    CODEX_APP_SERVER_TIMEOUT_SECONDS,
-    CODEX_LOCK_TIMEOUT_SECONDS,
     CODEX_OAUTH_SECRET_ENV,
     CodexCredentialDependencies,
     CodexCredentialFailure,
@@ -91,14 +89,6 @@ _CODEX_BOUNDARY_MICROSANDBOX_VERSION = (0, 6, 6)
 _CODEX_OPERATION_TIMEOUT_SECONDS = 15.0
 _CODEX_EXEC_TERMINATE_SECONDS = 1.0
 _CODEX_EXEC_KILL_SECONDS = 1.0
-_CODEX_MONITOR_TEARDOWN_SECONDS = (
-    CODEX_LOCK_TIMEOUT_SECONDS
-    + CODEX_APP_SERVER_TIMEOUT_SECONDS
-    + _CODEX_OPERATION_TIMEOUT_SECONDS
-    + _CODEX_EXEC_TERMINATE_SECONDS
-    + _CODEX_EXEC_KILL_SECONDS
-    + 1.0
-)
 _MICROSANDBOX_VERSION = re.compile(
     r"(?:^|\s)v?(\d+)\.(\d+)\.(\d+)([-+][0-9A-Za-z.-]+)?(?:\s|$)"
 )
@@ -1042,19 +1032,52 @@ class MicrosandboxDependencies:
 
 
 class MicrosandboxExecProcess(Protocol):
-    """The cancellable surface for only the active managed exec connection."""
+    """The cancellable surface for only the active managed guest exec."""
 
     def wait(self, timeout: float | None = None) -> int: ...
 
-    def terminate(self) -> None: ...
+    def request_guest_termination(self) -> None: ...
 
-    def kill(self) -> None: ...
+    def force_guest_termination(self) -> None: ...
+
+    def wait_guest_exit(self, timeout: float) -> int: ...
+
+
+class _MicrosandboxCliExecProcess:
+    """Pinned MSB 0.6.6 guest-exec cancellation through client disconnect.
+
+    MSB 0.6.6 commit 2367d506 tracks active exec sessions per relay client
+    and sends each one ``ExecSignal(SIGKILL)`` when that client disconnects;
+    agentd delivers that signal to the session leader's whole process group.
+    Ending the owned CLI connection therefore requests guest termination
+    without stopping the sandbox or touching its filesystem.
+    """
+
+    def __init__(self, process: subprocess.Popen[bytes]) -> None:
+        self._process = process
+
+    def wait(self, timeout: float | None = None) -> int:
+        return self._process.wait(timeout=timeout)
+
+    def request_guest_termination(self) -> None:
+        self._process.terminate()
+
+    def force_guest_termination(self) -> None:
+        self._process.kill()
+
+    def wait_guest_exit(self, timeout: float) -> int:
+        # Pinned relay disconnect cleanup owns the guest SIGKILL; the local
+        # client cannot exit successfully from this wait until its connection
+        # has closed and that cleanup path has been requested.
+        return self._process.wait(timeout=timeout)
 
 
 def _start_microsandbox_exec(
     argv: Sequence[str], environment: Mapping[str, str]
 ) -> MicrosandboxExecProcess:
-    return subprocess.Popen(tuple(argv), env=dict(environment))
+    return _MicrosandboxCliExecProcess(
+        subprocess.Popen(tuple(argv), env=dict(environment))
+    )
 
 
 def fresh_microsandbox_plan(
@@ -2794,10 +2817,6 @@ class MicrosandboxSession:
         self.important_notices: tuple[str, ...] = ()
         self._codex_supervisor = self._build_codex_supervisor()
         self._codex_credentials: CodexOAuthCredentials | None = None
-        self._codex_monitor_stop = threading.Event()
-        self._codex_monitor: threading.Thread | None = None
-        self._codex_monitor_shutdown_deadline: float | None = None
-        self._codex_monitor_failure: InfrastructureFailure | None = None
         self._codex_resume_required = False
         self._codex_exec_lock = threading.Lock()
         self._codex_exec_process: MicrosandboxExecProcess | None = None
@@ -2924,41 +2943,38 @@ class MicrosandboxSession:
                 raise
         self._report(f"Executing command in Microsandbox '{self.plan.sandbox_name}'.")
         exec_argv = self.plan.exec_argv(self.executable)
-        if self._codex_monitor_enabled() and (
+        if self._codex_supervision_enabled() and (
             self._exec_process_factory is not None
             or self._use_default_exec_process
         ):
             factory = self._exec_process_factory or _start_microsandbox_exec
-            try:
-                process = factory(exec_argv, self._environment)
-            except (OSError, ValueError) as error:
-                raise _failure(
-                    f"Could not execute command in Microsandbox: {error}"
-                ) from error
             with self._codex_exec_lock:
+                if self._codex_exec_process is not None:
+                    raise _failure(
+                        "A prior managed Codex guest exec is still active; "
+                        "refusing to start another connection."
+                    )
+                try:
+                    process = factory(exec_argv, self._environment)
+                except (OSError, ValueError) as error:
+                    raise _failure(
+                        f"Could not execute command in Microsandbox: {error}"
+                    ) from error
                 self._codex_exec_process = process
-            self._start_codex_monitor()
             try:
-                returncode = process.wait()
+                returncode = self._supervise_codex_exec(process)
             finally:
-                self._stop_codex_monitor()
                 with self._codex_exec_lock:
                     self._codex_exec_process = None
             completed = subprocess.CompletedProcess(
                 exec_argv, returncode, "", ""
             )
         else:
-            self._start_codex_monitor()
-            try:
-                completed = self._run(
-                    exec_argv,
-                    env=self._environment,
-                    check=False,
-                )
-            finally:
-                self._stop_codex_monitor()
-        if self._codex_monitor_failure is not None:
-            raise self._codex_monitor_failure
+            completed = self._run(
+                exec_argv,
+                env=self._environment,
+                check=False,
+            )
         self.notices = (
             f"{action} persistent Microsandbox '{self.plan.sandbox_name}'. "
             f"Remove it with 'msb rm --force --quiet {self.plan.sandbox_name}'.",
@@ -3040,112 +3056,78 @@ class MicrosandboxSession:
             timeout=_CODEX_OPERATION_TIMEOUT_SECONDS,
         )
 
-    def _start_codex_monitor(self) -> None:
-        if not self._codex_monitor_enabled():
-            return
-        self._codex_monitor_stop.clear()
-        self._codex_monitor_failure = None
-        self._codex_monitor_shutdown_deadline = None
-        self._codex_monitor = threading.Thread(
-            target=self._monitor_codex_credentials,
-            name="libresbx-codex-credentials",
-            daemon=True,
-        )
-        self._codex_monitor.start()
-
-    def _codex_monitor_enabled(self) -> bool:
+    def _codex_supervision_enabled(self) -> bool:
         return not (
             self._codex_supervisor is None
             or self._codex_credentials is None
             or self._codex_credentials.expires_at is None
         )
 
-    def _monitor_codex_credentials(self) -> None:
+    def _supervise_codex_exec(
+        self, process: MicrosandboxExecProcess
+    ) -> int:
         assert self._codex_supervisor is not None
         assert self._codex_credentials is not None
         credentials = self._codex_credentials
-        try:
-            while not self._codex_supervisor.wait(
-                self._codex_monitor_stop, credentials
-            ):
+        while True:
+            delay = self._codex_supervisor.seconds_until_refresh(credentials)
+            try:
+                return process.wait(timeout=delay)
+            except subprocess.TimeoutExpired:
+                pass
+            try:
                 reconciliation = self._codex_supervisor.reconcile()
                 canonical = reconciliation.credentials
-                if self._codex_monitor_stop.is_set():
-                    return
                 must_apply = (
                     canonical.access_token != credentials.access_token
                 )
                 self._set_codex_credentials(canonical)
                 credentials = canonical
                 if must_apply:
-                    if self._codex_monitor_stop.is_set():
-                        return
                     self._modify_secret(CODEX_OAUTH_SECRET_ENV)
                     self._codex_resume_required = True
-                    self._cancel_codex_exec()
-                    return
-        except CodexCredentialFailure as error:
-            self._codex_monitor_failure = _failure(
-                "Host Codex authentication could not be refreshed while the "
-                "guest was running. The sandbox and guest filesystem were "
-                "preserved; repair host Codex authentication and retry "
-                "'sbx codex resume --last'. "
-                f"Credential detail: {error}"
-            )
-            self._cancel_codex_exec()
-        except InfrastructureFailure as error:
-            self._codex_monitor_failure = _failure(
-                "Refreshed Codex authentication could not be applied while the "
-                "guest was running. The sandbox and guest filesystem were "
-                "preserved; repair the failure and retry "
-                f"'sbx codex resume --last'. Credential detail: {error.message}"
-            )
-            self._cancel_codex_exec()
-
-    def _cancel_codex_exec(self) -> None:
-        with self._codex_exec_lock:
-            process = self._codex_exec_process
-        if process is None:
-            return
-        try:
-            process.terminate()
+                    return self._cancel_codex_exec(process)
+            except CodexCredentialFailure as error:
+                failure = _failure(
+                    "Host Codex authentication could not be refreshed while the "
+                    "guest was running. The sandbox and guest filesystem were "
+                    "preserved; repair host Codex authentication and retry "
+                    "'sbx codex resume --last'. "
+                    f"Credential detail: {error}"
+                )
+            except InfrastructureFailure as error:
+                failure = _failure(
+                    "Refreshed Codex authentication could not be applied while the "
+                    "guest was running. The sandbox and guest filesystem were "
+                    "preserved; repair the failure and retry "
+                    f"'sbx codex resume --last'. Credential detail: {error.message}"
+                )
             try:
-                process.wait(timeout=_CODEX_EXEC_TERMINATE_SECONDS)
-                return
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=_CODEX_EXEC_KILL_SECONDS)
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            if self._codex_monitor_failure is None:
-                self._codex_monitor_failure = _failure(
-                    "The current Codex connection could not be ended after "
-                    "authentication changed. The sandbox and guest filesystem "
-                    "were preserved; retry 'sbx codex resume --last'. "
-                    f"Connection detail: {error}"
-                )
+                self._cancel_codex_exec(process)
+            except InfrastructureFailure as cancellation:
+                raise _failure(
+                    f"{failure.message}\nConnection cleanup also failed: "
+                    f"{cancellation.message}"
+                ) from failure
+            raise failure
 
-    def _stop_codex_monitor(self) -> None:
-        self._codex_monitor_stop.set()
-        monitor = self._codex_monitor
-        if monitor is None:
-            return
-        if self._codex_monitor_shutdown_deadline is None:
-            self._codex_monitor_shutdown_deadline = (
-                time.monotonic() + _CODEX_MONITOR_TEARDOWN_SECONDS
-            )
-        remaining = max(
-            0.0, self._codex_monitor_shutdown_deadline - time.monotonic()
-        )
-        monitor.join(remaining)
-        if monitor.is_alive():
-            if self._codex_monitor_failure is None:
-                self._codex_monitor_failure = _failure(
-                    "Host Codex credential supervision did not stop within its "
-                    "bounded teardown window."
-                )
-            return
-        self._codex_monitor = None
-        self._codex_monitor_shutdown_deadline = None
+    def _cancel_codex_exec(
+        self, process: MicrosandboxExecProcess
+    ) -> int:
+        try:
+            process.request_guest_termination()
+            try:
+                return process.wait_guest_exit(_CODEX_EXEC_TERMINATE_SECONDS)
+            except subprocess.TimeoutExpired:
+                process.force_guest_termination()
+                return process.wait_guest_exit(_CODEX_EXEC_KILL_SECONDS)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise _failure(
+                "The current Codex guest process could not be confirmed ended "
+                "after authentication changed. The sandbox and guest filesystem "
+                "were preserved, but no new Codex connection may be resumed. "
+                f"Connection detail: {error}"
+            ) from error
 
     def _probe_agent(self) -> None:
         argv = self.plan.agent_probe_argv(self.executable)
@@ -3715,7 +3697,6 @@ class MicrosandboxSession:
     def close(self) -> None:
         """Persistent Microsandbox state intentionally outlives this invocation."""
 
-        self._stop_codex_monitor()
         self._release_workload_lease()
 
     def removal_is_pending(self) -> bool:

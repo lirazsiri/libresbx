@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from datetime import datetime
@@ -17,9 +18,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from libresbx import microsandbox_backend
 from libresbx.codex_credentials import (
     CodexCredentialDependencies,
-    CodexOAuthCredentials,
 )
 from libresbx.environment_templates import (
     ResolvedTemplate,
@@ -4698,35 +4699,64 @@ class CredentialReuseRunner:
 
 
 class BlockingExecProcess:
-    """Synthetic exec connection that exits only when the session cancels it."""
+    """Synthetic exec with relay-confirmed guest exit separate from local close."""
 
-    def __init__(self, argv, environment):
+    def __init__(
+        self,
+        argv,
+        environment,
+        *,
+        on_timed_wait=None,
+        confirm_guest_exit=True,
+    ):
         self.argv = tuple(argv)
         self.environment = dict(environment)
-        self.terminated = threading.Event()
-        self.killed = threading.Event()
+        self.on_timed_wait = on_timed_wait
+        self.confirm_guest_exit = confirm_guest_exit
+        self.guest_termination_requested = threading.Event()
+        self.guest_force_requested = threading.Event()
+        self.guest_exited = threading.Event()
+        self.guest_exit_waits = []
         self._done = threading.Event()
 
     def wait(self, timeout=None):
+        if timeout is not None and not self._done.is_set():
+            if self.on_timed_wait is not None:
+                self.on_timed_wait()
+            raise subprocess.TimeoutExpired(self.argv, timeout)
         if not self._done.wait(timeout):
             raise subprocess.TimeoutExpired(self.argv, timeout)
-        return -9 if self.killed.is_set() else -15
+        return -9
 
-    def terminate(self):
-        self.terminated.set()
-        self._done.set()
+    def request_guest_termination(self):
+        self.guest_termination_requested.set()
 
-    def kill(self):
-        self.killed.set()
-        self._done.set()
+    def force_guest_termination(self):
+        self.guest_force_requested.set()
+
+    def wait_guest_exit(self, timeout):
+        self.guest_exit_waits.append(timeout)
+        if self.confirm_guest_exit:
+            self.guest_exited.set()
+            self._done.set()
+        if not self.guest_exited.wait(timeout):
+            raise subprocess.TimeoutExpired(self.argv, timeout)
+        return -9 if self.guest_force_requested.is_set() else -15
 
 
 class BlockingExecFactory:
-    def __init__(self):
+    def __init__(self, *, on_timed_wait=None, confirm_guest_exit=True):
         self.processes = []
+        self.on_timed_wait = on_timed_wait
+        self.confirm_guest_exit = confirm_guest_exit
 
     def __call__(self, argv, environment):
-        process = BlockingExecProcess(argv, environment)
+        process = BlockingExecProcess(
+            argv,
+            environment,
+            on_timed_wait=self.on_timed_wait,
+            confirm_guest_exit=self.confirm_guest_exit,
+        )
         self.processes.append(process)
         return process
 
@@ -4995,6 +5025,8 @@ def test_running_oauth_rotation_requires_redacted_new_connection_resume(tmp_path
             return False
         return stopped.wait(0.1)
 
+    exec_process.on_timed_wait = lambda: wait(threading.Event(), 0)
+
     def refresh(_environment):
         _write_oauth_auth(
             home,
@@ -5027,8 +5059,12 @@ def test_running_oauth_rotation_requires_redacted_new_connection_resume(tmp_path
         == _oauth_access_token(20_000)
     )
     assert len(exec_process.processes) == 1
-    assert exec_process.processes[0].terminated.is_set()
-    assert not exec_process.processes[0].killed.is_set()
+    assert exec_process.processes[0].guest_termination_requested.is_set()
+    assert not exec_process.processes[0].guest_force_requested.is_set()
+    assert exec_process.processes[0].guest_exited.is_set()
+    assert exec_process.processes[0].guest_exit_waits == [
+        microsandbox_backend._CODEX_EXEC_TERMINATE_SECONDS
+    ]
     assert len(session.important_notices) == 1
     notice = session.important_notices[0]
     assert "sandbox and guest filesystem were preserved" in notice
@@ -5093,6 +5129,10 @@ def test_two_oauth_sessions_each_apply_one_shared_refresh_and_reconnect(tmp_path
 
         return run
 
+    waits = tuple(make_wait() for _plan_item in plans)
+    for process, wait in zip(processes, waits, strict=True):
+        process.on_timed_wait = lambda wait=wait: wait(threading.Event(), 0)
+
     sessions = tuple(
         MicrosandboxSession(
             plan,
@@ -5104,11 +5144,13 @@ def test_two_oauth_sessions_each_apply_one_shared_refresh_and_reconnect(tmp_path
                 codex_credentials=CodexCredentialDependencies(
                     refresh=refresh,
                     wall_clock=lambda: clock[0],
-                    wait=make_wait(),
+                    wait=wait,
                 ),
             ),
         )
-        for plan, runner, process in zip(plans, runners, processes, strict=True)
+        for plan, runner, process, wait in zip(
+            plans, runners, processes, waits, strict=True
+        )
     )
     outcomes = []
     failures = []
@@ -5145,7 +5187,8 @@ def test_two_oauth_sessions_each_apply_one_shared_refresh_and_reconnect(tmp_path
             == _oauth_access_token(20_000)
         )
         assert len(process.processes) == 1
-        assert process.processes[0].terminated.is_set()
+        assert process.processes[0].guest_termination_requested.is_set()
+        assert process.processes[0].guest_exited.is_set()
         assert "sbx codex resume --last" in session.important_notices[0]
 
 
@@ -5174,6 +5217,8 @@ def test_oauth_monitor_failure_cancels_never_returning_exec(tmp_path):
             return False
         return stopped.wait(0.1)
 
+    exec_process.on_timed_wait = lambda: wait(threading.Event(), 0)
+
     def fail_refresh(_environment):
         raise OSError("synthetic refresh failure")
 
@@ -5196,16 +5241,88 @@ def test_oauth_monitor_failure_cancels_never_returning_exec(tmp_path):
         session.execute()
 
     assert len(exec_process.processes) == 1
-    assert exec_process.processes[0].terminated.is_set()
-    assert not exec_process.processes[0].killed.is_set()
+    assert exec_process.processes[0].guest_termination_requested.is_set()
+    assert not exec_process.processes[0].guest_force_requested.is_set()
+    assert exec_process.processes[0].guest_exited.is_set()
     assert not any(
         argv[1] in {"stop", "rm"} for argv, _options in runner.calls
     )
 
 
-def test_monitor_teardown_timeout_retains_thread_and_prevents_late_modify(
-    tmp_path, monkeypatch
-):
+def test_guest_exit_must_be_confirmed_before_resume(tmp_path, monkeypatch):
+    plan = _plan(tmp_path)
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=lambda *_args, **_kwargs: None),
+    )
+    process = BlockingExecProcess(
+        ("/usr/bin/msb", "exec"),
+        {},
+        confirm_guest_exit=False,
+    )
+    monkeypatch.setattr(
+        "libresbx.microsandbox_backend._CODEX_EXEC_TERMINATE_SECONDS",
+        0.01,
+    )
+    monkeypatch.setattr(
+        "libresbx.microsandbox_backend._CODEX_EXEC_KILL_SECONDS",
+        0.01,
+    )
+    session._codex_resume_required = True
+
+    with pytest.raises(
+        InfrastructureFailure,
+        match="no new Codex connection may be resumed",
+    ):
+        session._cancel_codex_exec(process)
+
+    assert process.guest_termination_requested.is_set()
+    assert process.guest_force_requested.is_set()
+    assert not process.guest_exited.is_set()
+    assert process.guest_exit_waits == [0.01, 0.01]
+    assert session.important_notices == ()
+
+
+def test_active_codex_exec_refuses_second_generation(tmp_path):
+    home = tmp_path / "home"
+    _write_oauth_auth(home, access_token=_oauth_access_token(10_000))
+    template = builtin_template("codex")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        command=("codex",),
+        agent="codex",
+        template=replace(template, runs=()),
+        host_environment={"HOME": str(home)},
+    )
+    runner = CredentialReuseRunner(plan)
+    factory = BlockingExecFactory()
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"HOME": str(home)},
+        dependencies=MicrosandboxDependencies(
+            run=runner,
+            exec_process=factory,
+            codex_credentials=CodexCredentialDependencies(
+                wall_clock=lambda: 1_000,
+            ),
+        ),
+    )
+    session._codex_exec_process = BlockingExecProcess(("owned",), {})
+
+    with pytest.raises(
+        InfrastructureFailure,
+        match="prior managed Codex guest exec is still active",
+    ):
+        session.execute()
+
+    assert factory.processes == []
+
+
+def test_close_has_bounded_teardown_and_no_codex_monitor_thread(tmp_path):
     home = tmp_path / "home"
     _write_oauth_auth(home, access_token=_oauth_access_token(10_000))
     template = builtin_template("codex")
@@ -5224,55 +5341,14 @@ def test_monitor_teardown_timeout_retains_thread_and_prevents_late_modify(
         host_environment={"HOME": str(home)},
         dependencies=MicrosandboxDependencies(run=runner),
     )
-    release = threading.Event()
-    reconciling = threading.Event()
-    account_identity = plan.codex_credential_boundary[2]
-    late_credentials = CodexOAuthCredentials(
-        account_identity=account_identity,
-        account_id="synthetic-account",
-        access_token=_oauth_access_token(20_000),
-        facade_json="{}",
-        expires_at=20_000.0,
-    )
-
-    class DelayedSupervisor:
-        def wait(self, _stopped, _credentials):
-            return False
-
-        def reconcile(self):
-            reconciling.set()
-            assert release.wait(1)
-            return SimpleNamespace(credentials=late_credentials)
-
-    modified = []
-    session._codex_supervisor = DelayedSupervisor()
-    session._codex_credentials = CodexOAuthCredentials(
-        account_identity=account_identity,
-        account_id="synthetic-account",
-        access_token=_oauth_access_token(10_000),
-        facade_json="{}",
-        expires_at=10_000.0,
-    )
-    session._modify_secret = modified.append
-    monkeypatch.setattr(
-        "libresbx.microsandbox_backend._CODEX_MONITOR_TEARDOWN_SECONDS",
-        0.01,
-    )
-
-    session._start_codex_monitor()
-    assert reconciling.wait(1)
-    monitor = session._codex_monitor
+    started = time.monotonic()
     session.close()
 
-    assert monitor is not None and monitor.is_alive()
-    assert session._codex_monitor is monitor
-    assert session._codex_monitor_failure is not None
-    release.set()
-    monitor.join(1)
-    assert not monitor.is_alive()
-    assert modified == []
-    session.close()
-    assert session._codex_monitor is None
+    assert time.monotonic() - started < 0.1
+    assert not any(
+        thread.name == "libresbx-codex-credentials"
+        for thread in threading.enumerate()
+    )
 
 
 @pytest.mark.parametrize(
