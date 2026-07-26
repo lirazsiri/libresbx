@@ -69,6 +69,7 @@ _UNSUPPORTED_COMMANDS = {
 _LIFECYCLE_COMMANDS = {
     "ls",
     "exec",
+    "sync",
     "stop",
     "rm",
     "cp",
@@ -119,6 +120,7 @@ Commands:
   run       Run a managed profile or command
   ls        List sandboxes
   exec      Run a command in a sandbox
+  sync      Synchronize isolated Git branches with the host
   stop      Stop one or more sandboxes
   rm        Remove selected sandboxes
   cp        Copy between the host and a sandbox
@@ -189,6 +191,12 @@ Options:
   -u, --user USER         Run as a user
 
 Short flags -it and -ti may be combined.
+""",
+    "sync": """Usage: sbx sync SELECTOR
+
+Publish guest branches to sandbox-owned host remote-tracking refs and import
+host branches into the guest host/* namespace. SELECTOR must be one exact
+sandbox name or unique name fragment for a managed isolated Git sandbox.
 """,
     "stop": """Usage: sbx stop [SELECTOR]
 
@@ -292,6 +300,7 @@ def classify(
     parser = {
         "ls": _parse_ls,
         "exec": _parse_exec,
+        "sync": _parse_sync,
         "stop": _parse_stop,
         "rm": _parse_rm,
         "cp": _parse_cp,
@@ -551,6 +560,18 @@ def _parse_stop(operands: tuple[str, ...]) -> ProviderRequest:
     if not selector:
         raise CompatibilityError("stop SELECTOR must not be empty")
     return ProviderRequest(("stop",), selector=selector)
+
+
+def _parse_sync(operands: tuple[str, ...]) -> ProviderRequest:
+    flag = next((token for token in operands if token.startswith("-")), None)
+    if flag is not None:
+        raise _unsupported_option("sync", flag, "sbx sync SELECTOR")
+    if len(operands) != 1:
+        raise CompatibilityError("sync requires exactly one SELECTOR")
+    selector = operands[0]
+    if not selector:
+        raise CompatibilityError("sync SELECTOR must not be empty")
+    return ProviderRequest(("sync",), selector=selector)
 
 
 def _parse_rm(operands: tuple[str, ...]) -> ProviderRequest:

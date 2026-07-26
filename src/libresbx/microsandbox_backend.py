@@ -1006,7 +1006,11 @@ def execute_provider_command(
         raise ValueError("list output mode requires the list command")
     if selector is not None:
         _records, names = _resolve_selector(
-            run, prefix, runtime_environment, selector
+            run,
+            prefix,
+            runtime_environment,
+            selector,
+            names_only=command == "sync",
         )
         names = list(dict.fromkeys(names))
         if selector is not None and not names:
@@ -1022,6 +1026,15 @@ def execute_provider_command(
                 "use --force to remove all matches"
             )
         if selector is not None:
+            if command == "sync" and len(names) > 1:
+                exact = [name for name in names if name == selector]
+                if exact:
+                    names = exact
+                else:
+                    raise _failure(
+                        f"Selector {selector!r} matches {len(names)} sandboxes; "
+                        "use an exact name from 'sbx ls'"
+                    )
             selected_names = tuple(names)
             operation = (*debug_prefix, *operation[len(debug_prefix) :], *names)
     if lifecycle_hooks is not None and command in {"stop", "rm"}:
@@ -1044,6 +1057,10 @@ def execute_provider_command(
             executable=executable,
             environment=runtime_environment,
             hooks=lifecycle_hooks,
+        )
+    if command == "sync" and lifecycle_hooks is None:
+        raise _failure(
+            "sync is available only for LibreSBX-managed isolated Git sandboxes"
         )
     if lifecycle_hooks is not None and command == "sync":
         if len(selected_names) != 1:
@@ -1559,6 +1576,23 @@ def _execute_lifecycle_sync(
     hooks: MicrosandboxLifecycleHooks,
 ) -> MicrosandboxSyncOutcome:
     initial = _inspect_lifecycle_target(run, executable, environment, name)
+    if initial.labels.get(_MANAGED_LABEL) != "true":
+        raise _failure(
+            "sync requires a LibreSBX-managed sandbox; launch it with 'sbx run' first"
+        )
+    workspace_mode = initial.labels.get(WORKSPACE_MODE_LABEL)
+    if workspace_mode == "live-git":
+        raise _failure(
+            "sync is unavailable for a live-mounted Git sandbox because host and "
+            "guest already share the worktree"
+        )
+    if workspace_mode == "live-non-git":
+        raise _failure(
+            "sync requires a sandbox launched from a Git worktree with "
+            "isolation enabled"
+        )
+    if workspace_mode != "isolated-git":
+        raise _failure("sync requires a managed isolated Git sandbox")
     isolated = hooks.load_isolated(name, initial.labels)
     if isolated is None:
         raise _failure("sync requires a managed isolated Git sandbox")
@@ -2067,7 +2101,14 @@ def _render_inventory_table(
     return "\n".join(lines) + "\n"
 
 
-def _resolve_selector(run, prefix, environment, selector):
+def _resolve_selector(
+    run,
+    prefix,
+    environment,
+    selector,
+    *,
+    names_only: bool = False,
+):
     listed = _run_provider_captured(
         run,
         (*prefix, "list", "--format", "json"),
@@ -2084,7 +2125,7 @@ def _resolve_selector(run, prefix, environment, selector):
     named = [item for item in records if isinstance(item.get("name"), str)]
     if selector == "/":
         return records, [item["name"] for item in named]
-    if not os.path.isdir(selector):
+    if names_only or not os.path.isdir(selector):
         return records, [item["name"] for item in named if selector in item["name"]]
 
     directory = os.path.realpath(selector)
