@@ -39,6 +39,7 @@ from .git_return import (
     acquire_removal_admission,
     acquire_workload_exclusive,
     acquire_workload_lease,
+    count_active_workloads,
     create_generation,
     discard_generation,
     encode_direct_sync_ref,
@@ -46,6 +47,7 @@ from .git_return import (
     load_generation,
     load_runtime_generation,
     plan_workspace,
+    probe_sandbox_dirty,
     recover_stale_generation,
     removal_is_pending,
     synchronize_generation,
@@ -56,6 +58,7 @@ from .host_agents import resolve_host_agent
 from .models import CommandOutcome
 from .microsandbox_backend import (
     MicrosandboxDependencies,
+    MicrosandboxInventoryHooks,
     MicrosandboxLifecycleHooks,
     MicrosandboxPlan,
     MicrosandboxSession,
@@ -913,6 +916,26 @@ def _provider_lifecycle_hooks(
     )
 
 
+def _provider_inventory_hooks(
+    layout: StateLayout,
+    executable: str,
+    runtime_environment: Mapping[str, str],
+) -> MicrosandboxInventoryHooks:
+    return MicrosandboxInventoryHooks(
+        sessions=lambda sandbox_name: count_active_workloads(
+            layout, sandbox_name
+        ),
+        dirty=lambda sandbox_name, status, labels: probe_sandbox_dirty(
+            layout,
+            sandbox_name=sandbox_name,
+            status=status,
+            labels=labels,
+            msb_executable=executable,
+            environment=runtime_environment,
+        ),
+    )
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -960,7 +983,8 @@ def main(
                 else route.argv[0]
             )
             lifecycle_hooks = None
-            if provider_command in {"exec", "stop", "rm"}:
+            inventory_hooks = None
+            if provider_command in {"list", "exec", "stop", "rm"}:
                 try:
                     state_layout = StateLayout.from_environment(runtime_environment)
                 except GitWorkspaceError as error:
@@ -968,6 +992,11 @@ def main(
                         f"Invalid isolated state location: {error}",
                         stream=OutputStream.STDERR,
                     ) from error
+            if provider_command == "list":
+                inventory_hooks = _provider_inventory_hooks(
+                    state_layout, executable, runtime_environment
+                )
+            if provider_command in {"exec", "stop", "rm"}:
                 lifecycle_hooks = _provider_lifecycle_hooks(
                     state_layout, executable, runtime_environment
                 )
@@ -980,6 +1009,8 @@ def main(
                 environment=runtime_environment,
                 dependencies=microsandbox_dependencies,
                 lifecycle_hooks=lifecycle_hooks,
+                inventory_hooks=inventory_hooks,
+                list_output=route.list_output,
             )
             return _emit_components(outcome=outcome)
 

@@ -141,6 +141,7 @@ print((wheel_dir / name).resolve())
     smoke_env["MSB_LOG"] = str(provider_log)
     lifecycle_outputs = {}
     local_help_outputs = {}
+    list_help_outputs = {}
     unsupported_outputs = {}
     unknown_previews = {}
     for entry_point in ("libresbx", "sbx"):
@@ -165,6 +166,19 @@ print((wheel_dir / name).resolve())
         assert local_help.stdout.startswith("Usage: sbx exec")
         assert provider_log.read_text().splitlines() == calls_after_lifecycle
         local_help_outputs[entry_point] = local_help.stdout
+
+        list_help = _run(
+            [str(environment / "bin" / entry_point), "ls", "--help"],
+            cwd=smoke_cwd,
+            env=smoke_env,
+        )
+        assert list_help.stdout.startswith("Usage: sbx ls")
+        assert "--json          Print enriched JSON" in list_help.stdout
+        assert "-q, --quiet     Print sanitized names only" in list_help.stdout
+        assert "-v, --verbose   Add the IMAGE column" in list_help.stdout
+        assert "mutually exclusive" in list_help.stdout
+        assert provider_log.read_text().splitlines() == calls_after_lifecycle
+        list_help_outputs[entry_point] = list_help.stdout
 
         unsupported = subprocess.run(
             [str(environment / "bin" / entry_point), "create"],
@@ -235,6 +249,7 @@ print((wheel_dir / name).resolve())
 
     assert lifecycle_outputs["libresbx"] == lifecycle_outputs["sbx"]
     assert local_help_outputs["libresbx"] == local_help_outputs["sbx"]
+    assert list_help_outputs["libresbx"] == list_help_outputs["sbx"]
     assert unsupported_outputs["libresbx"] == unsupported_outputs["sbx"]
     assert unknown_previews["libresbx"] == unknown_previews["sbx"]
 

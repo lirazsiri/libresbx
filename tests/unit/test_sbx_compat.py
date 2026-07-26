@@ -5,6 +5,7 @@ import pytest
 from libresbx.sbx_compat import (
     CompatibilityError,
     HelpRequest,
+    ListOutput,
     ManagedRequest,
     ProviderRequest,
     classify,
@@ -124,7 +125,9 @@ def test_run_new_is_translated_as_a_managed_global():
     ("argv", "provider"),
     [
         (["ls"], ("list",)),
-        (["ls", "--json", "-q"], ("list", "--format", "json", "--quiet")),
+        (["ls", "--json"], ("list",)),
+        (["ls", "-q"], ("list",)),
+        (["ls", "--verbose"], ("list",)),
         (["stop", "box"], ("stop",)),
         (["rm", "box", "--force"], ("rm", "--force")),
         (["cp", "local", "box:/tmp/x"], ("copy", "local", "box:/tmp/x")),
@@ -141,6 +144,38 @@ def test_direct_provider_argv(argv, provider):
     request = classify(argv)
     assert isinstance(request, ProviderRequest)
     assert request.argv == provider
+
+
+@pytest.mark.parametrize(
+    ("argv", "output"),
+    [
+        (["ls"], ListOutput.TABLE),
+        (["ls", "--json", "box"], ListOutput.JSON),
+        (["ls", "box", "-q"], ListOutput.QUIET),
+        (["--debug", "ls", "-v", "box"], ListOutput.VERBOSE),
+    ],
+)
+def test_ls_output_modes_and_selectors_are_owned_locally(argv, output):
+    request = classify(argv)
+
+    assert isinstance(request, ProviderRequest)
+    assert request.argv in {("list",), ("--debug", "list")}
+    assert request.selector == ("." if argv == ["ls"] else "box")
+    assert request.list_output is output
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ("--json", "--quiet"),
+        ("--json", "-v"),
+        ("-q", "--verbose"),
+        ("--json", "--quiet", "--verbose"),
+    ],
+)
+def test_ls_output_modes_are_mutually_exclusive_before_provider_routing(options):
+    with pytest.raises(CompatibilityError, match="mutually exclusive"):
+        classify(("ls", *options, "box"))
 
 
 @pytest.mark.parametrize("command", ["ls", "stop"])
@@ -323,8 +358,9 @@ def test_known_docker_commands_are_actionably_unsupported(command):
         (
             ["ls", "--all"],
             "Docker ls option or operand '--all' is outside LibreSBX's "
-            "translation-only boundary; supported syntax: sbx ls [--json] "
-            "[-q|--quiet] [SELECTOR]. This form is deferred; use the Microsandbox CLI "
+            "translation-only boundary; supported syntax: sbx ls "
+            "[--json|-q|--quiet|-v|--verbose] [SELECTOR]. This form is deferred; "
+            "use the Microsandbox CLI "
             "directly if it provides the needed primitive.",
         ),
         (

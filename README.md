@@ -499,7 +499,7 @@ requiring Docker:
 | Command | Purpose |
 |---|---|
 | `sbx run ...` | Run a named template or arbitrary command |
-| `sbx ls [SELECTOR]` | List sandboxes for the current directory by default |
+| `sbx ls [OPTIONS] [SELECTOR]` | List sandboxes for the current directory by default |
 | `sbx exec ...` | Execute a command in a sandbox |
 | `sbx stop [SELECTOR]` | Stop sandboxes for the current directory by default |
 | `sbx rm [--force] SELECTOR` | Remove selected sandboxes |
@@ -513,6 +513,7 @@ Examples:
 sbx run codex ./project -- --model gpt-5
 sbx run -- python3 -m pytest -q
 sbx ls --json
+sbx ls --verbose               # Add the lower-priority IMAGE column
 sbx ls /                       # List sandboxes from every directory
 sbx exec -it -e TERM -w /workspace devbox -- bash
 sbx stop devbox
@@ -526,6 +527,24 @@ means the current directory, and `/` selects sandboxes from all directories.
 `ls` and `stop` default to `.`. Because removal is destructive, `rm` always
 requires an explicit selector and rejects multiple matches unless `--force` is
 supplied.
+
+The default list is an aligned `NAME STATUS SESSIONS DIRTY` table. `SESSIONS`
+is the point-in-time count of active LibreSBX workload holders, or `?` when a
+complete count is unavailable. `DIRTY` is `yes` when Git changes are proven,
+`no` when both the branch snapshot and worktree are proven clean, `?` when
+safe inspection is unavailable, and `-` for unmanaged or non-Git sandboxes.
+For live Git workspaces, `DIRTY` describes changes in the trusted host
+worktree. A running isolated `no` is a best-effort point-in-time observation;
+listing never starts a stopped sandbox.
+
+Use `-v` or `--verbose` to add `IMAGE`. Default and verbose tables stay within
+80 printable ASCII columns, sanitizing provider text before layout. On a
+terminal, the header is cyan and bold, `Running` is green and bold, and
+`Stopped` is dim; redirected output and `NO_COLOR` are plain. `--json`
+preserves full provider fields and adds a nonnegative integer or `null`
+`sessions` value plus a `dirty` value from `yes`, `no`, `unknown`, or `n/a`.
+`-q` or `--quiet` prints sanitized names only. JSON, quiet, and verbose modes
+are mutually exclusive.
 
 LibreSBX admits each `run` or `exec` as an independent workload, so multiple
 commands may use the same sandbox at once. Plain `rm` refuses the entire

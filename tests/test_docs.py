@@ -189,6 +189,7 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
     root = Path(__file__).parents[1]
     help_text = " ".join(HELP_TEXT.split())
     run_help = " ".join(compatibility_help_text("run").split())
+    ls_help = " ".join(compatibility_help_text("ls").split())
     exec_help = " ".join(compatibility_help_text("exec").split())
     rm_help = " ".join(compatibility_help_text("rm").split())
     diagnose_help = " ".join(compatibility_help_text("diagnose").split())
@@ -202,6 +203,10 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
     assert "Use ./project instead of project" in run_help
     assert "Arguments after -- are passed unchanged" in run_help
     assert "-m, --memory SIZE" in run_help
+    assert "--json Print enriched JSON" in ls_help
+    assert "-q, --quiet Print sanitized names only" in ls_help
+    assert "-v, --verbose Add the IMAGE column" in ls_help
+    assert "--json, --quiet, and --verbose are mutually exclusive" in ls_help
     assert "copy NAME from the host" in exec_help
     assert "Short flags -it and -ti may be combined" in exec_help
     assert "synchronized to host remote-tracking refs" in exec_help
@@ -236,6 +241,37 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
         "exactly one endpoint must be inside a sandbox",
     ):
         assert phrase.casefold() in manual.casefold(), phrase
+
+
+def test_inventory_help_and_docs_publish_the_bounded_evidence_contract():
+    root = Path(__file__).parents[1]
+    readme = " ".join((root / "README.md").read_text().split())
+    manual = " ".join(
+        (root / "sbx.1").read_text().replace("\\-", "-").split()
+    )
+
+    for document in (readme, manual):
+        for phrase in (
+            "NAME STATUS SESSIONS DIRTY",
+            "point-in-time count",
+            "active LibreSBX workload holders",
+            "safe inspection is unavailable",
+            "unmanaged or non-Git sandboxes",
+            "trusted host worktree",
+            "best-effort point-in-time observation",
+            "never starts a stopped sandbox",
+            "80 printable ASCII columns",
+            "sanitizing provider text before layout",
+            "NO_COLOR",
+            "sanitized names only",
+            "JSON, quiet, and verbose modes are mutually exclusive",
+        ):
+            assert phrase.casefold() in document.casefold(), phrase
+
+    assert "nonnegative integer or `null` `sessions`" in readme
+    assert "`yes`, `no`, `unknown`, or `n/a`" in readme
+    assert "sbx ls --verbose" in readme
+    assert "sbx ls \\--verbose" in (root / "sbx.1").read_text()
 
 
 def test_removal_coordination_and_data_loss_boundaries_are_documented():

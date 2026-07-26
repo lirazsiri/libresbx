@@ -4,6 +4,7 @@ import builtins
 import os
 import json
 import subprocess
+import sys
 import threading
 from dataclasses import replace
 from pathlib import Path
@@ -19,6 +20,7 @@ from libresbx.git_return import (
     CWD_LABEL,
     DirectSyncRef,
     DirectSyncResult,
+    DirtyState,
     GENERATION_LABEL,
     GitSyncFailure,
     GitWorkspaceError,
@@ -2183,14 +2185,39 @@ def test_exec_payload_ending_in_version_still_requires_supported_microsandbox(
     assert "0.5.2 is too old" in capsys.readouterr().err
 
 
-def test_ls_name_selector_filters_json_inventory(tmp_path, capsys):
+def test_ls_name_selector_filters_and_enriches_json_inventory(
+    tmp_path, monkeypatch, capsys
+):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     _executable(home / ".local" / "bin" / "msb")
-    records = [{"name": "sbx-alpha-1"}, {"name": "sbx-beta-2"}]
+    records = [
+        {"name": "sbx-alpha-1", "status": "Running", "image": "node"},
+        {"name": "sbx-beta-2", "status": "Stopped", "image": "python"},
+    ]
+    calls = []
+    monkeypatch.setattr(
+        cli,
+        "count_active_workloads",
+        lambda _layout, sandbox_name: 6 if sandbox_name == "sbx-alpha-1" else 0,
+    )
+    monkeypatch.setattr(
+        cli,
+        "probe_sandbox_dirty",
+        lambda _layout, **_kwargs: DirtyState.YES,
+    )
 
     def run(argv, **kwargs):
-        return subprocess.CompletedProcess(argv, 0, json.dumps(records), "")
+        argv = tuple(argv)
+        calls.append(argv)
+        stdout = (
+            json.dumps(records)
+            if argv[1] == "list"
+            else json.dumps(
+                {"status": "Running", "active_config": {"labels": {}}}
+            )
+        )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
 
     result = main(
         ["ls", "alpha", "--json"],
@@ -2199,24 +2226,43 @@ def test_ls_name_selector_filters_json_inventory(tmp_path, capsys):
     )
 
     assert result == 0
-    assert json.loads(capsys.readouterr().out) == [records[0]]
+    assert json.loads(capsys.readouterr().out) == [
+        {**records[0], "sessions": 6, "dirty": "yes"}
+    ]
+    assert calls == [
+        (str(home / ".local" / "bin" / "msb"), "list", "--format", "json"),
+        (
+            str(home / ".local" / "bin" / "msb"),
+            "inspect",
+            "--format",
+            "json",
+            "sbx-alpha-1",
+        ),
+    ]
 
 
-def test_ls_name_selector_preserves_native_colored_table(tmp_path, capsys):
+def test_ls_name_selector_renders_local_colored_inventory(
+    tmp_path, monkeypatch, capsys
+):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     _executable(home / ".local" / "bin" / "msb")
-    records = [{"name": "sbx-alpha-1"}, {"name": "sbx-beta-2"}]
-    native = (
-        "\x1b[36;1mNAME          IMAGE    STATUS\x1b[0m\n"
-        "sbx-alpha-1   node     \x1b[32;1mrunning\x1b[0m\n"
-        "sbx-beta-2    node     \x1b[2mstopped\x1b[0m\n"
-    )
+    records = [
+        {"name": "sbx-alpha-1", "status": "Running", "image": "node"},
+        {"name": "sbx-beta-2", "status": "Stopped", "image": "node"},
+    ]
 
     def run(argv, **kwargs):
-        stdout = json.dumps(records) if "--format" in argv else native
+        stdout = (
+            json.dumps(records)
+            if argv[1] == "list"
+            else json.dumps(
+                {"status": "Running", "active_config": {"labels": {}}}
+            )
+        )
         return subprocess.CompletedProcess(argv, 0, stdout, "")
 
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     result = main(
         ["ls", "alpha"],
         environment={"HOME": str(home)},
@@ -2226,7 +2272,10 @@ def test_ls_name_selector_preserves_native_colored_table(tmp_path, capsys):
     output = capsys.readouterr().out
     assert result == 0
     assert "\x1b[36;1mNAME" in output
-    assert "\x1b[32;1mrunning" in output
+    assert "\x1b[32;1mRunning" in output
+    assert "SESSIONS" in output
+    assert "DIRTY" in output
+    assert "IMAGE" not in output
     assert "sbx-alpha-1" in output
     assert "sbx-beta-2" not in output
 
@@ -2240,8 +2289,16 @@ def test_ls_directory_selector_uses_native_label_filter(tmp_path, capsys):
     calls = []
 
     def run(argv, **kwargs):
-        calls.append((tuple(argv), kwargs))
-        return subprocess.CompletedProcess(argv, 0, "native output\n", "")
+        argv = tuple(argv)
+        calls.append((argv, kwargs))
+        stdout = (
+            json.dumps([{"name": "box", "status": "Stopped"}])
+            if argv[1] == "list"
+            else json.dumps(
+                {"status": "Stopped", "config": {"labels": {}}}
+            )
+        )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
 
     result = main(
         ["ls", str(project)],
@@ -2255,14 +2312,31 @@ def test_ls_directory_selector_uses_native_label_filter(tmp_path, capsys):
             (
                 str(binary),
                 "list",
+                "--format",
+                "json",
                 "--label",
                 "sbx.managed=true",
                 "--label",
                 f"sbx.host-cwd={project}",
             ),
-            {"env": {"HOME": str(home)}, "check": False},
-        )
+            {
+                "env": {"HOME": str(home)},
+                "check": False,
+                "capture_output": True,
+                "text": True,
+            },
+        ),
+        (
+            (str(binary), "inspect", "--format", "json", "box"),
+            {
+                "env": {"HOME": str(home)},
+                "check": False,
+                "capture_output": True,
+                "text": True,
+            },
+        ),
     ]
+    assert "NAME" in capsys.readouterr().out
 
 
 def test_ls_without_selector_uses_current_directory_label(
@@ -2276,8 +2350,16 @@ def test_ls_without_selector_uses_current_directory_label(
     calls = []
 
     def run(argv, **kwargs):
-        calls.append((tuple(argv), kwargs))
-        return subprocess.CompletedProcess(argv, 0, "native output\n", "")
+        argv = tuple(argv)
+        calls.append((argv, kwargs))
+        stdout = (
+            json.dumps([{"name": "box", "status": "Running"}])
+            if argv[1] == "list"
+            else json.dumps(
+                {"status": "Running", "active_config": {"labels": {}}}
+            )
+        )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
 
     monkeypatch.chdir(project)
     result = main(
@@ -2287,19 +2369,32 @@ def test_ls_without_selector_uses_current_directory_label(
     )
 
     assert result == 0
-    assert calls == [
+    assert calls[0] == (
         (
-            (
-                str(binary),
-                "list",
-                "--label",
-                "sbx.managed=true",
-                "--label",
-                f"sbx.host-cwd={project}",
-            ),
-            {"env": {"HOME": str(home)}, "check": False},
-        )
-    ]
+            str(binary),
+            "list",
+            "--format",
+            "json",
+            "--label",
+            "sbx.managed=true",
+            "--label",
+            f"sbx.host-cwd={project}",
+        ),
+        {
+            "env": {"HOME": str(home)},
+            "check": False,
+            "capture_output": True,
+            "text": True,
+        },
+    )
+    assert calls[1][0] == (
+        str(binary),
+        "inspect",
+        "--format",
+        "json",
+        "box",
+    )
+    assert "box" in capsys.readouterr().out
 
 
 def test_ls_root_selector_lists_all_sandboxes(tmp_path, capsys):
@@ -2309,8 +2404,21 @@ def test_ls_root_selector_lists_all_sandboxes(tmp_path, capsys):
     calls = []
 
     def run(argv, **kwargs):
-        calls.append((tuple(argv), kwargs))
-        return subprocess.CompletedProcess(argv, 0, "native output\n", "")
+        argv = tuple(argv)
+        calls.append((argv, kwargs))
+        stdout = (
+            json.dumps(
+                [
+                    {"name": "one", "status": "Running"},
+                    {"name": "two", "status": "Stopped"},
+                ]
+            )
+            if argv[1] == "list"
+            else json.dumps(
+                {"status": "Running", "active_config": {"labels": {}}}
+            )
+        )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
 
     result = main(
         ["ls", "/"],
@@ -2319,8 +2427,67 @@ def test_ls_root_selector_lists_all_sandboxes(tmp_path, capsys):
     )
 
     assert result == 0
-    assert calls == [
-        ((str(binary), "list"), {"env": {"HOME": str(home)}, "check": False})
+    assert calls[0][0] == (
+        str(binary),
+        "list",
+        "--format",
+        "json",
+    )
+    output = capsys.readouterr().out
+    assert "one" in output
+    assert "two" in output
+
+
+def test_ls_verbose_routes_locally_and_adds_image(
+    tmp_path, monkeypatch, capsys
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    calls = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        calls.append(argv)
+        command = argv[2] if argv[1] == "--debug" else argv[1]
+        stdout = (
+            json.dumps([{"name": "box", "status": "Stopped", "image": "node"}])
+            if command == "list"
+            else json.dumps(
+                {"status": "Stopped", "config": {"labels": {}}}
+            )
+        )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
+    result = main(
+        ["--debug", "ls", "box", "-v"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    )
+
+    assert result == 0
+    assert calls[0] == (
+        str(binary),
+        "--debug",
+        "list",
+        "--format",
+        "json",
+    )
+    assert calls[1] == (
+        str(binary),
+        "--debug",
+        "inspect",
+        "--format",
+        "json",
+        "box",
+    )
+    assert capsys.readouterr().out.splitlines()[0].split() == [
+        "NAME",
+        "STATUS",
+        "SESSIONS",
+        "DIRTY",
+        "IMAGE",
     ]
 
 

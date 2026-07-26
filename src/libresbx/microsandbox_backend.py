@@ -20,6 +20,7 @@ from .environment_templates import BUILTIN_TEMPLATE_IMAGES, ResolvedTemplate, Te
 from .errors import InfrastructureFailure, OutputStream
 from .git_return import (
     CWD_LABEL,
+    DirtyState,
     GitSyncFailure,
     HOST_CWD_LABEL,
     MaskKind,
@@ -51,7 +52,6 @@ _AGENT_PAYLOAD_LABEL = "sbx.agent-payload"
 _AGENT_COMPATIBILITY_VERSION_LABEL = "sbx.agent-compatibility-version"
 _AGENT_COMPATIBILITY_VERSION = "1"
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
-_ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _MEMORY = re.compile(r"([1-9][0-9]*)([mMgG])\Z")
 _MAX_CPUS = 256
 _MAX_DEFAULT_MEMORY_MIB = 32 * 1024
@@ -71,6 +71,7 @@ _AGENT_AUTH_RELATIVE = {
     "codex": ".codex/auth.json",
     "claude": ".claude/.credentials.json",
 }
+_LIST_OUTPUTS = frozenset({"table", "verbose", "json", "quiet"})
 
 
 def default_image(environment: Mapping[str, str] | None = None) -> str:
@@ -881,6 +882,14 @@ class MicrosandboxLifecycleHooks:
 
 
 @dataclass(frozen=True)
+class MicrosandboxInventoryHooks:
+    """Typed, read-only evidence callbacks for LibreSBX-owned list output."""
+
+    sessions: Callable[[str], int | None]
+    dirty: Callable[[str, str | None, Mapping[str, object]], DirtyState]
+
+
+@dataclass(frozen=True)
 class _InspectedSandbox:
     name: str
     status: str | None
@@ -915,6 +924,8 @@ def execute_provider_command(
     environment: Mapping[str, str] | None = None,
     dependencies: MicrosandboxDependencies | None = None,
     lifecycle_hooks: MicrosandboxLifecycleHooks | None = None,
+    inventory_hooks: MicrosandboxInventoryHooks | None = None,
+    list_output: str | None = None,
 ) -> CommandOutcome:
     """Execute exact translated provider argv through the backend process seam."""
 
@@ -930,37 +941,26 @@ def execute_provider_command(
     prefix = (executable, *debug_prefix)
     selected_names: tuple[str, ...] = ()
     command = operation[len(debug_prefix)]
+    if command == "list":
+        if operation[len(debug_prefix) :] != ("list",):
+            raise ValueError("LibreSBX list options must be parsed locally")
+        if selector not in {None, "/"} and os.path.isdir(selector):
+            selector = os.path.realpath(selector)
+        return _execute_inventory_list(
+            selector=selector,
+            output=list_output or "table",
+            run=run,
+            prefix=prefix,
+            environment=runtime_environment,
+            hooks=inventory_hooks,
+        )
+    if list_output is not None:
+        raise ValueError("list output mode requires the list command")
     if selector is not None:
-        if command == "list" and selector == "/":
-            selector = None
-        elif command == "list" and os.path.isdir(selector):
-            operation = (
-                *operation,
-                "--label",
-                f"{_MANAGED_LABEL}=true",
-                "--label",
-                f"{_HOST_CWD_LABEL}={os.path.realpath(selector)}",
-            )
-            selector = None
-        else:
-            records, names = _resolve_selector(
-                run, prefix, runtime_environment, selector
-            )
-            names = list(dict.fromkeys(names))
-        if selector is not None and command == "list":
-            selected = [record for record in records if record.get("name") in names]
-            if "--format" in operation and "json" in operation:
-                sys.stdout.write(json.dumps(selected) + "\n")
-            elif "--quiet" in operation:
-                for name in names:
-                    sys.stdout.write(f"{name}\n")
-            else:
-                sys.stdout.write(
-                    _render_native_selected_list(
-                        run, prefix, runtime_environment, names
-                    )
-                )
-            return CommandOutcome(exit_code=0)
+        _records, names = _resolve_selector(
+            run, prefix, runtime_environment, selector
+        )
+        names = list(dict.fromkeys(names))
         if selector is not None and not names:
             raise _failure(f"No sandboxes match selector {selector!r}")
         if (
@@ -1461,6 +1461,257 @@ def _run_provider(run, argv, environment, operation):
         raise _failure(f"Could not {operation}: {error}") from error
 
 
+@dataclass(frozen=True)
+class _InventoryRecord:
+    provider: Mapping[str, object]
+    name: str
+    status: str
+    image: str
+    sessions: int | None
+    dirty: DirtyState
+
+
+def _execute_inventory_list(
+    *,
+    selector: str | None,
+    output: str,
+    run,
+    prefix: Sequence[str],
+    environment: Mapping[str, str],
+    hooks: MicrosandboxInventoryHooks | None,
+) -> CommandOutcome:
+    if output not in _LIST_OUTPUTS:
+        raise ValueError("invalid LibreSBX list output mode")
+    list_argv = [*prefix, "list", "--format", "json"]
+    name_fragment: str | None = None
+    if selector not in {None, "/"}:
+        if os.path.isdir(selector):
+            list_argv.extend(
+                (
+                    "--label",
+                    f"{_MANAGED_LABEL}=true",
+                    "--label",
+                    f"{_HOST_CWD_LABEL}={selector}",
+                )
+            )
+        else:
+            name_fragment = selector
+
+    listed = _run_provider_captured(
+        run,
+        tuple(list_argv),
+        environment,
+        "list sandboxes",
+    )
+    try:
+        document = json.loads(listed.stdout)
+    except (TypeError, json.JSONDecodeError) as error:
+        raise _failure("Microsandbox returned invalid list JSON") from error
+    if not isinstance(document, list) or any(
+        not isinstance(item, dict) for item in document
+    ):
+        raise _failure("Microsandbox list JSON is not an array of objects")
+
+    records = [
+        item
+        for item in document
+        if _valid_inventory_name(item.get("name"))
+        and (
+            name_fragment is None
+            or name_fragment in item["name"]
+        )
+    ]
+    if output == "quiet":
+        for item in records:
+            sys.stdout.write(f"{_sanitize_ascii(item['name'])}\n")
+        return CommandOutcome(exit_code=0)
+
+    inventory = tuple(
+        _enrich_inventory_record(
+            item,
+            run=run,
+            prefix=prefix,
+            environment=environment,
+            hooks=hooks,
+        )
+        for item in records
+    )
+    if output == "json":
+        encoded = []
+        for item in inventory:
+            provider = dict(item.provider)
+            provider["sessions"] = item.sessions
+            provider["dirty"] = item.dirty.value
+            encoded.append(provider)
+        sys.stdout.write(json.dumps(encoded) + "\n")
+    else:
+        sys.stdout.write(
+            _render_inventory_table(
+                inventory,
+                verbose=output == "verbose",
+                color=sys.stdout.isatty() and "NO_COLOR" not in environment,
+            )
+        )
+    return CommandOutcome(exit_code=0)
+
+
+def _valid_inventory_name(value: object) -> bool:
+    return isinstance(value, str) and bool(value)
+
+
+def _enrich_inventory_record(
+    provider: Mapping[str, object],
+    *,
+    run,
+    prefix: Sequence[str],
+    environment: Mapping[str, str],
+    hooks: MicrosandboxInventoryHooks | None,
+) -> _InventoryRecord:
+    name = provider["name"]
+    assert isinstance(name, str)
+    status_value = provider.get("status")
+    image_value = provider.get("image")
+    status = status_value if isinstance(status_value, str) else "unknown"
+    image = image_value if isinstance(image_value, str) else "?"
+    sessions: int | None = None
+    dirty = DirtyState.UNKNOWN
+    labels = (
+        _inventory_labels(run, prefix, environment, name)
+        if hooks is not None
+        else None
+    )
+    if hooks is not None:
+        try:
+            candidate = hooks.sessions(name)
+        except (InfrastructureFailure, OSError, ValueError):
+            candidate = None
+        if (
+            isinstance(candidate, int)
+            and not isinstance(candidate, bool)
+            and candidate >= 0
+        ):
+            sessions = candidate
+        if labels is not None:
+            try:
+                dirty_candidate = hooks.dirty(
+                    name,
+                    status_value if isinstance(status_value, str) else None,
+                    labels,
+                )
+            except (InfrastructureFailure, OSError, ValueError):
+                dirty_candidate = DirtyState.UNKNOWN
+            if isinstance(dirty_candidate, DirtyState):
+                dirty = dirty_candidate
+    return _InventoryRecord(provider, name, status, image, sessions, dirty)
+
+
+def _inventory_labels(
+    run,
+    prefix: Sequence[str],
+    environment: Mapping[str, str],
+    name: str,
+) -> Mapping[str, object] | None:
+    try:
+        inspected = _run_provider_captured(
+            run,
+            (*prefix, "inspect", "--format", "json", name),
+            environment,
+            "inspect sandbox for inventory",
+        )
+        document = json.loads(inspected.stdout)
+    except (InfrastructureFailure, TypeError, json.JSONDecodeError):
+        return None
+    if not isinstance(document, dict):
+        return None
+    active = _inspection_config(document)
+    if not isinstance(active, dict):
+        return {}
+    labels = active.get("labels")
+    return labels if isinstance(labels, dict) else {}
+
+
+def _sanitize_ascii(value: str) -> str:
+    return "".join(
+        character if "\x20" <= character <= "\x7e" else "?"
+        for character in value
+    )
+
+
+def _truncate_ascii(value: str, width: int) -> str:
+    if len(value) <= width:
+        return value
+    if width <= 3:
+        return value[:width]
+    return f"{value[: width - 3]}..."
+
+
+def _render_inventory_table(
+    records: Sequence[_InventoryRecord],
+    *,
+    verbose: bool,
+    color: bool,
+) -> str:
+    headers = ["NAME", "STATUS", "SESSIONS", "DIRTY"]
+    if verbose:
+        headers.append("IMAGE")
+    dirty_values = {
+        DirtyState.YES: "yes",
+        DirtyState.NO: "no",
+        DirtyState.UNKNOWN: "?",
+        DirtyState.NOT_APPLICABLE: "-",
+    }
+    values = [
+        [
+            _sanitize_ascii(record.name),
+            _sanitize_ascii(record.status),
+            str(record.sessions) if record.sessions is not None else "?",
+            dirty_values[record.dirty],
+            *([_sanitize_ascii(record.image)] if verbose else []),
+        ]
+        for record in records
+    ]
+    widths = [
+        max(len(header), *(len(row[index]) for row in values))
+        for index, header in enumerate(headers)
+    ]
+    minimum_widths = [len(header) for header in headers]
+    minimum_widths[1] = max(minimum_widths[1], len("unknown"))
+    excess = sum(widths) + 2 * (len(widths) - 1) - 80
+    shrink_order = [4, 1, 0, 2, 3] if verbose else [1, 0, 2, 3]
+    for index in shrink_order:
+        if excess <= 0:
+            break
+        available = widths[index] - minimum_widths[index]
+        reduction = min(excess, available)
+        widths[index] -= reduction
+        excess -= reduction
+    assert excess <= 0
+
+    header_line = "  ".join(
+        header.ljust(width) if index < len(headers) - 1 else header
+        for index, (header, width) in enumerate(zip(headers, widths))
+    )
+    if color:
+        header_line = f"\x1b[36;1m{header_line}\x1b[0m"
+    lines = [header_line]
+    for row in values:
+        cells = [
+            _truncate_ascii(value, width)
+            for value, width in zip(row, widths)
+        ]
+        cells = [
+            value.ljust(width) if index < len(cells) - 1 else value
+            for index, (value, width) in enumerate(zip(cells, widths))
+        ]
+        if color:
+            if row[1] == "Running":
+                cells[1] = f"\x1b[32;1m{cells[1]}\x1b[0m"
+            elif row[1] == "Stopped":
+                cells[1] = f"\x1b[2m{cells[1]}\x1b[0m"
+        lines.append("  ".join(cells))
+    return "\n".join(lines) + "\n"
+
+
 def _resolve_selector(run, prefix, environment, selector):
     listed = _run_provider_captured(
         run,
@@ -1503,27 +1754,6 @@ def _resolve_selector(run, prefix, environment, selector):
         ):
             matches.append(item["name"])
     return records, matches
-
-
-def _render_native_selected_list(run, prefix, environment, names: Sequence[str]) -> str:
-    if not names:
-        return ""
-    render_environment = dict(environment)
-    if sys.stdout.isatty() and "NO_COLOR" not in render_environment:
-        render_environment["CLICOLOR_FORCE"] = "1"
-    rendered = _run_provider_captured(
-        run, (*prefix, "list"), render_environment, "render sandbox list"
-    ).stdout
-    lines = rendered.splitlines(keepends=True)
-    if not lines:
-        return ""
-    selected = set(names)
-    rows = [
-        line
-        for line in lines[1:]
-        if _ANSI_ESCAPE.sub("", line).split(maxsplit=1)[0] in selected
-    ]
-    return "".join((lines[0], *rows))
 
 
 def _run_provider_captured(run, argv, environment, operation):

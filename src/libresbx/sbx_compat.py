@@ -11,6 +11,7 @@ import os
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from enum import Enum
 
 
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
@@ -81,6 +82,15 @@ class CompatibilityError(ValueError):
     """An argv shape rejected locally before provider activity."""
 
 
+class ListOutput(str, Enum):
+    """LibreSBX-owned list presentation modes."""
+
+    TABLE = "table"
+    VERBOSE = "verbose"
+    JSON = "json"
+    QUIET = "quiet"
+
+
 @dataclass(frozen=True)
 class ManagedRequest:
     argv: tuple[str, ...]
@@ -93,6 +103,7 @@ class ProviderRequest:
     inspect_target: str | None = None
     selector: str | None = None
     selector_force: bool = False
+    list_output: ListOutput | None = None
 
 
 @dataclass(frozen=True)
@@ -140,8 +151,11 @@ List sandboxes launched from the current directory by default. SELECTOR may be
 an existing directory or a sandbox name fragment; use / to list all sandboxes.
 
 Options:
-  --json          Print JSON
-  -q, --quiet     Print names only
+  --json          Print enriched JSON
+  -q, --quiet     Print sanitized names only
+  -v, --verbose   Add the IMAGE column
+
+--json, --quiet, and --verbose are mutually exclusive.
 """,
     "exec": """Usage: sbx exec [OPTIONS] NAME [--] COMMAND [ARG...]
 
@@ -276,6 +290,7 @@ def classify(
         inspect_target=request.inspect_target,
         selector=request.selector,
         selector_force=request.selector_force,
+        list_output=request.list_output,
     )
 
 
@@ -385,28 +400,46 @@ def _is_workspace_candidate(token: str) -> bool:
 
 
 def _parse_ls(operands: tuple[str, ...]) -> ProviderRequest:
-    translated: list[str] = ["list"]
+    output = ListOutput.TABLE
     seen: set[str] = set()
     selector: str | None = None
     for token in operands:
-        canonical = "quiet" if token in {"-q", "--quiet"} else token
+        canonical = (
+            "quiet"
+            if token in {"-q", "--quiet"}
+            else "verbose"
+            if token in {"-v", "--verbose"}
+            else token
+        )
         if canonical in seen:
             raise CompatibilityError(f"ls option specified more than once: {token}")
         seen.add(canonical)
         if token == "--json":
-            translated.extend(("--format", "json"))
+            selected = ListOutput.JSON
         elif token in {"-q", "--quiet"}:
-            translated.append("--quiet")
+            selected = ListOutput.QUIET
+        elif token in {"-v", "--verbose"}:
+            selected = ListOutput.VERBOSE
         elif not token.startswith("-") and selector is None:
             if not token:
                 raise CompatibilityError("ls SELECTOR must not be empty")
             selector = token
+            continue
         else:
             raise _unsupported_option(
-                "ls", token, "sbx ls [--json] [-q|--quiet] [SELECTOR]"
+                "ls",
+                token,
+                "sbx ls [--json|-q|--quiet|-v|--verbose] [SELECTOR]",
             )
+        if output is not ListOutput.TABLE:
+            raise CompatibilityError(
+                "ls --json, --quiet, and --verbose are mutually exclusive"
+            )
+        output = selected
     return ProviderRequest(
-        tuple(translated), selector=selector if selector is not None else "."
+        ("list",),
+        selector=selector if selector is not None else ".",
+        list_output=output,
     )
 
 

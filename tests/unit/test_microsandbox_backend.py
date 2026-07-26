@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -19,7 +20,7 @@ from libresbx.environment_templates import (
     builtin_template,
 )
 from libresbx.errors import InfrastructureFailure
-from libresbx.git_return import StateLayout, WorkspaceMode, plan_workspace
+from libresbx.git_return import DirtyState, StateLayout, WorkspaceMode, plan_workspace
 from libresbx.host_agents import (
     HostAgentPayload,
     HostAgentVersion,
@@ -27,6 +28,7 @@ from libresbx.host_agents import (
 )
 from libresbx.microsandbox_backend import (
     MicrosandboxDependencies,
+    MicrosandboxInventoryHooks,
     MicrosandboxLifecycleHooks,
     MicrosandboxPlan,
     MicrosandboxSession,
@@ -40,6 +42,7 @@ from libresbx.microsandbox_backend import (
     _run_with_bounded_output,
 )
 from libresbx.models import ProjectionMode
+from libresbx.sbx_compat import ListOutput
 
 
 def _plan(tmp_path, command=("python3", "-V"), **kwargs):
@@ -733,6 +736,274 @@ def test_provider_command_inspects_then_executes_with_inherited_io():
         "check": False,
     }
     assert outcome.exit_code == 23
+
+
+def test_inventory_json_filters_names_and_overwrites_typed_owned_fields(capsys):
+    long_image = "node:" + "x" * 120
+    records = [
+        {
+            "name": "box-one",
+            "status": "Running",
+            "image": long_image,
+            "sessions": "provider-value",
+            "dirty": False,
+            "extra": {"kept": True},
+            "provider-text": "\x1b[31mfull界",
+        },
+        {"name": "box-two", "status": "Stopped", "sessions": 99, "dirty": "yes"},
+        {"name": ""},
+        {"name": None},
+        {"name": 7},
+        {"status": "Running"},
+    ]
+    calls = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        calls.append(argv)
+        if argv[1] == "list":
+            return subprocess.CompletedProcess(argv, 0, json.dumps(records), "")
+        assert argv[1] == "inspect"
+        return subprocess.CompletedProcess(
+            argv,
+            0,
+            json.dumps(
+                {
+                    "status": "Running",
+                    "active_config": {"labels": {"inventory-name": argv[-1]}},
+                }
+            ),
+            "",
+        )
+
+    hooks = MicrosandboxInventoryHooks(
+        sessions=lambda name: 4 if name == "box-one" else -1,
+        dirty=lambda name, _status, _labels: (
+            DirtyState.YES
+            if name == "box-one"
+            else DirtyState.NOT_APPLICABLE
+        ),
+    )
+
+    outcome = execute_provider_command(
+        ("list",),
+        executable="/usr/bin/msb",
+        selector="/",
+        dependencies=MicrosandboxDependencies(run=run),
+        inventory_hooks=hooks,
+        list_output=ListOutput.JSON,
+    )
+
+    assert outcome.exit_code == 0
+    assert json.loads(capsys.readouterr().out) == [
+        {
+            "name": "box-one",
+            "status": "Running",
+            "image": long_image,
+            "sessions": 4,
+            "dirty": "yes",
+            "extra": {"kept": True},
+            "provider-text": "\x1b[31mfull界",
+        },
+        {
+            "name": "box-two",
+            "status": "Stopped",
+            "sessions": None,
+            "dirty": "n/a",
+        },
+    ]
+    assert calls == [
+        ("/usr/bin/msb", "list", "--format", "json"),
+        ("/usr/bin/msb", "inspect", "--format", "json", "box-one"),
+        ("/usr/bin/msb", "inspect", "--format", "json", "box-two"),
+    ]
+
+
+def test_inventory_quiet_sanitizes_names_without_running_evidence_probes(capsys):
+    records = [
+        {"name": "box\n\x1b\t界e\u0301"},
+        {"name": ""},
+        {"name": None},
+        {"status": "Running"},
+    ]
+
+    def run(argv, **kwargs):
+        assert tuple(argv) == ("/usr/bin/msb", "list", "--format", "json")
+        return subprocess.CompletedProcess(argv, 0, json.dumps(records), "")
+
+    hooks = MicrosandboxInventoryHooks(
+        sessions=lambda _name: pytest.fail("quiet mode requested session evidence"),
+        dirty=lambda _name, _status, _labels: pytest.fail(
+            "quiet mode requested dirty evidence"
+        ),
+    )
+
+    outcome = execute_provider_command(
+        ("list",),
+        executable="/usr/bin/msb",
+        selector="/",
+        dependencies=MicrosandboxDependencies(run=run),
+        inventory_hooks=hooks,
+        list_output=ListOutput.QUIET,
+    )
+
+    assert outcome.exit_code == 0
+    assert capsys.readouterr().out == "box????e?\n"
+
+
+@pytest.mark.parametrize(
+    ("output", "expected_header"),
+    [
+        (ListOutput.TABLE, ("NAME", "STATUS", "SESSIONS", "DIRTY")),
+        (
+            ListOutput.VERBOSE,
+            ("NAME", "STATUS", "SESSIONS", "DIRTY", "IMAGE"),
+        ),
+    ],
+)
+def test_inventory_tables_sanitize_before_bounded_ascii_layout(
+    output, expected_header, capsys
+):
+    records = [
+        {
+            "name": "start\x1b\n\t界e\u0301" + "n" * 100,
+            "status": "Run\x00ning" + "s" * 100,
+            "image": "node\x7f界\u0301:" + "i" * 150,
+        },
+        {"name": "missing", "status": 3, "image": None},
+        {"name": None, "status": "Running"},
+        {"status": "Stopped"},
+    ]
+
+    def run(argv, **kwargs):
+        if argv[1] == "list":
+            stdout = json.dumps(records)
+        else:
+            stdout = json.dumps(
+                {
+                    "status": "Running",
+                    "active_config": {"labels": {"sbx.managed": "true"}},
+                }
+            )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    outcome = execute_provider_command(
+        ("list",),
+        executable="/usr/bin/msb",
+        selector="/",
+        dependencies=MicrosandboxDependencies(run=run),
+        inventory_hooks=MicrosandboxInventoryHooks(
+            sessions=lambda _name: 12,
+            dirty=lambda _name, _status, _labels: DirtyState.UNKNOWN,
+        ),
+        list_output=output,
+    )
+
+    rendered = capsys.readouterr().out
+    lines = rendered.splitlines()
+    assert outcome.exit_code == 0
+    assert tuple(lines[0].split()) == expected_header
+    assert len(lines) == 3
+    assert all(len(line) <= 80 for line in lines)
+    assert all(
+        character == "\n" or "\x20" <= character <= "\x7e"
+        for character in rendered
+    )
+    assert "\x1b" not in rendered
+    assert "?" in rendered
+    assert "..." in rendered
+    assert "unknown" in lines[-1]
+    if output is ListOutput.VERBOSE:
+        assert lines[-1].endswith("?")
+
+
+def test_inventory_table_tty_style_snapshot_is_applied_after_layout(
+    monkeypatch, capsys
+):
+    records = [
+        {"name": "run", "status": "Running"},
+        {"name": "stop", "status": "Stopped"},
+        {"name": "unknown", "status": None},
+        {"name": "paused", "status": "Paused"},
+    ]
+
+    def run(argv, **kwargs):
+        if argv[1] == "list":
+            stdout = json.dumps(records)
+        else:
+            stdout = json.dumps(
+                {"status": "Running", "active_config": {"labels": {}}}
+            )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    sessions = {"run": 2}
+    dirty = {
+        "run": DirtyState.YES,
+        "stop": DirtyState.UNKNOWN,
+        "unknown": DirtyState.NOT_APPLICABLE,
+        "paused": DirtyState.NO,
+    }
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+
+    execute_provider_command(
+        ("list",),
+        executable="/usr/bin/msb",
+        selector="/",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+        inventory_hooks=MicrosandboxInventoryHooks(
+            sessions=lambda name: sessions.get(name),
+            dirty=lambda name, _status, _labels: dirty[name],
+        ),
+        list_output=ListOutput.TABLE,
+    )
+
+    assert capsys.readouterr().out == (
+        "\x1b[36;1mNAME     STATUS   SESSIONS  DIRTY\x1b[0m\n"
+        "run      \x1b[32;1mRunning\x1b[0m  2         yes\n"
+        "stop     \x1b[2mStopped\x1b[0m  ?         ?\n"
+        "unknown  unknown  ?         -\n"
+        "paused   Paused   ?         no\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("tty", "environment"),
+    [(False, {}), (True, {"NO_COLOR": ""})],
+)
+def test_inventory_table_is_plain_when_redirected_or_no_color(
+    tty, environment, monkeypatch, capsys
+):
+    records = [{"name": "box", "status": "Running"}]
+
+    def run(argv, **kwargs):
+        if argv[1] == "list":
+            stdout = json.dumps(records)
+        else:
+            stdout = json.dumps(
+                {"status": "Running", "active_config": {"labels": {}}}
+            )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: tty)
+    execute_provider_command(
+        ("list",),
+        executable="/usr/bin/msb",
+        selector="/",
+        environment=environment,
+        dependencies=MicrosandboxDependencies(run=run),
+        inventory_hooks=MicrosandboxInventoryHooks(
+            sessions=lambda _name: 0,
+            dirty=lambda _name, _status, _labels: DirtyState.NOT_APPLICABLE,
+        ),
+        list_output=ListOutput.TABLE,
+    )
+
+    rendered = capsys.readouterr().out
+    assert "\x1b" not in rendered
+    assert re.sub(r" +", " ", rendered.splitlines()[0]) == (
+        "NAME STATUS SESSIONS DIRTY"
+    )
 
 
 def test_forced_rm_acquires_reversed_selection_locks_in_sorted_order():
