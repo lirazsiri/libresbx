@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | IN_PROGRESS |
+| **Status** | DRAFT |
 | **Slug** | `active-workload-removal` |
 | **Date** | 2026-07-26 |
 | **Author** | Codex with user direction |
@@ -17,6 +17,9 @@ Prevent ordinary `sbx rm` from stopping and deleting a sandbox while a
 LibreSBX-managed workload is still executing. Preserve explicit emergency
 cleanup through `sbx rm --force`, with deterministic cancellation, final Git
 synchronization, removal ordering, and diagnostics for the interrupted client.
+Make that ownership and Git-return state visible in the normal colored
+`sbx ls` inventory so users can see concurrent workload sessions and whether
+work remains only in a sandbox before choosing a lifecycle action.
 
 ## Scope
 
@@ -33,6 +36,19 @@ synchronization, removal ordering, and diagnostics for the interrupted client.
 - Cover managed runs, compatibility `exec`, isolated and live workspace modes,
   multi-match selectors, user-facing diagnostics, documentation, and the
   required `0.x` feature version bump.
+- Replace the default provider-native `NAME IMAGE STATUS` table with a
+  LibreSBX-rendered, ANSI-colored table that preserves the current visual style
+  while prioritizing `NAME STATUS SESSIONS DIRTY` within 80 columns.
+- Add `sbx ls -v|--verbose` for the lower-priority `IMAGE` field while keeping
+  the verbose table within 80 columns; retain quiet names-only behavior and
+  enrich JSON records with machine-readable `sessions` and `dirty` fields.
+- Count every simultaneous LibreSBX workload lease on a sandbox, including
+  multiple workloads in one sandbox, without adding a PID/session registry.
+- Report `DIRTY=yes` for a managed Git workspace with staged, unstaged, or
+  untracked changes, or isolated guest branch heads that differ from the last
+  successfully returned snapshot. Report `no` only when that snapshot can be
+  proven, `?` when safe inspection is unavailable or fails, and `-` for
+  non-Git or unmanaged sandboxes.
 
 ### OUT
 
@@ -44,6 +60,11 @@ synchronization, removal ordering, and diagnostics for the interrupted client.
   trusted LibreSBX lease exists for those executions.
 - General serialization of non-removal lifecycle commands or a new recovery
   framework.
+- Starting a stopped sandbox merely to calculate `DIRTY`, polling inventory,
+  provider-native workload discovery, or claiming that inventory is an atomic
+  snapshot while workloads continue changing guest state.
+- Reproducing Microsandbox output byte-for-byte; LibreSBX preserves its aligned
+  layout and ANSI visual language while owning the additional columns.
 
 ## Decisions
 
@@ -58,6 +79,11 @@ synchronization, removal ordering, and diagnostics for the interrupted client.
 | 7 | Existing workload/cleanup precedence remains authoritative for the client: after a nonzero or interrupted provider result, a sync failure is secondary and safe state is preserved; after a successful provider result, a sync failure is primary. The forced remover waits for the client to release its workload lease and independently performs the authoritative final sync before deletion. | Informational removal detection must not change exit/signal precedence or weaken the rule that deletion requires a successful remover-owned final Git synchronization. |
 | 8 | Acquire a managed session's workload lease inside `MicrosandboxSession`, after final create/reuse selection identifies the actual sandbox. Release it before retrying fallback selection, and let `session.close()` release the final selected lease only after the client's sync and autostop attempt finishes. | Unused fallback candidate names never appear active, while the actual sandbox stays protected until all client-owned sandbox-touching cleanup is finished, including when removal is pending. |
 | 9 | Keep `--force` as both the multiple-match approval and active-workload cancellation approval. | It is the existing destructive opt-in and matches the user's requested emergency-cleanup UX without adding another flag. Documentation must describe both effects. |
+| 10 | Derive `SESSIONS` by counting shared `FLOCK READ` holders for the validated workload-lock inode in Linux `/proc/locks`; return `?` if the kernel inventory cannot be read or validated. | The existing shared lock already represents exactly one active LibreSBX workload per open descriptor. The kernel inventory is an off-the-shelf Linux primitive and avoids a PID registry, session files, heartbeats, or stale-record recovery. |
+| 11 | Store one small atomically replaced `sync-state.json` beside an isolated generation, containing a versioned digest of the guest branch-head set observed immediately before the last successful host synchronization. | On-demand comparison needs a last-known successfully returned branch snapshot. Existing immutable `manifest.json` must not become mutable, and reconstructing pruned/equivalent remote refs cannot distinguish every successfully returned guest branch. This is the minimum new artifact required by the requested `DIRTY` meaning. |
+| 12 | For a running isolated sandbox, compute `DIRTY` from a bounded, read-only guest probe: current branch-head digest versus `sync-state.json`, plus porcelain worktree status including untracked files. For a stopped isolated sandbox return `?`; for live Git inspect the trusted host worktree directly; for non-Git/unmanaged return `-`. | Listing must not start or mutate stopped runtimes. Guest output is untrusted and therefore bounded and structurally validated; host-controlled live worktrees remain trusted operational input. |
+| 13 | Render tables in LibreSBX with the provider's current visual language: cyan bold header, green bold running state, dim stopped state, aligned columns, and deterministic ellipsis truncation. Default columns are `NAME STATUS SESSIONS DIRTY`; verbose adds `IMAGE`. | Session and data-return risk are more actionable than image identity. Owning the renderer avoids brittle parsing/insertion into provider-formatted text while preserving the familiar look and an 80-column bound. |
+| 14 | `--json` returns selected provider records enriched with `sessions` (nonnegative integer or `null`) and `dirty` (`"yes"`, `"no"`, `"unknown"`, or `"not-applicable"`); `--quiet` remains names only; `--verbose` is table-only and conflicts with JSON/quiet. | Machine output must distinguish unknown from not-applicable without ANSI/truncation, while redundant flag combinations should fail locally instead of having invisible effects. |
 
 ## Simplicity Case
 
@@ -71,13 +97,18 @@ synchronization, removal ordering, and diagnostics for the interrupted client.
 - **Added machinery:** One lock-directory property, a small `flock` helper for
   the two lock roles, and narrowly scoped lifecycle callbacks. Both lock roles
   are necessary: a workload lease alone cannot prevent new shared holders from
-  entering between a removal probe and exclusive acquisition.
+  entering between a removal probe and exclusive acquisition. Inventory adds
+  a read-only `/proc/locks` counter, one bounded guest-state probe, a compact
+  atomic branch-snapshot digest, and one table renderer; each directly supports
+  the requested session/dirty fields and no smaller existing provider field
+  exposes either value.
 - **Deferred until measured:** Lease owner metadata, timeouts, UI inspection,
   provider-native workload discovery, and stale-process recovery beyond
   kernel-managed descriptor release. Adopt only if a concrete operational case
   cannot be diagnosed or recovered with the provider CLI.
 - **Complexity removed:** No PID files, signals sent to host clients, daemon,
-  polling, guest protocol, new state schema, migration, or compatibility path.
+  polling, guest protocol, mutable manifest, migration, compatibility path,
+  provider-table parser, terminal UI framework, or unbounded guest output.
 
 ## Dependencies
 
@@ -119,6 +150,20 @@ synchronization, removal ordering, and diagnostics for the interrupted client.
 - [ ] Public help and documentation describe both meanings of `--force`, the
   active-client interruption, and possible loss of uncommitted changes.
 - [ ] `[project].version` advances from `0.8.3` to `0.9.0`.
+- [ ] Default `sbx ls` renders `NAME STATUS SESSIONS DIRTY` with the familiar
+  ANSI styles and aligned columns in at most 80 visible columns; verbose adds
+  `IMAGE` without exceeding 80 visible columns.
+- [ ] `SESSIONS` reports all simultaneous LibreSBX workload holders on the same
+  sandbox and changes as each holder releases; unreadable or inconsistent
+  kernel lock inventory renders `?`/JSON `null`.
+- [ ] Running isolated Git sandboxes report dirty when bounded guest inspection
+  finds worktree changes or a branch-head digest different from the last
+  successful sync; clean is reported only when both checks prove clean.
+- [ ] Stopped isolated Git sandboxes report unknown without being started;
+  live-Git sandboxes use the trusted host worktree, and non-Git/unmanaged
+  sandboxes report not applicable.
+- [ ] Quiet output remains names only. JSON retains provider fields and adds
+  typed `sessions` and `dirty`; verbose conflicts with quiet and JSON locally.
 
 ## Execution Strategy
 
@@ -126,7 +171,13 @@ synchronization, removal ordering, and diagnostics for the interrupted client.
 
 | Group | Agent | Complexity | Model | Description |
 |-------|-------|------------|-------|-------------|
-| 1 | engineer | 5 — lifecycle routing (+2), stateful locking (+2), cross-layer behavior (+1 prior lifecycle rework) | `engineer-complex` / high | Implement leases, forced-removal ordering, tests, docs, and version bump as one coupled lifecycle contract. |
+| 1 | engineer | 5 — lifecycle routing (+2), stateful locking (+2), cross-layer behavior (+1 prior lifecycle rework) | `engineer-complex` / high | Implement workload leases and forced-removal ordering with focused tests. |
+
+### Wave 2 (after Wave 1)
+
+| Group | Agent | Complexity | Model | Description |
+|-------|-------|------------|-------|-------------|
+| 2 | engineer | 7 — stateful sync snapshot (+2), lifecycle/session integration (+2), untrusted bounded guest inspection (+2), public CLI/docs/release (+1) | `engineer-complex` / high plus `final-gate` | Add session/dirty inventory, colored bounded table and verbose/JSON grammar, docs, and the version bump. |
 
 Complexity scoring rubric: score each group independently and record the total plus a short rationale in **Complexity**. Add:
 
@@ -162,8 +213,7 @@ workloads while preserving explicit forced cleanup and final Git return.
    inspect and stop every busy `Running` target before blocking, then acquire
    all workload exclusives in sorted order and continue through the existing
    sync/removal transaction.
-4. Add deterministic unit/contract coverage, update help/README/manual, and
-   bump the package version to `0.9.0`.
+4. Add deterministic unit/contract coverage for the lifecycle contract.
 
 **Acceptance Criteria:**
 - [ ] Lock safety, shared compatibility, exclusive contention, crash-safe
@@ -194,17 +244,69 @@ workloads while preserving explicit forced cleanup and final Git return.
   before retry and the unused fallback name is never leased.
 - [ ] Existing removal failure recovery and workload exit precedence remain
   intact.
-- [ ] Focused and complete deterministic suites pass.
+- [ ] Focused lifecycle suites pass.
 
 **Validation:**
 ```bash
 env PATH=/usr/bin:/bin PYTHONPATH="$PWD/src" python3 -m pytest \
   tests/unit/test_git_return.py tests/unit/test_microsandbox_backend.py \
-  tests/test_cli_contract.py tests/unit/test_sbx_compat.py tests/test_docs.py -q -ra
-env PATH=/usr/bin:/bin PYTHONPATH="$PWD/src" python3 -m pytest tests/ -q -ra
+  tests/test_cli_contract.py -q -ra
 ```
 
 **depends-on:** none
+
+---
+
+### Group 2: Expose sessions and dirty state in inventory
+
+**Goal:** Replace lower-value image-first inventory with a bounded, familiar
+colored table that surfaces active workload count and unsynchronized Git state.
+
+**Deliverables:**
+1. Count shared workload-lock holders through validated Linux `/proc/locks`
+   entries without storing process or session records.
+2. Create and atomically update the isolated generation's versioned
+   `sync-state.json` branch-head digest only after successful synchronization;
+   add bounded read-only running-guest inspection for branch heads and
+   staged/unstaged/untracked worktree changes.
+3. Enrich selected inventory records and render the default
+   `NAME STATUS SESSIONS DIRTY` and verbose
+   `NAME STATUS SESSIONS DIRTY IMAGE` tables with existing ANSI styling,
+   deterministic truncation, and an 80-visible-column ceiling.
+4. Add `-v/--verbose` grammar and conflicts, typed JSON enrichment, focused
+   unit/contract/docs coverage, README/manual/help updates, and bump
+   `[project].version` to `0.9.0`.
+
+**Acceptance Criteria:**
+- [ ] `/proc/locks` tests count two or more independent shared holders on one
+  sandbox, decrement per release, ignore unrelated/malformed entries, and
+  return unknown when the inventory is unavailable.
+- [ ] Sync-state tests cover creation, atomic update after success only,
+  rejection of unsafe/malformed state, and no compatibility/migration path.
+- [ ] Dirty tests cover worktree staged/unstaged/untracked changes, branch
+  digest drift, clean running isolated state, stopped unknown without start,
+  live Git host status, non-Git/unmanaged not-applicable, and bounded/malformed
+  guest output returning unknown.
+- [ ] Default and verbose table snapshots preserve cyan bold headers, green
+  running and dim stopped styles, selector filtering, deterministic ellipsis,
+  field priority, and at most 80 visible columns for long names/images.
+- [ ] Parser and contract tests cover verbose aliases/conflicts, quiet
+  names-only output, and typed JSON enrichment without ANSI/truncation.
+- [ ] Help, README, manual, version metadata, docs assertions, and installed
+  entry behavior agree.
+- [ ] Focused and complete deterministic suites pass, followed by the
+  independent final gate required by complexity score 7.
+
+**Validation:**
+```bash
+env PATH=/usr/bin:/bin PYTHONPATH="$PWD/src" python3 -m pytest \
+  tests/unit/test_git_return.py tests/unit/test_microsandbox_backend.py \
+  tests/test_cli_contract.py tests/unit/test_sbx_compat.py tests/test_docs.py \
+  tests/test_packaging.py -q -ra
+env PATH=/usr/bin:/bin PYTHONPATH="$PWD/src" python3 -m pytest tests/ -q -ra
+```
+
+**depends-on:** active-workload-removal
 
 ---
 
@@ -223,6 +325,11 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 - [ ] Whether removal refuses, succeeds, or fails after stopping a target, each
   active client attempts its own cleanup before releasing its lease, and the
   remover never deletes without a successful independent final sync.
+- [ ] Default and verbose inventories remain readable and colored in an
+  80-column terminal while prioritizing session count and dirty state over
+  image identity.
+- [ ] Inventory never starts a stopped sandbox, never trusts unbounded guest
+  output, and labels unknown/not-applicable states honestly.
 
 ---
 
@@ -239,6 +346,11 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 | A nonzero workload overlaps an unforced removal probe. | Medium | The diagnostic states only the observable fact that the workload ended while removal was pending. The client continues cleanup, so refusal leaves no cleanup-owner gap. |
 | A pending forced removal aborts before acquiring every workload lease. | High | Admission contention never authorizes delegation. Every client attempts sync/autostop and retains its shared lease through cleanup; deletion remains conditioned on a later successful remover-owned final sync. |
 | Forced removal loses uncommitted guest edits. | Medium | State this unavoidable destructive boundary in help and documentation; retain final committed-ref synchronization. |
+| `/proc/locks` format or access is unavailable. | Medium | Validate only Linux `FLOCK ADVISORY READ` records for the exact workload-lock inode and render unknown instead of guessing; removal correctness still uses `flock` directly. |
+| Guest state changes during inventory. | Medium | Document `ls` as a point-in-time best-effort observation; never use `DIRTY` as a removal authorization check. |
+| Guest status or ref output is adversarial or enormous. | High | Use fixed argv, bounded capture/time/resource limits, strict ref/OID parsing, and return unknown on any failure. |
+| Sync snapshot is advanced before host refs are safely returned. | High | Observe the digest before sync but persist it only after the existing atomic host synchronization succeeds; conservative races may report dirty but cannot report unsynchronized work as clean. |
+| Custom rendering loses the familiar native look or exceeds terminal width. | Medium | Lock ANSI and visible-width snapshots for default/verbose, long fields, TTY/no-color, and selector cases; allocate width to prioritized fields before truncating name/image. |
 
 ---
 
@@ -296,6 +408,21 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
 - **Verdict basis:** no CRITICAL or HIGH gaps; the proportional two-lock design
   adds no cleanup-handoff state, daemon, owner registry, or recovery protocol.
 
+### 2026-07-26 — User-approved inventory scope expansion
+
+- **Prior approval invalidated:** Before production implementation began, the
+  user added `SESSIONS`, Git `DIRTY`, 80-column priority, verbose overflow, and
+  preservation of the existing colored/aligned look to the requested contract.
+- **Execution disposition:** The clean, unimplemented Group 1 lane was removed.
+  The wish returned to DRAFT and now requires a fresh whole-plan review before
+  lifecycle implementation resumes.
+- **Discovery evidence:** Linux `/proc/locks` exposes one validated
+  `FLOCK ADVISORY READ` record for each independent shared workload holder on
+  the same inode, allowing count reuse without a session registry. Exact dirty
+  comparison requires a minimal last-successful-sync branch digest because the
+  existing synchronization intentionally prunes host-equivalent and
+  merged-into-main remote refs.
+
 ---
 
 ## Files to Create/Modify
@@ -314,4 +441,5 @@ tests/unit/test_microsandbox_backend.py
 tests/test_cli_contract.py
 tests/unit/test_sbx_compat.py
 tests/test_docs.py
+tests/test_packaging.py
 ```
