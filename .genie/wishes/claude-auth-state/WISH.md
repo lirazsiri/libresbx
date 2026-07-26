@@ -345,6 +345,25 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   sibling cleanup ownership, malformed input handling, and injected filesystem
   failures in proportion to the approved Group 1 criteria.
 
+### Group 1 execution re-review — 2026-07-26T13:24:00+08:00
+
+- **Target:** `d3dba644d2ac7e4b8978a44900709f274f50cf75`
+- **Verdict:** SHIP
+- **Primary review:** No CRITICAL, HIGH, MEDIUM, or LOW gaps. All original
+  Group 1 criteria and the prior version, exclusion, dry-run, allowlist,
+  atomicity, ownership, malformed-input, and cleanup findings are closed.
+- **Security lens:** SHIP. The exact three-field boundary, built-in-only
+  selection, private atomic snapshot, sanitized staging/final cleanup failures,
+  and unchanged writable OAuth credential boundary were verified.
+- **QA lens:** SHIP. The strengthened tests behaviorally own custom-template
+  and arbitrary-command exclusions, nested filtering, whole-argv source
+  absence, recursive dry-run immutability, fresh-parent permissions, atomic
+  publication, sibling preservation, malformed input, and filesystem faults.
+- **Reviewer evidence:** Fixer exact-target validation reported the required
+  selection as `260 passed in 2.37s`, packaging as `3 passed in 4.12s`, plus
+  passing compileall and diff-check. The orchestrator reruns the required
+  selection before completing the task.
+
 ---
 
 ## Files to Create/Modify
