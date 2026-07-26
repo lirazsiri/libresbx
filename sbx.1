@@ -185,22 +185,42 @@ table like
 .BR "msb list" ,
 with LibreSBX activity and Git evidence folded into
 .BR STATUS .
+.TP
 .B Running
-means no active workload. A numeric suffix is the active workload count, so
+The VM is running with no active LibreSBX workload.
+.TP
 .B Running 1
-means one connected workload. A trailing
-.B *
-means Git changes are proven, so
+One LibreSBX workload is connected.
+.TP
+.B Running*
+The VM is running and Git changes are proven.
+.TP
 .B Running 1*
-means one workload and a dirty workspace. Unknown dirtiness does not alter the
-human status; listing never starts a stopped sandbox merely to inspect it.
-During forced removal, a stopped sandbox may briefly retain a numeric suffix
-while the corresponding workload clients finish cleanup. An unknown active
-workload count is rendered as a space followed by
-.BR ? .
+One workload is connected and Git changes are proven.
+.TP
+.B Running ?
+The active workload count could not be determined.
+.TP
+.B Stopped
+The VM is stopped. Unknown dirtiness is intentionally not shown.
+.TP
+.B Stopped 1
+The VM was stopped while one workload client finishes cleanup.
 .PP
-The table stays within 80 printable ASCII columns, sanitizing provider text
-before layout. On a terminal the header is cyan and bold,
+A number after the provider status is the active workload count. A trailing
+.B *
+means Git changes are proven. No
+.B *
+does not prove that a workspace is clean: unknown dirtiness does not alter the
+human status, and listing never starts a stopped sandbox merely to inspect it.
+During forced removal, a stopped sandbox may briefly retain a numeric suffix
+while workload clients finish cleanup. An unknown active workload count is
+rendered as a space followed by
+.BR ? .
+Other provider statuses are preserved and use the same suffixes.
+.PP
+The table preserves full provider values while sanitizing control and non-ASCII
+characters. On a terminal the header is cyan and bold,
 .B Running
 statuses are green and bold, and
 .B Stopped

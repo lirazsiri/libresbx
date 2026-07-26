@@ -548,19 +548,29 @@ unstaged, or untracked changes in an isolated Git worktree unless `--force`
 explicitly permits discarding them.
 
 The default list is an aligned `NAME IMAGE STATUS CREATED` table like `msb
-list`, with
-LibreSBX activity and Git evidence folded into `STATUS`. `Running` means no
-active workload; a numeric suffix is the active workload count, so `Running 1`
-means one connected workload. A trailing `*` means Git changes are proven, so
-`Running 1*` means one workload and a dirty workspace. Unknown dirtiness does
-not alter the human status; listing never starts a stopped sandbox merely to
-inspect it. During forced removal, a stopped sandbox may briefly retain a
-numeric suffix while the corresponding workload clients finish cleanup. An
-unknown active workload count is rendered as a space followed by `?`.
+list`, with LibreSBX activity and Git evidence folded into `STATUS`:
 
-The table stays within 80 printable ASCII columns, sanitizing provider text
-before layout. On a terminal, the header is cyan and bold, `Running` statuses
-are green and bold, and `Stopped` statuses are dim; redirected output and
+| Example | Meaning |
+| --- | --- |
+| `Running` | The VM is running with no active LibreSBX workload. |
+| `Running 1` | One LibreSBX workload is connected. |
+| `Running*` | The VM is running and Git changes are proven. |
+| `Running 1*` | One workload is connected and Git changes are proven. |
+| `Running ?` | The active workload count could not be determined. |
+| `Stopped` | The VM is stopped. Unknown dirtiness is intentionally not shown. |
+| `Stopped 1` | The VM was stopped while one workload client finishes cleanup. |
+
+A number after the provider status is the active workload count. A trailing
+`*` means Git changes are proven. No `*` does not prove that a workspace is
+clean: unknown dirtiness does not alter the human status, and listing never
+starts a stopped sandbox merely to inspect it. During forced removal, a stopped
+sandbox may briefly retain a numeric suffix while workload clients finish
+cleanup. An unknown active workload count is rendered as a space followed by
+`?`. Other provider statuses are preserved and use the same suffixes.
+
+The table preserves full provider values while sanitizing control and non-ASCII
+characters. On a terminal, the header is cyan and bold, `Running` statuses are
+green and bold, and `Stopped` statuses are dim; redirected output and
 `NO_COLOR` are plain. `--json` preserves full provider fields and adds a
 nonnegative integer or `null` `sessions` value plus a `dirty` value from `yes`,
 `no`, `unknown`, or `n/a`. `-q` or `--quiet` prints sanitized names only. JSON
