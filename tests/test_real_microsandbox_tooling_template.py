@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -350,13 +351,36 @@ def test_tooling_template_dry_run_preserves_named_codex_agent_contract(tmp_path)
     (home / ".local" / "bin" / "msb").chmod(0o755)
     auth = home / ".codex" / "auth.json"
     auth.parent.mkdir(parents=True)
-    auth.write_text("fixture-token\n")
+    account_id = "synthetic-account"
+    id_payload = base64.urlsafe_b64encode(
+        json.dumps(
+            {
+                "https://api.openai.com/auth": {
+                    "chatgpt_account_id": account_id,
+                }
+            }
+        ).encode()
+    ).rstrip(b"=").decode()
+    auth.write_text(
+        json.dumps(
+            {
+                "auth_mode": "chatgpt",
+                "tokens": {
+                    "id_token": f"header.{id_payload}.synthetic-id",
+                    "access_token": "synthetic-access",
+                    "refresh_token": "synthetic-refresh",
+                    "account_id": account_id,
+                },
+            }
+        )
+    )
     (gtr_source / "install.sh").write_text("fixture\n")
     proof_script.write_text("fixture\n")
     template = template_dir / "codex"
     _write_template(template, gtr_source=gtr_source, proof_script=proof_script)
 
     environment = _credential_stripped_environment(os.environ.copy())
+    environment.pop("CODEX_HOME", None)
     environment.update(
         {
             "HOME": str(home),
@@ -372,9 +396,13 @@ def test_tooling_template_dry_run_preserves_named_codex_agent_contract(tmp_path)
     )
 
     _require_success(preview, "named Codex tooling template dry-run")
+    rendered = preview.stdout + preview.stderr
     assert "docker/sandbox-templates:codex" in preview.stdout
-    assert f"{auth}:/home/agent/.codex/auth.json" in preview.stdout
-    assert "fixture-token" not in preview.stdout
+    assert str(auth) not in rendered
+    assert "$MSB_CODEX_OAUTH_ACCESS_TOKEN" in preview.stdout
+    assert "CODEX_OAUTH_ACCESS_TOKEN@chatgpt.com" in preview.stdout
+    for credential in ("synthetic-access", "synthetic-refresh", "synthetic-id"):
+        assert credential not in rendered
     execute_line = preview.stdout.split("# execute\n", 1)[1].splitlines()[0]
     execute_arguments = shlex.split(execute_line)
     guest_argv = execute_arguments[execute_arguments.index("--") + 1 :]
