@@ -49,7 +49,7 @@ deferred.
   current mapping, including a new connection opened by an existing process,
   while connections already open at rotation keep their prior snapshot.
 - Add deterministic tests, opt-in real boundary coverage, documentation,
-  packaging coverage, and the `0.11.0` feature version bump.
+  packaging coverage, and the `0.12.0` feature version bump.
 
 ### OUT
 
@@ -153,7 +153,7 @@ deferred.
   enforced while header/path restrictions and complete active-guest
   non-exportability are deferred, including the possibility of reflected-token
   exfiltration.
-- [ ] Package metadata advances to `0.11.0`; focused tests, complete tests,
+- [ ] Package metadata advances to `0.12.0`; focused tests, complete tests,
   documentation checks, and packaging checks pass.
 
 ## Execution Strategy
@@ -343,7 +343,7 @@ protection against a compromised guest.
    retry guidance.
 2. State prominently that field/header/path enforcement and complete
    active-guest non-exportability are deferred.
-3. Bump `pyproject.toml` to `0.11.0` and update packaging expectations.
+3. Bump `pyproject.toml` to `0.12.0` and update packaging expectations.
 4. Run the complete repository, documentation, and package-build gates.
 
 **Acceptance Criteria:**
@@ -401,6 +401,29 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
+### Current-main rebase validation — 2026-07-26
+
+- **Base:** local `main` at `4d57e91`; rebased feature target `330e9c2`
+  plus integration fix `a3c03a1`.
+- **Release:** current main was already `0.11.1`, so the required 0.x feature
+  bump is `0.12.0`; `pyproject.toml`, the man-page header, and packaging
+  assertions agree.
+- **Preserved current-main behavior:** workload leases, live Git sync, Claude
+  account snapshots, built-in memory copying, and the current help structure.
+  The obsolete Codex monitor, stop/restart, process-cancellation, and
+  resume-notice paths remain absent.
+- **Rebased accepted targets:** Group 1 `d8b2e7c`; Group 2 `0916f0e`;
+  Group 3 smoke `208e9c7`, production integration `85179e4`, and fixture
+  alignment `16ad643`; architecture/tooling fixes `eb5f1e0` and `f0e8b29`;
+  Group 4 `51b0539`, `fcbe368`, and `330e9c2`.
+- **Validation:** current-main focused integration `889 passed`; complete
+  normal suite `1167 passed, 13` intended opt-in skips in `38.70s`; opt-in
+  isolated synthetic real-MSB smoke `2 passed in 6.15s` with zero skips or
+  warnings.
+- **Safety:** synthetic sentinels and isolated child environments only. No live
+  OpenAI/Codex credential was read, refreshed, mutated, or sent, and no OpenAI
+  call ran.
+
 ### Group 4 execution evidence — 2026-07-26
 
 - **Group/task:** Documentation and release gates
@@ -412,7 +435,7 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   API-key authority `api.openai.com` from OAuth authority `chatgpt.com` and
   explicitly defers allowed-authority header/path/reflection containment and
   complete active-guest non-exportability.
-- **Release:** `pyproject.toml` is `0.11.0`; the man-page release header,
+- **Release:** `pyproject.toml` is `0.12.0`; the man-page release header,
   wheel metadata, installed distribution metadata, and both installed console
   entry points agree.
 - **Focused validation:** `PYTHONPATH="$PWD/src" pytest -q
