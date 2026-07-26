@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | DRAFT |
+| **Status** | APPROVED |
 | **Slug** | `live-host-git-sync` |
 | **Date** | 2026-07-26 |
 | **Author** | Codex + user |
@@ -454,6 +454,20 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   define one-attempt restoration and combined outcome precedence; make final
   review read-only; describe random guest names only as collision avoidance;
   and record why this shipped-path extension needs no separate brainstorm.
+
+### Plan rereview — 2026-07-26T05:50:07Z
+
+- **Verdict:** **SHIP**
+- **Target:** commit `28de6888628d3038573757a8080b69f5767b2eef`
+- **Artifact SHA-256:** `54085ecbf4c7d09882bbec7c5e9510f2a69e50b76ae3b6896345eca274d883e9`
+- **Evidence:** `git diff --check main...HEAD` and
+  `git diff --check HEAD^ HEAD` passed. The reviewer verified the direct-wish
+  rationale, outbound partial-prune and retry contract, zero-host-branch path,
+  full explicit-sync lifecycle lock boundary, reserved guest `host/*`
+  namespace, combined failure precedence, one-attempt restoration, read-only
+  review ownership, runnable `uv` validation commands, scope discipline, and
+  the `0.9.0` version policy.
+- **Severity-tagged gaps:** none.
 
 ---
 
