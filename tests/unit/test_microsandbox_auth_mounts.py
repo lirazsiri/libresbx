@@ -214,7 +214,12 @@ def test_builtin_claude_oauth_plan_filters_and_privately_copies_account_metadata
             "emailAddress": "person@example.test",
             "organizationUuid": "org-uuid",
             "organizationName": "Example Org",
-        }
+        },
+        "projects": {
+            str(tmp_path / "workspace"): {
+                "hasTrustDialogAccepted": True,
+            },
+        },
     }
     plan = _claude_plan(
         tmp_path,
@@ -229,7 +234,12 @@ def test_builtin_claude_oauth_plan_filters_and_privately_copies_account_metadata
                 },
             },
             "oauthToken": "top-level-secret",
-            "projects": {"private": True},
+            "projects": {
+                "/host/private": {
+                    "hasTrustDialogAccepted": False,
+                    "history": ["private"],
+                },
+            },
             "settings": {"apiKey": "top-level-api-key-secret"},
         },
     )

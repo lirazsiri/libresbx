@@ -236,11 +236,17 @@ class ClaudeAccountSnapshot:
     source: str = field(repr=False)
     destination: str
     fields: tuple[tuple[str, str], ...] = field(repr=False)
+    trusted_project: str = field(repr=False)
 
     def document(self) -> dict[str, object]:
         return {
             "hasCompletedOnboarding": True,
             "oauthAccount": dict(self.fields),
+            "projects": {
+                self.trusted_project: {
+                    "hasTrustDialogAccepted": True,
+                },
+            },
         }
 
 
@@ -507,6 +513,7 @@ class MicrosandboxPlan:
                     source=snapshot_source,
                     destination=f"{_BUILTIN_AGENT_HOME}/.claude.json",
                     fields=fields,
+                    trusted_project=workspace_cwd,
                 )
 
         template_projections = _template_projections(template)

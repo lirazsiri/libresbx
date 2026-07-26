@@ -836,13 +836,17 @@ class TestUsage:
         execute = rendered.split("# execute\n", 1)[1]
         assert guest_target not in execute
         injected = {
-            "codex": "--dangerously-bypass-approvals-and-sandbox",
-            "claude": "--dangerously-skip-permissions",
+            "codex": ["--dangerously-bypass-approvals-and-sandbox"],
+            "claude": [
+                "--dangerously-skip-permissions",
+                "--settings",
+                '{"skipDangerousModePermissionPrompt":true}',
+            ],
         }
         expected = (
             [agent, "", "two words", "--option-like"]
             if explicit_template
-            else [agent, injected[agent], "", "two words", "--option-like"]
+            else [agent, *injected[agent], "", "two words", "--option-like"]
         )
         assert shlex.split(execute)[-len(expected) :] == expected
 
