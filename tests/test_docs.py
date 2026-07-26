@@ -574,9 +574,11 @@ def test_codex_run_help_and_manual_cover_preflight_rotation_and_retry():
     manual_prose = " ".join(manual.split())
 
     for phrase in (
-        "Sign in on the host with 'codex login'",
+        "For OAuth-backed Codex, sign in on the host with 'codex login'",
+        "Before each OAuth-backed Codex invocation",
         "asks host codex app-server to refresh when needed",
-        "New sandboxes use 'msb create --secret'",
+        "In both OAuth and API-key modes",
+        "new sandboxes use 'msb create --secret'",
         "reused sandboxes use 'msb modify --secret'",
         "future connections",
         "existing connection keeps its prior snapshot",

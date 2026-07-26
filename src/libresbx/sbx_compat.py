@@ -144,8 +144,9 @@ An optional -- after AGENT is accepted and removed before the remaining
 arguments are forwarded unchanged.
 
 Codex credentials:
-  Sign in on the host with 'codex login'. Before each Codex invocation,
-  LibreSBX asks host codex app-server to refresh when needed. New sandboxes use
+  For OAuth-backed Codex, sign in on the host with 'codex login'. Before each
+  OAuth-backed Codex invocation, LibreSBX asks host codex app-server to refresh
+  when needed. In both OAuth and API-key modes, new sandboxes use
   'msb create --secret'; reused sandboxes use 'msb modify --secret'. Updates
   apply to future connections; an existing connection keeps its prior snapshot.
   After an expired-snapshot failure, start a new LibreSBX Codex invocation and retry.

@@ -144,16 +144,22 @@ class TestUsage:
 
     def test_run_help_explains_codex_credential_preflight(self, sandbox_bin):
         r = run_sandbox(["help", "run"])
+        prose = " ".join(r.stdout.split())
 
         assert r.returncode == 0
-        assert "Sign in on the host with 'codex login'" in r.stdout
-        assert "asks host codex app-server to refresh when needed" in r.stdout
-        assert "New sandboxes use" in r.stdout
-        assert "'msb create --secret'" in r.stdout
-        assert "reused sandboxes use 'msb modify --secret'" in r.stdout
-        assert "future connections" in r.stdout
-        assert "existing connection keeps its prior snapshot" in r.stdout
-        assert "new LibreSBX Codex invocation and retry" in r.stdout
+        assert (
+            "For OAuth-backed Codex, sign in on the host with 'codex login'"
+            in prose
+        )
+        assert "Before each OAuth-backed Codex invocation" in prose
+        assert "asks host codex app-server to refresh when needed" in prose
+        assert "In both OAuth and API-key modes" in prose
+        assert "new sandboxes use" in prose
+        assert "'msb create --secret'" in prose
+        assert "reused sandboxes use 'msb modify --secret'" in prose
+        assert "future connections" in prose
+        assert "existing connection keeps its prior snapshot" in prose
+        assert "new LibreSBX Codex invocation and retry" in prose
 
     def test_unknown_flag(self, sandbox_bin):
         r = run_sandbox(["--bogus"])
