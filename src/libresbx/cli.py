@@ -733,7 +733,12 @@ def _outcome_succeeded(outcome: CommandOutcome) -> bool:
 
 
 def _stale_snapshot_notice() -> str:
-    return "Isolated snapshot: unchanged; remove it and relaunch to refresh from host."
+    return (
+        "Isolated snapshot: run 'sbx sync <exact-name>' to exchange committed "
+        "branches without recycling; remove and relaunch only to refresh "
+        "uncommitted host files or other creation-snapshot content that sync "
+        "does not transfer."
+    )
 
 
 def _synchronize_isolated(isolated: _IsolatedLifecycle) -> DirectSyncResult:

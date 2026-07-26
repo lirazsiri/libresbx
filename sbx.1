@@ -1,4 +1,4 @@
-.TH LIBRESBX 1 "2026-07-26" "LibreSBX 0.10.0" "User Commands"
+.TH LIBRESBX 1 "2026-07-26" "LibreSBX 0.11.0" "User Commands"
 .SH NAME
 libresbx, sbx \- run coding agents and commands in isolated sandboxes
 .SH SYNOPSIS
@@ -57,6 +57,10 @@ Execute a command in a sandbox. Supports interactive input, a terminal,
 environment values, a working directory, and a user. See
 .BR "sbx help exec" .
 .TP
+.B sync
+Exchange committed branches in both directions with one managed isolated Git
+sandbox.
+.TP
 .B stop
 Stop one or more sandboxes.
 .TP
@@ -94,6 +98,7 @@ If the first word is not
 .BR run ,
 .BR ls ,
 .BR exec ,
+.BR sync ,
 .BR stop ,
 .BR rm ,
 .BR cp ,
@@ -151,6 +156,7 @@ sbx ls [\--json|\-q|\--quiet|\-v|\--verbose] [SELECTOR]
 sbx exec [\-i|\--interactive] [\-t|\--tty] [\-e ENV|\--env ENV]
          [\-w DIR|\--workdir DIR] [\-u USER|\--user USER]
          NAME [\--] COMMAND [ARG...]
+sbx sync SELECTOR
 sbx stop [SELECTOR]
 sbx rm [\-f|\--force] SELECTOR
 sbx cp LOCAL NAME:/absolute/path
@@ -225,6 +231,13 @@ or
 .BR \-q / \--quiet
 prints sanitized names only. JSON, quiet, and verbose modes are mutually
 exclusive.
+.PP
+For
+.BR sync ,
+the selector must resolve to exactly one sandbox. It may be an exact name, a
+unique name fragment, or the sandbox's existing launch directory. Use
+.B sbx ls /
+to discover an exact name when needed.
 .PP
 For
 .BR run ,
@@ -813,12 +826,54 @@ available for review. If synchronization fails, LibreSBX refuses to stop or
 remove the sandbox so work is not silently discarded. A failed runtime removal
 likewise retains the isolated state and returned refs.
 .PP
-The snapshot does not automatically receive later host changes. To refresh it:
+Automatic lifecycle return is one-way: it publishes guest branches after
+managed
+.B run
+and
+.BR exec ,
+and before managed
+.B stop
+and
+.BR rm .
+To explicitly exchange committed branches in both directions with an existing
+isolated sandbox, run:
 .PP
 .nf
-sbx rm SELECTOR
-# launch again from the host worktree
+sbx sync SELECTOR
 .fi
+.PP
+The outbound direction runs first and uses the same shipped filtering as
+automatic return: eligible guest branch tips are published into the sandbox's
+allocated host remote-tracking namespace. Run
+.B git branch \-r
+and use the exact concrete prefix printed by synchronization. The usual prefix
+is
+.BR sbx ;
+for example:
+.PP
+.nf
+git log sbx/main
+git merge sbx/main
+.fi
+.PP
+Substitute a printed collision-free prefix such as
+.B sbx-<hex>
+when one was allocated. The inbound direction then replaces the reserved
+guest
+.B host/*
+remote-tracking namespace with the host's local branch tips. Neither direction
+checks out, merges, or rebases anything, and neither changes an index, worktree,
+or local branch. In the guest, merge a host branch manually with
+.B git merge host/branch
+when wanted.
+.PP
+The directions are not globally atomic. If one fails, LibreSBX reports and
+retains the known partial results; a safe retry converges both owned namespaces.
+A running workload and sandbox remain running. A stopped sandbox is temporarily
+started and LibreSBX makes one attempt to restore it. If restoration cannot be
+confirmed, its runtime state is reported as uncertain and it may remain
+running. Synchronization exchanges committed branch tips only. It does not
+transfer tags or uncommitted files, index state, or worktree changes.
 .PP
 If LibreSBX cannot isolate a repository, it refuses to launch and explains why.
 Use

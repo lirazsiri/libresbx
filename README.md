@@ -139,8 +139,8 @@ reference.
 
 ## Command model
 
-LibreSBX has a small set of explicit commands: `run`, `ls`, `exec`, `stop`,
-`rm`, `cp`, `version`, `diagnose` (alias: `doctor`), and `help`.
+LibreSBX has a small set of explicit commands: `run`, `ls`, `exec`, `sync`,
+`stop`, `rm`, `cp`, `version`, `diagnose` (alias: `doctor`), and `help`.
 
 If the first word is not one of those commands, LibreSBX treats the whole line
 as a workload to run. These pairs are equivalent:
@@ -229,14 +229,37 @@ available for review. If synchronization fails, LibreSBX refuses to stop or
 remove the sandbox so the work is not silently discarded; a failed runtime
 removal likewise retains its isolated state and returned refs.
 
-The snapshot does not automatically pick up later host changes. To refresh it,
-let the managed lifecycle return any guest work, then remove the sandbox and
-relaunch:
+Automatic lifecycle return is one-way: it publishes guest branches after
+managed `run` and `exec`, and before managed `stop` and `rm`. To explicitly
+exchange committed branches in both directions with an existing isolated
+sandbox, use:
 
 ```bash
-sbx rm SELECTOR
-# launch again from the host worktree
+sbx sync SELECTOR
 ```
+
+`SELECTOR` may be an exact sandbox name, a unique name fragment, or its existing
+launch directory. Run `sbx ls /` to discover an exact name when needed.
+
+The outbound direction runs first and uses the same shipped filtering as
+automatic return: eligible guest branch tips are published into that sandbox's
+allocated host remote-tracking namespace. Run `git branch -r`, then use the
+exact concrete prefix printed by synchronization. The usual prefix is `sbx`;
+for example, review or merge `main` with `git log sbx/main` or
+`git merge sbx/main`. Substitute a printed collision-free prefix such as
+`sbx-<hex>` when one was allocated. The inbound direction then
+replaces the reserved guest `host/*` remote-tracking namespace with the host's
+local branch tips. Neither direction checks out, merges, or rebases anything,
+and neither changes an index, worktree, or local branch. In the guest, merge a
+host branch manually with `git merge host/branch`.
+
+The two directions are not globally atomic. If one fails, LibreSBX reports and
+retains the known partial results; a safe retry converges both owned
+namespaces. A running workload and sandbox remain running. A stopped sandbox is
+temporarily started and LibreSBX makes one attempt to restore it; if restoration
+cannot be confirmed, its runtime state is reported as uncertain and it may
+remain running. Synchronization exchanges committed branch tips only: it does
+not transfer tags or uncommitted files, index state, or worktree changes.
 
 If LibreSBX cannot isolate a repository, it refuses to launch and explains why.
 Use `--disable-git-isolation` only when you accept direct host writes: it live-mounts
@@ -522,6 +545,7 @@ requiring Docker:
 | `sbx run ...` | Run a named template or arbitrary command |
 | `sbx ls [OPTIONS] [SELECTOR]` | List sandboxes for the current directory by default |
 | `sbx exec ...` | Execute a command in a sandbox |
+| `sbx sync SELECTOR` | Exchange committed branches with one isolated Git sandbox |
 | `sbx stop [SELECTOR]` | Stop sandboxes for the current directory by default |
 | `sbx rm [--force] SELECTOR` | Remove selected sandboxes |
 | `sbx cp ...` | Copy between the host and a sandbox |
@@ -537,6 +561,7 @@ sbx ls --json
 sbx ls --verbose               # Add the lower-priority IMAGE column
 sbx ls /                       # List sandboxes from every directory
 sbx exec -it -e TERM -w /workspace devbox -- bash
+sbx sync devbox
 sbx stop devbox
 sbx rm --force devbox
 sbx cp ./report.txt devbox:/workspace/report.txt

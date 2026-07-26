@@ -195,11 +195,13 @@ Short flags -it and -ti may be combined.
     "sync": """Usage: sbx sync SELECTOR
 
 Exchange committed branches for one managed isolated Git sandbox selected by
-exact name, unique name fragment, or launch directory. Guest branches publish
-first to the sandbox-owned host sbx*/* namespace; host branches then replace
-guest host/*. Neither phase checks out or merges branches. Manually
-review or merge the printed sbx*/<branch> on the host, or merge
-host/<branch> in the guest, when wanted.
+exact name, unique name fragment, or existing launch directory. Guest branches
+publish first to the sandbox-owned host remote-tracking namespace; host
+branches then replace guest host/*. Neither phase checks out or merges
+branches. Run git branch -r and use the exact concrete prefix printed by
+synchronization; for example, use git log sbx/main or git merge sbx/main.
+Substitute a printed collision-free prefix such as sbx-<hex> when allocated.
+Merge host/<branch> in the guest when wanted.
 
 The phases are not atomic. A partial result is retained, and retrying is safe
 and converges both owned namespaces. A stopped sandbox is temporarily started;
@@ -216,7 +218,8 @@ sandbox name fragment; use / to select all sandboxes.
     "rm": """Usage: sbx rm [OPTIONS] SELECTOR
 
 Synchronize managed isolated Git branches, then remove sandboxes selected by
-name or launch directory. Returned host remote-tracking refs remain available.
+name or existing launch directory. Returned host remote-tracking refs remain
+available.
 Removal refuses an active LibreSBX workload. An ambiguous selector requires
 --force; force also stops active workloads and waits for their final cleanup.
 

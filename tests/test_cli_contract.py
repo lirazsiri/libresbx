@@ -372,7 +372,11 @@ def test_explicit_sync_help_routes_through_real_main(capsys, argv):
         "committed branches",
         "publish first",
         "Neither phase checks out or merges",
-        "printed sbx*/<branch> on the host",
+        "existing launch directory",
+        "git branch -r",
+        "git log sbx/main",
+        "git merge sbx/main",
+        "sbx-<hex>",
         "host/<branch> in the guest",
         "not atomic",
         "retrying is safe",
@@ -2660,10 +2664,10 @@ def test_post_exec_sync_failure_obeys_workload_exit_precedence(
     error = capsys.readouterr().err
     assert "Git synchronization failed (host operation)." in error
     assert "sync broke" not in error
-    assert (
-        "Isolated snapshot: unchanged; remove it and relaunch to refresh from host."
-        in error
-    )
+    assert "sbx sync <exact-name>" in error
+    assert "exchange committed branches without recycling" in error
+    assert "uncommitted host files" in error
+    assert "creation-snapshot content that sync does not transfer" in error
     assert ("also failed after workload failure" in error) is (workload_status != 0)
 
 

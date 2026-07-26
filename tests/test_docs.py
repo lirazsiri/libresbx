@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from setuptools.config.pyprojecttoml import load_file
 
 from libresbx.cli import HELP_TEXT
 
@@ -36,6 +37,15 @@ def test_builtin_host_agent_fast_path_and_fallback_are_documented():
         assert "template standalone" in document
         assert "without automatic host-agent" in document
 from libresbx.sbx_compat import help_text as compatibility_help_text
+
+
+def test_release_version_matches_the_manual_header():
+    root = Path(__file__).parents[1]
+    project_version = load_file(root / "pyproject.toml")["project"]["version"]
+    manual_header = (root / "sbx.1").read_text().splitlines()[0]
+
+    assert project_version == "0.11.0"
+    assert f'"LibreSBX {project_version}"' in manual_header
 
 
 def test_man_page_renders_user_configuration_template_format_and_examples():
@@ -150,6 +160,10 @@ def test_compatibility_contract_is_discoverable_without_bloating_top_level_help(
         assert phrase.casefold() in readme_prose.casefold(), phrase
 
     compact_help = " ".join(HELP_TEXT.split())
+    assert (
+        "  sync      Exchange committed branches with one isolated Git sandbox"
+        in HELP_TEXT
+    )
     for phrase in (
         "Commands:",
         "Saved run options",
@@ -338,10 +352,23 @@ def test_public_docs_explain_the_isolated_git_user_contract():
             "deleted guest branches",
             "Successful sandbox removal",
             "failed runtime removal",
-            "does not automatically",
+            "Automatic lifecycle return is one-way",
             "refuses to launch and explains why",
             "cannot be saved",
             "not a security boundary",
+        ):
+            assert phrase.casefold() in document.casefold(), phrase
+        assert "sbx*/branch" not in document
+
+    assert "sbx*/branch" not in compatibility_help_text("sync")
+
+    for document in (readme, manual):
+        for phrase in (
+            "git branch -r",
+            "git log sbx/main",
+            "git merge sbx/main",
+            "sbx-<hex>",
+            "existing launch directory",
         ):
             assert phrase.casefold() in document.casefold(), phrase
 
@@ -359,6 +386,19 @@ def test_public_docs_explain_the_isolated_git_user_contract():
 
     assert "--live-workspace" not in raw_readme
     assert "live\\-workspace" not in raw_manual
+    for document in (readme, manual):
+        for phrase in (
+            "sbx sync SELECTOR",
+            "outbound direction runs first",
+            "reserved guest",
+            "host/*",
+            "not globally atomic",
+            "safe retry converges",
+            "git merge host/branch",
+            "sbx ls /",
+            "does not transfer tags or uncommitted",
+        ):
+            assert phrase.casefold() in document.casefold(), phrase
     for hidden_detail in (
         "git-upload-pack",
         "disposable staging",
