@@ -330,12 +330,16 @@ def count_active_workloads(
     *,
     proc_locks_path: str = "/proc/locks",
     proc_locks_bytes: int = _PROC_LOCKS_BYTES,
+    proc_namespace_complete: Callable[[], bool | None] | None = None,
 ) -> int | None:
     """Count independently observable shared workload leases.
 
     ``None`` means the point-in-time kernel inventory could not be read
     completely or could not be interpreted unambiguously for this exact lock
-    file. The probe never creates state or acquires the workload lock.
+    file. Exact counts are supported when participating LibreSBX workload
+    processes share the proven PID namespace represented by the procfs mount;
+    other namespace arrangements are unknown. The final zero-only exclusive
+    probe is nonblocking and never creates state or disrupts a holder.
     """
 
     if not _SAFE_SANDBOX_NAME.fullmatch(sandbox_name):
@@ -365,12 +369,24 @@ def count_active_workloads(
     finally:
         os.close(descriptor)
 
+    if proc_namespace_complete is None:
+        if proc_locks_path != "/proc/locks":
+            return None
+        namespace_complete = _proc_locks_namespace_is_complete()
+    else:
+        try:
+            namespace_complete = proc_namespace_complete()
+        except (OSError, ValueError):
+            return None
+    if namespace_complete is not True:
+        return None
+
     try:
         with open(proc_locks_path, "rb", buffering=0) as stream:
-            document = stream.read(proc_locks_bytes + 1)
+            document = _read_bounded_stream(stream, proc_locks_bytes)
     except (OSError, ValueError):
         return None
-    if len(document) > proc_locks_bytes or (document and not document.endswith(b"\n")):
+    if document is None or (document and not document.endswith(b"\n")):
         return None
 
     count = 0
@@ -407,7 +423,116 @@ def count_active_workloads(
             and mode == b"READ"
         ):
             count += 1
+    if count == 0:
+        available = _workload_lock_is_exclusively_available(path, identity)
+        if available is not True:
+            return None
     return count
+
+
+def _read_bounded_stream(stream: BinaryIO, limit: int) -> bytes | None:
+    """Read through true EOF while retaining at most ``limit`` bytes."""
+
+    chunks: list[bytes] = []
+    size = 0
+    while True:
+        chunk = stream.read(min(64 * 1024, limit + 1 - size))
+        if not isinstance(chunk, bytes):
+            return None
+        if not chunk:
+            return b"".join(chunks)
+        chunks.append(chunk)
+        size += len(chunk)
+        if size > limit:
+            return None
+
+
+def _proc_status_namespace_pids(document: bytes) -> tuple[int, tuple[int, ...]] | None:
+    pid: int | None = None
+    namespace_pids: tuple[int, ...] | None = None
+    for line in document.splitlines():
+        if line.startswith(b"Pid:"):
+            if pid is not None:
+                return None
+            fields = line.split()
+            if len(fields) != 2 or not fields[1].isdigit():
+                return None
+            pid = int(fields[1])
+        elif line.startswith(b"NSpid:"):
+            if namespace_pids is not None:
+                return None
+            fields = line.split()
+            if len(fields) < 2 or any(not field.isdigit() for field in fields[1:]):
+                return None
+            namespace_pids = tuple(int(field) for field in fields[1:])
+    if pid is None or namespace_pids is None:
+        return None
+    return pid, namespace_pids
+
+
+def _proc_locks_namespace_is_complete(
+    proc_root: str = "/proc",
+    *,
+    current_pid: int | None = None,
+) -> bool | None:
+    """Prove procfs exposes the current process's root PID namespace.
+
+    Linux reports ``NSpid`` from the procfs mount's PID namespace through the
+    task's active namespace. A single self value equal to ``getpid()``, plus a
+    procfs PID 1 whose single namespace value is 1, establishes that both
+    identities are in the mounted root view. Read or parse ambiguity is
+    unknown; a well-formed mismatch is incomplete.
+    """
+
+    expected_pid = os.getpid() if current_pid is None else current_pid
+    records = []
+    for relative in ("self/status", "1/status"):
+        try:
+            with open(os.path.join(proc_root, relative), "rb", buffering=0) as stream:
+                document = _read_bounded_stream(stream, 64 * 1024)
+        except (OSError, ValueError):
+            return None
+        if document is None:
+            return None
+        record = _proc_status_namespace_pids(document)
+        if record is None:
+            return None
+        records.append(record)
+    self_record, init_record = records
+    return self_record == (expected_pid, (expected_pid,)) and init_record == (1, (1,))
+
+
+def _workload_lock_is_exclusively_available(
+    path: str,
+    identity: tuple[int, int, int],
+) -> bool | None:
+    flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        try:
+            info = os.fstat(descriptor)
+        except OSError:
+            return None
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
+            or info.st_nlink != 1
+            or (os.major(info.st_dev), os.minor(info.st_dev), info.st_ino)
+            != identity
+        ):
+            return None
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        except OSError:
+            return None
+        return True
+    finally:
+        os.close(descriptor)
 
 
 def _proc_lock_line_mentions_identity(

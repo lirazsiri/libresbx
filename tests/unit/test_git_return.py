@@ -1,6 +1,7 @@
 """Git workspace policy and private-state contracts."""
 
 import errno
+import io
 import json
 import os
 import select
@@ -14,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+import libresbx.git_return as git_return
 from libresbx.git_return import (
     GENERATION_LABEL,
     CWD_LABEL,
@@ -563,7 +565,10 @@ def test_workload_inventory_matches_full_device_and_inode_and_filters_modes(
 
         assert (
             count_active_workloads(
-                layout, "box", proc_locks_path=str(proc_locks)
+                layout,
+                "box",
+                proc_locks_path=str(proc_locks),
+                proc_namespace_complete=lambda: True,
             )
             == 2
         )
@@ -593,7 +598,10 @@ def test_workload_inventory_is_unknown_for_malformed_or_ambiguous_exact_record(
         proc_locks.write_text(document.format(identity=identity))
         assert (
             count_active_workloads(
-                layout, "box", proc_locks_path=str(proc_locks)
+                layout,
+                "box",
+                proc_locks_path=str(proc_locks),
+                proc_namespace_complete=lambda: True,
             )
             is None
         )
@@ -608,14 +616,20 @@ def test_workload_inventory_is_unknown_when_unavailable_or_incomplete(tmp_path):
     try:
         assert (
             count_active_workloads(
-                layout, "box", proc_locks_path=str(tmp_path / "missing")
+                layout,
+                "box",
+                proc_locks_path=str(tmp_path / "missing"),
+                proc_namespace_complete=lambda: True,
             )
             is None
         )
         proc_locks.write_bytes(b"1: FLOCK ADVISORY READ 10 00:01:999 0 EOF")
         assert (
             count_active_workloads(
-                layout, "box", proc_locks_path=str(proc_locks)
+                layout,
+                "box",
+                proc_locks_path=str(proc_locks),
+                proc_namespace_complete=lambda: True,
             )
             is None
         )
@@ -626,6 +640,142 @@ def test_workload_inventory_is_unknown_when_unavailable_or_incomplete(tmp_path):
                 "box",
                 proc_locks_path=str(proc_locks),
                 proc_locks_bytes=32,
+                proc_namespace_complete=lambda: True,
+            )
+            is None
+        )
+    finally:
+        lease.release()
+
+
+class _ShortReader(io.BytesIO):
+    def __init__(self, chunks):
+        super().__init__()
+        self._chunks = iter(chunks)
+
+    def read(self, size=-1):
+        try:
+            return next(self._chunks)
+        except StopIteration:
+            return b""
+
+
+def test_bounded_proc_reader_continues_after_arbitrary_short_chunks():
+    reader = _ShortReader(
+        (
+            b"\n",
+            b"1: FLOCK ADVISORY READ 10 00:01:999 ",
+            b"0 EOF\n",
+        )
+    )
+
+    assert git_return._read_bounded_stream(reader, 128) == (
+        b"\n1: FLOCK ADVISORY READ 10 00:01:999 0 EOF\n"
+    )
+
+
+def _write_proc_status(path, *, pid, namespace_pids):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(
+        b"Name:\ttest\n"
+        + f"Pid:\t{pid}\n".encode()
+        + b"NSpid:\t"
+        + b"\t".join(str(value).encode() for value in namespace_pids)
+        + b"\n"
+    )
+
+
+def test_proc_locks_namespace_check_proves_complete_root_view(tmp_path):
+    proc_root = tmp_path / "proc"
+    _write_proc_status(proc_root / "self/status", pid=42, namespace_pids=(42,))
+    _write_proc_status(proc_root / "1/status", pid=1, namespace_pids=(1,))
+
+    assert git_return._proc_locks_namespace_is_complete(
+        str(proc_root), current_pid=42
+    )
+
+
+def test_proc_locks_namespace_check_rejects_incomplete_view(tmp_path):
+    proc_root = tmp_path / "proc"
+    _write_proc_status(
+        proc_root / "self/status", pid=42, namespace_pids=(1042, 42)
+    )
+    _write_proc_status(proc_root / "1/status", pid=1, namespace_pids=(1,))
+
+    assert (
+        git_return._proc_locks_namespace_is_complete(
+            str(proc_root), current_pid=42
+        )
+        is False
+    )
+
+
+@pytest.mark.parametrize("failure", ("unreadable", "malformed"))
+def test_proc_locks_namespace_check_is_unknown_for_ambiguous_evidence(
+    tmp_path, failure
+):
+    proc_root = tmp_path / "proc"
+    if failure == "malformed":
+        _write_proc_status(proc_root / "self/status", pid=42, namespace_pids=(42,))
+        path = proc_root / "1/status"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"Pid:\t1\nNSpid:\tnot-a-pid\n")
+
+    assert (
+        git_return._proc_locks_namespace_is_complete(
+            str(proc_root), current_pid=42
+        )
+        is None
+    )
+
+
+def test_partial_workload_inventory_is_unknown_without_complete_namespace(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    lease = acquire_workload_lease(layout, "box")
+    omitted_lease = acquire_workload_lease(layout, "box")
+    proc_locks = tmp_path / "proc-locks"
+    try:
+        info = os.fstat(lease.descriptor)
+        identity = (
+            f"{os.major(info.st_dev):02x}:"
+            f"{os.minor(info.st_dev):02x}:{info.st_ino}"
+        )
+        proc_locks.write_text(
+            f"1: FLOCK ADVISORY READ 10 {identity} 0 EOF\n"
+        )
+
+        assert (
+            count_active_workloads(
+                layout, "box", proc_locks_path=str(proc_locks)
+            )
+            is None
+        )
+        assert (
+            count_active_workloads(
+                layout,
+                "box",
+                proc_locks_path=str(proc_locks),
+                proc_namespace_complete=lambda: False,
+            )
+            is None
+        )
+    finally:
+        omitted_lease.release()
+        lease.release()
+
+
+def test_workload_inventory_zero_cross_checks_real_held_lock(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    lease = acquire_workload_lease(layout, "box")
+    proc_locks = tmp_path / "proc-locks"
+    proc_locks.write_bytes(b"")
+    try:
+        assert (
+            count_active_workloads(
+                layout,
+                "box",
+                proc_locks_path=str(proc_locks),
+                proc_namespace_complete=lambda: True,
             )
             is None
         )
