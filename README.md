@@ -564,7 +564,18 @@ sandbox.
 Codex and Claude use separate persistent sandboxes. When an API key is not
 provided, LibreSBX may mount the agent's existing login file so subscription
 authentication continues to work. Code inside that agent sandbox can read and
-modify the mounted credential. Revoke it after a suspected compromise.
+modify the mounted credential, and those changes affect the host credential.
+Revoke it after a suspected compromise.
+
+For built-in Claude subscription authentication, LibreSBX separately reads the
+trusted host `~/.claude.json` and copies a filtered account-metadata snapshot
+into a fresh sandbox. The copy contains only
+`oauthAccount.emailAddress`, `oauthAccount.organizationUuid`, and
+`oauthAccount.organizationName`; it excludes tokens and all other Claude state.
+This copied metadata lets Claude report the existing login's identity on its
+first status check. It does not grant authentication: model access still comes
+from the guest-readable and guest-writable OAuth credential projection above.
+Guest changes to the metadata copy do not affect the host file.
 
 Managed removal keeps returned Git branches but discards sandbox state. It
 cannot undo writes already made through live mounts.

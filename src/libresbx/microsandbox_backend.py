@@ -501,16 +501,6 @@ class MicrosandboxPlan:
                     destination=f"{_BUILTIN_AGENT_HOME}/.claude.json",
                     fields=fields,
                 )
-                projections.append(
-                    MicrosandboxProjection(
-                        snapshot_source,
-                        claude_account_snapshot.destination,
-                        ProjectionMode.READ_ONLY,
-                        False,
-                    )
-                )
-                projections = list(_deduplicate_projections(projections))
-                _reject_projection_conflicts(projections)
 
         template_projections = _template_projections(template)
         mask_destinations = tuple(mask.destination for mask in masks)
@@ -744,6 +734,22 @@ class MicrosandboxPlan:
             and not projection.directory
             and projection.destination
             == _agent_credential_destination(self.agent, self.image)
+        )
+
+    def claude_account_copy_argv(
+        self, executable: str
+    ) -> tuple[str, ...] | None:
+        """Copy filtered account metadata into an already-created sandbox."""
+
+        snapshot = self.claude_account_snapshot
+        if snapshot is None:
+            return None
+        return (
+            executable,
+            "copy",
+            "--quiet",
+            snapshot.source,
+            f"{self.sandbox_name}:{snapshot.destination}",
         )
 
     def exec_argv(self, executable: str) -> tuple[str, ...]:
@@ -1966,6 +1972,8 @@ class MicrosandboxSession:
                     ),
                 )
                 created = True
+                if snapshot is not None:
+                    self._copy_claude_account_snapshot()
             finally:
                 if snapshot is not None:
                     _remove_claude_account_snapshot(snapshot)
@@ -2007,6 +2015,28 @@ class MicrosandboxSession:
                     f"{primary}\nCleanup also failed: {cleanup_error.message}"
                 ) from primary
             raise
+
+    def _copy_claude_account_snapshot(self) -> None:
+        """Install the private snapshot without exposing provider diagnostics."""
+
+        argv = self.plan.claude_account_copy_argv(self.executable)
+        assert argv is not None
+        try:
+            completed = self._run(
+                argv,
+                env=self._environment,
+                check=False,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+            )
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise _failure(
+                "Could not copy private Claude account snapshot into Microsandbox."
+            ) from error
+        if completed.returncode != 0:
+            raise _failure(
+                "Could not copy private Claude account snapshot into Microsandbox."
+            )
 
     def _prepare_isolated_workspace_ownership(self) -> None:
         """Make a copied private workspace writable by the image's default user."""
@@ -2642,6 +2672,20 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
     blocks.append(
         "# create-if-missing\n" + _dry_run_join(plan.create_argv(executable))
     )
+    snapshot = plan.claude_account_snapshot
+    if snapshot is not None:
+        blocks.append(
+            "# copy-account-metadata-after-create\n"
+            + _dry_run_join(
+                (
+                    executable,
+                    "copy",
+                    "--quiet",
+                    "<private-claude-account-snapshot>",
+                    f"{plan.sandbox_name}:{snapshot.destination}",
+                )
+            )
+        )
     parent_ownership = plan.workspace_parent_ownership_argv(executable)
     if parent_ownership is not None:
         blocks.append(

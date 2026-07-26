@@ -92,24 +92,27 @@ Claude's existing credential/authentication behavior rather than this snapshot.
 | 4 | Apply the snapshot only to built-in Claude subscription auth. | API-key mode does not need Claude account-profile metadata, and other agents/providers are outside the reported bug. |
 | 5 | Prove status parity before the first guest model request and keep one opt-in live request as an explicit release regression. | A model request populates guest-local profile state and can hide the status regression, while the follow-on request verifies that adding metadata did not break the user-reported authentication workflow. |
 | 6 | Keep credential-rotation repair out of this wish. | The reporter reproduced the defect after sandbox removal; stale persistent mounts have a different cause and correction. |
+| 7 | Copy the filtered snapshot into the running sandbox with `msb copy --quiet HOST_SNAPSHOT SANDBOX:/home/agent/.claude.json` after create and before the first workload. | Live validation showed Microsandbox 0.6.6 rejects create-time `--copy-file` when the image destination already exists, even when the plan also contains `--rm`. The supported `msb copy` command directly overwrites the guest path without a staging artifact, guest shell, utility, or user assumption. Copy failure removes the newly created sandbox and does not change the host boundary. |
 
 ## Simplicity Case
 
 - **Simplest complete design:** On built-in Claude OAuth planning, read the
   trusted host's top-level `oauthAccount`; require non-empty string
   `emailAddress`, `organizationUuid`, and `organizationName`; and describe one
-  private native `.claude.json` snapshot projection at the built-in image's
-  agent home. Real execution atomically materializes that snapshot under
-  existing LibreSBX state after invocation validation and before `msb create`;
-  the create path removes that host snapshot in `finally` after Microsandbox
-  consumes it. Dry-run computes and renders only sanitized intent and performs
-  no state creation or replacement. If any required profile value is
+  private native `.claude.json` snapshot projection. Real execution atomically
+  materializes that snapshot under existing LibreSBX state after invocation
+  validation and before `msb create`; after create, `msb copy` installs it at
+  the built-in agent home before the first workload. The create path removes
+  the host snapshot in `finally` after the copy attempt, and a failed guest
+  copy removes the newly created sandbox. Dry-run computes and renders only
+  sanitized intent and performs no state creation or replacement. If any
+  required profile value is
   unavailable, keep today's credential-only plan. Once a complete snapshot is
   selected, filesystem, permission, serialization, or cleanup failures abort
   with a sanitized operational error rather than silently changing behavior.
 - **Added machinery:** One small allowlist/filter, one atomic private JSON
-  materialization step, and one ordinary Microsandbox `--copy-file`
-  projection. Each exists because a fresh sandbox currently returns
+  materialization step, and one ordinary post-create Microsandbox `copy`
+  operation. Each exists because a fresh sandbox currently returns
   `loggedIn: true` with null identity fields until a model turn populates its
   local profile.
 - **Deferred until measured:** Reconcile account switches or credential-file
@@ -198,8 +201,8 @@ metadata required to report its authenticated host identity.
    invalid optional metadata.
 2. A sanitized projection descriptor during planning, followed only on real
    execution by atomic private materialization under the existing LibreSBX state
-   root after validation and before `msb create`, then a private-copy projection
-   to the effective built-in Claude agent home and `finally` cleanup of the
+   root after validation and before `msb create`, one post-create/pre-workload
+   `msb copy` to the effective built-in Claude agent home, and cleanup of the
    consumed host snapshot.
 3. Focused unit tests for projection selection, exact filtered content,
    permissions/atomic replacement, missing/incomplete metadata, API-key
@@ -209,14 +212,21 @@ metadata required to report its authenticated host identity.
 - [ ] A complete host fixture produces exactly
   `{"oauthAccount":{"emailAddress":...,"organizationUuid":...,"organizationName":...}}`
   with string values matching the fixture and no other keys.
-- [ ] The plan uses `--copy-file`, never `--mount-file`, for the metadata
-  snapshot and does not project the original host `.claude.json`.
+- [ ] The create plan uses neither `--copy-file` nor `--mount-file` for the
+  metadata snapshot and never projects the original host `.claude.json`;
+  one post-create
+  `msb copy --quiet HOST_SNAPSHOT SANDBOX:/home/agent/.claude.json` installs
+  the filtered snapshot at the native destination before the first workload.
 - [ ] The snapshot and its parent are private host-user state and are written
   atomically without credential values appearing in errors or dry-run output.
 - [ ] Dry-run may read and validate trusted host metadata to decide projection
   intent but creates, replaces, or chmods no snapshot or state path.
 - [ ] The create path removes only its test/invocation-owned host snapshot in
-  `finally`, on both successful and failed Microsandbox creation.
+  `finally`, after successful or failed Microsandbox creation and after
+  successful or failed post-create copy.
+- [ ] A failed post-create `msb copy` produces a sanitized operational error,
+  removes the newly created sandbox, always attempts host snapshot cleanup, and
+  never runs the requested workload.
 - [ ] Missing, invalid, or incomplete optional profile metadata yields the
   existing credential-only plan without copying arbitrary partial host state.
 - [ ] After complete metadata is accepted, snapshot materialization,
@@ -323,6 +333,23 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   Claude-only opt-in real gate; exact `--new` test-owned cleanup; sanitized
   diagnostics; explicit dependencies, validations, scope, and simplicity case.
 - **Gaps:** None.
+
+### Live-evidence plan correction — 2026-07-26T13:38:17+08:00
+
+- **Reviewed SHA-256:** `511d6267b72b25338f965eaba2e7c14dd80bc3441927930c69972d1e0b613cbf`
+- **Verdict:** SHIP after simplification.
+- **Evidence:** Microsandbox 0.6.6 rejected create-time copy to the image-existing
+  native path both directly and with `--rm`; both attempts created zero
+  runtimes and zero state. Installed help confirmed no create-time overwrite
+  flag and confirmed the supported host-to-guest `msb copy` command.
+- **Correction:** Replace the rejected create-time projection and the
+  superseded staged-guest-install proposal with one direct post-create
+  `msb copy --quiet HOST_SNAPSHOT SANDBOX:/home/agent/.claude.json` before the
+  first workload. Copy failure is sanitized, always attempts host snapshot
+  cleanup, and removes the newly created sandbox.
+- **Questioner:** The direct copy removes the guest staging artifact, shell,
+  utility, ownership, and user assumptions; no `overdesigned-plan` or
+  `ambiguous-spec` gap remains.
 
 ### Group 1 execution review — 2026-07-26T13:02:00+08:00
 

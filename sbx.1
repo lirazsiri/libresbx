@@ -744,6 +744,26 @@ and
 make private copies. Guest changes do not reach the source, but the copies are
 mutable and persist with the sandbox.
 .PP
+When no API key is provided, LibreSBX may project an agent's existing
+subscription login file. Code in that agent sandbox can read and modify the
+projected OAuth credential, and those changes affect the host credential.
+Revoke it after a suspected compromise.
+.PP
+For the built-in Claude subscription flow, LibreSBX separately reads the
+trusted host
+.I ~/.claude.json
+and copies a filtered account-metadata snapshot into a fresh sandbox. The copy
+contains only
+.BR oauthAccount.emailAddress ,
+.BR oauthAccount.organizationUuid ,
+and
+.BR oauthAccount.organizationName ;
+tokens and all other Claude state are excluded. This metadata lets Claude
+report the existing login's identity on its first status check. It does not
+grant authentication: model access still comes from the guest-readable and
+guest-writable OAuth credential projection. Guest changes to the metadata copy
+do not affect the host file.
+.PP
 Codex and Claude use separate persistent sandboxes. Removing a sandbox discards
 guest-private sessions and copies but cannot undo writes already made through
 live mounts.
