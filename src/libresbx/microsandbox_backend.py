@@ -3726,11 +3726,13 @@ def _require_supported_microsandbox(
         detail = (completed.stderr or completed.stdout or "unknown error").strip()
         raise _failure(f"Could not determine Microsandbox version: {detail}")
 
-    stdout = (completed.stdout or "").strip()
-    stderr = (completed.stderr or "").strip()
+    raw_stdout = completed.stdout or ""
+    raw_stderr = completed.stderr or ""
+    stdout = raw_stdout.strip()
+    stderr = raw_stderr.strip()
     if exact_version is not None:
         required = ".".join(str(part) for part in exact_version)
-        if stdout != f"Microsandbox CLI v{required}" or stderr:
+        if raw_stdout != f"msb {required}\n" or raw_stderr:
             raise _failure(
                 "Could not verify the exact Microsandbox version from canonical "
                 f"'msb --version' stdout: {stdout!r}; stderr: {stderr!r}. "

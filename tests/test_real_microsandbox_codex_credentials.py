@@ -31,15 +31,19 @@ import tempfile
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
 
+from libresbx.microsandbox_backend import (
+    MicrosandboxPlan,
+    _require_supported_microsandbox,
+)
+
 
 _OPT_IN = "LIBRESBX_REAL_MSB_CODEX_SYNTHETIC"
 _MSB_OVERRIDE = "LIBRESBX_TEST_MSB"
-_MSB_VERSION = "msb 0.6.6"
 _DISCOVERED_MSB = shutil.which("msb")
 _SECRET_NAME = "LIBRESBX_SYNTHETIC_SECRET"
 _PLACEHOLDER = f"$MSB_{_SECRET_NAME}"
@@ -391,16 +395,32 @@ def test_synthetic_real_msb_destination_boundary_and_live_rotation(
     root.mkdir()
     environment = _synthetic_environment(root, msb_home=short_synthetic_msb_home)
     msb = _real_msb()
-    version = _run([str(msb), "--version"], cwd=root, environment=environment)
-    _require_success(version, "exact MSB version preflight")
-    if version.stdout.strip() != _MSB_VERSION or version.stderr:
-        pytest.fail("synthetic smoke requires exact real MSB 0.6.6")
+    _require_supported_microsandbox(
+        str(msb),
+        environment=environment,
+        dependencies=None,
+        exact_version=(0, 6, 6),
+    )
     doctor = _run([str(msb), "doctor"], cwd=root, environment=environment)
     _require_success(doctor, "real MSB capability preflight")
 
     old_sentinel = f"lbx-synthetic-old-{uuid.uuid4().hex}"
     new_sentinel = f"lbx-synthetic-new-{uuid.uuid4().hex}"
     sandbox_name = f"lbx-codex-synth-{uuid.uuid4().hex[:16]}"
+    production_plan = MicrosandboxPlan.build(
+        cwd=str(root),
+        image=_IMAGE,
+        agent="codex",
+        cpus="1",
+        memory="1G",
+        host_environment={"OPENAI_API_KEY": old_sentinel},
+    )
+    plan = replace(
+        production_plan,
+        sandbox_name=sandbox_name,
+        secrets=((_SECRET_NAME, _ALLOWED_HOST),),
+        secret_environment=((_SECRET_NAME, old_sentinel),),
+    )
     certificate, private_key = _write_certificate(root, environment)
     capture = _Capture(certificate, private_key)
     persistent: subprocess.Popen[str] | None = None
@@ -414,17 +434,10 @@ def test_synthetic_real_msb_destination_boundary_and_live_rotation(
         ):
             pytest.fail("unique exact synthetic sandbox name already exists")
         cleanup_armed = True
+        production_create = plan.create_argv(str(msb))
         create = _run(
             [
-                str(msb),
-                "create",
-                _IMAGE,
-                "--name",
-                sandbox_name,
-                "--secret",
-                f"{_SECRET_NAME}@{_ALLOWED_HOST}",
-                "--on-secret-violation",
-                "block-and-terminate",
+                *production_create[:-1],
                 "--net-default-egress",
                 "deny",
                 "--net-rule",
@@ -434,9 +447,10 @@ def test_synthetic_real_msb_destination_boundary_and_live_rotation(
                 str(capture.port),
                 "--tls-upstream-ca-cert",
                 str(certificate),
+                production_create[-1],
             ],
             cwd=root,
-            environment=_with_sentinel(environment, old_sentinel),
+            environment=plan.secret_child_environment(environment),
             timeout=_CREATE_TIMEOUT,
         )
         _require_success(create, "synthetic sandbox creation")
@@ -484,16 +498,14 @@ def test_synthetic_real_msb_destination_boundary_and_live_rotation(
         if before.proof != old_sentinel:
             pytest.fail("intended authority did not receive the initial mapping")
 
+        rotated_plan = replace(
+            plan,
+            secret_environment=((_SECRET_NAME, new_sentinel),),
+        )
         modify = _run(
-            [
-                str(msb),
-                "modify",
-                sandbox_name,
-                "--secret",
-                f"{_SECRET_NAME}@{_ALLOWED_HOST}",
-            ],
+            list(rotated_plan.modify_secret_argv(str(msb), _SECRET_NAME)),
             cwd=root,
-            environment=_with_sentinel(environment, new_sentinel),
+            environment=rotated_plan.secret_child_environment(environment),
         )
         _require_success(modify, "live synthetic secret rotation")
         if persistent.poll() is not None:

@@ -4651,7 +4651,7 @@ class CredentialBoundaryRunner:
     def __init__(
         self,
         plan,
-        version_output="Microsandbox CLI v0.6.6",
+        version_output="msb 0.6.6\n",
         version_error="",
     ):
         self.plan = plan
@@ -4709,7 +4709,7 @@ class CredentialReuseRunner:
         operation = argv[1]
         if operation == "--version":
             return subprocess.CompletedProcess(
-                argv, 0, "Microsandbox CLI v0.6.6", ""
+                argv, 0, "msb 0.6.6\n", ""
             )
         if operation == "list":
             return subprocess.CompletedProcess(
@@ -5214,18 +5214,21 @@ def test_codex_preflight_has_no_monitor_or_process_control_seams(tmp_path):
 @pytest.mark.parametrize(
     ("version_output", "version_error"),
     (
-        ("Microsandbox CLI v0.6.5", ""),
-        ("Microsandbox CLI v0.6.7", ""),
-        ("Microsandbox CLI v0.6.6-rc1", ""),
+        ("msb 0.6.5\n", ""),
+        ("msb 0.6.7\n", ""),
+        ("msb 0.6.6-rc1\n", ""),
         ("warning: update from 0.6.6 to 0.7.0", ""),
-        ("Microsandbox CLI v0.6.6 v0.7.0", ""),
-        ("Microsandbox CLI v0.6.6\nMicrosandbox CLI v0.6.6", ""),
+        ("msb 0.6.6 v0.7.0\n", ""),
+        ("msb 0.6.6\nmsb 0.6.6\n", ""),
+        ("msb 0.6.6", ""),
+        ("msb 0.6.6\n\n", ""),
+        (" msb 0.6.6\n", ""),
         ("unrelated component 0.6.6", ""),
         ("development build", ""),
-        ("Microsandbox CLI v0.6.6", "Microsandbox CLI v0.7.0"),
-        ("Microsandbox CLI v0.6.6", "warning: unrelated"),
-        ("Microsandbox CLI v0.6.6", "arbitrary diagnostic"),
-        ("", "Microsandbox CLI v0.6.6"),
+        ("msb 0.6.6\n", "msb 0.7.0\n"),
+        ("msb 0.6.6\n", "warning: unrelated"),
+        ("msb 0.6.6\n", "arbitrary diagnostic"),
+        ("", "msb 0.6.6\n"),
     ),
 )
 def test_codex_credential_boundary_requires_exact_msb_0_6_6(
@@ -5288,7 +5291,7 @@ def test_direct_reuse_rejects_legacy_codex_boundary_before_start_or_exec(tmp_pat
         calls.append((argv, kwargs))
         if argv[1] == "--version":
             return subprocess.CompletedProcess(
-                argv, 0, "Microsandbox CLI v0.6.6", ""
+                argv, 0, "msb 0.6.6\n", ""
             )
         if argv[1] == "list":
             return subprocess.CompletedProcess(
