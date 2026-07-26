@@ -113,20 +113,24 @@ sbx [--no-net]
 `--no-net` is accepted with `--net-rule` and rejected with either explicit
 default in the same layer. Normalize it to two deny defaults before layering,
 so a higher-precedence project or command-line layer overrides lower defaults
-without a false conflict. An unset effective default emits no provider default
-flag. Exact duplicate rules or ports in the same effective configuration are
-collapsed at their first position; listener conflicts with different
-destinations are errors.
+without a false conflict. With no effective policy directive, emit no provider
+policy flags. Once any rule/default directive exists, resolve an unset egress
+default to deny and an unset ingress default to allow, and emit both resolved
+provider default flags so desired state, admission classification, and active
+inspection cannot diverge. Exact duplicate rules or ports in the same effective
+configuration are collapsed at their first position; listener conflicts with
+different destinations are errors.
 
 After normalized layer merge, classify outbound connectivity from the
 effective egress policy rather than its spelling. With no effective policy
 directive, use a distinct `provider-default` classification: retain
 Microsandbox's untouched public-internet baseline and today's agent/secret
 behavior. Once any rule/default directive exists, an unset egress default
-resolves to deny without synthesizing the untouched baseline's implicit
-public/DNS allows. For that explicit-policy path, `offline` means default-deny
-with no egress-capable allow rule, `restricted-online` means default-deny with
-at least one egress-capable allow rule, and `online` means default-allow.
+resolves to an explicit emitted deny without synthesizing the untouched
+baseline's implicit public/DNS allows. For that explicit-policy path, `offline`
+means default-deny with no egress-capable allow rule, `restricted-online` means
+default-deny with at least one egress-capable allow rule, and `online` means
+default-allow.
 Both-direction rules are egress-capable. Agent admission and
 destination-scoped secret forwarding use this classification; Microsandbox
 remains the only authority on whether any particular endpoint is reachable.
@@ -221,8 +225,9 @@ is not a TTY.
   `--no-net` or explicit defaults without cross-layer conflict.
 - [ ] An untouched policy is classified `provider-default` and preserves the
   provider's agent-capable public-internet baseline; an unset egress default
-  with any effective rule resolves to deny with only the user-supplied
-  egress-capable allows. Tests cover both cases.
+  on every explicit-policy path resolves to an emitted deny with only the
+  user-supplied egress-capable allows. Tests cover untouched, rule-only, and
+  ingress-only configurations.
 - [ ] Global rules precede project rules under provider first-match semantics;
   project defaults replace configured global defaults; policy/port directives
   save without losing unrelated config and reject malformed or multiline
@@ -305,7 +310,8 @@ Microsandbox policies before untrusted guest code executes.
   atomic comma-list normalization, inherited-row rejection, duplicate
   handling, snapshot-local removal, and config round trips.
 - [ ] Backend tests prove exact provider argv ordering, identity changes for
-  different desired policies, unchanged default argv, dry-run fidelity, and
+  different desired policies, unchanged default argv, explicit resolved
+  defaults for rule-only and ingress-only policy, dry-run fidelity, and
   rejection of Microsandbox versions older than 0.6.6.
 - [ ] CLI contract tests prove human/JSON listing and active inspection,
   bounded malformed provider JSON failure, explicit next-sandbox notices, and
