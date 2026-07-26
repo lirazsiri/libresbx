@@ -131,19 +131,38 @@ See 'man sbx' for command details.
 """
 
 _COMMAND_HELP = {
-    "run": """Usage: sbx run [--name SELECTOR|--new] [-c N|--cpus N] [-m SIZE|--memory SIZE] claude|codex [WORKSPACE] [-- ARGS...]
-       sbx run [-c N|--cpus N] [-m SIZE|--memory SIZE] -- COMMAND [ARG...]
+    "run": """Usage: sbx [RUN_OPTIONS] run [--name SELECTOR|--new] [-c N|--cpus N] [-m SIZE|--memory SIZE] claude|codex [WORKSPACE] [-- ARGS...]
+       sbx [RUN_OPTIONS] run [-c N|--cpus N] [-m SIZE|--memory SIZE] -- COMMAND [ARG...]
 
 Run an agent or command in a sandbox.
 WORKSPACE must be an existing directory written as ., .., ./..., ../..., or an
 absolute path. Use ./project instead of project. Arguments after -- are passed
 unchanged.
 
-Options:
-  --name SELECTOR      Select a compatible sandbox for this managed run
-  --new                Always create a distinct fresh sandbox
-  -c, --cpus N         Number of virtual CPUs
-  -m, --memory SIZE    Memory limit
+Saved run options (put these before 'run'; they also work with --save):
+  --no-net                   Block network access
+  -b, --bind PATH            Bind PATH read-write
+  -r, --ro-bind PATH         Bind or copy PATH read-only
+  -c, --cpus COUNT           Set virtual CPUs
+  -m, --memory SIZE          Set memory
+  -a, --autostop             Stop after each session
+  -k, --keepalive            Keep the sandbox after each session
+  -g, --git-seed-mode MODE   Use fast or hardened Git seed creation
+  -e, --env NAME=VALUE       Forward an environment variable
+  -t, --template SELECTOR    Apply an environment template
+
+Invocation-only run options (put these before 'run'):
+  --name SELECTOR            Select a compatible sandbox for this managed run
+  --new                      Always create a distinct fresh sandbox
+  --disable-git-isolation    Live-mount the host Git worktree
+  -v, --verbose              Show template preparation progress
+  -d, --dry-run              Preview without acquiring resources
+
+Docker-style position exception: --name, --new, --cpus, and --memory may also
+appear immediately after 'run'.
+
+--save is not a run option. For example, 'sbx --cpus 4 --save' updates the
+current project's configuration and exits without starting a sandbox.
 """,
     "ls": """Usage: sbx ls [OPTIONS] [SELECTOR]
 

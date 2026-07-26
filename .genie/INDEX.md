@@ -18,6 +18,7 @@ _None._
   — approved plan for host-owned refresh authority and destination-bound
   API-key/OAuth use through exact MSB 0.6.6. Header/path enforcement at allowed
   OpenAI authorities is explicitly deferred.
+- [Host-to-guest image and file paste](wishes/host-to-guest-paste/WISH.md) — APPROVED user-triggered input shim using existing Microsandbox copy and guest-path paste, with no clipboard monitoring, output proxy, or host-display exposure.
 
 ## Archived
 

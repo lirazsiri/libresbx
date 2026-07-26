@@ -94,7 +94,12 @@ remote-tracking refs in the host repository. Guest branches already merged
 into guest `main` are omitted. The host checkout and local branches are left
 unchanged.
 
-Useful options:
+Managed run options must appear before the project or workload. This includes
+an explicit `run`: use `sbx --no-net run codex`, not
+`sbx run --no-net codex`. For Docker-style compatibility, `--name`, `--new`,
+`--cpus`, and `--memory` are also accepted immediately after `run`.
+
+Saved run options:
 
 | Option | Purpose |
 |---|---|
@@ -105,13 +110,28 @@ Useful options:
 | `-a`, `--autostop` / `-k`, `--keepalive` | Stop the reusable microVM after the session, or leave it running |
 | `-e`, `--env NAME=VALUE` | Set an environment value |
 | `-t`, `--template NAME` | Prepare the sandbox with a template |
-| `--disable-git-isolation` | Live-mount the host Git worktree instead of creating an isolated copy |
 | `-g`, `--git-seed-mode MODE` | Use `fast` (default) or `hardened` Git seed creation |
+These options may be used for one run or saved for the current project:
+
+```bash
+sbx --cpus 4 codex
+sbx --cpus 4 --save
+```
+
+Invocation-only run options:
+
+| Option | Purpose |
+|---|---|
 | `--name SELECTOR` | Select a compatible existing sandbox for this managed run |
 | `--new` | Create a distinct fresh sandbox |
-| `-s`, `--save` | Save the supplied options for this project |
+| `--disable-git-isolation` | Live-mount the host Git worktree instead of creating an isolated copy |
 | `-d`, `--dry-run` | Preview without acquiring resources |
 | `-v`, `--verbose` | Show template preparation commands |
+
+`-s`, `--save` is a standalone configuration action, not a run option. It
+saves only the supplied saved run options and exits. `-h`, `--help` displays
+help and exits. Other commands have their own options; for example, `-v` means
+`--verbose` for `sbx ls`, while `-it` belongs only to `sbx exec`.
 
 Run `sbx --help`, `sbx help COMMAND`, or `man sbx` for the full command
 reference.

@@ -134,7 +134,9 @@ print((wheel_dir / name).resolve())
         )
         assert result.stdout.startswith("Usage: sbx [OPTIONS] [DIRECTORY]")
         assert "Commands:" in result.stdout
-        assert "Options:" in result.stdout
+        assert "Saved run options" in result.stdout
+        assert "Invocation-only run options" in result.stdout
+        assert "Other actions" in result.stdout
         assert "--template SELECTOR" in result.stdout
         assert "run       Run a managed profile or command" in result.stdout
         assert "Microsandbox" in result.stdout

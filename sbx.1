@@ -355,7 +355,35 @@ was requested.
 .PP
 Creation options configure a newly created sandbox. Reconnecting preserves the
 selected sandbox's existing configuration and private state.
-.SH OPTIONS
+.SH RUN AND CONFIGURATION OPTIONS
+The options in this section configure managed runs rather than
+.BR ls ,
+.BR exec ,
+.BR stop ,
+.BR rm ,
+or
+.BR cp .
+Put them before the project or workload. When spelling out
+.BR run ,
+put them before the command, for example:
+.PP
+.nf
+sbx \--no\-net run codex
+.fi
+.PP
+For Docker-style compatibility,
+.BR \--name ,
+.BR \--new ,
+.BR \--cpus ,
+and
+.B \--memory
+are also accepted immediately after
+.BR run .
+.SS Saved run options
+The following options may configure one run or be persisted for the current
+project by adding
+.BR \--save .
+.TP
 .B \--no\-net
 Block network access.
 .TP
@@ -378,19 +406,6 @@ suffix, such as
 or
 .BR 8G .
 .TP
-.BI \--name " SELECTOR"
-Reconnect to an existing sandbox by full name or unique name fragment.
-Cannot be combined with
-.B --new
-or
-.BR --save .
-.TP
-.B \--new
-Always create a distinct fresh sandbox. Cannot be combined with
-.B --name
-or
-.BR --save .
-.TP
 .BR "\-a, \--autostop" ", " "\-k, \--keepalive"
 Opposite controls for one lifecycle policy.
 .B \--autostop
@@ -412,12 +427,6 @@ Set one KVM environment value. May be repeated.
 Apply an environment template in KVM mode. See
 .BR TEMPLATES .
 .TP
-.B \--disable\-git\-isolation
-Live-mount the host Git worktree for this invocation instead of creating an
-isolated copy. Guest changes directly affect the host. This affects sandbox
-identity, cannot be saved, and cannot be combined with
-.BR \--save .
-.TP
 .BI "\-g, \--git\-seed\-mode " "MODE"
 Choose
 .B fast
@@ -428,6 +437,22 @@ shares immutable object files when hard links are supported. Hardened mode
 copies the reachable object graph into an independent seed at the cost of
 additional creation time and disk space. Seed mode is part of sandbox identity
 and may be saved.
+.SS Invocation-only run options
+These options cannot be saved.
+.TP
+.BI \--name " SELECTOR"
+Reconnect to an existing sandbox by full name or unique name fragment.
+Cannot be combined with
+.BR --new .
+.TP
+.B \--new
+Always create a distinct fresh sandbox. Cannot be combined with
+.BR --name .
+.TP
+.B \--disable\-git\-isolation
+Live-mount the host Git worktree for this invocation instead of creating an
+isolated copy. Guest changes directly affect the host. This affects sandbox
+identity.
 .TP
 .BR \-v ", " \--verbose
 Show
@@ -436,13 +461,18 @@ and
 .B RUN
 progress while preparing a sandbox from a template.
 .TP
-.BR "\-s, " \--save
-Save explicitly supplied options to the current project's host-owned
-configuration, then exit.
-.TP
 .BR "\-d, " \--dry\-run
 Show the mounts, resources, template, and command without
 acquiring or modifying a sandbox.
+.SS Standalone actions
+.TP
+.BR "\-s, " \--save
+Save explicitly supplied saved run options to the current project's host-owned
+configuration, then exit without starting a sandbox. For example:
+.PP
+.nf
+sbx \--cpus 4 \--memory 8G \--save
+.fi
 .TP
 .BR \-h ", " \--help
 Show top-level help and exit.

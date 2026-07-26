@@ -113,8 +113,13 @@ class TestUsage:
         assert "Commands:" in r.stdout
         assert "the run command is implicit" in r.stdout
         assert r.stdout.count("man sbx") == 1
+        assert (
+            "  sbx path/to/project             Open a shell in path/to/project\n"
+            in r.stdout
+        )
         assert r.stdout.endswith(
-            "  sbx path/to/project             Open a shell in path/to/project\n\n"
+            "Lifecycle: CLI > project config > global config > default "
+            "keepalive; global file ~/.config/libresbx/config.\n"
         )
         assert len(r.stdout.splitlines()) <= 50
         option_lines = [
