@@ -1,0 +1,33 @@
+# Archived Plans
+
+These artifacts are retained as implementation history and decision evidence.
+They are not active backlog and must not be routed to `work`.
+
+## Shipped Wishes
+
+- [Backend policy foundation](wishes/backend-policy-foundation/WISH.md)
+- [Configurable sandbox keep-alive](wishes/configurable-sandbox-keep-alive/WISH.md)
+- [Direct host Git synchronization](wishes/direct-host-git-sync/WISH.md)
+- [Docker SBX interface compatibility](wishes/docker-sbx-interface-compatibility/WISH.md)
+- [Dockerfile-style template provisioning](wishes/dockerfile-template-provisioning/WISH.md)
+- [Global configuration store](wishes/global-config-store/WISH.md)
+- [Host agent projection](wishes/host-agent-projection/WISH.md)
+- [KVM host-mediated Git return](wishes/kvm-host-mediated-git-return/WISH.md)
+  — retained as the predecessor to direct host Git synchronization.
+- [Remove the Bubblewrap backend](wishes/remove-bubblewrap-backend/WISH.md)
+- [Sandbox environment templates](wishes/sandbox-environment-templates/WISH.md)
+
+## Completed Brainstorms and Visions
+
+- [Backend policy foundation](brainstorms/backend-policy-foundation/DESIGN.md)
+- [Docker SBX interface compatibility](brainstorms/docker-sbx-interface-compatibility/DESIGN.md)
+- [KVM host-mediated Git return](brainstorms/kvm-host-mediated-git-return/DESIGN.md)
+- [Sandbox environment templates](brainstorms/sandbox-environment-templates/DESIGN.md)
+- [Transparent KVM isolation vision](brainstorms/kvm-isolation-backend/VISION.md)
+
+## Retired Index-Only Idea
+
+- `kvm-agent-continuity` — retired after host-agent projection shipped and the
+  remaining Codex credential work moved into the active
+  `codex-oauth-boundary` design. Any future Claude or project-state continuity
+  work requires a fresh brainstorm with a current threat boundary.
