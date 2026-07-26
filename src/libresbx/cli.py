@@ -7,6 +7,7 @@ import os
 import signal
 import sys
 from collections.abc import Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
@@ -991,9 +992,17 @@ def _provider_lifecycle_hooks(
             ),
         )
 
+    @contextmanager
     def synchronization_lock(isolated: object):
         assert isinstance(isolated, _IsolatedLifecycle)
-        return generation_sync_lock(isolated.state)
+        try:
+            with generation_sync_lock(isolated.state):
+                yield
+        except (OSError, ValueError, GitWorkspaceError) as error:
+            raise InfrastructureFailure(
+                "Sandbox lifecycle synchronization lock failed.",
+                stream=OutputStream.STDERR,
+            ) from error
 
     def same_generation(left: object, right: object) -> bool:
         assert isinstance(left, _IsolatedLifecycle)

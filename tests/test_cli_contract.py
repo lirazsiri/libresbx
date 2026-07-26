@@ -231,6 +231,76 @@ def test_explicit_sync_reports_both_fixed_namespaces_without_native_forwarding(
     assert all(call[1] != "sync" for call in calls)
 
 
+@pytest.mark.parametrize("command", ["sync", "stop", "rm"])
+@pytest.mark.parametrize("failure_phase", ["entry", "exit"])
+@pytest.mark.parametrize(
+    "failure_type",
+    [OSError, ValueError, GitWorkspaceError],
+)
+def test_lifecycle_generation_sync_lock_failures_are_bounded(
+    tmp_path,
+    monkeypatch,
+    capsys,
+    command,
+    failure_phase,
+    failure_type,
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    state, document, _prefix = _isolated_runtime(tmp_path)
+
+    def run(argv, **kwargs):
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": "box"}])
+        elif argv[1] == "inspect":
+            stdout = json.dumps(document)
+        else:
+            stdout = ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    class BrokenLock:
+        def __enter__(self):
+            if failure_phase == "entry":
+                raise failure_type("HOSTILE-LIFECYCLE-LOCK")
+            return self
+
+        def __exit__(self, *_args):
+            if failure_phase == "exit":
+                raise failure_type("HOSTILE-LIFECYCLE-LOCK")
+            return False
+
+    monkeypatch.setattr(
+        "libresbx.cli.load_runtime_generation", lambda *args, **kwargs: state
+    )
+    monkeypatch.setattr(
+        "libresbx.cli.generation_sync_lock", lambda _state: BrokenLock()
+    )
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation_locked",
+        lambda *_args: _unchanged_sync(),
+    )
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_host_heads_locked",
+        lambda *_args: InboundSyncResult(),
+    )
+    monkeypatch.setattr("libresbx.cli.discard_generation", lambda *_args: None)
+
+    assert main(
+        [command, "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    ) == 1
+
+    captured = capsys.readouterr()
+    assert captured.err.strip() == (
+        "Sandbox lifecycle synchronization lock failed."
+    )
+    assert "HOSTILE-LIFECYCLE-LOCK" not in captured.out
+    assert "HOSTILE-LIFECYCLE-LOCK" not in captured.err
+    assert "Traceback" not in captured.err
+
+
 @pytest.mark.parametrize(
     ("labels", "message"),
     [
