@@ -337,12 +337,12 @@ gates passing.
 3. Full deterministic test and packaging checks.
 
 **Acceptance Criteria:**
-- [ ] Documentation says one invocation publishes outbound first and then
+- [x] Documentation says one invocation publishes outbound first and then
   imports inbound, explains non-atomic partial success and safe retry, reserves
   guest `host/*`, states no merge/checkout occurs, and documents bounded
   stopped-state uncertainty.
-- [ ] All package version claims agree on `0.9.0`.
-- [ ] The repository's full non-opt-in test suite passes.
+- [x] All package version claims agree on `0.9.0`.
+- [x] The repository's full non-opt-in test suite passes.
 
 **Validation:**
 ```bash
@@ -675,6 +675,15 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   passed all **20**. Version comparisons remain anchored to
   `pyproject.toml`; corrective and cumulative diff checks passed.
 - **Severity-tagged gaps:** none.
+
+### Group 3 integration validation — 2026-07-26
+
+- **Integrated tip:** `1a56a57`
+- **Validation:** The combined tree passed all **346** focused documentation,
+  CLI, packaging, and architecture tests. The full subreaper suite passed
+  **892** tests with **10** expected opt-in skips in 59.95 seconds.
+  `git diff --check`, Python compilation, and manual rendering also passed.
+- **Conclusion:** Group 3 is integrated and green.
 
 ---
 
