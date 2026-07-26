@@ -298,6 +298,9 @@ The first word of a command is looked up as a template name before anything
 else. `sbx claude` looks up a template named `claude`; if found, its
 `ENTRYPOINT` runs (with any trailing arguments appended). Two templates ship
 built in, `claude` and `codex`, so this works with no configuration at all.
+When present, the built-ins privately copy Codex's global
+`~/.codex/AGENTS.md` or Claude Code's global `~/.claude/CLAUDE.md` into the
+sandbox. Changing that memory selects a new sandbox with the updated copy.
 If the first word isn't a known template name, it's treated as a literal
 command instead, run against whatever template your project or global config
 selects by default (or a plain fallback image if none is configured).

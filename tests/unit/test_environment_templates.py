@@ -41,6 +41,60 @@ def test_builtin_agent_templates_update_clis_to_latest_with_verbose_output():
     )
 
 
+@pytest.mark.parametrize(
+    ("agent", "relative_source", "destination"),
+    [
+        ("codex", ".codex/AGENTS.md", "/home/agent/.codex/AGENTS.md"),
+        ("claude", ".claude/CLAUDE.md", "/home/agent/.claude/CLAUDE.md"),
+    ],
+)
+def test_builtin_agent_templates_copy_global_memory_and_hash_its_contents(
+    tmp_path, agent, relative_source, destination
+):
+    home = tmp_path / "home"
+    source = home / relative_source
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text("first memory\n")
+
+    first = builtin_template(agent, home=str(home))
+    source.write_text("updated memory\n")
+    updated = builtin_template(agent, home=str(home))
+
+    assert first is not None
+    assert first.copies == (TemplateCopy(str(source), destination, "file"),)
+    assert updated is not None
+    assert updated.copies == first.copies
+    assert updated.digest != first.digest
+
+
+def test_builtin_agent_templates_ignore_missing_global_memory(tmp_path):
+    template = builtin_template("codex", home=str(tmp_path / "home"))
+
+    assert template is not None
+    assert template.copies == ()
+
+
+def test_builtin_agent_template_follows_trusted_global_memory_symlink(tmp_path):
+    home = tmp_path / "home"
+    memory = tmp_path / "dotfiles" / "AGENTS.md"
+    memory.parent.mkdir()
+    memory.write_text("# shared global memory\n")
+    link = home / ".codex" / "AGENTS.md"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(memory)
+
+    template = builtin_template("codex", home=str(home))
+
+    assert template is not None
+    assert template.copies == (
+        TemplateCopy(
+            str(memory),
+            "/home/agent/.codex/AGENTS.md",
+            "file",
+        ),
+    )
+
+
 def test_user_template_never_claims_builtin_provenance(tmp_path):
     template = write_template(tmp_path / "codex", "RUN echo custom\n")
 
@@ -68,6 +122,24 @@ def test_builtin_overlay_inherits_agent_fallback_and_keeps_custom_setup(tmp_path
     assert overlay.environment == (("CUSTOM", "yes"),)
     assert overlay.entrypoint == ("codex", "--custom")
     assert overlay.digest not in {base.digest, resolved.digest}
+
+
+def test_builtin_overlay_keeps_global_memory_copy(tmp_path):
+    home = tmp_path / "home"
+    memory = home / ".codex" / "AGENTS.md"
+    memory.parent.mkdir(parents=True)
+    memory.write_text("# global\n")
+    resolved = resolve(write_template(tmp_path / "codex", "RUN echo custom\n"))
+
+    overlay = overlay_builtin_template("codex", resolved, home=str(home))
+
+    assert overlay.copies == (
+        TemplateCopy(
+            str(memory),
+            "/home/agent/.codex/AGENTS.md",
+            "file",
+        ),
+    )
 
 
 def resolve(path, *, cwd=None, home=None, xdg_config_home=None):

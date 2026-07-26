@@ -878,6 +878,44 @@ class TestUsage:
         assert recipe in rendered
         assert "/opt/libresbx/host-tools" not in rendered
 
+    @pytest.mark.parametrize(
+        ("agent", "relative_memory", "guest_memory"),
+        [
+            ("codex", ".codex/AGENTS.md", "/home/agent/.codex/AGENTS.md"),
+            ("claude", ".claude/CLAUDE.md", "/home/agent/.claude/CLAUDE.md"),
+        ],
+    )
+    def test_builtin_dry_run_copies_global_agent_memory(
+        self,
+        tmp_path,
+        monkeypatch,
+        capsys,
+        agent,
+        relative_memory,
+        guest_memory,
+    ):
+        home = tmp_path / "home"
+        _microsandbox(home)
+        memory = home / relative_memory
+        memory.parent.mkdir(parents=True, exist_ok=True)
+        memory.write_text("# global memory\n")
+        monkeypatch.chdir(tmp_path)
+
+        result = main(
+            ["--dry-run", agent],
+            environment={"HOME": str(home), "PATH": "/missing"},
+            microsandbox_dependencies=MicrosandboxDependencies(
+                host_agents=HostAgentDependencies(
+                    which=lambda _name, _path: None
+                )
+            ),
+        )
+        rendered = capsys.readouterr().out
+
+        assert result == 0
+        assert f"COPY {memory} {guest_memory}" in rendered
+        assert f"--copy-file {memory}:{guest_memory}" in rendered
+
     def test_named_claude_template_retains_agent_behavior(
         self, tmp_path, monkeypatch, capsys
     ):

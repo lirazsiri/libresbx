@@ -1082,11 +1082,11 @@ def _lookup_named_template(
                 selector, cwd=cwd, home=home, xdg_config_home=xdg_config_home
             )
             if template.image is None:
-                base = builtin_template(name)
+                base = builtin_template(name, home=home)
                 if base is not None and base.image is not None:
-                    template = overlay_builtin_template(name, template)
+                    template = overlay_builtin_template(name, template, home=home)
             return template
-    return builtin_template(name)
+    return builtin_template(name, home=home)
 
 
 def _resolve_execution(
