@@ -501,7 +501,7 @@ def _run_microsandbox(
             name
             for candidate in (plan, fallback_plan)
             if candidate is not None
-            for name, _authority in candidate.secrets
+            for name, _authority in getattr(candidate, "secrets", ())
         }
         msb_environment = {
             name: value
