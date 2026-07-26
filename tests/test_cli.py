@@ -104,7 +104,7 @@ class TestUsage:
         assert r.stdout.startswith(
             "Usage: sbx [OPTIONS] [DIRECTORY] [COMMAND [ARG...]]"
         )
-        assert "Options" in r.stdout
+        assert "Run options:" in r.stdout
         assert "Examples" in r.stdout
         assert "--template SELECTOR" in r.stdout
         assert "--autostop" in r.stdout
@@ -135,7 +135,7 @@ class TestUsage:
     def test_help_short_flag(self, sandbox_bin):
         r = run_sandbox(["-h"])
         assert r.returncode == 0
-        assert "Options" in r.stdout
+        assert "Run options:" in r.stdout
 
     def test_unknown_flag(self, sandbox_bin):
         r = run_sandbox(["--bogus"])

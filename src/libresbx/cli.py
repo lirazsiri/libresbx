@@ -94,8 +94,7 @@ Run coding agents and commands in Microsandbox microVMs.
 The project directory is writable; network is allowed unless --no-net is set.
 
 """ + TOP_LEVEL_HELP + """
-Options are scoped as follows:
-Saved run options (also accepted with --save):
+Run options:
   --no-net                          Block network access
   -b, --bind PATH                   Bind PATH read-write
   -r, --ro-bind PATH                Bind or copy PATH read-only
@@ -105,6 +104,7 @@ Saved run options (also accepted with --save):
   -g, --git-seed-mode MODE          Use fast (default) or hardened Git seed creation
   -e, --env NAME=VALUE              Forward an environment variable
   -t, --template SELECTOR           Apply an environment template
+  -s, --save                        Save supplied run options, then exit
 
 Invocation-only run options:
   --name SELECTOR                   Select a compatible sandbox for this managed run
@@ -114,7 +114,6 @@ Invocation-only run options:
   -d, --dry-run                     Preview without acquiring resources
 
 Other actions:
-  -s, --save                        Save supplied saved run options, then exit
   -h, --help                        Show this help
 
 Examples:

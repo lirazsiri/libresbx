@@ -204,7 +204,7 @@ def test_compatibility_contract_is_discoverable_without_bloating_top_level_help(
     compact_help = " ".join(HELP_TEXT.split())
     for phrase in (
         "Commands:",
-        "Saved run options",
+        "Run options",
         "Invocation-only run options",
         "Other actions",
         "run",
@@ -256,10 +256,11 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
 
     assert help_text.startswith("Usage: sbx [OPTIONS] [DIRECTORY]")
     assert "Commands:" in help_text
-    assert "Saved run options" in help_text
+    assert "Options are scoped as follows" not in help_text
+    assert "Run options: --no-net" in help_text
     assert "Invocation-only run options" in help_text
     assert "Other actions" in help_text
-    assert "Save supplied saved run options, then exit" in help_text
+    assert "Save supplied run options, then exit" in help_text
     assert "Run an agent or command in a sandbox" in run_help
     assert "put these before 'run'" in run_help
     assert "--save is not a run option" in run_help
