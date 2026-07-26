@@ -65,7 +65,7 @@ Claude's existing credential/authentication behavior rather than this snapshot.
 - Cover planning, dry-run redaction, absent/incomplete profile data, and a real
   fresh-sandbox status check before any model request.
 - Document the projected metadata boundary and release the user-visible fix as
-  version `0.8.3`.
+  version `0.10.2`.
 
 ### OUT
 
@@ -159,7 +159,7 @@ Claude's existing credential/authentication behavior rather than this snapshot.
   without account values or other profile content.
 - [ ] A test inventories the relevant LibreSBX state tree before and after
   dry-run and proves that no path, contents, permissions, or timestamps changed.
-- [ ] Package version is `0.8.3`, and README/man-page documentation describes
+- [ ] Package version is `0.10.2`, and README/man-page documentation describes
   the exact metadata and credential exposure.
 
 ## Execution Strategy
@@ -174,7 +174,7 @@ Claude's existing credential/authentication behavior rather than this snapshot.
 
 | Group | Agent | Complexity | Model | Description |
 |-------|-------|------------|-------|-------------|
-| 2 | engineer | 2 — real-runtime validation lacks a deterministic hosted identity fixture; release metadata is user-visible | `engineer-standard` / high | Add fresh-sandbox regression evidence, docs, and the `0.8.3` release bump. |
+| 2 | engineer | 2 — real-runtime validation lacks a deterministic hosted identity fixture; release metadata is user-visible | `engineer-standard` / high | Add fresh-sandbox regression evidence, docs, and the `0.10.2` release bump. |
 
 Complexity scoring rubric: score each group independently and record the total plus a short rationale in **Complexity**. Add:
 
@@ -246,7 +246,7 @@ pytest -q tests/unit/test_microsandbox_auth_mounts.py tests/unit/test_microsandb
 ### Group 2: Fresh-sandbox contract and release
 
 **Goal:** Prove the user-visible first-status behavior and document the precise
-exposure boundary as a `0.8.3` bug-fix release.
+exposure boundary as a `0.10.2` bug-fix release.
 
 **Deliverables:**
 1. A focused Claude-only real Microsandbox regression that creates a distinct
@@ -257,7 +257,7 @@ exposure boundary as a `0.8.3` bug-fix release.
    usable after account metadata is projected.
 3. README and man-page updates describing the filtered copied account metadata
    separately from the writable OAuth credential projection.
-4. The required `0.8.3` patch version bump.
+4. The required `0.10.2` patch version bump.
 
 **Acceptance Criteria:**
 - [ ] The real test would fail on current `main` because the first guest status
@@ -275,7 +275,7 @@ exposure boundary as a `0.8.3` bug-fix release.
 - [ ] Documentation does not claim that account metadata itself grants model
   authentication and accurately warns that the existing OAuth credential
   remains guest-readable and writable.
-- [ ] `pyproject.toml` is the only package-version source and contains `0.8.3`.
+- [ ] `pyproject.toml` is the only package-version source and contains `0.10.2`.
 
 **Validation:**
 ```bash
@@ -358,8 +358,8 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
 - **Validation evidence:** Engineer reported the required focused selection as
   `251 passed in 2.04s` with `PYTHONPATH=$PWD/src`; the orchestrator will rerun
   it after remediation.
-- **HIGH:** Restore `pyproject.toml` to `0.8.2`; Group 2 owns the approved
-  `0.8.3` patch bump, while the reviewed commit incorrectly selected `0.9.0`.
+- **HIGH:** Keep Group 1 at its base package version; Group 2 owns the approved
+  patch bump, while the original pre-rebase commit selected the wrong version.
 - **HIGH:** Custom Claude-derived templates and arbitrary commands using
   `--template claude` can receive the account snapshot; enforce the wish's
   built-in-command-only boundary and add CLI dry-run regressions.
@@ -404,7 +404,7 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   non-sensitive content digest, and timestamps; seed a sentinel and prove no
   snapshot residue or pre-existing-state mutation.
 - **HIGH:** Make every release claim match `pyproject.toml`: update the man-page
-  header from `0.8.2` to `0.8.3` and add a parity regression.
+  header to the package version and add a parity regression.
 - **MEDIUM:** Mark private snapshot path/account fields `repr=False`; extend the
   live proof to structurally validate the guest snapshot, mutate its guest copy,
   and verify the host source remains unchanged without logging values.
@@ -465,12 +465,25 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   reaper; it is not guest-triggerable in the supported control flow.
 - **Docs gate:** SHIP. Runtime exclusions, guest-local
   `/home/agent/.claude.json`, conditional metadata behavior, OAuth warnings,
-  and `0.8.3` claims match both public documents.
+  and `0.10.2` claims match both public documents.
 - **Orchestrator validation:** Full suite produced `831 passed, 11 skipped` and
   one Codex help characterization failure. The exact failing test also fails
   unchanged on base `9d2cfa9`, proving it is pre-existing and unrelated.
   The opt-in Claude gate passed `3 passed in 24.45s`, with its guarded owned-
   sandbox cleanup and state/host immutability assertions.
+
+### Post-rebase integration — 2026-07-26T15:18:00+08:00
+
+- **New base:** local `main` advanced from `9d2cfa9` to `bee984f`; the topic
+  branch was rebased onto it before integration.
+- **Version:** current `main` was already `0.10.1`, so the SemVer patch release
+  is `0.10.2`; `pyproject.toml`, the man-page header, and this wish agree.
+- **Full suite:** `857 passed, 11 skipped in 29.94s`.
+- **Live gate:** the first post-rebase run detected a concurrent trusted-host
+  profile fingerprint change while still cleaning its owned sandbox and state.
+  An immediate guarded rerun passed `3 passed in 27.95s`, confirming the
+  feature's first-status, guest-only mutation, model-request, host-immutability,
+  and exact cleanup assertions on the rebased graph.
 
 ---
 
