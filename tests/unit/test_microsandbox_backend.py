@@ -1,5 +1,6 @@
 """Pure and fake-process coverage for the Microsandbox adapter."""
 
+import base64
 import hashlib
 import io
 import json
@@ -186,6 +187,35 @@ def _guest_path_is_projected(argv, guest_path):
         ):
             return True
     return False
+
+
+def _write_oauth_auth(home, *, account_id="synthetic-account"):
+    payload = base64.urlsafe_b64encode(
+        json.dumps(
+            {
+                "https://api.openai.com/auth": {
+                    "chatgpt_account_id": account_id,
+                    "chatgpt_plan_type": "team",
+                }
+            }
+        ).encode()
+    ).rstrip(b"=").decode()
+    auth = home / ".codex" / "auth.json"
+    auth.parent.mkdir(parents=True, exist_ok=True)
+    auth.write_text(
+        json.dumps(
+            {
+                "auth_mode": "chatgpt",
+                "tokens": {
+                    "id_token": f"header.{payload}.synthetic-id-sentinel",
+                    "access_token": "synthetic-access-sentinel",
+                    "refresh_token": "synthetic-refresh-sentinel",
+                    "account_id": account_id,
+                },
+            }
+        )
+    )
+    return auth
 
 
 @pytest.mark.parametrize("descriptor", [1, 2])
@@ -561,6 +591,107 @@ def test_selection_rejects_missing_or_unknown_compatibility_version(tmp_path, ve
 
     assert existing is False
     assert selected is plan
+
+
+@pytest.mark.parametrize(
+    "boundary",
+    (
+        None,
+        ("0", "api-key", "none"),
+        ("1", "oauth", "different-account"),
+        ("1", "api-key", "different-account"),
+    ),
+)
+def test_selection_requires_exact_codex_credential_boundary(tmp_path, boundary):
+    template = builtin_template("codex")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        agent="codex",
+        template=template,
+        host_environment={"OPENAI_API_KEY": "synthetic-api-key"},
+    )
+    assert plan.agent_compatibility is not None
+    name = "sbx-candidate"
+    labels = {
+        **_managed_labels(plan, identity="9" * 64),
+        "sbx.agent-kind": plan.agent_compatibility[0],
+        "sbx.agent-mode": plan.agent_compatibility[1],
+        "sbx.agent-payload": plan.agent_compatibility[2],
+        "sbx.agent-compatibility-version": "1",
+    }
+    if boundary is not None:
+        schema, auth_mode, account_identity = boundary
+        labels.update(
+            {
+                "sbx.codex-boundary-schema": schema,
+                "sbx.codex-auth-mode": auth_mode,
+                "sbx.codex-account-id": account_identity,
+            }
+        )
+    dependencies = _selection_dependencies(
+        [{"name": name, "created_at": "2026-07-20T10:00:00Z"}],
+        {name: labels},
+    )
+
+    selected, existing = select_microsandbox_plan(
+        plan,
+        selector=None,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=dependencies,
+    )
+
+    assert existing is False
+    assert selected is plan
+    with pytest.raises(InfrastructureFailure, match="credential boundary"):
+        select_microsandbox_plan(
+            plan,
+            selector=name,
+            executable="/usr/bin/msb",
+            environment={},
+            dependencies=dependencies,
+        )
+
+
+def test_selection_reuses_exact_codex_credential_boundary(tmp_path):
+    template = builtin_template("codex")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        agent="codex",
+        template=template,
+        host_environment={"OPENAI_API_KEY": "synthetic-api-key"},
+    )
+    assert plan.agent_compatibility is not None
+    assert plan.codex_credential_boundary is not None
+    name = "sbx-candidate"
+    schema, auth_mode, account_identity = plan.codex_credential_boundary
+    labels = {
+        **_managed_labels(plan, identity="9" * 64),
+        "sbx.agent-kind": plan.agent_compatibility[0],
+        "sbx.agent-mode": plan.agent_compatibility[1],
+        "sbx.agent-payload": plan.agent_compatibility[2],
+        "sbx.agent-compatibility-version": "1",
+        "sbx.codex-boundary-schema": schema,
+        "sbx.codex-auth-mode": auth_mode,
+        "sbx.codex-account-id": account_identity,
+    }
+
+    selected, existing = select_microsandbox_plan(
+        plan,
+        selector=name,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=_selection_dependencies(
+            [{"name": name, "created_at": "2026-07-20T10:00:00Z"}],
+            {name: labels},
+        ),
+    )
+
+    assert existing is True
+    assert selected.sandbox_name == name
+    assert selected.identity == "9" * 64
 
 
 def test_exact_managed_selector_mismatch_precedes_compatible_fragment(tmp_path):
@@ -4086,17 +4217,15 @@ def test_template_destinations_reject_cwd_user_hidden_and_internal_overlaps(
         )
 
 
-def test_template_destination_rejects_agent_auth_overlap(tmp_path):
+def test_codex_plan_rejects_malformed_host_oauth_without_echoing_it(tmp_path):
     home = tmp_path / "home"
     auth = home / ".codex" / "auth.json"
     auth.parent.mkdir(parents=True)
-    auth.write_text("fixture")
-    template = _template(
-        tmp_path / "template",
-        TemplateCopy("/host/auth", "/root/.codex", "directory"),
-    )
+    auth.write_text("malformed-auth-sentinel")
+    template = builtin_template("codex")
+    assert template is not None
 
-    with pytest.raises(ValueError, match="template destination overlaps sandbox path"):
+    with pytest.raises(ValueError) as caught:
         _plan(
             tmp_path,
             command=("codex",),
@@ -4104,6 +4233,8 @@ def test_template_destination_rejects_agent_auth_overlap(tmp_path):
             host_environment={"HOME": str(home)},
             template=template,
         )
+
+    assert "malformed-auth-sentinel" not in str(caught.value)
 
 
 def test_agent_plan_requires_network_and_uses_host_side_secret_reference(tmp_path):
@@ -4121,6 +4252,19 @@ def test_agent_plan_requires_network_and_uses_host_side_secret_reference(tmp_pat
     assert plan.secrets == (("OPENAI_API_KEY", "api.openai.com"),)
     assert "OPENAI_API_KEY@api.openai.com" in rendered
     assert "must-not-appear" not in rendered
+    assert "must-not-appear" not in repr(plan)
+    assert plan.codex_credential_boundary == ("1", "api-key", "none")
+    assert plan.secret_child_environment({"PATH": "/bin"}) == {
+        "PATH": "/bin",
+        "OPENAI_API_KEY": "must-not-appear",
+    }
+    assert plan.modify_secret_argv("/usr/bin/msb", "OPENAI_API_KEY") == (
+        "/usr/bin/msb",
+        "modify",
+        "--secret",
+        "OPENAI_API_KEY@api.openai.com",
+        plan.sandbox_name,
+    )
 
 
 def test_agent_plan_preserves_the_resolved_command(tmp_path):
@@ -4131,11 +4275,11 @@ def test_agent_plan_preserves_the_resolved_command(tmp_path):
     assert plan.command == command
 
 
-def test_subscription_auth_is_narrowly_shared_with_agent_specific_vm(tmp_path):
+def test_subscription_auth_uses_facade_and_chatgpt_bound_secret(tmp_path):
     home = tmp_path / "home"
-    auth = home / ".codex" / "auth.json"
-    auth.parent.mkdir(parents=True)
-    auth.write_text("fixture-token")
+    auth = _write_oauth_auth(home)
+    template = builtin_template("codex")
+    assert template is not None
 
     codex = _plan(
         tmp_path,
@@ -4143,55 +4287,57 @@ def test_subscription_auth_is_narrowly_shared_with_agent_specific_vm(tmp_path):
         agent="codex",
         network=True,
         host_environment={"HOME": str(home)},
-    )
-    claude = _plan(
-        tmp_path,
-        command=("claude",),
-        agent="claude",
-        network=True,
-        host_environment={"HOME": str(home)},
+        template=template,
     )
     rendered = codex.create_argv("/usr/bin/msb")
+    joined = " ".join(rendered)
 
-    assert "--mount-file" in rendered
-    assert f"{auth}:/root/.codex/auth.json" in rendered
-    assert "fixture-token" not in " ".join(rendered)
-    assert codex.sandbox_name != claude.sandbox_name
+    assert codex.secrets == (("CODEX_OAUTH_ACCESS_TOKEN", "chatgpt.com"),)
+    assert "CODEX_OAUTH_ACCESS_TOKEN@chatgpt.com" in rendered
+    assert "sbx.codex-boundary-schema=1" in rendered
+    assert "sbx.codex-auth-mode=oauth" in rendered
+    assert any(
+        argument.startswith("sbx.codex-account-id=") for argument in rendered
+    )
+    assert str(auth) not in joined
+    assert "synthetic-access-sentinel" not in joined
+    assert "synthetic-refresh-sentinel" not in joined
+    assert codex.template is not None
+    facade_run = codex.template.runs[-1].command
+    assert "$MSB_CODEX_OAUTH_ACCESS_TOKEN" in facade_run
+    assert "synthetic-access-sentinel" not in facade_run
+    assert "synthetic-refresh-sentinel" not in facade_run
 
 
-def test_live_auth_file_parent_is_created_before_mount(tmp_path):
+def test_oauth_facade_preparation_replaces_live_auth_mount(tmp_path):
     home = tmp_path / "home"
-    auth = home / ".codex" / "auth.json"
-    auth.parent.mkdir(parents=True)
-    auth.write_text("fixture-token")
+    auth = _write_oauth_auth(home)
+    template = builtin_template("codex")
+    assert template is not None
     plan = _plan(
         tmp_path,
         command=("codex",),
         agent="codex",
         host_environment={"HOME": str(home)},
+        template=template,
     )
 
     argv = plan.create_argv("/usr/bin/msb")
-    mkdir = next(
-        index
-        for index, argument in enumerate(argv[:-1])
-        if argument == "--mkdir" and argv[index + 1] == "/root/.codex"
-    )
-    mount = next(
-        index
-        for index, argument in enumerate(argv[:-1])
-        if argument == "--mount-file"
-        and argv[index + 1] == f"{auth}:/root/.codex/auth.json"
-    )
 
-    assert mkdir < mount
+    assert str(auth) not in argv
+    assert all(
+        not value.endswith(":.codex/auth.json")
+        for value in argv
+    )
+    assert plan.template is not None
+    assert "/home/agent/.codex/auth.json" in plan.template.runs[-1].command
 
 
 def test_brokered_api_key_takes_precedence_over_subscription_auth(tmp_path):
     home = tmp_path / "home"
     auth = home / ".codex" / "auth.json"
     auth.parent.mkdir(parents=True)
-    auth.write_text("fixture-token")
+    auth.write_text("malformed-auth-sentinel")
 
     plan = _plan(
         tmp_path,
@@ -4207,6 +4353,8 @@ def test_brokered_api_key_takes_precedence_over_subscription_auth(tmp_path):
 
     assert plan.secrets == (("OPENAI_API_KEY", "api.openai.com"),)
     assert "/root/.codex/auth.json" not in rendered
+    assert "malformed-auth-sentinel" not in rendered
+    assert plan.codex_credential_boundary == ("1", "api-key", "none")
 
 
 def test_dry_run_redacts_environment_values(tmp_path):
@@ -4446,6 +4594,202 @@ def test_discovery_reports_microsandbox_version_probe_failure(tmp_path):
                 )
             ),
         )
+
+
+class CredentialBoundaryRunner:
+    def __init__(self, plan, version_output="Microsandbox CLI v0.6.6"):
+        self.plan = plan
+        self.version_output = version_output
+        self.calls = []
+
+    def __call__(self, argv, **kwargs):
+        argv = tuple(argv)
+        self.calls.append((argv, kwargs))
+        if argv[1] == "--version":
+            return subprocess.CompletedProcess(argv, 0, self.version_output, "")
+        if argv[1] == "list":
+            return subprocess.CompletedProcess(argv, 0, "[]", "")
+        if argv[1] in {"create", "exec"}:
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        raise AssertionError(argv)
+
+
+def test_codex_secret_create_uses_narrow_child_environment(tmp_path):
+    template = builtin_template("codex")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        command=("codex",),
+        agent="codex",
+        template=replace(template, runs=()),
+        host_environment={
+            "PATH": "/bin",
+            "OPENAI_API_KEY": "synthetic-api-key-sentinel",
+        },
+    )
+    runner = CredentialBoundaryRunner(plan)
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={
+            "PATH": "/bin",
+            "OPENAI_API_KEY": "synthetic-api-key-sentinel",
+        },
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    assert session.execute().exit_code == 0
+
+    create_call = next(call for call in runner.calls if call[0][1] == "create")
+    assert create_call[1]["env"]["OPENAI_API_KEY"] == "synthetic-api-key-sentinel"
+    for argv, options in runner.calls:
+        if argv[1] != "create":
+            assert "OPENAI_API_KEY" not in options["env"]
+        assert "synthetic-api-key-sentinel" not in " ".join(argv)
+
+
+def test_oauth_secret_source_is_child_environment_only(tmp_path):
+    home = tmp_path / "home"
+    _write_oauth_auth(home)
+    template = builtin_template("codex")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        command=("codex",),
+        agent="codex",
+        template=replace(template, runs=()),
+        host_environment={"HOME": str(home)},
+    )
+    runner = CredentialBoundaryRunner(plan)
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"HOME": str(home)},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    assert session.execute().exit_code == 0
+
+    create_call = next(call for call in runner.calls if call[0][1] == "create")
+    assert (
+        create_call[1]["env"]["CODEX_OAUTH_ACCESS_TOKEN"]
+        == "synthetic-access-sentinel"
+    )
+    for argv, options in runner.calls:
+        if argv[1] != "create":
+            assert "CODEX_OAUTH_ACCESS_TOKEN" not in options["env"]
+        rendered = " ".join(argv)
+        assert "synthetic-access-sentinel" not in rendered
+        assert "synthetic-refresh-sentinel" not in rendered
+        assert "synthetic-id-sentinel" not in rendered
+
+
+@pytest.mark.parametrize(
+    "version_output",
+    (
+        "Microsandbox CLI v0.6.5",
+        "Microsandbox CLI v0.6.7",
+        "Microsandbox CLI v0.6.6-rc1",
+        "development build",
+    ),
+)
+def test_codex_credential_boundary_requires_exact_msb_0_6_6(
+    tmp_path, version_output
+):
+    template = builtin_template("codex")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        agent="codex",
+        template=template,
+        host_environment={"OPENAI_API_KEY": "synthetic-api-key-sentinel"},
+    )
+    runner = CredentialBoundaryRunner(plan, version_output=version_output)
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"OPENAI_API_KEY": "synthetic-api-key-sentinel"},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    with pytest.raises(InfrastructureFailure, match=r"0\.6\.6"):
+        session.execute()
+
+    assert [argv[1] for argv, _options in runner.calls] == ["--version"]
+    assert "synthetic-api-key-sentinel" not in str(runner.calls)
+
+
+def test_noncredential_plan_does_not_require_exact_msb_version(tmp_path):
+    plan = _plan(tmp_path, command=("true",))
+    runner = CredentialBoundaryRunner(plan, version_output="malformed")
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    assert session.execute().exit_code == 0
+    assert all(argv[1] != "--version" for argv, _options in runner.calls)
+
+
+def test_direct_reuse_rejects_legacy_codex_boundary_before_start_or_exec(tmp_path):
+    template = builtin_template("codex")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        agent="codex",
+        template=template,
+        host_environment={"OPENAI_API_KEY": "synthetic-api-key-sentinel"},
+    )
+    calls = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        calls.append((argv, kwargs))
+        if argv[1] == "--version":
+            return subprocess.CompletedProcess(
+                argv, 0, "Microsandbox CLI v0.6.6", ""
+            )
+        if argv[1] == "list":
+            return subprocess.CompletedProcess(
+                argv, 0, json.dumps([{"name": plan.sandbox_name}]), ""
+            )
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {
+                        "status": "Stopped",
+                        "config": {
+                            "labels": {
+                                "sbx.managed": "true",
+                                "sbx.identity": plan.identity,
+                            }
+                        },
+                    }
+                ),
+                "",
+            )
+        raise AssertionError(argv)
+
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"OPENAI_API_KEY": "synthetic-api-key-sentinel"},
+        dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    with pytest.raises(InfrastructureFailure, match="credential boundary"):
+        session.execute()
+
+    assert [argv[1] for argv, _options in calls] == [
+        "--version",
+        "list",
+        "inspect",
+    ]
+    assert "synthetic-api-key-sentinel" not in str(calls)
 
 
 class FakeRunner:

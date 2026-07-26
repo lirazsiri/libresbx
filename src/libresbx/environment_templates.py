@@ -9,9 +9,10 @@ import posixpath
 import re
 import shlex
 import stat
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
+from .codex_credentials import CODEX_OAUTH_PLACEHOLDER
 from .errors import InfrastructureFailure, OutputStream
 
 
@@ -45,6 +46,7 @@ __all__ = [
     "TemplateCopy",
     "TemplateRun",
     "builtin_template",
+    "codex_oauth_facade_template",
     "overlay_builtin_template",
     "resolve_template",
     "template_exists",
@@ -224,6 +226,62 @@ def builtin_template(name: str, *, home: str | None = None) -> ResolvedTemplate 
         builtin_agent=name,
         agent_fallback_run=fallback_run,
         builtin_memory_copy=memory_copy.value if memory_copy is not None else None,
+    )
+
+
+def codex_oauth_facade_template(
+    template: ResolvedTemplate,
+    *,
+    destination: str,
+    facade_json: str,
+) -> ResolvedTemplate:
+    """Append deterministic guest-only Codex OAuth facade preparation."""
+
+    if template.builtin_agent != "codex":
+        raise ValueError("Codex OAuth facade requires built-in Codex provenance")
+    if (
+        not posixpath.isabs(destination)
+        or posixpath.normpath(destination) != destination
+        or not destination.endswith("/.codex/auth.json")
+    ):
+        raise ValueError("Codex OAuth facade destination must be an absolute auth.json")
+    try:
+        facade = json.loads(facade_json)
+    except json.JSONDecodeError as error:
+        raise ValueError("Codex OAuth facade must be valid JSON") from error
+    if not isinstance(facade, dict):
+        raise ValueError("Codex OAuth facade must be a JSON object")
+    tokens = facade.get("tokens")
+    if (
+        set(facade) != {"auth_mode", "OPENAI_API_KEY", "tokens"}
+        or facade.get("auth_mode") != "chatgptAuthTokens"
+        or facade.get("OPENAI_API_KEY") is not None
+        or not isinstance(tokens, dict)
+        or set(tokens)
+        != {"id_token", "access_token", "refresh_token", "account_id"}
+        or tokens.get("access_token") != CODEX_OAUTH_PLACEHOLDER
+        or tokens.get("refresh_token") != ""
+        or not isinstance(tokens.get("id_token"), str)
+        or not isinstance(tokens.get("account_id"), str)
+        or not tokens["account_id"]
+    ):
+        raise ValueError("Codex OAuth facade has an unsupported shape")
+
+    parent = posixpath.dirname(destination)
+    command = (
+        f"umask 077; mkdir -p {shlex.quote(parent)} && "
+        f"printf '%s\\n' {shlex.quote(facade_json)} > {shlex.quote(destination)}"
+    )
+    instruction = TemplateRun(command, 0)
+    hasher = hashlib.sha256()
+    _frame(hasher, b"libresbx-codex-oauth-facade-v1")
+    _frame(hasher, template.digest.encode("ascii"))
+    _frame(hasher, destination.encode("utf-8"))
+    _frame(hasher, facade_json.encode("utf-8"))
+    return replace(
+        template,
+        digest=hasher.hexdigest(),
+        runs=(*template.runs, instruction),
     )
 
 

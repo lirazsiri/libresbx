@@ -1,5 +1,7 @@
 """Verify KVM workspace and template plans via --dry-run."""
 
+import base64
+import json
 import subprocess
 
 import pytest
@@ -311,6 +313,89 @@ class TestEnvironmentTemplateDryRun:
             assert "# entrypoint" in result.stdout
         assert not marker.exists()
 
+class TestCodexCredentialBoundaryDryRun:
+    @staticmethod
+    def _host(tmp_path):
+        project = tmp_path / "project"
+        project.mkdir()
+        home = tmp_path / "home"
+        binary = home / ".local" / "bin" / "msb"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("fixture")
+        binary.chmod(0o700)
+        payload = base64.urlsafe_b64encode(
+            json.dumps(
+                {
+                    "https://api.openai.com/auth": {
+                        "chatgpt_account_id": "synthetic-account"
+                    }
+                }
+            ).encode()
+        ).rstrip(b"=").decode()
+        auth = home / ".codex" / "auth.json"
+        auth.parent.mkdir(parents=True)
+        auth.write_text(
+            json.dumps(
+                {
+                    "auth_mode": "chatgpt",
+                    "tokens": {
+                        "id_token": f"header.{payload}.synthetic-id-sentinel",
+                        "access_token": "synthetic-access-sentinel",
+                        "refresh_token": "synthetic-refresh-sentinel",
+                        "account_id": "synthetic-account",
+                    },
+                }
+            )
+        )
+        return project, home, auth
+
+    def test_oauth_preview_shows_only_facade_and_chatgpt_authority(
+        self, sandbox_bin, tmp_path
+    ):
+        project, home, auth = self._host(tmp_path)
+
+        result = run_sandbox(
+            ["--dry-run", "codex"],
+            cwd=project,
+            env={"HOME": str(home), "OPENAI_API_KEY": ""},
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert "CODEX_OAUTH_ACCESS_TOKEN@chatgpt.com" in result.stdout
+        assert "$MSB_CODEX_OAUTH_ACCESS_TOKEN" in result.stdout
+        assert "block-and-terminate" in result.stdout
+        assert "api.openai.com" not in result.stdout
+        assert "attacker.invalid" not in result.stdout
+        assert str(auth) not in result.stdout
+        for sentinel in (
+            "synthetic-access-sentinel",
+            "synthetic-refresh-sentinel",
+            "synthetic-id-sentinel",
+        ):
+            assert sentinel not in result.stdout
+            assert sentinel not in result.stderr
+
+    def test_api_key_preview_has_precedence_and_only_api_authority(
+        self, sandbox_bin, tmp_path
+    ):
+        project, home, auth = self._host(tmp_path)
+        auth.write_text("malformed-auth-sentinel")
+
+        result = run_sandbox(
+            ["--dry-run", "codex"],
+            cwd=project,
+            env={
+                "HOME": str(home),
+                "OPENAI_API_KEY": "synthetic-api-key-sentinel",
+            },
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert "OPENAI_API_KEY@api.openai.com" in result.stdout
+        assert "chatgpt.com" not in result.stdout
+        assert "attacker.invalid" not in result.stdout
+        assert "synthetic-api-key-sentinel" not in result.stdout
+        assert "malformed-auth-sentinel" not in result.stdout
     def test_newline_bearing_runtime_paths_cannot_forge_dry_run_lines(
         self, sandbox_bin, tmp_path
     ):

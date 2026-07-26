@@ -1,5 +1,6 @@
 """Focused regression coverage for built-in agent authentication mounts."""
 
+import base64
 import json
 import os
 import stat
@@ -231,17 +232,36 @@ class _MemoryCopyRunner:
         raise AssertionError(argv)
 
 
-@pytest.mark.parametrize(
-    ("agent", "relative_auth"),
-    (
-        ("codex", ".codex/auth.json"),
-        ("claude", ".claude/.credentials.json"),
-    ),
-)
-def test_builtin_agent_auth_mount_does_not_precreate_owned_parent(
-    tmp_path, agent, relative_auth
-):
+def _oauth_auth(path):
+    payload = base64.urlsafe_b64encode(
+        json.dumps(
+            {
+                "https://api.openai.com/auth": {
+                    "chatgpt_account_id": "synthetic-account"
+                }
+            }
+        ).encode()
+    ).rstrip(b"=").decode()
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        json.dumps(
+            {
+                "auth_mode": "chatgpt",
+                "tokens": {
+                    "id_token": f"header.{payload}.synthetic-id",
+                    "access_token": "synthetic-access",
+                    "refresh_token": "synthetic-refresh",
+                    "account_id": "synthetic-account",
+                },
+            }
+        )
+    )
+    return path
+
+
+def test_claude_auth_mount_does_not_precreate_owned_parent(tmp_path):
     host_home = tmp_path / "host-home"
+    relative_auth = ".claude/.credentials.json"
     auth = host_home / relative_auth
     auth.parent.mkdir(parents=True)
     auth.write_text("fixture-token")
@@ -250,9 +270,9 @@ def test_builtin_agent_auth_mount_does_not_precreate_owned_parent(
 
     plan = MicrosandboxPlan.build(
         str(workspace),
-        (agent,),
-        agent=agent,
-        image=BUILTIN_TEMPLATE_IMAGES[agent],
+        ("claude",),
+        agent="claude",
+        image=BUILTIN_TEMPLATE_IMAGES["claude"],
         host_environment={"HOME": str(host_home)},
         cpus="1",
         memory="1G",
@@ -439,6 +459,65 @@ def test_non_auth_writable_agent_state_file_still_precreates_parent(
 
     assert f"{source}:{destination}" in _argument_values(argv, "--mount-file")
     assert os.path.dirname(destination) in _argument_values(argv, "--mkdir")
+
+
+def test_codex_oauth_auth_is_never_mounted_or_copied(tmp_path):
+    host_home = tmp_path / "host-home"
+    auth = _oauth_auth(host_home / ".codex" / "auth.json")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    template = builtin_template("codex")
+    assert template is not None
+
+    plan = MicrosandboxPlan.build(
+        str(workspace),
+        ("codex",),
+        agent="codex",
+        template=template,
+        host_environment={"HOME": str(host_home)},
+        cpus="1",
+        memory="1G",
+    )
+    argv = plan.create_argv("/usr/bin/msb")
+    rendered = "\0".join(argv)
+
+    assert str(auth) not in rendered
+    assert "synthetic-access" not in rendered
+    assert "synthetic-refresh" not in rendered
+    assert "/home/agent/.codex/auth.json" not in _argument_values(
+        argv, "--mount-file"
+    )
+    assert "/home/agent/.codex/auth.json" not in _argument_values(
+        argv, "--copy-file"
+    )
+
+
+def test_codex_api_key_precedence_never_reads_or_projects_host_auth(tmp_path):
+    host_home = tmp_path / "host-home"
+    auth = host_home / ".codex" / "auth.json"
+    auth.parent.mkdir(parents=True)
+    auth.write_text("malformed-sentinel")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    template = builtin_template("codex")
+    assert template is not None
+
+    plan = MicrosandboxPlan.build(
+        str(workspace),
+        ("codex",),
+        agent="codex",
+        template=template,
+        host_environment={
+            "HOME": str(host_home),
+            "OPENAI_API_KEY": "synthetic-api-key",
+        },
+    )
+    rendered = "\0".join(plan.create_argv("/usr/bin/msb"))
+
+    assert plan.secrets == (("OPENAI_API_KEY", "api.openai.com"),)
+    assert str(auth) not in rendered
+    assert "malformed-sentinel" not in rendered
+    assert "synthetic-api-key" not in rendered
 
 
 def test_other_read_write_file_mount_still_precreates_parent(tmp_path):
@@ -789,9 +868,7 @@ def test_claude_api_key_and_non_claude_plans_exclude_account_snapshot(tmp_path):
 
     codex_root = tmp_path / "codex"
     codex_home = codex_root / "host-home"
-    auth = codex_home / ".codex" / "auth.json"
-    auth.parent.mkdir(parents=True)
-    auth.write_text("fixture-token")
+    codex_home.mkdir(parents=True)
     (codex_home / ".claude.json").write_text(json.dumps(account))
     workspace = codex_root / "workspace"
     workspace.mkdir()

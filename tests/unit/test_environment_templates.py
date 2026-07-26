@@ -1,5 +1,7 @@
+import json
 import os
 import socket
+import subprocess
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 
@@ -10,6 +12,7 @@ from libresbx.environment_templates import (
     TemplateCopy,
     TemplateRun,
     builtin_template,
+    codex_oauth_facade_template,
     overlay_builtin_template,
     resolve_template,
     template_exists,
@@ -107,6 +110,70 @@ def test_builtin_agent_template_follows_trusted_global_memory_symlink(tmp_path):
         ),
     )
 
+def test_codex_oauth_facade_is_a_deterministic_private_guest_preparation(tmp_path):
+    base = builtin_template("codex")
+    assert base is not None
+    destination = tmp_path / ".codex" / "auth.json"
+    facade = json.dumps(
+        {
+            "auth_mode": "chatgptAuthTokens",
+            "OPENAI_API_KEY": None,
+            "tokens": {
+                "id_token": "header.synthetic.signature",
+                "access_token": "$MSB_CODEX_OAUTH_ACCESS_TOKEN",
+                "refresh_token": "",
+                "account_id": "synthetic-account",
+            },
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+    first = codex_oauth_facade_template(
+        base, destination=str(destination), facade_json=facade
+    )
+    second = codex_oauth_facade_template(
+        base, destination=str(destination), facade_json=facade
+    )
+
+    assert first.digest == second.digest
+    assert first.digest != base.digest
+    assert first.runs[:-1] == base.runs
+    instruction = first.runs[-1]
+    assert instruction.line == 0
+    assert "synthetic-real-token" not in instruction.command
+    subprocess.run(("/bin/sh", "-c", instruction.command), check=True)
+    assert json.loads(destination.read_text()) == json.loads(facade)
+    assert destination.stat().st_mode & 0o777 == 0o600
+
+
+def test_codex_oauth_facade_rejects_wrong_provenance_shape_and_destination(tmp_path):
+    codex = builtin_template("codex")
+    claude = builtin_template("claude")
+    assert codex is not None and claude is not None
+
+    with pytest.raises(ValueError, match="built-in Codex provenance"):
+        codex_oauth_facade_template(
+            claude,
+            destination="/root/.codex/auth.json",
+            facade_json="{}",
+        )
+    with pytest.raises(ValueError, match="absolute auth.json"):
+        codex_oauth_facade_template(
+            codex, destination="auth.json", facade_json="{}"
+        )
+    with pytest.raises(ValueError, match="valid JSON"):
+        codex_oauth_facade_template(
+            codex,
+            destination=str(tmp_path / ".codex" / "auth.json"),
+            facade_json="not-json",
+        )
+    with pytest.raises(ValueError, match="unsupported shape"):
+        codex_oauth_facade_template(
+            codex,
+            destination=str(tmp_path / ".codex" / "auth.json"),
+            facade_json="{}",
+        )
 
 def test_user_template_never_claims_builtin_provenance(tmp_path):
     template = write_template(tmp_path / "codex", "RUN echo custom\n")

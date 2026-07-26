@@ -20,7 +20,16 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum
 
-from .environment_templates import BUILTIN_TEMPLATE_IMAGES, ResolvedTemplate, TemplateRun
+from .codex_credentials import (
+    CODEX_OAUTH_SECRET_ENV,
+    load_codex_oauth_credentials,
+)
+from .environment_templates import (
+    BUILTIN_TEMPLATE_IMAGES,
+    ResolvedTemplate,
+    TemplateRun,
+    codex_oauth_facade_template,
+)
 from .errors import InfrastructureFailure, OutputStream
 from .git_return import (
     CWD_LABEL,
@@ -60,11 +69,17 @@ _AGENT_MODE_LABEL = "sbx.agent-mode"
 _AGENT_PAYLOAD_LABEL = "sbx.agent-payload"
 _AGENT_COMPATIBILITY_VERSION_LABEL = "sbx.agent-compatibility-version"
 _AGENT_COMPATIBILITY_VERSION = "1"
+_CODEX_BOUNDARY_SCHEMA_LABEL = "sbx.codex-boundary-schema"
+_CODEX_AUTH_MODE_LABEL = "sbx.codex-auth-mode"
+_CODEX_ACCOUNT_ID_LABEL = "sbx.codex-account-id"
+_CODEX_BOUNDARY_SCHEMA = "1"
+_CODEX_API_KEY_ACCOUNT = "none"
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _MEMORY = re.compile(r"([1-9][0-9]*)([mMgG])\Z")
 _MAX_CPUS = 256
 _MAX_DEFAULT_MEMORY_MIB = 32 * 1024
 _MINIMUM_MICROSANDBOX_VERSION = (0, 5, 3)
+_CODEX_BOUNDARY_MICROSANDBOX_VERSION = (0, 6, 6)
 _MICROSANDBOX_VERSION = re.compile(
     r"(?:^|\s)v?(\d+)\.(\d+)\.(\d+)([-+][0-9A-Za-z.-]+)?(?:\s|$)"
 )
@@ -287,6 +302,8 @@ class MicrosandboxPlan:
     memory: str | None
     environment: tuple[tuple[str, str], ...]
     secrets: tuple[tuple[str, str], ...]
+    secret_environment: tuple[tuple[str, str], ...] = field(repr=False)
+    codex_credential_boundary: tuple[str, str, str] | None
     agent: str | None
     agent_payload: HostAgentPayload | None
     agent_compatibility: tuple[str, str, str] | None
@@ -456,6 +473,53 @@ class MicrosandboxPlan:
             raise ValueError("host agent payload requires matching built-in provenance")
         if builtin_agent is not None and template.agent_fallback_run is None:
             raise ValueError("built-in agent template requires fallback preparation")
+        if agent is not None and tty:
+            forwarded = _agent_terminal_environment(forwarded, host_values)
+        secrets: list[tuple[str, str]] = []
+        secret_environment: list[tuple[str, str]] = []
+        codex_credential_boundary: tuple[str, str, str] | None = None
+        api_key = host_values.get("OPENAI_API_KEY")
+        if network and agent == "codex" and api_key:
+            secrets.append(("OPENAI_API_KEY", "api.openai.com"))
+            secret_environment.append(("OPENAI_API_KEY", api_key))
+            codex_credential_boundary = (
+                _CODEX_BOUNDARY_SCHEMA,
+                "api-key",
+                _CODEX_API_KEY_ACCOUNT,
+            )
+        elif network and agent == "codex":
+            home = host_values.get("HOME")
+            auth_path = (
+                canonicalize(os.path.join(home, _AGENT_AUTH_RELATIVE["codex"]))
+                if home
+                else None
+            )
+            if auth_path is not None and exists(auth_path):
+                credentials = load_codex_oauth_credentials(auth_path)
+                destination = _agent_credential_destination("codex", effective_image)
+                if template is None:
+                    raise ValueError(
+                        "Codex OAuth facade requires a built-in Codex template"
+                    )
+                template = codex_oauth_facade_template(
+                    template,
+                    destination=destination,
+                    facade_json=credentials.facade_json,
+                )
+                secrets.append((CODEX_OAUTH_SECRET_ENV, "chatgpt.com"))
+                secret_environment.append(
+                    (CODEX_OAUTH_SECRET_ENV, credentials.access_token)
+                )
+                codex_credential_boundary = (
+                    _CODEX_BOUNDARY_SCHEMA,
+                    "oauth",
+                    credentials.account_identity,
+                )
+        anthropic_key = host_values.get("ANTHROPIC_API_KEY")
+        if network and agent == "claude" and anthropic_key:
+            secrets.append(("ANTHROPIC_API_KEY", "api.anthropic.com"))
+            secret_environment.append(("ANTHROPIC_API_KEY", anthropic_key))
+
         agent_compatibility = (
             agent_payload.compatibility
             if agent_payload is not None
@@ -464,19 +528,12 @@ class MicrosandboxPlan:
                 recipe=template.agent_fallback_run.command,
                 image=effective_image,
             )
-            if builtin_agent is not None
+            if builtin_agent is not None and template is not None
             else None
         )
-        if agent is not None and tty:
-            forwarded = _agent_terminal_environment(forwarded, host_values)
-        secrets: list[tuple[str, str]] = []
-        if network and agent == "codex" and host_values.get("OPENAI_API_KEY"):
-            secrets.append(("OPENAI_API_KEY", "api.openai.com"))
-        if network and agent == "claude" and host_values.get("ANTHROPIC_API_KEY"):
-            secrets.append(("ANTHROPIC_API_KEY", "api.anthropic.com"))
 
         subscription_auth = False
-        if agent is not None and not secrets:
+        if agent == "claude" and not secrets:
             home = host_values.get("HOME")
             if home:
                 relative_source = _AGENT_AUTH_RELATIVE[agent]
@@ -550,7 +607,10 @@ class MicrosandboxPlan:
                 for projection in projections
             ],
             "hidden_paths": hidden,
-            "secrets": [name for name, _host in secrets],
+            "secrets": [
+                {"name": name, "authority": authority}
+                for name, authority in secrets
+            ],
         }
         if claude_account_snapshot is not None:
             snapshot_document = json.dumps(
@@ -561,6 +621,13 @@ class MicrosandboxPlan:
             identity_document["claude_account_snapshot"] = hashlib.sha256(
                 snapshot_document
             ).hexdigest()
+        if codex_credential_boundary is not None:
+            schema, auth_mode, account_identity = codex_credential_boundary
+            identity_document["codex_credential_boundary"] = {
+                "schema": schema,
+                "auth_mode": auth_mode,
+                "account_id": account_identity,
+            }
         if workspace_parent_ownership is not None:
             identity_document["workspace_parent_ownership"] = (
                 workspace_parent_ownership
@@ -608,6 +675,8 @@ class MicrosandboxPlan:
             memory=memory_size,
             environment=forwarded,
             secrets=tuple(secrets),
+            secret_environment=tuple(secret_environment),
+            codex_credential_boundary=codex_credential_boundary,
             agent=agent,
             agent_payload=agent_payload,
             agent_compatibility=agent_compatibility,
@@ -658,6 +727,15 @@ class MicrosandboxPlan:
             argv.extend(("--label", f"{_AGENT_KIND_LABEL}={kind}"))
             argv.extend(("--label", f"{_AGENT_MODE_LABEL}={mode}"))
             argv.extend(("--label", f"{_AGENT_PAYLOAD_LABEL}={fingerprint}"))
+        if self.codex_credential_boundary is not None:
+            schema, auth_mode, account_identity = self.codex_credential_boundary
+            argv.extend(
+                ("--label", f"{_CODEX_BOUNDARY_SCHEMA_LABEL}={schema}")
+            )
+            argv.extend(("--label", f"{_CODEX_AUTH_MODE_LABEL}={auth_mode}"))
+            argv.extend(
+                ("--label", f"{_CODEX_ACCOUNT_ID_LABEL}={account_identity}")
+            )
         for name, value in runtime_labels:
             argv.extend(("--label", f"{name}={value}"))
         if self.cpus is not None:
@@ -745,6 +823,35 @@ class MicrosandboxPlan:
             )
         argv.append(self.image)
         return tuple(argv)
+
+    def secret_child_environment(
+        self, environment: Mapping[str, str]
+    ) -> dict[str, str]:
+        """Build the narrow environment for one MSB secret configuration call."""
+
+        child = dict(environment)
+        child.update(self.secret_environment)
+        return child
+
+    def modify_secret_argv(
+        self, executable: str, name: str
+    ) -> tuple[str, ...]:
+        """Render one destination-bound secret rotation without its value."""
+
+        matches = [
+            authority
+            for secret_name, authority in self.secrets
+            if secret_name == name
+        ]
+        if len(matches) != 1:
+            raise ValueError("secret name must identify exactly one planned secret")
+        return (
+            executable,
+            "modify",
+            "--secret",
+            f"{name}@{matches[0]}",
+            self.sandbox_name,
+        )
 
     def _uses_builtin_agent_auth_parent(
         self, projection: MicrosandboxProjection
@@ -966,6 +1073,19 @@ def select_microsandbox_plan(
     )
     selection_scope = exact_managed if exact_managed else candidates
 
+    requested_boundary = plan.codex_credential_boundary
+    boundary_candidates = [
+        item
+        for item in selection_scope
+        if _codex_credential_boundary_labels(item[1]) == requested_boundary
+    ]
+    if selector is not None and selection_scope and not boundary_candidates:
+        raise _failure(
+            f"Sandbox selector {selector!r} matches a different Codex "
+            "credential boundary; retry without --name"
+        )
+    selection_scope = boundary_candidates
+
     requested_agent = plan.agent_compatibility
     agent_candidates = [
         item
@@ -1075,6 +1195,27 @@ def _agent_compatibility_labels(
     ):
         kind, mode, fingerprint = values
         return kind, mode, fingerprint
+    return ("", "invalid", "")
+
+
+def _codex_credential_boundary_labels(
+    labels: Mapping[str, object],
+) -> tuple[str, str, str] | None:
+    values = (
+        labels.get(_CODEX_BOUNDARY_SCHEMA_LABEL),
+        labels.get(_CODEX_AUTH_MODE_LABEL),
+        labels.get(_CODEX_ACCOUNT_ID_LABEL),
+    )
+    if values == (None, None, None):
+        return None
+    if (
+        values[0] == _CODEX_BOUNDARY_SCHEMA
+        and values[1] in {"api-key", "oauth"}
+        and isinstance(values[2], str)
+        and bool(values[2])
+    ):
+        schema, auth_mode, account_identity = values
+        return schema, auth_mode, account_identity
     return ("", "invalid", "")
 
 
@@ -2577,7 +2718,12 @@ class MicrosandboxSession:
             raise ValueError("progress interval must be positive")
         self.plan = plan
         self.executable = executable
-        self._environment = dict(host_environment)
+        secret_names = {name for name, _authority in plan.secrets}
+        self._environment = {
+            name: value
+            for name, value in host_environment.items()
+            if name not in secret_names
+        }
         self._run = (dependencies or MicrosandboxDependencies()).run
         self._bounded_probe_run = (
             dependencies.bounded_run
@@ -2600,6 +2746,13 @@ class MicrosandboxSession:
             self._workload_lease = self._lifecycle_hooks.acquire_workload(
                 self.plan.sandbox_name
             )
+        if self.plan.codex_credential_boundary is not None:
+            _require_supported_microsandbox(
+                self.executable,
+                environment=self._environment,
+                dependencies=MicrosandboxDependencies(run=self._run),
+                exact_version=_CODEX_BOUNDARY_MICROSANDBOX_VERSION,
+            )
         records = self._list()
         record = next(
             (item for item in records if item.get("name") == self.plan.sandbox_name),
@@ -2612,6 +2765,7 @@ class MicrosandboxSession:
         else:
             inspected = self._inspect()
             self._validate_owned_identity(inspected, operation="reuse")
+            self._validate_codex_credential_boundary(inspected)
             if self.plan.masks:
                 self._validate_mask_mounts(inspected)
             if self._workspace_hooks is not None:
@@ -2810,6 +2964,9 @@ class MicrosandboxSession:
                 self._checked(
                     self.plan.create_argv(self.executable, runtime_labels=labels),
                     "create sandbox",
+                    child_environment=self.plan.secret_child_environment(
+                        self._environment
+                    ),
                     waiting=(
                         f"Still preparing Microsandbox '{self.plan.sandbox_name}'; "
                         "the image may be downloading or materializing"
@@ -3257,6 +3414,20 @@ class MicrosandboxSession:
                 "Remove it explicitly with 'msb rm --force --quiet' and retry."
             )
 
+    def _validate_codex_credential_boundary(
+        self, inspected: Mapping[str, object]
+    ) -> None:
+        expected = self.plan.codex_credential_boundary
+        if expected is None:
+            return
+        actual = _codex_credential_boundary_labels(self._runtime_labels(inspected))
+        if actual != expected:
+            raise _failure(
+                f"Microsandbox '{self.plan.sandbox_name}' has an incompatible "
+                "Codex credential boundary. Remove it explicitly with "
+                "'msb rm --force --quiet' and retry."
+            )
+
     @staticmethod
     def _runtime_labels(inspected: Mapping[str, object]) -> Mapping[str, object]:
         active_config = _inspection_config(inspected)
@@ -3358,6 +3529,7 @@ class MicrosandboxSession:
         argv: Sequence[str],
         operation: str,
         *,
+        child_environment: Mapping[str, str] | None = None,
         waiting: str | None = None,
     ) -> None:
         stopped = threading.Event()
@@ -3376,7 +3548,13 @@ class MicrosandboxSession:
         try:
             try:
                 completed = self._run(
-                    tuple(argv), env=self._environment, check=False
+                    tuple(argv),
+                    env=(
+                        self._environment
+                        if child_environment is None
+                        else child_environment
+                    ),
+                    check=False,
                 )
             except (OSError, ValueError) as error:
                 raise _failure(f"Could not {operation}: {error}") from error
@@ -3436,6 +3614,7 @@ def _require_supported_microsandbox(
     environment: Mapping[str, str] | None,
     dependencies: MicrosandboxDependencies | None,
     safe_sync_provider: bool = False,
+    exact_version: tuple[int, int, int] | None = None,
 ) -> None:
     run = (dependencies or MicrosandboxDependencies()).run
     try:
@@ -3461,12 +3640,27 @@ def _require_supported_microsandbox(
     if match is None:
         if safe_sync_provider:
             raise _failure("Git synchronization failed (provider).")
+        requirement = (
+            ".".join(str(part) for part in exact_version)
+            if exact_version is not None
+            else "0.5.3 or newer"
+        )
         raise _failure(
             "Could not determine Microsandbox version from 'msb --version' output: "
-            f"{output!r}. Install Microsandbox 0.5.3 or newer and retry."
+            f"{output!r}. Install Microsandbox {requirement} and retry."
         )
     version = tuple(int(part) for part in match.group(1, 2, 3))
     prerelease = (match.group(4) or "").startswith("-")
+    if exact_version is not None and (
+        version != exact_version or match.group(4) is not None
+    ):
+        rendered = ".".join(str(part) for part in version) + (match.group(4) or "")
+        required = ".".join(str(part) for part in exact_version)
+        raise _failure(
+            f"Microsandbox {rendered} is not supported for the Codex credential "
+            f"boundary; LibreSBX requires exactly Microsandbox {required}. "
+            "Install that version and retry."
+        )
     if version < _MINIMUM_MICROSANDBOX_VERSION or (
         version == _MINIMUM_MICROSANDBOX_VERSION and prerelease
     ):
