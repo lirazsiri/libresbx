@@ -69,6 +69,8 @@ from .microsandbox_backend import (
     MicrosandboxSession,
     MicrosandboxSyncOutcome,
     MicrosandboxWorkspaceHooks,
+    SyncDirectionState,
+    SyncRuntimeState,
     discover_microsandbox,
     execute_provider_command,
     fresh_microsandbox_plan,
@@ -849,6 +851,79 @@ def _short_oid(value: str) -> str:
     return value[:12]
 
 
+def _report_explicit_sync(
+    sandbox_name: str,
+    isolated: _IsolatedLifecycle,
+    outcome: MicrosandboxSyncOutcome,
+) -> None:
+    prefix = isolated.state.manifest.remote_tracking_prefix.namespace
+    host_destination = f"{prefix}/*"
+    lines = [f"Git synchronization for {sandbox_name}:"]
+
+    if outcome.outbound is SyncDirectionState.COMPLETED:
+        lines.append(
+            f"Guest branches published to sandbox-owned host {host_destination}."
+        )
+    elif outcome.outbound is SyncDirectionState.MAY_BE_PARTIAL:
+        lines.append(
+            "Guest branch publication to sandbox-owned host "
+            f"{host_destination} failed and may be partial "
+            f"({_sync_category(outcome.outbound_failure_category)}); retry is "
+            "safe and converges the owned namespaces."
+        )
+    else:
+        lines.append(
+            "Guest branch publication to sandbox-owned host "
+            f"{host_destination} failed "
+            f"({_sync_category(outcome.outbound_failure_category)}); retry is "
+            "safe and converges the owned namespaces."
+        )
+
+    if outcome.inbound is SyncDirectionState.COMPLETED:
+        lines.append("Host branches imported into guest host/*.")
+    elif outcome.inbound is SyncDirectionState.SKIPPED:
+        lines.append(
+            "Host branch import into guest host/* was skipped because guest "
+            "publication did not complete."
+        )
+    else:
+        lines.append(
+            "Guest publication above is retained. Host branch import into guest "
+            f"host/* failed ({_sync_category(outcome.inbound_failure_category)}); "
+            "retry is safe."
+        )
+
+    if outcome.host_cleanup_failed:
+        lines.append(
+            "Host temporary-file cleanup failed; both direction facts above are "
+            "retained and retry is safe."
+        )
+    if outcome.guest_cleanup_failed:
+        lines.append(
+            "Guest temporary-file cleanup was incomplete; synchronization results "
+            "are retained."
+        )
+    if outcome.runtime is SyncRuntimeState.UNCERTAIN:
+        lines.append(
+            "Sandbox runtime state is uncertain and it may remain running; inspect "
+            "it before relying on its prior stopped state."
+        )
+
+    stream = sys.stdout if outcome.succeeded else sys.stderr
+    print("\n".join(lines), file=stream)
+
+
+def _sync_category(value: str | None) -> str:
+    categories = {
+        "transport": "transport",
+        "resource-limit": "resource limit",
+        "object-check": "object check",
+        "ref-transaction": "ref transaction",
+        "host-operation": "host operation",
+    }
+    return categories.get(value, "host operation")
+
+
 def _provider_lifecycle_hooks(
     layout: StateLayout,
     executable: str,
@@ -951,8 +1026,7 @@ def _provider_lifecycle_hooks(
         sandbox_name: str, outcome: MicrosandboxSyncOutcome
     ) -> None:
         isolated = last_isolated[sandbox_name]
-        if outcome.outbound_result is not None:
-            _report_sync(sandbox_name, isolated, outcome.outbound_result)
+        _report_explicit_sync(sandbox_name, isolated, outcome)
 
     def removed(isolated: object, value: object) -> None:
         assert isinstance(isolated, _IsolatedLifecycle)
@@ -1053,20 +1127,22 @@ def main(
                     "HOME is required to locate Microsandbox.",
                     stream=OutputStream.STDERR,
                 )
-            executable = discover_microsandbox(
-                home=home,
-                environment=runtime_environment,
-                dependencies=microsandbox_dependencies,
-                probe_version=route.argv != ("--version",),
-            )
             provider_command = (
                 route.argv[1]
                 if route.argv[:1] == ("--debug",)
                 else route.argv[0]
             )
+            safe_sync_provider = provider_command == "sync"
+            executable = discover_microsandbox(
+                home=home,
+                environment=runtime_environment,
+                dependencies=microsandbox_dependencies,
+                probe_version=route.argv != ("--version",),
+                safe_sync_provider=safe_sync_provider,
+            )
             lifecycle_hooks = None
             inventory_hooks = None
-            if provider_command in {"list", "exec", "stop", "rm"}:
+            if provider_command in {"list", "exec", "sync", "stop", "rm"}:
                 try:
                     state_layout = StateLayout.from_environment(runtime_environment)
                 except GitWorkspaceError as error:
@@ -1078,7 +1154,7 @@ def main(
                 inventory_hooks = _provider_inventory_hooks(
                     state_layout, executable, runtime_environment
                 )
-            if provider_command in {"exec", "stop", "rm"}:
+            if provider_command in {"exec", "sync", "stop", "rm"}:
                 lifecycle_hooks = _provider_lifecycle_hooks(
                     state_layout, executable, runtime_environment
                 )
@@ -1093,6 +1169,7 @@ def main(
                 lifecycle_hooks=lifecycle_hooks,
                 inventory_hooks=inventory_hooks,
                 list_output=route.list_output,
+                safe_sync_provider=safe_sync_provider,
             )
             return _emit_components(outcome=outcome)
 

@@ -974,6 +974,7 @@ def execute_provider_command(
     lifecycle_hooks: MicrosandboxLifecycleHooks | None = None,
     inventory_hooks: MicrosandboxInventoryHooks | None = None,
     list_output: str | None = None,
+    safe_sync_provider: bool = False,
 ) -> CommandOutcome:
     """Execute exact translated provider argv through the backend process seam."""
 
@@ -984,11 +985,20 @@ def execute_provider_command(
         raise ValueError("Microsandbox executable must be an absolute path")
 
     run = (dependencies or MicrosandboxDependencies()).run
+    guest_sync_run = run
     runtime_environment = dict(os.environ if environment is None else environment)
     debug_prefix = ("--debug",) if operation[0] == "--debug" else ()
     prefix = (executable, *debug_prefix)
     selected_names: tuple[str, ...] = ()
     command = operation[len(debug_prefix)]
+    if command == "sync":
+        if selector == "/":
+            raise _failure(
+                "sync does not accept '/' because it requires exactly one sandbox; "
+                "run 'sbx ls /', then retry with an exact name"
+            )
+        if safe_sync_provider:
+            run = _safe_sync_provider_run(run)
     if command == "list":
         if operation[len(debug_prefix) :] != ("list",):
             raise ValueError("LibreSBX list options must be parsed locally")
@@ -1006,11 +1016,21 @@ def execute_provider_command(
         raise ValueError("list output mode requires the list command")
     if selector is not None:
         _records, names = _resolve_selector(
-            run, prefix, runtime_environment, selector
+            run,
+            prefix,
+            runtime_environment,
+            selector,
         )
         names = list(dict.fromkeys(names))
         if selector is not None and not names:
-            raise _failure(f"No sandboxes match selector {selector!r}")
+            guidance = (
+                "; run 'sbx ls /', then retry with an exact name"
+                if command == "sync"
+                else ""
+            )
+            raise _failure(
+                f"No sandboxes match selector {selector!r}{guidance}"
+            )
         if (
             selector is not None
             and command == "rm"
@@ -1022,6 +1042,15 @@ def execute_provider_command(
                 "use --force to remove all matches"
             )
         if selector is not None:
+            if command == "sync" and len(names) > 1:
+                exact = [name for name in names if name == selector]
+                if exact:
+                    names = exact
+                else:
+                    raise _failure(
+                        f"Selector {selector!r} matches {len(names)} sandboxes; "
+                        "run 'sbx ls /', then retry with an exact name"
+                    )
             selected_names = tuple(names)
             operation = (*debug_prefix, *operation[len(debug_prefix) :], *names)
     if lifecycle_hooks is not None and command in {"stop", "rm"}:
@@ -1045,12 +1074,17 @@ def execute_provider_command(
             environment=runtime_environment,
             hooks=lifecycle_hooks,
         )
+    if command == "sync" and lifecycle_hooks is None:
+        raise _failure(
+            "sync is available only for LibreSBX-managed isolated Git sandboxes"
+        )
     if lifecycle_hooks is not None and command == "sync":
         if len(selected_names) != 1:
             raise _failure("sync requires exactly one resolved sandbox")
         outcome = _execute_lifecycle_sync(
             selected_names[0],
             run=run,
+            guest_sync_run=guest_sync_run,
             executable=executable,
             environment=runtime_environment,
             hooks=lifecycle_hooks,
@@ -1554,11 +1588,29 @@ def _execute_lifecycle_sync(
     name: str,
     *,
     run,
+    guest_sync_run,
     executable: str,
     environment: Mapping[str, str],
     hooks: MicrosandboxLifecycleHooks,
 ) -> MicrosandboxSyncOutcome:
     initial = _inspect_lifecycle_target(run, executable, environment, name)
+    if initial.labels.get(_MANAGED_LABEL) != "true":
+        raise _failure(
+            "sync requires a LibreSBX-managed sandbox; launch it with 'sbx run' first"
+        )
+    workspace_mode = initial.labels.get(WORKSPACE_MODE_LABEL)
+    if workspace_mode == "live-git":
+        raise _failure(
+            "sync is unavailable for a live-mounted Git sandbox because host and "
+            "guest already share the worktree"
+        )
+    if workspace_mode == "live-non-git":
+        raise _failure(
+            "sync requires a sandbox launched from a Git worktree with "
+            "isolation enabled"
+        )
+    if workspace_mode != "isolated-git":
+        raise _failure("sync requires a managed isolated Git sandbox")
     isolated = hooks.load_isolated(name, initial.labels)
     if isolated is None:
         raise _failure("sync requires a managed isolated Git sandbox")
@@ -1606,7 +1658,7 @@ def _execute_lifecycle_sync(
                         inbound_result = hooks.synchronize_inbound_locked(
                             current_isolated,
                             _guest_sync_operations(
-                                run,
+                                guest_sync_run,
                                 executable,
                                 environment,
                                 name,
@@ -2067,7 +2119,12 @@ def _render_inventory_table(
     return "\n".join(lines) + "\n"
 
 
-def _resolve_selector(run, prefix, environment, selector):
+def _resolve_selector(
+    run,
+    prefix,
+    environment,
+    selector,
+):
     listed = _run_provider_captured(
         run,
         (*prefix, "list", "--format", "json"),
@@ -2109,6 +2166,21 @@ def _resolve_selector(run, prefix, environment, selector):
         ):
             matches.append(item["name"])
     return records, matches
+
+
+def _safe_sync_provider_run(run):
+    """Suppress provider-controlled diagnostics for the explicit sync command."""
+
+    def safe_run(argv, **kwargs):
+        try:
+            completed = run(argv, **kwargs)
+        except (OSError, ValueError) as error:
+            raise _failure("Git synchronization failed (provider).") from error
+        if completed.returncode != 0:
+            raise _failure("Git synchronization failed (provider).")
+        return completed
+
+    return safe_run
 
 
 def _run_provider_captured(run, argv, environment, operation):
@@ -2973,6 +3045,7 @@ def discover_microsandbox(
     environment: Mapping[str, str] | None = None,
     dependencies: MicrosandboxDependencies | None = None,
     probe_version: bool = True,
+    safe_sync_provider: bool = False,
 ) -> str:
     """Find a supported Microsandbox at a conventional absolute path."""
 
@@ -2989,6 +3062,7 @@ def discover_microsandbox(
                     candidate,
                     environment=environment,
                     dependencies=dependencies,
+                    safe_sync_provider=safe_sync_provider,
                 )
             return candidate
     raise _failure(
@@ -3002,6 +3076,7 @@ def _require_supported_microsandbox(
     *,
     environment: Mapping[str, str] | None,
     dependencies: MicrosandboxDependencies | None,
+    safe_sync_provider: bool = False,
 ) -> None:
     run = (dependencies or MicrosandboxDependencies()).run
     try:
@@ -3013,14 +3088,20 @@ def _require_supported_microsandbox(
             text=True,
         )
     except (OSError, ValueError) as error:
+        if safe_sync_provider:
+            raise _failure("Git synchronization failed (provider).") from error
         raise _failure(f"Could not determine Microsandbox version: {error}") from error
     if completed.returncode != 0:
+        if safe_sync_provider:
+            raise _failure("Git synchronization failed (provider).")
         detail = (completed.stderr or completed.stdout or "unknown error").strip()
         raise _failure(f"Could not determine Microsandbox version: {detail}")
 
     output = (completed.stdout or completed.stderr or "").strip()
     match = _MICROSANDBOX_VERSION.search(output)
     if match is None:
+        if safe_sync_provider:
+            raise _failure("Git synchronization failed (provider).")
         raise _failure(
             "Could not determine Microsandbox version from 'msb --version' output: "
             f"{output!r}. Install Microsandbox 0.5.3 or newer and retry."
