@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | IN_PROGRESS |
+| **Status** | SHIPPED |
 | **Slug** | `live-host-git-sync` |
 | **Date** | 2026-07-26 |
 | **Author** | Codex + user |
@@ -732,6 +732,14 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   compilation, manual rendering, and `0.11.0` source metadata checks passed.
 - **Conclusion:** Every success, group, and QA criterion is proven; the final
   candidate is clean and ready for fast-forward integration.
+
+### Mainline integration — 2026-07-26
+
+- **Fast-forwarded main to:** `2d5e542`
+- **Evidence:** Local `main` was clean and the validated topic branch was a
+  direct descendant, so integration completed with `git merge --ff-only`.
+- **Conclusion:** The reviewed and fully tested `0.11.0` feature is shipped on
+  local `main`.
 
 ---
 
