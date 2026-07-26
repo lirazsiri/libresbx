@@ -43,7 +43,7 @@ from .host_agents import (
     _run_with_bounded_output,
     fallback_compatibility,
 )
-from .host_paste import PasteTransaction, host_paste, run_input_pty
+from .host_paste import PasteTransaction, PtyRunner, host_paste, run_input_pty
 from .models import CommandOutcome, ProjectionMode
 
 
@@ -645,7 +645,7 @@ class MicrosandboxDependencies:
     run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run
     host_agents: HostAgentDependencies | None = None
     bounded_run: Callable[..., subprocess.CompletedProcess[bytes]] | None = None
-    pty_run: Callable[..., int] | None = None
+    pty_run: PtyRunner | None = None
 
 
 def _uses_host_paste_pty(plan: MicrosandboxPlan) -> bool:
