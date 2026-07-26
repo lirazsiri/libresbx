@@ -2,12 +2,12 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | APPROVED |
+| **Status** | IN_PROGRESS |
 | **Slug** | `host-to-guest-paste` |
 | **Date** | 2026-07-26 |
 | **Author** | Codex |
 | **Appetite** | medium |
-| **Branch** | `feature/guest-paste-bridge` |
+| **Branch** | `feature/host-to-guest-paste` |
 | **Repos touched** | libresbx |
 | **Design** | [DESIGN.md](../../brainstorms/host-to-guest-paste/DESIGN.md) |
 
