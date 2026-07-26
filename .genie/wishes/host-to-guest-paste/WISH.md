@@ -433,6 +433,28 @@ clipboard provider, agent versions, keystroke, and observed result.
   after observing the stopped process; the host terminal is already restored
   and the child stopped throughout the residual window.
 
+### Group 3 code review — 2026-07-26T11:45:00Z
+
+- **Candidate commit:** `45eecda4067df6e277ce99131c9133bab246bb98`
+- **Execution reviewer:** `/root/paste_group1_review`
+- **Quality reviewer:** `/root/paste_group1_quality`
+- **Code verdict:** **SHIP** from both reviewers after three bounded harness
+  fix loops.
+- **Evidence:** The opt-in module collects exactly one test and skips only when
+  real mode is not selected. Enabled-mode preflight fails rather than skips for
+  missing or invalid explicit inputs. The deterministic harness retains real
+  `msb copy`, proves active-workload ordering, exact-sandbox cleanup,
+  controlling/foreground PTY state, inherited `msb exec` stdout/stderr,
+  resize, signals, Ctrl+C, actual host-input hangup with raw guest EOF/EIO
+  evidence, status, restoration, and descriptor cleanup. Generated guest code
+  compiles under Python 3.10. Docs, manual, packaging, and metadata consistently
+  describe version `0.12.0`.
+- **Release verdict:** **BLOCKED** on external evidence only. This environment
+  has no configured `LIBRESBX_TEST_MSB`, `LIBRESBX_TEST_MSB_HOME`, or
+  `LIBRESBX_TEST_MSB_IMAGE`, and no display/provider/real Codex or Claude
+  terminal. The enabled real-runtime test and both manual Ctrl+V checks remain
+  unclaimed and required before SHIPPED status.
+
 ---
 
 ## Files to Create/Modify
