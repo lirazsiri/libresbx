@@ -629,6 +629,14 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   focused tests.
 - **Severity-tagged governing, QA, and DX gaps:** none.
 
+### Group 2 integration validation — 2026-07-26
+
+- **Integrated tip:** `50e406b`
+- **Validation:** The exact Group 2 command passed **328** tests on the combined
+  tree, and `uv run --extra test pytest -q
+  tests/unit/test_microsandbox_backend.py` passed **168** tests.
+- **Conclusion:** Group 2 is integrated and green.
+
 ---
 
 ## Files to Create/Modify
