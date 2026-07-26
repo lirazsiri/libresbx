@@ -4656,12 +4656,23 @@ def _credential_reuse_inspection(plan, *, status):
 
 
 class CredentialReuseRunner:
-    def __init__(self, plan, *, status="Running", modify_status=0):
+    def __init__(
+        self,
+        plan,
+        *,
+        status="Running",
+        modify_status=0,
+        stop_status=0,
+        on_stop=None,
+    ):
         self.plan = plan
         self.status = status
         self.modify_status = modify_status
+        self.stop_status = stop_status
+        self.on_stop = on_stop
         self.calls = []
         self.monitor_rotation = threading.Event()
+        self.filesystem_sentinel = object()
 
     def __call__(self, argv, **kwargs):
         argv = tuple(argv)
@@ -4693,13 +4704,24 @@ class CredentialReuseRunner:
             return subprocess.CompletedProcess(
                 argv, self.modify_status, "", ""
             )
-        if operation in {"start", "exec"}:
+        if operation == "stop":
+            if self.stop_status == 0:
+                self.status = "Stopped"
+                if self.on_stop is not None:
+                    self.on_stop()
+            return subprocess.CompletedProcess(
+                argv, self.stop_status, "", ""
+            )
+        if operation == "start":
+            self.status = "Running"
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if operation == "exec":
             return subprocess.CompletedProcess(argv, 0, "", "")
         raise AssertionError(argv)
 
 
 class BlockingExecProcess:
-    """Synthetic exec with relay-confirmed guest exit separate from local close."""
+    """Synthetic local exec client whose guest ends only at sandbox stop."""
 
     def __init__(
         self,
@@ -4707,17 +4729,17 @@ class BlockingExecProcess:
         environment,
         *,
         on_timed_wait=None,
-        confirm_guest_exit=True,
+        allow_client_close=True,
     ):
         self.argv = tuple(argv)
         self.environment = dict(environment)
         self.on_timed_wait = on_timed_wait
-        self.confirm_guest_exit = confirm_guest_exit
-        self.guest_termination_requested = threading.Event()
-        self.guest_force_requested = threading.Event()
-        self.guest_exited = threading.Event()
-        self.guest_exit_waits = []
+        self.allow_client_close = allow_client_close
+        self.client_termination_requested = threading.Event()
+        self.client_force_requested = threading.Event()
+        self.sandbox_stopped = threading.Event()
         self._done = threading.Event()
+        self._returncode = -15
 
     def wait(self, timeout=None):
         if timeout is not None and not self._done.is_set():
@@ -4726,36 +4748,36 @@ class BlockingExecProcess:
             raise subprocess.TimeoutExpired(self.argv, timeout)
         if not self._done.wait(timeout):
             raise subprocess.TimeoutExpired(self.argv, timeout)
-        return -9
+        return self._returncode
 
-    def request_guest_termination(self):
-        self.guest_termination_requested.set()
-
-    def force_guest_termination(self):
-        self.guest_force_requested.set()
-
-    def wait_guest_exit(self, timeout):
-        self.guest_exit_waits.append(timeout)
-        if self.confirm_guest_exit:
-            self.guest_exited.set()
+    def terminate(self):
+        self.client_termination_requested.set()
+        if self.allow_client_close:
             self._done.set()
-        if not self.guest_exited.wait(timeout):
-            raise subprocess.TimeoutExpired(self.argv, timeout)
-        return -9 if self.guest_force_requested.is_set() else -15
+
+    def kill(self):
+        self.client_force_requested.set()
+        self._returncode = -9
+        if self.allow_client_close:
+            self._done.set()
+
+    def stop_sandbox(self):
+        self.sandbox_stopped.set()
+        self._done.set()
 
 
 class BlockingExecFactory:
-    def __init__(self, *, on_timed_wait=None, confirm_guest_exit=True):
+    def __init__(self, *, on_timed_wait=None, allow_client_close=True):
         self.processes = []
         self.on_timed_wait = on_timed_wait
-        self.confirm_guest_exit = confirm_guest_exit
+        self.allow_client_close = allow_client_close
 
     def __call__(self, argv, environment):
         process = BlockingExecProcess(
             argv,
             environment,
             on_timed_wait=self.on_timed_wait,
-            confirm_guest_exit=self.confirm_guest_exit,
+            allow_client_close=self.allow_client_close,
         )
         self.processes.append(process)
         return process
@@ -4943,6 +4965,98 @@ def test_oauth_reuse_refreshes_and_modifies_before_start(tmp_path):
     assert str(auth) not in rendered
 
 
+def test_running_oauth_reuse_stops_before_rotation_and_requires_resume(tmp_path):
+    home = tmp_path / "home"
+    _write_oauth_auth(home, access_token=_oauth_access_token(1_100))
+    template = builtin_template("codex")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        command=("codex",),
+        agent="codex",
+        template=replace(template, runs=()),
+        host_environment={"HOME": str(home)},
+    )
+    runner = CredentialReuseRunner(plan, status="Running")
+    filesystem_sentinel = runner.filesystem_sentinel
+
+    def refresh(_environment):
+        _write_oauth_auth(home, access_token=_oauth_access_token(10_000))
+
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"HOME": str(home)},
+        dependencies=MicrosandboxDependencies(
+            run=runner,
+            codex_credentials=CodexCredentialDependencies(
+                refresh=refresh,
+                wall_clock=lambda: 1_000,
+            ),
+        ),
+    )
+
+    assert session.execute().exit_code == 0
+
+    operations = [argv[1] for argv, _options in runner.calls]
+    assert operations.index("stop") < operations.index("modify")
+    assert "start" not in operations
+    assert "exec" not in operations
+    assert runner.status == "Stopped"
+    assert runner.plan.sandbox_name == plan.sandbox_name
+    assert runner.filesystem_sentinel is filesystem_sentinel
+    notice = session.important_notices[0]
+    assert "sbx codex resume --last" in notice
+    assert "sandbox and guest filesystem were preserved" in notice
+    assert "synthetic-account" not in notice
+    assert "synthetic-access" not in notice
+
+
+def test_running_oauth_reuse_stop_failure_does_not_rotate_or_resume(tmp_path):
+    home = tmp_path / "home"
+    _write_oauth_auth(home, access_token=_oauth_access_token(1_100))
+    template = builtin_template("codex")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        command=("codex",),
+        agent="codex",
+        template=replace(template, runs=()),
+        host_environment={"HOME": str(home)},
+    )
+    runner = CredentialReuseRunner(plan, status="Running", stop_status=9)
+
+    def refresh(_environment):
+        _write_oauth_auth(home, access_token=_oauth_access_token(10_000))
+
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"HOME": str(home)},
+        dependencies=MicrosandboxDependencies(
+            run=runner,
+            codex_credentials=CodexCredentialDependencies(
+                refresh=refresh,
+                wall_clock=lambda: 1_000,
+            ),
+        ),
+    )
+
+    with pytest.raises(
+        InfrastructureFailure,
+        match="must be stopped successfully before retrying",
+    ):
+        session.execute()
+
+    operations = [argv[1] for argv, _options in runner.calls]
+    assert "stop" in operations
+    assert "modify" not in operations
+    assert "start" not in operations
+    assert "exec" not in operations
+    assert runner.status == "Running"
+    assert session.important_notices == ()
+
+
 @pytest.mark.parametrize("failure", ("mismatch", "refresh"))
 def test_oauth_reconciliation_failure_neither_modifies_starts_nor_executes(
     tmp_path, failure
@@ -5026,6 +5140,7 @@ def test_running_oauth_rotation_requires_redacted_new_connection_resume(tmp_path
         return stopped.wait(0.1)
 
     exec_process.on_timed_wait = lambda: wait(threading.Event(), 0)
+    runner.on_stop = lambda: exec_process.processes[0].stop_sandbox()
 
     def refresh(_environment):
         _write_oauth_auth(
@@ -5054,17 +5169,22 @@ def test_running_oauth_rotation_requires_redacted_new_connection_resume(tmp_path
         call for call in runner.calls if call[0][1] == "modify"
     ]
     assert len(modify_calls) == 2
+    operations = [argv[1] for argv, _options in runner.calls]
+    stop_index = operations.index("stop")
+    assert stop_index < max(
+        index for index, operation in enumerate(operations)
+        if operation == "modify"
+    )
+    assert operations.count("exec") == 0
+    assert runner.status == "Stopped"
     assert (
         modify_calls[-1][1]["env"]["CODEX_OAUTH_ACCESS_TOKEN"]
         == _oauth_access_token(20_000)
     )
     assert len(exec_process.processes) == 1
-    assert exec_process.processes[0].guest_termination_requested.is_set()
-    assert not exec_process.processes[0].guest_force_requested.is_set()
-    assert exec_process.processes[0].guest_exited.is_set()
-    assert exec_process.processes[0].guest_exit_waits == [
-        microsandbox_backend._CODEX_EXEC_TERMINATE_SECONDS
-    ]
+    assert exec_process.processes[0].sandbox_stopped.is_set()
+    assert exec_process.processes[0].client_termination_requested.is_set()
+    assert not exec_process.processes[0].client_force_requested.is_set()
     assert len(session.important_notices) == 1
     notice = session.important_notices[0]
     assert "sandbox and guest filesystem were preserved" in notice
@@ -5076,6 +5196,78 @@ def test_running_oauth_rotation_requires_redacted_new_connection_resume(tmp_path
         thread.name == "libresbx-codex-credentials" and thread.is_alive()
         for thread in threading.enumerate()
     )
+
+
+def test_running_oauth_rotation_stop_failure_keeps_old_secret_and_no_resume(
+    tmp_path,
+):
+    home = tmp_path / "home"
+    _write_oauth_auth(home, access_token=_oauth_access_token(10_000))
+    template = builtin_template("codex")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        command=("codex",),
+        agent="codex",
+        template=replace(template, runs=()),
+        host_environment={"HOME": str(home)},
+    )
+    runner = CredentialReuseRunner(plan, stop_status=9)
+    exec_process = BlockingExecFactory()
+    clock = [1_000.0]
+
+    def timed_wait():
+        clock[0] = 9_800.0
+
+    exec_process.on_timed_wait = timed_wait
+
+    def refresh(_environment):
+        _write_oauth_auth(home, access_token=_oauth_access_token(20_000))
+
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"HOME": str(home)},
+        dependencies=MicrosandboxDependencies(
+            run=runner,
+            exec_process=exec_process,
+            codex_credentials=CodexCredentialDependencies(
+                refresh=refresh,
+                wall_clock=lambda: clock[0],
+            ),
+        ),
+    )
+
+    with pytest.raises(
+        InfrastructureFailure,
+        match="must be stopped successfully before retrying",
+    ):
+        session.execute()
+
+    operations = [argv[1] for argv, _options in runner.calls]
+    assert operations.count("modify") == 1
+    assert operations.count("stop") == 1
+    assert "start" not in operations
+    assert "rm" not in operations
+    assert runner.status == "Running"
+    assert exec_process.processes[0].client_termination_requested.is_set()
+    assert not exec_process.processes[0].sandbox_stopped.is_set()
+    assert session.important_notices == ()
+
+    retry_at = len(runner.calls)
+    runner.stop_status = 0
+
+    assert session.execute().exit_code == 0
+
+    retry_operations = [
+        argv[1] for argv, _options in runner.calls[retry_at:]
+    ]
+    assert retry_operations.index("stop") < retry_operations.index("modify")
+    assert "start" not in retry_operations
+    assert "exec" not in retry_operations
+    assert runner.status == "Stopped"
+    assert len(exec_process.processes) == 1
+    assert "sbx codex resume --last" in session.important_notices[0]
 
 
 def test_two_oauth_sessions_each_apply_one_shared_refresh_and_reconnect(tmp_path):
@@ -5152,6 +5344,10 @@ def test_two_oauth_sessions_each_apply_one_shared_refresh_and_reconnect(tmp_path
             plans, runners, processes, waits, strict=True
         )
     )
+    for runner, process in zip(runners, processes, strict=True):
+        runner.on_stop = lambda process=process: process.processes[
+            0
+        ].stop_sandbox()
     outcomes = []
     failures = []
 
@@ -5187,8 +5383,8 @@ def test_two_oauth_sessions_each_apply_one_shared_refresh_and_reconnect(tmp_path
             == _oauth_access_token(20_000)
         )
         assert len(process.processes) == 1
-        assert process.processes[0].guest_termination_requested.is_set()
-        assert process.processes[0].guest_exited.is_set()
+        assert process.processes[0].sandbox_stopped.is_set()
+        assert process.processes[0].client_termination_requested.is_set()
         assert "sbx codex resume --last" in session.important_notices[0]
 
 
@@ -5241,15 +5437,17 @@ def test_oauth_monitor_failure_cancels_never_returning_exec(tmp_path):
         session.execute()
 
     assert len(exec_process.processes) == 1
-    assert exec_process.processes[0].guest_termination_requested.is_set()
-    assert not exec_process.processes[0].guest_force_requested.is_set()
-    assert exec_process.processes[0].guest_exited.is_set()
-    assert not any(
-        argv[1] in {"stop", "rm"} for argv, _options in runner.calls
-    )
+    assert exec_process.processes[0].client_termination_requested.is_set()
+    assert not exec_process.processes[0].client_force_requested.is_set()
+    assert runner.status == "Stopped"
+    assert any(argv[1] == "stop" for argv, _options in runner.calls)
+    assert not any(argv[1] == "rm" for argv, _options in runner.calls)
+    assert session.important_notices == ()
 
 
-def test_guest_exit_must_be_confirmed_before_resume(tmp_path, monkeypatch):
+def test_client_disconnect_failure_does_not_emit_resume_guidance(
+    tmp_path, monkeypatch
+):
     plan = _plan(tmp_path)
     session = MicrosandboxSession(
         plan,
@@ -5260,28 +5458,26 @@ def test_guest_exit_must_be_confirmed_before_resume(tmp_path, monkeypatch):
     process = BlockingExecProcess(
         ("/usr/bin/msb", "exec"),
         {},
-        confirm_guest_exit=False,
+        allow_client_close=False,
     )
     monkeypatch.setattr(
-        "libresbx.microsandbox_backend._CODEX_EXEC_TERMINATE_SECONDS",
+        "libresbx.microsandbox_backend._CODEX_CLIENT_TERMINATE_SECONDS",
         0.01,
     )
     monkeypatch.setattr(
-        "libresbx.microsandbox_backend._CODEX_EXEC_KILL_SECONDS",
+        "libresbx.microsandbox_backend._CODEX_CLIENT_KILL_SECONDS",
         0.01,
     )
-    session._codex_resume_required = True
 
     with pytest.raises(
         InfrastructureFailure,
-        match="no new Codex connection may be resumed",
+        match="Keep the sandbox stopped",
     ):
-        session._cancel_codex_exec(process)
+        session._disconnect_codex_client(process)
 
-    assert process.guest_termination_requested.is_set()
-    assert process.guest_force_requested.is_set()
-    assert not process.guest_exited.is_set()
-    assert process.guest_exit_waits == [0.01, 0.01]
+    assert process.client_termination_requested.is_set()
+    assert process.client_force_requested.is_set()
+    assert not process.sandbox_stopped.is_set()
     assert session.important_notices == ()
 
 
@@ -5320,6 +5516,44 @@ def test_active_codex_exec_refuses_second_generation(tmp_path):
         session.execute()
 
     assert factory.processes == []
+    assert runner.calls == []
+
+
+def test_overlapping_codex_execute_refuses_before_provider_inspection(tmp_path):
+    home = tmp_path / "home"
+    _write_oauth_auth(home, access_token=_oauth_access_token(10_000))
+    template = builtin_template("codex")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        command=("codex",),
+        agent="codex",
+        template=replace(template, runs=()),
+        host_environment={"HOME": str(home)},
+    )
+    runner = CredentialReuseRunner(plan)
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"HOME": str(home)},
+        dependencies=MicrosandboxDependencies(
+            run=runner,
+            codex_credentials=CodexCredentialDependencies(
+                wall_clock=lambda: 1_000,
+            ),
+        ),
+    )
+    assert session._codex_execute_lock.acquire(blocking=False)
+    try:
+        with pytest.raises(
+            InfrastructureFailure,
+            match="generation is already active",
+        ):
+            session.execute()
+    finally:
+        session._codex_execute_lock.release()
+
+    assert runner.calls == []
 
 
 def test_close_has_bounded_teardown_and_no_codex_monitor_thread(tmp_path):
