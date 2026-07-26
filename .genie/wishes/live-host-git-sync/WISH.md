@@ -556,6 +556,17 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   PID-1 zombie-process test failures; blame traces those tests to `01c4a5ec`.
 - **Severity-tagged governing, architecture, and QA gaps:** none.
 
+### Group 1 integration validation — 2026-07-26
+
+- **Integrated tip:** `aeb59fd`
+- **Validation:** The literal group command reproduced only the same three
+  pre-feature `/proc/<pid>` zombie assertions (`259 passed, 3 failed`). Running
+  the identical suite beneath the available subreaper with
+  `tini -s -- uv run --extra test pytest -q tests/unit/test_git_return.py
+  tests/unit/test_microsandbox_backend.py` passed all **262** tests in 11.22s.
+- **Conclusion:** Group 1 is integrated and green; the raw-container failures
+  are PID-1 reaping behavior, not feature regressions.
+
 ---
 
 ## Files to Create/Modify
