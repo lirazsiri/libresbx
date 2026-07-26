@@ -1,0 +1,343 @@
+# Wish: Claude works immediately in fresh sandboxes
+
+| Field | Value |
+|-------|-------|
+| **Status** | APPROVED |
+| **Slug** | `claude-auth-state` |
+| **Date** | 2026-07-26 |
+| **Author** | Codex |
+| **Appetite** | medium |
+| **Branch** | `design/claude-auth-state` |
+| **Repos touched** | `libresbx` |
+| **Design** | _No brainstorm — direct wish_ |
+
+## Summary
+
+When Claude works on the host, `sbx claude` must work immediately in a newly
+created sandbox: authentication status is complete and a model request succeeds
+without login or setup inside the guest. The smallest fix keeps the existing
+OAuth credential projection and adds only the three non-secret native account
+fields missing from the fresh guest; it does not expose unrelated Claude
+configuration, history, or plugin state. This is a direct wish because the
+current and expected behavior are reproduced and testable.
+
+## Current Evidence
+
+- On 2026-07-26 with host and guest Claude Code `2.1.220`, host
+  `claude auth status --json` returned non-null `email`, `orgId`, and `orgName`.
+- The very first status call in a removed-and-recreated built-in Claude sandbox
+  returned `loggedIn: true`, `authMethod: "claude.ai"`,
+  `subscriptionType: "pro"`, and null `email`, `orgId`, and `orgName`.
+- A subsequent real model request returned `AUTH_OK`; after that request, guest
+  status returned all three identity fields. The defect is fresh-sandbox status
+  parity, not proof that the OAuth credential is unusable.
+- A controlled distinct sandbox then received a `.claude.json` containing only
+  the three mapped `oauthAccount` strings. Without a model request, all six
+  compared status properties (`loggedIn`, `authMethod`, `subscriptionType`,
+  `email`, `orgId`, and `orgName`) matched the host. The pre-injection status
+  lacked only the three mapped identity values. The test inventoried sandboxes
+  before/after and removed exactly its one `--new` sandbox.
+- Host and guest structural inspection (keys and types only) located the native
+  source fields under `oauthAccount`. The required mapping is:
+
+| Host `.claude.json` input | Guest `auth status --json` output | Rule |
+|---------------------------|-----------------------------------|------|
+| `oauthAccount.emailAddress` | `email` | required non-empty string |
+| `oauthAccount.organizationUuid` | `orgId` | required non-empty string |
+| `oauthAccount.organizationName` | `orgName` | required non-empty string |
+
+All three fields must be present and correctly typed or no metadata snapshot is
+created. `loggedIn`, `authMethod`, and `subscriptionType` continue to come from
+Claude's existing credential/authentication behavior rather than this snapshot.
+
+## Scope
+
+### IN
+
+- Read the trusted host `~/.claude.json` when built-in Claude subscription
+  authentication is selected and extract exactly `emailAddress`,
+  `organizationUuid`, and `organizationName` from `oauthAccount`.
+- Materialize that allowlisted metadata as a private host-side native
+  `.claude.json` snapshot, copy it into a newly created Claude sandbox, and
+  remove the host-side snapshot after Microsandbox consumes it.
+- Preserve the existing writable `~/.claude/.credentials.json` OAuth projection
+  and API-key precedence.
+- Cover planning, dry-run redaction, absent/incomplete profile data, and a real
+  fresh-sandbox status check before any model request.
+- Document the projected metadata boundary and release the user-visible fix as
+  version `0.8.3`.
+
+### OUT
+
+- Mounting or copying the complete host `~/.claude.json`.
+- Changing the existing threat model in which a built-in Claude subscription
+  sandbox can read and update its explicitly projected OAuth credential file.
+- Refreshing a persistent sandbox's credential mount after Claude atomically
+  replaces the host credential file; that is a distinct stale-mount defect.
+- Host-mediated OAuth brokering, a credential daemon, a custom OAuth protocol,
+  token refresh machinery, or changes to the blocked `codex-oauth-boundary`
+  wish.
+- Codex authentication, custom templates, arbitrary commands, and
+  `ANTHROPIC_API_KEY` authentication.
+- Legacy aliases, migrations, or compatibility fallbacks for pre-`1.0`
+  behavior.
+
+## Decisions
+
+| # | Decision | Rationale |
+|---|----------|-----------|
+| 1 | Use Claude Code's existing `.claude.json` shape with a single `oauthAccount` object containing exactly `emailAddress`, `organizationUuid`, and `organizationName`. | Claude Code 2.1.220 empirically maps these fields to status `email`, `orgId`, and `orgName`; a LibreSBX-specific profile format or protocol adds no value. |
+| 2 | Copy a filtered private snapshot instead of binding the host `.claude.json`. | The host file contains unrelated histories, settings, usage, plugin, and project state, and a writable bind would broaden guest authority unnecessarily. |
+| 3 | Treat host account metadata as trusted but optional operational state. | The repository threat model trusts host-user state. Missing, malformed, or incomplete source metadata omits the snapshot while leaving the existing usable OAuth credential path intact; a failure to materialize a validated snapshot is an ordinary operational error and must not silently fall back. |
+| 4 | Apply the snapshot only to built-in Claude subscription auth. | API-key mode does not need Claude account-profile metadata, and other agents/providers are outside the reported bug. |
+| 5 | Prove status parity before the first guest model request and keep one opt-in live request as an explicit release regression. | A model request populates guest-local profile state and can hide the status regression, while the follow-on request verifies that adding metadata did not break the user-reported authentication workflow. |
+| 6 | Keep credential-rotation repair out of this wish. | The reporter reproduced the defect after sandbox removal; stale persistent mounts have a different cause and correction. |
+
+## Simplicity Case
+
+- **Simplest complete design:** On built-in Claude OAuth planning, read the
+  trusted host's top-level `oauthAccount`; require non-empty string
+  `emailAddress`, `organizationUuid`, and `organizationName`; and describe one
+  private native `.claude.json` snapshot projection at the built-in image's
+  agent home. Real execution atomically materializes that snapshot under
+  existing LibreSBX state after invocation validation and before `msb create`;
+  the create path removes that host snapshot in `finally` after Microsandbox
+  consumes it. Dry-run computes and renders only sanitized intent and performs
+  no state creation or replacement. If any required profile value is
+  unavailable, keep today's credential-only plan. Once a complete snapshot is
+  selected, filesystem, permission, serialization, or cleanup failures abort
+  with a sanitized operational error rather than silently changing behavior.
+- **Added machinery:** One small allowlist/filter, one atomic private JSON
+  materialization step, and one ordinary Microsandbox `--copy-file`
+  projection. Each exists because a fresh sandbox currently returns
+  `loggedIn: true` with null identity fields until a model turn populates its
+  local profile.
+- **Deferred until measured:** Reconcile account switches or credential-file
+  inode replacement on persistent reuse only after a separate reproduction and
+  wish defines that lifecycle contract. Brokering or non-exportable credentials
+  remain governed by provider-specific wishes and require explicit threat-model
+  decisions.
+- **Complexity removed:** No new subsystem, daemon, protocol, package,
+  background refresh, trust database, cache invalidation framework, whole-file
+  mount, or provider-general abstraction.
+
+## Dependencies
+
+**depends-on:** none
+**blocks:** none
+
+## Success Criteria
+
+- [ ] A host-authenticated user can remove or create a fresh project sandbox and
+  immediately use `sbx claude` without logging in or performing setup inside the
+  guest.
+- [ ] With a host Claude Pro login and no `ANTHROPIC_API_KEY`, the first
+  `sbx claude auth status --json` in a newly created sandbox reports
+  `loggedIn: true` and the same non-secret `email`, `orgId`, `orgName`,
+  `authMethod`, and `subscriptionType` as host `claude auth status --json`.
+- [ ] The corresponding first `--text` status includes Login method,
+  Organization, and Email without requiring a prior model request.
+- [ ] A model request still succeeds through the existing projected OAuth
+  credential after the metadata snapshot is added.
+- [ ] The guest metadata snapshot contains only the allowlisted native
+  `oauthAccount.emailAddress`, `oauthAccount.organizationUuid`, and
+  `oauthAccount.organizationName` strings; it contains no OAuth token, project,
+  history, settings, usage, plugin, MCP, or unrelated top-level host state.
+- [ ] The host `~/.claude.json` is never mounted into the guest, and guest
+  changes to the copied snapshot cannot modify it.
+- [ ] The temporary host-side filtered snapshot is removed after successful or
+  failed sandbox creation; the persistent guest retains only its private copy.
+- [ ] Missing, malformed, or incomplete optional host profile metadata neither
+  exposes partial arbitrary state nor breaks the existing credential-only
+  Claude authentication path.
+- [ ] `ANTHROPIC_API_KEY`, Codex, custom-template, and arbitrary-command plans
+  do not receive the Claude metadata snapshot.
+- [ ] Dry-run performs no snapshot filesystem write and shows projection intent
+  without account values or other profile content.
+- [ ] A test inventories the relevant LibreSBX state tree before and after
+  dry-run and proves that no path, contents, permissions, or timestamps changed.
+- [ ] Package version is `0.8.3`, and README/man-page documentation describes
+  the exact metadata and credential exposure.
+
+## Execution Strategy
+
+### Wave 1 (sequential)
+
+| Group | Agent | Complexity | Model | Description |
+|-------|-------|------------|-------|-------------|
+| 1 | engineer | 2 — private state materialization is stateful | `engineer-standard` / high | Add the filtered native Claude account snapshot, projection planning, and focused unit coverage. |
+
+### Wave 2 (after Wave 1)
+
+| Group | Agent | Complexity | Model | Description |
+|-------|-------|------------|-------|-------------|
+| 2 | engineer | 2 — real-runtime validation lacks a deterministic hosted identity fixture; release metadata is user-visible | `engineer-standard` / high | Add fresh-sandbox regression evidence, docs, and the `0.8.3` release bump. |
+
+Complexity scoring rubric: score each group independently and record the total plus a short rationale in **Complexity**. Add:
+
+- **+2** each for orchestration / agent-lifecycle / routing; cost / model / escalation; stateful work; subjective acceptance.
+- **+1** each for multi-package work; OTel-label dependency; no deterministic test; prior rework; prompt-skill change; CI / release work.
+
+Route the total in **Model** by portable role and reasoning effort: **0–1** →
+`engineer-trivial` / low; **2–3** → `engineer-standard` / medium or high;
+**4–6** → `engineer-complex` / high; **7+** → `engineer-complex` plus an
+independent `final-gate` at the highest justified effort. Codex maps these to
+the `genie_*` profiles; other runtimes use their matching native roles. Keep
+model and effort in runtime session/agent configuration, never skill frontmatter.
+
+## Execution Groups
+
+### Group 1: Filtered Claude account snapshot
+
+**Goal:** Give a fresh built-in Claude OAuth sandbox only the native account
+metadata required to report its authenticated host identity.
+
+**Deliverables:**
+1. A narrowly scoped reader/filter for the trusted host `oauthAccount` object
+   with an explicit field allowlist and ordinary handling of unavailable or
+   invalid optional metadata.
+2. A sanitized projection descriptor during planning, followed only on real
+   execution by atomic private materialization under the existing LibreSBX state
+   root after validation and before `msb create`, then a private-copy projection
+   to the effective built-in Claude agent home and `finally` cleanup of the
+   consumed host snapshot.
+3. Focused unit tests for projection selection, exact filtered content,
+   permissions/atomic replacement, missing/incomplete metadata, API-key
+   precedence, dry-run redaction, and non-Claude exclusions.
+
+**Acceptance Criteria:**
+- [ ] A complete host fixture produces exactly
+  `{"oauthAccount":{"emailAddress":...,"organizationUuid":...,"organizationName":...}}`
+  with string values matching the fixture and no other keys.
+- [ ] The plan uses `--copy-file`, never `--mount-file`, for the metadata
+  snapshot and does not project the original host `.claude.json`.
+- [ ] The snapshot and its parent are private host-user state and are written
+  atomically without credential values appearing in errors or dry-run output.
+- [ ] Dry-run may read and validate trusted host metadata to decide projection
+  intent but creates, replaces, or chmods no snapshot or state path.
+- [ ] The create path removes only its test/invocation-owned host snapshot in
+  `finally`, on both successful and failed Microsandbox creation.
+- [ ] Missing, invalid, or incomplete optional profile metadata yields the
+  existing credential-only plan without copying arbitrary partial host state.
+- [ ] After complete metadata is accepted, snapshot materialization,
+  permission, serialization, and cleanup failures produce sanitized operational
+  errors and never silently fall back to a different projection plan.
+- [ ] Claude API-key mode and all non-Claude plans remain unchanged.
+
+**Validation:**
+```bash
+pytest -q tests/unit/test_microsandbox_auth_mounts.py tests/unit/test_microsandbox_backend.py tests/test_cli.py tests/test_dry_run.py
+```
+
+**depends-on:** none
+
+---
+
+### Group 2: Fresh-sandbox contract and release
+
+**Goal:** Prove the user-visible first-status behavior and document the precise
+exposure boundary as a `0.8.3` bug-fix release.
+
+**Deliverables:**
+1. A focused Claude-only real Microsandbox regression that creates a distinct
+   Claude sandbox, runs host and guest status before any guest model request,
+   compares the required non-secret fields, and cleans up its sandbox in
+   `finally` without resolving or requiring Codex.
+2. A follow-on real model request demonstrating that subscription OAuth remains
+   usable after account metadata is projected.
+3. README and man-page updates describing the filtered copied account metadata
+   separately from the writable OAuth credential projection.
+4. The required `0.8.3` patch version bump.
+
+**Acceptance Criteria:**
+- [ ] The real test would fail on current `main` because the first guest status
+  has null account identity, and passes when host and first guest JSON/text
+  statuses agree on the required fields.
+- [ ] The test never prints tokens or the full host/guest Claude state and
+  removes only the sandbox it created.
+- [ ] The test snapshots the pre-run runtime/state inventory, uses `--new`,
+  resolves exactly one newly created sandbox identity, and in `finally` removes
+  only that identity; pre-existing project sandboxes and state are untouched.
+- [ ] Status parsing and comparison failures report only field names, value
+  types/presence, and exit categories—not raw JSON documents, account values,
+  subprocess output containing identity, or any credential material.
+- [ ] A real Claude model request succeeds after the first-status assertion.
+- [ ] Documentation does not claim that account metadata itself grants model
+  authentication and accurately warns that the existing OAuth credential
+  remains guest-readable and writable.
+- [ ] `pyproject.toml` is the only package-version source and contains `0.8.3`.
+
+**Validation:**
+```bash
+pytest -q
+LIBRESBX_REAL_HOST_AGENTS=1 pytest -q tests/test_real_microsandbox_claude_auth.py
+```
+
+**depends-on:** Group 1
+
+---
+
+## QA Criteria
+
+_What must be verified on dev after merge. The QA agent tests each criterion._
+
+- [ ] From a host Claude Pro login, inventory existing sandboxes/state, launch
+  one distinct test-owned sandbox with `--new`, and verify its very first
+  `claude auth status --text` prints Login method, Organization, and Email.
+- [ ] Verify the matching first JSON status fields equal the host fields and a
+  subsequent minimal model request succeeds.
+- [ ] Inspect the guest snapshot structurally and confirm it contains no tokens
+  or unrelated host Claude state; modify it in the guest and verify the host
+  `.claude.json` is unchanged.
+- [ ] Verify API-key Claude, Codex, custom templates, arbitrary commands, and
+  existing OAuth credential projection tests remain unchanged.
+- [ ] Remove only the test-owned sandbox in `finally`, verify the pre-existing
+  inventory remains intact, and run the full suite plus opt-in real Claude test
+  without exposing credentials or raw identity values in captured output.
+
+---
+
+## Assumptions / Risks
+
+| Risk | Severity | Mitigation |
+|------|----------|------------|
+| Claude Code changes which `.claude.json` fields its status command consumes. | Medium | Record the verified 2.1.220 mapping above, run the focused real test against the exact installed host/guest executable, keep the three-field allowlist explicit, and fail closed to credential-only behavior when required fields are absent. |
+| The copied metadata contains more host state than the UI contract needs. | High | Assert the exact top-level and nested key sets and prohibit copying or mounting the source file wholesale. |
+| Writing a snapshot introduces unsafe permissions, partial JSON, or retained host artifacts. | Medium | Reuse existing private-directory and atomic `0600` JSON primitives, bound the document, remove the consumed snapshot in `finally`, and add focused permission/error/cleanup tests. |
+| A real hosted test mutates user state or leaks identity/token values. | High | Inventory first, use `--new`, resolve exactly one created identity, compare parsed fields with sanitized diagnostics, never inspect token values, and clean only that identity in `finally`. |
+| Guest-local Claude updates overwrite the copied snapshot after launch. | Low | Status parity is required at first invocation; subsequent guest-local updates are expected private sandbox state and are not synchronized back. |
+
+---
+
+## Review Results
+
+_The read-only reviewer returns evidence; the invoking orchestrator appends a timestamped block here after plan, execution, and PR reviews._
+
+### Plan review — 2026-07-26T11:19:39+08:00
+
+- **Verdict:** SHIP
+- **Reviewed SHA-256:** `3695b5dc1c11e5dfba039b8939094e7b7091b72d6a6eafb7b1a2f0eb661ee07c`
+- **Context:** Direct wish plan on `design/claude-auth-state`.
+- **Checks:** Exact three-field source/type/status mapping and controlled
+  six-field parity evidence; dry-run no-write and live create/cleanup timing;
+  Claude-only opt-in real gate; exact `--new` test-owned cleanup; sanitized
+  diagnostics; explicit dependencies, validations, scope, and simplicity case.
+- **Gaps:** None.
+
+---
+
+## Files to Create/Modify
+
+```
+pyproject.toml
+README.md
+sbx.1
+src/libresbx/cli.py
+src/libresbx/git_return.py
+src/libresbx/microsandbox_backend.py
+tests/test_cli.py
+tests/test_dry_run.py
+tests/test_real_microsandbox_claude_auth.py
+tests/unit/test_microsandbox_auth_mounts.py
+tests/unit/test_microsandbox_backend.py
+```
