@@ -525,6 +525,24 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   requested direct inbound retry convergence and stronger provider/reporter
   dispatch coverage.
 
+### Group 1 quality rereview — 2026-07-26T07:12:44Z
+
+- **Verdict:** **SHIP** (governing execution and architecture)
+- **Target:** commit `5cfd7e8cd5b108809192ef6c1c6d2f6603eaa8f9`
+- **Evidence:** The rereview verified exact locked-generation comparison,
+  replacement-generation rejection, validated removal cleanup, canonical
+  multi-target lock acquisition with preserved provider/report order, real
+  lock retention through stop/remove cleanup, inbound retry orchestration,
+  distinct reporters, and live sync during an active long-running exec.
+  Read-only diff/AST checks passed; supplied execution evidence reported 258
+  passes plus the same three known deselections and nine new focused passes.
+- **Severity-tagged governing/architecture gaps:** none.
+- **QA FIX-FIRST final loop:** Add a real temporary-repository test proving that
+  one failed inbound attempt retains actual completed outbound refs and a
+  second attempt converges both owned namespaces. Exercise the production
+  generation comparator and remove the real-lock test's thread-scheduling
+  false-positive window with an acquisition-attempt barrier.
+
 ---
 
 ## Files to Create/Modify
