@@ -34,14 +34,14 @@ attacker-controlled destination.
   credential.
 - Require exactly MSB 0.6.6 for this first contract and fail before guest
   credential use for any other version.
-- Delegate OAuth refresh to the trusted host Codex app-server through
+- Before each new LibreSBX Codex invocation, reread canonical host auth and,
+  when refresh is needed, delegate it to trusted host Codex app-server through
   `account/read {"refreshToken": true}`.
-- Serialize concurrent LibreSBX refresh attempts, preserve the selected
-  ChatGPT `account_id`, and reconcile the current token into the sandbox owned
-  by each attached invocation. Other invocations reconcile independently after
-  the same shared lock.
-- Reconnect or restart guest Codex after secret rotation when required by
-  current MSB connection-scoped secret snapshots.
+- Serialize concurrent refresh attempts, preserve the selected ChatGPT
+  `account_id`, and reconcile the current token into the sandbox selected by
+  the invocation before start or exec.
+- Leave already-running guest processes, Codex sessions, and sandboxes
+  uninterrupted when rotating the host-side MSB mapping.
 - Add focused tests, an opt-in real proof, documentation, and the required
   feature version bump.
 
@@ -61,6 +61,8 @@ attacker-controlled destination.
 - Claude or provider-general credential brokering.
 - Spend quotas or rate limiting for intentionally authorized live compute.
 - Seamless rotation on an already-pooled MSB connection.
+- Automatic interruption, restart, or termination of an existing guest Codex
+  process or sandbox during credential rotation.
 
 ## Approach
 
@@ -93,23 +95,23 @@ presented over a mismatched/disabled-verification TLS connection remains a
 placeholder or triggers the configured block-and-terminate behavior; MSB never
 directly places the real credential on that connection.
 
-LibreSBX observes the trusted access token's expiry while managing an attached
-session. Before expiry it acquires a per-auth-state host advisory lock, rereads
-canonical state, and asks the official host `codex app-server` to force a
-managed ChatGPT refresh only if still necessary. Codex owns the provider
-protocol and refresh-token rotation. LibreSBX rereads the updated host state,
-verifies that the facade's selected ChatGPT `account_id` is unchanged, and
-updates only the sandbox owned by that invocation with
-`msb modify --secret`. Other attached invocations wake independently, acquire
-the same lock, reread the already-refreshed canonical state, and update their
-own sandboxes. No global sandbox registry or daemon is introduced.
+At the start of each new LibreSBX Codex invocation, LibreSBX acquires a
+per-auth-state host advisory lock, rereads canonical state, and asks the
+official host `codex app-server` to force a managed ChatGPT refresh only if
+still necessary. Codex owns the provider protocol and refresh-token rotation.
+LibreSBX rereads the updated host state, verifies that the facade's selected
+ChatGPT `account_id` is unchanged, and updates only the sandbox selected by
+that invocation with `msb modify --secret` before start or exec. Other
+invocations independently acquire the same lock, observe the already-refreshed
+canonical state, and reconcile their selected sandbox. No monitor, daemon,
+global sandbox registry, or durable retry state is introduced.
 
-MSB 0.6.6 snapshots secret values per connection. This design therefore does
-not require unsupported next-request rotation. After changing a token,
-LibreSBX must cause guest Codex to establish a new authenticated connection;
-if that cannot happen transparently, it terminates the current guest Codex
-process with clear resume/retry guidance while preserving the sandbox and
-workspace.
+MSB 0.6.6 live-swaps the host-side secret mapping for future network
+connections while existing connections retain the snapshot they opened with.
+LibreSBX does not stop a sandbox or guest process to force immediate cutover.
+An existing Codex connection may continue using its prior access token until
+that connection closes; if it outlives token validity, the request may fail
+and the user starts a new invocation, whose preflight uses the current mapping.
 
 MSB 0.6.6 is field-agnostic at an allowed hostname. This version accepts that
 limitation. Strict `Authorization`-only and compute-path-only substitution is a
@@ -124,18 +126,19 @@ failure; block-and-terminate protects wrong-destination substitution only.
 
 - **Simplest complete design:** replace the OAuth mount with the same
   destination-bound MSB secret mechanism already used for API keys, add one
-  non-secret guest facade, and delegate refresh to host Codex.
+  non-secret guest facade, and reconcile host Codex auth before each new
+  invocation.
 - **Added machinery:** one advisory lock prevents concurrent refresh-token
   rotation; account continuity prevents rotating a sandbox onto another
-  account; exact MSB 0.6.6 gating fixes the reviewed destination contract;
-  explicit reconnection handles current MSB connection snapshots.
+  account; exact MSB 0.6.6 gating fixes the reviewed destination contract.
 - **Deferred until measured:** field/header/path policy is deferred until an
   upstream MSB contract exists or allowed-authority reflection is demonstrated;
-  reactive guest refresh is deferred unless proactive refresh plus reconnect
-  proves insufficient in real sessions.
+  seamless cutover for an already-open connection is deferred until MSB
+  provides per-request live lookup or a process-scoped reconnect primitive.
 - **Complexity removed:** no upstream policy dependency, route table, custom
   proxy, daemon, OAuth client, token cache, refresh database, capability
-  language, or seamless pooled-connection claim.
+  language, monitor thread, guest-process controller, sandbox restart, or
+  seamless pooled-connection claim.
 
 ## Decisions
 
@@ -146,8 +149,8 @@ failure; block-and-terminate protects wrong-destination substitution only.
 | 3 | Defer field/header/method/path restrictions at the allowed OpenAI authority. | Current MSB does not expose this policy; the user explicitly accepted handling it later. |
 | 4 | Delegate OAuth refresh to host Codex app-server. | Codex already owns the provider protocol and canonical credential state. |
 | 5 | Serialize refresh with a host advisory lock and reread state under the lock. | Multiple sandboxes must not race a rotating refresh token. |
-| 6 | Reconnect guest Codex after rotation. | Current MSB snapshots secrets per connection, so changing the source alone is not a seamless guarantee. |
-| 7 | Keep the supervisor invocation-scoped. | The current experience does not justify a new daemon or recovery subsystem. |
+| 6 | Apply rotation to future connections without interrupting existing guest work. | MSB live-swaps the mapping for new connections; stopping a sandbox would disrupt unrelated sessions and processes. |
+| 7 | Refresh only during invocation preflight. | The current experience does not justify a monitor, daemon, process controller, or recovery subsystem. |
 | 8 | Pin the first boundary to exact MSB 0.6.6. | Destination/TLS behavior is security-critical and cannot be inferred for other versions. |
 
 ## Risks & Assumptions
@@ -156,11 +159,11 @@ failure; block-and-terminate protects wrong-destination substitution only.
 |---|------|----------|------------|
 | 1 | A compromised guest abuses field-agnostic substitution at an allowed OpenAI host, learns the token, then exfiltrates it. | High | Record this as an accepted v1 limitation and add field/path policy later; block-and-terminate does not mitigate allowed-authority reflection. |
 | 2 | A guest sends the placeholder to an attacker host or IP. | High | Require MSB authority binding, DNS pinning, TLS verification, and real tests proving no substitution occurs. |
-| 3 | An old pooled connection keeps the expired token. | Medium | Reconnect or restart guest Codex after rotation; never claim seamless next-request rotation. |
+| 3 | An old pooled connection keeps its prior token past expiry. | Medium | Document connection-scoped cutover; a failed request requires a new invocation, whose preflight uses the current mapping. |
 | 4 | Concurrent sessions race refresh-token rotation. | Medium | Use a bounded per-auth-state advisory lock and reread canonical state before refreshing. |
-| 5 | Host account changes during refresh. | High | Compare account/workspace before and after refresh and refuse to rotate on mismatch. |
+| 5 | Host account changes during refresh. | High | Compare the selected ChatGPT `account_id` before and after refresh and refuse to rotate on mismatch. |
 | 6 | App-server or facade compatibility changes. | Medium | Test the supported packaged Codex contract and fail with host-login guidance rather than exposing guest login. |
-| 7 | A compromised live guest consumes account compute. | High | Document this accepted capability; stopping the sandbox removes its usable substitution channel. |
+| 7 | A compromised live guest consumes account compute. | High | Document this accepted capability; the user can explicitly stop the sandbox to remove its usable substitution channel. |
 
 ## Success Criteria
 
@@ -176,11 +179,11 @@ failure; block-and-terminate protects wrong-destination substitution only.
   redirection/rebinding, invalid TLS peer, or disabled TLS verification never
   causes MSB to transmit the real credential.
 - [ ] OAuth refresh uses host Codex app-server, simultaneous LibreSBX sessions
-  perform at most one necessary refresh, and account/workspace mismatch fails
-  without rotating the sandbox.
-- [ ] After refresh, the sandbox and guest filesystem workspace persist while
-  guest Codex reconnects or exits with clear resume guidance before using the
-  new token.
+  perform at most one necessary refresh, and selected ChatGPT `account_id`
+  mismatch fails without rotating the sandbox.
+- [ ] Refresh updates the host-side MSB mapping for future connections without
+  stopping, restarting, or terminating existing sandboxes or guest processes;
+  documentation explains that an old connection may require a later retry.
 - [ ] Documentation explicitly distinguishes destination isolation from the
   deferred field/path non-exportability guarantee, including the possibility
   that allowed-authority reflection could expose a token for later
@@ -195,7 +198,7 @@ and verify its content digest before reviewing the updated wish.
 ## Design Review Evidence
 
 - **Verdict:** SHIP
-- **Reviewed content SHA-256:** `5e2bf227aded1eb46ad12a8ac480dc754bf57438bbca51deeadfd0f69dea897b`
-- **Reviewer:** /root/relaxed_design_review
-- **Reviewed at:** 2026-07-26T03:59:50.000Z
+- **Reviewed content SHA-256:** `4fa43eed8bfbbed6dfda9568cb0408a29c4a154a8eb841403cc3d999f59103db`
+- **Reviewer:** /root/simplified_design_review
+- **Reviewed at:** 2026-07-26T08:04:16.000Z
 <!-- genie-design-review:end -->

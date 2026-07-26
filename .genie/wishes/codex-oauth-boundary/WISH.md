@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | IN_PROGRESS |
+| **Status** | APPROVED |
 | **Slug** | `codex-oauth-boundary` |
 | **Date** | 2026-07-26 |
 | **Author** | Codex + user |
@@ -39,11 +39,15 @@ deferred.
 - Label new credential-boundary sandboxes with their boundary schema, auth
   mode, and trusted ChatGPT `account_id`; reject legacy, wrong-mode, and
   wrong-account reuse, including explicit names.
-- Delegate proactive OAuth refresh to trusted host `codex app-server`, use a
-  bounded cross-process lock, and enforce continuity of the selected ChatGPT
-  `account_id`.
-- Reconnect or restart guest Codex after rotation when current MSB connection
-  snapshots require it, preserving the sandbox and guest filesystem workspace.
+- Before each new Codex invocation, refresh through trusted host
+  `codex app-server` only when needed, using a bounded cross-process lock and
+  enforcing continuity of the trusted host-selected ChatGPT `account_id`.
+- Apply the current token to the invocation's sandbox before start or exec,
+  without stopping, restarting, or terminating existing sandboxes or guest
+  processes.
+- Treat MSB rotation as connection-scoped: every future connection uses the
+  current mapping, including a new connection opened by an existing process,
+  while connections already open at rotation keep their prior snapshot.
 - Add deterministic tests, opt-in real boundary coverage, documentation,
   packaging coverage, and the `0.11.0` feature version bump.
 
@@ -61,6 +65,8 @@ deferred.
 - Claude or provider-general brokering.
 - Spend quotas, rate limiting, or preventing live authorized compute use.
 - Seamless token replacement on an already-pooled connection.
+- Automatic interruption or restart of existing Codex sessions, sandboxes, or
+  unrelated guest processes during credential rotation.
 
 ### Execution safety constraint
 
@@ -69,8 +75,21 @@ deferred.
   rotate, reconcile, mutate, or exercise any real OpenAI/Codex credential.
 - The credentials used by the active development session are strictly
   off-limits. Use synthetic sentinels, fixtures, and mocked subprocesses only.
-- Group 3's opt-in real-credential validation remains unexecuted until that
-  explicit authorization and separate credential set are available.
+- Live positive QA remains unexecuted until that explicit authorization and
+  separate credential set are available. Group 3 is synthetic-only.
+
+### Revision and supersession
+
+- Group 1 is complete and remains valid under this simplification. Do not
+  rerun or reimplement it.
+- The prior Group 2 proactive monitor, process cancellation, sandbox
+  stop/restart, and resume design is canceled by the user's approved
+  simplification.
+- Historical plan and Group 2 review evidence below is retained only for
+  auditability. Its exhausted fix budget and corrective route do not govern
+  this revised plan.
+- Fresh execution resumes at the newly defined Group 2 only after this revised
+  plan receives `APPROVED`.
 
 ## Decisions
 
@@ -80,8 +99,8 @@ deferred.
 | 2 | Keep API-key and OAuth secrets destination-bound to their OpenAI hostnames and verified TLS peers. | MSB must never substitute or directly transmit the real credential to an attacker-controlled hostname or IP. |
 | 3 | Ship on current MSB destination binding without field/path policy. | The user explicitly deferred stronger allowed-authority enforcement. |
 | 4 | Use official host Codex app-server for OAuth refresh. | LibreSBX should not reimplement provider-specific OAuth or refresh-token rotation. |
-| 5 | Serialize refresh and reconnect after secret rotation. | This prevents concurrent refresh races and handles current connection-scoped MSB snapshots honestly. |
-| 6 | Preserve sandbox and guest filesystem workspace state if guest Codex must restart. | Token continuity should not discard the user's work. |
+| 5 | Serialize invocation-preflight refresh and reconcile the current mapping before start or exec. | This prevents concurrent refresh races while leaving existing guest work uninterrupted. |
+| 6 | Do not force immediate cutover for already-open connections. | MSB 0.6.6 applies live updates to future connections; stopping a sandbox would disrupt other sessions and processes. |
 | 7 | Pin the first boundary to exact MSB 0.6.6. | The destination/TLS contract is security-critical and must not be assumed for unreviewed versions. |
 | 8 | Admit reuse only when trusted boundary labels match. | Secret rotation cannot remove a legacy sandbox's live auth mount or safely change its auth identity. |
 
@@ -89,17 +108,17 @@ deferred.
 
 - **Simplest complete design:** reuse MSB's existing destination-bound API-key
   secret mechanism for OAuth, add one placeholder-only facade, and ask host
-  Codex to refresh.
+  Codex to refresh during new-invocation preflight.
 - **Added machinery:** one advisory lock is required for concurrent sessions;
-  account continuity avoids cross-account rotation; explicit reconnection is
-  required by current MSB connection snapshots; three trusted reuse labels
+  account continuity avoids cross-account rotation; three trusted reuse labels
   prevent adopting legacy or mismatched sandboxes.
 - **Deferred until measured:** field/header/path policy waits for an upstream
-  interface or demonstrated allowed-authority reflection; reactive refresh
-  waits for failures that proactive refresh plus reconnect cannot handle.
+  interface or demonstrated allowed-authority reflection; seamless cutover on
+  an existing connection waits for MSB per-request live lookup or a reliable
+  process-scoped reconnect primitive.
 - **Complexity removed:** no custom proxy, route table, capability protocol,
-  daemon, OAuth implementation, token cache, refresh database, or upstream
-  dependency.
+  daemon, monitor, process controller, OAuth implementation, token cache,
+  refresh database, sandbox restart, or upstream dependency.
 
 ## Dependencies
 
@@ -119,15 +138,17 @@ deferred.
   to an attacker IP, cross-authority redirect, DNS redirection/rebinding,
   invalid TLS peer, and disabled TLS verification cases never cause MSB to
   send the real credential.
-- [ ] Host Codex app-server refreshes expiring OAuth state; simultaneous
-  LibreSBX sessions perform at most one necessary refresh and reconcile the
-  resulting token only when the selected ChatGPT `account_id` is unchanged.
+- [ ] Before a new invocation starts or executes Codex, host Codex app-server
+  refreshes expiring OAuth state when needed; simultaneous invocations perform
+  at most one necessary refresh and reconcile only when the selected ChatGPT
+  `account_id` is unchanged.
 - [ ] Default and explicit-name reuse reject legacy, wrong-mode,
-  wrong-`account_id`, and tampered-facade sandboxes before modify, start, or
-  exec.
-- [ ] Rotation establishes a new guest Codex connection before further
-  authenticated work, or exits that Codex process with clear resume guidance
-  while preserving the sandbox and guest filesystem workspace.
+  and wrong-`account_id` sandboxes before modify, start, or exec. Guest facade
+  contents are non-authoritative.
+- [ ] Rotation updates MSB's host-side mapping for future connections without
+  stopping, restarting, or terminating existing sandboxes or guest processes;
+  user guidance states that a connection retaining an expired snapshot may
+  need a new invocation.
 - [ ] User documentation clearly states that destination isolation is
   enforced while header/path restrictions and complete active-guest
   non-exportability are deferred, including the possibility of reflected-token
@@ -137,23 +158,23 @@ deferred.
 
 ## Execution Strategy
 
-### Wave 1 (sequential)
+### Wave 1 (completed; do not rerun)
 
 | Group | Agent | Complexity | Model | Description |
 |-------|-------|------------|-------|-------------|
-| 1 | engineer | 3 — auth contract plus backend integration | `engineer-standard` / high | Replace the OAuth mount with the placeholder facade and destination-bound MSB secret. |
+| 1 | engineer | complete | n/a | Existing Group 1 implementation remains accepted. |
 
 ### Wave 2 (after Wave 1)
 
 | Group | Agent | Complexity | Model | Description |
 |-------|-------|------------|-------|-------------|
-| 2 | engineer | 4 — process orchestration and shared refresh state | `engineer-complex` / high | Add host Codex refresh coordination, lifecycle reconciliation, and reconnect behavior. |
+| 2 | engineer | 3 — bounded refresh coordination | `engineer-standard` / high | Reconcile host Codex auth during invocation preflight without interrupting existing guest work. |
 
 ### Wave 3 (after Wave 2)
 
 | Group | Agent | Complexity | Model | Description |
 |-------|-------|------------|-------|-------------|
-| 3 | engineer | 3 — real security integration proof | `engineer-standard` / high | Prove destination binding and functional API-key/OAuth use with real MSB. |
+| 3 | engineer | 3 — real security integration proof | `engineer-standard` / high | Prove synthetic real-MSB destination binding and live mapping updates. |
 
 ### Wave 4 (after Wave 3)
 
@@ -163,7 +184,7 @@ deferred.
 
 ## Execution Groups
 
-### Group 1: Guest facade and destination-bound secrets
+### Group 1: Guest facade and destination-bound secrets (completed)
 
 **Goal:** Replace direct Codex credential projection with host-sourced MSB
 secrets that are usable only on the expected OpenAI authorities.
@@ -205,40 +226,49 @@ pytest -q tests/unit/test_codex_credentials.py tests/unit/test_environment_templ
 
 ---
 
-### Group 2: Host-owned OAuth refresh and lifecycle
+### Group 2: Invocation-preflight OAuth refresh
 
-**Goal:** Keep attached OAuth sessions usable across expiry without giving
-refresh authority to the guest or racing concurrent sandboxes.
+**Goal:** Refresh and reconcile host-owned OAuth state before each new Codex
+invocation without interrupting already-running guest work.
 
 **Deliverables:**
-1. Add an invocation-scoped supervisor that observes trusted token expiry and
-   invokes host Codex app-server
-   `account/read {"refreshToken": true}` before expiry.
+1. During invocation preflight, inspect trusted token expiry and invoke host
+   Codex app-server `account/read {"refreshToken": true}` only when refresh is
+   needed. If expiry is absent, opaque, or malformed, fail before modify,
+   start, or exec rather than treating the token as indefinitely fresh.
 2. Add a bounded per-auth-state advisory lock, reread canonical state inside
-   the lock, and verify the facade's selected ChatGPT `account_id` before
-   rotation.
-3. Reconcile the current source before running or starting a reused sandbox,
-   then establish a new guest Codex connection after rotation.
-4. Preserve sandbox and guest filesystem workspace state and surface redacted
-   resume guidance when the current Codex process must exit.
-5. Add deterministic clock, process, concurrency, mismatch, shutdown, and
-   redaction tests.
+   the lock, and verify the trusted host-selected ChatGPT `account_id` before
+   applying the resulting token. The guest facade is never an identity
+   authority; reuse relies on trusted boundary labels.
+3. Reconcile the current source with `msb modify --secret` before start or exec
+   for the invocation's sandbox.
+4. Leave existing guest Codex processes, sandboxes, and unrelated guest work
+   untouched. Do not monitor an attached process or force connection cutover.
+5. Remove the superseded monitor timing, cancellable exec-process, sandbox
+   stop/disconnect, resume-outcome, and proactive-rotation paths and tests.
+6. Add deterministic expiry, unknown-expiry, app-server protocol, concurrency,
+   mismatch, ordering, and redaction tests.
 
 **Acceptance Criteria:**
 - [ ] Provider-specific refresh and refresh-token rotation are delegated only
   to official host Codex.
-- [ ] Concurrent sessions perform at most one necessary refresh and each
-  attached invocation independently reconciles the same current host token to
-  only its owned sandbox; no global sandbox registry is introduced.
-- [ ] ChatGPT `account_id` mismatch or refresh failure cannot rotate, start, or
-  execute guest Codex with inconsistent authority.
-- [ ] A refreshed token is never assumed to replace a pooled connection;
-  reconnect or explicit resume occurs first.
+- [ ] Concurrent invocations perform at most one necessary refresh and each
+  independently reconciles the same current host token to only the sandbox it
+  selected; no monitor or global sandbox registry is introduced.
+- [ ] Trusted host/boundary-label ChatGPT `account_id` mismatch or refresh
+  failure cannot rotate, start, or execute guest Codex with inconsistent
+  authority; guest facade contents never authorize reconciliation.
+- [ ] A refreshed token is documented as applying to future connections;
+  existing processes and connections are never stopped or restarted
+  automatically, and existing processes may receive the new mapping when they
+  later open a new connection.
 - [ ] A changed API key is applied with `msb modify --secret` before exec for
   running reuse and before start for stopped reuse; failure performs neither
   start nor exec.
-- [ ] Supervisor teardown is bounded and leaves no daemon or durable retry
-  state.
+- [ ] Refresh work is bounded and invocation-scoped, with no monitor, daemon,
+  process-control seam, or durable retry state.
+- [ ] Missing, opaque, or malformed expiry fails before modify, start, or exec
+  with redacted host-login/update guidance.
 
 **Validation:**
 ```bash
@@ -249,36 +279,42 @@ pytest -q tests/unit/test_codex_credentials.py tests/unit/test_microsandbox_back
 
 ---
 
-### Group 3: Real destination-boundary proof
+### Group 3: Synthetic real-MSB destination-boundary proof
 
-**Goal:** Prove that normal Codex use works while credentials are never
-substituted onto connections to attacker-controlled destinations.
+**Goal:** With synthetic sentinels only, prove against real MSB that
+credentials are never substituted onto attacker-controlled destinations and
+that live mapping updates apply to future connections without interrupting
+existing guest work.
 
 **Deliverables:**
-1. Add an opt-in real MSB/Codex test for API-key and OAuth model requests.
+1. Add an opt-in real MSB test that uses unique synthetic sentinel secrets and
+   no OpenAI/Codex credential.
 2. Using unique synthetic sentinel secrets only, attempt placeholder use
    against attacker hostnames, raw IPs, redirected
    authorities, non-default ports, Host/`:authority` versus SNI mismatch,
    forged allowed SNI to an attacker IP, cross-authority redirects, DNS
    redirection/rebinding, invalid TLS identity, and disabled upstream TLS
-   verification; prove no real credential reaches the capture endpoint.
-3. Use live credentials only for positive requests to the expected OpenAI
-   authorities; exercise OAuth refresh and the required reconnect/resume path
-   without routing live credentials through hostile capture cases.
+   verification; prove the exact registered synthetic sentinel never reaches
+   the capture endpoint.
+3. Prove a live MSB secret update is used by a later controlled connection
+   while an existing connection and sandbox remain uninterrupted.
 4. Clean every test sandbox in `finally` and redact all sentinel diagnostics.
+5. Do not read `HOME`, the ordinary Codex home, or `OPENAI_API_KEY`; this group
+   has no live-credential fallback.
 
 **Acceptance Criteria:**
-- [ ] Real API-key and OAuth compute succeeds through the expected OpenAI
-  authorities.
-- [ ] Every attacker-destination case observes no real credential and fails
-  according to MSB's destination policy.
-- [ ] Refresh followed by reconnect uses the new access token without losing
-  sandbox or workspace state.
+- [ ] Every attacker-destination case fails according to MSB's destination
+  policy and the capture endpoint never observes the exact registered
+  synthetic sentinel.
+- [ ] A future connection uses the updated mapping while the sandbox and any
+  pre-existing guest work remain uninterrupted.
 - [ ] Test cleanup leaves no credential-proof sandbox behind.
+- [ ] The test refuses any live credential input and cannot fall back to the
+  active user's home, Codex state, or environment API key.
 
 **Validation:**
 ```bash
-LIBRESBX_REAL_MSB_CODEX_CREDENTIALS=1 pytest -q tests/test_real_microsandbox_codex_credentials.py
+LIBRESBX_REAL_MSB_CODEX_SYNTHETIC=1 pytest -q tests/test_real_microsandbox_codex_credentials.py -k synthetic
 ```
 
 **depends-on:** group-2
@@ -291,8 +327,9 @@ LIBRESBX_REAL_MSB_CODEX_CREDENTIALS=1 pytest -q tests/test_real_microsandbox_cod
 protection against a compromised guest.
 
 **Deliverables:**
-1. Update CLI/help and README documentation with host login, refresh,
-   reconnect, supported MSB behavior, and recovery guidance.
+1. Update CLI/help and README documentation with host login,
+   invocation-preflight refresh, MSB's connection-scoped update behavior, and
+   retry guidance.
 2. State prominently that field/header/path enforcement and complete
    active-guest non-exportability are deferred.
 3. Bump `pyproject.toml` to `0.11.0` and update packaging expectations.
@@ -322,12 +359,19 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 - [ ] API-key and OAuth Codex model turns work without mounting host auth.
 - [ ] Attacker-controlled destinations never receive substituted credentials.
-- [ ] OAuth continues after host refresh and guest reconnect without losing the
-  sandbox workspace.
+- [ ] A new connection uses refreshed host auth without stopping the sandbox
+  or other guest sessions.
 - [ ] Multiple sandboxes do not race host refresh-token rotation.
 - [ ] Existing non-Codex agents, Git return, and ordinary MSB lifecycle
   behavior remain unchanged.
 - [ ] User-facing claims match the narrower accepted threat boundary.
+- [ ] Live positive API-key/OAuth validation runs only after explicit user
+  authorization with separately resettable credentials, using
+  `LIBRESBX_REAL_MSB_CODEX_LIVE=1`,
+  `LIBRESBX_TEST_CODEX_HOME=<dedicated-path>`, and
+  `LIBRESBX_TEST_OPENAI_API_KEY_FILE=<dedicated-path>`. The harness refuses
+  missing dedicated paths and never falls back to the active `HOME`, ordinary
+  Codex state, or `OPENAI_API_KEY`.
 
 ---
 
@@ -337,14 +381,32 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 |------|----------|------------|
 | A compromised guest abuses field-agnostic substitution at an allowed OpenAI hostname, learns the token, and exfiltrates it. | High | Explicitly accepted and documented for v1; add field/path enforcement in a later wish. |
 | MSB destination binding or TLS validation does not behave as expected. | High | Keep the feature fail-closed and require synthetic-sentinel capture tests before any live positive credential test. |
-| Reconnection disrupts an interactive Codex session. | Medium | Preserve sandbox and guest filesystem workspace state and provide deterministic resume guidance. |
+| An existing pooled connection retains its prior token past expiry. | Medium | Do not interrupt it automatically; document that a failed request requires a new invocation using the current mapping. |
 | Host Codex app-server changes its refresh interface. | Medium | Use the documented call, bound the exchange, and fail with host-login guidance. |
 | Concurrent trusted host auth changes accounts. | High | Reread before and after refresh and refuse cross-account reconciliation. |
-| A compromised live guest consumes substantial compute. | High | Document the accepted capability; stopping the sandbox removes its usable substitution channel. |
+| A compromised live guest consumes substantial compute. | High | Document the accepted capability; automatic credential rotation does not revoke already-open connections. |
 
 ---
 
 ## Review Results
+
+### Simplified plan review — 2026-07-26T08:19:21Z
+
+- **Target SHA-256:** `048780b96e1b7ae10a9a586af2a0b508f97aa8179211c9e9202eeaac8587d31f`
+- **Governing design SHA-256:** `4fa43eed8bfbbed6dfda9568cb0408a29c4a154a8eb841403cc3d999f59103db`
+- **Verdict:** `SHIP`
+- **Questioner advisory:** `SHIP`; all prior findings closed and no avoidable
+  monitor, controller, retry state, or stale proactive requirement remains.
+- **Validations:** staged/worktree equality, design evidence verification,
+  placeholder scan, structural review, and cached/worktree `git diff --check`
+  passed.
+- **Safety:** static/read-only review only; no credential, refresh, app-server,
+  or MSB lifecycle operation ran.
+
+The following original plan approval and Group 2 execution evidence are
+historical and explicitly superseded by the user-approved preflight-only
+revision above. Group 1 remains completed; the obsolete Group 2 lifecycle
+instructions and exhausted fix budget must not be resumed.
 
 ### Plan re-review — 2026-07-26T04:10:36Z
 

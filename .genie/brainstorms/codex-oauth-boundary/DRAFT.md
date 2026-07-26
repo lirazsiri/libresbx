@@ -18,8 +18,11 @@ API keys have the same persistence problem if projected conventionally.
   or IP must not be replaced with the real credential.
 - Pin this first boundary to exact MSB 0.6.6, whose destination/TLS behavior is
   the reviewed contract; fail closed on any other version.
-- Delegate OAuth refresh to the official host Codex app-server and coordinate
-  multiple LibreSBX sessions so only one refresh occurs when necessary.
+- Before each new LibreSBX Codex invocation, delegate any needed refresh to
+  the official host Codex app-server and coordinate concurrent invocations so
+  only one refresh occurs when necessary.
+- Rotate the host-side MSB mapping without stopping or restarting existing
+  sandboxes, Codex sessions, or other guest processes.
 - Defer strict enforcement that substitution occurs only in the intended
   `Authorization` header or on particular OpenAI paths and methods.
 
@@ -46,16 +49,17 @@ termination remain mandatory.
    metadata.
 3. Register the real OAuth access token as a host-side MSB secret restricted to
    `chatgpt.com`.
-4. Refresh canonical host OAuth state through
-   `codex app-server` and
+4. During each new invocation's preflight, refresh canonical host OAuth state
+   through `codex app-server` and
    `account/read {"refreshToken": true}` under a per-auth-state advisory lock.
-5. Reconcile the refreshed access token with each sandbox through
-   `msb modify --secret`. Because current MSB snapshots secrets per connection,
-   explicitly reconnect or restart the guest Codex client before further
-   authenticated requests instead of claiming seamless pooled-connection
-   rotation.
-6. Keep the implementation invocation-scoped: no daemon, OAuth client, proxy,
-   token database, or provider-general framework.
+5. Reconcile the current access token with that invocation's sandbox through
+   `msb modify --secret` before start or exec. MSB uses the new mapping for
+   future connections while existing connections retain their prior snapshot.
+6. Never interrupt existing guest work for credential rotation. If an old
+   connection outlives token validity, the user starts a new invocation.
+7. Keep the implementation invocation-scoped: no monitor, daemon, process
+   controller, OAuth client, proxy, token database, or provider-general
+   framework.
 
 ## Wish readiness
 
