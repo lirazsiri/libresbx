@@ -235,7 +235,7 @@ exclusive.
 For
 .BR sync ,
 the selector must resolve to exactly one sandbox. It may be an exact name, a
-unique name fragment, or the sandbox's launch directory. Use
+unique name fragment, or the sandbox's existing launch directory. Use
 .B sbx ls /
 to discover an exact name when needed.
 .PP
@@ -844,20 +844,28 @@ sbx sync SELECTOR
 .PP
 The outbound direction runs first and uses the same shipped filtering as
 automatic return: eligible guest branch tips are published into the sandbox's
-allocated host
-.B sbx*/*
-remote-tracking namespace. The inbound direction then replaces the reserved
+allocated host remote-tracking namespace. Run
+.B git branch \-r
+and use the exact concrete prefix printed by synchronization. The usual prefix
+is
+.BR sbx ;
+for example:
+.PP
+.nf
+git log sbx/main
+git merge sbx/main
+.fi
+.PP
+Substitute a printed collision-free prefix such as
+.B sbx-<hex>
+when one was allocated. The inbound direction then replaces the reserved
 guest
 .B host/*
 remote-tracking namespace with the host's local branch tips. Neither direction
 checks out, merges, or rebases anything, and neither changes an index, worktree,
-or local branch. Review and merge manually, for example with
-.B git log sbx*/branch
-and
-.B git merge sbx*/branch
-on the host, or
+or local branch. In the guest, merge a host branch manually with
 .B git merge host/branch
-in the guest.
+when wanted.
 .PP
 The directions are not globally atomic. If one fails, LibreSBX reports and
 retains the known partial results; a safe retry converges both owned namespaces.

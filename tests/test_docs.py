@@ -3,6 +3,7 @@
 import re
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -36,6 +37,17 @@ def test_builtin_host_agent_fast_path_and_fallback_are_documented():
         assert "template standalone" in document
         assert "without automatic host-agent" in document
 from libresbx.sbx_compat import help_text as compatibility_help_text
+
+
+def test_release_version_matches_the_manual_header():
+    root = Path(__file__).parents[1]
+    project_version = tomllib.loads((root / "pyproject.toml").read_text())["project"][
+        "version"
+    ]
+    manual_header = (root / "sbx.1").read_text().splitlines()[0]
+
+    assert project_version == "0.11.0"
+    assert f'"LibreSBX {project_version}"' in manual_header
 
 
 def test_man_page_renders_user_configuration_template_format_and_examples():
@@ -150,6 +162,10 @@ def test_compatibility_contract_is_discoverable_without_bloating_top_level_help(
         assert phrase.casefold() in readme_prose.casefold(), phrase
 
     compact_help = " ".join(HELP_TEXT.split())
+    assert (
+        "  sync      Exchange committed branches with one isolated Git sandbox"
+        in HELP_TEXT
+    )
     for phrase in (
         "Commands:",
         "Saved run options",
@@ -342,6 +358,19 @@ def test_public_docs_explain_the_isolated_git_user_contract():
             "refuses to launch and explains why",
             "cannot be saved",
             "not a security boundary",
+        ):
+            assert phrase.casefold() in document.casefold(), phrase
+        assert "sbx*/branch" not in document
+
+    assert "sbx*/branch" not in compatibility_help_text("sync")
+
+    for document in (readme, manual):
+        for phrase in (
+            "git branch -r",
+            "git log sbx/main",
+            "git merge sbx/main",
+            "sbx-<hex>",
+            "existing launch directory",
         ):
             assert phrase.casefold() in document.casefold(), phrase
 

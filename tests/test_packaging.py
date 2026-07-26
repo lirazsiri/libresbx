@@ -6,6 +6,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tomllib
 import venv
 import zipfile
 from pathlib import Path
@@ -80,11 +81,16 @@ print((wheel_dir / name).resolve())
     wheel_path = Path(built.stdout.strip().splitlines()[-1])
     assert wheel_path.is_file()
     assert wheel_path.parent == wheelhouse
+    project_version = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())[
+        "project"
+    ]["version"]
+    assert project_version == "0.11.0"
     with zipfile.ZipFile(wheel_path) as archive:
         metadata_name = next(
             name for name in archive.namelist() if name.endswith(".dist-info/METADATA")
         )
         metadata = archive.read(metadata_name).decode()
+    assert f"Version: {project_version}\n" in metadata
     assert "requires-dist: docker" not in metadata.casefold()
 
     venv.EnvBuilder(with_pip=True).create(environment)
@@ -124,6 +130,10 @@ print((wheel_dir / name).resolve())
         assert "Other actions" in result.stdout
         assert "--template SELECTOR" in result.stdout
         assert "run       Run a managed profile or command" in result.stdout
+        assert (
+            "sync      Exchange committed branches with one isolated Git sandbox"
+            in result.stdout
+        )
         assert "Microsandbox" in result.stdout
         assert "the run command is implicit" in result.stdout
         assert "See 'man sbx' for command details" in result.stdout

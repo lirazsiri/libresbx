@@ -238,17 +238,20 @@ sandbox, use:
 sbx sync SELECTOR
 ```
 
-`SELECTOR` may be an exact sandbox name, a unique name fragment, or its launch
-directory. Run `sbx ls /` to discover an exact name when needed.
+`SELECTOR` may be an exact sandbox name, a unique name fragment, or its existing
+launch directory. Run `sbx ls /` to discover an exact name when needed.
 
 The outbound direction runs first and uses the same shipped filtering as
 automatic return: eligible guest branch tips are published into that sandbox's
-allocated host `sbx*/*` remote-tracking namespace. The inbound direction then
+allocated host remote-tracking namespace. Run `git branch -r`, then use the
+exact concrete prefix printed by synchronization. The usual prefix is `sbx`;
+for example, review or merge `main` with `git log sbx/main` or
+`git merge sbx/main`. Substitute a printed collision-free prefix such as
+`sbx-<hex>` when one was allocated. The inbound direction then
 replaces the reserved guest `host/*` remote-tracking namespace with the host's
 local branch tips. Neither direction checks out, merges, or rebases anything,
-and neither changes an index, worktree, or local branch. Review and merge
-manually, for example with `git log sbx*/branch` and `git merge sbx*/branch` on
-the host, or `git merge host/branch` in the guest.
+and neither changes an index, worktree, or local branch. In the guest, merge a
+host branch manually with `git merge host/branch`.
 
 The two directions are not globally atomic. If one fails, LibreSBX reports and
 retains the known partial results; a safe retry converges both owned
