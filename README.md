@@ -575,12 +575,13 @@ Missing or incomplete metadata keeps the launch credential-only, so identity
 fields in Claude's status output may remain incomplete. The copy contains only
 `oauthAccount.emailAddress`, `oauthAccount.organizationUuid`, and
 `oauthAccount.organizationName`; it excludes tokens and all other Claude state.
-This copied metadata lets Claude report the existing login's identity on its
-first status check. It does not grant authentication: model access still comes
-from the guest-readable and guest-writable OAuth credential projection above.
-Guest changes to the metadata copy do not affect the host file. API-key
-authentication, Codex, custom templates, and arbitrary commands launched with
-`--template claude` never receive this metadata snapshot.
+The snapshot is copied to the guest-local `/home/agent/.claude.json`. This lets
+Claude report the existing login's identity on its first status check. It does
+not grant authentication: model access still comes from the guest-readable and
+guest-writable OAuth credential projection above. Guest changes to the metadata
+copy do not affect the host file. API-key authentication, Codex, custom
+templates, and arbitrary commands launched with `--template claude` never
+receive this metadata snapshot.
 
 Managed removal keeps returned Git branches but discards sandbox state. It
 cannot undo writes already made through live mounts.

@@ -482,6 +482,7 @@ class MicrosandboxPlan:
             builtin_agent == "claude"
             and template is not None
             and template.path is None
+            and template_selector is None
             and agent == "claude"
             and command
             and command[0] == "claude"

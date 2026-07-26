@@ -2,6 +2,8 @@
 
 import subprocess
 
+import pytest
+
 from conftest import run_sandbox
 
 
@@ -255,6 +257,55 @@ class TestEnvironmentTemplateDryRun:
         assert "org-secret-uuid" not in result.stdout
         assert "Sensitive Org" not in result.stdout
         assert result.stdout.rstrip().endswith("echo fixture")
+        assert not marker.exists()
+
+    @pytest.mark.parametrize(
+        "command",
+        [(), ("claude", "auth", "status")],
+        ids=("template-default-entrypoint", "explicit-claude-command"),
+    )
+    def test_explicit_builtin_claude_template_excludes_account_snapshot(
+        self, sandbox_bin, tmp_path, command
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        home = tmp_path / "home"
+        marker = tmp_path / "msb-was-executed"
+        binary = home / ".local" / "bin" / "msb"
+        binary.parent.mkdir(parents=True)
+        binary.write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 99\n")
+        binary.chmod(0o700)
+        credentials = home / ".claude" / ".credentials.json"
+        credentials.parent.mkdir(parents=True, exist_ok=True)
+        credentials.write_text("fixture-oauth-token")
+        (home / ".claude.json").write_text(
+            '{"oauthAccount":{"emailAddress":"person@example.test",'
+            '"organizationUuid":"org-secret-uuid",'
+            '"organizationName":"Sensitive Org"}}'
+        )
+
+        result = run_sandbox(
+            ["--template", "claude", "--dry-run", *command],
+            cwd=project,
+            env={"HOME": str(home)},
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert "# selector claude" in result.stdout
+        assert (
+            f"{credentials}:/home/agent/.claude/.credentials.json"
+            in result.stdout
+        )
+        assert "# copy-account-metadata-after-create" not in result.stdout
+        assert "<private-claude-account-snapshot>" not in result.stdout
+        assert "/home/agent/.claude.json" not in result.stdout
+        assert "person@example.test" not in result.stdout
+        assert "org-secret-uuid" not in result.stdout
+        assert "Sensitive Org" not in result.stdout
+        if command:
+            assert result.stdout.rstrip().endswith("claude auth status")
+        else:
+            assert "# entrypoint" in result.stdout
         assert not marker.exists()
 
     def test_newline_bearing_runtime_paths_cannot_forge_dry_run_lines(

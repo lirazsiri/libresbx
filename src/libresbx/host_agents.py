@@ -23,6 +23,7 @@ _CODEX_TARGET = "x86_64-unknown-linux-musl"
 _CODEX_PLATFORM_PACKAGE = "@openai/codex-linux-x64"
 _GUEST_ROOT = "/opt/libresbx/host-tools"
 _READER_CLEANUP_TIMEOUT = 1.0
+_WAIT_POLL_INTERVAL = 0.01
 VERSION_OUTPUT_LIMIT = 64 * 1024
 
 
@@ -81,7 +82,6 @@ def _run_with_bounded_output(
             destination.extend(chunk)
             if len(destination) > output_limit:
                 overflow.set()
-                signal_group(signal.SIGTERM)
                 return
 
     readers = (
@@ -100,15 +100,38 @@ def _run_with_bounded_output(
         process.stderr.close()
         return finished
 
-    try:
-        returncode = process.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        signal_group(signal.SIGKILL)
-        process.wait()
-        finish_readers()
-        raise
+    deadline = time.monotonic() + timeout
+    termination_requested = False
+    timed_out = False
+    while True:
+        if overflow.is_set() and not termination_requested:
+            signal_group(signal.SIGTERM)
+            termination_requested = True
+        observed = os.waitid(
+            os.P_PID,
+            process.pid,
+            os.WEXITED | os.WNOHANG | os.WNOWAIT,
+        )
+        if observed is not None:
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            timed_out = True
+            break
+        time.sleep(min(_WAIT_POLL_INTERVAL, remaining))
+
+    # Popen uses a new session, so this is the only owned process group. Keep
+    # its leader unreaped as the numeric identity anchor through all signaling
+    # and bounded pipe cleanup.
     signal_group(signal.SIGKILL)
-    if not finish_readers():
+    readers_finished = finish_readers()
+    try:
+        returncode = process.wait(
+            timeout=_READER_CLEANUP_TIMEOUT if timed_out else None
+        )
+    except subprocess.TimeoutExpired:
+        raise subprocess.TimeoutExpired(argv, timeout) from None
+    if timed_out or not readers_finished:
         raise subprocess.TimeoutExpired(argv, timeout)
     if overflow.is_set():
         captured[0] = captured[0][: output_limit + 1]

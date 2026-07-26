@@ -763,11 +763,13 @@ Claude's status output may remain incomplete. The copy contains only
 and
 .BR oauthAccount.organizationName ;
 tokens and all other Claude state are excluded. This metadata lets Claude
-report the existing login's identity on its first status check. It does not
-grant authentication: model access still comes from the guest-readable and
-guest-writable OAuth credential projection. Guest changes to the metadata copy
-do not affect the host file. API-key authentication, Codex, custom templates,
-and arbitrary commands launched with
+report the existing login's identity on its first status check after LibreSBX
+copies it to the guest-local
+.IR /home/agent/.claude.json .
+It does not grant authentication: model access still comes from the
+guest-readable and guest-writable OAuth credential projection. Guest changes
+to the metadata copy do not affect the host file. API-key authentication,
+Codex, custom templates, and arbitrary commands launched with
 .B "\-\-template claude"
 never receive this metadata snapshot.
 .PP

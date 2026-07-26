@@ -2,6 +2,7 @@
 
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -516,6 +517,55 @@ def test_bounded_probe_reaps_descendant_that_inherits_output_pipes(tmp_path):
         if time.monotonic() >= reap_deadline:
             pytest.fail("bounded probe descendant was not reaped")
         time.sleep(0.01)
+
+
+def test_bounded_probe_signals_owned_group_before_reaping_leader(monkeypatch):
+    events = []
+
+    class Stream:
+        def read(self, _size):
+            return b""
+
+        def close(self):
+            pass
+
+    class Process:
+        pid = 4242
+        stdout = Stream()
+        stderr = Stream()
+
+        def wait(self, timeout=None):
+            events.append(("reap", timeout))
+            return 7
+
+    def waitid(idtype, pid, options):
+        assert idtype == os.P_PID
+        assert pid == Process.pid
+        assert options & os.WNOWAIT
+        events.append(("observe-unreaped",))
+        return SimpleNamespace(si_pid=pid)
+
+    def killpg(pid, signum):
+        assert pid == Process.pid
+        assert not any(event[0] == "reap" for event in events)
+        events.append(("signal-group", signum))
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: Process())
+    monkeypatch.setattr(os, "waitid", waitid)
+    monkeypatch.setattr(os, "killpg", killpg)
+
+    completed = _run_with_bounded_output(
+        ["fixture"],
+        timeout=1,
+        output_limit=VERSION_OUTPUT_LIMIT,
+    )
+
+    assert completed.returncode == 7
+    assert events == [
+        ("observe-unreaped",),
+        ("signal-group", signal.SIGKILL),
+        ("reap", None),
+    ]
 
 
 def test_programming_defects_in_discovery_dependencies_surface():

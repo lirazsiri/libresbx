@@ -433,6 +433,24 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   lens supplied a concrete reproducible lifecycle gap. The group remains in
   progress until that HIGH finding is fixed and independently re-reviewed.
 
+### Group 2 final re-review — 2026-07-26T14:40:41+08:00
+
+- **Target:** `3d81a725475c2c0022f7de7ca15caed972e24482`
+- **Verdict:** FIX-FIRST (fix loop 3/3).
+- **HIGH:** Explicit `--template claude` with a command beginning in `claude`
+  still selects the snapshot because the selector provenance is not checked.
+  Enforce the documented built-in-shortcut-only boundary and cover both the
+  template default and explicit Claude command forms.
+- **HIGH:** Process-group signaling currently occurs after the direct child is
+  reaped, leaving a numeric PID/PGID reuse race. Observe exit without reaping,
+  complete owned-group signaling and bounded pipe cleanup while the leader
+  remains an identity anchor, then reap it; add ordering/race coverage.
+- **MEDIUM:** Name the exact guest-local `/home/agent/.claude.json` destination
+  in README/man documentation and its regression.
+- **Review note:** Primary execution review returned SHIP, while focused
+  security and docs lenses supplied the concrete gaps above. The group remains
+  in progress through the final permitted fix loop.
+
 ---
 
 ## Files to Create/Modify

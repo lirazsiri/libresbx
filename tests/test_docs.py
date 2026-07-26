@@ -69,6 +69,8 @@ def test_claude_account_snapshot_boundary_is_precise_on_public_surfaces():
             "subscription authentication",
             "all three account fields",
             "complete, non-empty strings",
+            "guest-local",
+            "/home/agent/.claude.json",
             "credential-only",
             "identity fields",
             "may remain incomplete",
