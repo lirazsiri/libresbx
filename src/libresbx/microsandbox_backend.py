@@ -9,8 +9,10 @@ import posixpath
 import re
 import secrets
 import shlex
+import stat
 import subprocess
 import sys
+import tempfile
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -26,8 +28,9 @@ from .git_return import (
     StateLayout,
     WORKSPACE_MODE_LABEL,
     WorkspacePolicy,
-    mask_source,
+    initialize_state_layout,
     isolated_identity_fragment,
+    mask_source,
 )
 from .host_agents import (
     HostAgentDependencies,
@@ -71,6 +74,12 @@ _AGENT_AUTH_RELATIVE = {
     "codex": ".codex/auth.json",
     "claude": ".claude/.credentials.json",
 }
+_CLAUDE_ACCOUNT_FIELDS = (
+    "emailAddress",
+    "organizationUuid",
+    "organizationName",
+)
+_CLAUDE_ACCOUNT_SNAPSHOT_DIRECTORY = "claude-account-snapshots"
 
 
 def default_image(environment: Mapping[str, str] | None = None) -> str:
@@ -78,6 +87,122 @@ def default_image(environment: Mapping[str, str] | None = None) -> str:
 
     values = {} if environment is None else environment
     return values.get("SBX_DEFAULT_IMAGE") or _HARDWIRED_DEFAULT_IMAGE
+
+
+def _read_claude_account_fields(
+    path: str,
+) -> tuple[tuple[str, str], ...] | None:
+    """Return only Claude's complete native account identity allowlist."""
+
+    try:
+        with open(path, encoding="utf-8") as stream:
+            document = json.load(stream)
+    except (OSError, UnicodeError, ValueError, TypeError, RecursionError):
+        return None
+    if not isinstance(document, dict):
+        return None
+    account = document.get("oauthAccount")
+    if not isinstance(account, dict):
+        return None
+    fields = tuple((name, account.get(name)) for name in _CLAUDE_ACCOUNT_FIELDS)
+    if any(not isinstance(value, str) or not value for _name, value in fields):
+        return None
+    return fields
+
+
+def _materialize_claude_account_snapshot(
+    plan: MicrosandboxPlan,
+    snapshot: ClaudeAccountSnapshot,
+) -> None:
+    """Atomically materialize one validated snapshot in private host state."""
+
+    expected_parent = (
+        os.path.join(plan.state_root, _CLAUDE_ACCOUNT_SNAPSHOT_DIRECTORY)
+        if plan.state_root is not None
+        else None
+    )
+    if expected_parent is None or os.path.dirname(snapshot.source) != expected_parent:
+        raise _failure("Could not materialize private Claude account snapshot.")
+
+    descriptor = None
+    temporary = None
+    try:
+        initialize_state_layout(StateLayout(plan.state_root))
+        try:
+            os.mkdir(expected_parent, 0o700)
+        except FileExistsError:
+            pass
+        parent_info = os.lstat(expected_parent)
+        if (
+            stat.S_ISLNK(parent_info.st_mode)
+            or not stat.S_ISDIR(parent_info.st_mode)
+            or parent_info.st_uid != os.getuid()
+            or stat.S_IMODE(parent_info.st_mode) != 0o700
+        ):
+            raise ValueError("unsafe private snapshot directory")
+
+        payload = (
+            json.dumps(
+                snapshot.document(),
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            + "\n"
+        )
+        descriptor, temporary = tempfile.mkstemp(
+            prefix=".claude-account-", dir=expected_parent
+        )
+        os.fchmod(descriptor, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            descriptor = None
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, snapshot.source)
+        temporary = None
+
+        snapshot_info = os.lstat(snapshot.source)
+        if (
+            stat.S_ISLNK(snapshot_info.st_mode)
+            or not stat.S_ISREG(snapshot_info.st_mode)
+            or snapshot_info.st_uid != os.getuid()
+            or stat.S_IMODE(snapshot_info.st_mode) != 0o600
+        ):
+            raise ValueError("unsafe private snapshot file")
+    except Exception as error:
+        raise _failure("Could not materialize private Claude account snapshot.") from error
+    finally:
+        if descriptor is not None:
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+        if temporary is not None:
+            try:
+                os.unlink(temporary)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                pass
+
+
+def _remove_claude_account_snapshot(snapshot: ClaudeAccountSnapshot) -> None:
+    """Remove only the invocation-owned source snapshot."""
+
+    try:
+        os.unlink(snapshot.source)
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        raise _failure("Could not remove private Claude account snapshot.") from error
+
+
+def _new_claude_account_snapshot_source(state_root: str) -> str:
+    return os.path.join(
+        state_root,
+        _CLAUDE_ACCOUNT_SNAPSHOT_DIRECTORY,
+        f"claude-account-{secrets.token_hex(16)}.json",
+    )
 
 
 def _agent_credential_destination(agent: str, effective_image: str) -> str:
@@ -97,6 +222,18 @@ class MicrosandboxProjection:
     destination: str
     mode: ProjectionMode
     directory: bool
+
+
+@dataclass(frozen=True)
+class ClaudeAccountSnapshot:
+    """One invocation-owned, filtered Claude account metadata snapshot."""
+
+    source: str
+    destination: str
+    fields: tuple[tuple[str, str], ...]
+
+    def document(self) -> dict[str, object]:
+        return {"oauthAccount": dict(self.fields)}
 
 
 @dataclass(frozen=True)
@@ -132,6 +269,7 @@ class MicrosandboxPlan:
     agent: str | None
     agent_payload: HostAgentPayload | None
     agent_compatibility: tuple[str, str, str] | None
+    claude_account_snapshot: ClaudeAccountSnapshot | None
     tty: bool
     template_selector: str | None
     template: ResolvedTemplate | None
@@ -316,6 +454,7 @@ class MicrosandboxPlan:
         if network and agent == "claude" and host_values.get("ANTHROPIC_API_KEY"):
             secrets.append(("ANTHROPIC_API_KEY", "api.anthropic.com"))
 
+        subscription_auth = False
         if agent is not None and not secrets:
             home = host_values.get("HOME")
             if home:
@@ -331,8 +470,41 @@ class MicrosandboxPlan:
                             False,
                         )
                     )
+                    subscription_auth = True
                     projections = list(_deduplicate_projections(projections))
                     _reject_projection_conflicts(projections)
+
+        claude_account_snapshot = None
+        if (
+            builtin_agent == "claude"
+            and agent == "claude"
+            and subscription_auth
+            and state_layout is not None
+        ):
+            home = host_values.get("HOME")
+            assert home is not None
+            fields = _read_claude_account_fields(os.path.join(home, ".claude.json"))
+            if fields is not None:
+                if not os.path.isabs(state_layout.root):
+                    raise ValueError("private state root must be absolute")
+                snapshot_source = _new_claude_account_snapshot_source(
+                    state_layout.root
+                )
+                claude_account_snapshot = ClaudeAccountSnapshot(
+                    source=snapshot_source,
+                    destination=f"{_BUILTIN_AGENT_HOME}/.claude.json",
+                    fields=fields,
+                )
+                projections.append(
+                    MicrosandboxProjection(
+                        snapshot_source,
+                        claude_account_snapshot.destination,
+                        ProjectionMode.READ_ONLY,
+                        False,
+                    )
+                )
+                projections = list(_deduplicate_projections(projections))
+                _reject_projection_conflicts(projections)
 
         template_projections = _template_projections(template)
         mask_destinations = tuple(mask.destination for mask in masks)
@@ -348,7 +520,12 @@ class MicrosandboxPlan:
             "agent": agent,
             "projections": [
                 {
-                    "source": projection.source,
+                    "source": (
+                        "<private-claude-account-snapshot>"
+                        if claude_account_snapshot is not None
+                        and projection.source == claude_account_snapshot.source
+                        else projection.source
+                    ),
                     "destination": projection.destination,
                     "mode": projection.mode.value,
                     "directory": projection.directory,
@@ -358,6 +535,15 @@ class MicrosandboxPlan:
             "hidden_paths": hidden,
             "secrets": [name for name, _host in secrets],
         }
+        if claude_account_snapshot is not None:
+            snapshot_document = json.dumps(
+                claude_account_snapshot.document(),
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode()
+            identity_document["claude_account_snapshot"] = hashlib.sha256(
+                snapshot_document
+            ).hexdigest()
         if workspace_parent_ownership is not None:
             identity_document["workspace_parent_ownership"] = (
                 workspace_parent_ownership
@@ -408,6 +594,7 @@ class MicrosandboxPlan:
             agent=agent,
             agent_payload=agent_payload,
             agent_compatibility=agent_compatibility,
+            claude_account_snapshot=claude_account_snapshot,
             tty=tty,
             template_selector=template_selector,
             template=template,
@@ -1760,15 +1947,22 @@ class MicrosandboxSession:
         )
         created = False
         try:
-            self._checked(
-                self.plan.create_argv(self.executable, runtime_labels=labels),
-                "create sandbox",
-                waiting=(
-                    f"Still preparing Microsandbox '{self.plan.sandbox_name}'; "
-                    "the image may be downloading or materializing"
-                ),
-            )
-            created = True
+            snapshot = self.plan.claude_account_snapshot
+            try:
+                if snapshot is not None:
+                    _materialize_claude_account_snapshot(self.plan, snapshot)
+                self._checked(
+                    self.plan.create_argv(self.executable, runtime_labels=labels),
+                    "create sandbox",
+                    waiting=(
+                        f"Still preparing Microsandbox '{self.plan.sandbox_name}'; "
+                        "the image may be downloading or materializing"
+                    ),
+                )
+                created = True
+            finally:
+                if snapshot is not None:
+                    _remove_claude_account_snapshot(snapshot)
             parent_ownership = self.plan.workspace_parent_ownership_argv(
                 self.executable
             )

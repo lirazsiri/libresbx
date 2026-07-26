@@ -2,12 +2,12 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | APPROVED |
+| **Status** | IN_PROGRESS |
 | **Slug** | `claude-auth-state` |
 | **Date** | 2026-07-26 |
 | **Author** | Codex |
 | **Appetite** | medium |
-| **Branch** | `design/claude-auth-state` |
+| **Branch** | `fix/claude-auth-state` |
 | **Repos touched** | `libresbx` |
 | **Design** | _No brainstorm — direct wish_ |
 
