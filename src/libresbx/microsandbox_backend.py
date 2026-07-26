@@ -3635,17 +3635,20 @@ def _require_supported_microsandbox(
         detail = (completed.stderr or completed.stdout or "unknown error").strip()
         raise _failure(f"Could not determine Microsandbox version: {detail}")
 
-    output = (completed.stdout or completed.stderr or "").strip()
+    stdout = (completed.stdout or "").strip()
+    stderr = (completed.stderr or "").strip()
     if exact_version is not None:
         required = ".".join(str(part) for part in exact_version)
-        if output != f"Microsandbox CLI v{required}":
+        if stdout != f"Microsandbox CLI v{required}" or stderr:
             raise _failure(
                 "Could not verify the exact Microsandbox version from canonical "
-                f"'msb --version' output: {output!r}. The Codex credential "
+                f"'msb --version' stdout: {stdout!r}; stderr: {stderr!r}. "
+                "The Codex credential "
                 f"boundary requires exactly Microsandbox {required}."
             )
         return
 
+    output = stdout or stderr
     match = _MICROSANDBOX_VERSION.search(output)
     if match is None:
         if safe_sync_provider:

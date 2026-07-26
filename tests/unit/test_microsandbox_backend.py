@@ -4597,16 +4597,24 @@ def test_discovery_reports_microsandbox_version_probe_failure(tmp_path):
 
 
 class CredentialBoundaryRunner:
-    def __init__(self, plan, version_output="Microsandbox CLI v0.6.6"):
+    def __init__(
+        self,
+        plan,
+        version_output="Microsandbox CLI v0.6.6",
+        version_error="",
+    ):
         self.plan = plan
         self.version_output = version_output
+        self.version_error = version_error
         self.calls = []
 
     def __call__(self, argv, **kwargs):
         argv = tuple(argv)
         self.calls.append((argv, kwargs))
         if argv[1] == "--version":
-            return subprocess.CompletedProcess(argv, 0, self.version_output, "")
+            return subprocess.CompletedProcess(
+                argv, 0, self.version_output, self.version_error
+            )
         if argv[1] == "list":
             return subprocess.CompletedProcess(argv, 0, "[]", "")
         if argv[1] in {"create", "exec"}:
@@ -4685,19 +4693,24 @@ def test_oauth_secret_source_is_child_environment_only(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "version_output",
+    ("version_output", "version_error"),
     (
-        "Microsandbox CLI v0.6.5",
-        "Microsandbox CLI v0.6.7",
-        "Microsandbox CLI v0.6.6-rc1",
-        "warning: update from 0.6.6 to 0.7.0",
-        "Microsandbox CLI v0.6.6 v0.7.0",
-        "unrelated component 0.6.6",
-        "development build",
+        ("Microsandbox CLI v0.6.5", ""),
+        ("Microsandbox CLI v0.6.7", ""),
+        ("Microsandbox CLI v0.6.6-rc1", ""),
+        ("warning: update from 0.6.6 to 0.7.0", ""),
+        ("Microsandbox CLI v0.6.6 v0.7.0", ""),
+        ("Microsandbox CLI v0.6.6\nMicrosandbox CLI v0.6.6", ""),
+        ("unrelated component 0.6.6", ""),
+        ("development build", ""),
+        ("Microsandbox CLI v0.6.6", "Microsandbox CLI v0.7.0"),
+        ("Microsandbox CLI v0.6.6", "warning: unrelated"),
+        ("Microsandbox CLI v0.6.6", "arbitrary diagnostic"),
+        ("", "Microsandbox CLI v0.6.6"),
     ),
 )
 def test_codex_credential_boundary_requires_exact_msb_0_6_6(
-    tmp_path, version_output
+    tmp_path, version_output, version_error
 ):
     template = builtin_template("codex")
     assert template is not None
@@ -4707,7 +4720,11 @@ def test_codex_credential_boundary_requires_exact_msb_0_6_6(
         template=template,
         host_environment={"OPENAI_API_KEY": "synthetic-api-key-sentinel"},
     )
-    runner = CredentialBoundaryRunner(plan, version_output=version_output)
+    runner = CredentialBoundaryRunner(
+        plan,
+        version_output=version_output,
+        version_error=version_error,
+    )
     session = MicrosandboxSession(
         plan,
         executable="/usr/bin/msb",
