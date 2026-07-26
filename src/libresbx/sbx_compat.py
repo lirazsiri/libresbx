@@ -143,6 +143,13 @@ sbx [OPTIONS] DIRECTORY COMMAND [ARG...].
 An optional -- after AGENT is accepted and removed before the remaining
 arguments are forwarded unchanged.
 
+Codex credentials:
+  Sign in on the host with 'codex login'. Before each Codex invocation,
+  LibreSBX asks host codex app-server to refresh when needed. New sandboxes use
+  'msb create --secret'; reused sandboxes use 'msb modify --secret'. Updates
+  apply to future connections; an existing connection keeps its prior snapshot.
+  After an expired-snapshot failure, start a new LibreSBX Codex invocation and retry.
+
 Options that can be saved (put these before 'run'):
   --no-net                   Block network access
   -b, --bind PATH            Bind PATH read-write

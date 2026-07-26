@@ -684,8 +684,9 @@ Codex needs locally.
 
 Before each new LibreSBX Codex invocation, LibreSBX rereads host Codex
 authentication. During that invocation preflight only, it asks host
-`codex app-server` to refresh when the access token needs it, then applies the
-current API key or OAuth access token mapping with `msb modify --secret` before
+`codex app-server` to refresh when the access token needs it. LibreSBX supplies
+the current API key or OAuth access token mapping with `msb create --secret`
+for a new sandbox and with `msb modify --secret` for a reused sandbox before
 starting or executing Codex. There is no background refresh monitor.
 
 Microsandbox 0.6.6 is the exact supported credential boundary for built-in
@@ -693,12 +694,12 @@ Codex. The real `msb --version` command must write exactly `msb 0.6.6` followed
 by one newline to stdout and nothing to stderr. Other LibreSBX workloads retain
 their ordinary Microsandbox version contract.
 
-`msb modify --secret` live-swaps the mapping used by future connections without
-stopping the sandbox or its processes. A connection already open at the time
-of the update keeps its prior snapshot. If that connection outlives the old
-token and a request fails, start a new LibreSBX Codex invocation and retry; its
-preflight applies the current mapping. LibreSBX does not interrupt existing
-Codex sessions to force a cutover.
+Both `msb create --secret` and `msb modify --secret` establish the mapping used
+by future connections; modify live-swaps it without stopping the sandbox or its
+processes. A connection already open at the time of an update keeps its prior
+snapshot. If that connection outlives the old token and a request fails, start
+a new LibreSBX Codex invocation and retry; its preflight applies the current
+mapping. LibreSBX does not interrupt existing Codex sessions to force a cutover.
 
 The authority and verified-TLS binding prevents Microsandbox from directly
 substituting a real credential onto a connection to an attacker-controlled

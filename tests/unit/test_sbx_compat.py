@@ -539,7 +539,7 @@ def test_sync_help_owns_the_complete_exchange_contract():
         assert fact in normalized
 
 
-def test_help_is_command_oriented_without_implementation_details():
+def test_help_is_command_oriented_with_only_required_run_detail():
     top_level = help_text(None)
     assert top_level.startswith("Commands:\n")
     assert "diagnose  Check sandbox prerequisites" in top_level
@@ -571,7 +571,13 @@ def test_help_is_command_oriented_without_implementation_details():
             ".libresbx",
             "translation",
         ):
+            if command == "run" and implementation_detail == "msb":
+                continue
             assert implementation_detail.casefold() not in local.casefold()
+
+    run_help = help_text("run")
+    assert "'msb create --secret'" in run_help
+    assert "'msb modify --secret'" in run_help
 
 
 def test_diagnose_repair_rejection_points_to_read_only_form():

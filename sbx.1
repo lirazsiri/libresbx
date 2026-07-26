@@ -920,6 +920,22 @@ never receive this metadata snapshot.
 Codex and Claude use separate persistent sandboxes. Removing a sandbox discards
 guest-private sessions and copies but cannot undo writes already made through
 live mounts.
+.PP
+Built-in Codex never mounts or copies the host's real
+.IR auth.json .
+Sign in on the host with
+.B codex login
+before running OAuth-backed Codex. Before each new Codex invocation, LibreSBX
+asks host Codex app-server to refresh when needed. New Codex sandboxes use
+.BR "msb create \--secret" ;
+reused sandboxes use
+.BR "msb modify \--secret" .
+Both mappings apply to future connections, while an existing connection keeps
+its prior snapshot. After an expired-snapshot failure, start a new LibreSBX
+Codex invocation and retry. Destination and verified-TLS binding prevents
+direct substitution onto attacker destinations, but provides destination
+isolation, not complete credential non-exportability: an allowed OpenAI
+authority may reflect the token. Header and path enforcement is deferred.
 .SH EXAMPLES
 .nf
 # Built-in template shortcuts

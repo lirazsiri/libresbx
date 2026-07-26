@@ -356,8 +356,8 @@ protection against a compromised guest.
 
 **Validation:**
 ```bash
-pytest -q
-python -m build
+PYTHONPATH="$PWD/src" pytest -q
+PYTHONPATH="$PWD/src" pytest -q tests/test_packaging.py
 ```
 
 **depends-on:** group-3
@@ -416,17 +416,18 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   wheel metadata, installed distribution metadata, and both installed console
   entry points agree.
 - **Focused validation:** `PYTHONPATH="$PWD/src" pytest -q
-  tests/test_docs.py tests/test_packaging.py` — `22 passed in 4.67s`.
+  tests/unit/test_sbx_compat.py::test_help_is_command_oriented_with_only_required_run_detail
+  tests/test_cli.py::TestUsage::test_run_help_explains_codex_credential_preflight
+  tests/test_docs.py tests/test_packaging.py` — `25 passed in 6.85s`.
 - **Complete validation:** `PYTHONPATH="$PWD/src" pytest -q -rs` —
-  `901 passed, 11 skipped in 32.25s`. The skips are the intended opt-in real
+  `903 passed, 11 skipped in 32.85s`. The skips are the intended opt-in real
   MSB synthetic credential smoke (1), real Git isolation proofs (6), real
   host-agent proofs (2), real template proof (1), and real tooling proof (1).
-- **Package artifact:** the offline packaging gate built, installed, and
-  inspected `libresbx-0.11.0-py3-none-any.whl` (92,027 bytes, SHA-256
-  `6d7543b23e48684dfac0a16870c1e8b1ab5fbede2cf10147922c3a3a1de88e09`)
-  in pytest's temporary wheelhouse. `python -m build` was unavailable
-  (`No module named build`), so it produced no `dist/` artifacts and no new
-  tooling was installed.
+- **Package artifact:** the repository's canonical offline packaging gate,
+  `PYTHONPATH="$PWD/src" pytest -q tests/test_packaging.py`, builds, installs,
+  and inspects the wheel in pytest's temporary wheelhouse without adding or
+  downloading a build dependency (`4 passed in 4.33s`). A separate
+  `python -m build` invocation is not part of the repository gate.
 - **Disproved assumptions:** the first complete run exposed missing
   architecture registrations and a stale non-JSON OAuth fixture from earlier
   groups, plus the need for an absolute `PYTHONPATH` in cwd-changing

@@ -142,6 +142,19 @@ class TestUsage:
         assert r.returncode == 0
         assert "Run options:" in r.stdout
 
+    def test_run_help_explains_codex_credential_preflight(self, sandbox_bin):
+        r = run_sandbox(["help", "run"])
+
+        assert r.returncode == 0
+        assert "Sign in on the host with 'codex login'" in r.stdout
+        assert "asks host codex app-server to refresh when needed" in r.stdout
+        assert "New sandboxes use" in r.stdout
+        assert "'msb create --secret'" in r.stdout
+        assert "reused sandboxes use 'msb modify --secret'" in r.stdout
+        assert "future connections" in r.stdout
+        assert "existing connection keeps its prior snapshot" in r.stdout
+        assert "new LibreSBX Codex invocation and retry" in r.stdout
+
     def test_unknown_flag(self, sandbox_bin):
         r = run_sandbox(["--bogus"])
         assert r.returncode == 1

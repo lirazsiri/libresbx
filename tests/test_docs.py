@@ -542,12 +542,14 @@ def test_readme_documents_the_bounded_codex_credential_contract():
         "registers only the current access token for `chatgpt.com`",
         "During that invocation preflight only",
         "`codex app-server` to refresh when the access token needs it",
+        "`msb create --secret` for a new sandbox",
+        "`msb modify --secret` for a reused sandbox",
         "There is no background refresh monitor",
         "write exactly `msb 0.6.6` followed by one newline to stdout and "
         "nothing to stderr",
-        "`msb modify --secret` live-swaps the mapping used by future "
-        "connections",
-        "connection already open at the time of the update keeps its prior "
+        "Both `msb create --secret` and `msb modify --secret` establish the "
+        "mapping used by future connections",
+        "connection already open at the time of an update keeps its prior "
         "snapshot",
         "start a new LibreSBX Codex invocation and retry",
         "authority and verified-TLS binding prevents Microsandbox from "
@@ -564,6 +566,40 @@ def test_readme_documents_the_bounded_codex_credential_contract():
         "Codex and Claude use separate persistent sandboxes. When an API key"
         not in prose
     )
+
+
+def test_codex_run_help_and_manual_cover_preflight_rotation_and_retry():
+    run_help = " ".join(compatibility_help_text("run").split())
+    manual = (Path(__file__).parents[1] / "sbx.1").read_text()
+    manual_prose = " ".join(manual.split())
+
+    for phrase in (
+        "Sign in on the host with 'codex login'",
+        "asks host codex app-server to refresh when needed",
+        "New sandboxes use 'msb create --secret'",
+        "reused sandboxes use 'msb modify --secret'",
+        "future connections",
+        "existing connection keeps its prior snapshot",
+        "new LibreSBX Codex invocation and retry",
+    ):
+        assert phrase in run_help, phrase
+
+    for phrase in (
+        "Built-in Codex never mounts or copies the host's real",
+        "Sign in on the host with",
+        "asks host Codex app-server to refresh when needed",
+        "New Codex sandboxes use",
+        "reused sandboxes use",
+        "future connections",
+        "existing connection keeps its prior snapshot",
+        "new LibreSBX Codex invocation and retry",
+        "not complete credential non-exportability",
+        "allowed OpenAI authority may reflect the token",
+    ):
+        assert phrase in manual_prose, phrase
+    assert "msb create \\--secret" in manual
+    assert "msb modify \\--secret" in manual
+    assert "codex login" in manual
 
 
 def test_template_option_and_directive_do_not_drift_between_public_surfaces():
