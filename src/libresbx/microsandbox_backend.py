@@ -80,7 +80,7 @@ _CLAUDE_ACCOUNT_FIELDS = (
     "organizationName",
 )
 _CLAUDE_ACCOUNT_SNAPSHOT_DIRECTORY = "claude-account-snapshots"
-_CLAUDE_ACCOUNT_COPY_TIMEOUT = 30
+_POST_CREATE_COPY_TIMEOUT = 30
 _LIST_OUTPUTS = frozenset({"table", "json", "quiet"})
 
 
@@ -694,6 +694,8 @@ class MicrosandboxPlan:
                     )
                 )
             else:
+                if self._is_builtin_agent_memory_projection(projection):
+                    continue
                 parent = os.path.dirname(projection.destination)
                 if (
                     parent
@@ -741,14 +743,56 @@ class MicrosandboxPlan:
     def _uses_builtin_agent_auth_parent(
         self, projection: MicrosandboxProjection
     ) -> bool:
-        """Leave the built-in image's agent-owned auth directory untouched."""
+        """Leave the built-in image's exact agent auth parent untouched."""
 
+        # Redundant preboot --mkdir can re-own /home/agent as root.
         return (
             self.agent is not None
             and self.image == BUILTIN_TEMPLATE_IMAGES.get(self.agent)
             and not projection.directory
             and projection.destination
             == _agent_credential_destination(self.agent, self.image)
+        )
+
+    def _is_builtin_agent_memory_projection(
+        self, projection: MicrosandboxProjection
+    ) -> bool:
+        """Match only the memory copy resolved by the built-in template."""
+
+        memory = (
+            self.template.builtin_memory_copy
+            if self.template is not None
+            else None
+        )
+        # Preboot --mkdir/--copy-file can re-own existing ancestors such as
+        # /home/agent as root when the nested image directory already exists.
+        return (
+            memory is not None
+            and self.agent is not None
+            and self.template is not None
+            and self.template.builtin_agent == self.agent
+            and self.image == BUILTIN_TEMPLATE_IMAGES.get(self.agent)
+            and projection.mode is ProjectionMode.READ_ONLY
+            and projection.source == memory.source
+            and projection.destination == memory.destination
+            and projection.directory == (memory.kind == "directory")
+        )
+
+    def builtin_agent_state_copy_argv(
+        self, executable: str
+    ) -> tuple[tuple[str, ...], ...]:
+        """Copy read-only built-in agent state after sandbox creation."""
+
+        return tuple(
+            (
+                executable,
+                "copy",
+                "--quiet",
+                projection.source,
+                f"{self.sandbox_name}:{projection.destination}",
+            )
+            for projection in self.projections
+            if self._is_builtin_agent_memory_projection(projection)
         )
 
     def claude_account_copy_argv(
@@ -2350,6 +2394,7 @@ class MicrosandboxSession:
                     ),
                 )
                 created = True
+                self._copy_builtin_agent_state()
                 if snapshot is not None:
                     self._copy_claude_account_snapshot()
             finally:
@@ -2394,29 +2439,44 @@ class MicrosandboxSession:
                 ) from primary
             raise
 
+    def _copy_builtin_agent_state(self) -> None:
+        """Install built-in agent state without preboot ownership changes."""
+
+        for argv in self.plan.builtin_agent_state_copy_argv(self.executable):
+            self._copy_after_create(
+                argv,
+                "Could not copy built-in agent state into Microsandbox.",
+            )
+
     def _copy_claude_account_snapshot(self) -> None:
         """Install the private snapshot without exposing provider diagnostics."""
 
         argv = self.plan.claude_account_copy_argv(self.executable)
         assert argv is not None
+        self._copy_after_create(
+            argv,
+            "Could not copy private Claude account snapshot into Microsandbox.",
+        )
+
+    def _copy_after_create(
+        self, argv: Sequence[str], failure_message: str
+    ) -> None:
+        """Copy one file while suppressing untrusted provider diagnostics."""
+
         try:
             completed = self._run(
-                argv,
+                tuple(argv),
                 env=self._environment,
                 check=False,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                timeout=_CLAUDE_ACCOUNT_COPY_TIMEOUT,
+                timeout=_POST_CREATE_COPY_TIMEOUT,
             )
         except (OSError, ValueError, subprocess.SubprocessError) as error:
-            raise _failure(
-                "Could not copy private Claude account snapshot into Microsandbox."
-            ) from error
+            raise _failure(failure_message) from error
         if completed.returncode != 0:
-            raise _failure(
-                "Could not copy private Claude account snapshot into Microsandbox."
-            )
+            raise _failure(failure_message)
 
     def _prepare_isolated_workspace_ownership(self) -> None:
         """Make a copied private workspace writable by the image's default user."""
@@ -3072,6 +3132,11 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
         "# create-if-missing\n" + _dry_run_join(plan.create_argv(executable))
     )
     snapshot = plan.claude_account_snapshot
+    for argv in plan.builtin_agent_state_copy_argv(executable):
+        blocks.append(
+            "# copy-built-in-agent-state-after-create\n"
+            + _dry_run_join(argv)
+        )
     if snapshot is not None:
         blocks.append(
             "# copy-account-metadata-after-create\n"

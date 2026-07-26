@@ -72,8 +72,10 @@ def test_builtin_agent_templates_copy_global_memory_and_hash_its_contents(
 
     assert first is not None
     assert first.copies == (TemplateCopy(str(source), destination, "file"),)
+    assert first.builtin_memory_copy == first.copies[0]
     assert updated is not None
     assert updated.copies == first.copies
+    assert updated.builtin_memory_copy == updated.copies[0]
     assert updated.digest != first.digest
 
 
@@ -82,6 +84,7 @@ def test_builtin_agent_templates_ignore_missing_global_memory(tmp_path):
 
     assert template is not None
     assert template.copies == ()
+    assert template.builtin_memory_copy is None
 
 
 def test_builtin_agent_template_follows_trusted_global_memory_symlink(tmp_path):
@@ -112,6 +115,7 @@ def test_user_template_never_claims_builtin_provenance(tmp_path):
 
     assert resolved.builtin_agent is None
     assert resolved.agent_fallback_run is None
+    assert resolved.builtin_memory_copy is None
 
 
 def test_builtin_overlay_inherits_agent_fallback_and_keeps_custom_setup(tmp_path):
@@ -128,6 +132,7 @@ def test_builtin_overlay_inherits_agent_fallback_and_keeps_custom_setup(tmp_path
     assert overlay.image == base.image
     assert overlay.builtin_agent == "codex"
     assert overlay.agent_fallback_run == base.agent_fallback_run
+    assert overlay.builtin_memory_copy is None
     assert overlay.runs == (TemplateRun("echo custom", 1),)
     assert overlay.environment == (("CUSTOM", "yes"),)
     assert overlay.entrypoint == ("codex", "--custom")
@@ -150,6 +155,7 @@ def test_builtin_overlay_keeps_global_memory_copy(tmp_path):
             "file",
         ),
     )
+    assert overlay.builtin_memory_copy == overlay.copies[0]
 
 
 def resolve(path, *, cwd=None, home=None, xdg_config_home=None):

@@ -4,18 +4,27 @@ import json
 import os
 import stat
 import subprocess
+from dataclasses import replace
 
 import pytest
 
-from libresbx.environment_templates import BUILTIN_TEMPLATE_IMAGES, builtin_template
+from libresbx.environment_templates import (
+    BUILTIN_TEMPLATE_IMAGES,
+    ResolvedTemplate,
+    TemplateCopy,
+    builtin_template,
+    overlay_builtin_template,
+)
 from libresbx.errors import InfrastructureFailure
 from libresbx.git_return import StateLayout
 from libresbx.microsandbox_backend import (
     MicrosandboxDependencies,
     MicrosandboxPlan,
+    MicrosandboxProjection,
     MicrosandboxSession,
     format_dry_run,
 )
+from libresbx.models import ProjectionMode
 
 
 def _argument_values(argv, option):
@@ -24,6 +33,27 @@ def _argument_values(argv, option):
         for index, argument in enumerate(argv[:-1])
         if argument == option
     )
+
+
+def _builtin_memory_plan(tmp_path, agent, relative_memory):
+    host_home = tmp_path / "host-home"
+    memory = host_home / relative_memory
+    memory.parent.mkdir(parents=True)
+    memory.write_text("fixture memory")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    template = builtin_template(agent, home=str(host_home))
+    assert template is not None
+    plan = MicrosandboxPlan.build(
+        str(workspace),
+        (agent,),
+        agent=agent,
+        template=template,
+        host_environment={"HOME": str(host_home)},
+        cpus="1",
+        memory="1G",
+    )
+    return plan, memory, f"/home/agent/{relative_memory}"
 
 
 def _claude_plan(tmp_path, account, *, environment=None, profile_bytes=None):
@@ -155,6 +185,52 @@ class _SnapshotRunner:
         raise AssertionError(argv)
 
 
+class _MemoryCopyRunner:
+    def __init__(self, plan, *, copy_status=0):
+        self.plan = plan
+        self.copy_status = copy_status
+        self.calls = []
+        self.copy_kwargs = None
+        self.present = False
+
+    def __call__(self, argv, **kwargs):
+        argv = tuple(argv)
+        self.calls.append(argv)
+        operation = argv[1]
+        if operation == "list":
+            records = (
+                f'[{{"name": {json.dumps(self.plan.sandbox_name)}}}]'
+                if self.present
+                else "[]"
+            )
+            return subprocess.CompletedProcess(argv, 0, records, "")
+        if operation == "create":
+            self.present = True
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if operation == "copy":
+            self.copy_kwargs = dict(kwargs)
+            return subprocess.CompletedProcess(
+                argv, self.copy_status, "provider stdout", "provider stderr"
+            )
+        if operation == "inspect":
+            document = {
+                "status": "Running",
+                "active_config": {
+                    "labels": {
+                        "sbx.managed": "true",
+                        "sbx.identity": self.plan.identity,
+                    }
+                },
+            }
+            return subprocess.CompletedProcess(argv, 0, json.dumps(document), "")
+        if operation == "rm":
+            self.present = False
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if operation == "exec":
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        raise AssertionError(argv)
+
+
 @pytest.mark.parametrize(
     ("agent", "relative_auth"),
     (
@@ -186,6 +262,183 @@ def test_builtin_agent_auth_mount_does_not_precreate_owned_parent(
 
     assert f"{auth}:{guest_auth}" in _argument_values(argv, "--mount-file")
     assert os.path.dirname(guest_auth) not in _argument_values(argv, "--mkdir")
+
+
+@pytest.mark.parametrize(
+    ("agent", "relative_memory"),
+    (
+        ("codex", ".codex/AGENTS.md"),
+        ("claude", ".claude/CLAUDE.md"),
+    ),
+)
+def test_builtin_agent_memory_uses_post_create_copy_without_preboot_parent_change(
+    tmp_path, agent, relative_memory
+):
+    plan, memory, guest_memory = _builtin_memory_plan(
+        tmp_path, agent, relative_memory
+    )
+    argv = plan.create_argv("/usr/bin/msb")
+
+    assert f"{memory}:{guest_memory}" not in _argument_values(argv, "--copy-file")
+    assert os.path.dirname(guest_memory) not in _argument_values(argv, "--mkdir")
+    assert plan.builtin_agent_state_copy_argv("/usr/bin/msb") == (
+        (
+            "/usr/bin/msb",
+            "copy",
+            "--quiet",
+            str(memory),
+            f"{plan.sandbox_name}:{guest_memory}",
+        ),
+    )
+    rendered = format_dry_run(plan, "/usr/bin/msb")
+    assert f"COPY {memory} {guest_memory}" in rendered
+    assert "# copy-built-in-agent-state-after-create" in rendered
+    assert f"copy --quiet {memory} {plan.sandbox_name}:{guest_memory}" in rendered
+    assert "--copy-file" not in rendered
+
+
+@pytest.mark.parametrize(
+    ("agent", "relative_memory"),
+    (
+        ("codex", ".codex/AGENTS.md"),
+        ("claude", ".claude/CLAUDE.md"),
+    ),
+)
+def test_builtin_agent_memory_is_copied_between_create_and_execute(
+    tmp_path, agent, relative_memory
+):
+    plan, memory, guest_memory = _builtin_memory_plan(
+        tmp_path, agent, relative_memory
+    )
+    runner = _MemoryCopyRunner(plan)
+    progress = []
+
+    outcome = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        progress=progress.append,
+        verbose=True,
+        dependencies=MicrosandboxDependencies(run=runner),
+    ).execute()
+
+    copy_argv = (
+        "/usr/bin/msb",
+        "copy",
+        "--quiet",
+        str(memory),
+        f"{plan.sandbox_name}:{guest_memory}",
+    )
+    assert outcome.exit_code == 0
+    assert runner.calls.index(plan.create_argv("/usr/bin/msb")) < runner.calls.index(
+        copy_argv
+    ) < runner.calls.index(plan.exec_argv("/usr/bin/msb"))
+    assert runner.copy_kwargs == {
+        "env": {},
+        "check": False,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "timeout": 30,
+    }
+    assert f"COPY {memory} {guest_memory}" in progress
+
+
+def test_builtin_agent_memory_copy_failure_removes_created_sandbox(tmp_path):
+    plan, _memory, _guest_memory = _builtin_memory_plan(
+        tmp_path, "codex", ".codex/AGENTS.md"
+    )
+    runner = _MemoryCopyRunner(plan, copy_status=23)
+
+    with pytest.raises(
+        InfrastructureFailure,
+        match="Could not copy built-in agent state into Microsandbox",
+    ):
+        MicrosandboxSession(
+            plan,
+            executable="/usr/bin/msb",
+            host_environment={},
+            dependencies=MicrosandboxDependencies(run=runner),
+        ).execute()
+
+    assert runner.present is False
+    assert (
+        "/usr/bin/msb",
+        "rm",
+        "--force",
+        "--quiet",
+        plan.sandbox_name,
+    ) in runner.calls
+    assert plan.exec_argv("/usr/bin/msb") not in runner.calls
+
+
+@pytest.mark.parametrize(
+    ("agent", "relative_memory"),
+    (
+        ("codex", ".codex/AGENTS.md"),
+        ("claude", ".claude/CLAUDE.md"),
+    ),
+)
+def test_custom_builtin_overlay_state_copy_remains_preboot(
+    tmp_path, agent, relative_memory
+):
+    source = tmp_path / "custom-memory"
+    source.write_text("custom")
+    destination = f"/home/agent/{relative_memory}"
+    overlay = ResolvedTemplate(
+        None,
+        None,
+        (TemplateCopy(str(source), destination, "file"),),
+        "d" * 64,
+    )
+    template = overlay_builtin_template(agent, overlay)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    plan = MicrosandboxPlan.build(
+        str(workspace),
+        (agent,),
+        agent=agent,
+        template=template,
+        cpus="1",
+        memory="1G",
+    )
+
+    argv = plan.create_argv("/usr/bin/msb")
+
+    assert f"{source}:{destination}" in _argument_values(argv, "--copy-file")
+    assert os.path.dirname(destination) in _argument_values(argv, "--mkdir")
+    assert plan.builtin_agent_state_copy_argv("/usr/bin/msb") == ()
+
+
+@pytest.mark.parametrize(
+    ("agent", "state_directory"),
+    (("codex", ".codex"), ("claude", ".claude")),
+)
+def test_non_auth_writable_agent_state_file_still_precreates_parent(
+    tmp_path, agent, state_directory
+):
+    source = tmp_path / "settings.json"
+    source.write_text("{}")
+    template = builtin_template(agent)
+    assert template is not None
+    plan = MicrosandboxPlan.build(
+        str(tmp_path),
+        (agent,),
+        agent=agent,
+        template=template,
+        cpus="1",
+        memory="1G",
+    )
+    destination = f"/home/agent/{state_directory}/settings.json"
+    projection = MicrosandboxProjection(
+        str(source), destination, ProjectionMode.READ_WRITE, False
+    )
+    plan = replace(plan, projections=(*plan.projections, projection))
+
+    argv = plan.create_argv("/usr/bin/msb")
+
+    assert f"{source}:{destination}" in _argument_values(argv, "--mount-file")
+    assert os.path.dirname(destination) in _argument_values(argv, "--mkdir")
 
 
 def test_other_read_write_file_mount_still_precreates_parent(tmp_path):

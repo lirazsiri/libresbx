@@ -64,6 +64,14 @@ Do not reintroduce Docker Sandbox/SBX, Kata, a custom VMM/controller, or
 home-grown kernel and root-filesystem machinery unless the user explicitly
 reopens that architectural decision.
 
+Preserve image ownership by avoiding redundant `msb create --mkdir PATH`
+arguments and pre-boot `--copy-file` destinations inside image-owned
+directories. Using `--mkdir` for an existing path such as
+`/home/agent/.codex` can change `/home/agent` to root ownership even while the
+leaf remains agent-owned; `--copy-file HOST:/home/agent/.codex/AGENTS.md` can
+change both existing directories to root ownership. Post-create `msb copy`
+preserves their ownership.
+
 ## Versioning
 
 Use Semantic Versioning, with the `[project].version` value in

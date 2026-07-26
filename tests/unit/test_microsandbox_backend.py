@@ -2638,6 +2638,8 @@ def test_template_image_and_file_directory_copies_are_exact_create_arguments(
         f"{source_file}:/opt/file target"
     )
     assert argv[argv.index("--copy-dir") + 1] == f"{source_directory}:/srv/tree"
+    assert ("--mkdir", "/opt") in tuple(zip(argv, argv[1:]))
+    assert ("--mkdir", "/srv") in tuple(zip(argv, argv[1:]))
     assert argv[-1] == image
 
 

@@ -82,6 +82,7 @@ class ResolvedTemplate:
     entrypoint: tuple[str, ...] | None = None
     builtin_agent: Literal["codex", "claude"] | None = None
     agent_fallback_run: TemplateRun | None = None
+    builtin_memory_copy: TemplateCopy | None = None
 
 
 @dataclass(frozen=True)
@@ -222,6 +223,7 @@ def builtin_template(name: str, *, home: str | None = None) -> ResolvedTemplate 
         entrypoint,
         builtin_agent=name,
         agent_fallback_run=fallback_run,
+        builtin_memory_copy=memory_copy.value if memory_copy is not None else None,
     )
 
 
@@ -247,6 +249,7 @@ def overlay_builtin_template(
         overlay.entrypoint if overlay.entrypoint is not None else base.entrypoint,
         builtin_agent=base.builtin_agent,
         agent_fallback_run=base.agent_fallback_run,
+        builtin_memory_copy=base.builtin_memory_copy,
     )
 
 
