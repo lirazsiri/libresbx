@@ -473,6 +473,21 @@ clipboard provider, agent versions, keystroke, and observed result.
   resolved runtime inputs, followed by actual Ctrl+V image checks in both real
   Codex and real Claude on a supported display terminal.
 
+### Final aggregate review — 2026-07-26T12:00:00Z
+
+- **Candidate commit:** `c8b9c71a192f7a920af0622a3fa446f535c3eb05`
+- **Base:** `f28d402546aed120bc790d2826e6f1767ea1faab`
+- **Execution reviewer:** `/root/paste_group1_review`
+- **Quality reviewer:** `/root/paste_group1_quality`
+- **Code verdict:** **SHIP** from both reviewers. The rebase preserved all
+  previously reviewed blobs and left live Git synchronization downstream of
+  the PTY session without changing `git_return`, CLI lifecycle ownership, or
+  provider command routing.
+- **Overall release verdict:** **BLOCKED** only on the enabled real-Microsandbox
+  zero-skip run and actual image Ctrl+V evidence in real Codex and Claude. The
+  wish remains `IN_PROGRESS`; the feature branch must not fast-forward main
+  until those release gates pass.
+
 ---
 
 ## Files to Create/Modify
