@@ -26,13 +26,16 @@ def _argument_values(argv, option):
     )
 
 
-def _claude_plan(tmp_path, account, *, environment=None):
+def _claude_plan(tmp_path, account, *, environment=None, profile_bytes=None):
     host_home = tmp_path / "host-home"
     credentials = host_home / ".claude" / ".credentials.json"
     credentials.parent.mkdir(parents=True, exist_ok=True)
     credentials.write_text("fixture-oauth-token")
+    profile = host_home / ".claude.json"
     if account is not None:
-        (host_home / ".claude.json").write_text(json.dumps(account))
+        profile.write_text(json.dumps(account))
+    elif profile_bytes is not None:
+        profile.write_bytes(profile_bytes)
     workspace = tmp_path / "workspace"
     workspace.mkdir(exist_ok=True)
     values = {"HOME": str(host_home)}
@@ -49,6 +52,27 @@ def _claude_plan(tmp_path, account, *, environment=None):
         cpus="1",
         memory="1G",
     )
+
+
+def _tree_inventory(root):
+    inventory = {}
+    for path in (root, *sorted(root.rglob("*"))):
+        info = path.lstat()
+        kind = stat.S_IFMT(info.st_mode)
+        if stat.S_ISREG(info.st_mode):
+            content = path.read_bytes()
+        elif stat.S_ISLNK(info.st_mode):
+            content = os.readlink(path)
+        else:
+            content = None
+        inventory[str(path.relative_to(root))] = (
+            kind,
+            stat.S_IMODE(info.st_mode),
+            content,
+            info.st_mtime_ns,
+            info.st_ctime_ns,
+        )
+    return inventory
 
 
 class _SnapshotRunner:
@@ -155,7 +179,7 @@ def test_other_read_write_file_mount_still_precreates_parent(tmp_path):
 
 
 def test_builtin_claude_oauth_plan_filters_and_privately_copies_account_metadata(
-    tmp_path,
+    tmp_path, monkeypatch
 ):
     expected = {
         "oauthAccount": {
@@ -167,9 +191,17 @@ def test_builtin_claude_oauth_plan_filters_and_privately_copies_account_metadata
     plan = _claude_plan(
         tmp_path,
         {
-            **expected,
+            "oauthAccount": {
+                **expected["oauthAccount"],
+                "accessToken": "nested-token-secret",
+                "settings": {
+                    "apiKey": "nested-api-key-secret",
+                    "permissions": ["private"],
+                },
+            },
             "oauthToken": "top-level-secret",
             "projects": {"private": True},
+            "settings": {"apiKey": "top-level-api-key-secret"},
         },
     )
     snapshot = plan.claude_account_snapshot
@@ -180,6 +212,28 @@ def test_builtin_claude_oauth_plan_filters_and_privately_copies_account_metadata
     with open(source, "w", encoding="utf-8") as stream:
         stream.write("stale")
     os.chmod(source, 0o600)
+    sibling = os.path.join(os.path.dirname(source), "unrelated-sibling")
+    with open(sibling, "wb") as stream:
+        stream.write(b"keep sibling unchanged")
+    os.chmod(sibling, 0o640)
+    sibling_before = os.lstat(sibling)
+    real_replace = os.replace
+    replace_calls = []
+
+    def observe_atomic_replace(temporary, destination):
+        replace_calls.append((temporary, destination))
+        assert destination == source
+        assert temporary != source
+        with open(source, encoding="utf-8") as stream:
+            assert stream.read() == "stale"
+        with open(temporary, encoding="utf-8") as stream:
+            assert json.load(stream) == expected
+        assert stat.S_IMODE(os.stat(temporary).st_mode) == 0o600
+        real_replace(temporary, destination)
+
+    monkeypatch.setattr(
+        "libresbx.microsandbox_backend.os.replace", observe_atomic_replace
+    )
     runner = _SnapshotRunner(plan)
 
     outcome = MicrosandboxSession(
@@ -195,13 +249,55 @@ def test_builtin_claude_oauth_plan_filters_and_privately_copies_account_metadata
     assert runner.snapshot_document == expected
     assert runner.snapshot_mode == 0o600
     assert runner.parent_mode == 0o700
+    assert len(replace_calls) == 1
     assert f"{source}:/home/agent/.claude.json" in copy_values
     original = tmp_path / "host-home" / ".claude.json"
-    assert f"{original}:/home/agent/.claude.json" not in copy_values
+    assert all(str(original) not in argument for argument in argv)
     assert f"{source}:/home/agent/.claude.json" not in _argument_values(
         argv, "--mount-file"
     )
     assert not os.path.exists(source)
+    sibling_after = os.lstat(sibling)
+    with open(sibling, "rb") as stream:
+        assert stream.read() == b"keep sibling unchanged"
+    assert (
+        stat.S_IMODE(sibling_after.st_mode),
+        sibling_after.st_mtime_ns,
+        sibling_after.st_ctime_ns,
+    ) == (
+        stat.S_IMODE(sibling_before.st_mode),
+        sibling_before.st_mtime_ns,
+        sibling_before.st_ctime_ns,
+    )
+
+
+def test_claude_snapshot_fresh_parent_is_created_private(tmp_path):
+    plan = _claude_plan(
+        tmp_path,
+        {
+            "oauthAccount": {
+                "emailAddress": "person@example.test",
+                "organizationUuid": "org-uuid",
+                "organizationName": "Example Org",
+            }
+        },
+    )
+    snapshot = plan.claude_account_snapshot
+    assert snapshot is not None
+    parent = os.path.dirname(snapshot.source)
+    assert not os.path.exists(parent)
+    runner = _SnapshotRunner(plan)
+
+    MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    ).execute()
+
+    assert runner.parent_mode == 0o700
+    assert stat.S_IMODE(os.stat(parent).st_mode) == 0o700
+    assert not os.path.exists(snapshot.source)
 
 
 @pytest.mark.parametrize(
@@ -239,6 +335,23 @@ def test_missing_or_incomplete_claude_metadata_keeps_credential_only_plan(
     assert "/home/agent/.claude.json" not in " ".join(rendered)
 
 
+@pytest.mark.parametrize(
+    "profile_bytes", (b"{not valid json", b'{"oauthAccount":"\xff"}')
+)
+def test_malformed_claude_profile_keeps_credential_only_plan(
+    tmp_path, profile_bytes
+):
+    plan = _claude_plan(tmp_path, None, profile_bytes=profile_bytes)
+
+    assert plan.claude_account_snapshot is None
+    assert "/home/agent/.claude/.credentials.json" in " ".join(
+        plan.create_argv("/usr/bin/msb")
+    )
+    assert "/home/agent/.claude.json" not in " ".join(
+        plan.create_argv("/usr/bin/msb")
+    )
+
+
 def test_claude_account_snapshot_dry_run_is_redacted_and_write_free(tmp_path):
     values = ("person@example.test", "org-secret-uuid", "Sensitive Org")
     account = {
@@ -254,10 +367,21 @@ def test_claude_account_snapshot_dry_run_is_redacted_and_write_free(tmp_path):
             )
         )
     }
+    state = tmp_path / "state"
+    snapshot_parent = state / "claude-account-snapshots"
+    snapshot_parent.mkdir(parents=True)
+    state.chmod(0o700)
+    snapshot_parent.chmod(0o700)
+    sentinel = snapshot_parent / "preexisting-state"
+    sentinel.write_bytes(b"state must not change")
+    sentinel.chmod(0o640)
+    before = _tree_inventory(state)
+
     plan = _claude_plan(tmp_path, account)
     equivalent = _claude_plan(tmp_path, account)
 
     rendered = format_dry_run(plan, "/usr/bin/msb")
+    after = _tree_inventory(state)
 
     assert plan.identity == equivalent.identity
     assert plan.claude_account_snapshot is not None
@@ -269,7 +393,7 @@ def test_claude_account_snapshot_dry_run_is_redacted_and_write_free(tmp_path):
     assert "--copy-file" in rendered
     assert "/home/agent/.claude.json" in rendered
     assert all(value not in rendered for value in values)
-    assert not (tmp_path / "state").exists()
+    assert after == before
 
 
 def test_claude_api_key_and_non_claude_plans_exclude_account_snapshot(tmp_path):
@@ -326,6 +450,16 @@ def test_claude_snapshot_is_cleaned_after_create_failure(tmp_path):
             strict=True,
         ))},
     )
+    snapshot = plan.claude_account_snapshot
+    assert snapshot is not None
+    parent = os.path.dirname(snapshot.source)
+    os.makedirs(parent, mode=0o700)
+    os.chmod(tmp_path / "state", 0o700)
+    sibling = os.path.join(parent, "unrelated-sibling")
+    with open(sibling, "wb") as stream:
+        stream.write(b"keep sibling unchanged")
+    os.chmod(sibling, 0o640)
+    sibling_before = os.lstat(sibling)
     runner = _SnapshotRunner(plan, create_status=17)
 
     with pytest.raises(InfrastructureFailure) as caught:
@@ -336,9 +470,19 @@ def test_claude_snapshot_is_cleaned_after_create_failure(tmp_path):
             dependencies=MicrosandboxDependencies(run=runner),
         ).execute()
 
-    snapshot = plan.claude_account_snapshot
-    assert snapshot is not None
     assert not os.path.exists(snapshot.source)
+    sibling_after = os.lstat(sibling)
+    with open(sibling, "rb") as stream:
+        assert stream.read() == b"keep sibling unchanged"
+    assert (
+        stat.S_IMODE(sibling_after.st_mode),
+        sibling_after.st_mtime_ns,
+        sibling_after.st_ctime_ns,
+    ) == (
+        stat.S_IMODE(sibling_before.st_mode),
+        sibling_before.st_mtime_ns,
+        sibling_before.st_ctime_ns,
+    )
     assert all(value not in caught.value.message for value in values)
 
 
@@ -375,6 +519,116 @@ def test_claude_snapshot_serialization_failure_is_sanitized(
 
     assert all(value not in caught.value.message for value in values)
     assert all(call[1] != "create" for call in runner.calls)
+    snapshot = plan.claude_account_snapshot
+    assert snapshot is not None
+    assert not os.path.exists(snapshot.source)
+    parent = os.path.dirname(snapshot.source)
+    assert not os.path.exists(parent) or not list(os.scandir(parent))
+
+
+@pytest.mark.parametrize(
+    ("target", "operation"),
+    (
+        ("tempfile.mkstemp", "mkstemp"),
+        ("os.fchmod", "fchmod"),
+        ("os.replace", "replace"),
+    ),
+)
+def test_claude_snapshot_materialization_failures_are_sanitized_and_clean(
+    tmp_path, monkeypatch, target, operation
+):
+    values = ("person@example.test", "org-uuid", "Example Org")
+    plan = _claude_plan(
+        tmp_path,
+        {"oauthAccount": dict(zip(
+            ("emailAddress", "organizationUuid", "organizationName"),
+            values,
+            strict=True,
+        ))},
+    )
+    snapshot = plan.claude_account_snapshot
+    assert snapshot is not None
+    runner = _SnapshotRunner(plan)
+
+    def fail_operation(*_args, **_kwargs):
+        raise OSError(f"{operation} exposed {snapshot.source} {values[0]}")
+
+    monkeypatch.setattr(
+        f"libresbx.microsandbox_backend.{target}", fail_operation
+    )
+    with pytest.raises(
+        InfrastructureFailure,
+        match="Could not materialize private Claude account snapshot",
+    ) as caught:
+        MicrosandboxSession(
+            plan,
+            executable="/usr/bin/msb",
+            host_environment={},
+            dependencies=MicrosandboxDependencies(run=runner),
+        ).execute()
+
+    assert all(value not in caught.value.message for value in values)
+    assert snapshot.source not in caught.value.message
+    assert all(call[1] != "create" for call in runner.calls)
+    assert not os.path.exists(snapshot.source)
+    parent = os.path.dirname(snapshot.source)
+    assert os.path.isdir(parent)
+    assert not list(os.scandir(parent))
+
+
+def test_claude_snapshot_staging_cleanup_failure_is_sanitized(
+    tmp_path, monkeypatch
+):
+    values = ("person@example.test", "org-uuid", "Example Org")
+    plan = _claude_plan(
+        tmp_path,
+        {"oauthAccount": dict(zip(
+            ("emailAddress", "organizationUuid", "organizationName"),
+            values,
+            strict=True,
+        ))},
+    )
+    snapshot = plan.claude_account_snapshot
+    assert snapshot is not None
+    runner = _SnapshotRunner(plan)
+    real_unlink = os.unlink
+    staging = None
+
+    def fail_replace(temporary, _destination):
+        nonlocal staging
+        staging = temporary
+        raise OSError(f"replace exposed {temporary} {values[0]}")
+
+    def fail_staging_cleanup(path, *args, **kwargs):
+        if path == staging:
+            raise PermissionError(f"unlink exposed {path} {values[1]}")
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(
+        "libresbx.microsandbox_backend.os.replace", fail_replace
+    )
+    monkeypatch.setattr(
+        "libresbx.microsandbox_backend.os.unlink", fail_staging_cleanup
+    )
+    with pytest.raises(
+        InfrastructureFailure,
+        match="Could not remove private Claude account snapshot staging file",
+    ) as caught:
+        MicrosandboxSession(
+            plan,
+            executable="/usr/bin/msb",
+            host_environment={},
+            dependencies=MicrosandboxDependencies(run=runner),
+        ).execute()
+
+    assert staging is not None
+    assert all(value not in caught.value.message for value in values)
+    assert staging not in caught.value.message
+    assert snapshot.source not in caught.value.message
+    assert all(call[1] != "create" for call in runner.calls)
+    assert not os.path.exists(snapshot.source)
+    assert os.path.exists(staging)
+    real_unlink(staging)
 
 
 def test_claude_snapshot_permission_failure_is_sanitized(tmp_path):

@@ -182,8 +182,10 @@ def _materialize_claude_account_snapshot(
                 os.unlink(temporary)
             except FileNotFoundError:
                 pass
-            except OSError:
-                pass
+            except OSError as error:
+                raise _failure(
+                    "Could not remove private Claude account snapshot staging file."
+                ) from error
 
 
 def _remove_claude_account_snapshot(snapshot: ClaudeAccountSnapshot) -> None:
@@ -477,7 +479,11 @@ class MicrosandboxPlan:
         claude_account_snapshot = None
         if (
             builtin_agent == "claude"
+            and template is not None
+            and template.path is None
             and agent == "claude"
+            and command
+            and command[0] == "claude"
             and subscription_auth
             and state_layout is not None
         ):

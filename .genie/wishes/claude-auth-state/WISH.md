@@ -324,6 +324,27 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   diagnostics; explicit dependencies, validations, scope, and simplicity case.
 - **Gaps:** None.
 
+### Group 1 execution review — 2026-07-26T13:02:00+08:00
+
+- **Target:** `7ace4647c6304db204a8107c4cbc945460048d01`
+- **Verdict:** FIX-FIRST
+- **Validation evidence:** Engineer reported the required focused selection as
+  `251 passed in 2.04s` with `PYTHONPATH=$PWD/src`; the orchestrator will rerun
+  it after remediation.
+- **HIGH:** Restore `pyproject.toml` to `0.8.2`; Group 2 owns the approved
+  `0.8.3` patch bump, while the reviewed commit incorrectly selected `0.9.0`.
+- **HIGH:** Custom Claude-derived templates and arbitrary commands using
+  `--template claude` can receive the account snapshot; enforce the wish's
+  built-in-command-only boundary and add CLI dry-run regressions.
+- **HIGH:** Strengthen privacy and dry-run tests so they prove nested allowlist
+  filtering, complete absence of the original host path, and unchanged
+  pre-existing state contents, modes, and timestamps.
+- **LOW:** Surface a sanitized staging-file cleanup failure instead of silently
+  suppressing an unlink error that can leave private account metadata behind.
+- **Additional coverage:** Prove fresh-parent permissions, atomic publication,
+  sibling cleanup ownership, malformed input handling, and injected filesystem
+  failures in proportion to the approved Group 1 criteria.
+
 ---
 
 ## Files to Create/Modify

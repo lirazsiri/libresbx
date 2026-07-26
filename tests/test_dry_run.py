@@ -176,6 +176,87 @@ class TestEnvironmentTemplateDryRun:
         assert f"--copy-file '{source}:/opt/tool file'" in result.stdout
         assert not marker.exists()
 
+    def test_custom_claude_template_excludes_account_snapshot(
+        self, sandbox_bin, tmp_path
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        home = tmp_path / "home"
+        xdg = tmp_path / "xdg"
+        marker = tmp_path / "msb-was-executed"
+        binary = home / ".local" / "bin" / "msb"
+        binary.parent.mkdir(parents=True)
+        binary.write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 99\n")
+        binary.chmod(0o700)
+        credentials = home / ".claude" / ".credentials.json"
+        credentials.parent.mkdir(parents=True, exist_ok=True)
+        credentials.write_text("fixture-oauth-token")
+        (home / ".claude.json").write_text(
+            '{"oauthAccount":{"emailAddress":"person@example.test",'
+            '"organizationUuid":"org-secret-uuid",'
+            '"organizationName":"Sensitive Org"}}'
+        )
+        template = xdg / "libresbx" / "templates" / "claude"
+        template.parent.mkdir(parents=True)
+        template.write_text("ENV CUSTOM_CLAUDE=true\n")
+
+        result = run_sandbox(
+            ["--dry-run", "claude"],
+            cwd=project,
+            env={"HOME": str(home), "XDG_CONFIG_HOME": str(xdg)},
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert f"# resolved-file {template}" in result.stdout
+        assert (
+            f"{credentials}:/home/agent/.claude/.credentials.json"
+            in result.stdout
+        )
+        assert "/home/agent/.claude.json" not in result.stdout
+        assert "person@example.test" not in result.stdout
+        assert "org-secret-uuid" not in result.stdout
+        assert "Sensitive Org" not in result.stdout
+        assert not marker.exists()
+
+    def test_arbitrary_command_with_builtin_claude_template_excludes_account_snapshot(
+        self, sandbox_bin, tmp_path
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        home = tmp_path / "home"
+        marker = tmp_path / "msb-was-executed"
+        binary = home / ".local" / "bin" / "msb"
+        binary.parent.mkdir(parents=True)
+        binary.write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 99\n")
+        binary.chmod(0o700)
+        credentials = home / ".claude" / ".credentials.json"
+        credentials.parent.mkdir(parents=True, exist_ok=True)
+        credentials.write_text("fixture-oauth-token")
+        (home / ".claude.json").write_text(
+            '{"oauthAccount":{"emailAddress":"person@example.test",'
+            '"organizationUuid":"org-secret-uuid",'
+            '"organizationName":"Sensitive Org"}}'
+        )
+
+        result = run_sandbox(
+            ["--template", "claude", "--dry-run", "echo", "fixture"],
+            cwd=project,
+            env={"HOME": str(home)},
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert "# selector claude" in result.stdout
+        assert (
+            f"{credentials}:/home/agent/.claude/.credentials.json"
+            in result.stdout
+        )
+        assert "/home/agent/.claude.json" not in result.stdout
+        assert "person@example.test" not in result.stdout
+        assert "org-secret-uuid" not in result.stdout
+        assert "Sensitive Org" not in result.stdout
+        assert result.stdout.rstrip().endswith("echo fixture")
+        assert not marker.exists()
+
     def test_newline_bearing_runtime_paths_cannot_forge_dry_run_lines(
         self, sandbox_bin, tmp_path
     ):
