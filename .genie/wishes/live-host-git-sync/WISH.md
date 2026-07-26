@@ -567,6 +567,22 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
 - **Conclusion:** Group 1 is integrated and green; the raw-container failures
   are PID-1 reaping behavior, not feature regressions.
 
+### Group 2 execution review — 2026-07-26T08:00:37Z
+
+- **Verdict:** **FIX-FIRST**
+- **Target:** commit `f79f149efb3ecb46d680ef24cb2fae16cccf9e25`
+- **Evidence:** The assigned compatibility/contract command passed 286 tests
+  and the backend regression suite passed 168 tests; diff checks passed.
+- **HIGH gaps:** Reject `/` instead of allowing the all-sandbox sentinel to
+  select a sole target. Suppress raw stdout/stderr for every nonzero provider
+  list, inspect, or version-probe failure reached by explicit sync.
+- **MEDIUM/DX/QA gaps:** Add safe retry/convergence guidance for partial
+  outbound publication; preserve existing directory selector semantics while
+  still requiring exactly one sandbox; make sync help explain committed-only
+  ref exchange, no automatic merge/checkout, manual `host/<branch>` merge,
+  partial outcomes, and runtime uncertainty; and add a real `main()` combined
+  inbound/restoration-failure test owning ordered facts and exit status.
+
 ---
 
 ## Files to Create/Modify
