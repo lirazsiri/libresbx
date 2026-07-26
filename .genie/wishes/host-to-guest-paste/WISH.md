@@ -396,6 +396,22 @@ child exit as normal cleanup/outcome handling with no retry or rollback; and
 append the manual Codex/Claude evidence here with terminal, display protocol,
 clipboard provider, agent versions, keystroke, and observed result.
 
+### Group 1 execution review — 2026-07-26T09:46:50Z
+
+- **Candidate commit:** `83b174a1aa1f17584ad21bcc50946744baea5df1`
+- **Execution reviewer:** `/root/paste_group1_review`
+- **Quality reviewer:** `/root/paste_group1_quality`
+- **Verdict:** **SHIP** from both reviewers after two fix loops.
+- **Evidence:** The final candidate implements the one-shot clipboard and
+  transfer primitive without a watcher or guest-callable surface. Independent
+  probes verified strict LF/CRLF local-file parsing, bounded stdout/stderr,
+  wall-clock clipboard deadlines including descendant-held pipes, cleanup on
+  injected selector/read/setup failures, sequential argv-only `msb copy`
+  without a transfer timeout, ordered partial success, and native Ctrl+V
+  fallback exactly when zero copies succeed. Orchestrator validation passed:
+  `PYTHONPATH=src python3 -m pytest -q tests/unit/test_host_paste.py`
+  (`45 passed`), `git diff --check`, and source compilation.
+
 ---
 
 ## Files to Create/Modify
