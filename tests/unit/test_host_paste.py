@@ -232,6 +232,33 @@ def test_input_pty_preserves_split_bracketed_paste_and_intercepts_outside_ctrl_v
         os.close(host_slave)
 
 
+@pytest.mark.parametrize("payload", [b"\x1b", b"\x1b[2"])
+def test_input_pty_flushes_idle_partial_paste_prefix_promptly(payload, capfd):
+    host_master, host_slave = os.openpty()
+    child = (
+        "import os, tty; tty.setraw(0); "
+        f"payload=os.read(0, {len(payload)}); print(payload.hex(), flush=True)"
+    )
+    writer = _delayed_write(host_master, payload)
+    started = time.monotonic()
+    try:
+        assert (
+            run_input_pty(
+                (sys.executable, "-c", child),
+                environment=dict(os.environ),
+                paste=lambda: HostPasteResult((), True),
+                input_fd=host_slave,
+            )
+            == 0
+        )
+        writer.join()
+        assert time.monotonic() - started < 1.0
+        assert capfd.readouterr().out == f"{payload.hex()}\n"
+    finally:
+        os.close(host_master)
+        os.close(host_slave)
+
+
 def test_input_pty_drains_slave_control_output_without_proxying_it(capfd):
     host_master, host_slave = os.openpty()
     child = (
@@ -564,10 +591,10 @@ def test_input_pty_coordinates_job_control_suspend_and_resume(tmp_path):
     child_pid_path = tmp_path / "job-control-child.pid"
     child = (
         "import os, pathlib, signal; "
-        f"pathlib.Path({str(child_pid_path)!r}).write_text(str(os.getpid())); "
         "\ndef resumed(*_):\n"
         " print('child-resumed', flush=True); raise SystemExit(23)\n"
         "signal.signal(signal.SIGCONT, resumed); "
+        f"pathlib.Path({str(child_pid_path)!r}).write_text(str(os.getpid())); "
         "\nwhile True: signal.pause()\n"
     )
     worker = (
@@ -618,6 +645,79 @@ def test_input_pty_coordinates_job_control_suspend_and_resume(tmp_path):
         assert stdout.splitlines() == ["child-resumed", "runner-status:23"]
         assert stderr == ""
         assert termios.tcgetattr(host_slave) == original_mode
+    finally:
+        if process.poll() is None:
+            os.kill(process.pid, signal.SIGCONT)
+            process.kill()
+            process.wait()
+        os.close(host_master)
+        os.close(host_slave)
+
+
+def test_input_pty_cancels_suspend_when_sigcont_wins_preparation_race(tmp_path):
+    host_master, host_slave = os.openpty()
+    child_pid_path = tmp_path / "early-cont-child.pid"
+    window_path = tmp_path / "early-cont-window"
+    release_path = tmp_path / "early-cont-release"
+    child = (
+        "import os, pathlib, signal; "
+        "\ndef resumed(*_):\n"
+        " print('child-resumed', flush=True); raise SystemExit(29)\n"
+        "signal.signal(signal.SIGCONT, resumed); "
+        f"pathlib.Path({str(child_pid_path)!r}).write_text(str(os.getpid())); "
+        "\nwhile True: signal.pause()\n"
+    )
+    worker = (
+        "import os, pathlib, signal, sys, time; "
+        "import libresbx.host_paste as hp; "
+        "real_signal=hp.signal.signal; "
+        f"window=pathlib.Path({str(window_path)!r}); "
+        f"release=pathlib.Path({str(release_path)!r}); "
+        "\ndef synchronized_signal(received, handler):\n"
+        " if received == signal.SIGTSTP and handler is signal.SIG_DFL:\n"
+        "  window.write_text('ready')\n"
+        "  while not release.exists(): time.sleep(0.005)\n"
+        " return real_signal(received, handler)\n"
+        "hp.signal.signal=synchronized_signal\n"
+        f"child={child!r}\n"
+        "status=hp.run_input_pty("
+        "(sys.executable, '-c', child), environment=dict(os.environ), "
+        "paste=lambda: hp.HostPasteResult((), True), input_fd=int(sys.argv[1]))\n"
+        "print(f'runner-status:{status}', flush=True)"
+    )
+    process = subprocess.Popen(
+        (sys.executable, "-c", worker, str(host_slave)),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        pass_fds=(host_slave,),
+        preexec_fn=os.setpgrp,
+        env={**os.environ, "PYTHONPATH": "src"},
+    )
+    try:
+        deadline = time.monotonic() + 3
+        while not child_pid_path.exists():
+            assert process.poll() is None
+            if time.monotonic() >= deadline:
+                pytest.fail("PTY child did not become ready")
+            time.sleep(0.01)
+
+        os.kill(process.pid, signal.SIGTSTP)
+        while not window_path.exists():
+            assert process.poll() is None
+            if time.monotonic() >= deadline:
+                pytest.fail("suspend preparation window was not reached")
+            time.sleep(0.005)
+        child_pid = int(child_pid_path.read_text())
+        assert "\nState:\tT" in Path(f"/proc/{child_pid}/status").read_text()
+
+        os.kill(process.pid, signal.SIGCONT)
+        time.sleep(0.02)
+        release_path.write_text("continue observed")
+        stdout, stderr = process.communicate(timeout=5)
+        assert process.returncode == 0
+        assert stdout.splitlines() == ["child-resumed", "runner-status:29"]
+        assert stderr == ""
     finally:
         if process.poll() is None:
             os.kill(process.pid, signal.SIGCONT)
