@@ -48,8 +48,8 @@ without LibreSBX implementing a proxy, packet filter, or background service.
 - Add repeatable run options `--net-rule RULE` and `-p/--port SPEC`, plus
   `--net-default-egress {allow,deny}` and
   `--net-default-ingress {allow,deny}`. Preserve `--no-net` as Microsandbox's
-  deny-by-default shorthand, allow it with narrow allow rules, and reject only
-  contradictory explicit defaults locally.
+  deny-by-default shorthand, allow it with narrow allow rules, and reject every
+  simultaneous explicit default locally as redundant or contradictory.
 - Persist the same settings through `--save` in the existing global/project
   config format, merge rules in global-then-project order while project
   defaults replace global defaults when present, and pass the effective values
@@ -181,8 +181,8 @@ is not a TTY.
   ordered `--net-default-egress deny` and repeatable `--net-rule` arguments
   before the first guest workload runs.
 - [ ] `--no-net` maps to deny-by-default, may be combined with narrow allow
-  rules as Microsandbox documents, and locally rejects contradictory explicit
-  defaults.
+  rules as Microsandbox documents, and locally rejects every simultaneous
+  explicit default as redundant or contradictory.
 - [ ] Global rules precede project rules under provider first-match semantics;
   project defaults replace configured global defaults; policy/port directives
   save without losing unrelated config and reject malformed or multiline
