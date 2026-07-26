@@ -637,6 +637,22 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   tests/unit/test_microsandbox_backend.py` passed **168** tests.
 - **Conclusion:** Group 2 is integrated and green.
 
+### Group 3 execution review — 2026-07-26
+
+- **Verdict:** **FIX-FIRST**
+- **Target:** commit `27fc25a5e5b5d323e78599dd98150eb96b35c6c2`
+- **Evidence:** Documentation/code claims, `0.9.0` metadata, the exact
+  architecture assertion, man rendering, focused checks, and the full
+  subreaper suite (`891 passed, 10 skipped`) were verified.
+- **HIGH gap:** Host manual examples used literal `sbx*/branch`, but Git does
+  not expand `*` inside a revision. Show a valid concrete ref such as
+  `sbx/main` and tell users to substitute the exact printed allocated prefix.
+- **MEDIUM DX/QA gaps:** Runtime stale-snapshot guidance must point to
+  `sbx sync` for committed branch exchange and reserve relaunch for data sync
+  intentionally does not transfer; say **existing** launch directory; add
+  source-of-truth tests for pyproject/wheel/man `0.9.0` agreement and top-level
+  `sync` discoverability in source and installed-wheel help.
+
 ---
 
 ## Files to Create/Modify
