@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | DRAFT |
+| **Status** | APPROVED |
 | **Slug** | `sandbox-management-tui` |
 | **Date** | 2026-07-26 |
 | **Author** | Codex |
@@ -435,6 +435,17 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 ## Review Results
 
 _The read-only reviewer returns evidence; the invoking orchestrator appends a timestamped block here after plan, execution, and PR reviews._
+
+### Plan review — 2026-07-26T11:33:05Z
+
+- **Target commit:** `e91e52d09e56756f87d7ebe8b8de9fc4c00e5199`
+- **Artifact SHA-256:** `2af66af2310daeeaf4d7bbba83b8f0d270003e0a57af3b8234f46525bb1e44e1`
+- **Verdict:** SHIP
+- **Evidence:** Active-wish lint and diff checks passed; the approved network
+  dependency's deterministic desired-state contract is compatible with the
+  TUI's desired-versus-active model; responsive navigation, optional Textual
+  packaging, managed lifecycle/terminal handoff, and internal-only Start
+  contracts have no blocking gaps and require no Microsandbox changes.
 
 ---
 
