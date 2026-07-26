@@ -601,6 +601,21 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   partial/skipped/uncertain rows; keep command help and selector recovery
   guidance actionable.
 
+### Group 2 quality rereview — 2026-07-26
+
+- **Verdict:** **SHIP** (governing execution and QA)
+- **Target:** commit `aa54a5d80b97c0433b2daebd1abf75d9744f3943`
+- **Evidence:** The provider-safe wrapper is limited to lifecycle/discovery
+  operations; guest copy/exec/remove retain the original bounded runner.
+  Production-default tests prove best-effort guest cleanup with host cleanup,
+  bounded overflow, provider exception suppression, and real-main restoration
+  matrix ordering. Supplied validation passed 310 Group 2, 168 backend, and 91
+  sync-focused tests; diff checks passed.
+- **Severity-tagged governing/QA gaps:** none.
+- **Final DX follow-up:** Recovery guidance should use global `sbx ls /` for
+  exact-name discovery rather than directory-scoped plain `sbx ls`, and a fully
+  failed outbound leg should still state that retry is safe.
+
 ---
 
 ## Files to Create/Modify
