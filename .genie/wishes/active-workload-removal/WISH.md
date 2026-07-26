@@ -79,11 +79,12 @@ work remains only in a sandbox before choosing a lifecycle action.
 | 7 | Existing workload/cleanup precedence remains authoritative for the client: after a nonzero or interrupted provider result, a sync failure is secondary and safe state is preserved; after a successful provider result, a sync failure is primary. The forced remover waits for the client to release its workload lease and independently performs the authoritative final sync before deletion. | Informational removal detection must not change exit/signal precedence or weaken the rule that deletion requires a successful remover-owned final Git synchronization. |
 | 8 | Acquire a managed session's workload lease inside `MicrosandboxSession`, after final create/reuse selection identifies the actual sandbox. Release it before retrying fallback selection, and let `session.close()` release the final selected lease only after the client's sync and autostop attempt finishes. | Unused fallback candidate names never appear active, while the actual sandbox stays protected until all client-owned sandbox-touching cleanup is finished, including when removal is pending. |
 | 9 | Keep `--force` as both the multiple-match approval and active-workload cancellation approval. | It is the existing destructive opt-in and matches the user's requested emergency-cleanup UX without adding another flag. Documentation must describe both effects. |
-| 10 | Derive `SESSIONS` by counting shared `FLOCK READ` holders for the validated workload-lock inode in Linux `/proc/locks`; return `?` if the kernel inventory cannot be read or validated. | The existing shared lock already represents exactly one active LibreSBX workload per open descriptor. The kernel inventory is an off-the-shelf Linux primitive and avoids a PID registry, session files, heartbeats, or stale-record recovery. |
-| 11 | Store one small atomically replaced `sync-state.json` beside an isolated generation, containing a versioned digest of the guest branch-head set observed immediately before the last successful host synchronization. | On-demand comparison needs a last-known successfully returned branch snapshot. Existing immutable `manifest.json` must not become mutable, and reconstructing pruned/equivalent remote refs cannot distinguish every successfully returned guest branch. This is the minimum new artifact required by the requested `DIRTY` meaning. |
-| 12 | For a running isolated sandbox, compute `DIRTY` from a bounded, read-only guest probe: current branch-head digest versus `sync-state.json`, plus porcelain worktree status including untracked files. For a stopped isolated sandbox return `?`; for live Git inspect the trusted host worktree directly; for non-Git/unmanaged return `-`. | Listing must not start or mutate stopped runtimes. Guest output is untrusted and therefore bounded and structurally validated; host-controlled live worktrees remain trusted operational input. |
-| 13 | Render tables in LibreSBX with the provider's current visual language: cyan bold header, green bold running state, dim stopped state, aligned columns, and deterministic ellipsis truncation. Default columns are `NAME STATUS SESSIONS DIRTY`; verbose adds `IMAGE`. | Session and data-return risk are more actionable than image identity. Owning the renderer avoids brittle parsing/insertion into provider-formatted text while preserving the familiar look and an 80-column bound. |
-| 14 | `--json` returns selected provider records enriched with `sessions` (nonnegative integer or `null`) and `dirty` (`"yes"`, `"no"`, `"unknown"`, or `"not-applicable"`); `--quiet` remains names only; `--verbose` is table-only and conflicts with JSON/quiet. | Machine output must distinguish unknown from not-applicable without ANSI/truncation, while redundant flag combinations should fail locally instead of having invisible effects. |
+| 10 | Derive `SESSIONS` from Linux `/proc/locks` using the workload-lock descriptor's exact `major:minor:inode` identity from `fstat`. Count only granted `FLOCK ADVISORY READ` records with that complete identity; exclude `->` blocked waiters and `WRITE` locks. | The shared lock represents one active LibreSBX workload per independently observable open lease descriptor. Well-formed records for another identity—including the same inode on another device—are unrelated. Any malformed or ambiguous record containing the exact identity, unreadable inventory, or inventory whose PID/lock namespace cannot be established as complete yields unknown rather than a partial count. |
+| 11 | In `direct_sync_guest_heads`, derive a versioned branch digest from the exact `fetched` name-to-OID mapping read immediately after the atomic fetch succeeds and before either pruning pass. Carry that digest as explicit `DirectSyncResult` evidence. Persist `sync-state.json` only after the entire existing synchronization, including host-equivalent and merged-ref pruning, succeeds. | The post-fetch/pre-prune mapping is the only exact set of guest heads returned by that fetch; the post-prune namespace intentionally omits valid returned heads. Tests must cover mutation/ABA around fetch so later guest or host changes cannot silently substitute a different mapping. |
+| 12 | Snapshot persistence is best-effort metadata after successful Git return: first withhold the previously recognized baseline, then atomically publish the new result-carried digest. A snapshot write failure does not undo returned refs, fail an otherwise valid removal, or restore the old baseline; inventory remains unknown until a later synchronization successfully persists a baseline. | Git return/removal correctness must not depend on optional inventory metadata, while a stale baseline must never turn failed persistence into a false clean result. Sync failure performs no new persistence. |
+| 13 | For a running isolated sandbox, evaluate branch drift and bounded porcelain worktree state independently with three-valued results. `DIRTY=yes` if either proves dirty even when the other is unknown; `no` only when both prove clean/matching against a valid baseline; otherwise `?`. A stopped isolated sandbox is always `?` without start. Live Git uses trusted host `git status` with `GIT_OPTIONAL_LOCKS=0` and reports host-workspace changes, not sandbox-only changes. Non-Git/unmanaged is `-`. | Positive evidence must not be hidden by an unrelated probe failure, and clean must require complete evidence. Running `no` is explicitly a point-in-time best-effort observation because the guest may change immediately afterward. |
+| 14 | Before table layout, sanitize provider `name`, `status`, and `image` strings by replacing every code point outside printable ASCII `0x20`–`0x7e` with `?`; then truncate and pad by ASCII cell count, using only ASCII markers, and apply ANSI afterward. Default columns are `NAME STATUS SESSIONS DIRTY`; verbose adds `IMAGE`; both are at most 80 visible ASCII cells. | Replacing ESC, newlines, controls, non-ASCII wide characters, and combining characters before width calculation prevents terminal injection and ambiguous display width. ANSI is enabled only when stdout is a TTY and `NO_COLOR` is absent: cyan bold header, green bold `Running`, and dim `Stopped`; unknown or other status is plain. |
+| 15 | Reject every pair or larger combination of `--json`, `--quiet`, and `--verbose` locally. Omit records without a valid string `name` consistently from table, quiet, and JSON. Missing/invalid status renders `unknown`, missing/invalid image renders `?`, and quiet emits sanitized names only. JSON preserves untruncated provider data but overwrites any provider `sessions`/`dirty` keys with LibreSBX values (`sessions`: nonnegative integer or `null`; `dirty`: string enum), with no ANSI or truncation. | Local conflict handling prevents precedence ambiguity. LibreSBX-owned keys cannot be spoofed by provider records, while all modes share one selection rule and machine output retains full valid provider fields. |
 
 ## Simplicity Case
 
@@ -99,9 +100,12 @@ work remains only in a sandbox before choosing a lifecycle action.
   are necessary: a workload lease alone cannot prevent new shared holders from
   entering between a removal probe and exclusive acquisition. Inventory adds
   a read-only `/proc/locks` counter, one bounded guest-state probe, a compact
-  atomic branch-snapshot digest, and one table renderer; each directly supports
-  the requested session/dirty fields and no smaller existing provider field
-  exposes either value.
+  atomic branch-snapshot digest carried by the existing sync result, and one
+  ASCII-cell table renderer; each directly supports the requested
+  session/dirty fields and no smaller existing provider field exposes either
+  value. Snapshot failure never becomes a recovery protocol: the baseline is
+  simply absent and inventory reports unknown until later successful
+  persistence.
 - **Deferred until measured:** Lease owner metadata, timeouts, UI inspection,
   provider-native workload discovery, and stale-process recovery beyond
   kernel-managed descriptor release. Adopt only if a concrete operational case
@@ -151,19 +155,31 @@ work remains only in a sandbox before choosing a lifecycle action.
   active-client interruption, and possible loss of uncommitted changes.
 - [ ] `[project].version` advances from `0.8.3` to `0.9.0`.
 - [ ] Default `sbx ls` renders `NAME STATUS SESSIONS DIRTY` with the familiar
-  ANSI styles and aligned columns in at most 80 visible columns; verbose adds
-  `IMAGE` without exceeding 80 visible columns.
+  conditional ANSI styles and aligned columns in at most 80 visible ASCII
+  cells; verbose adds `IMAGE` without exceeding that bound. Provider text is
+  printable-ASCII sanitized before truncation/padding and styling.
 - [ ] `SESSIONS` reports all simultaneous LibreSBX workload holders on the same
-  sandbox and changes as each holder releases; unreadable or inconsistent
-  kernel lock inventory renders `?`/JSON `null`.
+  sandbox and changes as each holder releases by exact `fstat`
+  `major:minor:inode` identity. Only granted `FLOCK ADVISORY READ` records
+  count; blocked waiters, writers, cross-device inode collisions, malformed
+  exact-identity records, and unavailable/incomplete namespaces are handled
+  conservatively as specified.
 - [ ] Running isolated Git sandboxes report dirty when bounded guest inspection
-  finds worktree changes or a branch-head digest different from the last
-  successful sync; clean is reported only when both checks prove clean.
+  finds worktree changes or a branch-head digest different from the exact
+  post-fetch/pre-prune mapping from the last fully successful sync. Either
+  positive result wins over unknown; clean requires both results clean.
+- [ ] The exact post-fetch/pre-prune digest travels in synchronization result
+  evidence and is persisted only after pruning and the full sync succeed.
+  Sync failure never publishes it; persistence failure leaves DIRTY unknown
+  without undoing returned refs or blocking otherwise valid removal.
 - [ ] Stopped isolated Git sandboxes report unknown without being started;
-  live-Git sandboxes use the trusted host worktree, and non-Git/unmanaged
-  sandboxes report not applicable.
-- [ ] Quiet output remains names only. JSON retains provider fields and adds
-  typed `sessions` and `dirty`; verbose conflicts with quiet and JSON locally.
+  live-Git sandboxes use trusted host status with optional locks disabled and
+  describe host-workspace changes, and non-Git/unmanaged sandboxes report not
+  applicable. Running clean is point-in-time best effort.
+- [ ] Quiet output remains sanitized names only. Any combination of JSON,
+  quiet, and verbose fails locally. JSON omits invalid-name records, retains
+  untruncated provider fields, and overwrites provider `sessions`/`dirty` with
+  typed LibreSBX values without ANSI.
 
 ## Execution Strategy
 
@@ -171,13 +187,19 @@ work remains only in a sandbox before choosing a lifecycle action.
 
 | Group | Agent | Complexity | Model | Description |
 |-------|-------|------------|-------|-------------|
-| 1 | engineer | 5 — lifecycle routing (+2), stateful locking (+2), cross-layer behavior (+1 prior lifecycle rework) | `engineer-complex` / high | Implement workload leases and forced-removal ordering with focused tests. |
+| 1 | engineer | 5 — lifecycle routing (+2), stateful locking (+2), prior lifecycle rework (+1) | `engineer-complex` / high | Ship workload leases, forced-removal ordering, public removal docs/help, and the sole `0.9.0` bump. |
 
 ### Wave 2 (after Wave 1)
 
 | Group | Agent | Complexity | Model | Description |
 |-------|-------|------------|-------|-------------|
-| 2 | engineer | 7 — stateful sync snapshot (+2), lifecycle/session integration (+2), untrusted bounded guest inspection (+2), public CLI/docs/release (+1) | `engineer-complex` / high plus `final-gate` | Add session/dirty inventory, colored bounded table and verbose/JSON grammar, docs, and the version bump. |
+| 2 | engineer | 5 — stateful sync snapshot (+2), untrusted bounded guest inspection (+2), prior sync rework (+1) | `engineer-complex` / high | Add exact session counting, sync-result snapshot evidence, and bounded guest/host DIRTY inspection with focused tests. |
+
+### Wave 3 (after Wave 2)
+
+| Group | Agent | Complexity | Model | Description |
+|-------|-------|------------|-------|-------------|
+| 3 | engineer | 4 — CLI routing (+2), subjective terminal acceptance (+2) | `engineer-complex` / high | Add list grammar, sanitized bounded rendering, JSON enrichment, inventory docs/help, and full-suite validation without another version bump. |
 
 Complexity scoring rubric: score each group independently and record the total plus a short rationale in **Complexity**. Add:
 
@@ -214,6 +236,11 @@ workloads while preserving explicit forced cleanup and final Git return.
    all workload exclusives in sorted order and continue through the existing
    sync/removal transaction.
 4. Add deterministic unit/contract coverage for the lifecycle contract.
+5. Update removal help, README, and manual documentation, including both
+   meanings of `--force`, interrupted-client behavior, indefinite trusted-host
+   wait/manual `msb` escape hatch, and possible uncommitted-change loss. Make
+   the sole feature bump from `0.8.3` to `0.9.0` in this independently
+   shippable group.
 
 **Acceptance Criteria:**
 - [ ] Lock safety, shared compatibility, exclusive contention, crash-safe
@@ -244,7 +271,64 @@ workloads while preserving explicit forced cleanup and final Git return.
   before retry and the unused fallback name is never leased.
 - [ ] Existing removal failure recovery and workload exit precedence remain
   intact.
+- [ ] Removal help, README, manual, docs assertions, installed entry behavior,
+  and package metadata agree at version `0.9.0`; later inventory groups do not
+  bump the version again.
 - [ ] Focused lifecycle suites pass.
+
+**Validation:**
+```bash
+env PATH=/usr/bin:/bin PYTHONPATH="$PWD/src" python3 -m pytest \
+  tests/unit/test_git_return.py tests/unit/test_microsandbox_backend.py \
+  tests/test_cli_contract.py tests/unit/test_sbx_compat.py tests/test_docs.py \
+  tests/test_packaging.py -q -ra
+```
+
+**depends-on:** none
+
+---
+
+### Group 2: Collect exact session and dirty evidence
+
+**Goal:** Produce conservative, typed inventory evidence without changing the
+public `ls` renderer or parser in this group.
+
+**Deliverables:**
+1. Derive the exact workload-lock `major:minor:inode` identity from `fstat` and
+   count only granted matching `FLOCK ADVISORY READ` records, returning unknown
+   for malformed exact-identity records or unavailable/incomplete inventory.
+2. Derive the branch digest from the exact `fetched` mapping immediately after
+   atomic fetch and before pruning, carry it in sync result evidence, and
+   publish the versioned `sync-state.json` only after the full existing sync
+   including pruning succeeds. Withhold the old baseline before publishing so
+   persistence failure leaves future DIRTY unknown without undoing Git return.
+3. Add bounded read-only running-guest inspection for branch heads and
+   staged/unstaged/untracked worktree changes, and trusted live-host status
+   with `GIT_OPTIONAL_LOCKS=0`. Implement the explicit yes/no/unknown truth
+   ordering and stopped/non-Git semantics.
+4. Add focused unit, subprocess-integration, and contract coverage. Do not
+   change public list rendering, docs, or package version in this group.
+
+**Acceptance Criteria:**
+- [ ] Unit and subprocess integration tests count independent child-process
+  shared descriptors for one exact `major:minor:inode`, decrement on release,
+  ignore well-formed unrelated records and same-inode/different-device records,
+  exclude blocked `->` waiters and `WRITE` locks, and return unknown for a
+  malformed/ambiguous exact-identity record, unavailable inventory, or
+  namespace-incomplete visibility.
+- [ ] Fetch mutation and ABA tests prove the digest is derived once from the
+  exact post-atomic-fetch/pre-prune mapping carried in `DirectSyncResult`, not
+  reconstructed from later guest state or the pruned host namespace.
+- [ ] Sync-state tests prove no publication on any sync/pruning failure;
+  successful full sync publishes atomically; injected persistence failure
+  withholds the baseline so DIRTY becomes unknown while returned refs and
+  otherwise valid removal remain successful.
+- [ ] Dirty truth-table tests prove `yes` when branch drift or worktree state is
+  dirty despite the other being unknown, `no` only when both are clean, and
+  `?` otherwise. They also cover staged/unstaged/untracked changes, stopped
+  isolated unknown without start, live host yes/no/? with optional locks
+  disabled, non-Git/unmanaged not-applicable, and bounded/malformed guest output.
+- [ ] Focused deterministic evidence-collection suites pass.
 
 **Validation:**
 ```bash
@@ -253,60 +337,56 @@ env PATH=/usr/bin:/bin PYTHONPATH="$PWD/src" python3 -m pytest \
   tests/test_cli_contract.py -q -ra
 ```
 
-**depends-on:** none
+**depends-on:** Group 1
 
 ---
 
-### Group 2: Expose sessions and dirty state in inventory
+### Group 3: Render and publish inventory
 
-**Goal:** Replace lower-value image-first inventory with a bounded, familiar
-colored table that surfaces active workload count and unsynchronized Git state.
+**Goal:** Replace lower-value image-first inventory with safe, bounded output
+that surfaces the Group 2 session and dirty evidence.
 
 **Deliverables:**
-1. Count shared workload-lock holders through validated Linux `/proc/locks`
-   entries without storing process or session records.
-2. Create and atomically update the isolated generation's versioned
-   `sync-state.json` branch-head digest only after successful synchronization;
-   add bounded read-only running-guest inspection for branch heads and
-   staged/unstaged/untracked worktree changes.
-3. Enrich selected inventory records and render the default
-   `NAME STATUS SESSIONS DIRTY` and verbose
-   `NAME STATUS SESSIONS DIRTY IMAGE` tables with existing ANSI styling,
-   deterministic truncation, and an 80-visible-column ceiling.
-4. Add `-v/--verbose` grammar and conflicts, typed JSON enrichment, focused
-   unit/contract/docs coverage, README/manual/help updates, and bump
-   `[project].version` to `0.9.0`.
+1. Add local `-v/--verbose`, JSON, and quiet grammar with all pairwise and
+   larger combinations rejected; use one valid-name filter for every mode.
+2. Render default `NAME STATUS SESSIONS DIRTY` and verbose
+   `NAME STATUS SESSIONS DIRTY IMAGE` tables. Sanitize all provider strings to
+   printable ASCII before ASCII-cell truncation/padding, then add conditional
+   TTY/`NO_COLOR` ANSI styling.
+3. Enrich JSON by overwriting provider `sessions` and `dirty` keys with typed
+   LibreSBX values, without ANSI, sanitizing, or truncation; preserve quiet
+   names-only behavior and specified invalid status/image fallbacks.
+4. Update list help, README, manual, docs assertions, and installed behavior.
+   Retain Group 1's `0.9.0`; do not bump again. Run focused and complete suites.
 
 **Acceptance Criteria:**
-- [ ] `/proc/locks` tests count two or more independent shared holders on one
-  sandbox, decrement per release, ignore unrelated/malformed entries, and
-  return unknown when the inventory is unavailable.
-- [ ] Sync-state tests cover creation, atomic update after success only,
-  rejection of unsafe/malformed state, and no compatibility/migration path.
-- [ ] Dirty tests cover worktree staged/unstaged/untracked changes, branch
-  digest drift, clean running isolated state, stopped unknown without start,
-  live Git host status, non-Git/unmanaged not-applicable, and bounded/malformed
-  guest output returning unknown.
-- [ ] Default and verbose table snapshots preserve cyan bold headers, green
-  running and dim stopped styles, selector filtering, deterministic ellipsis,
-  field priority, and at most 80 visible columns for long names/images.
-- [ ] Parser and contract tests cover verbose aliases/conflicts, quiet
-  names-only output, and typed JSON enrichment without ANSI/truncation.
-- [ ] Help, README, manual, version metadata, docs assertions, and installed
-  entry behavior agree.
-- [ ] Focused and complete deterministic suites pass, followed by the
-  independent final gate required by complexity score 7.
+- [ ] Parser tests reject any combination among JSON, quiet, and verbose and
+  prove aliases/selectors route locally without provider flag ambiguity.
+- [ ] All output modes omit records without a valid string name. Table renders
+  missing/invalid status as plain `unknown`, missing/invalid image as `?`, and
+  quiet emits sanitized names only.
+- [ ] Injection/width tests replace ESC, newline, control, non-ASCII, wide, and
+  combining code points with `?` before truncation; long provider values keep
+  default and verbose tables within 80 visible ASCII cells.
+- [ ] Style snapshots prove ANSI is added only after layout and only for TTY
+  output without `NO_COLOR`: cyan bold header, green bold `Running`, dim
+  `Stopped`, and plain unknown/other status. Redirected and `NO_COLOR` output
+  are plain.
+- [ ] JSON tests prove no ANSI/truncation, typed `sessions` integer/null and
+  dirty enum, and unconditional overwrite of conflicting provider keys.
+- [ ] List help, README, manual, docs assertions, installed entry behavior, and
+  unchanged `0.9.0` package metadata agree.
+- [ ] Focused and complete deterministic suites pass.
 
 **Validation:**
 ```bash
 env PATH=/usr/bin:/bin PYTHONPATH="$PWD/src" python3 -m pytest \
-  tests/unit/test_git_return.py tests/unit/test_microsandbox_backend.py \
-  tests/test_cli_contract.py tests/unit/test_sbx_compat.py tests/test_docs.py \
-  tests/test_packaging.py -q -ra
+  tests/unit/test_microsandbox_backend.py tests/test_cli_contract.py \
+  tests/unit/test_sbx_compat.py tests/test_docs.py tests/test_packaging.py -q -ra
 env PATH=/usr/bin:/bin PYTHONPATH="$PWD/src" python3 -m pytest tests/ -q -ra
 ```
 
-**depends-on:** active-workload-removal
+**depends-on:** Group 2
 
 ---
 
@@ -327,9 +407,13 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   remover never deletes without a successful independent final sync.
 - [ ] Default and verbose inventories remain readable and colored in an
   80-column terminal while prioritizing session count and dirty state over
-  image identity.
+  image identity; redirected/`NO_COLOR` output remains plain and provider text
+  cannot inject terminal controls or ambiguous-width characters.
 - [ ] Inventory never starts a stopped sandbox, never trusts unbounded guest
   output, and labels unknown/not-applicable states honestly.
+- [ ] Live DIRTY explicitly describes trusted host-workspace changes; isolated
+  DIRTY follows the positive-evidence-first truth table and treats running
+  clean as a point-in-time best-effort observation.
 
 ---
 
@@ -346,11 +430,13 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 | A nonzero workload overlaps an unforced removal probe. | Medium | The diagnostic states only the observable fact that the workload ended while removal was pending. The client continues cleanup, so refusal leaves no cleanup-owner gap. |
 | A pending forced removal aborts before acquiring every workload lease. | High | Admission contention never authorizes delegation. Every client attempts sync/autostop and retains its shared lease through cleanup; deletion remains conditioned on a later successful remover-owned final sync. |
 | Forced removal loses uncommitted guest edits. | Medium | State this unavoidable destructive boundary in help and documentation; retain final committed-ref synchronization. |
-| `/proc/locks` format or access is unavailable. | Medium | Validate only Linux `FLOCK ADVISORY READ` records for the exact workload-lock inode and render unknown instead of guessing; removal correctness still uses `flock` directly. |
-| Guest state changes during inventory. | Medium | Document `ls` as a point-in-time best-effort observation; never use `DIRTY` as a removal authorization check. |
+| `/proc/locks` format, access, or namespace completeness is unavailable. | Medium | Match the exact `fstat` `major:minor:inode`; count only granted `FLOCK ADVISORY READ` entries. Ignore well-formed unrelated entries, exclude blocked waiters/writers, and return unknown for malformed/ambiguous exact-identity records or incomplete visibility; removal correctness still uses `flock` directly. |
+| Guest state changes during inventory. | Medium | Apply the explicit three-valued truth order, document running clean as a point-in-time best-effort observation, and never use `DIRTY` as a removal authorization check. |
 | Guest status or ref output is adversarial or enormous. | High | Use fixed argv, bounded capture/time/resource limits, strict ref/OID parsing, and return unknown on any failure. |
-| Sync snapshot is advanced before host refs are safely returned. | High | Observe the digest before sync but persist it only after the existing atomic host synchronization succeeds; conservative races may report dirty but cannot report unsynchronized work as clean. |
-| Custom rendering loses the familiar native look or exceeds terminal width. | Medium | Lock ANSI and visible-width snapshots for default/verbose, long fields, TTY/no-color, and selector cases; allocate width to prioritized fields before truncating name/image. |
+| Sync snapshot is derived from mutable guest state or advanced before pruning completes. | High | Derive it from the exact result-carried `fetched` mapping immediately after atomic fetch and before pruning; publish only after all pruning succeeds. Mutation/ABA and failure-injection tests prove the boundary. |
+| Snapshot persistence fails after successful Git return. | Medium | Do not undo refs or fail valid removal. Withhold the recognized baseline before publication so failure makes future DIRTY unknown until a later successful persistence. |
+| Custom rendering permits terminal injection, ambiguous width, or exceeds 80 cells. | Medium | Replace every non-printable/non-ASCII code point before ASCII-cell truncation/padding; apply conditional ANSI afterward and snapshot default/verbose long and hostile fields. |
+| Provider JSON conflicts with LibreSBX inventory fields. | Medium | Omit invalid-name records consistently and overwrite provider `sessions`/`dirty` keys with typed LibreSBX values; reject JSON/quiet/verbose combinations locally. |
 
 ---
 
@@ -422,6 +508,32 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   comparison requires a minimal last-successful-sync branch digest because the
   existing synchronization intentionally prunes host-equivalent and
   merged-into-main remote refs.
+
+### 2026-07-26T05:59:59Z — Plan review of `92bc67d`
+
+- **Verdict:** **FIX-FIRST**
+- **[HIGH] Digest pre-sync boundary was not exact:** The plan did not bind the
+  baseline to the exact `fetched` mapping immediately after atomic fetch and
+  before pruning, nor define result evidence and persistence-failure behavior.
+- **[HIGH] Group 2 self-dependency:** `depends-on:
+  active-workload-removal` ambiguously referred to the enclosing wish instead
+  of its prerequisite execution group.
+- **[HIGH] Group 1 was not independently shippable:** Removal help,
+  README/manual updates, and the required feature version bump were deferred to
+  the inventory group.
+- **[HIGH] `/proc/locks` identity and malformed-input behavior were
+  underspecified:** Inode-only matching could count cross-device collisions,
+  blocked waiters, writers, or partial namespace visibility.
+- **[MEDIUM] Renderer sanitization and visible width were underspecified:**
+  Provider controls/non-ASCII text could inject output or invalidate the
+  80-column claim.
+- **Questioner advisories:** Specify positive-evidence-first DIRTY truth
+  ordering, stopped/live semantics, all JSON/quiet/verbose conflicts and
+  LibreSBX key precedence, and split risky state collection from public
+  rendering.
+- **Corrective route:** Make Group 1 shippable, split evidence collection and
+  rendering into sequential Groups 2 and 3, and define exact digest, lock,
+  truth-table, parser, JSON, sanitization, style, and width contracts.
 
 ---
 
