@@ -231,6 +231,7 @@ def _guest_agent_source() -> str:
     """Return a dependency-free guest probe named like the managed agent."""
 
     return f"""#!/usr/bin/env python3
+import errno
 import fcntl
 import json
 import os
