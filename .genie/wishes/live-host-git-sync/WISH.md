@@ -22,6 +22,14 @@ imports trusted host local branches by wholly replacing the reserved guest
 direction checks out or merges anything, so active workloads can later merge
 the exchanged commits on either side.
 
+## Problem
+
+The shipped `direct-host-git-sync` path lets an active isolated sandbox publish
+commits to the host but cannot import newly committed trusted host branches
+without recycling the sandbox; this wish is the minimal reverse-direction
+extension of that shipped path, so its bounded integration does not need a
+separate brainstorm.
+
 ## Scope
 
 ### IN
@@ -30,31 +38,46 @@ the exchanged commits on either side.
   `SELECTOR` with the existing sandbox selector rules and require exactly one
   managed isolated Git sandbox.
 - Run both directions in one invocation, in a fixed outbound-first order. Reuse
-  and extend the existing `synchronize_generation` orchestration so the
-  explicit call requests an inbound phase after its current guest-to-host
-  publication while automatic lifecycle callers remain outbound-only. Hold its
-  generation lock once across both explicit phases; do not nest/reacquire it or
-  create a second outbound transport, namespace, or result model.
+  and extend the existing synchronization orchestration so the explicit call
+  requests an inbound phase after its current guest-to-host publication while
+  automatic lifecycle callers remain outbound-only. In
+  `microsandbox_backend`, hold the existing per-generation
+  `state.directory/locks/sync.lock` once, beginning before provider
+  inspect/optional start and ending after both Git directions and the one
+  restore-stop attempt; call a lock-held `synchronize_generation` helper rather
+  than nesting/reacquiring the lock or adding lock state, a lock protocol, a
+  second outbound transport, namespace, or result model.
 - Read the trusted source repository path from the sandbox's validated
   generation state. Create a temporary standard Git bundle containing current
   host `refs/heads/*`, copy it into the existing guest, and fetch it with a
-  force/prune wildcard refspec into `refs/remotes/host/*`.
+  force/prune wildcard refspec into `refs/remotes/host/*`. Because Git refuses
+  an empty bundle, when the host has zero local branches skip bundle
+  creation/copy and atomically delete every reserved guest `host/*` ref with a
+  fixed Git ref transaction.
 - Run guest Git with fixed arguments that disable hooks, tags, submodules,
   `FETCH_HEAD`, automatic maintenance, and unrelated ref updates. Use Git's
   atomic ref update so an inbound failure does not partially update `host/*`.
   Reserve all of `refs/remotes/host/*` for LibreSBX and wholly replace it on
   every successful import, including pruning guest-created entries, while
   leaving `.git/config` and all remote configuration unchanged.
-- Serialize the complete outbound-then-inbound operation under the existing
-  generation-level synchronization orchestration. The two directions are not
-  one atomic transaction: if outbound succeeds and inbound fails, retain and
-  report the completed host publication, return nonzero, and make a retry safe
-  by force/pruning each owned namespace to the then-current branch sets.
+- Serialize provider inspect/optional start, outbound, inbound, and the one
+  restore-stop attempt under the existing generation-level synchronization
+  orchestration so concurrent explicit or lifecycle synchronization cannot
+  race the stopped-sandbox transition. The directions are not one atomic
+  transaction. The shipped outbound fetch atomically force/prunes its
+  destination refspec, but its later host-equivalent and merged-ref pruning is
+  separate. If one of those pruning steps fails, host refs may already have
+  changed, inbound is skipped, fixed output says outbound may be partial, and a
+  retry converges by force/pruning without rollback or recovery state. If
+  outbound completes and inbound fails, retain and report the completed host
+  publication and return nonzero.
 - Preserve the sandbox instance. A running sandbox stays running. A stopped
-  sandbox may be started for sync; afterward, attempt to stop it on every
-  success/failure path. Restoration is best effort and bounded: if the provider
-  stop cannot be confirmed, return bounded host-generated guidance that runtime
-  state is uncertain and the sandbox may remain running.
+  sandbox may be started for sync; after it has started, make exactly one
+  existing lifecycle provider-stop call on every later success/failure path,
+  using that call's existing limits and no retry loop or new wall timeout. If
+  the stop cannot be confirmed, retain every direction outcome and append
+  bounded host-generated guidance that runtime state is uncertain and the
+  sandbox may remain running.
 - Guarantee removal of the host temporary bundle with host-side structured
   cleanup. Attempt guest temporary-bundle cleanup on every reachable-provider
   path, but treat it as best effort: once ref updates have succeeded, cleanup
@@ -95,13 +118,28 @@ the exchanged commits on either side.
 | # | Decision | Rationale |
 |---|----------|-----------|
 | 1 | Expose one explicit bidirectional `sbx sync SELECTOR` operation. | One intentional command exchanges committed branches while workloads remain active; no polling or automatic merge surprises the user. |
-| 2 | Extend `synchronize_generation` so explicit sync requests inbound after its existing outbound publication while automatic callers retain outbound-only behavior; hold its generation lock once across both explicit phases. | This preserves the shipped outbound boundary, avoids nested lock acquisition, makes ordering deterministic, and prevents explicit sync from racing the existing lifecycle path. |
+| 2 | Expand the existing synchronization orchestration in `microsandbox_backend` to hold the existing generation lock across inspect/start, a lock-held `synchronize_generation` outbound/inbound call, and restore-stop; automatic callers remain outbound-only under the same lock. | This preserves the shipped outbound boundary, avoids nested lock acquisition, makes ordering deterministic, and prevents explicit sync from racing lifecycle synchronization or a stopped-sandbox transition. |
 | 3 | Import host local branches into the reserved guest `refs/remotes/host/*` namespace without configuring a remote. | `host/<branch>` is a conventional manual merge source. Reserving and wholly replacing the namespace gives force-update and deletion semantics while leaving local branches, checkout state, and remote configuration untouched. |
-| 4 | Transport one temporary standard Git bundle through Microsandbox copy. | Git bundle and the provider's existing copy/exec primitives are off-the-shelf, work with a live VM, and avoid a daemon, mounted host path, custom protocol, or sandbox recycle. |
-| 5 | Make each direction atomic only within its owned ref namespace, not across directions. | A completed outbound publication remains useful and truthful if inbound fails. Fixed partial-success reporting plus force/prune replacement makes retry safe without rollback or recovery machinery. |
-| 6 | Restore an originally stopped sandbox on a bounded best-effort basis. | Provider failure can prevent confirmation. Reporting that state is uncertain and the sandbox may remain running is truthful; unbounded retries or a lifecycle recovery subsystem are out of scope. |
+| 4 | Transport nonempty host branch sets in one temporary standard Git bundle; for zero host branches, atomically delete the reserved guest namespace without a bundle. | Git refuses empty bundles. Git bundle, a fixed ref-deletion transaction, and the provider's existing copy/exec primitives cover both branch-set shapes without a daemon, mounted host path, custom protocol, or sandbox recycle. |
+| 5 | Preserve the shipped outbound phase boundaries and make inbound atomic within its owned namespace; do not claim cross-direction atomicity. | Outbound fetch is atomic, but its later pruning steps are separate and can fail after refs changed. Fixed completed/may-be-partial reporting plus force/prune replacement makes retry converge without rollback or recovery machinery. |
+| 6 | Restore an originally stopped sandbox with exactly one existing lifecycle stop attempt. | Provider failure can prevent confirmation. Reporting every Git outcome followed by runtime uncertainty is truthful; a retry loop, new wall timeout, or lifecycle recovery subsystem is out of scope. |
 | 7 | Guarantee host temporary cleanup and make guest temporary cleanup best effort. | Host cleanup is trusted and locally controllable. A guest cleanup failure after successful ref updates must not turn successful exchange into a misleading failure. |
 | 8 | Treat the host repository as trusted and guest state/output as untrusted. | Suppressing trusted host/provider detail is UX; never reflecting guest-originated diagnostics is the actual host boundary control. |
+
+### Outcome precedence
+
+Direction facts are reported first, in outbound-then-inbound order; restoration
+status is always reported last and never replaces a direction completion or
+failure. Any direction failure or failed restoration returns nonzero.
+
+| Outbound outcome | Inbound outcome | Restore-stop outcome | Required bounded result |
+|------------------|-----------------|----------------------|-------------------------|
+| Failed before completed fetch | Skipped | Succeeded | Outbound failed; inbound skipped. |
+| Atomic fetch completed, later prune failed | Skipped | Succeeded | Outbound may be partial; inbound skipped; retry converges. |
+| Completed | Failed | Succeeded | Outbound completed; inbound failed; published refs retained; retry converges. |
+| Completed | Completed | Failed | Both directions completed; runtime state uncertain and sandbox may remain running. |
+| Failed or may be partial | Skipped | Failed | Preserve the precise outbound result and skipped inbound, then add runtime-state uncertainty. |
+| Completed | Failed | Failed | Preserve outbound completion and inbound failure, then add runtime-state uncertainty. |
 
 ## Simplicity Case
 
@@ -110,7 +148,7 @@ the exchanged commits on either side.
   host branches, copies it into the existing guest, and fetches it into the
   reserved `refs/remotes/host/*` namespace with one fixed refspec.
 - **Added machinery:** A random temporary guest path prevents accidental
-  collisions; bounded best-effort runtime-status restoration supports stopped
+  path collisions only; one existing lifecycle stop attempt supports stopped
   sandboxes; host `finally` cleanup and guest best-effort cleanup avoid
   accumulating temporary artifacts.
 - **Deferred until measured:** Incremental streaming transport or bundle
@@ -140,19 +178,28 @@ the exchanged commits on either side.
   while guest local branches, tags, `.git/config`, configured remotes, and
   every other remote-tracking namespace remain byte-for-byte or ref-for-ref
   unchanged as applicable.
-- [ ] Outbound and inbound ref updates are each atomic within their namespace,
-  but the overall invocation is explicitly non-atomic. If outbound publication
-  succeeds and bundle creation, copy, or guest fetch fails, the command returns
-  nonzero, reports that outbound completed and inbound did not, retains the
-  published `sbx*/*` refs, and a retry converges safely without rollback.
-- [ ] The complete two-direction operation is serialized with the existing
-  generation-level synchronization path, so explicit sync cannot interleave
-  with lifecycle `synchronize_generation`.
-- [ ] A stopped sandbox is temporarily started and a bounded stop is attempted
-  on every completion path. If restoration succeeds it is stopped; if provider
-  restoration fails, the command reports that runtime state is uncertain and
-  the sandbox may remain running. No code path removes or recreates the
-  sandbox, loops indefinitely, or creates rollback/recovery state.
+- [ ] Inbound replacement is atomic within its reserved namespace. Shipped
+  outbound fetch is atomic, while its later pruning steps remain separate. An
+  outbound prune failure can leave changed host refs, skips inbound, returns
+  nonzero with fixed "outbound may be partial" reporting, and retry converges
+  safely without rollback or recovery. If outbound completes and bundle
+  creation, copy, or guest fetch fails, reporting instead says outbound
+  completed and inbound failed and retains the published `sbx*/*` refs.
+- [ ] A zero-host-branch inbound sync creates or copies no bundle and
+  atomically deletes every reserved guest `refs/remotes/host/*` ref while
+  preserving all other refs and remote configuration.
+- [ ] Provider inspect/optional start, outbound, inbound, and restore-stop for
+  synchronization are serialized by expanding the existing per-generation
+  `state.directory/locks/sync.lock` boundary, so explicit sync cannot
+  interleave with lifecycle synchronization during stopped-state transitions.
+  No second lock or lock protocol is added.
+- [ ] After a stopped sandbox is successfully started, exactly one
+  provider-stop call with existing lifecycle limits is attempted on every later
+  completion path. If restoration fails after an inbound failure, reporting
+  retains outbound completion, inbound failure, and runtime-state uncertainty
+  that the sandbox may remain running. No code path removes/recreates the
+  sandbox, adds a retry loop or new wall timeout, or creates rollback/recovery
+  state.
 - [ ] Host temporary bundle removal is guaranteed on success and failure. Guest
   temporary removal is attempted wherever the provider remains reachable, but
   its failure after successful refs does not change success into failure or
@@ -178,7 +225,7 @@ the exchanged commits on either side.
 
 | Group | Agent | Complexity | Model | Description |
 |-------|-------|------------|-------|-------------|
-| 4 | reviewer | 1 — deterministic aggregate review | `reviewer` / high | Review the complete diff against the wish and project threat model. |
+| 4 | reviewer | 1 — deterministic aggregate review | `reviewer` / high | Read-only review of the complete diff against the wish and project threat model; any fixes return to an engineer/fixer and then a different reviewer reruns review. |
 
 ## Execution Groups
 
@@ -189,13 +236,17 @@ the reserved guest host-ref namespace through existing provider primitives,
 without changing the sandbox instance or either checkout.
 
 **Deliverables:**
-1. A minimal extension of `synchronize_generation` that holds its existing
-   generation lock once, performs its existing outbound publication first, and
-   runs an explicitly requested inbound phase only after outbound succeeds;
-   existing automatic callers retain outbound-only behavior.
+1. A minimal extension of the `microsandbox_backend` synchronization
+   orchestration that holds the existing generation lock once around provider
+   inspect/optional start, a lock-held `synchronize_generation` call containing
+   its existing outbound publication and the explicitly requested inbound
+   phase, and restore-stop; existing automatic callers retain outbound-only
+   behavior and use the same lock.
 2. A host-side temporary bundle builder for current trusted `refs/heads/*` and
    a fixed guest fetch that atomically force/prunes and wholly replaces only
-   `refs/remotes/host/*`, without changing remote configuration.
+   `refs/remotes/host/*`, plus an explicit zero-host-branches path that
+   atomically deletes that namespace without creating/copying a bundle, all
+   without changing remote configuration.
 3. Structured cleanup that guarantees host temporary removal, attempts guest
    cleanup without invalidating completed refs, and bounded best-effort stopped
    runtime restoration.
@@ -204,17 +255,23 @@ without changing the sandbox instance or either checkout.
    operational failure boundary.
 
 **Acceptance Criteria:**
-- [ ] One held generation-level orchestration runs the existing outbound
-  publication before inbound; outbound failure skips inbound, while inbound
-  failure retains outbound results and retry force/prunes safely.
+- [ ] One held existing generation lock spans inspect/start, outbound, inbound,
+  and restore-stop. Outbound fetch failure or later prune failure skips
+  inbound; a prune failure is reported as possibly partial because refs may
+  already have changed. Inbound failure retains completed outbound results and
+  retry force/prunes safely.
 - [ ] The import writes only object data and the wholly replaced reserved
   `refs/remotes/host/*` namespace. It prunes deleted or guest-created `host/*`
   refs and preserves guest checkout state, local refs, other remote refs, and
   remote configuration, including an existing configured remote named `host`.
+- [ ] With zero host local branches, the import creates/copies no bundle and
+  atomically deletes all reserved `host/*` refs while preserving unrelated
+  refs, checkout state, and configuration.
 - [ ] Running state remains running. Originally stopped state is restored when
-  provider stop succeeds; bounded stop failure yields a runtime-state-uncertain
-  result that admits the sandbox may remain running. No path removes/recreates
-  the sandbox or adds rollback/recovery machinery.
+  the one provider stop succeeds; stop failure retains outbound and inbound
+  facts, then yields a runtime-state-uncertain result that admits the sandbox
+  may remain running. No path adds a stop retry loop, new timeout,
+  remove/recreate behavior, or rollback/recovery machinery.
 - [ ] Host temporary artifacts are always removed. Guest cleanup is attempted
   when reachable, and cleanup failure after successful refs is not reported as
   a synchronization failure.
@@ -237,7 +294,8 @@ invokable through one selector-based command.
 1. `sbx sync SELECTOR` parsing, help, selector resolution, and isolated-state
    validation.
 2. Fixed full-success, outbound-only partial-success, failure, and
-   runtime-state-uncertain reporting with no raw guest or provider diagnostics.
+   runtime-state-uncertain reporting with no raw guest or provider diagnostics;
+   combined failures preserve all direction facts before runtime uncertainty.
 3. CLI and transport contract tests including invalid target classes and
    completed-direction reporting.
 
@@ -248,6 +306,10 @@ invokable through one selector-based command.
   destination and guest `host/*` source. If inbound fails after outbound, fixed
   output says publication completed, import did not, published refs were
   retained, and retry is safe.
+- [ ] If outbound fetch succeeds but later pruning fails, fixed output says
+  outbound may be partial, inbound was skipped, and retry converges. If inbound
+  and restore-stop both fail, output retains outbound completion and inbound
+  failure before stating runtime uncertainty; every such result is nonzero.
 - [ ] Restoration failure identifies runtime state as uncertain and says the
   sandbox may remain running. Host/provider diagnostic suppression is a UX
   contract; guest-controlled output is never reflected as a boundary rule.
@@ -297,14 +359,16 @@ uv run --extra test pytest -q
 
 **Deliverables:**
 1. A SHIP/FIX-FIRST/BLOCKED verdict with file-and-line evidence.
-2. Fix loops for any actionable correctness, scope, or threat-model gaps.
+2. A read-only evidence handoff for any actionable correctness, scope, or
+   threat-model gaps; an engineer/fixer owns changes and an independent reviewer
+   performs the subsequent rereview.
 
 **Acceptance Criteria:**
 - [ ] The final verdict is SHIP with no unresolved high- or medium-severity gap.
 
 **Validation:**
 ```bash
-git diff --check main...HEAD
+uv run git diff --check main...HEAD
 uv run --extra test pytest -q
 ```
 
@@ -327,11 +391,20 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 - [ ] An injected inbound failure after outbound success leaves published host
   refs visible, reports partial success, returns nonzero, and a second sync
   converges both namespaces without rollback state.
-- [ ] Concurrent explicit/lifecycle sync attempts serialize at generation
-  level. Guest cleanup failure after successful refs remains success; host
-  temporary cleanup always occurs.
+- [ ] An injected failure in either outbound pruning step after atomic fetch
+  reports that outbound may be partial, skips inbound, returns nonzero, leaves
+  no rollback state, and a second sync converges.
+- [ ] A host repository with zero local branches takes no bundle-copy path and
+  atomically removes all reserved guest `host/*` refs without changing other
+  refs, `.git/config`, checkout, index, or worktree.
+- [ ] Concurrent explicit/lifecycle sync attempts serialize inspect/start, both
+  Git directions, and restore-stop at the existing per-generation lock. Guest
+  cleanup failure after successful refs remains success; host temporary
+  cleanup always occurs.
 - [ ] Running, stopped-restored, and provider-stop-failure cases prove the
-  bounded runtime-state-uncertain/may-remain-running contract.
+  one-attempt runtime-state-uncertain/may-remain-running contract, including
+  combined inbound plus restore-stop failure retaining outbound completion,
+  inbound failure, and runtime uncertainty.
 - [ ] Existing run/exec/stop/rm behavior and automatic guest branch return pass
   their regression suites.
 
@@ -343,9 +416,9 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 |------|----------|------------|
 | Full bundles may be expensive for very large repositories. | Medium | Keep the first version conventional and measure real copy cost; add negotiated streaming only after evidence. |
 | A concurrent guest Git operation may hold ref or object locks. | Medium | Rely on Git locking and make the inbound namespace update atomic; if it fails after outbound publication, report partial completion and safe retry without killing or pausing guest workloads. |
-| Guest code can race with or alter the temporary guest bundle. | Low | Use an unpredictable path, fixed argv, Git's object validation, bounded output, and cleanup; the resulting effects remain inside the untrusted guest boundary. |
+| Guest code can race with or alter the temporary guest bundle. | Low | Use an unpredictable path only to reduce accidental collisions, plus fixed argv, Git's object validation, bounded output, and cleanup; the resulting effects remain inside the untrusted guest boundary, and the name is not a security control. |
 | A host branch changes while the bundle is created. | Low | Git bundle records a valid ref/object snapshot at command time; a later explicit sync refreshes newer state. |
-| Provider failure prevents stopping an originally stopped sandbox. | Medium | Bound the restoration attempt, return fixed runtime-state-uncertain guidance that the sandbox may remain running, and do not add retry daemons or recovery state. |
+| Provider failure prevents stopping an originally stopped sandbox. | Medium | Make one provider-stop call with existing lifecycle limits, retain all Git outcomes, return fixed runtime-state-uncertain guidance that the sandbox may remain running, and do not add a retry loop, new wall timeout, daemon, or recovery state. |
 
 ---
 
@@ -367,6 +440,20 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   best effort; distinguish trusted-host diagnostic suppression from guest
   output safety; update QA/docs/reporting and use
   `uv run --extra test pytest`.
+
+### Plan rereview — 2026-07-26T05:39:38Z
+
+- **Verdict:** **FIX-FIRST**
+- **Evidence:** The rereview found that shipped outbound fetch is atomic but
+  later pruning is separate, Git cannot create an empty bundle, stopped-state
+  lifecycle operations were outside the stated lock boundary, and combined
+  inbound/restoration failures had no lossless reporting precedence.
+- **Gaps:** State the possibly partial outbound-prune outcome and retry tests;
+  add the zero-host-branches atomic deletion path; expand the one existing
+  generation lock across inspect/start, both directions, and restore-stop;
+  define one-attempt restoration and combined outcome precedence; make final
+  review read-only; describe random guest names only as collision avoidance;
+  and record why this shipped-path extension needs no separate brainstorm.
 
 ---
 
