@@ -543,6 +543,19 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   generation comparator and remove the real-lock test's thread-scheduling
   false-positive window with an acquisition-attempt barrier.
 
+### Group 1 final execution rereview — 2026-07-26
+
+- **Verdict:** **SHIP**
+- **Target:** commit `5ac26db7868a0cbd536561c37c48dc5db2685dae`
+- **Evidence:** The final test-only candidate proves real-repository outbound
+  publication retention after a one-shot inbound failure and convergence of
+  both owned namespaces on retry. It directly owns every production generation
+  comparator field and uses a deterministic real-lock acquisition barrier
+  through provider stop/remove and removal cleanup. `git diff --check` passed.
+  Supplied exact-tree validation was 259 passes and the same three pre-feature
+  PID-1 zombie-process test failures; blame traces those tests to `01c4a5ec`.
+- **Severity-tagged governing, architecture, and QA gaps:** none.
+
 ---
 
 ## Files to Create/Modify
