@@ -33,6 +33,7 @@ from typing import BinaryIO, Callable, Iterator
 
 
 SCHEMA_VERSION = 2
+SYNC_STATE_SCHEMA_VERSION = 1
 LIVE_GUEST_PARENT = "/sandboxed"
 ISOLATED_GUEST_PARENT = "/sandboxed-git"
 GENERATION_LABEL = "sbx.generation"
@@ -43,6 +44,16 @@ CWD_LABEL = "sbx.cwd"
 HOST_CWD_LABEL = "sbx.host-cwd"
 _SAFE_REMOTE_COMMAND = re.compile(r"\A/[A-Za-z0-9_+./-]+\Z")
 _SAFE_SANDBOX_NAME = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,254}\Z")
+_PROC_LOCK_RECORD = re.compile(
+    rb"\A([1-9][0-9]*):[ \t]+(?:(->)[ \t]+)?"
+    rb"([A-Z]+)[ \t]+([A-Z]+)[ \t]+([A-Z]+)[ \t]+(-?[0-9]+)[ \t]+"
+    rb"([0-9a-fA-F]+):([0-9a-fA-F]+):([0-9]+)[ \t]+"
+    rb"([0-9]+)[ \t]+(EOF|[0-9]+)\Z"
+)
+_PROC_LOCKS_BYTES = 4 * 1024 * 1024
+_INVENTORY_GUEST_OUTPUT_BYTES = 1024 * 1024
+_INVENTORY_GUEST_STDERR_BYTES = 64 * 1024
+_INVENTORY_GUEST_TIMEOUT_SECONDS = 5
 
 
 class GitWorkspaceError(ValueError):
@@ -82,6 +93,15 @@ class WorkspaceMode(Enum):
 class GitSeedMode(Enum):
     FAST = "fast"
     HARDENED = "hardened"
+
+
+class DirtyState(Enum):
+    """Conservative point-in-time inventory evidence."""
+
+    YES = "yes"
+    NO = "no"
+    UNKNOWN = "unknown"
+    NOT_APPLICABLE = "n/a"
 
 
 class MaskKind(Enum):
@@ -304,6 +324,116 @@ def removal_is_pending(layout: StateLayout, sandbox_name: str) -> bool:
     return False
 
 
+def count_active_workloads(
+    layout: StateLayout,
+    sandbox_name: str,
+    *,
+    proc_locks_path: str = "/proc/locks",
+    proc_locks_bytes: int = _PROC_LOCKS_BYTES,
+) -> int | None:
+    """Count independently observable shared workload leases.
+
+    ``None`` means the point-in-time kernel inventory could not be read
+    completely or could not be interpreted unambiguously for this exact lock
+    file. The probe never creates state or acquires the workload lock.
+    """
+
+    if not _SAFE_SANDBOX_NAME.fullmatch(sandbox_name):
+        return None
+    if not isinstance(proc_locks_bytes, int) or proc_locks_bytes <= 0:
+        raise ValueError("proc locks byte limit must be positive")
+    path = os.path.join(layout.sandbox_locks, sandbox_name, "workload.lock")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(path, flags)
+    except (FileNotFoundError, NotADirectoryError):
+        return 0
+    except OSError:
+        return None
+    try:
+        try:
+            info = os.fstat(descriptor)
+        except OSError:
+            return None
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
+            or info.st_nlink != 1
+        ):
+            return None
+        identity = (os.major(info.st_dev), os.minor(info.st_dev), info.st_ino)
+    finally:
+        os.close(descriptor)
+
+    try:
+        with open(proc_locks_path, "rb", buffering=0) as stream:
+            document = stream.read(proc_locks_bytes + 1)
+    except (OSError, ValueError):
+        return None
+    if len(document) > proc_locks_bytes or (document and not document.endswith(b"\n")):
+        return None
+
+    count = 0
+    for line in document.splitlines():
+        matched = _PROC_LOCK_RECORD.fullmatch(line)
+        if matched is None:
+            if _proc_lock_line_mentions_identity(line, identity):
+                return None
+            continue
+        try:
+            record_identity = (
+                int(matched.group(7), 16),
+                int(matched.group(8), 16),
+                int(matched.group(9), 10),
+            )
+        except ValueError:
+            if _proc_lock_line_mentions_identity(line, identity):
+                return None
+            continue
+        if record_identity != identity:
+            continue
+        if _proc_lock_line_mentions_identity(line, identity, occurrences=1) is False:
+            return None
+        waiter, kind, advisory, mode = (
+            matched.group(2),
+            matched.group(3),
+            matched.group(4),
+            matched.group(5),
+        )
+        if (
+            waiter is None
+            and kind == b"FLOCK"
+            and advisory == b"ADVISORY"
+            and mode == b"READ"
+        ):
+            count += 1
+    return count
+
+
+def _proc_lock_line_mentions_identity(
+    line: bytes,
+    identity: tuple[int, int, int],
+    *,
+    occurrences: int | None = None,
+) -> bool:
+    matches = 0
+    for token in line.split():
+        pieces = token.split(b":")
+        if len(pieces) != 3:
+            continue
+        try:
+            candidate = (
+                int(pieces[0], 16),
+                int(pieces[1], 16),
+                int(pieces[2], 10),
+            )
+        except ValueError:
+            continue
+        if candidate == identity:
+            matches += 1
+    return matches > 0 if occurrences is None else matches == occurrences
+
+
 def _acquire_sandbox_lock(
     layout: StateLayout,
     sandbox_name: str,
@@ -410,6 +540,10 @@ class GenerationState:
     @property
     def labels(self) -> tuple[tuple[str, str], ...]:
         return ((GENERATION_LABEL, self.manifest.generation),)
+
+    @property
+    def sync_state_path(self) -> str:
+        return os.path.join(self.directory, "sync-state.json")
 
     def validate_runtime_labels(self, labels: Mapping[str, object]) -> None:
         for name, expected in self.labels:
@@ -752,10 +886,15 @@ class DirectSyncResult:
     prefix: RemoteTrackingPrefix
     updated: tuple[DirectSyncRef, ...]
     removed: tuple[DirectSyncRef, ...]
+    fetched_digest: str
 
     @property
     def changed(self) -> bool:
         return bool(self.updated or self.removed)
+
+    def __post_init__(self) -> None:
+        if not _valid_digest(self.fetched_digest):
+            raise GitWorkspaceError("direct synchronization digest is invalid")
 
 
 @dataclass(frozen=True)
@@ -877,6 +1016,7 @@ def direct_sync_guest_heads(
         transport=transport,
     )
     fetched = _read_direct_sync_refs(source_root, validated_prefix, active_limits)
+    fetched_digest = _canonical_ref_digest(fetched)
     _prune_host_equivalent_direct_sync_refs(
         deps,
         source_root,
@@ -902,7 +1042,26 @@ def direct_sync_guest_heads(
         for name, old_oid in sorted(before.items())
         if name not in after
     )
-    return DirectSyncResult(validated_prefix, updated, removed)
+    return DirectSyncResult(validated_prefix, updated, removed, fetched_digest)
+
+
+def _canonical_ref_digest(refs: Mapping[bytes, str]) -> str:
+    """Digest one exact byte-name/OID mapping without delimiter ambiguity."""
+
+    digest = hashlib.sha256()
+    digest.update(b"libresbx-fetched-refs-v1\0")
+    for name, oid in sorted(refs.items()):
+        if not isinstance(name, bytes) or not isinstance(oid, str):
+            raise GitSyncFailure("ref-transaction")
+        try:
+            oid_bytes = oid.encode("ascii")
+        except UnicodeEncodeError as error:
+            raise GitSyncFailure("ref-transaction") from error
+        digest.update(len(name).to_bytes(8, "big"))
+        digest.update(name)
+        digest.update(len(oid_bytes).to_bytes(8, "big"))
+        digest.update(oid_bytes)
+    return digest.hexdigest()
 
 
 def _prune_host_equivalent_direct_sync_refs(
@@ -1075,13 +1234,80 @@ def synchronize_generation(
             _validate_sync_state(state)
         except (OSError, ValueError, GitWorkspaceError) as error:
             raise GitSyncFailure("host-operation") from error
-        return direct_sync_guest_heads(
+        try:
+            _invalidate_sync_state(state)
+        except (OSError, ValueError, GitWorkspaceError) as error:
+            raise GitSyncFailure("host-operation") from error
+        result = direct_sync_guest_heads(
             state.manifest.source_root,
             state.manifest.remote_tracking_prefix,
             transport,
             limits=active_limits,
             dependencies=deps,
         )
+        try:
+            _publish_sync_state(state, result.fetched_digest)
+        except (OSError, ValueError, GitWorkspaceError):
+            # Ref synchronization already succeeded. In particular, a managed
+            # removal must not be denied after its final fetch solely because
+            # this optional future-inventory baseline could not be persisted.
+            try:
+                _invalidate_sync_state(state)
+            except (OSError, ValueError, GitWorkspaceError):
+                pass
+        return result
+
+
+def load_sync_baseline_digest(state: GenerationState) -> str | None:
+    """Read the current-schema successful-sync baseline, or return unknown."""
+
+    try:
+        _validate_state_directory_chain(
+            _state_layout_for_generation(state), state.directory
+        )
+        info = os.lstat(state.sync_state_path)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or stat.S_ISLNK(info.st_mode)
+            or info.st_uid != os.getuid()
+            or info.st_nlink != 1
+            or stat.S_IMODE(info.st_mode) & 0o077
+            or info.st_size > 1024
+        ):
+            return None
+        with open(state.sync_state_path, encoding="utf-8") as stream:
+            document = json.load(stream)
+    except (OSError, ValueError, UnicodeError, json.JSONDecodeError, GitWorkspaceError):
+        return None
+    if (
+        not isinstance(document, dict)
+        or set(document) != {"schema_version", "fetched_digest"}
+        or document.get("schema_version") != SYNC_STATE_SCHEMA_VERSION
+        or not _valid_digest(document.get("fetched_digest"))
+    ):
+        return None
+    return document["fetched_digest"]
+
+
+def _invalidate_sync_state(state: GenerationState) -> None:
+    try:
+        os.unlink(state.sync_state_path)
+    except FileNotFoundError:
+        return
+    _fsync_directory(state.directory)
+
+
+def _publish_sync_state(state: GenerationState, fetched_digest: str) -> None:
+    if not _valid_digest(fetched_digest):
+        raise GitWorkspaceError("direct synchronization digest is invalid")
+    _atomic_json(
+        state.sync_state_path,
+        {
+            "schema_version": SYNC_STATE_SCHEMA_VERSION,
+            "fetched_digest": fetched_digest,
+        },
+    )
+    _fsync_directory(state.directory)
 
 
 @contextmanager
@@ -1497,6 +1723,389 @@ def _sanitized_git_environment(
         # makes the remote helper address a different instance.
         environment["MSB_HOME"] = msb_home
     return environment
+
+
+def probe_sandbox_dirty(
+    layout: StateLayout,
+    *,
+    sandbox_name: str,
+    status: str | None,
+    labels: Mapping[str, object],
+    msb_executable: str,
+    environment: Mapping[str, str],
+    limits: SyncLimits | None = None,
+    run_bounded: Callable[..., subprocess.CompletedProcess[bytes]] | None = None,
+) -> DirtyState:
+    """Return conservative dirty evidence without changing runtime state."""
+
+    if labels.get(MANAGED_LABEL) != "true":
+        return DirtyState.NOT_APPLICABLE
+    try:
+        mode = WorkspaceMode(labels.get(WORKSPACE_MODE_LABEL))
+    except (TypeError, ValueError):
+        return DirtyState.UNKNOWN
+    if mode is WorkspaceMode.LIVE_NON_GIT:
+        return DirtyState.NOT_APPLICABLE
+    active_limits = limits or _inventory_probe_limits()
+    try:
+        active_limits.validate()
+    except GitWorkspaceError:
+        return DirtyState.UNKNOWN
+    bounded = run_bounded or _run_bounded_command_bytes
+    if mode is WorkspaceMode.LIVE_GIT:
+        source_root = labels.get(HOST_CWD_LABEL)
+        if not isinstance(source_root, str) or not os.path.isabs(source_root):
+            return DirtyState.UNKNOWN
+        return _probe_live_git_dirty(
+            source_root,
+            limits=active_limits,
+            run_bounded=bounded,
+        )
+    if status != "Running":
+        # Inventory is point-in-time only: never start a stopped guest to
+        # improve display evidence.
+        return DirtyState.UNKNOWN
+    try:
+        state = load_runtime_generation(
+            layout,
+            sandbox_name=sandbox_name,
+            labels=labels,
+        )
+    except (OSError, ValueError, GitWorkspaceError):
+        return DirtyState.UNKNOWN
+    if state is None:
+        return DirtyState.UNKNOWN
+    home = environment.get("HOME") or "/nonexistent"
+    transport = GuestGitTransport(
+        msb_executable=msb_executable,
+        sandbox_name=sandbox_name,
+        guest_root=state.manifest.guest_root,
+        home=home,
+        msb_home=environment.get("MSB_HOME") or None,
+    )
+    try:
+        transport.validate()
+    except GitWorkspaceError:
+        return DirtyState.UNKNOWN
+    return _probe_isolated_git_dirty(
+        state,
+        transport,
+        limits=active_limits,
+        run_bounded=bounded,
+    )
+
+
+def _inventory_probe_limits() -> SyncLimits:
+    return SyncLimits(
+        ref_name_bytes=1024,
+        protocol_bytes=_INVENTORY_GUEST_OUTPUT_BYTES,
+        stderr_bytes=_INVENTORY_GUEST_STDERR_BYTES,
+        wall_seconds=10.0,
+        idle_seconds=5.0,
+        child_cpu_seconds=5,
+        child_memory_bytes=512 * 1024 * 1024,
+        child_file_bytes=16 * 1024 * 1024,
+        child_open_files=64,
+    )
+
+
+def _probe_live_git_dirty(
+    source_root: str,
+    *,
+    limits: SyncLimits,
+    run_bounded: Callable[..., subprocess.CompletedProcess[bytes]],
+) -> DirtyState:
+    completed = _run_inventory_probe(
+        (
+            "git",
+            "-C",
+            source_root,
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.untrackedCache=false",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
+        ),
+        _sanitized_git_environment(),
+        limits=limits,
+        run_bounded=run_bounded,
+        operation="inspect live Git worktree",
+    )
+    if completed is None or completed.returncode != 0:
+        return DirtyState.UNKNOWN
+    return _parse_porcelain_dirty(completed.stdout)
+
+
+def _probe_isolated_git_dirty(
+    state: GenerationState,
+    transport: GuestGitTransport,
+    *,
+    limits: SyncLimits,
+    run_bounded: Callable[..., subprocess.CompletedProcess[bytes]],
+) -> DirtyState:
+    baseline = load_sync_baseline_digest(state)
+    branches = _probe_guest_branches(
+        state,
+        transport,
+        baseline,
+        limits=limits,
+        run_bounded=run_bounded,
+    )
+    worktree = _probe_guest_worktree(
+        state,
+        transport,
+        limits=limits,
+        run_bounded=run_bounded,
+    )
+    return _combine_dirty_states(branches, worktree)
+
+
+def _probe_guest_branches(
+    state: GenerationState,
+    transport: GuestGitTransport,
+    baseline: str | None,
+    *,
+    limits: SyncLimits,
+    run_bounded: Callable[..., subprocess.CompletedProcess[bytes]],
+) -> DirtyState:
+    completed = _run_inventory_probe(
+        _guest_git_probe_argv(
+            transport,
+            state.manifest.guest_root,
+            (
+                "for-each-ref",
+                "--format=%(objectname)%00%(refname)",
+                "refs/heads",
+            ),
+        ),
+        _sanitized_git_environment(transport),
+        limits=limits,
+        run_bounded=run_bounded,
+        operation="inspect isolated guest branches",
+    )
+    if completed is None or completed.returncode != 0 or baseline is None:
+        return DirtyState.UNKNOWN
+    refs = _parse_guest_heads(
+        completed.stdout,
+        state.manifest.remote_tracking_prefix,
+        state.manifest.object_format,
+        limits,
+    )
+    if refs is None:
+        return DirtyState.UNKNOWN
+    try:
+        current = _canonical_ref_digest(refs)
+    except GitSyncFailure:
+        return DirtyState.UNKNOWN
+    return DirtyState.NO if current == baseline else DirtyState.YES
+
+
+def _probe_guest_worktree(
+    state: GenerationState,
+    transport: GuestGitTransport,
+    *,
+    limits: SyncLimits,
+    run_bounded: Callable[..., subprocess.CompletedProcess[bytes]],
+) -> DirtyState:
+    completed = _run_inventory_probe(
+        _guest_git_probe_argv(
+            transport,
+            state.manifest.guest_root,
+            (
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.untrackedCache=false",
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=normal",
+                "--ignore-submodules=none",
+            ),
+        ),
+        _sanitized_git_environment(transport),
+        limits=limits,
+        run_bounded=run_bounded,
+        operation="inspect isolated guest worktree",
+    )
+    if completed is None or completed.returncode != 0:
+        return DirtyState.UNKNOWN
+    return _parse_porcelain_dirty(completed.stdout)
+
+
+def _guest_git_probe_argv(
+    transport: GuestGitTransport,
+    guest_root: str,
+    arguments: Sequence[str],
+) -> tuple[str, ...]:
+    return (
+        transport.msb_executable,
+        "exec",
+        "--no-tty",
+        "--quiet",
+        "--timeout",
+        f"{_INVENTORY_GUEST_TIMEOUT_SECONDS}s",
+        "--env",
+        "GIT_OPTIONAL_LOCKS=0",
+        "--env",
+        "GIT_CONFIG_NOSYSTEM=1",
+        "--env",
+        "GIT_CONFIG_GLOBAL=/dev/null",
+        "--env",
+        "GIT_TERMINAL_PROMPT=0",
+        "--env",
+        "LC_ALL=C",
+        "--workdir",
+        guest_root,
+        transport.sandbox_name,
+        "--",
+        "git",
+        "-C",
+        guest_root,
+        *arguments,
+    )
+
+
+def _run_inventory_probe(
+    argv: Sequence[str],
+    environment: Mapping[str, str],
+    *,
+    limits: SyncLimits,
+    run_bounded: Callable[..., subprocess.CompletedProcess[bytes]],
+    operation: str,
+) -> subprocess.CompletedProcess[bytes] | None:
+    try:
+        completed = run_bounded(
+            argv,
+            environment,
+            stdout_limit=limits.protocol_bytes,
+            stderr_limit=limits.stderr_bytes,
+            limits=limits,
+            operation=operation,
+        )
+    except (
+        OSError,
+        ValueError,
+        GitWorkspaceError,
+        subprocess.SubprocessError,
+    ):
+        return None
+    stdout = completed.stdout or b""
+    stderr = completed.stderr or b""
+    if (
+        not isinstance(stdout, bytes)
+        or not isinstance(stderr, bytes)
+        or len(stdout) > limits.protocol_bytes
+        or len(stderr) > limits.stderr_bytes
+    ):
+        return None
+    return subprocess.CompletedProcess(
+        tuple(argv), completed.returncode, stdout, stderr
+    )
+
+
+def _parse_guest_heads(
+    output: bytes,
+    prefix: RemoteTrackingPrefix,
+    object_format: str,
+    limits: SyncLimits,
+) -> dict[bytes, str] | None:
+    if object_format not in {"sha1", "sha256"}:
+        return None
+    if output and not output.endswith(b"\n"):
+        return None
+    oid_length = 40 if object_format == "sha1" else 64
+    source_namespace = b"refs/heads/"
+    destination_namespace = os.fsencode(prefix.namespace + "/")
+    refs: dict[bytes, str] = {}
+    for line in output.splitlines():
+        if line.count(b"\0") != 1:
+            return None
+        oid_bytes, source_name = line.split(b"\0", 1)
+        if (
+            len(oid_bytes) != oid_length
+            or any(value not in b"0123456789abcdef" for value in oid_bytes)
+            or not source_name.startswith(source_namespace)
+            or not _valid_git_refname_bytes(source_name)
+        ):
+            return None
+        destination = destination_namespace + source_name[len(source_namespace) :]
+        if destination in refs or len(destination) > limits.ref_name_bytes:
+            return None
+        refs[destination] = oid_bytes.decode("ascii")
+    return refs
+
+
+def _valid_git_refname_bytes(name: bytes) -> bool:
+    if (
+        not name
+        or name == b"@"
+        or name.startswith((b"/", b"."))
+        or name.endswith((b"/", b"."))
+        or b"//" in name
+        or b".." in name
+        or b"@{" in name
+    ):
+        return False
+    forbidden = b" ~^:?*[\\"
+    if any(value < 0x20 or value == 0x7F or value in forbidden for value in name):
+        return False
+    components = name.split(b"/")
+    return all(
+        component
+        and not component.startswith(b".")
+        and not component.lower().endswith(b".lock")
+        for component in components
+    )
+
+
+def _parse_porcelain_dirty(output: bytes) -> DirtyState:
+    if not output:
+        return DirtyState.NO
+    if not output.endswith(b"\0"):
+        return DirtyState.UNKNOWN
+    records = output[:-1].split(b"\0")
+    index = 0
+    found = False
+    while index < len(records):
+        record = records[index]
+        if len(record) < 4 or record[2:3] != b" " or not record[3:]:
+            return DirtyState.UNKNOWN
+        status = record[:2]
+        if status == b"??":
+            pass
+        elif (
+            status == b"!!"
+            or status == b"  "
+            or status[0] not in b" MADRCUT"
+            or status[1] not in b" MDARCUT"
+        ):
+            return DirtyState.UNKNOWN
+        found = True
+        if status[0] in b"RC" or status[1] in b"RC":
+            index += 1
+            if index >= len(records) or not records[index]:
+                return DirtyState.UNKNOWN
+        index += 1
+    return DirtyState.YES if found else DirtyState.NO
+
+
+def _combine_dirty_states(
+    branches: DirtyState, worktree: DirtyState
+) -> DirtyState:
+    if DirtyState.YES in {branches, worktree}:
+        return DirtyState.YES
+    if branches is DirtyState.NO and worktree is DirtyState.NO:
+        return DirtyState.NO
+    return DirtyState.UNKNOWN
 
 
 def _state_layout_for_generation(state: GenerationState) -> StateLayout:
@@ -3003,6 +3612,10 @@ def _nonempty(path: str) -> bool:
 
 def _valid_oid(value: str, length: int) -> bool:
     return len(value) == length and all(character in "0123456789abcdef" for character in value)
+
+
+def _valid_digest(value: object) -> bool:
+    return isinstance(value, str) and _valid_oid(value, 64)
 
 
 def _within(path: str, root: str) -> bool:

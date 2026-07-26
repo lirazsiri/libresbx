@@ -92,7 +92,7 @@ def _isolated_runtime(tmp_path, *, status="Running"):
 
 
 def _unchanged_sync():
-    return DirectSyncResult(RemoteTrackingPrefix("sbx"), (), ())
+    return DirectSyncResult(RemoteTrackingPrefix("sbx"), (), (), "0" * 64)
 
 
 def _pre_lifecycle_failure(command, category, *, restored=True):
@@ -145,6 +145,7 @@ def test_direct_sync_report_escapes_raw_ref_bytes_without_reading_commits(
                 None,
             ),
         ),
+        "0" * 64,
     )
 
     cli._report_sync("box", SimpleNamespace(state=state), result)
@@ -170,6 +171,7 @@ def test_direct_sync_report_ascii_escapes_control_and_backslash_bytes(
         prefix,
         (DirectSyncRef(b"refs/remotes/sbx/" + suffix, None, "a" * 40),),
         (),
+        "0" * 64,
     )
 
     cli._report_sync("box", SimpleNamespace(state=state), result)
@@ -210,7 +212,7 @@ def test_direct_sync_report_is_bounded_and_counts_omitted_entries(
     cli._report_sync(
         "box",
         SimpleNamespace(state=state),
-        DirectSyncResult(prefix, updated, ()),
+        DirectSyncResult(prefix, updated, (), "0" * 64),
     )
 
     lines = capsys.readouterr().out.splitlines()
@@ -409,6 +411,7 @@ def test_failed_pre_stop_report_restores_stopped_target(
             RemoteTrackingPrefix("sbx-a"),
             (DirectSyncRef(b"refs/remotes/sbx-a/topic", None, "a" * 40),),
             (),
+            "0" * 64,
         ),
     )
 
@@ -1594,6 +1597,7 @@ def test_managed_rm_syncs_stops_reports_transitions_and_discards_active_generati
                 ),
             ),
             (),
+            "0" * 64,
         ),
     )
     monkeypatch.setattr(
