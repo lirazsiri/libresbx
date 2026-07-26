@@ -162,9 +162,9 @@ layout, and make pending-versus-active network state impossible to confuse.
   without losing selection.
 - [ ] Every visible action is reachable by arrows/Tab and Enter, by its displayed
   mnemonic key, and by mouse click where mouse events are available.
-- [ ] New Sandbox, start, stop, exec, remove, refresh, policy editing, and port
-  editing share the same validation and backend behavior as their CLI
-  equivalents.
+- [ ] New Sandbox, stop, exec, remove, refresh, policy editing, and port editing
+  share the same validation and backend behavior as their CLI equivalents;
+  Start uses the exact managed-only internal service contract above.
 - [ ] Interactive exec suspends/restores the application and terminal modes,
   returns to the same selection after exit, and surfaces provider exit/failure
   without corrupting the screen.
