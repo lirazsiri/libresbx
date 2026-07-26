@@ -1,4 +1,4 @@
-.TH LIBRESBX 1 "2026-07-26" "LibreSBX 0.11.0" "User Commands"
+.TH LIBRESBX 1 "2026-07-26" "LibreSBX 0.11.1" "User Commands"
 .SH NAME
 libresbx, sbx \- run coding agents and commands in isolated sandboxes
 .SH SYNOPSIS
@@ -762,16 +762,21 @@ shortcut with subscription authentication, LibreSBX separately reads the
 trusted host
 .I ~/.claude.json
 and copies a filtered account-metadata snapshot. This happens only when all
-three account fields below are complete, non-empty strings. Missing or
-incomplete metadata keeps the launch credential-only, so identity fields in
-Claude's status output may remain incomplete. The copy contains only
+three account fields below are complete, non-empty strings and top-level
+.B hasCompletedOnboarding
+is exactly boolean
+.BR true .
+A missing, false, or malformed marker or missing or incomplete account metadata
+keeps the launch credential-only, so Claude may show onboarding or report
+incomplete identity fields. The copy contains only
+.BR "hasCompletedOnboarding: true" ,
 .BR oauthAccount.emailAddress ,
 .BR oauthAccount.organizationUuid ,
 and
 .BR oauthAccount.organizationName ;
 tokens and all other Claude state are excluded. This metadata lets Claude
-report the existing login's identity on its first status check after LibreSBX
-copies it to the guest-local
+bypass login onboarding and report the existing login's identity on its first
+status check after LibreSBX copies it to the guest-local
 .IR /home/agent/.claude.json .
 It does not grant authentication: model access still comes from the
 guest-readable and guest-writable OAuth credential projection. Guest changes

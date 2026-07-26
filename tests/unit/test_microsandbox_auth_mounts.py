@@ -209,6 +209,7 @@ def test_builtin_claude_oauth_plan_filters_and_privately_copies_account_metadata
     tmp_path, monkeypatch
 ):
     expected = {
+        "hasCompletedOnboarding": True,
         "oauthAccount": {
             "emailAddress": "person@example.test",
             "organizationUuid": "org-uuid",
@@ -218,6 +219,7 @@ def test_builtin_claude_oauth_plan_filters_and_privately_copies_account_metadata
     plan = _claude_plan(
         tmp_path,
         {
+            "hasCompletedOnboarding": True,
             "oauthAccount": {
                 **expected["oauthAccount"],
                 "accessToken": "nested-token-secret",
@@ -328,6 +330,7 @@ def test_claude_snapshot_fresh_parent_is_created_private(tmp_path):
     plan = _claude_plan(
         tmp_path,
         {
+            "hasCompletedOnboarding": True,
             "oauthAccount": {
                 "emailAddress": "person@example.test",
                 "organizationUuid": "org-uuid",
@@ -359,9 +362,13 @@ def test_claude_snapshot_fresh_parent_is_created_private(tmp_path):
         None,
         "not-an-object",
         {},
-        {"oauthAccount": None},
-        {"oauthAccount": {"emailAddress": "person@example.test"}},
+        {"hasCompletedOnboarding": True, "oauthAccount": None},
         {
+            "hasCompletedOnboarding": True,
+            "oauthAccount": {"emailAddress": "person@example.test"},
+        },
+        {
+            "hasCompletedOnboarding": True,
             "oauthAccount": {
                 "emailAddress": "person@example.test",
                 "organizationUuid": "",
@@ -369,6 +376,7 @@ def test_claude_snapshot_fresh_parent_is_created_private(tmp_path):
             }
         },
         {
+            "hasCompletedOnboarding": True,
             "oauthAccount": {
                 "emailAddress": "person@example.test",
                 "organizationUuid": 42,
@@ -381,6 +389,54 @@ def test_missing_or_incomplete_claude_metadata_keeps_credential_only_plan(
     tmp_path, account
 ):
     plan = _claude_plan(tmp_path, account)
+    rendered = plan.create_argv("/usr/bin/msb")
+
+    assert plan.claude_account_snapshot is None
+    assert "/home/agent/.claude/.credentials.json" in " ".join(rendered)
+    assert "/home/agent/.claude.json" not in " ".join(rendered)
+
+
+@pytest.mark.parametrize(
+    "profile",
+    (
+        {
+            "oauthAccount": {
+                "emailAddress": "person@example.test",
+                "organizationUuid": "org-uuid",
+                "organizationName": "Example Org",
+            }
+        },
+        {
+            "hasCompletedOnboarding": False,
+            "oauthAccount": {
+                "emailAddress": "person@example.test",
+                "organizationUuid": "org-uuid",
+                "organizationName": "Example Org",
+            },
+        },
+        {
+            "hasCompletedOnboarding": 1,
+            "oauthAccount": {
+                "emailAddress": "person@example.test",
+                "organizationUuid": "org-uuid",
+                "organizationName": "Example Org",
+            },
+        },
+        {
+            "hasCompletedOnboarding": "true",
+            "oauthAccount": {
+                "emailAddress": "person@example.test",
+                "organizationUuid": "org-uuid",
+                "organizationName": "Example Org",
+            },
+        },
+    ),
+    ids=("missing", "false", "integer", "string"),
+)
+def test_claude_onboarding_marker_must_be_exact_boolean_true(
+    tmp_path, profile
+):
+    plan = _claude_plan(tmp_path, profile)
     rendered = plan.create_argv("/usr/bin/msb")
 
     assert plan.claude_account_snapshot is None
@@ -408,6 +464,7 @@ def test_malformed_claude_profile_keeps_credential_only_plan(
 def test_claude_account_snapshot_dry_run_is_redacted_and_write_free(tmp_path):
     values = ("person@example.test", "org-secret-uuid", "Sensitive Org")
     account = {
+        "hasCompletedOnboarding": True,
         "oauthAccount": dict(
             zip(
                 (
@@ -454,6 +511,7 @@ def test_claude_account_snapshot_dry_run_is_redacted_and_write_free(tmp_path):
 
 def test_claude_api_key_and_non_claude_plans_exclude_account_snapshot(tmp_path):
     account = {
+        "hasCompletedOnboarding": True,
         "oauthAccount": {
             "emailAddress": "person@example.test",
             "organizationUuid": "org-uuid",
@@ -500,11 +558,14 @@ def test_claude_snapshot_is_cleaned_after_create_failure(tmp_path):
     values = ("person@example.test", "org-uuid", "Example Org")
     plan = _claude_plan(
         tmp_path,
-        {"oauthAccount": dict(zip(
-            ("emailAddress", "organizationUuid", "organizationName"),
-            values,
-            strict=True,
-        ))},
+        {
+            "hasCompletedOnboarding": True,
+            "oauthAccount": dict(zip(
+                ("emailAddress", "organizationUuid", "organizationName"),
+                values,
+                strict=True,
+            )),
+        },
     )
     snapshot = plan.claude_account_snapshot
     assert snapshot is not None
@@ -549,11 +610,14 @@ def test_claude_snapshot_copy_failure_is_sanitized_and_removes_sandbox(
     values = ("person@example.test", "org-uuid", "Example Org")
     plan = _claude_plan(
         tmp_path,
-        {"oauthAccount": dict(zip(
-            ("emailAddress", "organizationUuid", "organizationName"),
-            values,
-            strict=True,
-        ))},
+        {
+            "hasCompletedOnboarding": True,
+            "oauthAccount": dict(zip(
+                ("emailAddress", "organizationUuid", "organizationName"),
+                values,
+                strict=True,
+            )),
+        },
     )
     snapshot = plan.claude_account_snapshot
     assert snapshot is not None
@@ -609,11 +673,14 @@ def test_claude_snapshot_copy_exception_is_sanitized_and_cleans_owned_state(
     values = ("person@example.test", "org-uuid", "Example Org")
     plan = _claude_plan(
         tmp_path,
-        {"oauthAccount": dict(zip(
-            ("emailAddress", "organizationUuid", "organizationName"),
-            values,
-            strict=True,
-        ))},
+        {
+            "hasCompletedOnboarding": True,
+            "oauthAccount": dict(zip(
+                ("emailAddress", "organizationUuid", "organizationName"),
+                values,
+                strict=True,
+            )),
+        },
     )
     snapshot = plan.claude_account_snapshot
     assert snapshot is not None
@@ -649,11 +716,14 @@ def test_claude_snapshot_copy_and_removal_failure_reports_sanitized_cleanup(
     values = ("person@example.test", "org-uuid", "Example Org")
     plan = _claude_plan(
         tmp_path,
-        {"oauthAccount": dict(zip(
-            ("emailAddress", "organizationUuid", "organizationName"),
-            values,
-            strict=True,
-        ))},
+        {
+            "hasCompletedOnboarding": True,
+            "oauthAccount": dict(zip(
+                ("emailAddress", "organizationUuid", "organizationName"),
+                values,
+                strict=True,
+            )),
+        },
     )
     snapshot = plan.claude_account_snapshot
     assert snapshot is not None
@@ -682,11 +752,14 @@ def test_claude_snapshot_serialization_failure_is_sanitized(
     values = ("person@example.test", "org-uuid", "Example Org")
     plan = _claude_plan(
         tmp_path,
-        {"oauthAccount": dict(zip(
-            ("emailAddress", "organizationUuid", "organizationName"),
-            values,
-            strict=True,
-        ))},
+        {
+            "hasCompletedOnboarding": True,
+            "oauthAccount": dict(zip(
+                ("emailAddress", "organizationUuid", "organizationName"),
+                values,
+                strict=True,
+            )),
+        },
     )
     runner = _SnapshotRunner(plan)
 
@@ -730,11 +803,14 @@ def test_claude_snapshot_materialization_failures_are_sanitized_and_clean(
     values = ("person@example.test", "org-uuid", "Example Org")
     plan = _claude_plan(
         tmp_path,
-        {"oauthAccount": dict(zip(
-            ("emailAddress", "organizationUuid", "organizationName"),
-            values,
-            strict=True,
-        ))},
+        {
+            "hasCompletedOnboarding": True,
+            "oauthAccount": dict(zip(
+                ("emailAddress", "organizationUuid", "organizationName"),
+                values,
+                strict=True,
+            )),
+        },
     )
     snapshot = plan.claude_account_snapshot
     assert snapshot is not None
@@ -772,11 +848,14 @@ def test_claude_snapshot_staging_cleanup_failure_is_sanitized(
     values = ("person@example.test", "org-uuid", "Example Org")
     plan = _claude_plan(
         tmp_path,
-        {"oauthAccount": dict(zip(
-            ("emailAddress", "organizationUuid", "organizationName"),
-            values,
-            strict=True,
-        ))},
+        {
+            "hasCompletedOnboarding": True,
+            "oauthAccount": dict(zip(
+                ("emailAddress", "organizationUuid", "organizationName"),
+                values,
+                strict=True,
+            )),
+        },
     )
     snapshot = plan.claude_account_snapshot
     assert snapshot is not None
@@ -825,11 +904,14 @@ def test_claude_snapshot_permission_failure_is_sanitized(tmp_path):
     values = ("person@example.test", "org-uuid", "Example Org")
     plan = _claude_plan(
         tmp_path,
-        {"oauthAccount": dict(zip(
-            ("emailAddress", "organizationUuid", "organizationName"),
-            values,
-            strict=True,
-        ))},
+        {
+            "hasCompletedOnboarding": True,
+            "oauthAccount": dict(zip(
+                ("emailAddress", "organizationUuid", "organizationName"),
+                values,
+                strict=True,
+            )),
+        },
     )
     snapshot = plan.claude_account_snapshot
     assert snapshot is not None
@@ -859,11 +941,14 @@ def test_claude_snapshot_cleanup_failure_is_sanitized(
     values = ("person@example.test", "org-uuid", "Example Org")
     plan = _claude_plan(
         tmp_path,
-        {"oauthAccount": dict(zip(
-            ("emailAddress", "organizationUuid", "organizationName"),
-            values,
-            strict=True,
-        ))},
+        {
+            "hasCompletedOnboarding": True,
+            "oauthAccount": dict(zip(
+                ("emailAddress", "organizationUuid", "organizationName"),
+                values,
+                strict=True,
+            )),
+        },
     )
     snapshot = plan.claude_account_snapshot
     assert snapshot is not None

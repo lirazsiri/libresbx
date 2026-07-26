@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
+import pty
+import select
+import signal
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -36,6 +41,22 @@ JSON_STATUS_FIELDS = (
 TEXT_STATUS_FIELDS = ("Login method", "Organization", "Email")
 OUTPUT_LIMIT = 256 * 1024
 SNAPSHOT_SENTINEL = b"CLAUDE_SNAPSHOT_STRUCTURE_OK"
+INTERACTIVE_READY_MARKERS = (
+    b"welcome",
+)
+INTERACTIVE_ONBOARDING_MARKERS = (
+    b"select login method",
+    b"choose login method",
+    b"login method",
+    b"how do you want to log in",
+    b"claude account with subscription",
+    b"anthropic console account",
+    b"let's get started",
+    b"select a theme",
+    b"choose the text style",
+)
+INTERACTIVE_SHUTDOWN_GRACE = 1.0
+INTERACTIVE_PIPE_DRAIN_TIMEOUT = 2.0
 
 
 @dataclass(frozen=True)
@@ -48,6 +69,12 @@ class RealClaudeRuntime:
     sbx_command: tuple[str, ...]
     host_profile: Path = field(repr=False)
     snapshot_directory: Path = field(repr=False)
+
+
+@dataclass(frozen=True)
+class InteractiveProbeResult:
+    outcome: str
+    exit_category: str
 
 
 def _exit_category(returncode: int) -> str:
@@ -84,6 +111,191 @@ def _run(
     if len(completed.stdout) > OUTPUT_LIMIT or len(completed.stderr) > OUTPUT_LIMIT:
         pytest.fail(f"{operation} failed: output_category=overflow")
     return completed
+
+
+def _leader_exited_unreaped(pid: int) -> bool:
+    observation = os.waitid(
+        os.P_PID,
+        pid,
+        os.WEXITED | os.WNOHANG | os.WNOWAIT,
+    )
+    return observation is not None
+
+
+def _signal_process_group(pgid: int, sig: signal.Signals) -> None:
+    try:
+        os.killpg(pgid, sig)
+    except ProcessLookupError:
+        pass
+
+
+def _read_pty(
+    descriptor: int,
+    content: bytearray,
+    *,
+    deadline: float,
+) -> tuple[bool, bool]:
+    """Read one bounded PTY chunk, returning (pipe_open, overflow)."""
+
+    remaining = max(0.0, deadline - time.monotonic())
+    readable, _, _ = select.select((descriptor,), (), (), min(0.1, remaining))
+    if not readable:
+        return True, False
+    try:
+        chunk = os.read(descriptor, min(65536, OUTPUT_LIMIT + 1 - len(content)))
+    except OSError as error:
+        if error.errno == errno.EIO:
+            return False, False
+        raise
+    if not chunk:
+        return False, False
+    content.extend(chunk)
+    return True, len(content) > OUTPUT_LIMIT
+
+
+def _run_interactive_pty_probe(
+    command: list[str],
+    *,
+    cwd: Path,
+    environment: dict[str, str],
+    timeout: float,
+    ready_markers: tuple[bytes, ...] = INTERACTIVE_READY_MARKERS,
+    forbidden_markers: tuple[bytes, ...] = INTERACTIVE_ONBOARDING_MARKERS,
+) -> InteractiveProbeResult:
+    """Observe an interactive startup without sending terminal input."""
+
+    master, slave = pty.openpty()
+    process: subprocess.Popen[bytes] | None = None
+    content = bytearray()
+    outcome = "timeout"
+    pipe_open = True
+    controller_error: str | None = None
+    cleanup_error: str | None = None
+    reap_timed_out = False
+    returncode = -1
+    try:
+        try:
+            process = subprocess.Popen(
+                command,
+                cwd=cwd,
+                env=environment,
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+                start_new_session=True,
+                close_fds=True,
+            )
+        except OSError as error:
+            pytest.fail(
+                "bare interactive Claude startup failed: "
+                "exit_category=unavailable,"
+                f"error_type={type(error).__name__}"
+            )
+        finally:
+            os.close(slave)
+
+        deadline = time.monotonic() + timeout
+        ready_at: float | None = None
+        while time.monotonic() < deadline:
+            pipe_open, overflow = _read_pty(
+                master,
+                content,
+                deadline=deadline,
+            )
+            if overflow:
+                outcome = "overflow"
+                break
+            normalized = bytes(content).lower()
+            if any(marker in normalized for marker in forbidden_markers):
+                outcome = "onboarding"
+                break
+            if ready_at is None and any(
+                marker in normalized for marker in ready_markers
+            ):
+                ready_at = time.monotonic()
+            if (
+                ready_at is not None
+                and time.monotonic() - ready_at >= INTERACTIVE_SHUTDOWN_GRACE
+            ):
+                outcome = "ready"
+                break
+            if _leader_exited_unreaped(process.pid):
+                outcome = "exited"
+                break
+            if not pipe_open:
+                outcome = "pipe-closed"
+                break
+    except (OSError, ChildProcessError) as error:
+        controller_error = type(error).__name__
+    finally:
+        if process is not None:
+            try:
+                # Keep the unreaped leader as the process-group identity anchor
+                # until every owned-group signal and bounded PTY drain is done.
+                for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
+                    _signal_process_group(process.pid, sig)
+                    signal_deadline = (
+                        time.monotonic() + INTERACTIVE_SHUTDOWN_GRACE
+                    )
+                    while pipe_open and time.monotonic() < signal_deadline:
+                        pipe_open, _overflow = _read_pty(
+                            master,
+                            content,
+                            deadline=signal_deadline,
+                        )
+
+                drain_deadline = (
+                    time.monotonic() + INTERACTIVE_PIPE_DRAIN_TIMEOUT
+                )
+                while pipe_open and time.monotonic() < drain_deadline:
+                    pipe_open, _overflow = _read_pty(
+                        master,
+                        content,
+                        deadline=drain_deadline,
+                    )
+            except OSError as error:
+                cleanup_error = type(error).__name__
+            try:
+                _signal_process_group(process.pid, signal.SIGKILL)
+            except OSError as error:
+                cleanup_error = type(error).__name__
+        try:
+            os.close(master)
+        except OSError:
+            pass
+        if process is not None:
+            try:
+                returncode = process.wait(timeout=INTERACTIVE_PIPE_DRAIN_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                try:
+                    returncode = process.wait(
+                        timeout=INTERACTIVE_PIPE_DRAIN_TIMEOUT
+                    )
+                except subprocess.TimeoutExpired:
+                    reap_timed_out = True
+
+    if controller_error is not None:
+        pytest.fail(
+            "bare interactive Claude startup failed: "
+            "exit_category=controller-error,"
+            f"error_type={controller_error}"
+        )
+    if cleanup_error is not None:
+        pytest.fail(
+            "bare interactive Claude startup failed: "
+            "exit_category=cleanup-error,"
+            f"error_type={cleanup_error}"
+        )
+    if reap_timed_out:
+        pytest.fail(
+            "bare interactive Claude startup failed: exit_category=unreaped"
+        )
+
+    return InteractiveProbeResult(
+        outcome=outcome,
+        exit_category=_exit_category(returncode),
+    )
 
 
 def _require_success(
@@ -425,6 +637,51 @@ def test_bounded_runner_kills_and_reaps_timeout_without_payload_diagnostics(
         os.kill(pid, 0)
 
 
+def test_interactive_pty_probe_bounds_group_and_pipe_without_payload_diagnostics(
+    tmp_path,
+):
+    parent_pid_file = tmp_path / "interactive-parent-pid"
+    child_pid_file = tmp_path / "interactive-child-pid"
+    sensitive = "person-interactive@example.test"
+    script = (
+        "import os,pathlib,signal,time;"
+        "signal.signal(signal.SIGINT,signal.SIG_IGN);"
+        "signal.signal(signal.SIGTERM,signal.SIG_IGN);"
+        f"pathlib.Path({str(parent_pid_file)!r}).write_text(str(os.getpid()));"
+        "child=os.fork();"
+        f"(pathlib.Path({str(child_pid_file)!r}).write_text(str(os.getpid())),"
+        f"os.write(1,{sensitive.encode()!r}),time.sleep(60))"
+        " if child==0 else time.sleep(60)"
+    )
+
+    result = _run_interactive_pty_probe(
+        [sys.executable, "-c", script],
+        cwd=tmp_path,
+        environment=dict(os.environ),
+        timeout=0.5,
+        ready_markers=(b"never-ready",),
+        forbidden_markers=(),
+    )
+
+    assert result.outcome == "timeout"
+    assert result.exit_category == "signal"
+    assert sensitive not in repr(result)
+    for pid_file in (parent_pid_file, child_pid_file):
+        pid = int(pid_file.read_text())
+        deadline = time.monotonic() + INTERACTIVE_PIPE_DRAIN_TIMEOUT
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.01)
+        else:
+            pytest.fail(
+                "interactive PTY lifecycle failed: "
+                "process_category=still-present"
+            )
+
+
 @pytest.fixture(scope="module")
 def real_claude_runtime():
     if os.environ.get("LIBRESBX_REAL_HOST_AGENTS") != "1":
@@ -485,6 +742,36 @@ def real_claude_runtime():
                 "real Claude auth proof prerequisite unavailable: "
                 "host_profile_present=false"
             )
+        try:
+            host_document = json.loads(host_profile.read_bytes())
+        except (OSError, UnicodeError, ValueError, TypeError, RecursionError):
+            pytest.skip(
+                "real Claude auth proof prerequisite unavailable: "
+                "host_profile_contract=invalid"
+            )
+        host_account = (
+            host_document.get("oauthAccount")
+            if isinstance(host_document, dict)
+            else None
+        )
+        if (
+            not isinstance(host_document, dict)
+            or host_document.get("hasCompletedOnboarding") is not True
+            or not isinstance(host_account, dict)
+            or any(
+                not isinstance(host_account.get(field), str)
+                or not host_account[field]
+                for field in (
+                    "emailAddress",
+                    "organizationUuid",
+                    "organizationName",
+                )
+            )
+        ):
+            pytest.skip(
+                "real Claude auth proof prerequisite unavailable: "
+                "host_profile_contract=incomplete"
+            )
         _prepare_git_workspace(workspace, environment)
         with source_repository_lock(state_layout, str(workspace)):
             pass
@@ -537,6 +824,92 @@ def real_claude_runtime():
             )
 
         yield runtime
+
+
+def test_fresh_bare_interactive_claude_bypasses_login_onboarding(
+    real_claude_runtime: RealClaudeRuntime,
+):
+    runtime = real_claude_runtime
+    before_runtime = _runtime_names(runtime)
+    before_state = _state_inventory(runtime)
+    before_snapshot_entries = _directory_entry_set(runtime.snapshot_directory)
+    before_host_profile = _file_fingerprint(runtime.host_profile)
+    before_state_names = _state_sandbox_names(runtime)
+    created_name: str | None = None
+    try:
+        probe = _run_interactive_pty_probe(
+            [*runtime.sbx_command, "--new", "claude"],
+            cwd=runtime.workspace,
+            environment=runtime.environment,
+            timeout=180,
+        )
+        if probe.outcome != "ready":
+            pytest.fail(
+                "bare interactive Claude startup failed: "
+                f"startup_category={probe.outcome},"
+                f"exit_category={probe.exit_category}"
+            )
+        created_name = _resolve_created_name(
+            runtime,
+            before_runtime=before_runtime,
+            before_state_names=before_state_names,
+        )
+    finally:
+        if created_name is None:
+            created_name = _created_name_or_none(
+                runtime,
+                before_runtime=before_runtime,
+                before_state_names=before_state_names,
+            )
+        if created_name is not None:
+            removed = _run(
+                [*runtime.sbx_command, "rm", created_name],
+                operation="interactive test-owned Claude sandbox cleanup",
+                cwd=runtime.workspace,
+                environment=runtime.environment,
+                timeout=180,
+            )
+            _require_success(
+                removed, "interactive test-owned Claude sandbox cleanup"
+            )
+        final_runtime = _runtime_names(runtime)
+        if created_name is not None and created_name in final_runtime:
+            pytest.fail(
+                "interactive test-owned Claude sandbox cleanup failed: "
+                "owned_runtime_present=true"
+            )
+        missing_preexisting = before_runtime.difference(final_runtime)
+        if missing_preexisting:
+            pytest.fail(
+                "interactive test-owned Claude sandbox cleanup failed: "
+                f"missing_preexisting_runtime_count={len(missing_preexisting)}"
+            )
+        final_state = _state_inventory(runtime)
+        final_snapshot_entries = _directory_entry_set(runtime.snapshot_directory)
+        if final_snapshot_entries != before_snapshot_entries:
+            pytest.fail(
+                "interactive test-owned Claude sandbox cleanup failed: "
+                f"before_snapshot_entries={len(before_snapshot_entries)},"
+                f"after_snapshot_entries={len(final_snapshot_entries)}"
+            )
+        if _state_entry_set(final_state) != _state_entry_set(before_state):
+            pytest.fail(
+                "interactive test-owned Claude sandbox cleanup failed: "
+                f"before_state_entries={len(before_state)},"
+                f"after_state_entries={len(final_state)}"
+            )
+        if _stable_state_inventory(final_state) != _stable_state_inventory(
+            before_state
+        ):
+            pytest.fail(
+                "interactive test-owned Claude sandbox cleanup failed: "
+                "preexisting_state_unchanged=false"
+            )
+        if _file_fingerprint(runtime.host_profile) != before_host_profile:
+            pytest.fail(
+                "interactive test-owned Claude sandbox cleanup failed: "
+                "host_profile_unchanged=false"
+            )
 
 
 def test_first_claude_status_matches_host_before_oauth_model_request(
@@ -610,7 +983,9 @@ def test_first_claude_status_matches_host_before_oauth_model_request(
                     "?Object.keys(nested).sort():[];"
                     "const expected=['emailAddress','organizationName',"
                     "'organizationUuid'];"
-                    "if(JSON.stringify(top)!=='[\"oauthAccount\"]'||"
+                    "if(JSON.stringify(top)!=="
+                    "'[\"hasCompletedOnboarding\",\"oauthAccount\"]'||"
+                    "d.hasCompletedOnboarding!==true||"
                     "JSON.stringify(keys)!==JSON.stringify(expected)){"
                     "process.exit(41);}"
                     "d.guestMutation='fixed-test-sentinel';"

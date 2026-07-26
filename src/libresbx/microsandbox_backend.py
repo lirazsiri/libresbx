@@ -102,6 +102,8 @@ def _read_claude_account_fields(
         return None
     if not isinstance(document, dict):
         return None
+    if document.get("hasCompletedOnboarding") is not True:
+        return None
     account = document.get("oauthAccount")
     if not isinstance(account, dict):
         return None
@@ -236,7 +238,10 @@ class ClaudeAccountSnapshot:
     fields: tuple[tuple[str, str], ...] = field(repr=False)
 
     def document(self) -> dict[str, object]:
-        return {"oauthAccount": dict(self.fields)}
+        return {
+            "hasCompletedOnboarding": True,
+            "oauthAccount": dict(self.fields),
+        }
 
 
 @dataclass(frozen=True)

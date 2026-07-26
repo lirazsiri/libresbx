@@ -194,7 +194,8 @@ class TestEnvironmentTemplateDryRun:
         credentials.parent.mkdir(parents=True, exist_ok=True)
         credentials.write_text("fixture-oauth-token")
         (home / ".claude.json").write_text(
-            '{"oauthAccount":{"emailAddress":"person@example.test",'
+            '{"hasCompletedOnboarding":true,'
+            '"oauthAccount":{"emailAddress":"person@example.test",'
             '"organizationUuid":"org-secret-uuid",'
             '"organizationName":"Sensitive Org"}}'
         )
@@ -235,7 +236,8 @@ class TestEnvironmentTemplateDryRun:
         credentials.parent.mkdir(parents=True, exist_ok=True)
         credentials.write_text("fixture-oauth-token")
         (home / ".claude.json").write_text(
-            '{"oauthAccount":{"emailAddress":"person@example.test",'
+            '{"hasCompletedOnboarding":true,'
+            '"oauthAccount":{"emailAddress":"person@example.test",'
             '"organizationUuid":"org-secret-uuid",'
             '"organizationName":"Sensitive Org"}}'
         )
@@ -279,7 +281,8 @@ class TestEnvironmentTemplateDryRun:
         credentials.parent.mkdir(parents=True, exist_ok=True)
         credentials.write_text("fixture-oauth-token")
         (home / ".claude.json").write_text(
-            '{"oauthAccount":{"emailAddress":"person@example.test",'
+            '{"hasCompletedOnboarding":true,'
+            '"oauthAccount":{"emailAddress":"person@example.test",'
             '"organizationUuid":"org-secret-uuid",'
             '"organizationName":"Sensitive Org"}}'
         )

@@ -2,24 +2,25 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | SHIPPED |
+| **Status** | IN_PROGRESS |
 | **Slug** | `claude-auth-state` |
 | **Date** | 2026-07-26 |
 | **Author** | Codex |
 | **Appetite** | medium |
-| **Branch** | `fix/claude-auth-state` |
+| **Branch** | `fix/claude-interactive-onboarding` |
 | **Repos touched** | `libresbx` |
 | **Design** | _No brainstorm — direct wish_ |
 
 ## Summary
 
 When Claude works on the host, `sbx claude` must work immediately in a newly
-created sandbox: authentication status is complete and a model request succeeds
-without login or setup inside the guest. The smallest fix keeps the existing
-OAuth credential projection and adds only the three non-secret native account
-fields missing from the fresh guest; it does not expose unrelated Claude
-configuration, history, or plugin state. This is a direct wish because the
-current and expected behavior are reproduced and testable.
+created sandbox: authentication status is complete, a model request succeeds,
+and the bare interactive client opens without login or setup inside the guest.
+The smallest fix keeps the existing OAuth credential projection and adds only
+Claude's boolean onboarding-complete marker plus the three non-secret native
+account fields missing from the fresh guest; it does not expose unrelated
+Claude configuration, history, or plugin state. This is a direct wish because
+the current and expected behavior are reproduced and testable.
 
 ## Current Evidence
 
@@ -46,26 +47,30 @@ current and expected behavior are reproduced and testable.
 | `oauthAccount.organizationUuid` | `orgId` | required non-empty string |
 | `oauthAccount.organizationName` | `orgName` | required non-empty string |
 
-All three fields must be present and correctly typed or no metadata snapshot is
-created. `loggedIn`, `authMethod`, and `subscriptionType` continue to come from
-Claude's existing credential/authentication behavior rather than this snapshot.
+Claude Code 2.1.220 separately checks the top-level
+`hasCompletedOnboarding` boolean before entering its interactive session. It
+must be exactly `true`, and all three account fields must be present and
+correctly typed, or no metadata snapshot is created. `loggedIn`, `authMethod`,
+and `subscriptionType` continue to come from Claude's existing
+credential/authentication behavior rather than this snapshot.
 
 ## Scope
 
 ### IN
 
 - Read the trusted host `~/.claude.json` when built-in Claude subscription
-  authentication is selected and extract exactly `emailAddress`,
+  authentication is selected and extract top-level
+  `hasCompletedOnboarding: true` plus exactly `emailAddress`,
   `organizationUuid`, and `organizationName` from `oauthAccount`.
 - Materialize that allowlisted metadata as a private host-side native
   `.claude.json` snapshot, copy it into a newly created Claude sandbox, and
   remove the host-side snapshot after Microsandbox consumes it.
 - Preserve the existing writable `~/.claude/.credentials.json` OAuth projection
   and API-key precedence.
-- Cover planning, dry-run redaction, absent/incomplete profile data, and a real
-  fresh-sandbox status check before any model request.
-- Document the projected metadata boundary and release the user-visible fix as
-  version `0.10.2`.
+- Cover planning, dry-run redaction, absent/incomplete profile data, and real
+  fresh-sandbox status and bare-interactive checks before any model request.
+- Document the projected metadata boundary and release the regression fix as
+  version `0.11.1`.
 
 ### OUT
 
@@ -86,7 +91,7 @@ Claude's existing credential/authentication behavior rather than this snapshot.
 
 | # | Decision | Rationale |
 |---|----------|-----------|
-| 1 | Use Claude Code's existing `.claude.json` shape with a single `oauthAccount` object containing exactly `emailAddress`, `organizationUuid`, and `organizationName`. | Claude Code 2.1.220 empirically maps these fields to status `email`, `orgId`, and `orgName`; a LibreSBX-specific profile format or protocol adds no value. |
+| 1 | Use Claude Code's existing `.claude.json` shape with top-level `hasCompletedOnboarding: true` and a single `oauthAccount` object containing exactly `emailAddress`, `organizationUuid`, and `organizationName`. | Claude Code 2.1.220 empirically checks the boolean before interactive startup and maps the account fields to status `email`, `orgId`, and `orgName`; a LibreSBX-specific profile format or protocol adds no value. |
 | 2 | Copy a filtered private snapshot instead of binding the host `.claude.json`. | The host file contains unrelated histories, settings, usage, plugin, and project state, and a writable bind would broaden guest authority unnecessarily. |
 | 3 | Treat host account metadata as trusted but optional operational state. | The repository threat model trusts host-user state. Missing, malformed, or incomplete source metadata omits the snapshot while leaving the existing usable OAuth credential path intact; a failure to materialize a validated snapshot is an ordinary operational error and must not silently fall back. |
 | 4 | Apply the snapshot only to built-in Claude subscription auth. | API-key mode does not need Claude account-profile metadata, and other agents/providers are outside the reported bug. |
@@ -97,9 +102,10 @@ Claude's existing credential/authentication behavior rather than this snapshot.
 ## Simplicity Case
 
 - **Simplest complete design:** On built-in Claude OAuth planning, read the
-  trusted host's top-level `oauthAccount`; require non-empty string
-  `emailAddress`, `organizationUuid`, and `organizationName`; and describe one
-  private native `.claude.json` snapshot projection. Real execution atomically
+  trusted host profile; require top-level `hasCompletedOnboarding` to be exactly
+  boolean `true` and non-empty string `oauthAccount.emailAddress`,
+  `oauthAccount.organizationUuid`, and `oauthAccount.organizationName`; and
+  describe one private native `.claude.json` snapshot projection. Real execution atomically
   materializes that snapshot under existing LibreSBX state after invocation
   validation and before `msb create`; after create, `msb copy` installs it at
   the built-in agent home before the first workload. The create path removes
@@ -143,6 +149,7 @@ Claude's existing credential/authentication behavior rather than this snapshot.
 - [ ] A model request still succeeds through the existing projected OAuth
   credential after the metadata snapshot is added.
 - [ ] The guest metadata snapshot contains only the allowlisted native
+  top-level `hasCompletedOnboarding: true` boolean and
   `oauthAccount.emailAddress`, `oauthAccount.organizationUuid`, and
   `oauthAccount.organizationName` strings; it contains no OAuth token, project,
   history, settings, usage, plugin, MCP, or unrelated top-level host state.
@@ -159,7 +166,7 @@ Claude's existing credential/authentication behavior rather than this snapshot.
   without account values or other profile content.
 - [ ] A test inventories the relevant LibreSBX state tree before and after
   dry-run and proves that no path, contents, permissions, or timestamps changed.
-- [ ] Package version is `0.10.2`, and README/man-page documentation describes
+- [ ] Package version is `0.11.1`, and README/man-page documentation describes
   the exact metadata and credential exposure.
 
 ## Execution Strategy
@@ -322,6 +329,27 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 ## Review Results
 
 _The read-only reviewer returns evidence; the invoking orchestrator appends a timestamped block here after plan, execution, and PR reviews._
+
+### Interactive onboarding regression — 2026-07-26
+
+- **Observed:** `sbx claude auth status --text` and non-interactive model
+  requests succeed in a fresh sandbox, but bare `sbx claude` displays Claude's
+  login-method onboarding screen.
+- **Root cause:** The filtered guest `.claude.json` omitted the trusted host's
+  top-level `hasCompletedOnboarding: true`. Claude Code 2.1.220 uses that
+  boolean independently of its valid OAuth credential and account identity
+  fields when deciding whether to start interactive onboarding.
+- **Repair boundary:** Add only that exact boolean `true` to the existing
+  filtered snapshot; do not copy false, missing, malformed, or unrelated
+  top-level host state. Require it together with the existing complete
+  three-string `oauthAccount` allowlist.
+- **Regression gate:** In a fresh owned sandbox, start bare interactive Claude
+  through a pseudo-terminal without choosing a login method; prove normal
+  session startup and the absence of onboarding/login prompts, then terminate
+  it within a bounded timeout and preserve the existing guarded cleanup and
+  privacy assertions.
+- **Release:** Current `main` advanced to `0.11.0` before integration, so this
+  user-visible bug fix is `0.11.1`.
 
 ### Plan review — 2026-07-26T11:19:39+08:00
 

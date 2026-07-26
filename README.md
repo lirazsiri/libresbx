@@ -573,18 +573,20 @@ Revoke it after a suspected compromise.
 Only when creating a fresh sandbox through the built-in `sbx claude` shortcut
 with subscription authentication, LibreSBX separately reads the trusted host
 `~/.claude.json` and copies a filtered account-metadata snapshot. This happens
-only when all three account fields below are complete, non-empty strings.
-Missing or incomplete metadata keeps the launch credential-only, so identity
-fields in Claude's status output may remain incomplete. The copy contains only
+only when top-level `hasCompletedOnboarding` is exactly boolean `true` and all
+three account fields below are complete, non-empty strings. A missing, false,
+or malformed marker or missing or incomplete account metadata keeps the launch
+credential-only, so Claude may show onboarding or report incomplete identity
+fields. The copy contains only `hasCompletedOnboarding: true`,
 `oauthAccount.emailAddress`, `oauthAccount.organizationUuid`, and
 `oauthAccount.organizationName`; it excludes tokens and all other Claude state.
 The snapshot is copied to the guest-local `/home/agent/.claude.json`. This lets
-Claude report the existing login's identity on its first status check. It does
-not grant authentication: model access still comes from the guest-readable and
-guest-writable OAuth credential projection above. Guest changes to the metadata
-copy do not affect the host file. API-key authentication, Codex, custom
-templates, and arbitrary commands launched with `--template claude` never
-receive this metadata snapshot.
+Claude bypass login onboarding and report the existing login's identity on its
+first status check. It does not grant authentication: model access still comes
+from the guest-readable and guest-writable OAuth credential projection above.
+Guest changes to the metadata copy do not affect the host file. API-key
+authentication, Codex, custom templates, and arbitrary commands launched with
+`--template claude` never receive this metadata snapshot.
 
 Managed removal keeps returned Git branches but discards sandbox state. It
 cannot undo writes already made through live mounts.
