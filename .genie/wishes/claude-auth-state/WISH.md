@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | IN_PROGRESS |
+| **Status** | SHIPPED |
 | **Slug** | `claude-auth-state` |
 | **Date** | 2026-07-26 |
 | **Author** | Codex |
@@ -484,6 +484,14 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   An immediate guarded rerun passed `3 passed in 27.95s`, confirming the
   feature's first-status, guest-only mutation, model-request, host-immutability,
   and exact cleanup assertions on the rebased graph.
+
+### Local merge — 2026-07-26T15:26:00+08:00
+
+- **Merged target:** `027db6271c4f301cadab5a7f4a15348837ae15d1`
+- **Method:** Fast-forwarded clean local `main` after the exact-target
+  post-rebase gate returned SHIP.
+- **QA:** Full suite `857 passed, 11 skipped`; guarded live Claude rerun
+  `3 passed in 27.95s`.
 
 ---
 
