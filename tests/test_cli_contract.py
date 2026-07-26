@@ -351,6 +351,56 @@ def test_compatibility_lifecycle_exec_starts_stopped_target(tmp_path):
     assert "capture_output" not in calls[-1][1]
 
 
+@pytest.mark.parametrize(
+    ("stdin_tty", "stdout_tty", "mode"),
+    [
+        (True, True, "--tty"),
+        (True, False, "--no-tty"),
+        (False, True, "--no-tty"),
+    ],
+)
+def test_compatibility_exec_infers_terminal_only_for_fully_attached_bare_shell(
+    tmp_path,
+    monkeypatch,
+    stdin_tty,
+    stdout_tty,
+    mode,
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        if "list" in argv:
+            stdout = '[{"name":"box"}]'
+        elif "inspect" in argv:
+            stdout = '{"status":"Running"}'
+        else:
+            stdout = ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: stdin_tty)
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: stdout_tty)
+
+    result = main(
+        ["exec", "box", "--", "/bin/bash"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    )
+
+    assert result == 0
+    assert calls[-1] == (
+        str(home / ".local" / "bin" / "msb"),
+        "exec",
+        mode,
+        "box",
+        "--",
+        "/bin/bash",
+    )
+
+
 def test_failed_pre_stop_sync_refuses_stop_and_restores_stopped_target(
     tmp_path, monkeypatch, capsys
 ):

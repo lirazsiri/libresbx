@@ -891,7 +891,11 @@ def main(
     try:
         try:
             route = classify_compatibility(
-                arguments, environment=runtime_environment
+                arguments,
+                environment=runtime_environment,
+                interactive_terminal=(
+                    sys.stdin.isatty() and sys.stdout.isatty()
+                ),
             )
         except CompatibilityError as error:
             raise InfrastructureFailure(

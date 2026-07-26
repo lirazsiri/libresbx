@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+_INTERACTIVE_SHELL_NAMES = frozenset({"bash", "fish", "sh", "zsh"})
 _MANAGED_GLOBALS = {
     "--no-net",
     "--save",
@@ -157,6 +158,8 @@ Options:
   -u, --user USER         Run as a user
 
 Short flags -it and -ti may be combined.
+When stdin and stdout are terminals, bash, fish, sh, or zsh with no arguments
+automatically receives a terminal. Explicit -i or -t options take precedence.
 """,
     "stop": """Usage: sbx stop [SELECTOR]
 
@@ -205,7 +208,10 @@ def help_text(command: str | None) -> str:
 
 
 def classify(
-    argv: Sequence[str], *, environment: Mapping[str, str] | None = None
+    argv: Sequence[str],
+    *,
+    environment: Mapping[str, str] | None = None,
+    interactive_terminal: bool = False,
 ) -> CompatibilityRequest:
     """Classify argv without filesystem access or subprocess activity."""
 
@@ -269,7 +275,11 @@ def classify(
         "diagnose": _parse_diagnose,
     }[command]
     request = (
-        _parse_exec(operands, environment=environment)
+        _parse_exec(
+            operands,
+            environment=environment,
+            interactive_terminal=interactive_terminal,
+        )
         if command == "exec"
         else parser(operands)
     )
@@ -414,7 +424,10 @@ def _parse_ls(operands: tuple[str, ...]) -> ProviderRequest:
 
 
 def _parse_exec(
-    operands: tuple[str, ...], *, environment: Mapping[str, str] | None = None
+    operands: tuple[str, ...],
+    *,
+    environment: Mapping[str, str] | None = None,
+    interactive_terminal: bool = False,
 ) -> ProviderRequest:
     rest = list(operands)
     interactive = False
@@ -474,11 +487,25 @@ def _parse_exec(
         rest.pop(0)
     if not rest:
         raise CompatibilityError("exec requires a COMMAND")
+    if (
+        not interactive
+        and not tty
+        and interactive_terminal
+        and _is_bare_interactive_shell(rest)
+    ):
+        tty = True
     mode = "--tty" if tty else "--stream" if interactive else "--no-tty"
     return ProviderRequest(
         ("exec", mode, *translated, target, "--", *rest),
         inspect_target=target,
         selector=target,
+    )
+
+
+def _is_bare_interactive_shell(command: Sequence[str]) -> bool:
+    return (
+        len(command) == 1
+        and command[0].rsplit("/", 1)[-1] in _INTERACTIVE_SHELL_NAMES
     )
 
 

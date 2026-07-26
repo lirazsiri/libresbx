@@ -520,7 +520,7 @@ sbx run codex ./project -- --model gpt-5
 sbx run -- python3 -m pytest -q
 sbx ls --json
 sbx ls /                       # List sandboxes from every directory
-sbx exec -it -e TERM -w /workspace devbox -- bash
+sbx exec -e TERM -w /workspace devbox -- bash
 sbx stop devbox
 sbx rm --force devbox
 sbx cp ./report.txt devbox:/workspace/report.txt
@@ -529,7 +529,11 @@ sbx cp ./report.txt devbox:/workspace/report.txt
 `sbx exec` runs an arbitrary command inside an existing sandbox. Its selector
 may be the full sandbox name, a unique name fragment, or an existing launch
 directory matching exactly one sandbox. Ambiguous selectors are rejected with
-the matching names.
+the matching names. When stdin and stdout are terminals, invoking `bash`,
+`fish`, `sh`, or `zsh` without arguments automatically allocates an interactive
+terminal. Explicit `-i` or `-t` options take precedence, and shell commands with
+arguments such as `sh -c 'git status --porcelain'` remain non-interactive. Use
+`sbx exec -it SELECTOR -- COMMAND` to request an interactive terminal explicitly.
 
 For `exec`, `ls`, `stop`, and `rm`, a selector may be a sandbox name fragment or
 an existing directory. A directory selects sandboxes launched from that

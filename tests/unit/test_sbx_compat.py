@@ -187,6 +187,49 @@ def test_exec_transport_mode(options, mode):
     assert request.selector == "box"
 
 
+@pytest.mark.parametrize(
+    "shell",
+    ["bash", "/bin/bash", "fish", "/usr/bin/sh", "zsh"],
+)
+def test_exec_bare_shell_uses_attached_interactive_terminal(shell):
+    request = classify(
+        ["exec", "box", "--", shell],
+        interactive_terminal=True,
+    )
+
+    assert request.argv == ("exec", "--tty", "box", "--", shell)
+
+
+@pytest.mark.parametrize(
+    ("interactive_terminal", "command"),
+    [
+        (False, ("bash",)),
+        (True, ("bash", "-l")),
+        (True, ("sh", "-c", "echo hi")),
+        (True, ("python3",)),
+    ],
+)
+def test_exec_does_not_infer_tty_without_a_bare_shell_on_attached_terminal(
+    interactive_terminal,
+    command,
+):
+    request = classify(
+        ["exec", "box", "--", *command],
+        interactive_terminal=interactive_terminal,
+    )
+
+    assert request.argv == ("exec", "--no-tty", "box", "--", *command)
+
+
+def test_exec_explicit_interactive_mode_overrides_bare_shell_inference():
+    request = classify(
+        ["exec", "-i", "box", "--", "bash"],
+        interactive_terminal=True,
+    )
+
+    assert request.argv == ("exec", "--stream", "box", "--", "bash")
+
+
 def test_exec_options_preserve_order_and_resolve_host_environment():
     request = classify(
         [

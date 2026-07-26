@@ -49,6 +49,9 @@ def test_name_help_distinguishes_managed_run_selection_from_exec():
     assert "managed run (including the implicit top-level `run`)" in readme
     assert "existing launch directory matching exactly one sandbox" in readme
     assert "existing launch directory matching one sandbox" in exec_help
+    assert "automatically allocates an interactive terminal" in readme
+    assert "automatically receives a terminal" in exec_help
+    assert "Explicit -i or -t options take precedence" in exec_help
 
 
 def test_man_page_renders_user_configuration_template_format_and_examples():
