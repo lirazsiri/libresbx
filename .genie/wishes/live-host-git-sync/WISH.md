@@ -583,6 +583,24 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   partial outcomes, and runtime uncertainty; and add a real `main()` combined
   inbound/restoration-failure test owning ordered facts and exit status.
 
+### Group 2 execution rereview — 2026-07-26
+
+- **Verdict:** **FIX-FIRST**
+- **Target:** commit `5af928aea92393b945dffb13b5bc638cafc8a245`
+- **Evidence:** `/` rejection, exact/fragment/directory selection, no native
+  forwarding, partial retry guidance, routed help, nonzero provider-result
+  suppression, and real combined failure reporting were verified. Supplied
+  validation passed 310 Group 2, 168 backend, and 75 sync-focused tests.
+- **HIGH gap:** The sync-safe runner wrapper obscured the real
+  `subprocess.run` identity, bypassing the bounded guest copy/exec path, and
+  converted guest cleanup failure into an uncaught `InfrastructureFailure`
+  before host cleanup. Preserve the original bounded runner for inbound
+  operations and keep guest cleanup best effort/host cleanup attempted.
+- **MEDIUM gaps:** Mask `OSError`/`ValueError` provider exception text as well as
+  nonzero process output; add real-main completed/completed/uncertain and
+  partial/skipped/uncertain rows; keep command help and selector recovery
+  guidance actionable.
+
 ---
 
 ## Files to Create/Modify
