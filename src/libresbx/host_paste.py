@@ -543,7 +543,11 @@ def run_input_pty(
             _close_pty_resources(selector, slave_fd, master_fd)
         finally:
             try:
-                termios.tcsetattr(host_input, termios.TCSANOW, original_mode)
+                try:
+                    termios.tcsetattr(host_input, termios.TCSANOW, original_mode)
+                except termios.error as error:
+                    if error.args[0] not in {errno.EIO, errno.ENOTTY}:
+                        raise
             finally:
                 for received, handler in previous_handlers.items():
                     signal.signal(received, handler)

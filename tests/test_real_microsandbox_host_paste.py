@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import json
 import os
@@ -18,6 +19,7 @@ from typing import NoReturn
 
 import pytest
 
+import libresbx.host_paste as host_paste_module
 from libresbx.host_paste import (
     BRACKETED_PASTE_END,
     BRACKETED_PASTE_START,
@@ -188,6 +190,37 @@ def _cleanup_exact_sandbox(
     return None
 
 
+def _raise_primary_or_cleanup(
+    primary: BaseException | None,
+    traceback,
+    cleanup_problem: str | None,
+) -> None:
+    """Preserve both failures without Python 3.11-only exception notes."""
+
+    if primary is not None:
+        if cleanup_problem is not None:
+            combined = AssertionError(
+                f"primary failure: {primary!r}; cleanup also failed: "
+                f"{cleanup_problem}"
+            )
+            raise combined from primary.with_traceback(traceback)
+        raise primary.with_traceback(traceback)
+    assert cleanup_problem is None, cleanup_problem
+
+
+def test_primary_and_cleanup_failures_are_chained_without_exception_notes() -> None:
+    primary = ValueError("primary fixture failure")
+    with pytest.raises(AssertionError, match="cleanup also failed") as captured:
+        _raise_primary_or_cleanup(
+            primary,
+            primary.__traceback__,
+            "cleanup fixture failure",
+        )
+    assert captured.value.__cause__ is primary
+    assert "primary fixture failure" in str(captured.value)
+    assert "cleanup fixture failure" in str(captured.value)
+
+
 def _set_winsize(descriptor: int, size: tuple[int, int]) -> None:
     rows, columns = size
     fcntl.ioctl(
@@ -231,19 +264,40 @@ def window_size():
 
 topology = {{
     "stdin_tty": os.isatty(0),
-    "controlling_tty": os.ttyname(0),
-    "foreground": os.tcgetpgrp(0) == os.getpgrp(),
+    "fd0_tty": os.ttyname(0),
+    "session_leader": os.getsid(0) == os.getpid(),
+    "fd0_foreground": os.tcgetpgrp(0) == os.getpgrp(),
     "initial_size": window_size(),
 }}
+terminal = os.open("/dev/tty", os.O_RDWR)
+try:
+    topology.update({{
+        "dev_tty_open": True,
+        "dev_tty_foreground": os.tcgetpgrp(terminal) == os.getpgrp(),
+        "same_foreground_group": os.tcgetpgrp(terminal) == os.tcgetpgrp(0),
+        "same_terminal_mode": termios.tcgetattr(terminal) == termios.tcgetattr(0),
+    }})
+finally:
+    os.close(terminal)
 (root / f"{{mode}}-topology.json").write_text(json.dumps(topology))
 print(f"direct-stdout-{{mode}}", flush=True)
 os.write(2, f"direct-stderr-{{mode}}\\n".encode())
 
 if mode == "eof":
+    tty.setraw(0)
+    def hungup(_received, _frame):
+        (root / "eof-result.json").write_text(json.dumps({{
+            "signal": "SIGHUP",
+            "raw_mode": True,
+        }}))
+        raise SystemExit(41)
+    signal.signal(signal.SIGHUP, hungup)
     (root / "eof-ready").write_text("ready")
     payload = os.read(0, 1)
-    (root / "eof-result.json").write_text(json.dumps({{"payload": payload.hex()}}))
-    raise SystemExit(41)
+    (root / "eof-unexpected-read.json").write_text(json.dumps({{
+        "payload": payload.hex(),
+    }}))
+    raise SystemExit(42)
 
 signal_seen = False
 def interrupted(_received, _frame):
@@ -381,6 +435,18 @@ def test_real_host_paste_uses_active_guest_pty_and_only_named_sandbox(
         run_bounded=run_bounded,
         token=lambda: "realhostpaste",
     )
+    exec_popen_calls: list[tuple[tuple[str, ...], dict[str, object]]] = []
+    real_popen = host_paste_module.subprocess.Popen
+
+    def recording_popen(argv, *args, **kwargs):
+        command = (argv,) if isinstance(argv, str) else tuple(argv)
+        if len(command) > 1 and command[:2] == (str(msb), "exec"):
+            assert "stdout" not in kwargs
+            assert "stderr" not in kwargs
+            exec_popen_calls.append((command, dict(kwargs)))
+        return real_popen(argv, *args, **kwargs)
+
+    monkeypatch.setattr(host_paste_module.subprocess, "Popen", recording_popen)
     baseline_descriptors = len(os.listdir("/proc/self/fd"))
     primary_error: BaseException | None = None
     primary_traceback = None
@@ -392,17 +458,29 @@ def test_real_host_paste_uses_active_guest_pty_and_only_named_sandbox(
                 command=(str(agent), str(project), mode),
             )
             host_master, host_slave = os.openpty()
-            _set_winsize(host_slave, INITIAL_SIZE)
-            original_mode = termios.tcgetattr(host_slave)
+            host_master_open = True
             stop = threading.Event()
             driver_errors: list[BaseException] = []
+            driver: threading.Thread | None = None
+            driver_started = False
+            session: MicrosandboxSession | None = None
+
+            def close_host_master() -> None:
+                nonlocal host_master_open
+                if host_master_open:
+                    host_master_open = False
+                    try:
+                        os.close(host_master)
+                    except OSError:
+                        pass
 
             def drive() -> None:
                 try:
                     _wait_for(project / f"{mode}-topology.json", stop)
                     if mode == "eof":
                         _wait_for(project / "eof-ready", stop)
-                        os.write(host_master, b"\x04")
+                        close_host_master()
+                        _wait_for(project / "eof-result.json", stop)
                         return
                     _wait_for(project / "active", stop)
                     os.write(host_master, b"ordinary-input" + CTRL_V + b"\x03")
@@ -416,10 +494,7 @@ def test_real_host_paste_uses_active_guest_pty_and_only_named_sandbox(
                 except BaseException as error:
                     driver_errors.append(error)
                     if not stop.is_set():
-                        try:
-                            os.kill(os.getpid(), signal.SIGTERM)
-                        except OSError:
-                            pass
+                        close_host_master()
 
             def pty_run(
                 argv: tuple[str, ...] | list[str],
@@ -436,30 +511,46 @@ def test_real_host_paste_uses_active_guest_pty_and_only_named_sandbox(
                     input_fd=host_slave,
                 )
 
-            driver = threading.Thread(target=drive, name=f"real-{mode}-driver")
-            driver.start()
-            session = MicrosandboxSession(
-                active_plan,
-                executable=str(msb),
-                host_environment=environment,
-                dependencies=MicrosandboxDependencies(
-                    pty_run=pty_run,
-                    host_paste=paste_dependencies,
-                ),
-            )
             try:
-                outcome = session.execute()
-            finally:
-                session.close()
+                _set_winsize(host_slave, INITIAL_SIZE)
+                original_mode = termios.tcgetattr(host_slave)
+                driver = threading.Thread(
+                    target=drive,
+                    name=f"real-{mode}-driver",
+                )
+                driver.start()
+                driver_started = True
+                session = MicrosandboxSession(
+                    active_plan,
+                    executable=str(msb),
+                    host_environment=environment,
+                    dependencies=MicrosandboxDependencies(
+                        pty_run=pty_run,
+                        host_paste=paste_dependencies,
+                    ),
+                )
+                try:
+                    outcome = session.execute()
+                finally:
+                    session.close()
                 stop.set()
                 driver.join(timeout=5)
-            try:
                 assert not driver.is_alive(), f"{mode} driver did not stop"
                 assert not driver_errors, driver_errors
                 assert outcome.exit_code == expected_status
-                assert termios.tcgetattr(host_slave) == original_mode
+                if mode == "paste":
+                    assert termios.tcgetattr(host_slave) == original_mode
+                else:
+                    with pytest.raises(termios.error) as hung_up:
+                        termios.tcgetattr(host_slave)
+                    assert hung_up.value.args[0] == errno.EIO
             finally:
-                os.close(host_master)
+                stop.set()
+                close_host_master()
+                if driver is not None and driver_started:
+                    driver.join(timeout=5)
+                if session is not None:
+                    session.close()
                 os.close(host_slave)
 
         assert len(os.listdir("/proc/self/fd")) == baseline_descriptors
@@ -476,18 +567,33 @@ def test_real_host_paste_uses_active_guest_pty_and_only_named_sandbox(
             )
             for source, guest_path in zip(sources, GUEST_PATHS)
         ]
+        assert len(exec_popen_calls) == 2
+        assert all(
+            "stdout" not in options and "stderr" not in options
+            for _command, options in exec_popen_calls
+        )
 
         topology = json.loads((project / "paste-topology.json").read_text())
         assert topology == {
             "stdin_tty": True,
-            "controlling_tty": topology["controlling_tty"],
-            "foreground": True,
+            "fd0_tty": topology["fd0_tty"],
+            "session_leader": True,
+            "fd0_foreground": True,
             "initial_size": list(INITIAL_SIZE),
+            "dev_tty_open": True,
+            "dev_tty_foreground": True,
+            "same_foreground_group": True,
+            "same_terminal_mode": True,
         }
-        assert topology["controlling_tty"].startswith("/dev/")
+        assert topology["fd0_tty"].startswith("/dev/")
         eof_topology = json.loads((project / "eof-topology.json").read_text())
         assert eof_topology["stdin_tty"] is True
-        assert eof_topology["foreground"] is True
+        assert eof_topology["session_leader"] is True
+        assert eof_topology["fd0_foreground"] is True
+        assert eof_topology["dev_tty_open"] is True
+        assert eof_topology["dev_tty_foreground"] is True
+        assert eof_topology["same_foreground_group"] is True
+        assert eof_topology["same_terminal_mode"] is True
         assert eof_topology["initial_size"] == list(INITIAL_SIZE)
         evidence = json.loads((project / "input-result.json").read_text())
         assert evidence["paths"] == list(GUEST_PATHS)
@@ -509,8 +615,10 @@ def test_real_host_paste_uses_active_guest_pty_and_only_named_sandbox(
         )
         assert (project / "external-signal").read_text() == "SIGINT"
         assert json.loads((project / "eof-result.json").read_text()) == {
-            "payload": ""
+            "signal": "SIGHUP",
+            "raw_mode": True,
         }
+        assert not (project / "eof-unexpected-read.json").exists()
         captured = capfd.readouterr()
         for marker in (
             "direct-stdout-paste",
@@ -533,8 +641,4 @@ def test_real_host_paste_uses_active_guest_pty_and_only_named_sandbox(
             sandbox_name=plan.sandbox_name,
         )
 
-    if primary_error is not None:
-        if cleanup_problem is not None:
-            primary_error.add_note(cleanup_problem)
-        raise primary_error.with_traceback(primary_traceback)
-    assert cleanup_problem is None, cleanup_problem
+    _raise_primary_or_cleanup(primary_error, primary_traceback, cleanup_problem)
