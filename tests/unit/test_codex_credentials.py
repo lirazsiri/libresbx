@@ -1,15 +1,18 @@
 """Focused contracts for host-owned Codex OAuth state."""
 
 import base64
+import fcntl
 import hashlib
 import json
-import subprocess
 import threading
 import time
 
 import pytest
 
 from libresbx.codex_credentials import (
+    CODEX_APP_SERVER_OUTPUT_LIMIT,
+    CODEX_APP_SERVER_TIMEOUT_SECONDS,
+    CODEX_LOCK_TIMEOUT_SECONDS,
     CODEX_OAUTH_PLACEHOLDER,
     CodexCredentialDependencies,
     CodexCredentialFailure,
@@ -363,57 +366,257 @@ def test_concurrent_supervisors_delegate_at_most_one_necessary_refresh(tmp_path)
     } == {_access_token(10_000)}
 
 
-def test_app_server_exchange_is_official_refresh_only_and_redacted(
-    tmp_path, monkeypatch
-):
+class FakeAppServerProcess:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.messages = []
+        self.finished = False
+        self.aborted = False
+
+    def send(self, message):
+        self.messages.append(message)
+
+    def receive(self, timeout):
+        assert 0 < timeout <= CODEX_APP_SERVER_TIMEOUT_SECONDS
+        return self.responses.pop(0)
+
+    def finish(self, timeout):
+        assert 0 < timeout <= CODEX_APP_SERVER_TIMEOUT_SECONDS
+        self.finished = True
+        return 0
+
+    def abort(self):
+        self.aborted = True
+
+
+def test_app_server_exchange_orders_official_handshake_and_is_redacted(tmp_path):
     auth = _write_auth(
         tmp_path / "auth.json",
         access_token=_access_token(1_100),
     )
     calls = []
-
-    def run(argv, **kwargs):
-        calls.append((tuple(argv), kwargs))
-        _write_auth(auth, access_token=_access_token(10_000))
-        stdout = "\n".join(
-            (
-                json.dumps({"id": 0, "result": {"userAgent": "synthetic"}}),
-                json.dumps(
-                    {
-                        "id": 1,
-                        "result": {
-                            "account": {"type": "chatgpt"},
-                            "requiresOpenaiAuth": True,
-                        },
-                    }
-                ),
-            )
+    process = FakeAppServerProcess(
+        (
+            {"id": 0, "result": {"userAgent": "synthetic"}},
+            {
+                "id": 1,
+                "result": {
+                    "account": {"type": "chatgpt"},
+                    "requiresOpenaiAuth": True,
+                },
+            },
         )
-        return subprocess.CompletedProcess(argv, 0, stdout, "")
+    )
 
-    monkeypatch.setattr("libresbx.codex_credentials.subprocess.run", run)
+    def start(argv, environment):
+        calls.append((tuple(argv), environment))
+        return process
+
+    original_receive = process.receive
+
+    def receive(timeout):
+        if len(process.messages) == 1:
+            assert process.messages[0]["method"] == "initialize"
+        elif len(process.messages) == 3:
+            assert [item["method"] for item in process.messages] == [
+                "initialize",
+                "initialized",
+                "account/read",
+            ]
+            _write_auth(auth, access_token=_access_token(10_000))
+        else:
+            pytest.fail(f"response read after invalid sequence: {process.messages!r}")
+        return original_receive(timeout)
+
+    process.receive = receive
     supervisor = CodexOAuthSupervisor(
         str(auth),
         selected_account_id=ACCOUNT_ID,
         environment={"HOME": str(tmp_path)},
-        dependencies=CodexCredentialDependencies(wall_clock=lambda: 1_000),
+        dependencies=CodexCredentialDependencies(
+            wall_clock=lambda: 1_000,
+            app_server=start,
+        ),
     )
 
     assert supervisor.reconcile().changed is True
 
-    argv, options = calls[0]
-    messages = tuple(
-        json.loads(line) for line in options["input"].splitlines()
-    )
+    argv, environment = calls[0]
     assert argv == ("codex", "app-server", "--listen", "stdio://")
-    assert messages[-1] == {
+    assert environment == {"HOME": str(tmp_path)}
+    assert process.messages[-1] == {
         "method": "account/read",
         "id": 1,
         "params": {"refreshToken": True},
     }
-    rendered = repr(calls)
+    assert process.finished is True
+    assert process.aborted is False
+    rendered = repr((calls, process.messages))
     for secret in (ACCESS_SENTINEL, REFRESH_SENTINEL, ID_SENTINEL):
         assert secret not in rendered
+
+
+@pytest.mark.parametrize(
+    "response",
+    (
+        {"id": 0, "error": {"message": REFRESH_SENTINEL}},
+        {"id": 1, "result": {}},
+        {"id": False, "result": {}},
+        {"result": {"userAgent": "missing response id"}},
+    ),
+)
+def test_app_server_initialize_failure_is_redacted_and_fail_closed(
+    tmp_path, response
+):
+    original = _access_token(1_100)
+    auth = _write_auth(tmp_path / "auth.json", access_token=original)
+    process = FakeAppServerProcess((response,))
+    supervisor = CodexOAuthSupervisor(
+        str(auth),
+        selected_account_id=ACCOUNT_ID,
+        environment={},
+        dependencies=CodexCredentialDependencies(
+            wall_clock=lambda: 1_000,
+            app_server=lambda _argv, _environment: process,
+        ),
+    )
+
+    with pytest.raises(CodexCredentialFailure) as caught:
+        supervisor.reconcile()
+
+    assert [message["method"] for message in process.messages] == ["initialize"]
+    assert process.finished is False
+    assert process.aborted is True
+    assert REFRESH_SENTINEL not in str(caught.value)
+    assert load_codex_oauth_credentials(str(auth)).access_token == original
+
+
+def test_app_server_output_limit_is_enforced_during_fake_stream_read(
+    tmp_path, monkeypatch
+):
+    original = _access_token(1_100)
+    auth = _write_auth(tmp_path / "auth.json", access_token=original)
+
+    class FakePipe:
+        def __init__(self):
+            self.writes = []
+            self.closed = False
+
+        def write(self, value):
+            self.writes.append(value)
+
+        def flush(self):
+            pass
+
+        def fileno(self):
+            return 99
+
+        def close(self):
+            self.closed = True
+
+    class FakePopen:
+        def __init__(self):
+            self.stdin = FakePipe()
+            self.stdout = FakePipe()
+            self.returncode = None
+            self.terminated = False
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            self.terminated = True
+            self.returncode = -15
+
+        def kill(self):
+            self.returncode = -9
+
+        def wait(self, timeout=None):
+            assert timeout is None or timeout > 0
+            return self.returncode
+
+    class FakeSelector:
+        def register(self, _stream, _event):
+            pass
+
+        def select(self, timeout):
+            assert timeout > 0
+            return ((object(), object()),)
+
+        def close(self):
+            pass
+
+    fake_process = FakePopen()
+    remaining = [CODEX_APP_SERVER_OUTPUT_LIMIT + 1]
+
+    def read(_descriptor, size):
+        count = min(size, remaining[0])
+        remaining[0] -= count
+        return b"x" * count
+
+    monkeypatch.setattr(
+        "libresbx.codex_credentials.subprocess.Popen",
+        lambda *_args, **_kwargs: fake_process,
+    )
+    monkeypatch.setattr(
+        "libresbx.codex_credentials.selectors.DefaultSelector",
+        FakeSelector,
+    )
+    monkeypatch.setattr("libresbx.codex_credentials.os.read", read)
+    supervisor = CodexOAuthSupervisor(
+        str(auth),
+        selected_account_id=ACCOUNT_ID,
+        environment={},
+        dependencies=CodexCredentialDependencies(wall_clock=lambda: 1_000),
+    )
+
+    with pytest.raises(CodexCredentialFailure) as caught:
+        supervisor.reconcile()
+
+    assert fake_process.terminated is True
+    assert remaining == [0]
+    assert REFRESH_SENTINEL not in str(caught.value)
+    assert load_codex_oauth_credentials(str(auth)).access_token == original
+
+
+def test_default_lock_budget_exceeds_app_server_budget():
+    assert CODEX_LOCK_TIMEOUT_SECONDS > CODEX_APP_SERVER_TIMEOUT_SECONDS
+
+
+def test_lock_wait_allows_one_slow_in_bound_refresh_window_without_real_sleep(
+    tmp_path, monkeypatch
+):
+    auth = _write_auth(
+        tmp_path / "auth.json",
+        access_token=_access_token(10_000),
+    )
+    clock = [0.0]
+    lock_attempts = []
+
+    def flock(_descriptor, operation):
+        if operation == fcntl.LOCK_UN:
+            return
+        lock_attempts.append(clock[0])
+        if clock[0] <= CODEX_APP_SERVER_TIMEOUT_SECONDS:
+            raise BlockingIOError
+
+    monkeypatch.setattr("libresbx.codex_credentials.fcntl.flock", flock)
+    supervisor = CodexOAuthSupervisor(
+        str(auth),
+        selected_account_id=ACCOUNT_ID,
+        environment={},
+        dependencies=CodexCredentialDependencies(
+            wall_clock=lambda: 1_000,
+            monotonic=lambda: clock[0],
+            sleep=lambda delay: clock.__setitem__(0, clock[0] + delay),
+        ),
+    )
+
+    result = supervisor.reconcile()
+
+    assert result.credentials.access_token == _access_token(10_000)
+    assert clock[0] > CODEX_APP_SERVER_TIMEOUT_SECONDS
+    assert lock_attempts
 
 
 def test_refresh_process_failure_is_redacted_and_does_not_replace_source(

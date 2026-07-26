@@ -8,20 +8,21 @@ import hashlib
 import json
 import math
 import os
+import selectors
 import subprocess
 import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 
 CODEX_OAUTH_SECRET_ENV = "CODEX_OAUTH_ACCESS_TOKEN"
 CODEX_OAUTH_PLACEHOLDER = f"$MSB_{CODEX_OAUTH_SECRET_ENV}"
 CODEX_REFRESH_LEAD_SECONDS = 5 * 60.0
-CODEX_LOCK_TIMEOUT_SECONDS = 5.0
 CODEX_APP_SERVER_TIMEOUT_SECONDS = 15.0
+CODEX_LOCK_TIMEOUT_SECONDS = CODEX_APP_SERVER_TIMEOUT_SECONDS + 1.0
 CODEX_APP_SERVER_OUTPUT_LIMIT = 64 * 1024
 _LOCK_POLL_SECONDS = 0.05
 
@@ -34,88 +35,220 @@ def _wait(stopped: threading.Event, timeout: float) -> bool:
     return stopped.wait(timeout)
 
 
-def _refresh_with_codex_app_server(environment: Mapping[str, str]) -> None:
+class CodexAppServerProcess(Protocol):
+    """The interaction surface needed for one official refresh exchange."""
+
+    def send(self, message: Mapping[str, Any]) -> None: ...
+
+    def receive(self, timeout: float) -> dict[str, Any]: ...
+
+    def finish(self, timeout: float) -> int: ...
+
+    def abort(self) -> None: ...
+
+
+class _SubprocessCodexAppServer:
+    """Bounded JSON-lines adapter around exactly one host Codex app-server."""
+
+    def __init__(
+        self, argv: tuple[str, ...], environment: Mapping[str, str]
+    ) -> None:
+        self._process = subprocess.Popen(
+            argv,
+            env=dict(environment),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        if self._process.stdin is None or self._process.stdout is None:
+            raise OSError("host Codex app-server pipes were not created")
+        self._stdin = self._process.stdin
+        self._stdout = self._process.stdout
+        self._buffer = bytearray()
+        self._received = 0
+        self._selector = selectors.DefaultSelector()
+        self._selector.register(self._stdout, selectors.EVENT_READ)
+
+    def send(self, message: Mapping[str, Any]) -> None:
+        payload = (
+            json.dumps(message, separators=(",", ":"), ensure_ascii=True)
+            + "\n"
+        ).encode("ascii")
+        self._stdin.write(payload)
+        self._stdin.flush()
+
+    def receive(self, timeout: float) -> dict[str, Any]:
+        deadline = time.monotonic() + timeout
+        while True:
+            newline = self._buffer.find(b"\n")
+            if newline >= 0:
+                encoded = bytes(self._buffer[:newline])
+                del self._buffer[: newline + 1]
+                try:
+                    message = json.loads(encoded.decode("utf-8"))
+                except (UnicodeError, json.JSONDecodeError) as error:
+                    raise ValueError("invalid app-server JSON") from error
+                if not isinstance(message, dict):
+                    raise ValueError("app-server message is not an object")
+                return message
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(
+                    ("codex", "app-server", "--listen", "stdio://"),
+                    timeout,
+                )
+            if not self._selector.select(remaining):
+                raise subprocess.TimeoutExpired(
+                    ("codex", "app-server", "--listen", "stdio://"),
+                    timeout,
+                )
+            allowance = CODEX_APP_SERVER_OUTPUT_LIMIT - self._received
+            chunk = os.read(self._stdout.fileno(), min(4096, allowance + 1))
+            if not chunk:
+                raise ValueError("host Codex app-server closed its output")
+            self._received += len(chunk)
+            if self._received > CODEX_APP_SERVER_OUTPUT_LIMIT:
+                raise ValueError("host Codex app-server output exceeded its limit")
+            self._buffer.extend(chunk)
+
+    def finish(self, timeout: float) -> int:
+        self._stdin.close()
+        try:
+            return self._process.wait(timeout=timeout)
+        finally:
+            self._close_output()
+
+    def abort(self) -> None:
+        try:
+            self._stdin.close()
+        except OSError:
+            pass
+        if self._process.poll() is not None:
+            self._close_output()
+            return
+        try:
+            self._process.terminate()
+            self._process.wait(timeout=1.0)
+        except (OSError, subprocess.TimeoutExpired):
+            try:
+                self._process.kill()
+                self._process.wait(timeout=1.0)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        finally:
+            self._close_output()
+
+    def _close_output(self) -> None:
+        self._selector.close()
+        self._stdout.close()
+
+
+def _start_codex_app_server(
+    argv: tuple[str, ...], environment: Mapping[str, str]
+) -> CodexAppServerProcess:
+    return _SubprocessCodexAppServer(argv, environment)
+
+
+def _remaining(deadline: float, monotonic: Callable[[], float]) -> float:
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise subprocess.TimeoutExpired(
+            ("codex", "app-server", "--listen", "stdio://"),
+            CODEX_APP_SERVER_TIMEOUT_SECONDS,
+        )
+    return remaining
+
+
+def _response(
+    process: CodexAppServerProcess,
+    identifier: int,
+    *,
+    deadline: float,
+    monotonic: Callable[[], float],
+) -> dict[str, Any]:
+    while True:
+        message = process.receive(_remaining(deadline, monotonic))
+        if "id" not in message:
+            continue
+        actual = message.get("id")
+        if (
+            isinstance(actual, bool)
+            or not isinstance(actual, int)
+            or actual != identifier
+        ):
+            raise ValueError("host Codex app-server returned an unexpected response")
+        if "error" in message or "result" not in message:
+            raise CodexCredentialFailure(
+                "host Codex could not refresh ChatGPT authentication"
+            )
+        return message
+
+
+def _refresh_with_codex_app_server(
+    environment: Mapping[str, str],
+    *,
+    start: Callable[
+        [tuple[str, ...], Mapping[str, str]], CodexAppServerProcess
+    ] = _start_codex_app_server,
+    monotonic: Callable[[], float] = time.monotonic,
+) -> None:
     """Delegate one forced provider refresh to the official host Codex process."""
 
-    messages = (
-        {
-            "method": "initialize",
-            "id": 0,
-            "params": {
-                "clientInfo": {
-                    "name": "libresbx",
-                    "title": "LibreSBX",
-                    "version": "0",
-                }
-            },
-        },
-        {"method": "initialized"},
-        {
-            "method": "account/read",
-            "id": 1,
-            "params": {"refreshToken": True},
-        },
-    )
-    payload = "".join(
-        json.dumps(message, separators=(",", ":"), ensure_ascii=True) + "\n"
-        for message in messages
-    )
+    argv = ("codex", "app-server", "--listen", "stdio://")
+    process: CodexAppServerProcess | None = None
+    finished = False
+    deadline = monotonic() + CODEX_APP_SERVER_TIMEOUT_SECONDS
     try:
-        completed = subprocess.run(
-            ("codex", "app-server", "--listen", "stdio://"),
-            env=dict(environment),
-            input=payload,
-            stdin=None,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=CODEX_APP_SERVER_TIMEOUT_SECONDS,
+        process = start(argv, environment)
+        process.send(
+            {
+                "method": "initialize",
+                "id": 0,
+                "params": {
+                    "clientInfo": {
+                        "name": "libresbx",
+                        "title": "LibreSBX",
+                        "version": "0",
+                    }
+                },
+            }
         )
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        raise CodexCredentialFailure(
-            "host Codex could not refresh ChatGPT authentication"
-        ) from error
-
-    stdout = completed.stdout or ""
-    stderr = completed.stderr or ""
-    if (
-        completed.returncode != 0
-        or len(stdout.encode("utf-8", "replace")) > CODEX_APP_SERVER_OUTPUT_LIMIT
-        or len(stderr.encode("utf-8", "replace")) > CODEX_APP_SERVER_OUTPUT_LIMIT
-    ):
-        raise CodexCredentialFailure(
-            "host Codex could not refresh ChatGPT authentication"
+        _response(process, 0, deadline=deadline, monotonic=monotonic)
+        process.send({"method": "initialized"})
+        process.send(
+            {
+                "method": "account/read",
+                "id": 1,
+                "params": {"refreshToken": True},
+            }
         )
-
-    responses: dict[int, dict[str, Any]] = {}
-    try:
-        for line in stdout.splitlines():
-            message = json.loads(line)
-            if not isinstance(message, dict):
-                raise ValueError("app-server message is not an object")
-            identifier = message.get("id")
-            if (
-                isinstance(identifier, int)
-                and not isinstance(identifier, bool)
-                and identifier in {0, 1}
-            ):
-                responses[identifier] = message
+        account_read = _response(
+            process, 1, deadline=deadline, monotonic=monotonic
+        )
+        returncode = process.finish(_remaining(deadline, monotonic))
+        finished = True
+        if returncode != 0:
+            raise CodexCredentialFailure(
+                "host Codex could not refresh ChatGPT authentication"
+            )
     except (ValueError, json.JSONDecodeError) as error:
         raise CodexCredentialFailure(
             "host Codex returned an invalid authentication response"
         ) from error
-
-    initialized = responses.get(0)
-    account_read = responses.get(1)
-    if (
-        initialized is None
-        or "error" in initialized
-        or account_read is None
-        or "error" in account_read
-    ):
+    except CodexCredentialFailure:
+        raise
+    except (OSError, subprocess.SubprocessError) as error:
         raise CodexCredentialFailure(
             "host Codex could not refresh ChatGPT authentication"
-        )
+        ) from error
+    finally:
+        if process is not None and not finished:
+            try:
+                process.abort()
+            except Exception:
+                pass
+
     result = account_read.get("result")
     account = result.get("account") if isinstance(result, dict) else None
     if not isinstance(account, dict) or account.get("type") != "chatgpt":
@@ -128,7 +261,10 @@ def _refresh_with_codex_app_server(environment: Mapping[str, str]) -> None:
 class CodexCredentialDependencies:
     """Injected clock, process, wait, and lock-poll seams for one invocation."""
 
-    refresh: Callable[[Mapping[str, str]], None] = _refresh_with_codex_app_server
+    refresh: Callable[[Mapping[str, str]], None] | None = None
+    app_server: Callable[
+        [tuple[str, ...], Mapping[str, str]], CodexAppServerProcess
+    ] = _start_codex_app_server
     wall_clock: Callable[[], float] = time.time
     monotonic: Callable[[], float] = time.monotonic
     sleep: Callable[[float], None] = time.sleep
@@ -193,7 +329,14 @@ class CodexOAuthSupervisor:
             if not self.needs_refresh(before):
                 return CodexOAuthReconciliation(before, False, False)
             try:
-                self._dependencies.refresh(self._environment)
+                if self._dependencies.refresh is None:
+                    _refresh_with_codex_app_server(
+                        self._environment,
+                        start=self._dependencies.app_server,
+                        monotonic=self._dependencies.monotonic,
+                    )
+                else:
+                    self._dependencies.refresh(self._environment)
             except CodexCredentialFailure:
                 raise
             except Exception as error:
