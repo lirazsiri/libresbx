@@ -401,6 +401,41 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
+### Group 4 execution evidence — 2026-07-26
+
+- **Group/task:** Documentation and release gates
+  (`t_ms0prfawf8d79682`), claimed by `group4-docs-release`.
+- **Documentation:** README now states that built-in Codex never mounts real
+  host auth, host app-server refresh is invocation-preflight-only, exact
+  canonical `msb 0.6.6` is required, and `msb modify --secret` changes future
+  connection snapshots without stopping existing sandbox work. It separates
+  API-key authority `api.openai.com` from OAuth authority `chatgpt.com` and
+  explicitly defers allowed-authority header/path/reflection containment and
+  complete active-guest non-exportability.
+- **Release:** `pyproject.toml` is `0.11.0`; the man-page release header,
+  wheel metadata, installed distribution metadata, and both installed console
+  entry points agree.
+- **Focused validation:** `PYTHONPATH="$PWD/src" pytest -q
+  tests/test_docs.py tests/test_packaging.py` — `22 passed in 4.67s`.
+- **Complete validation:** `PYTHONPATH="$PWD/src" pytest -q -rs` —
+  `901 passed, 11 skipped in 32.25s`. The skips are the intended opt-in real
+  MSB synthetic credential smoke (1), real Git isolation proofs (6), real
+  host-agent proofs (2), real template proof (1), and real tooling proof (1).
+- **Package artifact:** the offline packaging gate built, installed, and
+  inspected `libresbx-0.11.0-py3-none-any.whl` (92,027 bytes, SHA-256
+  `6d7543b23e48684dfac0a16870c1e8b1ab5fbede2cf10147922c3a3a1de88e09`)
+  in pytest's temporary wheelhouse. `python -m build` was unavailable
+  (`No module named build`), so it produced no `dist/` artifacts and no new
+  tooling was installed.
+- **Disproved assumptions:** the first complete run exposed missing
+  architecture registrations and a stale non-JSON OAuth fixture from earlier
+  groups, plus the need for an absolute `PYTHONPATH` in cwd-changing
+  subprocess tests. Separate owners corrected those gates in `698ef2c` and
+  `1bd0e3d`; the complete suite then passed.
+- **Safety:** normal gated tests, synthetic fixtures, and fake subprocesses
+  only; no live OpenAI/Codex credential was read, refreshed, mutated, or sent,
+  and no OpenAI call ran.
+
 ### Group 3 execution evidence — 2026-07-26
 
 - **Pinned upstream:** Microsandbox revision

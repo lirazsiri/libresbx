@@ -529,6 +529,43 @@ def test_public_docs_explain_the_isolated_git_user_contract():
         assert "sandbox identity" in document
 
 
+def test_readme_documents_the_bounded_codex_credential_contract():
+    readme = (Path(__file__).parents[1] / "README.md").read_text()
+    prose = " ".join(readme.split())
+
+    for phrase in (
+        "Built-in Codex never mounts or copies the host's real `auth.json`",
+        "Sign in with Codex on the host before starting an OAuth-backed Codex "
+        "sandbox, for example with `codex login`",
+        "`OPENAI_API_KEY` is registered with Microsandbox only for "
+        "`api.openai.com`",
+        "registers only the current access token for `chatgpt.com`",
+        "During that invocation preflight only",
+        "`codex app-server` to refresh when the access token needs it",
+        "There is no background refresh monitor",
+        "write exactly `msb 0.6.6` followed by one newline to stdout and "
+        "nothing to stderr",
+        "`msb modify --secret` live-swaps the mapping used by future "
+        "connections",
+        "connection already open at the time of the update keeps its prior "
+        "snapshot",
+        "start a new LibreSBX Codex invocation and retry",
+        "authority and verified-TLS binding prevents Microsandbox from "
+        "directly substituting a real credential onto a connection to an "
+        "attacker-controlled hostname or raw IP",
+        "destination isolation, not complete credential non-exportability",
+        "reflect a token through an allowed OpenAI authority and later "
+        "exfiltrate",
+        "authorization-header and path enforcement, is explicitly deferred",
+    ):
+        assert phrase in prose, phrase
+
+    assert (
+        "Codex and Claude use separate persistent sandboxes. When an API key"
+        not in prose
+    )
+
+
 def test_template_option_and_directive_do_not_drift_between_public_surfaces():
     root = Path(__file__).parents[1]
     readme = (root / "README.md").read_text()

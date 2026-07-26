@@ -648,11 +648,13 @@ In Microsandbox mode, `--ro-bind` and template `COPY` create private copies.
 Changes to those copies do not reach the source, but the copies persist in the
 sandbox.
 
-Codex and Claude use separate persistent sandboxes. When an API key is not
-provided, LibreSBX may mount the agent's existing login file so subscription
-authentication continues to work. Code inside that agent sandbox can read and
-modify the mounted credential, and those changes affect the host credential.
-Revoke it after a suspected compromise.
+Codex and Claude use separate persistent sandboxes. Built-in Codex never mounts
+or copies the host's real `auth.json`. Sign in with Codex on the host before
+starting an OAuth-backed Codex sandbox, for example with `codex login`; guest
+login and refresh are not supported. Claude has a separate credential contract
+and may mount its existing login state when an API key is not provided. Code
+inside that Claude sandbox can read and modify the mounted credential. Revoke
+it after a suspected compromise.
 
 Only when creating a fresh sandbox through the built-in `sbx claude` shortcut
 with subscription authentication, LibreSBX separately reads the trusted host
@@ -671,6 +673,44 @@ from the guest-readable and guest-writable OAuth credential projection above.
 Guest changes to the metadata copy do not affect the host file. API-key
 authentication, Codex, custom templates, and arbitrary commands launched with
 `--template claude` never receive this metadata snapshot.
+
+Built-in Codex supports two host-owned authorities. An `OPENAI_API_KEY` is
+registered with Microsandbox only for `api.openai.com`. With ChatGPT OAuth,
+host Codex remains the canonical authentication store, and LibreSBX registers
+only the current access token for `chatgpt.com`; refresh and ID tokens do not
+enter Microsandbox. The guest receives a non-secret auth facade containing a
+placeholder access token, an empty refresh token, and the account metadata
+Codex needs locally.
+
+Before each new LibreSBX Codex invocation, LibreSBX rereads host Codex
+authentication. During that invocation preflight only, it asks host
+`codex app-server` to refresh when the access token needs it, then applies the
+current API key or OAuth access token mapping with `msb modify --secret` before
+starting or executing Codex. There is no background refresh monitor.
+
+Microsandbox 0.6.6 is the exact supported credential boundary for built-in
+Codex. The real `msb --version` command must write exactly `msb 0.6.6` followed
+by one newline to stdout and nothing to stderr. Other LibreSBX workloads retain
+their ordinary Microsandbox version contract.
+
+`msb modify --secret` live-swaps the mapping used by future connections without
+stopping the sandbox or its processes. A connection already open at the time
+of the update keeps its prior snapshot. If that connection outlives the old
+token and a request fails, start a new LibreSBX Codex invocation and retry; its
+preflight applies the current mapping. LibreSBX does not interrupt existing
+Codex sessions to force a cutover.
+
+The authority and verified-TLS binding prevents Microsandbox from directly
+substituting a real credential onto a connection to an attacker-controlled
+hostname or raw IP. Such a destination receives only the placeholder or causes
+the configured block-and-terminate response. This provides destination
+isolation, not complete credential
+non-exportability from an actively compromised guest. Microsandbox 0.6.6 does
+not restrict substitution at an allowed authority to a particular header,
+field, method, or path. A guest may be able to reflect a token through an
+allowed OpenAI authority and later exfiltrate the recovered value. Protection
+against that allowed-authority reflection, including stricter
+authorization-header and path enforcement, is explicitly deferred.
 
 Managed removal keeps returned Git branches but discards sandbox state. It
 cannot undo writes already made through live mounts.

@@ -13,6 +13,8 @@ from pathlib import Path
 from conftest import REPO_ROOT
 from setuptools.config.pyprojecttoml import load_file
 
+EXPECTED_VERSION = "0.12.0"
+
 
 def _run(command, **kwargs):
     return subprocess.run(command, capture_output=True, text=True, check=True, **kwargs)
@@ -38,6 +40,7 @@ def test_man_page_version_matches_project_metadata():
         manual.splitlines()[0],
     )
     assert title_match is not None
+    assert version_match.group("version") == EXPECTED_VERSION
     assert title_match.group("version") == version_match.group("version")
 
 
@@ -102,6 +105,8 @@ print((wheel_dir / name).resolve())
             name for name in archive.namelist() if name.endswith(".dist-info/METADATA")
         )
         metadata = archive.read(metadata_name).decode()
+    assert project_version == EXPECTED_VERSION
+    assert wheel_path.name.startswith(f"libresbx-{project_version}-")
     assert f"Version: {project_version}\n" in metadata
     assert "requires-dist: docker" not in metadata.casefold()
 
@@ -160,6 +165,7 @@ print((wheel_dir / name).resolve())
     fake_msb.write_text(
         "#!/bin/sh\n"
         "printf '%s\\n' \"$*\" >> \"$MSB_LOG\"\n"
+        "if [ \"$1\" = --version ]; then printf 'msb 0.6.6\\n'; exit 0; fi\n"
         "printf 'provider:%s\\n' \"$*\"\n"
     )
     fake_msb.chmod(0o700)
@@ -178,7 +184,7 @@ print((wheel_dir / name).resolve())
             cwd=smoke_cwd,
             env=smoke_env,
         )
-        assert lifecycle.stdout == "provider:--version\n"
+        assert lifecycle.stdout == "msb 0.6.6\n"
         lifecycle_outputs[entry_point] = lifecycle.stdout
         calls_after_lifecycle = provider_log.read_text().splitlines()
         assert calls_after_lifecycle == [*calls_before, "--version"]
@@ -379,3 +385,15 @@ print((wheel_dir / name).resolve())
     )
     assert str(environment.resolve()) in imported.stdout.strip()
     assert str(REPO_ROOT.resolve()) not in imported.stdout.strip()
+
+    installed_version = _run(
+        [
+            str(python),
+            "-I",
+            "-c",
+            "from importlib.metadata import version; print(version('libresbx'))",
+        ],
+        cwd=smoke_cwd,
+        env=smoke_env,
+    )
+    assert installed_version.stdout == f"{EXPECTED_VERSION}\n"
