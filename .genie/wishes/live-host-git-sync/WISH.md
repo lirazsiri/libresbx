@@ -94,7 +94,9 @@ separate brainstorm.
   stopped runtime restoration/restoration failure, partial failure and retry,
   selector validation, cleanup behavior, serialization, and output safety.
 - Update README and man-page source documentation, and bump the pre-1.0 package
-  version from `0.8.3` to `0.9.0` for the user-visible feature.
+  version one minor release for the user-visible feature. The topic originally
+  moved `0.8.3` to `0.9.0`; after current `main` advanced to `0.10.0`, the
+  rebased release version is `0.11.0`.
 
 ### OUT
 
@@ -209,7 +211,7 @@ failure. Any direction failure or failed restoration returns nonzero.
 - [ ] Help, README, and man-page source describe `sbx sync SELECTOR` and the
   outbound-then-inbound order, non-atomic partial-success/retry contract,
   reserved guest `host/*` namespace, manual merge workflow on both sides, and
-  stopped-state uncertainty; package metadata reports `0.9.0`.
+  stopped-state uncertainty; package metadata reports `0.11.0`.
 
 ## Execution Strategy
 
@@ -332,7 +334,7 @@ gates passing.
 
 **Deliverables:**
 1. README and man-page source workflow documentation.
-2. `pyproject.toml` version `0.9.0` and synchronized generated package metadata
+2. `pyproject.toml` version `0.11.0` and synchronized generated package metadata
    if this repository tracks it.
 3. Full deterministic test and packaging checks.
 
@@ -341,7 +343,7 @@ gates passing.
   imports inbound, explains non-atomic partial success and safe retry, reserves
   guest `host/*`, states no merge/checkout occurs, and documents bounded
   stopped-state uncertainty.
-- [x] All package version claims agree on `0.9.0`.
+- [x] All package version claims agree on `0.11.0`.
 - [x] The repository's full non-opt-in test suite passes.
 
 **Validation:**
@@ -684,6 +686,19 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   **892** tests with **10** expected opt-in skips in 59.95 seconds.
   `git diff --check`, Python compilation, and manual rendering also passed.
 - **Conclusion:** Group 3 is integrated and green.
+
+### Current-main rebase validation — 2026-07-26
+
+- **Rebased onto:** `51594c9e9058184f7fb81c4db9f35af2757376d3`
+- **Candidate tip:** `735ccbcb161e8f218d7d10c4fc23da96a7ea7c6d`
+- **Integration:** Conflict resolution preserves current main's workload
+  admission, inventory, and removal locks together with canonical sync lock
+  ordering, same-generation validation, dirty-baseline publication, and
+  partial-failure reporting. Because main already reports `0.10.0`, the
+  feature's pre-1.0 minor release is now `0.11.0`.
+- **Validation:** The affected combined suite passed **710** tests. The full
+  subreaper suite passed **1001** tests with **10** expected opt-in skips;
+  `git diff --check` passed and the worktree was clean.
 
 ---
 
