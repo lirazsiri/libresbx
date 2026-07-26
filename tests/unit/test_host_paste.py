@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import fcntl
 import json
 import os
@@ -437,6 +438,62 @@ def test_input_pty_models_host_eof_as_terminal_hangup(
     finally:
         driver.join()
         os.close(host_master)
+        os.close(host_slave)
+
+
+def test_input_pty_handles_actual_host_terminal_hangup_in_child_raw_mode(
+    tmp_path, monkeypatch
+):
+    host_master, host_slave = os.openpty()
+    host_master_open = True
+    ready = tmp_path / "actual-hangup.ready"
+    opened: list[int] = []
+    real_openpty = host_paste_module.os.openpty
+
+    def openpty() -> tuple[int, int]:
+        descriptors = real_openpty()
+        opened.extend(descriptors)
+        return descriptors
+
+    def hang_up_host() -> None:
+        nonlocal host_master_open
+        deadline = time.monotonic() + 3
+        while not ready.exists():
+            if time.monotonic() >= deadline:
+                return
+            time.sleep(0.01)
+        os.close(host_master)
+        host_master_open = False
+
+    monkeypatch.setattr(host_paste_module.os, "openpty", openpty)
+    child = (
+        "import os, pathlib, tty; tty.setraw(0); "
+        f"pathlib.Path({str(ready)!r}).write_text('ready'); os.read(0, 1)"
+    )
+    driver = threading.Thread(target=hang_up_host)
+    driver.start()
+    try:
+        assert (
+            run_input_pty(
+                (sys.executable, "-c", child),
+                environment=dict(os.environ),
+                paste=lambda: HostPasteResult((), True),
+                input_fd=host_slave,
+            )
+            == -signal.SIGHUP
+        )
+        driver.join()
+        assert ready.exists()
+        with pytest.raises(termios.error) as hung_up:
+            termios.tcgetattr(host_slave)
+        assert hung_up.value.args[0] == errno.EIO
+        for descriptor in opened:
+            with pytest.raises(OSError):
+                os.fstat(descriptor)
+    finally:
+        driver.join()
+        if host_master_open:
+            os.close(host_master)
         os.close(host_slave)
 
 

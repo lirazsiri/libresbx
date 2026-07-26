@@ -58,6 +58,15 @@ NORMALIZATION_API_ALIASES = {
     "pathlib.Path().expanduser": "pathlib.Path().expanduser",
     "pathlib.Path().resolve": "pathlib.Path().resolve",
 }
+
+
+def test_real_host_paste_harness_uses_compatible_owned_cleanup():
+    source = (
+        Path(__file__).with_name("test_real_microsandbox_host_paste.py").read_text()
+    )
+
+    assert ".add_note(" not in source
+    assert "os.kill(os.getpid(), signal.SIGTERM)" not in source
 NORMALIZATION_OWNERS = frozenset(
     {
         ("config", "ConfigStore.document_identity", "os.path.expanduser"),
