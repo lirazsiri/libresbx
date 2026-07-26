@@ -51,27 +51,33 @@ def test_bare_relative_agent_arguments_never_become_workspaces(token):
     assert classify(["run", "codex", token]) == ManagedRequest(("run", "codex", token))
 
 
-@pytest.mark.parametrize("token", [".", "..", "./project", "../project", "/project"])
-def test_workspace_candidates_are_lexical(token):
-    assert classify(["run", "claude", token, "--", "arg"]) == ManagedRequest(
-        ("run", "claude", "arg"), token
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+@pytest.mark.parametrize("separator", [[], ["--"]])
+def test_run_forwards_all_postfix_arguments_without_selecting_a_workspace(
+    agent, separator
+):
+    arguments = (".", "..", "./project", "../project", "/project", "prompt")
+
+    assert classify(["run", agent, *separator, *arguments]) == ManagedRequest(
+        ("run", agent, *arguments),
+        workspace=None,
     )
 
 
-def test_workspace_is_resolved_against_outer_cwd(tmp_path):
+def test_prefix_directory_is_resolved_against_outer_cwd(tmp_path):
     project = tmp_path / "project"
     project.mkdir()
-    request = classify(["run", "codex", "./project"])
+    request = ManagedRequest(("codex",), "./project")
 
     assert resolve_workspace(request, outer_cwd=str(tmp_path)).workspace == str(project)
 
 
 @pytest.mark.parametrize("path_kind", ["missing", "file"])
-def test_workspace_must_be_an_existing_directory(tmp_path, path_kind):
+def test_prefix_directory_must_exist(tmp_path, path_kind):
     candidate = tmp_path / path_kind
     if path_kind == "file":
         candidate.write_text("not a directory")
-    request = classify(["run", "codex", f"./{path_kind}"])
+    request = ManagedRequest(("codex",), f"./{path_kind}")
     with pytest.raises(CompatibilityError, match="existing directory"):
         resolve_workspace(request, outer_cwd=str(tmp_path))
 
@@ -96,8 +102,6 @@ def test_optional_workspace_resolution_distinguishes_commands_from_directories(
 @pytest.mark.parametrize(
     "argv",
     [
-        ["run", "codex", "./a", "./b"],
-        ["run", "codex", "arg", "./workspace"],
         ["run", "--detach", "codex"],
         ["run", "--cpus=2", "codex"],
         ["run", "--memory=4G", "codex"],
@@ -421,7 +425,7 @@ def test_known_docker_commands_are_actionably_unsupported(command):
             ["run", "--detach", "codex"],
             "Docker run option or operand '--detach' is outside LibreSBX's "
             "translation-only boundary; supported syntax: sbx [OPTIONS] run "
-            "AGENT [DIRECTORY] [-- ARG...] or sbx [OPTIONS] run -- COMMAND "
+            "AGENT [ARG...] or sbx [OPTIONS] run -- COMMAND "
             "[ARG...]. This form is deferred; use the Microsandbox CLI directly "
             "if it provides the needed primitive.",
         ),

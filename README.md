@@ -57,12 +57,11 @@ command-line options still take precedence.
 Managed invocations have the form:
 
 ```text
-sbx [DIRECTORY] [TEMPLATE|EXECUTABLE] [ARG...]
+sbx [DIRECTORY] [COMMAND [ARG...]]
 ```
 
 `DIRECTORY` is the host directory to run in. Otherwise, LibreSBX uses the
-current directory. The remaining arguments name a template or executable and
-its arguments.
+current directory. The remaining arguments are the command and its arguments.
 
 If only `DIRECTORY` is provided, its associated template entrypoint is used
 when configured. Otherwise LibreSBX opens `$SHELL` when the guest provides it,
@@ -537,7 +536,7 @@ requiring Docker:
 Examples:
 
 ```bash
-sbx run codex ./project -- --model gpt-5
+sbx ./project codex --model gpt-5
 sbx run -- python3 -m pytest -q
 sbx ls --json
 sbx ls /                       # List sandboxes from every directory
@@ -577,8 +576,8 @@ The default list is a `NAME IMAGE STATUS CREATED` table like `msb list`.
 | `Stopped` | The VM is stopped. |
 
 A number after `Running` is the known active workload count. No number means
-the count is unavailable, not necessarily zero. Counts are not added to
-stopped or other provider statuses. A trailing `*` means LibreSBX found
+the count is unavailable, not necessarily zero. Counts are shown only for
+`Running`. A trailing `*` means LibreSBX found
 uncommitted Git changes in the isolated workspace. No `*` does not guarantee a
 clean workspace because LibreSBX may be unable to check it. In particular,
 listing never starts a stopped sandbox just to inspect it. Other Microsandbox
@@ -606,9 +605,10 @@ Removal preserves commits returned to the host, but not uncommitted guest
 changes. Forced removal discards those changes. Running `msb stop` or `msb rm`
 manually bypasses LibreSBX coordination and loses its final-sync guarantee.
 
-For `run`, write a relative workspace as `./project`, not `project`. Arguments
-after `--` are passed unchanged. Run `sbx help COMMAND` for each command's
-supported options.
+Put a project directory before the command, as in `sbx ./project /bin/bash`.
+With explicit `run AGENT`, arguments follow `AGENT` directly. An optional `--`
+is accepted and removed before the remaining arguments are forwarded
+unchanged. Run `sbx help COMMAND` for each command's supported options.
 
 This is not full Docker compatibility. Features that require Docker-specific
 state or services are not emulated.

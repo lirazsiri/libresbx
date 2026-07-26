@@ -49,8 +49,10 @@ def test_command_syntax_uses_canonical_names_without_alias_duplication():
         assert "PROJECT_DIR" not in document
     assert "\nlibresbx [OPTIONS]" not in manual
     assert "\nsbx doctor\n" not in manual
-    assert "run AGENT [DIRECTORY]" in manual
-    assert "DIRECTORY is the host directory to run in" in run_help
+    assert "run AGENT [ARG...]" in manual
+    assert "run AGENT [DIRECTORY]" not in manual
+    assert "DIRECTORY COMMAND [ARG...]" in run_help
+    assert "DIRECTORY AGENT" not in run_help
     assert "sbx cp SOURCE DESTINATION" in manual
     assert "sbx help COMMAND" in manual
 
@@ -283,8 +285,9 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
     assert "Run an agent or command in a sandbox" in run_help
     assert "put these before 'run'" in run_help
     assert "Add --save to save explicitly supplied options" in run_help
-    assert "Use ./project instead of project" in run_help
-    assert "Arguments after -- are passed unchanged" in run_help
+    assert "omit explicit run" in run_help
+    assert "optional -- after AGENT is accepted and removed" in run_help
+    assert "arguments are forwarded unchanged" in run_help
     assert "-m, --memory SIZE" in run_help
     assert "--json Print enriched JSON" in ls_help
     assert "-q, --quiet Print sanitized names only" in ls_help
@@ -304,8 +307,9 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
     assert "This command is read-only" in diagnose_help
 
     for phrase in (
-        "sbx run codex ./project -- --model gpt-5",
-        "Arguments after `--` are passed unchanged",
+        "sbx ./project codex --model gpt-5",
+        "With explicit `run AGENT`",
+        "optional `--` is accepted and removed",
         "sbx exec -it",
         "sbx rm --force",
         "uncommitted Git changes",
@@ -318,10 +322,9 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
     for phrase in (
         "appears after",
         "must come before the agent name",
-        "Arguments after",
-        "Use",
-        "instead of a bare",
-        "selected directory determines the project configuration",
+        "LibreSBX removes it and forwards",
+        "put the directory before the command",
+        "directory also determines the project configuration",
         "bare environment name copied from the host",
         "short flags may be combined",
         "refuses multiple matches or uncommitted Git changes",
@@ -390,7 +393,7 @@ def test_inventory_help_and_docs_publish_the_operational_status_contract():
             "Running 1",
             "Running 1*",
             "known active workload count",
-            "Counts are not added to stopped",
+            "Counts are shown only for",
             "No number means the count is unavailable",
             "does not guarantee a clean workspace",
             "never starts a stopped sandbox",
@@ -613,9 +616,9 @@ def test_public_docs_explain_implicit_run_and_configuration_specific_reuse():
 
     for document in (readme, manual):
         assert "sbx codex" in document
-        assert "sbx run codex" in document
         assert "sbx claude" in document
-        assert "sbx run claude" in document
+    assert "sbx codex                 = sbx run codex" in manual
+    assert "sbx python3 script.py     = sbx run -- python3 script.py" in manual
     assert "sbx codex" in help_text
     assert "the run command is implicit" in help_text
 

@@ -139,7 +139,7 @@ print((wheel_dir / name).resolve())
         assert "Invocation-only options" in result.stdout
         assert "Other actions" in result.stdout
         assert "--template SELECTOR" in result.stdout
-        assert "run       Run a managed profile or command" in result.stdout
+        assert "run       Run a template or command" in result.stdout
         assert "Microsandbox" in result.stdout
         assert "the run command is implicit" in result.stdout
         assert "See 'man sbx' for command details" in result.stdout

@@ -116,7 +116,7 @@ CompatibilityRequest = ManagedRequest | ProviderRequest | HelpRequest
 
 TOP_LEVEL_HELP = """\
 Commands:
-  run       Run a managed profile or command
+  run       Run a template or command
   ls        List sandboxes
   exec      Run a command in a sandbox
   stop      Stop one or more sandboxes
@@ -131,14 +131,15 @@ See 'man sbx' for command details.
 """
 
 _COMMAND_HELP = {
-    "run": """Usage: sbx [OPTIONS] run AGENT [DIRECTORY] [-- ARG...]
+    "run": """Usage: sbx [OPTIONS] run AGENT [ARG...]
        sbx [OPTIONS] run -- COMMAND [ARG...]
 
 Run an agent or command in a sandbox.
 AGENT is claude or codex.
-DIRECTORY is the host directory to run in and must already exist. Write a
-relative directory as ., .., ./path, or ../path; absolute paths also work.
-Use ./project instead of project. Arguments after -- are passed unchanged.
+To run any command in another directory, omit explicit run:
+sbx [OPTIONS] DIRECTORY COMMAND [ARG...].
+An optional -- after AGENT is accepted and removed before the remaining
+arguments are forwarded unchanged.
 
 Options that can be saved (put these before 'run'):
   --no-net                   Block network access
@@ -336,7 +337,7 @@ def resolve_workspace(
         if optional:
             return ManagedRequest(request.argv)
         raise CompatibilityError(
-            f"run directory must resolve to an existing directory: {request.workspace}"
+            f"directory must resolve to an existing directory: {request.workspace}"
         )
     return ManagedRequest(request.argv, resolved)
 
@@ -390,7 +391,7 @@ def _parse_run(arguments: tuple[str, ...]) -> ManagedRequest:
         raise _unsupported_option(
             "run",
             operands[0],
-            "sbx [OPTIONS] run AGENT [DIRECTORY] [-- ARG...] or "
+            "sbx [OPTIONS] run AGENT [ARG...] or "
             "sbx [OPTIONS] run -- COMMAND [ARG...]",
         )
     if operands[0] == "--":
@@ -409,26 +410,10 @@ def _parse_run(arguments: tuple[str, ...]) -> ManagedRequest:
     separator = tail.index("--") if "--" in tail else None
     before = tail if separator is None else tail[:separator]
     after = [] if separator is None else tail[separator + 1 :]
-    candidates = [token for token in before if _is_workspace_candidate(token)]
-    if len(candidates) > 1:
-        raise CompatibilityError("run accepts at most one directory")
-    workspace = candidates[0] if candidates else None
-    if workspace is not None:
-        position = before.index(workspace)
-        if position != 0 or len(before) != 1:
-            raise CompatibilityError(
-                "run directory must immediately follow the agent and precede --"
-            )
-        agent_args = after
-    else:
-        agent_args = before + after if separator is not None else before
+    agent_args = before + after if separator is not None else before
     return ManagedRequest(
-        (*normalized_globals, "run", profile, *agent_args), workspace=workspace
+        (*normalized_globals, "run", profile, *agent_args)
     )
-
-
-def _is_workspace_candidate(token: str) -> bool:
-    return token in {".", ".."} or os.path.isabs(token) or token.startswith(("./", "../"))
 
 
 def _parse_ls(operands: tuple[str, ...]) -> ProviderRequest:

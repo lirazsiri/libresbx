@@ -85,35 +85,23 @@ Show local help for a command without starting a sandbox.
 These lifecycle commands form a practical Docker Sandbox-style subset, not
 full Docker compatibility. Docker is not required.
 .SH COMMAND MODEL
-If the first word is not a command or alias,
+Unless an invocation begins with one of the commands listed above,
 .B run
 is implicit. For example:
 .PP
 .nf
 sbx python3 script.py     = sbx run -- python3 script.py
 sbx codex                 = sbx run codex
-sbx claude                = sbx run claude
-sbx path/to/project codex = run Codex in the provided project directory
-sbx path/to/project python app.py
-                          = run python app.py in the provided project directory
-sbx path/to/project       = open a shell in the provided project directory
+sbx ./project /bin/bash   = run /bin/bash in ./project
 .fi
 .PP
-The general form is:
+An existing directory as the first argument selects the host directory to run
+in. Otherwise LibreSBX uses the current directory. The directory also
+determines the project configuration and sandbox reuse. The remaining arguments
+are the command and its arguments.
 .PP
-.nf
-sbx [DIRECTORY] [TEMPLATE|EXECUTABLE] [ARG...]
-.fi
-.PP
-.I DIRECTORY
-is the host directory to run in. Otherwise LibreSBX uses the current directory.
-The remaining arguments name a template or executable.
-.PP
-If only
-.I DIRECTORY
-is provided, its associated template entrypoint is used when configured.
-Otherwise LibreSBX
-opens
+When a directory is provided without a command, its configured template
+entrypoint runs. If none is configured, LibreSBX opens
 .B $SHELL
 when the guest provides it, then tries
 .B /bin/bash
@@ -128,7 +116,7 @@ are built-in template names, not additional top-level commands.
 .PP
 .nf
 sbx [OPTIONS] [DIRECTORY] [COMMAND [ARG...]]
-sbx [OPTIONS] run AGENT [DIRECTORY] [\-- ARG...]
+sbx [OPTIONS] run AGENT [ARG...]
 sbx [OPTIONS] run \-- COMMAND [ARG...]
 sbx ls [OPTIONS] [SELECTOR]
 sbx exec [OPTIONS] SELECTOR [\--] COMMAND [ARG...]
@@ -172,23 +160,17 @@ appears after
 .B run
 it must come before the agent name or
 .BR \-- .
-Arguments after
+Agent arguments follow the agent name directly. An optional
 .B \--
-are passed unchanged. With an explicit
-.BR "run AGENT" ,
-the directory must already exist. A relative directory must be
-.BR . ,
-.BR .. ,
-or begin with
-.B ./
-or
-.BR ../ .
-Absolute paths also work.
-Use
-.B ./project
-instead of a bare
-.BR project .
-The selected directory determines the project configuration and sandbox reuse.
+delimiter is accepted after the agent name; LibreSBX removes it and forwards
+the remaining arguments unchanged. To run any command in another directory,
+omit explicit
+.B run
+and put the directory before the command:
+.PP
+.nf
+sbx [OPTIONS] DIRECTORY COMMAND [ARG...]
+.fi
 .PP
 For
 .BR exec ,
@@ -274,8 +256,9 @@ The VM is stopped.
 A number after
 .B Running
 is the known active workload count. No number means the count is unavailable,
-not necessarily zero. Counts are not added to stopped or other provider
-statuses. A trailing
+not necessarily zero. Counts are shown only for
+.BR Running .
+A trailing
 .B *
 means LibreSBX found uncommitted Git changes in the isolated workspace. No
 .B *
@@ -904,7 +887,7 @@ sbx \--template dev \--dry\-run true
 sbx \--verbose dev
 
 # Docker-style lifecycle commands
-sbx run codex ./project \-- \--model gpt-5
+sbx ./project codex \--model gpt-5
 sbx ls \--json
 sbx exec \-it devbox \-- bash
 sbx stop devbox

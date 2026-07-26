@@ -64,6 +64,35 @@ def _preview_live_policy(monkeypatch):
     )
 
 
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+@pytest.mark.parametrize("separator", [[], ["--"]])
+def test_explicit_run_forwards_postfix_paths_in_the_launch_directory(
+    tmp_path, monkeypatch, agent, separator
+):
+    launch_directory = tmp_path / "launch"
+    launch_directory.mkdir()
+    (launch_directory / "project").mkdir()
+    home = tmp_path / "home"
+    captured = {}
+
+    def run_microsandbox(cwd, command, *_args):
+        captured["cwd"] = cwd
+        captured["command"] = command
+        return 0
+
+    monkeypatch.setattr("libresbx.cli._run_microsandbox", run_microsandbox)
+    monkeypatch.chdir(launch_directory)
+
+    result = main(
+        ["run", agent, *separator, "./project", "--flag", "value"],
+        environment={"HOME": str(home)},
+    )
+
+    assert result == 0
+    assert captured["cwd"] == str(launch_directory)
+    assert captured["command"][-3:] == ("./project", "--flag", "value")
+
+
 def _isolated_runtime(tmp_path, *, status="Running"):
     generation = "1" * 32
     identity = "a" * 64
@@ -2923,7 +2952,7 @@ def test_closed_diagnose_grammar_rejects_before_provider(
     assert capsys.readouterr().err
 
 
-def test_run_workspace_drives_kvm_template_projection_identity_and_session(
+def test_prefix_directory_drives_kvm_template_projection_identity_and_session(
     tmp_path, monkeypatch
 ):
     outer = tmp_path / "outer"
@@ -2959,7 +2988,7 @@ def test_run_workspace_drives_kvm_template_projection_identity_and_session(
 
     monkeypatch.chdir(outer)
     result = main(
-        ["run", "codex", "./project", "--", "prompt"],
+        ["./project", "codex", "prompt"],
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(run),
     )
