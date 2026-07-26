@@ -324,7 +324,12 @@ def test_compatibility_lifecycle_exec_starts_stopped_target(tmp_path):
 
     def run(argv, **kwargs):
         calls.append((tuple(argv), kwargs))
-        stdout = '{"status":"Stopped"}' if "inspect" in argv else ""
+        if "list" in argv:
+            stdout = '[{"name":"box"}]'
+        elif "inspect" in argv:
+            stdout = '{"status":"Stopped"}'
+        else:
+            stdout = ""
         return subprocess.CompletedProcess(argv, 0, stdout, "")
 
     result = main(
@@ -335,6 +340,7 @@ def test_compatibility_lifecycle_exec_starts_stopped_target(tmp_path):
 
     assert result == 0
     assert [call[0] for call in calls] == [
+        (str(binary), "list", "--format", "json"),
         (str(binary), "inspect", "--format", "json", "box"),
         (str(binary), "start", "--quiet", "box"),
         (
@@ -1269,7 +1275,12 @@ def test_post_exec_sync_failure_obeys_workload_exit_precedence(
     state, document, _prefix = _isolated_runtime(tmp_path)
 
     def run(argv, **kwargs):
-        stdout = json.dumps(document) if argv[1] == "inspect" else ""
+        if argv[1] == "list":
+            stdout = '[{"name":"box"}]'
+        elif argv[1] == "inspect":
+            stdout = json.dumps(document)
+        else:
+            stdout = ""
         returncode = workload_status if argv[1] == "exec" else 0
         return subprocess.CompletedProcess(argv, returncode, stdout, "")
 

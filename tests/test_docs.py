@@ -47,9 +47,8 @@ def test_name_help_distinguishes_managed_run_selection_from_exec():
     assert "Select a compatible sandbox for this managed run" in HELP_TEXT
     assert "Select a compatible sandbox for this managed run" in run_help
     assert "managed run (including the implicit top-level `run`)" in readme
-    assert "does not expand name fragments" in readme
-    assert "NAME is the full sandbox name" in exec_help
-    assert "exec does not expand name fragments" in exec_help
+    assert "existing launch directory matching exactly one sandbox" in readme
+    assert "existing launch directory matching one sandbox" in exec_help
 
 
 def test_man_page_renders_user_configuration_template_format_and_examples():

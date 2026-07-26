@@ -149,11 +149,11 @@ Options:
   --json          Print JSON
   -q, --quiet     Print names only
 """,
-    "exec": """Usage: sbx exec [OPTIONS] NAME [--] COMMAND [ARG...]
+    "exec": """Usage: sbx exec [OPTIONS] SELECTOR [--] COMMAND [ARG...]
 
 Execute a command in a sandbox. Managed isolated Git branches are synchronized
-to host remote-tracking refs after the command. NAME is the full sandbox name;
-unlike the managed-run --name selector, exec does not expand name fragments.
+to host remote-tracking refs after the command. SELECTOR is a sandbox name,
+unique name fragment, or existing launch directory matching one sandbox.
 
 Options:
   -i, --interactive       Keep input open
@@ -430,7 +430,7 @@ def _parse_exec(
     while rest:
         token = rest.pop(0)
         if token == "--":
-            raise CompatibilityError("exec requires a sandbox NAME before --")
+            raise CompatibilityError("exec requires a sandbox SELECTOR before --")
         if not token.startswith("-") or token == "-":
             target = token
             break
@@ -470,19 +470,21 @@ def _parse_exec(
                 token,
                 "sbx exec [-i|--interactive] [-t|--tty] "
                 "[-e ENV|--env ENV] [-w DIR|--workdir DIR] "
-                "[-u USER|--user USER] NAME [--] COMMAND [ARG...]",
+                "[-u USER|--user USER] SELECTOR [--] COMMAND [ARG...]",
             )
     if target is None:
-        raise CompatibilityError("exec requires a sandbox NAME")
+        raise CompatibilityError("exec requires a sandbox SELECTOR")
     if not target:
-        raise CompatibilityError("exec sandbox NAME must not be empty")
+        raise CompatibilityError("exec sandbox SELECTOR must not be empty")
     if rest and rest[0] == "--":
         rest.pop(0)
     if not rest:
         raise CompatibilityError("exec requires a COMMAND")
     mode = "--tty" if tty else "--stream" if interactive else "--no-tty"
     return ProviderRequest(
-        ("exec", mode, *translated, target, "--", *rest), inspect_target=target
+        ("exec", mode, *translated, target, "--", *rest),
+        inspect_target=target,
+        selector=target,
     )
 
 

@@ -184,6 +184,7 @@ def test_exec_transport_mode(options, mode):
     request = classify(["exec", *options, "box", "--", "echo", "hi"])
     assert request.argv == ("exec", mode, "box", "--", "echo", "hi")
     assert request.inspect_target == "box"
+    assert request.selector == "box"
 
 
 def test_exec_options_preserve_order_and_resolve_host_environment():
@@ -332,9 +333,9 @@ def test_known_docker_commands_are_actionably_unsupported(command):
             "Docker exec option or operand '--detach' is outside LibreSBX's "
             "translation-only boundary; supported syntax: sbx exec "
             "[-i|--interactive] [-t|--tty] [-e ENV|--env ENV] "
-            "[-w DIR|--workdir DIR] [-u USER|--user USER] NAME [--] COMMAND "
-            "[ARG...]. This form is deferred; use the Microsandbox CLI directly "
-            "if it provides the needed primitive.",
+            "[-w DIR|--workdir DIR] [-u USER|--user USER] SELECTOR [--] "
+            "COMMAND [ARG...]. This form is deferred; use the Microsandbox CLI "
+            "directly if it provides the needed primitive.",
         ),
         (
             ["stop", "--all"],

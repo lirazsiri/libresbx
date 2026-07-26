@@ -734,6 +734,94 @@ def test_provider_command_inspects_then_executes_with_inherited_io():
     assert outcome.exit_code == 23
 
 
+def test_provider_exec_resolves_unique_name_fragment_before_inspect_and_exec():
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        if argv[1:] == ("list", "--format", "json"):
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                '[{"name":"sbx-project-587fcb38c2ec"}]',
+                "",
+            )
+        if "inspect" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"status":"Running"}', "")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    execute_provider_command(
+        (
+            "exec",
+            "--no-tty",
+            "--env",
+            "VALUE=587",
+            "587",
+            "--",
+            "echo",
+            "587",
+        ),
+        executable="/usr/bin/msb",
+        inspect_target="587",
+        selector="587",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    assert calls == [
+        ("/usr/bin/msb", "list", "--format", "json"),
+        (
+            "/usr/bin/msb",
+            "inspect",
+            "--format",
+            "json",
+            "sbx-project-587fcb38c2ec",
+        ),
+        (
+            "/usr/bin/msb",
+            "exec",
+            "--no-tty",
+            "--env",
+            "VALUE=587",
+            "sbx-project-587fcb38c2ec",
+            "--",
+            "echo",
+            "587",
+        ),
+    ]
+
+
+def test_provider_exec_rejects_ambiguous_name_fragment_before_inspect():
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        return subprocess.CompletedProcess(
+            argv,
+            0,
+            '[{"name":"sbx-one-587a"},{"name":"sbx-two-587b"}]',
+            "",
+        )
+
+    with pytest.raises(
+        InfrastructureFailure,
+        match=(
+            "Sandbox selector '587' is ambiguous: "
+            "sbx-one-587a, sbx-two-587b"
+        ),
+    ):
+        execute_provider_command(
+            ("exec", "--no-tty", "587", "--", "true"),
+            executable="/usr/bin/msb",
+            inspect_target="587",
+            selector="587",
+            environment={},
+            dependencies=MicrosandboxDependencies(run=run),
+        )
+
+    assert calls == [("/usr/bin/msb", "list", "--format", "json")]
+
+
 def test_debug_provider_command_starts_stopped_target_before_exact_argv():
     calls = []
 

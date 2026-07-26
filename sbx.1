@@ -1,4 +1,4 @@
-.TH LIBRESBX 1 "2026-07-26" "LibreSBX 0.9.0" "User Commands"
+.TH LIBRESBX 1 "2026-07-26" "LibreSBX 0.9.1" "User Commands"
 .SH NAME
 libresbx, sbx \- run coding agents and commands in isolated sandboxes
 .SH SYNOPSIS
@@ -148,7 +148,7 @@ sbx run [\-c N|\--cpus N] [\-m SIZE|\--memory SIZE] \-- COMMAND [ARG...]
 sbx ls [\--json] [\-q|\--quiet] [SELECTOR]
 sbx exec [\-i|\--interactive] [\-t|\--tty] [\-e ENV|\--env ENV]
          [\-w DIR|\--workdir DIR] [\-u USER|\--user USER]
-         NAME [\--] COMMAND [ARG...]
+         SELECTOR [\--] COMMAND [ARG...]
 sbx stop [SELECTOR]
 sbx rm [\-f|\--force] SELECTOR
 sbx cp LOCAL NAME:/absolute/path
@@ -159,12 +159,13 @@ sbx doctor
 .fi
 .PP
 For
+.BR exec ,
 .BR ls ,
 .BR stop ,
 and
 .BR rm ,
-a selector is either a sandbox name fragment or an existing directory. A
-directory selects sandboxes launched from that directory;
+a selector may be a sandbox name fragment or an existing directory. A directory
+selects sandboxes launched from that directory;
 .B .
 means the current directory, and
 .B /
@@ -201,6 +202,9 @@ templates, mounts, identity, and execution.
 .PP
 For
 .BR exec ,
+.I SELECTOR
+must match exactly one sandbox. Ambiguous fragments are rejected with the
+matching names.
 .I ENV
 may be
 .B NAME=VALUE

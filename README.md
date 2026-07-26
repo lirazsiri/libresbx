@@ -157,7 +157,7 @@ requested, so live host access is never enabled implicitly.
 
 This option still starts the requested managed workload; it is not a general
 way to run a command inside an existing sandbox. For that, use `sbx exec` with
-the sandbox's full name. Unlike `--name`, `exec` does not expand name fragments.
+the sandbox's full name or a unique name fragment.
 
 Pass `--new` when you intentionally want another fresh sandbox, even if the
 launch directory already has one:
@@ -526,17 +526,19 @@ sbx rm --force devbox
 sbx cp ./report.txt devbox:/workspace/report.txt
 ```
 
-`sbx exec` runs an arbitrary command inside an existing sandbox. Supply the
-sandbox's full name: unlike the managed-run `--name` selector, `exec` does not
-expand name fragments.
+`sbx exec` runs an arbitrary command inside an existing sandbox. Its selector
+may be the full sandbox name, a unique name fragment, or an existing launch
+directory matching exactly one sandbox. Ambiguous selectors are rejected with
+the matching names.
 
-For `ls`, `stop`, and `rm`, a selector is either a name fragment or an existing
-directory. A directory selects sandboxes launched from that directory; `.`
-means the current directory, and `/` selects sandboxes from all directories.
-`ls` and `stop` default to `.`. Because removal is destructive, `rm` always
-requires an explicit selector and rejects multiple matches unless `--force` is
-supplied. It also rejects staged, unstaged, or untracked changes in an isolated
-Git worktree unless `--force` explicitly permits discarding them.
+For `exec`, `ls`, `stop`, and `rm`, a selector may be a sandbox name fragment or
+an existing directory. A directory selects sandboxes launched from that
+directory; `.` means the current directory, and `/` selects sandboxes from all
+directories. `exec` requires exactly one match. `ls` and `stop` default to `.`.
+Because removal is destructive, `rm` always requires an explicit selector and
+rejects multiple matches unless `--force` is supplied. It also rejects staged,
+unstaged, or untracked changes in an isolated Git worktree unless `--force`
+explicitly permits discarding them.
 
 For `run`, write a relative workspace as `./project`, not `project`. Arguments
 after `--` are passed unchanged. Run `sbx help COMMAND` for each command's

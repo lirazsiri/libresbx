@@ -971,9 +971,23 @@ def execute_provider_command(
                 f"Selector {selector!r} matches {len(names)} sandboxes; "
                 "use --force to remove all matches"
             )
+        if selector is not None and command == "exec" and len(names) > 1:
+            joined = ", ".join(names)
+            raise _failure(f"Sandbox selector {selector!r} is ambiguous: {joined}")
         if selector is not None:
             selected_names = tuple(names)
-            operation = (*debug_prefix, *operation[len(debug_prefix) :], *names)
+            if command == "exec":
+                assert inspect_target is not None
+                resolved_name = names[0]
+                operation = _replace_exec_target(
+                    operation,
+                    command_index=len(debug_prefix),
+                    expected=inspect_target,
+                    replacement=resolved_name,
+                )
+                inspect_target = resolved_name
+            else:
+                operation = (*debug_prefix, *operation[len(debug_prefix) :], *names)
     if lifecycle_hooks is not None and command in {"stop", "rm"}:
         return _execute_lifecycle_operation(
             command,
@@ -1032,6 +1046,34 @@ def execute_provider_command(
     except (OSError, ValueError) as error:
         raise _failure(f"Could not run Microsandbox: {error}") from error
     return CommandOutcome.from_returncode(completed.returncode)
+
+
+def _replace_exec_target(
+    operation: tuple[str, ...],
+    *,
+    command_index: int,
+    expected: str,
+    replacement: str,
+) -> tuple[str, ...]:
+    """Replace the parsed exec selector without disturbing command arguments."""
+
+    target_index = command_index + 2
+    while (
+        target_index < len(operation)
+        and operation[target_index] in {"--env", "--workdir", "--user"}
+    ):
+        target_index += 2
+    if (
+        target_index + 1 >= len(operation)
+        or operation[target_index] != expected
+        or operation[target_index + 1] != "--"
+    ):
+        raise ValueError("invalid translated Microsandbox exec operation")
+    return (
+        *operation[:target_index],
+        replacement,
+        *operation[target_index + 1 :],
+    )
 
 
 def _execute_lifecycle_operation(
