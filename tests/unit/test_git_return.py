@@ -512,21 +512,36 @@ def test_workload_inventory_counts_and_decrements_independent_child_leases(
             assert child.stdout.readline().strip() == "ready"
 
         deadline = time.monotonic() + 5
-        while count_active_workloads(layout, "box") != 2:
+        while (
+            count_active_workloads(
+                layout, "box", proc_namespace_complete=lambda: True
+            )
+            != 2
+        ):
             assert time.monotonic() < deadline
             time.sleep(0.01)
 
         children[0].kill()
         assert children[0].wait(timeout=5) < 0
         deadline = time.monotonic() + 5
-        while count_active_workloads(layout, "box") != 1:
+        while (
+            count_active_workloads(
+                layout, "box", proc_namespace_complete=lambda: True
+            )
+            != 1
+        ):
             assert time.monotonic() < deadline
             time.sleep(0.01)
 
         children[1].kill()
         assert children[1].wait(timeout=5) < 0
         deadline = time.monotonic() + 5
-        while count_active_workloads(layout, "box") != 0:
+        while (
+            count_active_workloads(
+                layout, "box", proc_namespace_complete=lambda: True
+            )
+            != 0
+        ):
             assert time.monotonic() < deadline
             time.sleep(0.01)
     finally:
@@ -685,8 +700,21 @@ def _write_proc_status(path, *, pid, namespace_pids):
     )
 
 
+def _write_proc_pid_namespaces(proc_root, *, self_inode, init_inode):
+    for relative, inode in (
+        ("self/ns/pid", self_inode),
+        ("1/ns/pid", init_inode),
+    ):
+        path = proc_root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.symlink_to(f"pid:[{inode}]")
+
+
 def test_proc_locks_namespace_check_proves_complete_root_view(tmp_path):
     proc_root = tmp_path / "proc"
+    _write_proc_pid_namespaces(
+        proc_root, self_inode=4026531836, init_inode=4026531836
+    )
     _write_proc_status(proc_root / "self/status", pid=42, namespace_pids=(42,))
     _write_proc_status(proc_root / "1/status", pid=1, namespace_pids=(1,))
 
@@ -695,8 +723,43 @@ def test_proc_locks_namespace_check_proves_complete_root_view(tmp_path):
     )
 
 
+def test_proc_locks_namespace_check_rejects_nested_namespace_inode(tmp_path):
+    proc_root = tmp_path / "proc"
+    _write_proc_pid_namespaces(
+        proc_root, self_inode=4026532444, init_inode=4026532444
+    )
+    _write_proc_status(proc_root / "self/status", pid=42, namespace_pids=(42,))
+    _write_proc_status(proc_root / "1/status", pid=1, namespace_pids=(1,))
+
+    assert (
+        git_return._proc_locks_namespace_is_complete(
+            str(proc_root), current_pid=42
+        )
+        is False
+    )
+
+
+def test_proc_locks_namespace_check_rejects_identity_mismatch(tmp_path):
+    proc_root = tmp_path / "proc"
+    _write_proc_pid_namespaces(
+        proc_root, self_inode=4026531836, init_inode=4026532444
+    )
+    _write_proc_status(proc_root / "self/status", pid=42, namespace_pids=(42,))
+    _write_proc_status(proc_root / "1/status", pid=1, namespace_pids=(1,))
+
+    assert (
+        git_return._proc_locks_namespace_is_complete(
+            str(proc_root), current_pid=42
+        )
+        is False
+    )
+
+
 def test_proc_locks_namespace_check_rejects_incomplete_view(tmp_path):
     proc_root = tmp_path / "proc"
+    _write_proc_pid_namespaces(
+        proc_root, self_inode=4026531836, init_inode=4026531836
+    )
     _write_proc_status(
         proc_root / "self/status", pid=42, namespace_pids=(1042, 42)
     )
@@ -715,11 +778,27 @@ def test_proc_locks_namespace_check_is_unknown_for_ambiguous_evidence(
     tmp_path, failure
 ):
     proc_root = tmp_path / "proc"
+    _write_proc_pid_namespaces(
+        proc_root, self_inode=4026531836, init_inode=4026531836
+    )
     if failure == "malformed":
         _write_proc_status(proc_root / "self/status", pid=42, namespace_pids=(42,))
         path = proc_root / "1/status"
-        path.parent.mkdir(parents=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"Pid:\t1\nNSpid:\tnot-a-pid\n")
+
+    assert (
+        git_return._proc_locks_namespace_is_complete(
+            str(proc_root), current_pid=42
+        )
+        is None
+    )
+
+
+def test_proc_locks_namespace_check_is_unknown_when_readlink_unavailable(tmp_path):
+    proc_root = tmp_path / "proc"
+    _write_proc_status(proc_root / "self/status", pid=42, namespace_pids=(42,))
+    _write_proc_status(proc_root / "1/status", pid=1, namespace_pids=(1,))
 
     assert (
         git_return._proc_locks_namespace_is_complete(

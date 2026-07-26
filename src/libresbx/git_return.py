@@ -51,6 +51,7 @@ _PROC_LOCK_RECORD = re.compile(
     rb"([0-9]+)[ \t]+(EOF|[0-9]+)\Z"
 )
 _PROC_LOCKS_BYTES = 4 * 1024 * 1024
+_PROC_PID_INIT_INO = 0xEFFFFFFC
 _INVENTORY_GUEST_OUTPUT_BYTES = 1024 * 1024
 _INVENTORY_GUEST_STDERR_BYTES = 64 * 1024
 _INVENTORY_GUEST_TIMEOUT_SECONDS = 5
@@ -477,6 +478,8 @@ def _proc_locks_namespace_is_complete(
 ) -> bool | None:
     """Prove procfs exposes the current process's root PID namespace.
 
+    Linux reserves inode ``PROC_PID_INIT_INO`` for the initial PID namespace.
+    Both procfs identities must name that exact namespace.
     Linux reports ``NSpid`` from the procfs mount's PID namespace through the
     task's active namespace. A single self value equal to ``getpid()``, plus a
     procfs PID 1 whose single namespace value is 1, establishes that both
@@ -485,6 +488,19 @@ def _proc_locks_namespace_is_complete(
     """
 
     expected_pid = os.getpid() if current_pid is None else current_pid
+    expected_namespace = f"pid:[{_PROC_PID_INIT_INO}]"
+    namespaces = []
+    for relative in ("self/ns/pid", "1/ns/pid"):
+        try:
+            namespace = os.readlink(os.path.join(proc_root, relative))
+        except (OSError, ValueError):
+            return None
+        if re.fullmatch(r"pid:\[[1-9][0-9]*\]", namespace) is None:
+            return None
+        namespaces.append(namespace)
+    if namespaces != [expected_namespace, expected_namespace]:
+        return False
+
     records = []
     for relative in ("self/status", "1/status"):
         try:
