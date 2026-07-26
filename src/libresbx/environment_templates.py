@@ -26,7 +26,12 @@ BUILTIN_TEMPLATE_IMAGES = {
     "codex": "docker/sandbox-templates:codex",
 }
 BUILTIN_TEMPLATE_ENTRYPOINTS: dict[str, tuple[str, ...]] = {
-    "claude": ("claude", "--dangerously-skip-permissions"),
+    "claude": (
+        "claude",
+        "--dangerously-skip-permissions",
+        "--settings",
+        '{"skipDangerousModePermissionPrompt":true}',
+    ),
     "codex": ("codex", "--dangerously-bypass-approvals-and-sandbox"),
 }
 _BUILTIN_TEMPLATE_MEMORIES = {

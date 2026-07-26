@@ -26,12 +26,22 @@ def test_builtin_agent_templates_update_clis_to_latest_with_verbose_output():
     claude = builtin_template("claude")
 
     assert codex is not None
+    assert codex.entrypoint == (
+        "codex",
+        "--dangerously-bypass-approvals-and-sandbox",
+    )
     assert codex.builtin_agent == "codex"
     assert codex.runs == ()
     assert codex.agent_fallback_run == TemplateRun(
         "npm install --global @openai/codex@latest", 1, verbose=True
     )
     assert claude is not None
+    assert claude.entrypoint == (
+        "claude",
+        "--dangerously-skip-permissions",
+        "--settings",
+        '{"skipDangerousModePermissionPrompt":true}',
+    )
     assert claude.builtin_agent == "claude"
     assert claude.runs == ()
     assert claude.agent_fallback_run == TemplateRun(
