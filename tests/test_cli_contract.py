@@ -2951,7 +2951,7 @@ def test_managed_run_has_no_rotation_sync_suppression_and_obeys_exit_precedence(
     _executable(home / ".local" / "bin" / "msb")
     state, _document, _prefix = _isolated_runtime(tmp_path)
     policy = SimpleNamespace(isolated=True, masks=(), warning=None)
-    plan = SimpleNamespace(sandbox_name="box", identity="a" * 64)
+    plan = SimpleNamespace(sandbox_name="box", identity="a" * 64, secrets=())
 
     class Session:
         notices = ()
@@ -3072,7 +3072,7 @@ def test_managed_run_autostops_only_when_enabled(
     (home / ".local" / "bin").mkdir(parents=True)
     _executable(home / ".local" / "bin" / "msb")
     policy = SimpleNamespace(isolated=False, masks=(), warning=None)
-    plan = SimpleNamespace(sandbox_name="box", identity="a" * 64)
+    plan = SimpleNamespace(sandbox_name="box", identity="a" * 64, secrets=())
     events = []
 
     class Session:
@@ -3118,7 +3118,7 @@ def test_managed_run_keeps_running_by_default(tmp_path, monkeypatch):
     (home / ".local" / "bin").mkdir(parents=True)
     _executable(home / ".local" / "bin" / "msb")
     policy = SimpleNamespace(isolated=False, masks=(), warning=None)
-    plan = SimpleNamespace(sandbox_name="box", identity="a" * 64)
+    plan = SimpleNamespace(sandbox_name="box", identity="a" * 64, secrets=())
     events = []
 
     class Session:
@@ -3152,7 +3152,7 @@ def test_keepalive_overrides_configured_autostop(
     (home / ".local" / "bin").mkdir(parents=True)
     _executable(home / ".local" / "bin" / "msb")
     policy = SimpleNamespace(isolated=False, masks=(), warning=None)
-    plan = SimpleNamespace(sandbox_name="box", identity="a" * 64)
+    plan = SimpleNamespace(sandbox_name="box", identity="a" * 64, secrets=())
     events = []
 
     class Session:
@@ -3203,7 +3203,7 @@ def test_autostop_runs_after_sync_with_deterministic_failure_precedence(
     _executable(home / ".local" / "bin" / "msb")
     state, _document, _prefix = _isolated_runtime(tmp_path)
     policy = SimpleNamespace(isolated=True, masks=(), warning=None)
-    plan = SimpleNamespace(sandbox_name="box", identity="a" * 64)
+    plan = SimpleNamespace(sandbox_name="box", identity="a" * 64, secrets=())
     events = []
 
     class Session:

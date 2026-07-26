@@ -201,13 +201,50 @@ def test_credentials_are_immutable(tmp_path):
     assert isinstance(credentials, CodexOAuthCredentials)
 
 
-def test_access_token_expiry_is_parsed_from_trusted_jwt(tmp_path):
-    credentials = load_codex_oauth_credentials(
-        str(_write_auth(tmp_path / "auth.json", access_token=_access_token(1234))),
-        inspect_expiry=True,
-    )
+class FakeAppServerProcess:
+    def __init__(self, responses, *, on_account_read=None):
+        self.responses = list(responses)
+        self.on_account_read = on_account_read
+        self.messages = []
+        self.finished = False
+        self.aborted = False
 
-    assert credentials.expires_at == 1234.0
+    def send(self, message):
+        self.messages.append(message)
+
+    def receive(self, timeout):
+        assert 0 < timeout <= CODEX_APP_SERVER_TIMEOUT_SECONDS
+        if (
+            self.messages[-1].get("method") == "account/read"
+            and self.on_account_read is not None
+        ):
+            self.on_account_read()
+            self.on_account_read = None
+        return self.responses.pop(0)
+
+    def finish(self, timeout):
+        assert 0 < timeout <= CODEX_APP_SERVER_TIMEOUT_SECONDS
+        self.finished = True
+        return 0
+
+    def abort(self):
+        self.aborted = True
+
+
+def _successful_refresh_process(callback):
+    return FakeAppServerProcess(
+        (
+            {"id": 0, "result": {"userAgent": "synthetic"}},
+            {
+                "id": 1,
+                "result": {
+                    "account": {"type": "chatgpt"},
+                    "requiresOpenaiAuth": True,
+                },
+            },
+        ),
+        on_account_read=callback,
+    )
 
 
 @pytest.mark.parametrize(
@@ -238,54 +275,67 @@ def test_preflight_rejects_unknown_expiry_with_redacted_guidance(
     assert ACCOUNT_ID not in message
 
 
-def test_preflight_uses_deterministic_clock_without_unnecessary_refresh(tmp_path):
+def test_fresh_preflight_returns_without_opening_or_waiting_on_lock(
+    tmp_path, monkeypatch
+):
     auth = _write_auth(
         tmp_path / "auth.json",
         access_token=_access_token(10_000),
     )
-    refreshes = []
+    monkeypatch.setattr(
+        "libresbx.codex_credentials.os.open",
+        lambda *_args, **_kwargs: pytest.fail("fresh preflight opened lock"),
+    )
     preflight = CodexOAuthPreflight(
         str(auth),
         selected_account_id=ACCOUNT_ID,
         environment={"HOME": str(tmp_path)},
         dependencies=CodexCredentialDependencies(
-            refresh=lambda environment: refreshes.append(environment),
+            app_server=lambda _argv, _environment: pytest.fail(
+                "fresh preflight started app-server"
+            ),
             wall_clock=lambda: 1_000,
+            sleep=lambda _delay: pytest.fail("fresh preflight waited on lock"),
         ),
     )
 
     result = preflight.reconcile()
 
-    assert result.refreshed is False
-    assert refreshes == []
+    assert result.access_token == _access_token(10_000)
 
 
-def test_preflight_delegates_refresh_then_rereads_canonical_state(tmp_path):
+def test_preflight_uses_official_process_seam_then_rereads_canonical_state(
+    tmp_path,
+):
     auth = _write_auth(
         tmp_path / "auth.json",
         access_token=_access_token(1_100),
     )
     environments = []
 
-    def refresh(environment):
+    process = _successful_refresh_process(
+        lambda: _write_auth(auth, access_token=_access_token(10_000))
+    )
+
+    def start(_argv, environment):
         environments.append(environment)
-        _write_auth(auth, access_token=_access_token(10_000))
+        return process
 
     preflight = CodexOAuthPreflight(
         str(auth),
         selected_account_id=ACCOUNT_ID,
         environment={"HOME": str(tmp_path), "PATH": "/synthetic"},
         dependencies=CodexCredentialDependencies(
-            refresh=refresh,
+            app_server=start,
             wall_clock=lambda: 1_000,
         ),
     )
 
     result = preflight.reconcile()
 
-    assert result.refreshed is True
-    assert result.credentials.expires_at == 10_000
+    assert result.access_token == _access_token(10_000)
     assert environments == [{"HOME": str(tmp_path), "PATH": "/synthetic"}]
+    assert process.finished is True
 
 
 def test_preflight_rejects_account_mismatch_before_refresh(tmp_path):
@@ -294,13 +344,14 @@ def test_preflight_rejects_account_mismatch_before_refresh(tmp_path):
         access_token=_access_token(1_100),
         account_id="different-synthetic-account",
     )
-    refreshes = []
     preflight = CodexOAuthPreflight(
         str(auth),
         selected_account_id=ACCOUNT_ID,
         environment={},
         dependencies=CodexCredentialDependencies(
-            refresh=lambda environment: refreshes.append(environment),
+            app_server=lambda _argv, _environment: pytest.fail(
+                "account mismatch started app-server"
+            ),
             wall_clock=lambda: 1_000,
         ),
     )
@@ -308,7 +359,6 @@ def test_preflight_rejects_account_mismatch_before_refresh(tmp_path):
     with pytest.raises(CodexCredentialFailure, match="account changed") as caught:
         preflight.reconcile()
 
-    assert refreshes == []
     assert "different-synthetic-account" not in str(caught.value)
 
 
@@ -318,19 +368,20 @@ def test_preflight_rejects_account_mismatch_after_refresh(tmp_path):
         access_token=_access_token(1_100),
     )
 
-    def refresh(_environment):
-        _write_auth(
+    process = _successful_refresh_process(
+        lambda: _write_auth(
             auth,
             access_token=_access_token(10_000),
             account_id="rotated-to-different-synthetic-account",
         )
+    )
 
     preflight = CodexOAuthPreflight(
         str(auth),
         selected_account_id=ACCOUNT_ID,
         environment={},
         dependencies=CodexCredentialDependencies(
-            refresh=refresh,
+            app_server=lambda _argv, _environment: process,
             wall_clock=lambda: 1_000,
         ),
     )
@@ -351,15 +402,18 @@ def test_concurrent_preflights_delegate_at_most_one_necessary_refresh(tmp_path):
     refresh_count = 0
     refresh_started = threading.Event()
 
-    def refresh(_environment):
-        nonlocal refresh_count
-        refresh_count += 1
-        refresh_started.set()
+    def refresh():
         time.sleep(0.02)
         _write_auth(auth, access_token=_access_token(10_000))
 
+    def start(_argv, _environment):
+        nonlocal refresh_count
+        refresh_count += 1
+        refresh_started.set()
+        return _successful_refresh_process(refresh)
+
     dependencies = CodexCredentialDependencies(
-        refresh=refresh,
+        app_server=start,
         wall_clock=lambda: 1_000,
     )
     preflights = tuple(
@@ -386,33 +440,9 @@ def test_concurrent_preflights_delegate_at_most_one_necessary_refresh(tmp_path):
     assert all(not thread.is_alive() for thread in threads)
     assert refresh_count == 1
     assert len(results) == 2
-    assert sum(result.refreshed for result in results) == 1
-    assert {
-        result.credentials.access_token for result in results
-    } == {_access_token(10_000)}
-
-
-class FakeAppServerProcess:
-    def __init__(self, responses):
-        self.responses = list(responses)
-        self.messages = []
-        self.finished = False
-        self.aborted = False
-
-    def send(self, message):
-        self.messages.append(message)
-
-    def receive(self, timeout):
-        assert 0 < timeout <= CODEX_APP_SERVER_TIMEOUT_SECONDS
-        return self.responses.pop(0)
-
-    def finish(self, timeout):
-        assert 0 < timeout <= CODEX_APP_SERVER_TIMEOUT_SECONDS
-        self.finished = True
-        return 0
-
-    def abort(self):
-        self.aborted = True
+    assert {result.access_token for result in results} == {
+        _access_token(10_000)
+    }
 
 
 def test_app_server_exchange_orders_official_handshake_and_is_redacted(tmp_path):
@@ -465,7 +495,7 @@ def test_app_server_exchange_orders_official_handshake_and_is_redacted(tmp_path)
         ),
     )
 
-    assert preflight.reconcile().refreshed is True
+    assert preflight.reconcile().access_token == _access_token(10_000)
 
     argv, environment = calls[0]
     assert argv == ("codex", "app-server", "--listen", "stdio://")
@@ -614,7 +644,7 @@ def test_lock_wait_allows_one_slow_in_bound_refresh_window_without_real_sleep(
 ):
     auth = _write_auth(
         tmp_path / "auth.json",
-        access_token=_access_token(10_000),
+        access_token=_access_token(1_100),
     )
     clock = [0.0]
     lock_attempts = []
@@ -625,6 +655,7 @@ def test_lock_wait_allows_one_slow_in_bound_refresh_window_without_real_sleep(
         lock_attempts.append(clock[0])
         if clock[0] <= CODEX_APP_SERVER_TIMEOUT_SECONDS:
             raise BlockingIOError
+        _write_auth(auth, access_token=_access_token(10_000))
 
     monkeypatch.setattr("libresbx.codex_credentials.fcntl.flock", flock)
     preflight = CodexOAuthPreflight(
@@ -632,6 +663,9 @@ def test_lock_wait_allows_one_slow_in_bound_refresh_window_without_real_sleep(
         selected_account_id=ACCOUNT_ID,
         environment={},
         dependencies=CodexCredentialDependencies(
+            app_server=lambda _argv, _environment: pytest.fail(
+                "fresh locked reread started app-server"
+            ),
             wall_clock=lambda: 1_000,
             monotonic=lambda: clock[0],
             sleep=lambda delay: clock.__setitem__(0, clock[0] + delay),
@@ -640,7 +674,7 @@ def test_lock_wait_allows_one_slow_in_bound_refresh_window_without_real_sleep(
 
     result = preflight.reconcile()
 
-    assert result.credentials.access_token == _access_token(10_000)
+    assert result.access_token == _access_token(10_000)
     assert clock[0] > CODEX_APP_SERVER_TIMEOUT_SECONDS
     assert lock_attempts
 
@@ -651,15 +685,16 @@ def test_refresh_process_failure_is_redacted_and_does_not_replace_source(
     original = _access_token(1_100)
     auth = _write_auth(tmp_path / "auth.json", access_token=original)
 
-    def refresh(_environment):
-        raise RuntimeError(f"failure containing {REFRESH_SENTINEL}")
+    process = FakeAppServerProcess(
+        ({"id": 0, "error": {"message": REFRESH_SENTINEL}},)
+    )
 
     preflight = CodexOAuthPreflight(
         str(auth),
         selected_account_id=ACCOUNT_ID,
         environment={},
         dependencies=CodexCredentialDependencies(
-            refresh=refresh,
+            app_server=lambda _argv, _environment: process,
             wall_clock=lambda: 1_000,
         ),
     )

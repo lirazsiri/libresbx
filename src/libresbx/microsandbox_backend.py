@@ -2763,9 +2763,6 @@ class MicrosandboxSession:
             self._workload_lease = self._lifecycle_hooks.acquire_workload(
                 self.plan.sandbox_name
             )
-        return self._execute_reserved()
-
-    def _execute_reserved(self) -> CommandOutcome:
         if self.plan.codex_credential_boundary is not None:
             _require_supported_microsandbox(
                 self.executable,
@@ -2868,7 +2865,7 @@ class MicrosandboxSession:
                 self._workspace_hooks = self._fallback_workspace_hooks
                 self._fallback_plan = None
                 self._fallback_workspace_hooks = None
-                return self._execute_reserved()
+                return self.execute()
         if created and self.plan.template is not None and self.plan.template.runs:
             try:
                 self._prepare_template()
@@ -2918,12 +2915,12 @@ class MicrosandboxSession:
         if auth_mode != "oauth" or self._codex_preflight is None:
             raise _failure("Codex OAuth plan has no host credential preflight.")
         try:
-            reconciliation = self._codex_preflight.reconcile()
+            credentials = self._codex_preflight.reconcile()
         except CodexCredentialFailure as error:
             raise _failure(
                 f"Could not reconcile host Codex authentication: {error}"
             ) from error
-        self._set_codex_credentials(reconciliation.credentials)
+        self._set_codex_credentials(credentials)
         if reuse:
             # MSB applies the updated mapping to future connections. Existing
             # guest work keeps its prior connection snapshot and is untouched.

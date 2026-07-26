@@ -235,6 +235,40 @@ def _write_oauth_auth(
     return auth
 
 
+class FakeCodexRefreshProcess:
+    def __init__(self, callback=None, *, initialize_error=False):
+        self.callback = callback
+        self.initialize_error = initialize_error
+        self.messages = []
+
+    def send(self, message):
+        self.messages.append(message)
+
+    def receive(self, _timeout):
+        method = self.messages[-1]["method"]
+        if method == "initialize":
+            if self.initialize_error:
+                return {"id": 0, "error": {"message": "synthetic failure"}}
+            return {"id": 0, "result": {"userAgent": "synthetic"}}
+        assert method == "account/read"
+        if self.callback is not None:
+            self.callback()
+            self.callback = None
+        return {
+            "id": 1,
+            "result": {
+                "account": {"type": "chatgpt"},
+                "requiresOpenaiAuth": True,
+            },
+        }
+
+    def finish(self, _timeout):
+        return 0
+
+    def abort(self):
+        pass
+
+
 @pytest.mark.parametrize("descriptor", [1, 2])
 def test_untrusted_probe_capture_retains_only_limit_plus_overflow_byte(descriptor):
     completed = _run_with_bounded_output(
@@ -4855,11 +4889,13 @@ def test_oauth_reuse_refreshes_and_modifies_before_start(tmp_path):
     runner = CredentialReuseRunner(plan, status="Stopped")
     refreshes = []
 
-    def refresh(environment):
+    def start(_argv, environment):
         refreshes.append(environment)
-        _write_oauth_auth(
-            home,
-            access_token=_oauth_access_token(10_000),
+        return FakeCodexRefreshProcess(
+            lambda: _write_oauth_auth(
+                home,
+                access_token=_oauth_access_token(10_000),
+            )
         )
 
     session = MicrosandboxSession(
@@ -4869,7 +4905,7 @@ def test_oauth_reuse_refreshes_and_modifies_before_start(tmp_path):
         dependencies=MicrosandboxDependencies(
             run=runner,
             codex_credentials=CodexCredentialDependencies(
-                refresh=refresh,
+                app_server=start,
                 wall_clock=lambda: 1_000,
             ),
         ),
@@ -4907,9 +4943,6 @@ def test_running_oauth_reuse_modifies_for_future_connections_without_stop(tmp_pa
     runner = CredentialReuseRunner(plan, status="Running")
     filesystem_sentinel = runner.filesystem_sentinel
 
-    def refresh(_environment):
-        _write_oauth_auth(home, access_token=_oauth_access_token(10_000))
-
     session = MicrosandboxSession(
         plan,
         executable="/usr/bin/msb",
@@ -4917,7 +4950,11 @@ def test_running_oauth_reuse_modifies_for_future_connections_without_stop(tmp_pa
         dependencies=MicrosandboxDependencies(
             run=runner,
             codex_credentials=CodexCredentialDependencies(
-                refresh=refresh,
+                app_server=lambda _argv, _environment: FakeCodexRefreshProcess(
+                    lambda: _write_oauth_auth(
+                        home, access_token=_oauth_access_token(10_000)
+                    )
+                ),
                 wall_clock=lambda: 1_000,
             ),
         ),
@@ -4965,10 +5002,13 @@ def test_oauth_reconciliation_failure_neither_modifies_starts_nor_executes(
             account_id="different-synthetic-account",
             access_token=_oauth_access_token(10_000),
         )
-        refresh = lambda _environment: pytest.fail("mismatch refreshed")
+        app_server = lambda _argv, _environment: pytest.fail(
+            "mismatch started app-server"
+        )
     else:
-        def refresh(_environment):
-            raise OSError("synthetic provider refresh failed")
+        app_server = lambda _argv, _environment: FakeCodexRefreshProcess(
+            initialize_error=True
+        )
 
     session = MicrosandboxSession(
         plan,
@@ -4977,7 +5017,7 @@ def test_oauth_reconciliation_failure_neither_modifies_starts_nor_executes(
         dependencies=MicrosandboxDependencies(
             run=runner,
             codex_credentials=CodexCredentialDependencies(
-                refresh=refresh,
+                app_server=app_server,
                 wall_clock=lambda: 1_000,
             ),
         ),
@@ -5090,15 +5130,18 @@ def test_concurrent_oauth_invocations_refresh_once_and_reconcile_selected_sandbo
     refresh_count = 0
     refresh_started = threading.Event()
 
-    def refresh(_environment):
-        nonlocal refresh_count
-        refresh_count += 1
-        refresh_started.set()
+    def refresh():
         time.sleep(0.02)
         _write_oauth_auth(home, access_token=_oauth_access_token(10_000))
 
+    def start(_argv, _environment):
+        nonlocal refresh_count
+        refresh_count += 1
+        refresh_started.set()
+        return FakeCodexRefreshProcess(refresh)
+
     dependencies = CodexCredentialDependencies(
-        refresh=refresh,
+        app_server=start,
         wall_clock=lambda: 1_000,
     )
     sessions = tuple(
