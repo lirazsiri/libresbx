@@ -133,6 +133,7 @@ print((wheel_dir / name).resolve())
             env=smoke_env,
         )
         assert result.stdout.startswith("Usage: sbx [OPTIONS] [DIRECTORY]")
+        assert "libresbx [OPTIONS]" not in result.stdout
         assert "Commands:" in result.stdout
         assert "Run options:" in result.stdout
         assert "Invocation-only run options" in result.stdout

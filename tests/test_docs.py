@@ -255,6 +255,7 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
     manual = " ".join((root / "sbx.1").read_text().split())
 
     assert help_text.startswith("Usage: sbx [OPTIONS] [DIRECTORY]")
+    assert "libresbx [OPTIONS]" not in help_text
     assert "Commands:" in help_text
     assert "Options are scoped as follows" not in help_text
     assert "Run options: --no-net" in help_text

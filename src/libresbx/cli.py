@@ -84,7 +84,6 @@ from .sbx_compat import (
 
 USAGE_TEXT = """\
 Usage: sbx [OPTIONS] [DIRECTORY] [COMMAND [ARG...]]
-       libresbx [OPTIONS] [DIRECTORY] [COMMAND [ARG...]]
 """
 
 
@@ -131,6 +130,8 @@ NO_ARGUMENTS_TEXT = USAGE_TEXT + """\
 Quick start:
   cd path/to/project
   sbx codex    # or: sbx claude
+
+Run 'sbx --help' for more options.
 """
 
 

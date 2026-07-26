@@ -95,8 +95,10 @@ class TestUsage:
         assert r.stdout.startswith(
             "Usage: sbx [OPTIONS] [DIRECTORY] [COMMAND [ARG...]]"
         )
+        assert "libresbx [OPTIONS]" not in r.stdout
         assert "cd path/to/project" in r.stdout
         assert "sbx codex    # or: sbx claude" in r.stdout
+        assert "Run 'sbx --help' for more options." in r.stdout
 
     def test_help_flag(self, sandbox_bin):
         r = run_sandbox(["--help"])
@@ -104,6 +106,7 @@ class TestUsage:
         assert r.stdout.startswith(
             "Usage: sbx [OPTIONS] [DIRECTORY] [COMMAND [ARG...]]"
         )
+        assert "libresbx [OPTIONS]" not in r.stdout
         assert "Run options:" in r.stdout
         assert "Examples" in r.stdout
         assert "--template SELECTOR" in r.stdout
