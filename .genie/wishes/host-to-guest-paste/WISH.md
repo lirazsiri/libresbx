@@ -412,6 +412,25 @@ clipboard provider, agent versions, keystroke, and observed result.
   `PYTHONPATH=src python3 -m pytest -q tests/unit/test_host_paste.py`
   (`45 passed`), `git diff --check`, and source compilation.
 
+### Group 2 execution review — 2026-07-26T10:46:00Z
+
+- **Candidate commit:** `ddb96ffe4805df6170f30f2a491397617f302865`
+- **Execution reviewer:** `/root/paste_group1_review`
+- **Quality reviewer:** `/root/paste_group1_quality`
+- **Verdict:** **SHIP** from both reviewers after two fix loops.
+- **Evidence:** Real local-process probes verified controlling/foreground PTY
+  stdin, direct inherited stdout/stderr, drain-only master handling, exact
+  four-term activation, byte-transparent input, streaming bracketed-paste
+  protection, Ctrl+C, resize, external signal and job-control coordination,
+  raw/canonical host-EOF hangup, exit status, restoration, and exception-safe
+  descriptor cleanup. Orchestrator validation passed the required five-file
+  suite (`613 passed`), compilation, and `git diff --check`.
+- **Residual risk:** A deliberately premature `SIGCONT` can theoretically land
+  in the tiny interval after the resume check and before self-`SIGTSTP`.
+  Reviewers rated this LOW and non-blocking: normal controllers resume only
+  after observing the stopped process; the host terminal is already restored
+  and the child stopped throughout the residual window.
+
 ---
 
 ## Files to Create/Modify
