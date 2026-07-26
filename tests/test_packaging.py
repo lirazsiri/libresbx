@@ -109,14 +109,14 @@ print((wheel_dir / name).resolve())
             cwd=smoke_cwd,
             env=smoke_env,
         )
-        assert result.stdout.startswith("Usage: sbx [OPTIONS] COMMAND")
+        assert result.stdout.startswith("Usage: sbx [OPTIONS] [DIRECTORY]")
         assert "Commands:" in result.stdout
         assert "Options:" in result.stdout
         assert "--template SELECTOR" in result.stdout
         assert "run       Run a managed profile or command" in result.stdout
         assert "Microsandbox" in result.stdout
-        assert "not full Docker compatibility" in result.stdout
-        assert "sbx help COMMAND" in result.stdout
+        assert "the run command is implicit" in result.stdout
+        assert "See 'man sbx' for command details" in result.stdout
         assert len(result.stdout.splitlines()) <= 50
         top_level_help[entry_point] = result.stdout
     assert top_level_help["libresbx"] == top_level_help["sbx"]

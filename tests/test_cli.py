@@ -92,11 +92,18 @@ class TestUsage:
     def test_no_args_shows_usage(self, sandbox_bin):
         r = run_sandbox([])
         assert r.returncode == 1
-        assert "Usage" in r.stdout or "Usage" in r.stderr
+        assert r.stdout.startswith(
+            "Usage: sbx [OPTIONS] [DIRECTORY] [COMMAND [ARG...]]"
+        )
+        assert "cd path/to/project" in r.stdout
+        assert "sbx codex    # or: sbx claude" in r.stdout
 
     def test_help_flag(self, sandbox_bin):
         r = run_sandbox(["--help"])
         assert r.returncode == 0
+        assert r.stdout.startswith(
+            "Usage: sbx [OPTIONS] [DIRECTORY] [COMMAND [ARG...]]"
+        )
         assert "Options" in r.stdout
         assert "Examples" in r.stdout
         assert "--template SELECTOR" in r.stdout
@@ -105,7 +112,8 @@ class TestUsage:
         assert "--disable-git-isolation" in r.stdout
         assert "CLI > project config > global config > default keepalive" in r.stdout
         assert "Commands:" in r.stdout
-        assert "sbx help COMMAND" in r.stdout
+        assert "the run command is implicit" in r.stdout
+        assert "See 'man sbx' for command details" in r.stdout
         assert "See 'man sbx' or README.md" in r.stdout
         assert len(r.stdout.splitlines()) <= 50
         option_lines = [
@@ -114,6 +122,9 @@ class TestUsage:
             if line.startswith("  -") and "  " in line[2:]
         ]
         assert all(line[34:36] == "  " and not line[36].isspace() for line in option_lines)
+
+    def test_help_command_matches_help_flag(self, sandbox_bin):
+        assert run_sandbox(["help"]).stdout == run_sandbox(["--help"]).stdout
 
     def test_help_short_flag(self, sandbox_bin):
         r = run_sandbox(["-h"])

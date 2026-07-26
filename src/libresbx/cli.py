@@ -74,9 +74,13 @@ from .sbx_compat import (
 )
 
 
-HELP_TEXT = """\
-Usage: sbx [OPTIONS] COMMAND [ARG...]
-       libresbx [OPTIONS] COMMAND [ARG...]
+USAGE_TEXT = """\
+Usage: sbx [OPTIONS] [DIRECTORY] [COMMAND [ARG...]]
+       libresbx [OPTIONS] [DIRECTORY] [COMMAND [ARG...]]
+"""
+
+
+HELP_TEXT = USAGE_TEXT + """\
 
 Run coding agents and commands in Microsandbox microVMs.
 The project directory is writable; network is allowed unless --no-net is set.
@@ -106,6 +110,14 @@ Examples:
   sbx path/to/project             Open a shell in path/to/project
 Lifecycle: CLI > project config > global config > default keepalive; global file ~/.config/libresbx/config.
 See 'man sbx' or README.md for configuration file formats.
+"""
+
+
+NO_ARGUMENTS_TEXT = USAGE_TEXT + """\
+
+Quick start:
+  cd path/to/project
+  sbx codex    # or: sbx claude
 """
 
 
@@ -887,7 +899,12 @@ def main(
             ) from error
 
         if isinstance(route, HelpRequest):
-            print(compatibility_help_text(route.command), end="")
+            help_output = (
+                HELP_TEXT
+                if route.command is None
+                else compatibility_help_text(route.command)
+            )
+            print(help_output, end="")
             return 0
         if isinstance(route, ProviderRequest):
             home = runtime_environment.get("HOME")
@@ -1003,8 +1020,7 @@ def main(
 
         if not command and options.template is None and not directory_workspace:
             raise InfrastructureFailure(
-                "Usage: libresbx (or sbx) [--help] [--no-net] "
-                "<command> [args]"
+                NO_ARGUMENTS_TEXT.rstrip()
             )
 
         (

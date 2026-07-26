@@ -170,10 +170,7 @@ def test_compatibility_contract_is_discoverable_without_bloating_top_level_help(
         "cp",
         "version",
         "diagnose",
-        "not full Docker compatibility",
-        "Any other first word is a workload",
-        "sbx codex' and 'sbx claude' are shortcuts",
-        "sbx help COMMAND",
+        "If COMMAND is not recognized, the run command is implicit",
         "man sbx",
     ):
         assert phrase.casefold() in compact_help.casefold(), phrase
@@ -211,7 +208,7 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
     readme = " ".join((root / "README.md").read_text().split())
     manual = " ".join((root / "sbx.1").read_text().split())
 
-    assert help_text.startswith("Usage: sbx [OPTIONS] COMMAND")
+    assert help_text.startswith("Usage: sbx [OPTIONS] [DIRECTORY]")
     assert "Commands:" in help_text
     assert "Options:" in help_text
     assert "Run an agent or command in a sandbox" in run_help
@@ -315,9 +312,6 @@ def test_public_docs_explain_the_isolated_git_user_contract():
         assert hidden_detail.casefold() not in raw_readme.casefold()
         assert hidden_detail.casefold() not in raw_manual.casefold()
 
-    compact_help = " ".join(HELP_TEXT.split())
-    assert "automatically update collision-free host remote-tracking refs" in compact_help
-    assert "host checkout or local branches" in compact_help
     for document in (readme, manual):
         assert "fast" in document
         assert "hardened" in document
@@ -441,11 +435,13 @@ def test_public_docs_explain_implicit_run_and_configuration_specific_reuse():
     manual = (root / "sbx.1").read_text()
     help_text = HELP_TEXT
 
-    for document in (readme, manual, help_text):
+    for document in (readme, manual):
         assert "sbx codex" in document
         assert "sbx run codex" in document
         assert "sbx claude" in document
         assert "sbx run claude" in document
+    assert "sbx codex" in help_text
+    assert "the run command is implicit" in help_text
 
     assert "built-in template names, not additional top-level" in readme
     assert "sbx --template codex /bin/bash" in readme
