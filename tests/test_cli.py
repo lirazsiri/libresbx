@@ -1,5 +1,6 @@
 """CLI argument parsing and help/usage output."""
 
+import json
 import shlex
 import subprocess
 import sys
@@ -11,9 +12,10 @@ import pytest
 from conftest import run_sandbox
 from libresbx.cli import main, parse_args
 from libresbx.config import ConfigStore
+from libresbx.environment_templates import builtin_template
 from libresbx.errors import InfrastructureFailure
 from libresbx.git_return import plan_workspace as real_plan_workspace
-from libresbx.host_agents import HostAgentDependencies
+from libresbx.host_agents import HostAgentDependencies, fallback_compatibility
 from libresbx.microsandbox_backend import MicrosandboxDependencies
 
 
@@ -394,6 +396,138 @@ class TestUsage:
                 "# Warning: This is a live-mounted host directory; "
                 "the sandbox can modify it.\n"
             )
+
+    def test_codex_api_key_reaches_only_msb_create_secret_environment(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        home = tmp_path / "home"
+        _microsandbox(home)
+        monkeypatch.chdir(tmp_path)
+        _preview_live_policy(monkeypatch)
+        sentinel = "synthetic-api-key-sentinel"
+        calls = []
+
+        def run(argv, **kwargs):
+            argv = tuple(argv)
+            calls.append((argv, kwargs))
+            if argv[1] == "--version":
+                return subprocess.CompletedProcess(
+                    argv, 0, "Microsandbox CLI v0.6.6", ""
+                )
+            if argv[1] == "list":
+                return subprocess.CompletedProcess(argv, 0, "[]", "")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        result = main(
+            ["codex"],
+            environment={
+                "HOME": str(home),
+                "OPENAI_API_KEY": sentinel,
+            },
+            microsandbox_dependencies=MicrosandboxDependencies(
+                run=run,
+                host_agents=HostAgentDependencies(which=lambda *_args: None),
+            ),
+        )
+
+        assert result == 0
+        assert {"--version", "list", "create", "exec"} <= {
+            argv[1] for argv, _options in calls
+        }
+        create_calls = [call for call in calls if call[0][1] == "create"]
+        assert len(create_calls) == 1
+        assert create_calls[0][1]["env"]["OPENAI_API_KEY"] == sentinel
+        for argv, options in calls:
+            if argv[1] != "create":
+                assert "OPENAI_API_KEY" not in options["env"]
+            assert sentinel not in argv
+        assert sentinel not in capsys.readouterr().out
+
+    def test_codex_api_key_is_stripped_from_msb_reuse_environment(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        home = tmp_path / "home"
+        _microsandbox(home)
+        monkeypatch.chdir(tmp_path)
+        workspace_mode = real_plan_workspace(
+            str(tmp_path), preview=True
+        ).mode.value
+        _preview_live_policy(monkeypatch)
+        sentinel = "synthetic-api-key-sentinel"
+        template = builtin_template("codex")
+        assert template is not None
+        fallback_run = template.agent_fallback_run
+        assert fallback_run is not None
+        assert template.image is not None
+        kind, mode, fingerprint = fallback_compatibility(
+            "codex",
+            recipe=fallback_run.command,
+            image=template.image,
+        )
+        labels = {
+            "sbx.managed": "true",
+            "sbx.identity": "1" * 64,
+            "sbx.cwd": "/workspace",
+            "sbx.host-cwd": str(tmp_path),
+            "sbx.workspace-mode": workspace_mode,
+            "sbx.codex-boundary-schema": "1",
+            "sbx.codex-auth-mode": "api-key",
+            "sbx.codex-account-id": "none",
+            "sbx.agent-compatibility-version": "1",
+            "sbx.agent-kind": kind,
+            "sbx.agent-mode": mode,
+            "sbx.agent-payload": fingerprint,
+        }
+        calls = []
+
+        def run(argv, **kwargs):
+            argv = tuple(argv)
+            calls.append((argv, kwargs))
+            if argv[1] == "--version":
+                return subprocess.CompletedProcess(
+                    argv, 0, "Microsandbox CLI v0.6.6", ""
+                )
+            if argv[1] == "list":
+                return subprocess.CompletedProcess(
+                    argv, 0, '[{"name": "selected"}]', ""
+                )
+            if argv[1] == "inspect":
+                return subprocess.CompletedProcess(
+                    argv,
+                    0,
+                    json.dumps(
+                        {
+                            "status": "Stopped",
+                            "config": {"labels": labels},
+                        }
+                    ),
+                    "",
+                )
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        result = main(
+            ["--name", "selected", "codex"],
+            environment={
+                "HOME": str(home),
+                "OPENAI_API_KEY": sentinel,
+            },
+            microsandbox_dependencies=MicrosandboxDependencies(
+                run=run,
+                host_agents=HostAgentDependencies(which=lambda *_args: None),
+            ),
+        )
+
+        assert result == 0
+        assert {"--version", "list", "inspect", "start", "exec"} <= {
+            argv[1] for argv, _options in calls
+        }
+        assert all(argv[1] != "create" for argv, _options in calls)
+        for argv, options in calls:
+            assert "OPENAI_API_KEY" not in options["env"]
+            assert sentinel not in argv
+        captured = capsys.readouterr()
+        assert sentinel not in captured.out
+        assert sentinel not in captured.err
 
     def test_non_git_warning_is_concise_flushed_and_precedes_execution(
         self, tmp_path, monkeypatch

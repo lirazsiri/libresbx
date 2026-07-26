@@ -4690,6 +4690,9 @@ def test_oauth_secret_source_is_child_environment_only(tmp_path):
         "Microsandbox CLI v0.6.5",
         "Microsandbox CLI v0.6.7",
         "Microsandbox CLI v0.6.6-rc1",
+        "warning: update from 0.6.6 to 0.7.0",
+        "Microsandbox CLI v0.6.6 v0.7.0",
+        "unrelated component 0.6.6",
         "development build",
     ),
 )

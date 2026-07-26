@@ -3636,31 +3636,26 @@ def _require_supported_microsandbox(
         raise _failure(f"Could not determine Microsandbox version: {detail}")
 
     output = (completed.stdout or completed.stderr or "").strip()
+    if exact_version is not None:
+        required = ".".join(str(part) for part in exact_version)
+        if output != f"Microsandbox CLI v{required}":
+            raise _failure(
+                "Could not verify the exact Microsandbox version from canonical "
+                f"'msb --version' output: {output!r}. The Codex credential "
+                f"boundary requires exactly Microsandbox {required}."
+            )
+        return
+
     match = _MICROSANDBOX_VERSION.search(output)
     if match is None:
         if safe_sync_provider:
             raise _failure("Git synchronization failed (provider).")
-        requirement = (
-            ".".join(str(part) for part in exact_version)
-            if exact_version is not None
-            else "0.5.3 or newer"
-        )
         raise _failure(
             "Could not determine Microsandbox version from 'msb --version' output: "
-            f"{output!r}. Install Microsandbox {requirement} and retry."
+            f"{output!r}. Install Microsandbox 0.5.3 or newer and retry."
         )
     version = tuple(int(part) for part in match.group(1, 2, 3))
     prerelease = (match.group(4) or "").startswith("-")
-    if exact_version is not None and (
-        version != exact_version or match.group(4) is not None
-    ):
-        rendered = ".".join(str(part) for part in version) + (match.group(4) or "")
-        required = ".".join(str(part) for part in exact_version)
-        raise _failure(
-            f"Microsandbox {rendered} is not supported for the Codex credential "
-            f"boundary; LibreSBX requires exactly Microsandbox {required}. "
-            "Install that version and retry."
-        )
     if version < _MINIMUM_MICROSANDBOX_VERSION or (
         version == _MINIMUM_MICROSANDBOX_VERSION and prerelease
     ):

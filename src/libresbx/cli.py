@@ -497,6 +497,17 @@ def _run_microsandbox(
             if agent_payload is not None and fallback_template is not None
             else None
         )
+        secret_names = {
+            name
+            for candidate in (plan, fallback_plan)
+            if candidate is not None
+            for name, _authority in candidate.secrets
+        }
+        msb_environment = {
+            name: value
+            for name, value in runtime_environment.items()
+            if name not in secret_names
+        }
     except (OSError, ValueError, GitWorkspaceError) as error:
         raise InfrastructureFailure(
             f"Invalid KVM invocation: {error}", stream=OutputStream.STDERR
@@ -514,7 +525,7 @@ def _run_microsandbox(
 
     executable = discover_microsandbox(
         home=home,
-        environment=runtime_environment,
+        environment=msb_environment,
         dependencies=dependencies,
         probe_version=not options.dry_run,
     )
@@ -536,7 +547,7 @@ def _run_microsandbox(
             plan,
             selector=options.name,
             executable=executable,
-            environment=runtime_environment,
+            environment=msb_environment,
             dependencies=dependencies,
         )
 
@@ -566,7 +577,7 @@ def _run_microsandbox(
     session = MicrosandboxSession(
         plan,
         executable=executable,
-        host_environment=runtime_environment,
+        host_environment=msb_environment,
         progress=_write_verbose_progress if options.verbose else None,
         progress_interval=None if sys.stderr.isatty() else 10.0,
         verbose=options.verbose,
