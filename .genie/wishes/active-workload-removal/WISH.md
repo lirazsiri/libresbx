@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | APPROVED |
+| **Status** | IN_PROGRESS |
 | **Slug** | `active-workload-removal` |
 | **Date** | 2026-07-26 |
 | **Author** | Codex with user direction |
