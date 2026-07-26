@@ -17,12 +17,12 @@ def _run(command, **kwargs):
     return subprocess.run(command, capture_output=True, text=True, check=True, **kwargs)
 
 
-def test_package_and_manual_publish_version_0_9_0():
+def test_package_and_manual_publish_version_0_10_0():
     project = (REPO_ROOT / "pyproject.toml").read_text()
     manual = (REPO_ROOT / "sbx.1").read_text()
 
-    assert re.search(r'(?m)^version = "0\.9\.0"$', project)
-    assert '"LibreSBX 0.9.0"' in manual
+    assert re.search(r'(?m)^version = "0\.10\.0"$', project)
+    assert '"LibreSBX 0.10.0"' in manual
 
 
 def test_install_man_refreshes_both_manual_names(tmp_path):
@@ -119,7 +119,9 @@ print((wheel_dir / name).resolve())
         )
         assert result.stdout.startswith("Usage: sbx [OPTIONS] [DIRECTORY]")
         assert "Commands:" in result.stdout
-        assert "Options:" in result.stdout
+        assert "Saved run options" in result.stdout
+        assert "Invocation-only run options" in result.stdout
+        assert "Other actions" in result.stdout
         assert "--template SELECTOR" in result.stdout
         assert "run       Run a managed profile or command" in result.stdout
         assert "Microsandbox" in result.stdout

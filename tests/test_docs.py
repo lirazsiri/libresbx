@@ -90,6 +90,10 @@ def test_man_page_renders_user_configuration_template_format_and_examples():
     assert "EXAMPLES" in prose
     assert "sbx --cpus 4 --memory 8G --no-net --save" in prose
     assert "Make options sticky for the current project" in prose
+    assert "RUN AND CONFIGURATION OPTIONS" in prose
+    assert "Saved run options" in prose
+    assert "Invocation-only run options" in prose
+    assert "Standalone actions" in prose
     assert "sbx exec -it devbox -- bash" in prose
     assert "not full Docker compatibility" in prose
 
@@ -148,7 +152,9 @@ def test_compatibility_contract_is_discoverable_without_bloating_top_level_help(
     compact_help = " ".join(HELP_TEXT.split())
     for phrase in (
         "Commands:",
-        "Options:",
+        "Saved run options",
+        "Invocation-only run options",
+        "Other actions",
         "run",
         "ls",
         "exec",
@@ -198,8 +204,13 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
 
     assert help_text.startswith("Usage: sbx [OPTIONS] [DIRECTORY]")
     assert "Commands:" in help_text
-    assert "Options:" in help_text
+    assert "Saved run options" in help_text
+    assert "Invocation-only run options" in help_text
+    assert "Other actions" in help_text
+    assert "Save supplied saved run options, then exit" in help_text
     assert "Run an agent or command in a sandbox" in run_help
+    assert "put these before 'run'" in run_help
+    assert "--save is not a run option" in run_help
     assert "Use ./project instead of project" in run_help
     assert "Arguments after -- are passed unchanged" in run_help
     assert "-m, --memory SIZE" in run_help

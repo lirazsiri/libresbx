@@ -93,28 +93,34 @@ Run coding agents and commands in Microsandbox microVMs.
 The project directory is writable; network is allowed unless --no-net is set.
 
 """ + TOP_LEVEL_HELP + """
-Options:
+Options are scoped as follows:
+Saved run options (also accepted with --save):
   --no-net                          Block network access
   -b, --bind PATH                   Bind PATH read-write
   -r, --ro-bind PATH                Bind or copy PATH read-only
   -c, --cpus COUNT                  Set virtual CPUs
   -m, --memory SIZE                 Set memory
-  --name SELECTOR                   Reattach by sandbox name or unique name fragment
-  --new                             Always create a distinct fresh sandbox
   -a, --autostop / -k, --keepalive  Stop or keep after each session
-  --disable-git-isolation           Live-mount the host Git worktree instead of isolating it
   -g, --git-seed-mode MODE          Use fast (default) or hardened Git seed creation
   -e, --env NAME=VALUE              Forward an environment variable
   -t, --template SELECTOR           Apply an environment template
+
+Invocation-only run options:
+  --name SELECTOR                   Reattach by sandbox name or unique name fragment
+  --new                             Always create a distinct fresh sandbox
+  --disable-git-isolation           Live-mount the host Git worktree instead of isolating it
   -v, --verbose                     Show template preparation progress
-  -s, --save                        Save options to the host-owned project config
   -d, --dry-run                     Preview without acquiring resources
+
+Other actions:
+  -s, --save                        Save supplied saved run options, then exit
   -h, --help                        Show this help
 
 Examples:
   sbx codex                       Run Codex in the current directory
   sbx path/to/project codex       Run Codex in path/to/project
-  sbx path/to/project             Open a shell in path/to/project
+  sbx --no-net run codex          Put run options before an explicit 'run'
+  sbx --cpus 4 --save             Save a run option without starting a sandbox
 Lifecycle: CLI > project config > global config > default keepalive; global file ~/.config/libresbx/config.
 See 'man sbx' or README.md for configuration file formats.
 """
