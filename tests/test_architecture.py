@@ -5,7 +5,10 @@ from pathlib import Path
 
 import pytest
 
-from test_real_microsandbox_host_paste import _raise_primary_or_cleanup
+from test_real_microsandbox_host_paste import (
+    _guest_agent_source,
+    _raise_primary_or_cleanup,
+)
 
 
 PACKAGE = Path(__file__).parents[1] / "src" / "libresbx"
@@ -88,6 +91,13 @@ def test_primary_and_cleanup_failures_are_chained_without_exception_notes():
     assert captured.value.__cause__ is primary
     assert "primary fixture failure" in str(captured.value)
     assert "cleanup fixture failure" in str(captured.value)
+
+
+def test_real_host_paste_generated_guest_source_compiles_with_errno_import():
+    source = _guest_agent_source()
+
+    compile(source, "<real-host-paste-guest>", "exec")
+    assert "\nimport errno\n" in source
 NORMALIZATION_OWNERS = frozenset(
     {
         ("config", "ConfigStore.document_identity", "os.path.expanduser"),
