@@ -3,10 +3,10 @@
 import re
 import shutil
 import subprocess
-import tomllib
 from pathlib import Path
 
 import pytest
+from setuptools.config.pyprojecttoml import load_file
 
 from libresbx.cli import HELP_TEXT
 
@@ -41,9 +41,7 @@ from libresbx.sbx_compat import help_text as compatibility_help_text
 
 def test_release_version_matches_the_manual_header():
     root = Path(__file__).parents[1]
-    project_version = tomllib.loads((root / "pyproject.toml").read_text())["project"][
-        "version"
-    ]
+    project_version = load_file(root / "pyproject.toml")["project"]["version"]
     manual_header = (root / "sbx.1").read_text().splitlines()[0]
 
     assert project_version == "0.11.0"

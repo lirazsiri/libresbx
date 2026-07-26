@@ -6,24 +6,24 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tomllib
 import venv
 import zipfile
 from pathlib import Path
 
 from conftest import REPO_ROOT
+from setuptools.config.pyprojecttoml import load_file
 
 
 def _run(command, **kwargs):
     return subprocess.run(command, capture_output=True, text=True, check=True, **kwargs)
 
 
-def test_package_and_manual_publish_version_0_10_0():
+def test_package_and_manual_publish_version_0_11_0():
     project = (REPO_ROOT / "pyproject.toml").read_text()
     manual = (REPO_ROOT / "sbx.1").read_text()
 
-    assert re.search(r'(?m)^version = "0\.10\.0"$', project)
-    assert '"LibreSBX 0.10.0"' in manual
+    assert re.search(r'(?m)^version = "0\.11\.0"$', project)
+    assert '"LibreSBX 0.11.0"' in manual
 
 
 def test_install_man_refreshes_both_manual_names(tmp_path):
@@ -81,9 +81,7 @@ print((wheel_dir / name).resolve())
     wheel_path = Path(built.stdout.strip().splitlines()[-1])
     assert wheel_path.is_file()
     assert wheel_path.parent == wheelhouse
-    project_version = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())[
-        "project"
-    ]["version"]
+    project_version = load_file(REPO_ROOT / "pyproject.toml")["project"]["version"]
     assert project_version == "0.11.0"
     with zipfile.ZipFile(wheel_path) as archive:
         metadata_name = next(
