@@ -422,6 +422,21 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ---
 
+## Execution Amendment
+
+The approved inbound design named atomic `git fetch --prune` into
+`refs/remotes/host/*`. Execution review proved that guest-controlled symbolic
+refs beneath that namespace can make ordinary fetch destination updates
+dereference into guest local branches. The safe implementation therefore uses
+standard `git bundle unbundle` only to import trusted host objects, then wholly
+replaces the reserved namespace through one hook-disabled
+`git update-ref --no-deref --stdin` transaction. This keeps the same temporary
+bundle, owned namespace, atomic ref replacement, and no-checkout contract while
+closing the guest symbolic-ref boundary; it adds no persistent state, protocol,
+or recovery mechanism.
+
+---
+
 ## Review Results
 
 _The read-only reviewer returns evidence; the invoking orchestrator appends a timestamped block here after plan, execution, and PR reviews._
@@ -489,6 +504,26 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   through the actual managed `stop`/`rm` provider transition, correct the
   composite-outcome reporting type, derive runtime truth from locked
   inspection, and add production-seam/atomicity/convergence coverage.
+
+### Group 1 execution rereview — 2026-07-26T06:52:14Z
+
+- **Verdict:** **SHIP**
+- **Target:** commit `1b61b25db5a0ad50d1c4dbb44660a99ba467eb0e`
+- **Evidence:** The rereview verified object-only bundle import followed by one
+  hook-disabled, no-dereference atomic transaction; matching and stale symbolic
+  ref safety; hook suppression; non-fast-forward replacement; ref-lock
+  atomicity; outbound partial retry convergence; lifecycle locks through actual
+  provider transitions; locked status truth; and distinct composite outcome
+  reporting. `git diff --check main...HEAD` and
+  `git diff --check 5f716c6..HEAD` passed. Supplied exact-tree results were 249
+  targeted passes plus the same three pre-existing PID-1 zombie failures.
+- **Severity-tagged governing gaps:** none.
+- **Quality FIX-FIRST follow-up:** Architecture review found that refreshed
+  state must be proven to match the initially locked generation to prevent an
+  rm/recreate lock-inode ABA, and multi-target lifecycle locks require
+  deterministic canonical-name acquisition to prevent AB/BA deadlock. QA also
+  requested direct inbound retry convergence and stronger provider/reporter
+  dispatch coverage.
 
 ---
 
