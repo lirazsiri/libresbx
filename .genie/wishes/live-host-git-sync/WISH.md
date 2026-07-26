@@ -469,6 +469,27 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   the `0.9.0` version policy.
 - **Severity-tagged gaps:** none.
 
+### Group 1 execution review — 2026-07-26T06:28:28Z
+
+- **Verdict:** **FIX-FIRST**
+- **Target:** commit `5f716c63eda444044fe30844cafdfe873ccef325`
+- **Evidence:** `git diff --check main...HEAD` and
+  `git diff --check 5f716c6^ 5f716c6` passed. Twelve new focused cases passed;
+  the exact assigned unit command reproduced the same three pre-existing
+  PID-1 zombie-reaping failures before and after the change.
+- **CRITICAL gap:** Guest symbolic refs beneath reserved `host/*` could redirect
+  nonempty inbound fetch updates or zero-host deletion into guest local
+  branches. Import objects without destination updates, then wholly replace the
+  reserved namespace through one no-dereference ref transaction; cover matching
+  and stale symbolic refs in both nonempty and empty-host cases.
+- **HIGH gap:** The zero-host ref transaction did not disable
+  `reference-transaction` hooks. Disable hooks for every reserved-namespace
+  transaction and add a failing/side-effecting hook regression.
+- **Advisory quality gaps carried into the fix:** Hold generation serialization
+  through the actual managed `stop`/`rm` provider transition, correct the
+  composite-outcome reporting type, derive runtime truth from locked
+  inspection, and add production-seam/atomicity/convergence coverage.
+
 ---
 
 ## Files to Create/Modify
