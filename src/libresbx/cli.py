@@ -30,10 +30,12 @@ from .git_return import (
     DirectSyncRef,
     DirectSyncResult,
     GenerationState,
+    GuestSyncOperations,
     GuestGitTransport,
     GitWorkspaceError,
     GitSyncFailure,
     SyncLimits,
+    InboundSyncResult,
     StateLayout,
     WorkspacePolicy,
     acquire_removal_admission,
@@ -49,8 +51,11 @@ from .git_return import (
     plan_workspace,
     probe_sandbox_dirty,
     recover_stale_generation,
+    generation_sync_lock,
     removal_is_pending,
     synchronize_generation,
+    synchronize_generation_locked,
+    synchronize_host_heads_locked,
     try_acquire_workload_exclusive,
     validate_guest_repository_copy,
 )
@@ -62,6 +67,7 @@ from .microsandbox_backend import (
     MicrosandboxLifecycleHooks,
     MicrosandboxPlan,
     MicrosandboxSession,
+    MicrosandboxSyncOutcome,
     MicrosandboxWorkspaceHooks,
     discover_microsandbox,
     execute_provider_command,
@@ -742,6 +748,39 @@ def _synchronize_isolated(isolated: _IsolatedLifecycle) -> DirectSyncResult:
         ) from error
 
 
+def _synchronize_isolated_locked(
+    isolated: _IsolatedLifecycle,
+) -> DirectSyncResult:
+    try:
+        return synchronize_generation_locked(isolated.state, isolated.transport)
+    except GitSyncFailure as error:
+        raise InfrastructureFailure(
+            str(error), stream=OutputStream.STDERR
+        ) from error
+    except (OSError, ValueError, GitWorkspaceError) as error:
+        raise InfrastructureFailure(
+            "Git synchronization failed (host operation).",
+            stream=OutputStream.STDERR,
+        ) from error
+
+
+def _synchronize_host_heads(
+    isolated: _IsolatedLifecycle,
+    operations: GuestSyncOperations,
+) -> InboundSyncResult:
+    try:
+        return synchronize_host_heads_locked(isolated.state, operations)
+    except GitSyncFailure as error:
+        raise InfrastructureFailure(
+            str(error), stream=OutputStream.STDERR
+        ) from error
+    except (OSError, ValueError, GitWorkspaceError) as error:
+        raise InfrastructureFailure(
+            "Git synchronization failed (host operation).",
+            stream=OutputStream.STDERR,
+        ) from error
+
+
 def _report_sync(
     sandbox_name: str,
     isolated: _IsolatedLifecycle,
@@ -873,14 +912,47 @@ def _provider_lifecycle_hooks(
             ),
         )
 
-    def synchronize(isolated: object) -> DirectSyncResult:
+    def synchronization_lock(isolated: object):
         assert isinstance(isolated, _IsolatedLifecycle)
-        return _synchronize_isolated(isolated)
+        return generation_sync_lock(isolated.state)
+
+    def same_generation(left: object, right: object) -> bool:
+        assert isinstance(left, _IsolatedLifecycle)
+        assert isinstance(right, _IsolatedLifecycle)
+        left_manifest = left.state.manifest
+        right_manifest = right.state.manifest
+        return (
+            left_manifest.sandbox_name,
+            left_manifest.identity,
+            left_manifest.generation,
+        ) == (
+            right_manifest.sandbox_name,
+            right_manifest.identity,
+            right_manifest.generation,
+        )
+
+    def synchronize_locked(isolated: object) -> DirectSyncResult:
+        assert isinstance(isolated, _IsolatedLifecycle)
+        return _synchronize_isolated_locked(isolated)
+
+    def synchronize_inbound_locked(
+        isolated: object,
+        operations: GuestSyncOperations,
+    ) -> InboundSyncResult:
+        assert isinstance(isolated, _IsolatedLifecycle)
+        return _synchronize_host_heads(isolated, operations)
 
     def report(sandbox_name: str, value: object) -> None:
         isolated = last_isolated[sandbox_name]
         assert isinstance(value, DirectSyncResult)
         _report_sync(sandbox_name, isolated, value)
+
+    def report_explicit(
+        sandbox_name: str, outcome: MicrosandboxSyncOutcome
+    ) -> None:
+        isolated = last_isolated[sandbox_name]
+        if outcome.outbound_result is not None:
+            _report_sync(sandbox_name, isolated, outcome.outbound_result)
 
     def removed(isolated: object, value: object) -> None:
         assert isinstance(isolated, _IsolatedLifecycle)
@@ -909,8 +981,12 @@ def _provider_lifecycle_hooks(
 
     return MicrosandboxLifecycleHooks(
         load_isolated=tracked_load,
-        synchronize=synchronize,
+        synchronization_lock=synchronization_lock,
+        same_generation=same_generation,
+        synchronize_locked=synchronize_locked,
+        synchronize_inbound_locked=synchronize_inbound_locked,
         report_sync=report,
+        report_explicit_sync=report_explicit,
         report_stale_snapshot=report_stale,
         removed=removed,
         acquire_workload=acquire_workload,
