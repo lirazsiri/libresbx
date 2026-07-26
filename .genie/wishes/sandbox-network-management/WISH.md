@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | DRAFT |
+| **Status** | APPROVED |
 | **Slug** | `sandbox-network-management` |
 | **Date** | 2026-07-26 |
 | **Author** | Codex |
@@ -409,6 +409,17 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 ## Review Results
 
 _The read-only reviewer returns evidence; the invoking orchestrator appends a timestamped block here after plan, execution, and PR reviews._
+
+### Plan review — 2026-07-26T11:31:03Z
+
+- **Target commit:** `83a9675e7892f1f7e28d4302076a1979a6086708`
+- **Artifact SHA-256:** `d7d930b8d8f555c40c08ec926e707eafebbf86ee94c661e4c02874a354f17e57`
+- **Verdict:** SHIP
+- **Evidence:** Active-wish lint passed for all seven files; local Microsandbox
+  0.6.6 capability checks confirmed creation-time policy, ports, and structured
+  inspection but no live mutation; untouched, rule-only, ingress-only,
+  cross-layer, exact-argv, active-inspection, and scope boundaries are
+  execution-ready with no blocking gaps.
 
 ---
 
