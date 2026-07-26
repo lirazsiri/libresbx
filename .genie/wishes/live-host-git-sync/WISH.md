@@ -168,47 +168,47 @@ failure. Any direction failure or failed restoration returns nonzero.
 
 ## Success Criteria
 
-- [ ] One `sbx sync NAME` invocation against a running managed isolated Git
+- [x] One `sbx sync NAME` invocation against a running managed isolated Git
   sandbox first publishes guest `refs/heads/*` through the existing
   `synchronize_generation` mechanism into its allocated host `sbx*/*`
   namespace, then makes current host `refs/heads/*` visible as guest
   `host/<branch>`, without changing guest or host local branch tips, guest
   `HEAD`, index, working-tree files, or running processes.
-- [ ] Force updates and deletions are mirrored in both owned namespaces. A
+- [x] Force updates and deletions are mirrored in both owned namespaces. A
   successful inbound import wholly replaces reserved
   `refs/remotes/host/*`, including deletion of guest-created entries there,
   while guest local branches, tags, `.git/config`, configured remotes, and
   every other remote-tracking namespace remain byte-for-byte or ref-for-ref
   unchanged as applicable.
-- [ ] Inbound replacement is atomic within its reserved namespace. Shipped
+- [x] Inbound replacement is atomic within its reserved namespace. Shipped
   outbound fetch is atomic, while its later pruning steps remain separate. An
   outbound prune failure can leave changed host refs, skips inbound, returns
   nonzero with fixed "outbound may be partial" reporting, and retry converges
   safely without rollback or recovery. If outbound completes and bundle
   creation, copy, or guest fetch fails, reporting instead says outbound
   completed and inbound failed and retains the published `sbx*/*` refs.
-- [ ] A zero-host-branch inbound sync creates or copies no bundle and
+- [x] A zero-host-branch inbound sync creates or copies no bundle and
   atomically deletes every reserved guest `refs/remotes/host/*` ref while
   preserving all other refs and remote configuration.
-- [ ] Provider inspect/optional start, outbound, inbound, and restore-stop for
+- [x] Provider inspect/optional start, outbound, inbound, and restore-stop for
   synchronization are serialized by expanding the existing per-generation
   `state.directory/locks/sync.lock` boundary, so explicit sync cannot
   interleave with lifecycle synchronization during stopped-state transitions.
   No second lock or lock protocol is added.
-- [ ] After a stopped sandbox is successfully started, exactly one
+- [x] After a stopped sandbox is successfully started, exactly one
   provider-stop call with existing lifecycle limits is attempted on every later
   completion path. If restoration fails after an inbound failure, reporting
   retains outbound completion, inbound failure, and runtime-state uncertainty
   that the sandbox may remain running. No code path removes/recreates the
   sandbox, adds a retry loop or new wall timeout, or creates rollback/recovery
   state.
-- [ ] Host temporary bundle removal is guaranteed on success and failure. Guest
+- [x] Host temporary bundle removal is guaranteed on success and failure. Guest
   temporary removal is attempted wherever the provider remains reachable, but
   its failure after successful refs does not change success into failure or
   obscure which directions completed.
-- [ ] `sbx sync` rejects missing, ambiguous, live-mounted, unmanaged, and
+- [x] `sbx sync` rejects missing, ambiguous, live-mounted, unmanaged, and
   non-Git targets with bounded host-generated guidance.
-- [ ] Help, README, and man-page source describe `sbx sync SELECTOR` and the
+- [x] Help, README, and man-page source describe `sbx sync SELECTOR` and the
   outbound-then-inbound order, non-atomic partial-success/retry contract,
   reserved guest `host/*` namespace, manual merge workflow on both sides, and
   stopped-state uncertainty; package metadata reports `0.11.0`.
@@ -257,24 +257,24 @@ without changing the sandbox instance or either checkout.
    operational failure boundary.
 
 **Acceptance Criteria:**
-- [ ] One held existing generation lock spans inspect/start, outbound, inbound,
+- [x] One held existing generation lock spans inspect/start, outbound, inbound,
   and restore-stop. Outbound fetch failure or later prune failure skips
   inbound; a prune failure is reported as possibly partial because refs may
   already have changed. Inbound failure retains completed outbound results and
   retry force/prunes safely.
-- [ ] The import writes only object data and the wholly replaced reserved
+- [x] The import writes only object data and the wholly replaced reserved
   `refs/remotes/host/*` namespace. It prunes deleted or guest-created `host/*`
   refs and preserves guest checkout state, local refs, other remote refs, and
   remote configuration, including an existing configured remote named `host`.
-- [ ] With zero host local branches, the import creates/copies no bundle and
+- [x] With zero host local branches, the import creates/copies no bundle and
   atomically deletes all reserved `host/*` refs while preserving unrelated
   refs, checkout state, and configuration.
-- [ ] Running state remains running. Originally stopped state is restored when
+- [x] Running state remains running. Originally stopped state is restored when
   the one provider stop succeeds; stop failure retains outbound and inbound
   facts, then yields a runtime-state-uncertain result that admits the sandbox
   may remain running. No path adds a stop retry loop, new timeout,
   remove/recreate behavior, or rollback/recovery machinery.
-- [ ] Host temporary artifacts are always removed. Guest cleanup is attempted
+- [x] Host temporary artifacts are always removed. Guest cleanup is attempted
   when reachable, and cleanup failure after successful refs is not reported as
   a synchronization failure.
 
@@ -302,20 +302,20 @@ invokable through one selector-based command.
    completed-direction reporting.
 
 **Acceptance Criteria:**
-- [ ] The command accepts exactly one selector and never forwards `sync` as a
+- [x] The command accepts exactly one selector and never forwards `sync` as a
   native Microsandbox command.
-- [ ] Successful output identifies both the sandbox-owned host `sbx*/*`
+- [x] Successful output identifies both the sandbox-owned host `sbx*/*`
   destination and guest `host/*` source. If inbound fails after outbound, fixed
   output says publication completed, import did not, published refs were
   retained, and retry is safe.
-- [ ] If outbound fetch succeeds but later pruning fails, fixed output says
+- [x] If outbound fetch succeeds but later pruning fails, fixed output says
   outbound may be partial, inbound was skipped, and retry converges. If inbound
   and restore-stop both fail, output retains outbound completion and inbound
   failure before stating runtime uncertainty; every such result is nonzero.
-- [ ] Restoration failure identifies runtime state as uncertain and says the
+- [x] Restoration failure identifies runtime state as uncertain and says the
   sandbox may remain running. Host/provider diagnostic suppression is a UX
   contract; guest-controlled output is never reflected as a boundary rule.
-- [ ] Existing automatic lifecycle synchronization continues to call the same
+- [x] Existing automatic lifecycle synchronization continues to call the same
   outbound engine and shares generation-level serialization with explicit sync.
 
 **Validation:**
@@ -382,32 +382,32 @@ uv run --extra test pytest -q
 
 _What must be verified on dev after merge. The QA agent tests each criterion._
 
-- [ ] A single sync from a running sandbox with a dirty worktree publishes a
+- [x] A single sync from a running sandbox with a dirty worktree publishes a
   guest branch into its existing host `sbx*/*` namespace and imports a new host
   commit as `host/main`; neither checkout changes, and each side can later
   choose to merge.
-- [ ] Guest and host branch rewrites/deletions are force/pruned only in their
+- [x] Guest and host branch rewrites/deletions are force/pruned only in their
   respective owned destinations. The entire reserved guest `host/*` namespace
   is replaced, while `.git/config`, configured remotes, other refs, local
   branches, index, and worktree remain unchanged.
-- [ ] An injected inbound failure after outbound success leaves published host
+- [x] An injected inbound failure after outbound success leaves published host
   refs visible, reports partial success, returns nonzero, and a second sync
   converges both namespaces without rollback state.
-- [ ] An injected failure in either outbound pruning step after atomic fetch
+- [x] An injected failure in either outbound pruning step after atomic fetch
   reports that outbound may be partial, skips inbound, returns nonzero, leaves
   no rollback state, and a second sync converges.
-- [ ] A host repository with zero local branches takes no bundle-copy path and
+- [x] A host repository with zero local branches takes no bundle-copy path and
   atomically removes all reserved guest `host/*` refs without changing other
   refs, `.git/config`, checkout, index, or worktree.
-- [ ] Concurrent explicit/lifecycle sync attempts serialize inspect/start, both
+- [x] Concurrent explicit/lifecycle sync attempts serialize inspect/start, both
   Git directions, and restore-stop at the existing per-generation lock. Guest
   cleanup failure after successful refs remains success; host temporary
   cleanup always occurs.
-- [ ] Running, stopped-restored, and provider-stop-failure cases prove the
+- [x] Running, stopped-restored, and provider-stop-failure cases prove the
   one-attempt runtime-state-uncertain/may-remain-running contract, including
   combined inbound plus restore-stop failure retaining outbound completion,
   inbound failure, and runtime uncertainty.
-- [ ] Existing run/exec/stop/rm behavior and automatic guest branch return pass
+- [x] Existing run/exec/stop/rm behavior and automatic guest branch return pass
   their regression suites.
 
 ---
@@ -722,6 +722,16 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   The CLI contract passed **192** tests, the backend passed **191**, corrective
   and aggregate diff checks passed, and the worktree was clean.
 - **Severity-tagged gaps:** none.
+
+### Final candidate validation — 2026-07-26
+
+- **Integrated tip:** `b31a662`
+- **Validation:** The merged final candidate passed **383** CLI/lifecycle
+  tests and the complete subreaper suite passed **1019** tests with **10**
+  expected opt-in skips in 68.35 seconds. Aggregate diff checks, Python
+  compilation, manual rendering, and `0.11.0` source metadata checks passed.
+- **Conclusion:** Every success, group, and QA criterion is proven; the final
+  candidate is clean and ready for fast-forward integration.
 
 ---
 
