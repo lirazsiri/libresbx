@@ -999,7 +999,7 @@ def test_inventory_quiet_sanitizes_names_without_running_evidence_probes(capsys)
     assert capsys.readouterr().out == "box????e?\n"
 
 
-def test_inventory_tables_sanitize_before_bounded_ascii_layout(
+def test_inventory_table_sanitizes_without_truncating_native_values(
     capsys,
 ):
     records = [
@@ -1042,14 +1042,13 @@ def test_inventory_tables_sanitize_before_bounded_ascii_layout(
     assert outcome.exit_code == 0
     assert tuple(lines[0].split()) == ("NAME", "IMAGE", "STATUS", "CREATED")
     assert len(lines) == 3
-    assert all(len(line) <= 80 for line in lines)
     assert all(
         character == "\n" or "\x20" <= character <= "\x7e"
         for character in rendered
     )
     assert "\x1b" not in rendered
     assert "?" in rendered
-    assert "..." in rendered
+    assert "i" * 150 in rendered
     assert "unknown" in lines[-1]
 
 

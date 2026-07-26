@@ -1919,14 +1919,6 @@ def _sanitize_ascii(value: str) -> str:
     )
 
 
-def _truncate_ascii(value: str, width: int) -> str:
-    if len(value) <= width:
-        return value
-    if width <= 3:
-        return value[:width]
-    return f"{value[: width - 3]}..."
-
-
 def _format_inventory_created(value: object) -> str:
     if not isinstance(value, str):
         return "?"
@@ -1958,18 +1950,6 @@ def _render_inventory_table(
         max(len(header), *(len(row[index]) for row in values))
         for index, header in enumerate(headers)
     ]
-    minimum_widths = [len(header) for header in headers]
-    minimum_widths[3] = 19
-    excess = sum(widths) + 2 * (len(widths) - 1) - 80
-    shrink_order = [1, 0, 2, 3]
-    for index in shrink_order:
-        if excess <= 0:
-            break
-        available = widths[index] - minimum_widths[index]
-        reduction = min(excess, available)
-        widths[index] -= reduction
-        excess -= reduction
-    assert excess <= 0
 
     header_line = "  ".join(
         header.ljust(width) if index < len(headers) - 1 else header
@@ -1980,12 +1960,8 @@ def _render_inventory_table(
     lines = [header_line]
     for record, row in zip(records, values):
         cells = [
-            _truncate_ascii(value, width)
-            for value, width in zip(row, widths)
-        ]
-        cells = [
-            value.ljust(width) if index < len(cells) - 1 else value
-            for index, (value, width) in enumerate(zip(cells, widths))
+            value.ljust(width) if index < len(row) - 1 else value
+            for index, (value, width) in enumerate(zip(row, widths))
         ]
         if color:
             if record.status == "Running":
