@@ -37,7 +37,7 @@ monitoring the clipboard, proxying TUI output, or exposing the host display.
   and exit status.
 - Add focused unit/contract and opt-in real-Microsandbox coverage, documentation
   of prerequisites and the trust-boundary behavior, and bump the package from
-  `0.8.4` to `0.9.0`.
+  `0.11.0` to `0.12.0`.
 
 ### OUT
 
@@ -139,7 +139,7 @@ is introduced.
   through the injected guest path.
 - [ ] README and CLI-facing documentation explain Ctrl+V behavior,
   `wl-paste`/`xclip` prerequisites, one-shot host-data exposure, supported
-  sessions, and failure fallback; package metadata reports `0.9.0`.
+  sessions, and failure fallback; package metadata reports `0.12.0`.
 - [ ] Before release, a human validates the actual terminal Ctrl+V path in both
   real Codex and real Claude on at least one supported terminal, confirming an
   image becomes an attachment or a readable guest path.
@@ -301,7 +301,7 @@ then publish the user-visible feature with matching documentation and version.
    in both Codex and Claude on at least one supported terminal and record the
    terminal/tool and attachment-or-readable-path outcome in the validation
    evidence.
-5. Bump `[project].version` from `0.8.4` to `0.9.0`, extend
+5. Bump `[project].version` from `0.11.0` to `0.12.0`, extend
    docs/packaging assertions, and run the focused and complete suites.
 
 **Acceptance Criteria:**
@@ -315,12 +315,14 @@ then publish the user-visible feature with matching documentation and version.
 - [ ] Documentation accurately describes prerequisites, parsing and failure
   behavior, the exact workload guard, no polling/fan-out, and unsupported
   contexts.
-- [ ] Package metadata reports `0.9.0`; focused tests, docs/packaging checks,
+- [ ] Package metadata reports `0.12.0`; focused tests, docs/packaging checks,
   the enabled real test, and the complete suite pass.
 
 **Validation:**
 
 ```bash
+test -n "${LIBRESBX_TEST_MSB:-}"
+test -x "$LIBRESBX_TEST_MSB"
 test -n "${LIBRESBX_TEST_MSB_HOME:-}"
 test -d "$LIBRESBX_TEST_MSB_HOME"
 test -n "${LIBRESBX_TEST_MSB_IMAGE:-}"

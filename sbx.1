@@ -1,4 +1,4 @@
-.TH LIBRESBX 1 "2026-07-26" "LibreSBX 0.11.0" "User Commands"
+.TH LIBRESBX 1 "2026-07-26" "LibreSBX 0.12.0" "User Commands"
 .SH NAME
 libresbx, sbx \- run coding agents and commands in isolated sandboxes
 .SH SYNOPSIS
@@ -146,6 +146,61 @@ and
 and
 .B claude
 are built-in template names, not additional top-level commands.
+.SH HOST CLIPBOARD PASTE
+On a local Linux desktop, LibreSBX can turn Ctrl+V into guest-readable image or
+copied-file paths for a managed Codex or Claude session. The bridge activates
+only when all four resolved-plan conditions are true: the agent is exactly
+.B codex
+or
+.BR claude ;
+terminal mode is enabled; the command is nonempty; and the basename of its
+first word is exactly the selected agent. A command override such as
+.B "sbx \-\-template codex /bin/bash"
+or the corresponding Claude override therefore does not activate it.
+.PP
+Install
+.B wl-paste
+from
+.B wl-clipboard
+for Wayland, or
+.B xclip
+for X11. LibreSBX supports copied local files and directories advertised as
+.BR text/uri-list
+or
+.BR x-special/gnome-copied-files ,
+and clipboard images advertised as
+.BR image/png .
+Each literal Ctrl+V outside an ordinary bracketed text paste starts one
+discovery-and-fetch transaction. There is no polling, no fan-out, and no
+watcher, clipboard history, or background daemon.
+.PP
+For that one key-triggered transaction, LibreSBX uses
+.B msb copy
+sequentially and only for the active named sandbox, then inserts one generated
+safe
+.I /tmp/libresbx-paste-...
+path per successful item. Original host paths are not inserted. Successful
+guest files remain until that sandbox's
+.I /tmp
+is cleared by its normal lifetime; temporary host PNG staging is removed after
+the copy attempt. No display, Wayland, or X11 socket is exposed to the guest.
+.PP
+Partial file-list failures insert every successful sibling path in clipboard
+order. If no copy succeeds, including an empty or unsupported clipboard, a
+missing reader, a malformed list, or a read, staging, or copy failure, LibreSBX
+silently forwards the original Ctrl+V so the agent's native behavior remains
+available. Provider output and clipboard bytes never become prompt input.
+.PP
+Child stdout and stderr remain connected directly to the host terminal; only
+stdin passes through the input-only PTY shim, so rapidly updating TUI output
+does not take an extra relay hop. Ordinary bracketed text paste,
+redirected or noninteractive input, non-agent and generic commands, command
+overrides,
+.BR "sbx exec" ,
+and
+.B sbx cp
+remain unchanged. Host clipboard transfer is not supported on macOS, Windows,
+or remote hosts.
 .SH COMMAND SYNTAX
 .PP
 .nf

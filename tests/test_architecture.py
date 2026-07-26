@@ -10,6 +10,7 @@ PLANNED_MODULES = {
     "errors",
     "models",
     "host_agents",
+    "host_paste",
     "environment_templates",
     "config",
     "git_return",
@@ -23,6 +24,8 @@ LEGAL_IMPORTS = {
     "models": set(),
     # Optional host-agent discovery is isolated behind injected host seams.
     "host_agents": set(),
+    # Host paste owns a one-shot host subprocess and input PTY boundary.
+    "host_paste": set(),
     # Flat template resolution is an independently usable planning boundary.
     "environment_templates": {"errors"},
     "config": {"errors"},
@@ -34,6 +37,7 @@ LEGAL_IMPORTS = {
         "errors",
         "git_return",
         "host_agents",
+        "host_paste",
         "models",
     },
     # Compatibility owns only argv/help records and local workspace validation.
