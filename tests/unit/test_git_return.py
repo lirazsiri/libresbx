@@ -846,6 +846,50 @@ def test_outbound_actual_partial_refs_converge_on_retry(tmp_path, monkeypatch):
     ) == "refs/remotes/sbx-a/topic"
 
 
+def test_direct_ref_deletion_passes_exact_binary_transaction_payload(tmp_path):
+    import libresbx.git_return as git_return
+
+    calls = []
+    oid = "a" * 40
+
+    def run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    git_return._delete_direct_sync_refs(
+        SyncDependencies(run=run),
+        str(tmp_path),
+        ((b"refs/remotes/sbx/topic", oid),),
+        SyncLimits(),
+        operation="delete synchronized ref",
+    )
+
+    assert calls == [
+        (
+            (
+                "git",
+                "-C",
+                str(tmp_path),
+                "update-ref",
+                "--stdin",
+                "-z",
+            ),
+            {
+                "input": (
+                    b"delete refs/remotes/sbx/topic\0"
+                    + oid.encode("ascii")
+                    + b"\0"
+                ),
+                "env": git_return._sanitized_git_environment(),
+                "check": False,
+                "capture_output": True,
+                "text": False,
+                "timeout": SyncLimits().wall_seconds,
+            },
+        )
+    ]
+
+
 def test_source_lock_excludes_concurrent_critical_sections(tmp_path, monkeypatch):
     import libresbx.git_return as git_return
 

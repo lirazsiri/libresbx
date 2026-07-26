@@ -916,6 +916,21 @@ def _provider_lifecycle_hooks(
         assert isinstance(isolated, _IsolatedLifecycle)
         return generation_sync_lock(isolated.state)
 
+    def same_generation(left: object, right: object) -> bool:
+        assert isinstance(left, _IsolatedLifecycle)
+        assert isinstance(right, _IsolatedLifecycle)
+        left_manifest = left.state.manifest
+        right_manifest = right.state.manifest
+        return (
+            left_manifest.sandbox_name,
+            left_manifest.identity,
+            left_manifest.generation,
+        ) == (
+            right_manifest.sandbox_name,
+            right_manifest.identity,
+            right_manifest.generation,
+        )
+
     def synchronize_locked(isolated: object) -> DirectSyncResult:
         assert isinstance(isolated, _IsolatedLifecycle)
         return _synchronize_isolated_locked(isolated)
@@ -967,6 +982,7 @@ def _provider_lifecycle_hooks(
     return MicrosandboxLifecycleHooks(
         load_isolated=tracked_load,
         synchronization_lock=synchronization_lock,
+        same_generation=same_generation,
         synchronize_locked=synchronize_locked,
         synchronize_inbound_locked=synchronize_inbound_locked,
         report_sync=report,

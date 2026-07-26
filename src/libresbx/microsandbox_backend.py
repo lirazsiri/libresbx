@@ -876,6 +876,7 @@ class MicrosandboxLifecycleHooks:
 
     load_isolated: Callable[[str, Mapping[str, object]], object | None]
     synchronization_lock: Callable[[object], AbstractContextManager[None]]
+    same_generation: Callable[[object, object], bool]
     synchronize_locked: Callable[[object], DirectSyncResult]
     synchronize_inbound_locked: Callable[
         [object, GuestSyncOperations], InboundSyncResult
@@ -1226,7 +1227,11 @@ def _execute_prepared_lifecycle_operation(
         for name in targets:
             inspected, isolated = targets[name]
             try:
-                refreshed, result = _synchronize_lifecycle_target_locked(
+                (
+                    refreshed,
+                    current_isolated,
+                    result,
+                ) = _synchronize_lifecycle_target_locked(
                     inspected,
                     isolated,
                     run=run,
@@ -1243,7 +1248,7 @@ def _execute_prepared_lifecycle_operation(
                         error, runtime_restored=False
                     ),
                 ) from error
-            synchronized.append((refreshed, isolated, result))
+            synchronized.append((refreshed, current_isolated, result))
         return _execute_synchronized_lifecycle_transition(
             command,
             operation,
@@ -1437,7 +1442,11 @@ def _synchronize_lifecycle_target(
     hooks: MicrosandboxLifecycleHooks,
 ) -> object:
     with hooks.synchronization_lock(isolated):
-        _refreshed, result = _synchronize_lifecycle_target_locked(
+        (
+            _refreshed,
+            _current_isolated,
+            result,
+        ) = _synchronize_lifecycle_target_locked(
             inspected,
             isolated,
             run=run,
@@ -1456,9 +1465,10 @@ def _synchronize_lifecycle_target_locked(
     executable: str,
     environment: Mapping[str, str],
     hooks: MicrosandboxLifecycleHooks,
-) -> tuple[_InspectedSandbox, object]:
+) -> tuple[_InspectedSandbox, object, object]:
     with _coordinated_locked_runtime(
         inspected,
+        isolated,
         run=run,
         executable=executable,
         environment=environment,
@@ -1466,12 +1476,13 @@ def _synchronize_lifecycle_target_locked(
     ) as (refreshed, current_isolated):
         result = hooks.synchronize_locked(current_isolated)
         hooks.report_sync(inspected.name, result)
-        return refreshed, result
+        return refreshed, current_isolated, result
 
 
 @contextmanager
 def _coordinated_locked_runtime(
     inspected: _InspectedSandbox,
+    locked_isolated: object,
     *,
     run,
     executable: str,
@@ -1486,6 +1497,8 @@ def _coordinated_locked_runtime(
     current_isolated = hooks.load_isolated(inspected.name, refreshed.labels)
     if current_isolated is None:
         raise _failure("isolated Git labels disappeared before synchronization")
+    if not hooks.same_generation(locked_isolated, current_isolated):
+        raise _failure("isolated Git generation changed before synchronization")
     temporarily_started = refreshed.status == "Stopped"
     if temporarily_started:
         try:
@@ -1562,6 +1575,7 @@ def _execute_lifecycle_sync(
         try:
             with _coordinated_locked_runtime(
                 initial,
+                isolated,
                 run=run,
                 executable=executable,
                 environment=environment,

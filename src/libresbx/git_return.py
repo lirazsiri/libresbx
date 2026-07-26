@@ -1504,13 +1504,28 @@ def synchronize_generation_locked(
         _validate_sync_state(state)
     except (OSError, ValueError, GitWorkspaceError) as error:
         raise GitSyncFailure("host-operation") from error
-    return direct_sync_guest_heads(
+    try:
+        _invalidate_sync_state(state)
+    except (OSError, ValueError, GitWorkspaceError) as error:
+        raise GitSyncFailure("host-operation") from error
+    result = direct_sync_guest_heads(
         state.manifest.source_root,
         state.manifest.remote_tracking_prefix,
         transport,
         limits=active_limits,
         dependencies=deps,
     )
+    try:
+        _publish_sync_state(state, result.fetched_digest)
+    except (OSError, ValueError, GitWorkspaceError):
+        # Ref synchronization already succeeded. In particular, a managed
+        # removal must not be denied after its final fetch solely because
+        # this optional future-inventory baseline could not be persisted.
+        try:
+            _invalidate_sync_state(state)
+        except (OSError, ValueError, GitWorkspaceError):
+            pass
+    return result
 
 
 def synchronize_host_heads_locked(
