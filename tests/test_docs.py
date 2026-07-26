@@ -310,19 +310,68 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
         assert phrase.casefold() in manual.casefold(), phrase
 
 
-def test_inventory_help_and_docs_publish_the_operational_status_contract():
+def test_manual_synopses_match_cli_help_usage():
     root = Path(__file__).parents[1]
-    readme = " ".join((root / "README.md").read_text().split())
     manual = " ".join(
         (root / "sbx.1").read_text().replace("\\-", "-").split()
     )
+    help_pages = (
+        HELP_TEXT,
+        *(
+            compatibility_help_text(command)
+            for command in (
+                "run",
+                "ls",
+                "exec",
+                "stop",
+                "rm",
+                "cp",
+                "version",
+                "diagnose",
+            )
+        ),
+    )
+    usage_lines = (
+        line
+        for help_page in help_pages
+        for line in help_page.split("\n\n", 1)[0].splitlines()
+        if line.startswith(("Usage: ", "       "))
+    )
+
+    for line in usage_lines:
+        synopsis = line.removeprefix("Usage: ").strip()
+        assert synopsis in manual, synopsis
+
+
+def test_inventory_help_and_docs_publish_the_operational_status_contract():
+    root = Path(__file__).parents[1]
+    readme = " ".join((root / "README.md").read_text().split())
+    manual_source = (root / "sbx.1").read_text().replace("\\-", "-")
+    status_section = manual_source.split(".SH LS STATUS OUTPUT\n", 1)[1].split(
+        "\n.SH ", 1
+    )[0]
+    manual = " ".join(status_section.split())
+
+    assert manual_source.count(".SH LS STATUS OUTPUT\n") == 1
+    assert "Running 1" not in manual_source.split(
+        ".SH LS STATUS OUTPUT\n", 1
+    )[0]
+    assert "Running 1" not in manual_source.split(
+        ".SH LS STATUS OUTPUT\n", 1
+    )[1].split("\n.SH ", 1)[1]
+
+    for document in (readme, manual):
+        assert "Running ?" not in document
+        assert "Stopped 1" not in document
 
     for document in (readme, manual):
         for phrase in (
             "NAME IMAGE STATUS CREATED",
             "Running 1",
             "Running 1*",
-            "active workload count",
+            "known active workload count",
+            "Counts are not appended to stopped",
+            "no number does not prove",
             "Unknown dirtiness does not alter",
             "never starts a stopped sandbox",
             "preserves full provider values",

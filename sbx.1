@@ -3,10 +3,10 @@
 libresbx, sbx \- run coding agents and commands in isolated sandboxes
 .SH SYNOPSIS
 .B sbx
-[\fIOPTIONS\fR] \fICOMMAND\fR [\fIARG\fR...]
+[\fIOPTIONS\fR] [\fIDIRECTORY\fR] [\fICOMMAND\fR [\fIARG\fR...]]
 .br
 .B libresbx
-[\fIOPTIONS\fR] \fICOMMAND\fR [\fIARG\fR...]
+[\fIOPTIONS\fR] [\fIDIRECTORY\fR] [\fICOMMAND\fR [\fIARG\fR...]]
 .SH DESCRIPTION
 .B LibreSBX
 runs commands in a persistent Microsandbox microVM.
@@ -143,15 +143,14 @@ are built-in template names, not additional top-level commands.
 .SH COMMAND SYNTAX
 .PP
 .nf
-sbx [PROJECT_DIR] [TEMPLATE|EXECUTABLE] [ARG...]
-sbx run [\-c N|\--cpus N] [\-m SIZE|\--memory SIZE] claude|codex [WORKSPACE] [\-- ARGS...]
-sbx run [\-c N|\--cpus N] [\-m SIZE|\--memory SIZE] \-- COMMAND [ARG...]
-sbx ls [\--json|\-q|\--quiet] [SELECTOR]
-sbx exec [\-i|\--interactive] [\-t|\--tty] [\-e ENV|\--env ENV]
-         [\-w DIR|\--workdir DIR] [\-u USER|\--user USER]
-         SELECTOR [\--] COMMAND [ARG...]
+sbx [OPTIONS] [DIRECTORY] [COMMAND [ARG...]]
+libresbx [OPTIONS] [DIRECTORY] [COMMAND [ARG...]]
+sbx [RUN_OPTIONS] run [\--name SELECTOR|\--new] [\-c N|\--cpus N] [\-m SIZE|\--memory SIZE] claude|codex [WORKSPACE] [\-- ARGS...]
+sbx [RUN_OPTIONS] run [\-c N|\--cpus N] [\-m SIZE|\--memory SIZE] \-- COMMAND [ARG...]
+sbx ls [OPTIONS] [SELECTOR]
+sbx exec [OPTIONS] SELECTOR [\--] COMMAND [ARG...]
 sbx stop [SELECTOR]
-sbx rm [\-f|\--force] SELECTOR
+sbx rm [OPTIONS] SELECTOR
 sbx cp LOCAL NAME:/absolute/path
 sbx cp NAME:/absolute/path LOCAL
 sbx version
@@ -178,68 +177,6 @@ is supplied. Removal also refuses staged, unstaged, or untracked isolated Git
 changes unless
 .B \--force
 is supplied.
-.PP
-The default list is an aligned
-.B NAME IMAGE STATUS CREATED
-table like
-.BR "msb list" ,
-with LibreSBX activity and Git evidence folded into
-.BR STATUS .
-.TP
-.B Running
-The VM is running with no active LibreSBX workload.
-.TP
-.B Running 1
-One LibreSBX workload is connected.
-.TP
-.B Running*
-The VM is running and Git changes are proven.
-.TP
-.B Running 1*
-One workload is connected and Git changes are proven.
-.TP
-.B Running ?
-The active workload count could not be determined.
-.TP
-.B Stopped
-The VM is stopped. Unknown dirtiness is intentionally not shown.
-.TP
-.B Stopped 1
-The VM was stopped while one workload client finishes cleanup.
-.PP
-A number after the provider status is the active workload count. A trailing
-.B *
-means Git changes are proven. No
-.B *
-does not prove that a workspace is clean: unknown dirtiness does not alter the
-human status, and listing never starts a stopped sandbox merely to inspect it.
-During forced removal, a stopped sandbox may briefly retain a numeric suffix
-while workload clients finish cleanup. An unknown active workload count is
-rendered as a space followed by
-.BR ? .
-Other provider statuses are preserved and use the same suffixes.
-.PP
-The table preserves full provider values while sanitizing control and non-ASCII
-characters. On a terminal the header is cyan and bold,
-.B Running
-statuses are green and bold, and
-.B Stopped
-statuses are dim. Redirected output and
-.B NO_COLOR
-are plain.
-.B \--json
-preserves full provider fields and adds a nonnegative integer or null
-.B sessions
-value plus a
-.B dirty
-value from
-.BR yes ,
-.BR no ,
-.BR unknown ,
-or
-.BR n/a .
-.BR \-q / \--quiet
-prints sanitized names only. JSON and quiet modes are mutually exclusive.
 .PP
 For
 .BR run ,
@@ -336,6 +273,64 @@ the sandbox is deleted, including after explicit forced removal. Manual
 or
 .B msb rm
 bypasses LibreSBX coordination and loses the final-sync guarantee.
+.SH LS STATUS OUTPUT
+The default
+.B sbx ls
+output is an aligned
+.B NAME IMAGE STATUS CREATED
+table like
+.BR "msb list" ,
+with LibreSBX activity and Git evidence folded into
+.BR STATUS .
+.TP
+.B Running
+The VM is running.
+.TP
+.B Running 1
+One LibreSBX workload is connected.
+.TP
+.B Running*
+The VM is running and Git changes are proven.
+.TP
+.B Running 1*
+One workload is connected and Git changes are proven.
+.TP
+.B Stopped
+The VM is stopped.
+.PP
+A positive number after
+.B Running
+is the known active workload count. Counts are not appended to stopped or
+other provider statuses, and no number does not prove that there are no active
+workload clients when the count is unavailable. A trailing
+.B *
+means Git changes are proven. No
+.B *
+does not prove that a workspace is clean: unknown dirtiness does not alter the
+human status, and listing never starts a stopped sandbox merely to inspect it.
+Other provider statuses are preserved.
+.PP
+The table preserves full provider values while sanitizing control and non-ASCII
+characters. On a terminal the header is cyan and bold,
+.B Running
+statuses are green and bold, and
+.B Stopped
+statuses are dim. Redirected output and
+.B NO_COLOR
+are plain.
+.B \--json
+preserves full provider fields and adds a nonnegative integer or null
+.B sessions
+value plus a
+.B dirty
+value from
+.BR yes ,
+.BR no ,
+.BR unknown ,
+or
+.BR n/a .
+.BR \-q / \--quiet
+prints sanitized names only. JSON and quiet modes are mutually exclusive.
 .SH SANDBOX REUSE
 LibreSBX reconnects to a persistent sandbox for the launch directory. If the
 directory has several sandboxes, it selects the most recently created one with

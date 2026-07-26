@@ -572,21 +572,19 @@ list`, with LibreSBX activity and Git evidence folded into `STATUS`:
 
 | Example | Meaning |
 | --- | --- |
-| `Running` | The VM is running with no active LibreSBX workload. |
+| `Running` | The VM is running. |
 | `Running 1` | One LibreSBX workload is connected. |
 | `Running*` | The VM is running and Git changes are proven. |
 | `Running 1*` | One workload is connected and Git changes are proven. |
-| `Running ?` | The active workload count could not be determined. |
-| `Stopped` | The VM is stopped. Unknown dirtiness is intentionally not shown. |
-| `Stopped 1` | The VM was stopped while one workload client finishes cleanup. |
+| `Stopped` | The VM is stopped. |
 
-A number after the provider status is the active workload count. A trailing
-`*` means Git changes are proven. No `*` does not prove that a workspace is
-clean: unknown dirtiness does not alter the human status, and listing never
-starts a stopped sandbox merely to inspect it. During forced removal, a stopped
-sandbox may briefly retain a numeric suffix while workload clients finish
-cleanup. An unknown active workload count is rendered as a space followed by
-`?`. Other provider statuses are preserved and use the same suffixes.
+A positive number after `Running` is the known active workload count. Counts
+are not appended to stopped or other provider statuses, and no number does not
+prove that there are no active workload clients when the count is unavailable.
+A trailing `*` means Git changes are proven. No `*` does not prove that a
+workspace is clean: unknown dirtiness does not alter the human status, and
+listing never starts a stopped sandbox merely to inspect it. Other provider
+statuses are preserved.
 
 The table preserves full provider values while sanitizing control and non-ASCII
 characters. On a terminal, the header is cyan and bold, `Running` statuses are

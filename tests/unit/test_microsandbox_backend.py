@@ -28,6 +28,8 @@ from libresbx.host_agents import (
     VERSION_OUTPUT_LIMIT,
 )
 from libresbx.microsandbox_backend import (
+    _InventoryRecord,
+    _inventory_display_status,
     MicrosandboxDependencies,
     MicrosandboxInventoryHooks,
     MicrosandboxLifecycleHooks,
@@ -1100,10 +1102,36 @@ def test_inventory_table_tty_style_snapshot_is_applied_after_layout(
     assert capsys.readouterr().out == (
         "\x1b[36;1mNAME     IMAGE  STATUS      CREATED\x1b[0m\n"
         f"run      ?      \x1b[32;1mRunning 1*\x1b[0m  {created}\n"
-        "stop     ?      \x1b[2mStopped 1 \x1b[0m  ?\n"
+        "stop     ?      \x1b[2mStopped   \x1b[0m  ?\n"
         "unknown  ?      unknown     ?\n"
         "paused   ?      Paused      ?\n"
     )
+
+
+@pytest.mark.parametrize(
+    ("status", "sessions", "expected"),
+    (
+        ("Running", None, "Running"),
+        ("Running", 0, "Running"),
+        ("Running", 2, "Running 2"),
+        ("Stopped", 2, "Stopped"),
+        ("Paused", 2, "Paused"),
+    ),
+)
+def test_inventory_status_only_counts_known_running_workloads(
+    status, sessions, expected
+):
+    record = _InventoryRecord(
+        provider={},
+        name="box",
+        status=status,
+        image="?",
+        created="?",
+        sessions=sessions,
+        dirty=DirtyState.UNKNOWN,
+    )
+
+    assert _inventory_display_status(record) == expected
 
 
 @pytest.mark.parametrize(

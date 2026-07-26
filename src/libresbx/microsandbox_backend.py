@@ -1976,10 +1976,8 @@ def _inventory_display_status(record: _InventoryRecord) -> str:
     """Compact activity and Git evidence into the provider status value."""
 
     status = _sanitize_ascii(record.status)
-    if record.sessions:
+    if record.status == "Running" and record.sessions:
         status = f"{status} {record.sessions}"
-    elif record.status == "Running" and record.sessions is None:
-        status = f"{status} ?"
     if record.dirty is DirtyState.YES:
         status = f"{status}*"
     return status
