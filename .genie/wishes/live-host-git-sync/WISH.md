@@ -163,7 +163,7 @@ failure. Any direction failure or failed restoration returns nonzero.
 
 ## Dependencies
 
-**depends-on:** direct-host-git-sync
+**depends-on:** none
 **blocks:** none
 
 ## Success Criteria
