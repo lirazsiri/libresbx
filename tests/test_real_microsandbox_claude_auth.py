@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -14,7 +15,12 @@ from pathlib import Path
 
 import pytest
 
-from libresbx.git_return import StateLayout, initialize_state_layout
+from libresbx.git_return import (
+    StateLayout,
+    initialize_state_layout,
+    source_repository_lock,
+)
+from libresbx.host_agents import _run_with_bounded_output
 
 
 SOURCE_ROOT = Path(__file__).parents[1]
@@ -28,6 +34,8 @@ JSON_STATUS_FIELDS = (
     "orgName",
 )
 TEXT_STATUS_FIELDS = ("Login method", "Organization", "Email")
+OUTPUT_LIMIT = 256 * 1024
+SNAPSHOT_SENTINEL = b"CLAUDE_SNAPSHOT_STRUCTURE_OK"
 
 
 @dataclass(frozen=True)
@@ -38,6 +46,8 @@ class RealClaudeRuntime:
     state_layout: StateLayout
     environment: dict[str, str] = field(repr=False)
     sbx_command: tuple[str, ...]
+    host_profile: Path = field(repr=False)
+    snapshot_directory: Path = field(repr=False)
 
 
 def _exit_category(returncode: int) -> str:
@@ -57,14 +67,12 @@ def _run(
     timeout: float = 120,
 ) -> subprocess.CompletedProcess[bytes]:
     try:
-        return subprocess.run(
+        completed = _run_with_bounded_output(
             command,
             cwd=cwd,
             env=environment,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            check=False,
             timeout=timeout,
+            output_limit=OUTPUT_LIMIT,
         )
     except subprocess.TimeoutExpired:
         pytest.fail(f"{operation} failed: exit_category=timeout")
@@ -73,6 +81,9 @@ def _run(
             f"{operation} failed: exit_category=unavailable, "
             f"error_type={type(error).__name__}"
         )
+    if len(completed.stdout) > OUTPUT_LIMIT or len(completed.stderr) > OUTPUT_LIMIT:
+        pytest.fail(f"{operation} failed: output_category=overflow")
+    return completed
 
 
 def _require_success(
@@ -198,13 +209,76 @@ def _path_kind(path: Path) -> str:
     return "other"
 
 
-def _state_inventory(runtime: RealClaudeRuntime) -> tuple[tuple[str, str], ...]:
-    root = Path(runtime.state_layout.sandboxes)
+def _content_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(64 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _state_inventory(
+    runtime: RealClaudeRuntime,
+) -> tuple[tuple[str, str, int, str | None, int, int], ...]:
+    root = Path(runtime.state_layout.root)
     if not root.exists():
         return ()
+    inventory = []
+    for path in (root, *sorted(root.rglob("*"))):
+        metadata = path.lstat()
+        kind = _path_kind(path)
+        if kind == "file":
+            content = _content_digest(path)
+        elif kind == "symlink":
+            content = os.readlink(path)
+        else:
+            content = None
+        inventory.append(
+            (
+                str(path.relative_to(root)),
+                kind,
+                stat.S_IMODE(metadata.st_mode),
+                content,
+                metadata.st_mtime_ns,
+                metadata.st_ctime_ns,
+            )
+        )
+    return tuple(inventory)
+
+
+def _state_entry_set(
+    inventory: tuple[tuple[str, str, int, str | None, int, int], ...],
+) -> frozenset[str]:
+    return frozenset(entry[0] for entry in inventory)
+
+
+def _stable_state_inventory(
+    inventory: tuple[tuple[str, str, int, str | None, int, int], ...],
+) -> tuple[tuple[object, ...], ...]:
     return tuple(
-        (str(path.relative_to(root)), _path_kind(path))
-        for path in sorted(root.rglob("*"))
+        (
+            entry[:4]
+            if entry[1] == "directory"
+            or (entry[0].startswith("locks/sources/") and entry[1] == "file")
+            else entry
+        )
+        for entry in inventory
+    )
+
+
+def _directory_entry_set(path: Path) -> frozenset[str]:
+    return frozenset(entry.name for entry in os.scandir(path))
+
+
+def _file_fingerprint(path: Path) -> tuple[str, int, int, int, int, int]:
+    metadata = path.lstat()
+    return (
+        _content_digest(path),
+        stat.S_IFMT(metadata.st_mode),
+        stat.S_IMODE(metadata.st_mode),
+        metadata.st_size,
+        metadata.st_mtime_ns,
+        metadata.st_ctime_ns,
     )
 
 
@@ -291,6 +365,66 @@ def _prepare_git_workspace(
         _require_success(result, f"test workspace preparation step {index}")
 
 
+def test_bounded_runner_terminates_and_reaps_overflow_without_payload_diagnostics(
+    tmp_path,
+):
+    pid_file = tmp_path / "overflow-pid"
+    sensitive = "person-overflow@example.test"
+    script = (
+        "import os,pathlib,time;"
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()));"
+        f"os.write(1, {sensitive.encode()!r} * {OUTPUT_LIMIT});"
+        "time.sleep(60)"
+    )
+
+    with pytest.raises(pytest.fail.Exception) as caught:
+        _run(
+            [sys.executable, "-c", script],
+            operation="bounded runner adversarial overflow",
+            cwd=tmp_path,
+            environment=dict(os.environ),
+            timeout=10,
+        )
+
+    assert str(caught.value) == (
+        "bounded runner adversarial overflow failed: output_category=overflow"
+    )
+    assert sensitive not in str(caught.value)
+    pid = int(pid_file.read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
+def test_bounded_runner_kills_and_reaps_timeout_without_payload_diagnostics(
+    tmp_path,
+):
+    pid_file = tmp_path / "timeout-pid"
+    sensitive = "person-timeout@example.test"
+    script = (
+        "import os,pathlib,time;"
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()));"
+        f"os.write(2, {sensitive.encode()!r});"
+        "time.sleep(60)"
+    )
+
+    with pytest.raises(pytest.fail.Exception) as caught:
+        _run(
+            [sys.executable, "-c", script],
+            operation="bounded runner adversarial timeout",
+            cwd=tmp_path,
+            environment=dict(os.environ),
+            timeout=0.5,
+        )
+
+    assert str(caught.value) == (
+        "bounded runner adversarial timeout failed: exit_category=timeout"
+    )
+    assert sensitive not in str(caught.value)
+    pid = int(pid_file.read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
 @pytest.fixture(scope="module")
 def real_claude_runtime():
     if os.environ.get("LIBRESBX_REAL_HOST_AGENTS") != "1":
@@ -336,7 +470,24 @@ def real_claude_runtime():
             Path(state_layout.root) / "claude-account-snapshots"
         )
         snapshot_directory.mkdir(mode=0o700)
+        sentinel = snapshot_directory / "preexisting-state"
+        sentinel.write_bytes(b"LibreSBX state inventory sentinel\n")
+        sentinel.chmod(0o600)
+        home = environment.get("HOME")
+        if not home:
+            pytest.skip(
+                "real Claude auth proof prerequisite unavailable: "
+                "host_home_present=false"
+            )
+        host_profile = Path(home) / ".claude.json"
+        if not host_profile.is_file():
+            pytest.skip(
+                "real Claude auth proof prerequisite unavailable: "
+                "host_profile_present=false"
+            )
         _prepare_git_workspace(workspace, environment)
+        with source_repository_lock(state_layout, str(workspace)):
+            pass
         runtime = RealClaudeRuntime(
             msb=msb,
             claude=claude,
@@ -344,6 +495,8 @@ def real_claude_runtime():
             state_layout=state_layout,
             environment=environment,
             sbx_command=(sys.executable, "-m", "libresbx.cli"),
+            host_profile=host_profile,
+            snapshot_directory=snapshot_directory,
         )
 
         doctor = _run(
@@ -413,31 +566,94 @@ def test_first_claude_status_matches_host_before_oauth_model_request(
 
     before_runtime = _runtime_names(runtime)
     before_state = _state_inventory(runtime)
+    before_snapshot_entries = _directory_entry_set(runtime.snapshot_directory)
+    before_host_profile = _file_fingerprint(runtime.host_profile)
     before_state_names = _state_sandbox_names(runtime)
     created_name: str | None = None
     try:
-        first_guest = _run(
+        created = _run(
             [
                 *runtime.sbx_command,
                 "--new",
                 "claude",
-                "auth",
-                "status",
-                "--json",
+                "--version",
             ],
-            operation="first guest Claude JSON status",
+            operation="fresh guest Claude version",
             cwd=runtime.workspace,
             environment=runtime.environment,
             timeout=180,
         )
-        _require_success(first_guest, "first guest Claude JSON status")
+        _require_success(created, "fresh guest Claude version")
         created_name = _resolve_created_name(
             runtime,
             before_runtime=before_runtime,
             before_state_names=before_state_names,
         )
+
+        inspection = _run(
+            [
+                str(runtime.msb),
+                "exec",
+                "--no-tty",
+                "--quiet",
+                created_name,
+                "--",
+                "node",
+                "-e",
+                (
+                    "const fs=require('fs');"
+                    "const p='/home/agent/.claude.json';"
+                    "const d=JSON.parse(fs.readFileSync(p,'utf8'));"
+                    "const top=Object.keys(d).sort();"
+                    "const nested=d.oauthAccount;"
+                    "const keys=nested&&typeof nested==='object'"
+                    "?Object.keys(nested).sort():[];"
+                    "const expected=['emailAddress','organizationName',"
+                    "'organizationUuid'];"
+                    "if(JSON.stringify(top)!=='[\"oauthAccount\"]'||"
+                    "JSON.stringify(keys)!==JSON.stringify(expected)){"
+                    "process.exit(41);}"
+                    "d.guestMutation='fixed-test-sentinel';"
+                    "fs.writeFileSync(p,JSON.stringify(d)+'\\n',{mode:0o600});"
+                    "process.stdout.write('CLAUDE_SNAPSHOT_STRUCTURE_OK');"
+                ),
+            ],
+            operation="guest Claude snapshot structure and mutation",
+            cwd=runtime.workspace,
+            environment=runtime.environment,
+            timeout=30,
+        )
+        _require_success(
+            inspection, "guest Claude snapshot structure and mutation"
+        )
+        if inspection.stdout.strip() != SNAPSHOT_SENTINEL:
+            pytest.fail(
+                "guest Claude snapshot structure and mutation failed: "
+                "output_category=sentinel-mismatch"
+            )
+        if _file_fingerprint(runtime.host_profile) != before_host_profile:
+            pytest.fail(
+                "guest Claude snapshot mutation changed host profile: "
+                "host_profile_unchanged=false"
+            )
+
         guest_json = _required_status(
-            first_guest, "first guest Claude JSON status"
+            _run(
+                [
+                    *runtime.sbx_command,
+                    "--name",
+                    created_name,
+                    "claude",
+                    "auth",
+                    "status",
+                    "--json",
+                ],
+                operation="first guest Claude JSON status",
+                cwd=runtime.workspace,
+                environment=runtime.environment,
+                timeout=120,
+            ),
+            "first guest Claude JSON status",
         )
         json_mismatches = [
             field
@@ -529,9 +745,28 @@ def test_first_claude_status_matches_host_before_oauth_model_request(
                 f"missing_preexisting_runtime_count={len(missing_preexisting)}"
             )
         final_state = _state_inventory(runtime)
-        if final_state != before_state:
+        final_snapshot_entries = _directory_entry_set(runtime.snapshot_directory)
+        if final_snapshot_entries != before_snapshot_entries:
+            pytest.fail(
+                "test-owned Claude sandbox cleanup failed: "
+                f"before_snapshot_entries={len(before_snapshot_entries)},"
+                f"after_snapshot_entries={len(final_snapshot_entries)}"
+            )
+        if _state_entry_set(final_state) != _state_entry_set(before_state):
             pytest.fail(
                 "test-owned Claude sandbox cleanup failed: "
                 f"before_state_entries={len(before_state)},"
                 f"after_state_entries={len(final_state)}"
+            )
+        if _stable_state_inventory(final_state) != _stable_state_inventory(
+            before_state
+        ):
+            pytest.fail(
+                "test-owned Claude sandbox cleanup failed: "
+                "preexisting_state_unchanged=false"
+            )
+        if _file_fingerprint(runtime.host_profile) != before_host_profile:
+            pytest.fail(
+                "test-owned Claude sandbox cleanup failed: "
+                "host_profile_unchanged=false"
             )

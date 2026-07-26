@@ -17,6 +17,29 @@ def _run(command, **kwargs):
     return subprocess.run(command, capture_output=True, text=True, check=True, **kwargs)
 
 
+def test_man_page_version_matches_project_metadata():
+    pyproject = (REPO_ROOT / "pyproject.toml").read_text()
+    project_match = re.search(
+        r"(?ms)^\[project\]\s*$\n(?P<body>.*?)(?=^\[|\Z)",
+        pyproject,
+    )
+    assert project_match is not None
+    version_match = re.search(
+        r'(?m)^version\s*=\s*"(?P<version>[^"]+)"\s*$',
+        project_match.group("body"),
+    )
+    assert version_match is not None
+
+    manual = (REPO_ROOT / "sbx.1").read_text()
+    title_match = re.match(
+        r'^\.TH LIBRESBX 1 "[^"]+" "LibreSBX (?P<version>[^"]+)" '
+        r'"User Commands"$',
+        manual.splitlines()[0],
+    )
+    assert title_match is not None
+    assert title_match.group("version") == version_match.group("version")
+
+
 def test_install_man_refreshes_both_manual_names(tmp_path):
     man_dir = tmp_path / "share" / "man" / "man1"
 

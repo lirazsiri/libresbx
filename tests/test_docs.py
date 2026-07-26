@@ -54,6 +54,35 @@ def test_name_help_distinguishes_managed_run_selection_from_exec():
     assert "Explicit -i or -t options take precedence" in exec_help
 
 
+def test_claude_account_snapshot_boundary_is_precise_on_public_surfaces():
+    root = Path(__file__).parents[1]
+    readme = " ".join((root / "README.md").read_text().split())
+    manual = " ".join(
+        (root / "sbx.1").read_text().replace("\\-", "-").split()
+    )
+
+    for document in (readme, manual):
+        for phrase in (
+            "fresh sandbox",
+            "built-in",
+            "sbx claude",
+            "subscription authentication",
+            "all three account fields",
+            "complete, non-empty strings",
+            "credential-only",
+            "identity fields",
+            "may remain incomplete",
+            "does not grant authentication",
+            "guest-readable and guest-writable OAuth credential",
+            "API-key authentication",
+            "Codex",
+            "custom templates",
+            "arbitrary commands",
+            "--template claude",
+        ):
+            assert phrase.casefold() in document.casefold(), phrase
+
+
 def test_man_page_renders_user_configuration_template_format_and_examples():
     renderer = shutil.which("groff")
     if renderer is None:

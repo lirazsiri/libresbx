@@ -391,6 +391,31 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   passing compileall and diff-check. The orchestrator reruns the required
   selection before completing the task.
 
+### Group 2 execution review — 2026-07-26T14:04:00+08:00
+
+- **Target:** `8dd66b949509397b6963cd7f57208917dd8fbe45`
+- **Verdict:** FIX-FIRST
+- **HIGH:** Bound and time-limit the production `msb copy` operation while
+  discarding untrusted diagnostics; prove timeout/overflow or spawn failure
+  still cleans the host snapshot and owned sandbox and suppresses the workload.
+- **HIGH:** Replace the live test's unbounded subprocess capture with a
+  terminating/reaping bounded runner whose diagnostics expose categories only.
+- **HIGH:** Inventory the complete LibreSBX state root with path, kind, mode,
+  non-sensitive content digest, and timestamps; seed a sentinel and prove no
+  snapshot residue or pre-existing-state mutation.
+- **HIGH:** Make every release claim match `pyproject.toml`: update the man-page
+  header from `0.8.2` to `0.8.3` and add a parity regression.
+- **MEDIUM:** Mark private snapshot path/account fields `repr=False`; extend the
+  live proof to structurally validate the guest snapshot, mutate its guest copy,
+  and verify the host source remains unchanged without logging values.
+- **MEDIUM:** Cover process-spawn exceptions on the copy path and document that
+  the metadata copy is conditional on complete fields and built-in `sbx claude`
+  subscription auth, excluding API-key, Codex, custom templates, and arbitrary
+  commands.
+- **Baseline evidence:** Base and target blobs are identical for the sole
+  failing Codex help characterization and its implementation; the orchestrator
+  independently reproduces the required gates after remediation.
+
 ---
 
 ## Files to Create/Modify

@@ -76,10 +76,19 @@ def _tree_inventory(root):
 
 
 class _SnapshotRunner:
-    def __init__(self, plan, *, create_status=0, copy_status=0, rm_status=0):
+    def __init__(
+        self,
+        plan,
+        *,
+        create_status=0,
+        copy_status=0,
+        copy_error=None,
+        rm_status=0,
+    ):
         self.plan = plan
         self.create_status = create_status
         self.copy_status = copy_status
+        self.copy_error = copy_error
         self.rm_status = rm_status
         self.snapshot_document = None
         self.snapshot_mode = None
@@ -118,6 +127,8 @@ class _SnapshotRunner:
             assert snapshot is not None
             self.snapshot_present_during_copy = os.path.isfile(snapshot.source)
             self.copy_kwargs = dict(_kwargs)
+            if self.copy_error is not None:
+                raise self.copy_error
             return subprocess.CompletedProcess(
                 argv,
                 self.copy_status,
@@ -268,8 +279,11 @@ def test_builtin_claude_oauth_plan_filters_and_privately_copies_account_metadata
     assert runner.parent_mode == 0o700
     assert runner.snapshot_present_during_copy is True
     assert runner.copy_kwargs is not None
-    assert runner.copy_kwargs.get("capture_output") is True
+    assert "capture_output" not in runner.copy_kwargs
     assert runner.copy_kwargs.get("stdin") is subprocess.DEVNULL
+    assert runner.copy_kwargs.get("stdout") is subprocess.DEVNULL
+    assert runner.copy_kwargs.get("stderr") is subprocess.DEVNULL
+    assert runner.copy_kwargs.get("timeout") == 30
     assert len(replace_calls) == 1
     assert f"{source}:/home/agent/.claude.json" not in copy_values
     assert all(source not in argument for argument in argv)
@@ -289,6 +303,13 @@ def test_builtin_claude_oauth_plan_filters_and_privately_copies_account_metadata
         argv, "--mount-file"
     )
     assert not os.path.exists(source)
+    for representation in (repr(snapshot), repr(plan)):
+        assert source not in representation
+        assert str(original) not in representation
+        assert all(
+            value not in representation
+            for value in expected["oauthAccount"].values()
+        )
     sibling_after = os.lstat(sibling)
     with open(sibling, "rb") as stream:
         assert stream.read() == b"keep sibling unchanged"
@@ -558,6 +579,68 @@ def test_claude_snapshot_copy_failure_is_sanitized_and_removes_sandbox(
     assert all(value not in caught.value.message for value in values)
     assert "fixture-oauth-token" not in caught.value.message
     assert "guest identity" not in caught.value.message
+    rm_calls = [call for call in runner.calls if call[1] == "rm"]
+    assert len(rm_calls) == 1
+    assert rm_calls[0][-1] == plan.sandbox_name
+    assert runner.copy_kwargs is not None
+    assert "capture_output" not in runner.copy_kwargs
+    assert runner.copy_kwargs["stdout"] is subprocess.DEVNULL
+    assert runner.copy_kwargs["stderr"] is subprocess.DEVNULL
+    assert runner.copy_kwargs["timeout"] == 30
+
+
+@pytest.mark.parametrize(
+    "copy_error",
+    (
+        subprocess.TimeoutExpired(
+            ("msb", "copy"),
+            30,
+            output=b"person@example.test",
+            stderr=b"fixture-oauth-token",
+        ),
+        OSError("spawn exposed person@example.test"),
+        ValueError("spawn exposed Example Org"),
+    ),
+    ids=("timeout", "os-spawn-error", "invalid-spawn-arguments"),
+)
+def test_claude_snapshot_copy_exception_is_sanitized_and_cleans_owned_state(
+    tmp_path, copy_error
+):
+    values = ("person@example.test", "org-uuid", "Example Org")
+    plan = _claude_plan(
+        tmp_path,
+        {"oauthAccount": dict(zip(
+            ("emailAddress", "organizationUuid", "organizationName"),
+            values,
+            strict=True,
+        ))},
+    )
+    snapshot = plan.claude_account_snapshot
+    assert snapshot is not None
+    runner = _SnapshotRunner(plan, copy_error=copy_error)
+
+    with pytest.raises(
+        InfrastructureFailure,
+        match="Could not copy private Claude account snapshot into Microsandbox",
+    ) as caught:
+        MicrosandboxSession(
+            plan,
+            executable="/usr/bin/msb",
+            host_environment={},
+            dependencies=MicrosandboxDependencies(run=runner),
+        ).execute()
+
+    operations = [call[1] for call in runner.calls]
+    assert operations.index("create") < operations.index("copy")
+    assert operations.index("copy") < operations.index("rm")
+    assert "exec" not in operations
+    assert runner.present is False
+    assert not os.path.exists(snapshot.source)
+    assert all(value not in caught.value.message for value in values)
+    assert "fixture-oauth-token" not in caught.value.message
+    rm_calls = [call for call in runner.calls if call[1] == "rm"]
+    assert len(rm_calls) == 1
+    assert rm_calls[0][-1] == plan.sandbox_name
 
 
 def test_claude_snapshot_copy_and_removal_failure_reports_sanitized_cleanup(

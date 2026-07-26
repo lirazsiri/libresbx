@@ -15,7 +15,7 @@ import sys
 import tempfile
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 
 from .environment_templates import BUILTIN_TEMPLATE_IMAGES, ResolvedTemplate, TemplateRun
@@ -80,6 +80,7 @@ _CLAUDE_ACCOUNT_FIELDS = (
     "organizationName",
 )
 _CLAUDE_ACCOUNT_SNAPSHOT_DIRECTORY = "claude-account-snapshots"
+_CLAUDE_ACCOUNT_COPY_TIMEOUT = 30
 
 
 def default_image(environment: Mapping[str, str] | None = None) -> str:
@@ -230,9 +231,9 @@ class MicrosandboxProjection:
 class ClaudeAccountSnapshot:
     """One invocation-owned, filtered Claude account metadata snapshot."""
 
-    source: str
+    source: str = field(repr=False)
     destination: str
-    fields: tuple[tuple[str, str], ...]
+    fields: tuple[tuple[str, str], ...] = field(repr=False)
 
     def document(self) -> dict[str, object]:
         return {"oauthAccount": dict(self.fields)}
@@ -271,7 +272,7 @@ class MicrosandboxPlan:
     agent: str | None
     agent_payload: HostAgentPayload | None
     agent_compatibility: tuple[str, str, str] | None
-    claude_account_snapshot: ClaudeAccountSnapshot | None
+    claude_account_snapshot: ClaudeAccountSnapshot | None = field(repr=False)
     tty: bool
     template_selector: str | None
     template: ResolvedTemplate | None
@@ -2027,7 +2028,9 @@ class MicrosandboxSession:
                 env=self._environment,
                 check=False,
                 stdin=subprocess.DEVNULL,
-                capture_output=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=_CLAUDE_ACCOUNT_COPY_TIMEOUT,
             )
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             raise _failure(

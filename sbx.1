@@ -1,4 +1,4 @@
-.TH LIBRESBX 1 "2026-07-26" "LibreSBX 0.10.0" "User Commands"
+.TH LIBRESBX 1 "2026-07-26" "LibreSBX 0.10.2" "User Commands"
 .SH NAME
 libresbx, sbx \- run coding agents and commands in isolated sandboxes
 .SH SYNOPSIS
@@ -749,11 +749,15 @@ subscription login file. Code in that agent sandbox can read and modify the
 projected OAuth credential, and those changes affect the host credential.
 Revoke it after a suspected compromise.
 .PP
-For the built-in Claude subscription flow, LibreSBX separately reads the
+Only when creating a fresh sandbox through the built-in
+.B sbx claude
+shortcut with subscription authentication, LibreSBX separately reads the
 trusted host
 .I ~/.claude.json
-and copies a filtered account-metadata snapshot into a fresh sandbox. The copy
-contains only
+and copies a filtered account-metadata snapshot. This happens only when all
+three account fields below are complete, non-empty strings. Missing or
+incomplete metadata keeps the launch credential-only, so identity fields in
+Claude's status output may remain incomplete. The copy contains only
 .BR oauthAccount.emailAddress ,
 .BR oauthAccount.organizationUuid ,
 and
@@ -762,7 +766,10 @@ tokens and all other Claude state are excluded. This metadata lets Claude
 report the existing login's identity on its first status check. It does not
 grant authentication: model access still comes from the guest-readable and
 guest-writable OAuth credential projection. Guest changes to the metadata copy
-do not affect the host file.
+do not affect the host file. API-key authentication, Codex, custom templates,
+and arbitrary commands launched with
+.B "\-\-template claude"
+never receive this metadata snapshot.
 .PP
 Codex and Claude use separate persistent sandboxes. Removing a sandbox discards
 guest-private sessions and copies but cannot undo writes already made through

@@ -13,6 +13,7 @@ import threading
 from base64 import b64encode
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
 
@@ -34,6 +35,7 @@ def _read_bytes(path: str, limit: int | None = None) -> bytes:
 def _run_with_bounded_output(
     argv: Sequence[str],
     *,
+    cwd: str | Path | None = None,
     env: Mapping[str, str] | None = None,
     timeout: float,
     output_limit: int,
@@ -44,6 +46,7 @@ def _run_with_bounded_output(
         raise ValueError("output limit must be positive")
     process = subprocess.Popen(
         argv,
+        cwd=cwd,
         env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
