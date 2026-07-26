@@ -42,8 +42,8 @@ attacker-controlled destination.
   the invocation before start or exec.
 - Leave already-running guest processes, Codex sessions, and sandboxes
   uninterrupted when rotating the host-side MSB mapping.
-- Add focused tests, an opt-in real proof, documentation, and the required
-  feature version bump.
+- Add focused tests, a compact opt-in real integration smoke test,
+  documentation, and the required feature version bump.
 
 ### OUT
 
@@ -95,6 +95,15 @@ presented over a mismatched/disabled-verification TLS connection remains a
 placeholder or triggers the configured block-and-terminate behavior; MSB never
 directly places the real credential on that connection.
 
+LibreSBX does not duplicate MSB's DNS, TLS, HTTP/1, and HTTP/2 protocol test
+infrastructure. Exact MSB 0.6.6 is the pinned security dependency, and its
+upstream unit and integration suite owns those protocol guarantees. A compact
+LibreSBX opt-in test instead verifies the integration seam it owns: exact
+version gating, a destination-bound synthetic secret, rejection at one
+reachable disallowed authority, live `msb modify --secret` behavior for future
+connections, uninterrupted existing work, isolated synthetic-only host state,
+and exact-name cleanup.
+
 At the start of each new LibreSBX Codex invocation, LibreSBX acquires a
 per-auth-state host advisory lock, rereads canonical state, and asks the
 official host `codex app-server` to force a managed ChatGPT refresh only if
@@ -131,6 +140,9 @@ failure; block-and-terminate protects wrong-destination substitution only.
 - **Added machinery:** one advisory lock prevents concurrent refresh-token
   rotation; account continuity prevents rotating a sandbox onto another
   account; exact MSB 0.6.6 gating fixes the reviewed destination contract.
+- **Test ownership:** MSB's pinned upstream suite owns its protocol matrix;
+  LibreSBX tests its CLI configuration and live-update integration rather than
+  maintaining a second DNS/TLS/HTTP harness.
 - **Deferred until measured:** field/header/path policy is deferred until an
   upstream MSB contract exists or allowed-authority reflection is demonstrated;
   seamless cutover for an already-open connection is deferred until MSB
@@ -158,7 +170,7 @@ failure; block-and-terminate protects wrong-destination substitution only.
 | # | Risk | Severity | Mitigation |
 |---|------|----------|------------|
 | 1 | A compromised guest abuses field-agnostic substitution at an allowed OpenAI host, learns the token, then exfiltrates it. | High | Record this as an accepted v1 limitation and add field/path policy later; block-and-terminate does not mitigate allowed-authority reflection. |
-| 2 | A guest sends the placeholder to an attacker host or IP. | High | Require MSB authority binding, DNS pinning, TLS verification, and real tests proving no substitution occurs. |
+| 2 | A guest sends the placeholder to an attacker host or IP. | High | Pin exact MSB 0.6.6, rely on its upstream authority/DNS/TLS protocol tests, and smoke-test LibreSBX's destination-bound CLI configuration against a reachable disallowed authority. |
 | 3 | An old pooled connection keeps its prior token past expiry. | Medium | Document connection-scoped cutover; a failed request requires a new invocation, whose preflight uses the current mapping. |
 | 4 | Concurrent sessions race refresh-token rotation. | Medium | Use a bounded per-auth-state advisory lock and reread canonical state before refreshing. |
 | 5 | Host account changes during refresh. | High | Compare the selected ChatGPT `account_id` before and after refresh and refuse to rotate on mismatch. |
@@ -173,11 +185,12 @@ failure; block-and-terminate protects wrong-destination substitution only.
 - [ ] API-key and OAuth Codex compute work using MSB placeholders and
   host-sourced secrets restricted respectively to `api.openai.com` and
   `chatgpt.com`.
-- [ ] Exact MSB 0.6.6 is required, and sending either placeholder through an
-  alternate hostname, raw IP, Host/`:authority` versus SNI mismatch, forged
-  allowed SNI to an attacker IP, cross-authority redirect, DNS
-  redirection/rebinding, invalid TLS peer, or disabled TLS verification never
-  causes MSB to transmit the real credential.
+- [ ] Exact MSB 0.6.6 is required. Its pinned upstream tests cover alternate
+  hostnames, raw IPs, Host/`:authority` versus SNI mismatch, forged SNI,
+  redirects, DNS pinning/rebinding, and TLS peer validation; LibreSBX's compact
+  real-MSB smoke test verifies that its generated destination-bound secret
+  configuration allows the intended authority and rejects a reachable
+  disallowed authority.
 - [ ] OAuth refresh uses host Codex app-server, simultaneous LibreSBX sessions
   perform at most one necessary refresh, and selected ChatGPT `account_id`
   mismatch fails without rotating the sandbox.
@@ -198,7 +211,7 @@ and verify its content digest before reviewing the updated wish.
 ## Design Review Evidence
 
 - **Verdict:** SHIP
-- **Reviewed content SHA-256:** `4fa43eed8bfbbed6dfda9568cb0408a29c4a154a8eb841403cc3d999f59103db`
-- **Reviewer:** /root/simplified_design_review
-- **Reviewed at:** 2026-07-26T08:04:16.000Z
+- **Reviewed content SHA-256:** `51754b4c84654b423ae90095352440a434f63cabf5da6c49ffce946c505ad32c`
+- **Reviewer:** /root/group3_synthetic_review
+- **Reviewed at:** 2026-07-26T09:55:56.000Z
 <!-- genie-design-review:end -->

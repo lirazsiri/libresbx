@@ -133,11 +133,11 @@ deferred.
   state.
 - [ ] API-key and OAuth model requests succeed using placeholders backed by
   host secrets restricted to `api.openai.com` and `chatgpt.com`.
-- [ ] Exact MSB 0.6.6 is required, and alternate hostname, raw IP,
-  non-default port, Host/`:authority` versus SNI mismatch, forged allowed SNI
-  to an attacker IP, cross-authority redirect, DNS redirection/rebinding,
-  invalid TLS peer, and disabled TLS verification cases never cause MSB to
-  send the real credential.
+- [ ] Exact MSB 0.6.6 is required. Its pinned upstream suite owns alternate
+  hostname, raw IP, port, Host/`:authority` versus SNI, redirect, DNS, and TLS
+  protocol coverage; LibreSBX's compact real-MSB smoke test proves that its
+  generated configuration allows the intended authority and rejects a
+  reachable disallowed authority.
 - [ ] Before a new invocation starts or executes Codex, host Codex app-server
   refreshes expiring OAuth state when needed; simultaneous invocations perform
   at most one necessary refresh and reconcile only when the selected ChatGPT
@@ -174,7 +174,7 @@ deferred.
 
 | Group | Agent | Complexity | Model | Description |
 |-------|-------|------------|-------|-------------|
-| 3 | engineer | 3 — real security integration proof | `engineer-standard` / high | Prove synthetic real-MSB destination binding and live mapping updates. |
+| 3 | engineer | 2 — real integration smoke | `engineer-standard` / high | Smoke-test synthetic real-MSB destination binding and live mapping updates without duplicating MSB's protocol suite. |
 
 ### Wave 4 (after Wave 3)
 
@@ -279,43 +279,54 @@ pytest -q tests/unit/test_codex_credentials.py tests/unit/test_microsandbox_back
 
 ---
 
-### Group 3: Synthetic real-MSB destination-boundary proof
+### Group 3: Synthetic real-MSB integration smoke
 
-**Goal:** With synthetic sentinels only, prove against real MSB that
-credentials are never substituted onto attacker-controlled destinations and
-that live mapping updates apply to future connections without interrupting
-existing guest work.
+**Goal:** With synthetic sentinels only, verify the LibreSBX-to-MSB integration
+contract without rebuilding MSB's DNS, TLS, HTTP/1, or HTTP/2 test
+infrastructure.
 
 **Deliverables:**
-1. Add an opt-in real MSB test that uses unique synthetic sentinel secrets and
-   no OpenAI/Codex credential.
-2. Using unique synthetic sentinel secrets only, attempt placeholder use
-   against attacker hostnames, raw IPs, redirected
-   authorities, non-default ports, Host/`:authority` versus SNI mismatch,
-   forged allowed SNI to an attacker IP, cross-authority redirects, DNS
-   redirection/rebinding, invalid TLS identity, and disabled upstream TLS
-   verification; prove the exact registered synthetic sentinel never reaches
-   the capture endpoint.
-3. Prove a live MSB secret update is used by a later controlled connection
+1. Add one compact opt-in real MSB test that uses unique synthetic sentinel
+   secrets and no OpenAI/Codex credential.
+2. Against the same reachable controlled TLS capture, prove the intended
+   destination receives the synthetic sentinel while a disallowed authority
+   does not. Keep the probe at the CLI integration layer; do not add custom
+   DNS, HTTP/2, redirect, or certificate-policy infrastructure.
+3. Prove a live `msb modify --secret` update is used by a later connection
    while an existing connection and sandbox remain uninterrupted.
-4. Clean every test sandbox in `finally` and redact all sentinel diagnostics.
+4. Generate one exact sandbox name, verify it is initially absent, arm
+   exact-name cleanup before create, remove that exact name in `finally` even
+   after create failure or timeout, and verify it is absent afterward. Never
+   sweep by prefix. Redact all sentinel diagnostics.
 5. Do not read `HOME`, the ordinary Codex home, or `OPENAI_API_KEY`; this group
    has no live-credential fallback.
+6. Record the exact MSB 0.6.6 source revision and the upstream tests that own
+   authority/SNI, DNS pinning, TLS verification, and connection-snapshot
+   behavior.
 
 **Acceptance Criteria:**
-- [ ] Every attacker-destination case fails according to MSB's destination
-  policy and the capture endpoint never observes the exact registered
-  synthetic sentinel.
+- [ ] The same reachable capture positively observes the synthetic sentinel at
+  the intended authority and never observes it for the disallowed-authority
+  probe.
 - [ ] A future connection uses the updated mapping while the sandbox and any
   pre-existing guest work remain uninterrupted.
 - [ ] Test cleanup leaves no credential-proof sandbox behind.
 - [ ] The test refuses any live credential input and cannot fall back to the
   active user's home, Codex state, or environment API key.
+- [ ] The pinned upstream source evidence covers protocol behavior outside
+  LibreSBX's CLI integration seam; no second protocol harness is introduced.
+- [ ] With the opt-in enabled, a missing or wrong MSB, failed capability
+  preflight, unreachable capture, failed positive control, or unavailable
+  required host route fails rather than skips or warns; validation records the
+  named real-smoke test as passed, not merely the environment-only test.
 
 **Validation:**
 ```bash
 LIBRESBX_REAL_MSB_CODEX_SYNTHETIC=1 pytest -q tests/test_real_microsandbox_codex_credentials.py -k synthetic
 ```
+
+The recorded result must show the named real-MSB smoke test passed with zero
+skips or warnings.
 
 **depends-on:** group-2
 
@@ -380,7 +391,7 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 | Risk | Severity | Mitigation |
 |------|----------|------------|
 | A compromised guest abuses field-agnostic substitution at an allowed OpenAI hostname, learns the token, and exfiltrates it. | High | Explicitly accepted and documented for v1; add field/path enforcement in a later wish. |
-| MSB destination binding or TLS validation does not behave as expected. | High | Keep the feature fail-closed and require synthetic-sentinel capture tests before any live positive credential test. |
+| MSB destination binding or TLS validation does not behave as expected. | High | Keep the feature fail-closed, pin exact MSB 0.6.6, verify its upstream protocol coverage, and require the compact synthetic-sentinel integration smoke before any live positive credential test. |
 | An existing pooled connection retains its prior token past expiry. | Medium | Do not interrupt it automatically; document that a failed request requires a new invocation using the current mapping. |
 | Host Codex app-server changes its refresh interface. | Medium | Use the documented call, bound the exchange, and fail with host-login guidance. |
 | Concurrent trusted host auth changes accounts. | High | Reread before and after refresh and refuse cross-account reconciliation. |
@@ -389,6 +400,18 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 ---
 
 ## Review Results
+
+### Minimal Group 3 plan review — 2026-07-26T10:03:06Z
+
+- **Target content SHA-256:** `a766a65bdcf9cada51242cda8569b609f83569bf5fe02f83847af5fb97016a0b`
+- **Governing design SHA-256:** `51754b4c84654b423ae90095352440a434f63cabf5da6c49ffce946c505ad32c`
+- **Acceptance verdict:** `SHIP`; the pinned MSB suite owns protocol internals
+  and LibreSBX owns only its compact CLI integration seam.
+- **Questioner verdict:** `SHIP`; opt-in prerequisites fail rather than skip,
+  the named real smoke must pass, and exact-name cleanup covers partial create
+  failure without a prefix sweep.
+- **Safety:** static/read-only review only; no credential, refresh, app-server,
+  or MSB lifecycle operation ran.
 
 ### Simplified plan review — 2026-07-26T08:19:21Z
 
