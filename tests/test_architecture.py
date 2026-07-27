@@ -10,6 +10,7 @@ PLANNED_MODULES = {
     "errors",
     "models",
     "host_agents",
+    "host_paste",
     "codex_credentials",
     "environment_templates",
     "config",
@@ -24,6 +25,8 @@ LEGAL_IMPORTS = {
     "models": set(),
     # Optional host-agent discovery is isolated behind injected host seams.
     "host_agents": set(),
+    # Host clipboard collection and PTY relay stay behind injected host seams.
+    "host_paste": set(),
     # Host Codex OAuth handling is isolated behind injected host seams.
     "codex_credentials": set(),
     # Flat template resolution is an independently usable planning boundary.
@@ -38,6 +41,7 @@ LEGAL_IMPORTS = {
         "errors",
         "git_return",
         "host_agents",
+        "host_paste",
         "models",
     },
     # Compatibility owns only argv/help records and local workspace validation.
