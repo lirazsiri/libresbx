@@ -505,7 +505,7 @@ def test_public_docs_explain_the_isolated_git_user_contract():
     assert "live\\-workspace" not in raw_manual
     for document in (readme, manual):
         for phrase in (
-            "sbx sync SELECTOR",
+            "sbx sync [SELECTOR]",
             "outbound direction runs first",
             "reserved guest",
             "host/*",

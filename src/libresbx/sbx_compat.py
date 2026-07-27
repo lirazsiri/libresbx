@@ -214,7 +214,7 @@ When stdin and stdout are terminals, claude and codex commands plus bare bash,
 fish, sh, and zsh commands automatically receive a terminal. Explicit -i, -t,
 or --no-tty options take precedence.
 """,
-    "sync": """Usage: sbx sync SELECTOR
+    "sync": """Usage: sbx sync [SELECTOR]
 
 Exchange committed branches for one managed isolated Git sandbox selected by
 exact name, unique name fragment, or existing launch directory. Guest branches
@@ -224,6 +224,9 @@ branches. Run git branch -r and use the exact concrete prefix printed by
 synchronization; for example, use git log sbx/main or git merge sbx/main.
 Substitute a printed collision-free prefix such as sbx-<hex> when allocated.
 Merge host/<branch> in the guest when wanted.
+
+When SELECTOR is omitted, select the current launch directory. Exactly one
+sandbox must match.
 
 The phases are not atomic. A partial result is retained, and retrying is safe
 and converges both owned namespaces. A stopped sandbox is temporarily started;
@@ -616,15 +619,10 @@ def _parse_stop(operands: tuple[str, ...]) -> ProviderRequest:
 def _parse_sync(operands: tuple[str, ...]) -> ProviderRequest:
     flag = next((token for token in operands if token.startswith("-")), None)
     if flag is not None:
-        raise _unsupported_option("sync", flag, "sbx sync SELECTOR")
-    if not operands:
-        raise CompatibilityError(
-            "sync requires a SELECTOR; run 'sbx ls /', then retry with an exact "
-            "sandbox name"
-        )
-    if len(operands) != 1:
-        raise CompatibilityError("sync requires exactly one SELECTOR")
-    selector = operands[0]
+        raise _unsupported_option("sync", flag, "sbx sync [SELECTOR]")
+    if len(operands) > 1:
+        raise CompatibilityError("sync accepts at most one SELECTOR")
+    selector = operands[0] if operands else "."
     if not selector:
         raise CompatibilityError("sync SELECTOR must not be empty")
     if selector == "/":

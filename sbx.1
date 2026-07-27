@@ -124,7 +124,7 @@ sbx [OPTIONS] run AGENT [ARG...]
 sbx [OPTIONS] run \-- COMMAND [ARG...]
 sbx ls [OPTIONS] [SELECTOR]
 sbx exec [OPTIONS] SELECTOR [\--] COMMAND [ARG...]
-sbx sync SELECTOR
+sbx sync [SELECTOR]
 sbx stop [SELECTOR]
 sbx rm [OPTIONS] SELECTOR
 sbx cp SOURCE DESTINATION
@@ -869,8 +869,13 @@ To explicitly exchange committed branches in both directions with an existing
 isolated sandbox, run:
 .PP
 .nf
-sbx sync SELECTOR
+sbx sync [SELECTOR]
 .fi
+.PP
+When
+.I SELECTOR
+is omitted, it defaults to the current directory and must match exactly one
+sandbox.
 .PP
 The outbound direction runs first and uses the same shipped filtering as
 automatic return: eligible guest branch tips are published into the sandbox's

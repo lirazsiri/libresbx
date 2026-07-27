@@ -251,11 +251,12 @@ exchange committed branches in both directions with an existing isolated
 sandbox, use:
 
 ```bash
-sbx sync SELECTOR
+sbx sync [SELECTOR]
 ```
 
 `SELECTOR` may be an exact sandbox name, a unique name fragment, or its existing
-launch directory. Run `sbx ls /` to discover an exact name when needed.
+launch directory. When omitted, it defaults to the current directory and must
+match exactly one sandbox. Run `sbx ls /` to discover an exact name when needed.
 
 The outbound direction runs first and uses the same shipped filtering as
 automatic return: eligible guest branch tips are published into that sandbox's
@@ -568,7 +569,7 @@ requiring Docker:
 | `sbx run ...` | Run a named template or arbitrary command |
 | `sbx ls [OPTIONS] [SELECTOR]` | List sandboxes for the current directory by default |
 | `sbx exec ...` | Execute a command in a sandbox |
-| `sbx sync SELECTOR` | Exchange committed branches with one isolated Git sandbox |
+| `sbx sync [SELECTOR]` | Exchange committed branches with one isolated Git sandbox; defaults to the current directory |
 | `sbx stop [SELECTOR]` | Stop sandboxes for the current directory by default |
 | `sbx rm [--force] SELECTOR` | Remove selected sandboxes; `--force` permits multiple matches or dirty isolated Git worktrees |
 | `sbx cp ...` | Copy between the host and a sandbox |

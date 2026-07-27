@@ -215,7 +215,7 @@ def test_ls_recognized_output_aliases_still_share_duplicate_tracking(options):
         classify(("ls", *options, "box"))
 
 
-@pytest.mark.parametrize("command", ["ls", "stop"])
+@pytest.mark.parametrize("command", ["ls", "sync", "stop"])
 def test_contextual_lifecycle_commands_default_to_current_directory(command):
     request = classify([command])
     assert isinstance(request, ProviderRequest)
@@ -381,7 +381,6 @@ def test_exec_options_preserve_order_and_resolve_host_environment():
         ["exec", "box"],
         ["exec", "--detach", "box", "cmd"],
         ["exec", "--env", "MISSING", "box", "cmd"],
-        ["sync"],
         ["sync", ""],
         ["sync", "one", "two"],
         ["sync", "--all"],

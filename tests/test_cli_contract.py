@@ -449,17 +449,6 @@ def test_explicit_sync_rejects_root_selector_without_provider_activity(
     assert calls == []
 
 
-def test_explicit_sync_missing_selector_gives_bounded_retry_guidance(capsys):
-    assert main(["sync"], environment={}) == 1
-
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert "sync requires a SELECTOR" in captured.err
-    assert "run 'sbx ls /'" in captured.err
-    assert "retry with an exact sandbox name" in captured.err
-    assert len(captured.err.splitlines()) == 1
-
-
 @pytest.mark.parametrize("argv", [["sync", "--help"], ["help", "sync"]])
 def test_explicit_sync_help_routes_through_real_main(capsys, argv):
     assert main(argv, environment={}) == 0
@@ -468,11 +457,14 @@ def test_explicit_sync_help_routes_through_real_main(capsys, argv):
     assert captured.err == ""
     normalized = " ".join(captured.out.split())
     for fact in (
-        "Usage: sbx sync SELECTOR",
+        "Usage: sbx sync [SELECTOR]",
         "committed branches",
         "publish first",
         "Neither phase checks out or merges",
         "existing launch directory",
+        "SELECTOR is omitted",
+        "current launch directory",
+        "Exactly one sandbox must match",
         "git branch -r",
         "git log sbx/main",
         "git merge sbx/main",
@@ -486,7 +478,7 @@ def test_explicit_sync_help_routes_through_real_main(capsys, argv):
         assert fact in normalized
 
 
-@pytest.mark.parametrize("selector_kind", ["fragment", "directory"])
+@pytest.mark.parametrize("selector_kind", ["fragment", "directory", "default"])
 def test_explicit_sync_preserves_unique_name_and_launch_directory_selectors(
     tmp_path, monkeypatch, capsys, selector_kind
 ):
@@ -540,10 +532,16 @@ def test_explicit_sync_preserves_unique_name_and_launch_directory_selectors(
         "libresbx.cli.synchronize_host_heads_locked",
         lambda *_args: InboundSyncResult(),
     )
-    selector = "one" if selector_kind == "fragment" else str(source)
+    if selector_kind == "fragment":
+        argv = ["sync", "one"]
+    elif selector_kind == "directory":
+        argv = ["sync", str(source)]
+    else:
+        monkeypatch.chdir(source)
+        argv = ["sync"]
 
     assert main(
-        ["sync", selector],
+        argv,
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(run),
     ) == 0
@@ -558,14 +556,15 @@ def test_explicit_sync_preserves_unique_name_and_launch_directory_selectors(
     ("match_count", "message"),
     [(0, "No sandboxes match selector"), (2, "matches 2 sandboxes")],
 )
-def test_explicit_sync_directory_selector_requires_exactly_one_match(
-    tmp_path, capsys, match_count, message
+def test_explicit_sync_default_directory_requires_exactly_one_match(
+    tmp_path, monkeypatch, capsys, match_count, message
 ):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     _executable(home / ".local" / "bin" / "msb")
     source = tmp_path / "source"
     source.mkdir()
+    monkeypatch.chdir(source)
     records = [{"name": "box-one"}, {"name": "box-two"}]
 
     def run(argv, **kwargs):
@@ -596,7 +595,7 @@ def test_explicit_sync_directory_selector_requires_exactly_one_match(
         return subprocess.CompletedProcess(argv, 0, stdout, "")
 
     assert main(
-        ["sync", str(source)],
+        ["sync"],
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(run),
     ) == 1
