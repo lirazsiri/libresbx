@@ -8,11 +8,13 @@ import hashlib
 import json
 import math
 import os
+import re
 import selectors
 import subprocess
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -24,6 +26,11 @@ CODEX_APP_SERVER_TIMEOUT_SECONDS = 15.0
 CODEX_LOCK_TIMEOUT_SECONDS = CODEX_APP_SERVER_TIMEOUT_SECONDS + 1.0
 CODEX_APP_SERVER_OUTPUT_LIMIT = 64 * 1024
 _LOCK_POLL_SECONDS = 0.05
+_CODEX_LAST_REFRESH = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T"
+    r"[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?"
+    r"(?:Z|[+-][0-9]{2}:[0-9]{2})\Z"
+)
 
 
 class CodexCredentialFailure(RuntimeError):
@@ -415,6 +422,11 @@ def load_codex_oauth_credentials(path: str) -> CodexOAuthCredentials:
     auth_mode = document.get("auth_mode")
     if auth_mode not in {None, "chatgpt"}:
         raise ValueError("host Codex auth.json is not ChatGPT OAuth authentication")
+    last_refresh = document.get("last_refresh")
+    if not is_valid_codex_last_refresh(last_refresh):
+        raise ValueError(
+            "host Codex auth.json has an invalid 'last_refresh' field"
+        )
     tokens = document.get("tokens")
     if not isinstance(tokens, dict):
         raise ValueError("host Codex auth.json has no ChatGPT OAuth tokens")
@@ -429,6 +441,7 @@ def load_codex_oauth_credentials(path: str) -> CodexOAuthCredentials:
     facade = {
         "auth_mode": "chatgptAuthTokens",
         "OPENAI_API_KEY": None,
+        "last_refresh": last_refresh,
         "tokens": {
             "id_token": _synthetic_id_token(metadata),
             "access_token": CODEX_OAUTH_PLACEHOLDER,
@@ -444,6 +457,19 @@ def load_codex_oauth_credentials(path: str) -> CodexOAuthCredentials:
             facade, sort_keys=True, separators=(",", ":"), ensure_ascii=True
         ),
     )
+
+
+def is_valid_codex_last_refresh(value: Any) -> bool:
+    """Whether a value has the RFC 3339 shape written by Codex auth storage."""
+
+    if not isinstance(value, str) or _CODEX_LAST_REFRESH.fullmatch(value) is None:
+        return False
+    normalized = f"{value[:-1]}+00:00" if value.endswith("Z") else value
+    try:
+        datetime.fromisoformat(normalized)
+    except ValueError:
+        return False
+    return True
 
 
 def _required_string(

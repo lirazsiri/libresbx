@@ -365,6 +365,7 @@ def test_tooling_template_dry_run_preserves_named_codex_agent_contract(tmp_path)
         json.dumps(
             {
                 "auth_mode": "chatgpt",
+                "last_refresh": "2099-01-01T00:00:00Z",
                 "tokens": {
                     "id_token": f"header.{id_payload}.synthetic-id",
                     "access_token": "synthetic-access",

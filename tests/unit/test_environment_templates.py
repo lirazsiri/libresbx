@@ -118,6 +118,7 @@ def test_codex_oauth_facade_is_a_deterministic_private_guest_preparation(tmp_pat
         {
             "auth_mode": "chatgptAuthTokens",
             "OPENAI_API_KEY": None,
+            "last_refresh": "2099-01-01T00:00:00Z",
             "tokens": {
                 "id_token": "header.synthetic.signature",
                 "access_token": "$MSB_CODEX_OAUTH_ACCESS_TOKEN",
@@ -173,6 +174,35 @@ def test_codex_oauth_facade_rejects_wrong_provenance_shape_and_destination(tmp_p
             codex,
             destination=str(tmp_path / ".codex" / "auth.json"),
             facade_json="{}",
+        )
+
+
+@pytest.mark.parametrize(
+    "last_refresh",
+    (None, "", 0, "2099-01-01", "2099-13-01T00:00:00Z"),
+)
+def test_codex_oauth_facade_rejects_invalid_last_refresh(
+    tmp_path, last_refresh
+):
+    codex = builtin_template("codex")
+    assert codex is not None
+    facade = {
+        "auth_mode": "chatgptAuthTokens",
+        "OPENAI_API_KEY": None,
+        "last_refresh": last_refresh,
+        "tokens": {
+            "id_token": "header.synthetic.signature",
+            "access_token": "$MSB_CODEX_OAUTH_ACCESS_TOKEN",
+            "refresh_token": "",
+            "account_id": "synthetic-account",
+        },
+    }
+
+    with pytest.raises(ValueError, match="unsupported shape"):
+        codex_oauth_facade_template(
+            codex,
+            destination=str(tmp_path / ".codex" / "auth.json"),
+            facade_json=json.dumps(facade),
         )
 
 def test_user_template_never_claims_builtin_provenance(tmp_path):

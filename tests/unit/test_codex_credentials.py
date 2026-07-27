@@ -26,6 +26,7 @@ ACCESS_SENTINEL = "synthetic-access-must-never-enter-guest-artifacts"
 REFRESH_SENTINEL = "synthetic-refresh-must-never-enter-msb"
 ID_SENTINEL = "synthetic-id-signature-must-never-enter-msb"
 ACCOUNT_ID = "acct-synthetic-123"
+LAST_REFRESH = "2099-01-01T00:00:00Z"
 
 
 def _encoded(value):
@@ -77,7 +78,7 @@ def _write_auth(path, *, access_token=ACCESS_SENTINEL, account_id=ACCOUNT_ID, **
         "auth_mode": "chatgpt",
         "OPENAI_API_KEY": None,
         "tokens": tokens,
-        "last_refresh": "2099-01-01T00:00:00Z",
+        "last_refresh": LAST_REFRESH,
     }
     document.update(updates)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -99,6 +100,7 @@ def test_oauth_credentials_keep_only_secret_source_and_guest_safe_facade(tmp_pat
     ).hexdigest()
     assert facade["auth_mode"] == "chatgptAuthTokens"
     assert facade["OPENAI_API_KEY"] is None
+    assert facade["last_refresh"] == LAST_REFRESH
     assert facade["tokens"]["access_token"] == CODEX_OAUTH_PLACEHOLDER
     assert facade["tokens"]["refresh_token"] == ""
     assert facade["tokens"]["account_id"] == ACCOUNT_ID
@@ -174,6 +176,31 @@ def test_invalid_oauth_token_fields_are_rejected(tmp_path, field, value):
 
     with pytest.raises(ValueError, match=field):
         load_codex_oauth_credentials(str(auth))
+
+
+@pytest.mark.parametrize(
+    "last_refresh",
+    (
+        None,
+        "",
+        0,
+        "2099-01-01",
+        "2099-13-01T00:00:00Z",
+        "synthetic-refresh-must-never-enter-errors",
+    ),
+)
+def test_invalid_last_refresh_is_rejected_without_echoing_value(
+    tmp_path, last_refresh
+):
+    auth = _write_auth(
+        tmp_path / "auth.json",
+        last_refresh=last_refresh,
+    )
+
+    with pytest.raises(ValueError, match="invalid 'last_refresh'") as caught:
+        load_codex_oauth_credentials(str(auth))
+
+    assert "synthetic-refresh-must-never-enter-errors" not in str(caught.value)
 
 
 def test_inconsistent_trusted_account_metadata_is_rejected(tmp_path):

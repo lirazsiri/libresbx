@@ -247,6 +247,7 @@ def _oauth_auth(path):
         json.dumps(
             {
                 "auth_mode": "chatgpt",
+                "last_refresh": "2099-01-01T00:00:00Z",
                 "tokens": {
                     "id_token": f"header.{payload}.synthetic-id",
                     "access_token": "synthetic-access",

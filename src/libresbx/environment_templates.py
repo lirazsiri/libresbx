@@ -12,7 +12,10 @@ import stat
 from dataclasses import dataclass, replace
 from typing import Literal
 
-from .codex_credentials import CODEX_OAUTH_PLACEHOLDER
+from .codex_credentials import (
+    CODEX_OAUTH_PLACEHOLDER,
+    is_valid_codex_last_refresh,
+)
 from .errors import InfrastructureFailure, OutputStream
 
 
@@ -253,9 +256,11 @@ def codex_oauth_facade_template(
         raise ValueError("Codex OAuth facade must be a JSON object")
     tokens = facade.get("tokens")
     if (
-        set(facade) != {"auth_mode", "OPENAI_API_KEY", "tokens"}
+        set(facade)
+        != {"auth_mode", "OPENAI_API_KEY", "last_refresh", "tokens"}
         or facade.get("auth_mode") != "chatgptAuthTokens"
         or facade.get("OPENAI_API_KEY") is not None
+        or not is_valid_codex_last_refresh(facade.get("last_refresh"))
         or not isinstance(tokens, dict)
         or set(tokens)
         != {"id_token", "access_token", "refresh_token", "account_id"}
