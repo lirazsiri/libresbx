@@ -3402,6 +3402,8 @@ def test_new_isolated_sandbox_rejects_incompatible_guest_git_and_cleans_up(
                 if index > 0 and argv[index - 1] == "--label"
             }
             return subprocess.CompletedProcess(argv, 0, "", "")
+        if operation == "copy":
+            return subprocess.CompletedProcess(argv, 0, "", "")
         if operation == "inspect":
             document = {
                 "status": "Running",

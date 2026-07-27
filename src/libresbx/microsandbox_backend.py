@@ -110,6 +110,7 @@ _CLAUDE_ACCOUNT_FIELDS = (
 )
 _CLAUDE_ACCOUNT_SNAPSHOT_DIRECTORY = "claude-account-snapshots"
 _POST_CREATE_COPY_TIMEOUT = 30
+_POST_CREATE_WORKSPACE_COPY_TIMEOUT = 600
 _LIST_OUTPUTS = frozenset({"table", "json", "quiet"})
 _GIT_IDENTITY_KEYS = ("user.name", "user.email")
 
@@ -896,6 +897,8 @@ class MicrosandboxPlan:
                 ):
                     argv.extend(("--mkdir", parent))
                     created_directories.add(parent)
+                if self._is_isolated_workspace_projection(projection):
+                    continue
                 argv.extend(
                     (
                         "--copy-dir" if projection.directory else "--copy-file",
@@ -997,6 +1000,37 @@ class MicrosandboxPlan:
             and projection.source == memory.source
             and projection.destination == memory.destination
             and projection.directory == (memory.kind == "directory")
+        )
+
+    def _is_isolated_workspace_projection(
+        self, projection: MicrosandboxProjection
+    ) -> bool:
+        """Match only the private workspace copied after sandbox creation."""
+
+        policy = self.workspace_policy
+        return (
+            policy is not None
+            and policy.isolated
+            and projection.mode is ProjectionMode.READ_ONLY
+            and projection.directory
+            and projection.source == policy.source_root
+            and projection.destination == policy.guest_root
+        )
+
+    def isolated_workspace_copy_argv(
+        self, executable: str
+    ) -> tuple[str, ...] | None:
+        """Copy the private workspace through the mounted guest filesystem."""
+
+        policy = self.workspace_policy
+        if policy is None or not policy.isolated:
+            return None
+        return (
+            executable,
+            "copy",
+            "--quiet",
+            policy.source_root,
+            f"{self.sandbox_name}:{policy.guest_root}",
         )
 
     def builtin_agent_state_copy_argv(
@@ -3242,6 +3276,7 @@ class MicrosandboxSession:
                     ),
                 )
                 created = True
+                self._copy_isolated_workspace()
                 self._copy_builtin_agent_state()
                 if snapshot is not None:
                     self._copy_claude_account_snapshot()
@@ -3288,6 +3323,18 @@ class MicrosandboxSession:
                 ) from primary
             raise
 
+    def _copy_isolated_workspace(self) -> None:
+        """Install the private workspace without pre-boot ext4 inode limits."""
+
+        argv = self.plan.isolated_workspace_copy_argv(self.executable)
+        if argv is None:
+            return
+        self._copy_after_create(
+            argv,
+            "Could not copy the isolated workspace into Microsandbox.",
+            timeout=_POST_CREATE_WORKSPACE_COPY_TIMEOUT,
+        )
+
     def _copy_builtin_agent_state(self) -> None:
         """Install built-in agent state without preboot ownership changes."""
 
@@ -3314,9 +3361,13 @@ class MicrosandboxSession:
             self._checked(argv, "configure inherited Git identity")
 
     def _copy_after_create(
-        self, argv: Sequence[str], failure_message: str
+        self,
+        argv: Sequence[str],
+        failure_message: str,
+        *,
+        timeout: float = _POST_CREATE_COPY_TIMEOUT,
     ) -> None:
-        """Copy one file while suppressing untrusted provider diagnostics."""
+        """Copy host state while suppressing untrusted provider diagnostics."""
 
         try:
             completed = self._run(
@@ -3326,7 +3377,7 @@ class MicrosandboxSession:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                timeout=_POST_CREATE_COPY_TIMEOUT,
+                timeout=timeout,
             )
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             raise _failure(failure_message) from error
@@ -4034,6 +4085,12 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
     blocks.append(
         "# create-if-missing\n" + _dry_run_join(plan.create_argv(executable))
     )
+    workspace_copy = plan.isolated_workspace_copy_argv(executable)
+    if workspace_copy is not None:
+        blocks.append(
+            "# copy-isolated-workspace-after-create\n"
+            + _dry_run_join(workspace_copy)
+        )
     snapshot = plan.claude_account_snapshot
     for argv in plan.builtin_agent_state_copy_argv(executable):
         blocks.append(

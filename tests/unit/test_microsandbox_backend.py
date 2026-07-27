@@ -3301,12 +3301,15 @@ def test_git_workspace_plan_copies_isolated_root_and_preserves_relative_cwd(tmp_
     root = tmp_path / "project"
     nested = root / "src" / "pkg"
     nested.mkdir(parents=True)
+    reference = tmp_path / "reference"
+    reference.mkdir()
     subprocess.run(("git", "-C", str(root), "init", "-q"), check=True)
     policy = plan_workspace(str(nested))
 
     plan = MicrosandboxPlan.build(
         str(nested),
         ("pwd",),
+        ro_binds=(str(reference),),
         workspace_policy=policy,
         state_layout=StateLayout(str(tmp_path / "state")),
     )
@@ -3317,8 +3320,19 @@ def test_git_workspace_plan_copies_isolated_root_and_preserves_relative_cwd(tmp_
     assert "sbx.cwd=/sandboxed-git/project/src/pkg" in argv
     assert f"sbx.host-cwd={nested}" in argv
     assert "sbx.workspace-mode=isolated-git" in argv
-    assert f"{root}:/sandboxed-git/project" in argv
-    assert argv[argv.index(f"{root}:/sandboxed-git/project") - 1] == "--copy-dir"
+    assert f"{root}:/sandboxed-git/project" not in argv
+    assert ("--mkdir", "/sandboxed-git") == tuple(
+        argv[argv.index("--mkdir") : argv.index("--mkdir") + 2]
+    )
+    assert f"{reference}:{reference}" in argv
+    assert argv[argv.index(f"{reference}:{reference}") - 1] == "--copy-dir"
+    assert plan.isolated_workspace_copy_argv("/usr/bin/msb") == (
+        "/usr/bin/msb",
+        "copy",
+        "--quiet",
+        str(root),
+        f"{plan.sandbox_name}:/sandboxed-git/project",
+    )
     assert f"{root}:{root}" not in argv
     assert plan.exec_argv("/usr/bin/msb")[5:7] == (
         "/sandboxed-git/project/src/pkg",
@@ -3680,10 +3694,18 @@ def test_compat_exec_pending_removal_diagnostic_preserves_sync_precedence(
 
 
 class IsolatedOwnershipRunner:
-    def __init__(self, plan, *, identity="1000\n1001\n", chown_returncode=0):
+    def __init__(
+        self,
+        plan,
+        *,
+        identity="1000\n1001\n",
+        chown_returncode=0,
+        copy_returncode=0,
+    ):
         self.plan = plan
         self.identity = identity
         self.chown_returncode = chown_returncode
+        self.copy_returncode = copy_returncode
         self.present = False
         self.calls = []
         self.events = []
@@ -3699,6 +3721,14 @@ class IsolatedOwnershipRunner:
             self.present = True
             self.events.append("create")
             return subprocess.CompletedProcess(argv, 0, "", "")
+        if operation == "copy":
+            self.events.append("copy")
+            return subprocess.CompletedProcess(
+                argv,
+                self.copy_returncode,
+                "",
+                "copy denied" if self.copy_returncode else "",
+            )
         if operation == "inspect":
             document = {
                 "status": "Running",
@@ -3761,6 +3791,7 @@ def test_new_isolated_workspace_is_owned_before_validation_and_workload(tmp_path
     assert outcome.exit_code == 0
     assert runner.events == [
         "create",
+        "copy",
         "identity",
         "chown",
         "chown-parent",
@@ -3825,11 +3856,59 @@ def test_isolated_workspace_chown_failure_removes_new_sandbox(tmp_path):
 
     assert runner.events == [
         "create",
+        "copy",
         "identity",
         "chown",
         "remove",
         "creation-failed",
     ]
+    assert runner.present is False
+
+
+def test_isolated_workspace_copy_failure_removes_new_sandbox_before_validation(
+    tmp_path,
+):
+    root = tmp_path / "project"
+    root.mkdir()
+    subprocess.run(("git", "-C", str(root), "init", "-q"), check=True)
+    policy = plan_workspace(str(root))
+    plan = MicrosandboxPlan.build(
+        str(root),
+        ("workload",),
+        workspace_policy=policy,
+        state_layout=StateLayout(str(tmp_path / "state")),
+    )
+    runner = IsolatedOwnershipRunner(plan, copy_returncode=17)
+    hooks = MicrosandboxWorkspaceHooks(
+        before_create=lambda _labels: (),
+        validate_created=lambda _execute: runner.events.append("validate"),
+        validate_reuse=lambda _labels: None,
+        creation_failed=lambda: runner.events.append("creation-failed"),
+    )
+
+    with pytest.raises(
+        InfrastructureFailure,
+        match="Could not copy the isolated workspace into Microsandbox",
+    ):
+        MicrosandboxSession(
+            plan,
+            executable="/usr/bin/msb",
+            host_environment={},
+            dependencies=MicrosandboxDependencies(run=runner),
+            workspace_hooks=hooks,
+        ).execute()
+
+    assert runner.events == [
+        "create",
+        "copy",
+        "remove",
+        "creation-failed",
+    ]
+    copy_call = next(call for call in runner.calls if call[0][1] == "copy")
+    assert copy_call[0] == plan.isolated_workspace_copy_argv("/usr/bin/msb")
+    assert copy_call[1]["timeout"] == 600
+    assert copy_call[1]["stdout"] is subprocess.DEVNULL
+    assert copy_call[1]["stderr"] is subprocess.DEVNULL
     assert runner.present is False
 
 
