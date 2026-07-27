@@ -546,6 +546,17 @@ or Claude Code's global
 .I ~/.claude/CLAUDE.md
 into the sandbox. Changing that memory selects a new sandbox with the updated
 copy.
+.PP
+The built-ins also configure a fresh sandbox with only the host's effective Git
+.B user.name
+and
+.BR user.email ,
+when set. A Git workspace uses its effective repository identity, including
+local overrides; a non-Git workspace uses the host's global identity. LibreSBX
+does not copy other Git configuration, credentials, signing settings, helpers,
+aliases, or URL rules. Changing the host identity selects a new sandbox, while
+reconnecting does not overwrite identity changes made inside an existing
+sandbox.
 .SS Selecting a template
 A name is resolved in this order:
 .TP

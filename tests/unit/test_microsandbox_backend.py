@@ -63,6 +63,7 @@ from libresbx.microsandbox_backend import (
     execute_provider_command,
     format_dry_run,
     fresh_microsandbox_plan,
+    resolve_host_git_identity,
     select_microsandbox_plan,
     _guest_sync_operations,
     _run_with_bounded_output,
@@ -91,6 +92,64 @@ def _plan(tmp_path, command=("python3", "-V"), **kwargs):
         str(tmp_path),
         command,
         **kwargs,
+    )
+
+
+def test_host_git_identity_uses_repo_override_and_global_non_repo_fallback(
+    tmp_path,
+):
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    subprocess.run(
+        ("git", "config", "--file", str(home / ".gitconfig"), "user.name", "Global"),
+        check=True,
+    )
+    subprocess.run(
+        (
+            "git",
+            "config",
+            "--file",
+            str(home / ".gitconfig"),
+            "user.email",
+            "global@example.invalid",
+        ),
+        check=True,
+    )
+    project = tmp_path / "project"
+    project.mkdir()
+    subprocess.run(("git", "-C", str(project), "init", "-q"), check=True)
+    subprocess.run(
+        ("git", "-C", str(project), "config", "user.name", "Repository"),
+        check=True,
+    )
+    subprocess.run(
+        (
+            "git",
+            "-C",
+            str(project),
+            "config",
+            "user.email",
+            "repository@example.invalid",
+        ),
+        check=True,
+    )
+    environment = {
+        "HOME": str(home),
+        "PATH": os.environ["PATH"],
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }
+
+    assert resolve_host_git_identity(
+        str(project), environment=environment
+    ) == (
+        ("user.name", "Repository"),
+        ("user.email", "repository@example.invalid"),
+    )
+    assert resolve_host_git_identity(
+        str(tmp_path), environment=environment
+    ) == (
+        ("user.name", "Global"),
+        ("user.email", "global@example.invalid"),
     )
 
 
@@ -160,7 +219,9 @@ def _payload(agent, source="/host/agent", fingerprint="f" * 64, directory=False)
     )
 
 
-def _builtin_plan(tmp_path, agent, *, local=False, command=None):
+def _builtin_plan(
+    tmp_path, agent, *, local=False, command=None, git_identity=()
+):
     template = builtin_template(agent)
     assert template is not None
     payload = _payload(agent, directory=agent == "codex") if local else None
@@ -173,6 +234,7 @@ def _builtin_plan(tmp_path, agent, *, local=False, command=None):
         agent=agent,
         template=template,
         agent_payload=payload,
+        git_identity=git_identity,
     )
 
 
@@ -4451,6 +4513,34 @@ def test_template_dry_run_shows_preparation_entrypoint_and_redacts_values(tmp_pa
     assert secret not in rendered
 
 
+@pytest.mark.parametrize("agent", ["codex", "claude"])
+def test_builtin_git_identity_is_fingerprinted_and_redacted_in_dry_run(
+    tmp_path, agent
+):
+    identity = (
+        ("user.name", "Host Person"),
+        ("user.email", "host-person@example.invalid"),
+    )
+    plan = _builtin_plan(tmp_path, agent, git_identity=identity)
+    changed = _builtin_plan(
+        tmp_path,
+        agent,
+        git_identity=(
+            ("user.name", "Other Person"),
+            ("user.email", "other@example.invalid"),
+        ),
+    )
+
+    rendered = format_dry_run(plan, "/usr/bin/msb")
+
+    assert plan.identity != changed.identity
+    assert rendered.count("# configure-host-git-identity-after-create") == 2
+    assert "/usr/bin/git config --global user.name '<redacted>'" in rendered
+    assert "/usr/bin/git config --global user.email '<redacted>'" in rendered
+    assert "Host Person" not in rendered
+    assert "host-person@example.invalid" not in rendered
+
+
 def test_template_dry_run_renders_verbose_run_option(tmp_path):
     instruction = TemplateRun("npm install package", 3, verbose=True)
     plan = _plan(
@@ -6006,6 +6096,38 @@ def test_new_guest_runs_template_in_order_and_executes(tmp_path):
     assert commands[-1] == plan.exec_argv("/usr/bin/msb")
 
 
+@pytest.mark.parametrize("agent", ["codex", "claude"])
+def test_new_builtin_guest_configures_git_identity_before_template_and_workload(
+    tmp_path, agent
+):
+    identity = (
+        ("user.name", "Host Person"),
+        ("user.email", "host-person@example.invalid"),
+    )
+    plan = _builtin_plan(tmp_path, agent, git_identity=identity)
+    runner = PreparationRunner(plan)
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    session.execute()
+    commands = [call[0] for call in runner.calls]
+    configured = plan.git_identity_argv("/usr/bin/msb")
+    preparation = plan.preparation_argv(
+        "/usr/bin/msb", plan.template.runs[0]
+    )
+
+    assert all(command in commands for command in configured)
+    assert commands.index(configured[0]) < commands.index(configured[1])
+    assert commands.index(configured[1]) < commands.index(preparation)
+    assert commands.index(preparation) < commands.index(
+        plan.exec_argv("/usr/bin/msb")
+    )
+
+
 def test_verbose_template_run_streams_to_stderr_while_normal_run_is_captured(
     tmp_path, monkeypatch
 ):
@@ -6120,6 +6242,33 @@ def test_reconnect_skips_template_runs_without_a_readiness_probe(tmp_path):
     assert [command[1] for command in commands] == ["list", "inspect", "exec"]
     assert plan.preparation_argv("/usr/bin/msb", instruction) not in commands
     assert commands[-1] == plan.exec_argv("/usr/bin/msb")
+
+
+def test_reconnect_does_not_overwrite_guest_git_identity(tmp_path):
+    plan = _builtin_plan(
+        tmp_path,
+        "codex",
+        git_identity=(
+            ("user.name", "Host Person"),
+            ("user.email", "host-person@example.invalid"),
+        ),
+    )
+    runner = PreparationRunner(plan, present=True, ready=True)
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    session.execute()
+    commands = [call[0] for call in runner.calls]
+
+    assert all(
+        command not in commands
+        for command in plan.git_identity_argv("/usr/bin/msb")
+    )
+    assert [command[1] for command in commands] == ["list", "inspect", "exec"]
 
 
 def test_reconnect_never_removes_a_sandbox_for_missing_internal_state(tmp_path):

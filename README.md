@@ -341,6 +341,13 @@ built in, `claude` and `codex`, so this works with no configuration at all.
 When present, the built-ins privately copy Codex's global
 `~/.codex/AGENTS.md` or Claude Code's global `~/.claude/CLAUDE.md` into the
 sandbox. Changing that memory selects a new sandbox with the updated copy.
+The built-ins also configure a fresh sandbox with only the host's effective
+Git `user.name` and `user.email`, when set. A Git workspace uses its effective
+repository identity, including local overrides; a non-Git workspace uses the
+host's global identity. LibreSBX does not copy other Git configuration,
+credentials, signing settings, helpers, aliases, or URL rules. Changing the
+host identity selects a new sandbox, while reconnecting does not overwrite
+identity changes made inside an existing sandbox.
 If the first word isn't a known template name, it's treated as a literal
 command instead, run against whatever template your project or global config
 selects by default (or a plain fallback image if none is configured).

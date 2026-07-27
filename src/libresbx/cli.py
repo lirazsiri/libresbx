@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import signal
+import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
@@ -77,6 +78,7 @@ from .microsandbox_backend import (
     execute_provider_command,
     fresh_microsandbox_plan,
     format_dry_run as format_microsandbox_dry_run,
+    resolve_host_git_identity,
     select_microsandbox_plan,
 )
 from .sbx_compat import (
@@ -464,6 +466,20 @@ def _run_microsandbox(
             preview=options.dry_run,
         )
         state_layout = StateLayout.from_environment(runtime_environment)
+        git_identity = (
+            resolve_host_git_identity(
+                cwd,
+                environment=runtime_environment,
+                run=(
+                    dependencies.git_run
+                    if dependencies is not None
+                    else subprocess.run
+                ),
+            )
+            if resolved_template is not None
+            and resolved_template.builtin_agent is not None
+            else ()
+        )
 
         def build(template, payload=None):
             return MicrosandboxPlan.build(
@@ -487,6 +503,7 @@ def _run_microsandbox(
                 template_selector=template_selector,
                 agent=agent,
                 agent_payload=payload,
+                git_identity=git_identity,
                 workspace_policy=workspace_policy,
                 state_layout=state_layout,
             )

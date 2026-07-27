@@ -1087,6 +1087,88 @@ class TestUsage:
         assert f"COPY {memory} {guest_memory}" in rendered
         assert f"--copy-file {memory}:{guest_memory}" not in rendered
 
+    @pytest.mark.parametrize("agent", ["codex", "claude"])
+    @pytest.mark.parametrize(
+        ("workspace_kind", "arguments", "expected_mode"),
+        [
+            ("git", (), "isolated-git"),
+            ("git", ("--disable-git-isolation",), "live-git"),
+            ("directory", (), "live-non-git"),
+        ],
+    )
+    def test_builtin_inherits_git_identity_for_every_workspace_mode(
+        self,
+        tmp_path,
+        monkeypatch,
+        capsys,
+        agent,
+        workspace_kind,
+        arguments,
+        expected_mode,
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        if workspace_kind == "git":
+            subprocess.run(("git", "-C", str(project), "init", "-q"), check=True)
+            (project / "tracked").write_text("seed\n")
+            subprocess.run(
+                ("git", "-C", str(project), "add", "tracked"), check=True
+            )
+            subprocess.run(
+                (
+                    "git",
+                    "-C",
+                    str(project),
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                    "commit",
+                    "-qm",
+                    "seed",
+                ),
+                check=True,
+            )
+        home = tmp_path / "home"
+        _microsandbox(home)
+        monkeypatch.chdir(project)
+        git_calls = []
+
+        def git_run(argv, **kwargs):
+            argv = tuple(argv)
+            git_calls.append((argv, kwargs))
+            values = {
+                "user.name": "Host Person\nafter-control",
+                "user.email": "host-person@example.invalid",
+            }
+            return subprocess.CompletedProcess(
+                argv, 0, values[argv[-1]] + "\0", ""
+            )
+
+        result = main(
+            [*arguments, "--dry-run", agent],
+            environment={"HOME": str(home), "PATH": "/missing"},
+            microsandbox_dependencies=MicrosandboxDependencies(
+                git_run=git_run,
+                host_agents=HostAgentDependencies(
+                    which=lambda _name, _path: None
+                ),
+            ),
+        )
+        rendered = capsys.readouterr().out
+
+        assert result == 0
+        assert f"# mode {expected_mode}" in rendered
+        assert [call[0][-1] for call in git_calls] == [
+            "user.name",
+            "user.email",
+        ]
+        assert all(call[0][1:3] == ("-C", str(project)) for call in git_calls)
+        assert rendered.count("# configure-host-git-identity-after-create") == 2
+        assert "Host Person" not in rendered
+        assert "after-control" not in rendered
+        assert "host-person@example.invalid" not in rendered
+
     def test_named_claude_template_retains_agent_behavior(
         self, tmp_path, monkeypatch, capsys
     ):

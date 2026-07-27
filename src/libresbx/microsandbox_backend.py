@@ -9,6 +9,7 @@ import posixpath
 import re
 import secrets
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -108,6 +109,7 @@ _CLAUDE_ACCOUNT_FIELDS = (
 _CLAUDE_ACCOUNT_SNAPSHOT_DIRECTORY = "claude-account-snapshots"
 _POST_CREATE_COPY_TIMEOUT = 30
 _LIST_OUTPUTS = frozenset({"table", "json", "quiet"})
+_GIT_IDENTITY_KEYS = ("user.name", "user.email")
 
 
 def default_image(environment: Mapping[str, str] | None = None) -> str:
@@ -115,6 +117,50 @@ def default_image(environment: Mapping[str, str] | None = None) -> str:
 
     values = {} if environment is None else environment
     return values.get("SBX_DEFAULT_IMAGE") or _HARDWIRED_DEFAULT_IMAGE
+
+
+def resolve_host_git_identity(
+    cwd: str,
+    *,
+    environment: Mapping[str, str],
+    run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> tuple[tuple[str, str], ...]:
+    """Resolve only the effective host Git commit identity for one workspace."""
+
+    executable = shutil.which("git")
+    if executable is None:
+        return ()
+    child_environment = dict(environment)
+    child_environment.setdefault("PATH", os.environ.get("PATH", "/usr/bin:/bin"))
+    child_environment["LC_ALL"] = "C"
+    child_environment["GIT_OPTIONAL_LOCKS"] = "0"
+    child_environment["GIT_TERMINAL_PROMPT"] = "0"
+    identity = []
+    for key in _GIT_IDENTITY_KEYS:
+        try:
+            completed = run(
+                (executable, "-C", cwd, "config", "--null", "--get", key),
+                env=child_environment,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise ValueError(f"could not read host Git {key}") from error
+        if completed.returncode == 1:
+            continue
+        if completed.returncode != 0:
+            raise ValueError(
+                f"could not read host Git {key} (status {completed.returncode})"
+            )
+        value = completed.stdout
+        if not isinstance(value, str) or not value.endswith("\0"):
+            raise ValueError(f"host Git returned invalid {key}")
+        value = value[:-1]
+        if not value or "\0" in value:
+            continue
+        identity.append((key, value))
+    return tuple(identity)
 
 
 def _read_claude_account_fields(
@@ -315,6 +361,7 @@ class MicrosandboxPlan:
     agent_payload: HostAgentPayload | None
     agent_compatibility: tuple[str, str, str] | None
     claude_account_snapshot: ClaudeAccountSnapshot | None = field(repr=False)
+    git_identity: tuple[tuple[str, str], ...] = field(repr=False)
     tty: bool
     template_selector: str | None
     template: ResolvedTemplate | None
@@ -339,6 +386,7 @@ class MicrosandboxPlan:
         template_selector: str | None = None,
         agent: str | None = None,
         agent_payload: HostAgentPayload | None = None,
+        git_identity: Sequence[tuple[str, str]] = (),
         workspace_policy: WorkspacePolicy | None = None,
         state_layout: StateLayout | None = None,
         canonicalize: Callable[[str], str] = os.path.realpath,
@@ -480,6 +528,9 @@ class MicrosandboxPlan:
             raise ValueError("host agent payload requires matching built-in provenance")
         if builtin_agent is not None and template.agent_fallback_run is None:
             raise ValueError("built-in agent template requires fallback preparation")
+        inherited_git_identity = _validate_git_identity(git_identity)
+        if inherited_git_identity and builtin_agent is None:
+            raise ValueError("host Git identity requires built-in agent provenance")
         if agent is not None and tty:
             forwarded = _agent_terminal_environment(forwarded, host_values)
         secrets: list[tuple[str, str]] = []
@@ -653,6 +704,13 @@ class MicrosandboxPlan:
             ]
         if template is not None:
             identity_document["template_digest"] = template.digest
+        if inherited_git_identity:
+            identity_document["git_identity"] = hashlib.sha256(
+                json.dumps(
+                    inherited_git_identity,
+                    separators=(",", ":"),
+                ).encode()
+            ).hexdigest()
         if agent_compatibility is not None:
             identity_document["agent_compatibility"] = {
                 "version": _AGENT_COMPATIBILITY_VERSION,
@@ -694,6 +752,7 @@ class MicrosandboxPlan:
             agent_payload=agent_payload,
             agent_compatibility=agent_compatibility,
             claude_account_snapshot=claude_account_snapshot,
+            git_identity=inherited_git_identity,
             tty=tty,
             template_selector=template_selector,
             template=template,
@@ -937,6 +996,28 @@ class MicrosandboxPlan:
             f"{self.sandbox_name}:{snapshot.destination}",
         )
 
+    def git_identity_argv(
+        self, executable: str
+    ) -> tuple[tuple[str, ...], ...]:
+        """Configure the allowlisted host Git identity in a fresh guest."""
+
+        return tuple(
+            (
+                executable,
+                "exec",
+                "--no-tty",
+                "--quiet",
+                self.sandbox_name,
+                "--",
+                "/usr/bin/git",
+                "config",
+                "--global",
+                key,
+                value,
+            )
+            for key, value in self.git_identity
+        )
+
     def exec_argv(self, executable: str) -> tuple[str, ...]:
         argv = [executable, "exec", "--quiet"]
         argv.append("--tty" if self.tty else "--stream")
@@ -1016,9 +1097,10 @@ class MicrosandboxPlan:
 
 @dataclass(frozen=True)
 class MicrosandboxDependencies:
-    """Fixture seam around the single external process boundary."""
+    """Fixture seams around host and provider process boundaries."""
 
     run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run
+    git_run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run
     host_agents: HostAgentDependencies | None = None
     bounded_run: Callable[..., subprocess.CompletedProcess[bytes]] | None = None
     codex_credentials: CodexCredentialDependencies | None = None
@@ -3065,6 +3147,7 @@ class MicrosandboxSession:
                 self._copy_builtin_agent_state()
                 if snapshot is not None:
                     self._copy_claude_account_snapshot()
+                self._configure_git_identity()
             finally:
                 if snapshot is not None:
                     _remove_claude_account_snapshot(snapshot)
@@ -3125,6 +3208,12 @@ class MicrosandboxSession:
             argv,
             "Could not copy private Claude account snapshot into Microsandbox.",
         )
+
+    def _configure_git_identity(self) -> None:
+        """Install only the allowlisted host Git identity in a fresh guest."""
+
+        for argv in self.plan.git_identity_argv(self.executable):
+            self._checked(argv, "configure inherited Git identity")
 
     def _copy_after_create(
         self, argv: Sequence[str], failure_message: str
@@ -3866,6 +3955,12 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
                 )
             )
         )
+    for argv in plan.git_identity_argv(executable):
+        redacted = (*argv[:-1], "<redacted>")
+        blocks.append(
+            "# configure-host-git-identity-after-create\n"
+            + _dry_run_join(redacted)
+        )
     parent_ownership = plan.workspace_parent_ownership_argv(executable)
     if parent_ownership is not None:
         blocks.append(
@@ -3988,6 +4083,23 @@ def _validate_environment(
             raise ValueError(f"invalid environment variable name: {name!r}")
         observed[name] = value
     return tuple(observed.items())
+
+
+def _validate_git_identity(
+    values: Sequence[tuple[str, str]],
+) -> tuple[tuple[str, str], ...]:
+    observed: dict[str, str] = {}
+    for key, value in values:
+        if key not in _GIT_IDENTITY_KEYS:
+            raise ValueError(f"unsupported host Git identity key: {key!r}")
+        if key in observed:
+            raise ValueError(f"duplicate host Git identity key: {key!r}")
+        if not isinstance(value, str) or not value or "\0" in value:
+            raise ValueError(f"invalid host Git identity value for {key}")
+        observed[key] = value
+    return tuple(
+        (key, observed[key]) for key in _GIT_IDENTITY_KEYS if key in observed
+    )
 
 
 def _plan_workspace_parent_ownership(
