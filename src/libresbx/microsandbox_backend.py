@@ -29,6 +29,15 @@ from .codex_credentials import (
     CodexOAuthPreflight,
     load_codex_oauth_credentials,
 )
+from .claude_credentials import (
+    CLAUDE_OAUTH_PLACEHOLDER,
+    CLAUDE_OAUTH_SECRET_ENV,
+    ClaudeCredentialDependencies,
+    ClaudeCredentialFailure,
+    ClaudeOAuthCredentials,
+    ClaudeOAuthPreflight,
+    load_claude_oauth_credentials,
+)
 from .environment_templates import (
     BUILTIN_TEMPLATE_IMAGES,
     ResolvedTemplate,
@@ -87,12 +96,17 @@ _CODEX_AUTH_MODE_LABEL = "sbx.codex-auth-mode"
 _CODEX_ACCOUNT_ID_LABEL = "sbx.codex-account-id"
 _CODEX_BOUNDARY_SCHEMA = "1"
 _CODEX_API_KEY_ACCOUNT = "none"
+_CLAUDE_BOUNDARY_SCHEMA_LABEL = "sbx.claude-boundary-schema"
+_CLAUDE_AUTH_MODE_LABEL = "sbx.claude-auth-mode"
+_CLAUDE_ACCOUNT_ID_LABEL = "sbx.claude-account-id"
+_CLAUDE_BOUNDARY_SCHEMA = "1"
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _MEMORY = re.compile(r"([1-9][0-9]*)([mMgG])\Z")
 _MAX_CPUS = 256
 _MAX_DEFAULT_MEMORY_MIB = 32 * 1024
 _MINIMUM_MICROSANDBOX_VERSION = (0, 5, 3)
 _CODEX_BOUNDARY_MICROSANDBOX_VERSION = (0, 6, 6)
+_CLAUDE_BOUNDARY_MICROSANDBOX_VERSION = (0, 6, 6)
 _CODEX_OPERATION_TIMEOUT_SECONDS = 15.0
 _MICROSANDBOX_VERSION = re.compile(
     r"(?:^|\s)v?(\d+)\.(\d+)\.(\d+)([-+][0-9A-Za-z.-]+)?(?:\s|$)"
@@ -366,6 +380,9 @@ class MicrosandboxPlan:
     codex_credential_boundary: tuple[str, str, str] | None
     codex_auth_path: str | None = field(repr=False)
     codex_account_id: str | None = field(repr=False)
+    claude_credential_boundary: tuple[str, str, str] | None
+    claude_credentials_path: str | None = field(repr=False)
+    claude_profile_path: str | None = field(repr=False)
     agent: str | None
     agent_payload: HostAgentPayload | None
     agent_compatibility: tuple[str, str, str] | None
@@ -548,6 +565,9 @@ class MicrosandboxPlan:
         codex_credential_boundary: tuple[str, str, str] | None = None
         codex_auth_path: str | None = None
         codex_account_id: str | None = None
+        claude_credential_boundary: tuple[str, str, str] | None = None
+        claude_credentials_path: str | None = None
+        claude_profile_path: str | None = None
         api_key = host_values.get("OPENAI_API_KEY")
         if disable_credential_isolation:
             if agent != "codex" or builtin_agent != "codex":
@@ -645,17 +665,48 @@ class MicrosandboxPlan:
                 destination = _agent_credential_destination(agent, effective_image)
                 source = canonicalize(os.path.join(home, relative_source))
                 if exists(source):
-                    projections.append(
-                        MicrosandboxProjection(
-                            source,
-                            destination,
-                            ProjectionMode.READ_WRITE,
-                            False,
+                    if builtin_agent == "claude":
+                        profile_path = canonicalize(
+                            os.path.join(home, ".claude.json")
                         )
-                    )
+                        credentials = load_claude_oauth_credentials(
+                            source,
+                            profile_path,
+                        )
+                        secrets.append(
+                            (CLAUDE_OAUTH_SECRET_ENV, "api.anthropic.com")
+                        )
+                        secret_environment.append(
+                            (CLAUDE_OAUTH_SECRET_ENV, credentials.access_token)
+                        )
+                        forwarded = _validate_environment(
+                            (
+                                *forwarded,
+                                (
+                                    CLAUDE_OAUTH_SECRET_ENV,
+                                    CLAUDE_OAUTH_PLACEHOLDER,
+                                ),
+                            )
+                        )
+                        claude_credential_boundary = (
+                            _CLAUDE_BOUNDARY_SCHEMA,
+                            "oauth",
+                            credentials.account_identity,
+                        )
+                        claude_credentials_path = source
+                        claude_profile_path = profile_path
+                    else:
+                        projections.append(
+                            MicrosandboxProjection(
+                                source,
+                                destination,
+                                ProjectionMode.READ_WRITE,
+                                False,
+                            )
+                        )
+                        projections = list(_deduplicate_projections(projections))
+                        _reject_projection_conflicts(projections)
                     subscription_auth = True
-                    projections = list(_deduplicate_projections(projections))
-                    _reject_projection_conflicts(projections)
 
         claude_account_snapshot = None
         if (
@@ -733,6 +784,13 @@ class MicrosandboxPlan:
                 "auth_mode": auth_mode,
                 "account_id": account_identity,
             }
+        if claude_credential_boundary is not None:
+            schema, auth_mode, account_identity = claude_credential_boundary
+            identity_document["claude_credential_boundary"] = {
+                "schema": schema,
+                "auth_mode": auth_mode,
+                "account_id": account_identity,
+            }
         if workspace_parent_ownership is not None:
             identity_document["workspace_parent_ownership"] = (
                 workspace_parent_ownership
@@ -791,6 +849,9 @@ class MicrosandboxPlan:
             codex_credential_boundary=codex_credential_boundary,
             codex_auth_path=codex_auth_path,
             codex_account_id=codex_account_id,
+            claude_credential_boundary=claude_credential_boundary,
+            claude_credentials_path=claude_credentials_path,
+            claude_profile_path=claude_profile_path,
             agent=agent,
             agent_payload=agent_payload,
             agent_compatibility=agent_compatibility,
@@ -850,6 +911,15 @@ class MicrosandboxPlan:
             argv.extend(("--label", f"{_CODEX_AUTH_MODE_LABEL}={auth_mode}"))
             argv.extend(
                 ("--label", f"{_CODEX_ACCOUNT_ID_LABEL}={account_identity}")
+            )
+        if self.claude_credential_boundary is not None:
+            schema, auth_mode, account_identity = self.claude_credential_boundary
+            argv.extend(
+                ("--label", f"{_CLAUDE_BOUNDARY_SCHEMA_LABEL}={schema}")
+            )
+            argv.extend(("--label", f"{_CLAUDE_AUTH_MODE_LABEL}={auth_mode}"))
+            argv.extend(
+                ("--label", f"{_CLAUDE_ACCOUNT_ID_LABEL}={account_identity}")
             )
         for name, value in runtime_labels:
             argv.extend(("--label", f"{name}={value}"))
@@ -1180,6 +1250,7 @@ class MicrosandboxDependencies:
     host_agents: HostAgentDependencies | None = None
     bounded_run: Callable[..., subprocess.CompletedProcess[bytes]] | None = None
     codex_credentials: CodexCredentialDependencies | None = None
+    claude_credentials: ClaudeCredentialDependencies | None = None
     pty_run: PtyRunner | None = None
     host_paste: HostPasteDependencies | None = None
 
@@ -1271,6 +1342,24 @@ def select_microsandbox_plan(
             "credential boundary; retry without --name"
         )
     selection_scope = boundary_candidates
+
+    requested_claude_boundary = plan.claude_credential_boundary
+    claude_boundary_candidates = [
+        item
+        for item in selection_scope
+        if _claude_credential_boundary_labels(item[1])
+        == requested_claude_boundary
+    ]
+    if (
+        selector is not None
+        and selection_scope
+        and not claude_boundary_candidates
+    ):
+        raise _failure(
+            f"Sandbox selector {selector!r} matches a different Claude "
+            "credential boundary; retry without --name"
+        )
+    selection_scope = claude_boundary_candidates
 
     requested_agent = plan.agent_compatibility
     agent_candidates = [
@@ -1423,6 +1512,27 @@ def _codex_credential_boundary_labels(
     if (
         values[0] == _CODEX_BOUNDARY_SCHEMA
         and values[1] in {"api-key", "oauth"}
+        and isinstance(values[2], str)
+        and bool(values[2])
+    ):
+        schema, auth_mode, account_identity = values
+        return schema, auth_mode, account_identity
+    return ("", "invalid", "")
+
+
+def _claude_credential_boundary_labels(
+    labels: Mapping[str, object],
+) -> tuple[str, str, str] | None:
+    values = (
+        labels.get(_CLAUDE_BOUNDARY_SCHEMA_LABEL),
+        labels.get(_CLAUDE_AUTH_MODE_LABEL),
+        labels.get(_CLAUDE_ACCOUNT_ID_LABEL),
+    )
+    if values == (None, None, None):
+        return None
+    if (
+        values[0] == _CLAUDE_BOUNDARY_SCHEMA
+        and values[1] == "oauth"
         and isinstance(values[2], str)
         and bool(values[2])
     ):
@@ -2963,6 +3073,7 @@ class MicrosandboxSession:
         )
         self._use_default_bounded_probe = dependencies is None
         self._codex_dependencies = resolved_dependencies.codex_credentials
+        self._claude_dependencies = resolved_dependencies.claude_credentials
         self._pty_run = (
             dependencies.pty_run
             if dependencies is not None and dependencies.pty_run is not None
@@ -2981,6 +3092,7 @@ class MicrosandboxSession:
         self._workload_lease: object | None = None
         self.notices: tuple[str, ...] = ()
         self._codex_preflight = self._build_codex_preflight()
+        self._claude_preflight = self._build_claude_preflight()
 
     def execute(self) -> CommandOutcome:
         if self._workload_lease is None and self._lifecycle_hooks is not None:
@@ -2994,6 +3106,13 @@ class MicrosandboxSession:
                 dependencies=MicrosandboxDependencies(run=self._run),
                 exact_version=_CODEX_BOUNDARY_MICROSANDBOX_VERSION,
             )
+        if self.plan.claude_credential_boundary is not None:
+            _require_supported_microsandbox(
+                self.executable,
+                environment=self._environment,
+                dependencies=MicrosandboxDependencies(run=self._run),
+                exact_version=_CLAUDE_BOUNDARY_MICROSANDBOX_VERSION,
+            )
         records = self._list()
         record = next(
             (item for item in records if item.get("name") == self.plan.sandbox_name),
@@ -3002,18 +3121,21 @@ class MicrosandboxSession:
         started_for_readiness = False
         if record is None:
             self._reconcile_codex_credentials(reuse=False)
+            self._reconcile_claude_credentials(reuse=False)
             self._create()
             action = "Created"
         else:
             inspected = self._inspect()
             self._validate_owned_identity(inspected, operation="reuse")
             self._validate_codex_credential_boundary(inspected)
+            self._validate_claude_credential_boundary(inspected)
             if self.plan.masks:
                 self._validate_mask_mounts(inspected)
             if self._workspace_hooks is not None:
                 self._workspace_hooks.validate_reuse(self._runtime_labels(inspected))
             status = inspected.get("status")
             self._reconcile_codex_credentials(reuse=True)
+            self._reconcile_claude_credentials(reuse=True)
             if status == "Stopped":
                 self._report(
                     f"Starting persistent Microsandbox '{self.plan.sandbox_name}'."
@@ -3146,6 +3268,23 @@ class MicrosandboxSession:
             dependencies=self._codex_dependencies,
         )
 
+    def _build_claude_preflight(self) -> ClaudeOAuthPreflight | None:
+        credentials_path = self.plan.claude_credentials_path
+        profile_path = self.plan.claude_profile_path
+        if credentials_path is None and profile_path is None:
+            return None
+        if credentials_path is None or profile_path is None:
+            raise ValueError("Claude OAuth plan has incomplete host paths")
+        boundary = self.plan.claude_credential_boundary
+        if boundary is None or boundary[1] != "oauth":
+            raise ValueError("Claude OAuth plan has no selected account identity")
+        return ClaudeOAuthPreflight(
+            credentials_path,
+            profile_path,
+            selected_account_identity=boundary[2],
+            dependencies=self._claude_dependencies,
+        )
+
     def _reconcile_codex_credentials(self, *, reuse: bool) -> None:
         boundary = self.plan.codex_credential_boundary
         if boundary is None:
@@ -3193,10 +3332,55 @@ class MicrosandboxSession:
             ),
         )
 
-    def _modify_secret(self, name: str) -> None:
+    def _reconcile_claude_credentials(self, *, reuse: bool) -> None:
+        boundary = self.plan.claude_credential_boundary
+        if boundary is None:
+            return
+        if boundary[1] != "oauth" or self._claude_preflight is None:
+            raise _failure("Claude OAuth plan has no host credential preflight.")
+        try:
+            credentials = self._claude_preflight.reconcile()
+        except ClaudeCredentialFailure as error:
+            raise _failure(
+                f"Could not reconcile host Claude authentication: {error}"
+            ) from error
+        self._set_claude_credentials(credentials)
+        if reuse:
+            self._modify_secret(
+                CLAUDE_OAUTH_SECRET_ENV,
+                operation="reconcile Claude secret",
+            )
+
+    def _set_claude_credentials(
+        self, credentials: ClaudeOAuthCredentials
+    ) -> None:
+        boundary = self.plan.claude_credential_boundary
+        if (
+            boundary is None
+            or boundary[1] != "oauth"
+            or credentials.account_identity != boundary[2]
+        ):
+            raise _failure(
+                "Host Claude authentication no longer matches the selected sandbox."
+            )
+        current = dict(self.plan.secret_environment)
+        if CLAUDE_OAUTH_SECRET_ENV not in current:
+            raise _failure("Claude OAuth plan has no access-token secret source.")
+        current[CLAUDE_OAUTH_SECRET_ENV] = credentials.access_token
+        self.plan = replace(
+            self.plan,
+            secret_environment=tuple(
+                (name, current[name])
+                for name, _value in self.plan.secret_environment
+            ),
+        )
+
+    def _modify_secret(
+        self, name: str, *, operation: str = "reconcile Codex secret"
+    ) -> None:
         self._checked(
             self.plan.modify_secret_argv(self.executable, name),
-            "reconcile Codex secret",
+            operation,
             child_environment=self.plan.secret_child_environment(
                 self._environment
             ),
@@ -3781,6 +3965,22 @@ class MicrosandboxSession:
             raise _failure(
                 f"Microsandbox '{self.plan.sandbox_name}' has an incompatible "
                 "Codex credential boundary. Remove it explicitly with "
+                "'msb rm --force --quiet' and retry."
+            )
+
+    def _validate_claude_credential_boundary(
+        self, inspected: Mapping[str, object]
+    ) -> None:
+        expected = self.plan.claude_credential_boundary
+        if expected is None:
+            return
+        actual = _claude_credential_boundary_labels(
+            self._runtime_labels(inspected)
+        )
+        if actual != expected:
+            raise _failure(
+                f"Microsandbox '{self.plan.sandbox_name}' has an incompatible "
+                "Claude credential boundary. Remove it explicitly with "
                 "'msb rm --force --quiet' and retry."
             )
 
