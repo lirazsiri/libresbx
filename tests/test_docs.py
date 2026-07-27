@@ -233,7 +233,6 @@ def test_compatibility_contract_is_discoverable_without_bloating_top_level_help(
         "Commands:",
         "Run options",
         "Invocation-only options",
-        "Other actions",
         "run",
         "ls",
         "exec",
@@ -288,7 +287,7 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
     assert "Run options: --no-net" in help_text
     assert "Invocation-only run options" not in help_text
     assert "Invocation-only options" in help_text
-    assert "Other actions" in help_text
+    assert "Other actions" not in help_text
     assert "Save supplied run options, then exit" in help_text
     assert "Run an agent or command in a sandbox" in run_help
     assert "put these before 'run'" in run_help

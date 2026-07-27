@@ -115,7 +115,14 @@ class TestUsage:
         assert "--autostop" in r.stdout
         assert "--keepalive" in r.stdout
         assert "--disable-git-isolation" in r.stdout
-        assert "--disable-credential-isolation" in r.stdout
+        assert (
+            "  --disable-credential-isolation    "
+            "Live-mount host auth.json into built-in Codex\n"
+            in r.stdout
+        )
+        assert "Other actions:" not in r.stdout
+        assert "  -h, --help                        Show this help" in r.stdout
+        assert "\n\nExamples:\n" in r.stdout
         assert "Commands:" in r.stdout
         assert "the run command is implicit" in r.stdout
         assert r.stdout.count("man sbx") == 1

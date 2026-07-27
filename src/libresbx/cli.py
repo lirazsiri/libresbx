@@ -121,12 +121,11 @@ Invocation-only options:
   --force                           With --name, use its stored workspace mode
   --new                             Always create a distinct fresh sandbox
   --disable-git-isolation           Live-mount the host Git worktree instead of isolating it
-  --disable-credential-isolation
-                                     Live-mount host auth.json into built-in Codex
+  --disable-credential-isolation    Live-mount host auth.json into built-in Codex
   -v, --verbose                     Show template preparation progress
   -d, --dry-run                     Preview without acquiring resources
-Other actions:
   -h, --help                        Show this help
+
 Examples:
   sbx codex                       Run Codex in the current directory
   sbx path/to/project codex       Run Codex in path/to/project
