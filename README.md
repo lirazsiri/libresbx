@@ -123,7 +123,7 @@ Options for one run:
 | `--force` | With `--name`, use the sandbox's stored workspace mode |
 | `--new` | Create a distinct fresh sandbox |
 | `--disable-git-isolation` | Live-mount the host Git worktree instead of creating an isolated copy |
-| `--disable-codex-credential-isolation` | Live-mount host `~/.codex/auth.json` into built-in Codex |
+| `--disable-credential-isolation` | Live-mount host `~/.codex/auth.json` into built-in Codex |
 | `-d`, `--dry-run` | Preview without acquiring resources |
 | `-v`, `--verbose` | Show template preparation commands |
 
@@ -676,7 +676,7 @@ can read and modify the mounted credential. Revoke it after a suspected
 compromise.
 
 As a temporary, explicit fallback for built-in OAuth Codex,
-`--disable-codex-credential-isolation` restores a live read-write mount from
+`--disable-credential-isolation` restores a live read-write mount from
 host `~/.codex/auth.json` to guest `/home/agent/.codex/auth.json`. This bypasses
 the Codex OAuth facade, Microsandbox secret mapping, and host credential
 preflight for that invocation. The untrusted guest can read and modify the real

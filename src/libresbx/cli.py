@@ -121,7 +121,7 @@ Invocation-only options:
   --force                           With --name, use its stored workspace mode
   --new                             Always create a distinct fresh sandbox
   --disable-git-isolation           Live-mount the host Git worktree instead of isolating it
-  --disable-codex-credential-isolation
+  --disable-credential-isolation
                                      Live-mount host auth.json into built-in Codex
   -v, --verbose                     Show template preparation progress
   -d, --dry-run                     Preview without acquiring resources
@@ -167,7 +167,7 @@ class ParsedOptions:
     template: str | None = None
     verbose: bool = False
     no_git_isolation: bool = False
-    disable_codex_credential_isolation: bool = False
+    disable_credential_isolation: bool = False
     autostop: bool | None = None
     git_seed_mode: str | None = None
 
@@ -199,7 +199,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
     template: str | None = None
     verbose = False
     no_git_isolation = False
-    disable_codex_credential_isolation = False
+    disable_credential_isolation = False
     autostop: bool | None = None
     git_seed_mode: str | None = None
     rest = list(argv)
@@ -236,8 +236,8 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             dry_run = True
         elif argument == "--disable-git-isolation":
             no_git_isolation = True
-        elif argument == "--disable-codex-credential-isolation":
-            disable_codex_credential_isolation = True
+        elif argument == "--disable-credential-isolation":
+            disable_credential_isolation = True
         elif argument.startswith("--git-seed-mode="):
             git_seed_mode = _git_seed_mode(argument.split("=", 1)[1])
         elif argument in ("--git-seed-mode", "-g"):
@@ -310,8 +310,8 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             template=template,
             verbose=verbose,
             no_git_isolation=no_git_isolation,
-            disable_codex_credential_isolation=(
-                disable_codex_credential_isolation
+            disable_credential_isolation=(
+                disable_credential_isolation
             ),
             autostop=autostop,
             git_seed_mode=git_seed_mode,
@@ -522,8 +522,8 @@ def _run_microsandbox(
                 git_identity=git_identity,
                 workspace_policy=workspace_policy,
                 state_layout=state_layout,
-                disable_codex_credential_isolation=(
-                    options.disable_codex_credential_isolation
+                disable_credential_isolation=(
+                    options.disable_credential_isolation
                 ),
             )
 
@@ -569,7 +569,7 @@ def _run_microsandbox(
         preview_notices = []
         if workspace_policy.warning:
             preview_notices.append(f"\n# {workspace_policy.warning}\n")
-        if options.disable_codex_credential_isolation:
+        if options.disable_credential_isolation:
             preview_notices.append(f"\n# {_codex_direct_auth_warning()}\n")
         if workspace_policy.live_mask_error:
             preview_notices.append(
@@ -642,7 +642,7 @@ def _run_microsandbox(
     )
     if workspace_policy.warning:
         print(f"# {workspace_policy.warning}", file=sys.stderr, flush=True)
-    if options.disable_codex_credential_isolation:
+    if options.disable_credential_isolation:
         print(
             f"# {_codex_direct_auth_warning()}",
             file=sys.stderr,
@@ -1342,9 +1342,9 @@ def main(
                     "with --save.",
                     stream=OutputStream.STDERR,
                 )
-            if options.disable_codex_credential_isolation:
+            if options.disable_credential_isolation:
                 raise InfrastructureFailure(
-                    "--disable-codex-credential-isolation is invocation-only and "
+                    "--disable-credential-isolation is invocation-only and "
                     "cannot be combined with --save.",
                     stream=OutputStream.STDERR,
                 )

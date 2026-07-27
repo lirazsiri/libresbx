@@ -391,7 +391,7 @@ class MicrosandboxPlan:
         git_identity: Sequence[tuple[str, str]] = (),
         workspace_policy: WorkspacePolicy | None = None,
         state_layout: StateLayout | None = None,
-        disable_codex_credential_isolation: bool = False,
+        disable_credential_isolation: bool = False,
         canonicalize: Callable[[str], str] = os.path.realpath,
         is_directory: Callable[[str], bool] = os.path.isdir,
         exists: Callable[[str], bool] = os.path.exists,
@@ -542,27 +542,27 @@ class MicrosandboxPlan:
         codex_auth_path: str | None = None
         codex_account_id: str | None = None
         api_key = host_values.get("OPENAI_API_KEY")
-        if disable_codex_credential_isolation:
+        if disable_credential_isolation:
             if agent != "codex" or builtin_agent != "codex":
                 raise ValueError(
-                    "--disable-codex-credential-isolation requires built-in Codex"
+                    "--disable-credential-isolation requires built-in Codex"
                 )
             if api_key:
                 raise ValueError(
-                    "--disable-codex-credential-isolation cannot be used when "
+                    "--disable-credential-isolation cannot be used when "
                     "OPENAI_API_KEY is set"
                 )
             home = host_values.get("HOME")
             if not home:
                 raise ValueError(
-                    "--disable-codex-credential-isolation requires HOME"
+                    "--disable-credential-isolation requires HOME"
                 )
             source = canonicalize(
                 os.path.join(home, _AGENT_AUTH_RELATIVE["codex"])
             )
             if not exists(source):
                 raise ValueError(
-                    "--disable-codex-credential-isolation requires host "
+                    "--disable-credential-isolation requires host "
                     "~/.codex/auth.json"
                 )
             projections.append(

@@ -437,7 +437,7 @@ Live-mount the host Git worktree for this invocation instead of creating an
 isolated copy. Guest changes directly affect the host. This affects sandbox
 identity.
 .TP
-.B \--disable\-codex\-credential\-isolation
+.B \--disable\-credential\-isolation
 For built-in OAuth Codex, live-mount host
 .I ~/.codex/auth.json
 read-write at
@@ -983,7 +983,7 @@ isolation, not complete credential non-exportability: an allowed OpenAI
 authority may reflect the token. Header and path enforcement is deferred.
 .PP
 The invocation-only
-.B \--disable\-codex\-credential\-isolation
+.B \--disable\-credential\-isolation
 option is an explicit temporary fallback that restores the former live
 read-write host
 .I auth.json

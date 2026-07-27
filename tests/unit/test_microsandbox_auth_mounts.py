@@ -517,7 +517,7 @@ def test_codex_direct_auth_opt_out_restores_live_host_projection(tmp_path):
         host_environment={"HOME": str(host_home)},
         cpus="1",
         memory="1G",
-        disable_codex_credential_isolation=True,
+        disable_credential_isolation=True,
     )
     argv = direct.create_argv("/usr/bin/msb")
     guest_auth = "/home/agent/.codex/auth.json"
@@ -567,7 +567,7 @@ def test_codex_direct_auth_opt_out_rejects_inapplicable_modes(
             agent=agent,
             template=template,
             host_environment={"HOME": str(host_home), **environment},
-            disable_codex_credential_isolation=True,
+            disable_credential_isolation=True,
         )
 
 
@@ -586,7 +586,7 @@ def test_codex_direct_auth_opt_out_requires_host_auth(tmp_path):
             agent="codex",
             template=template,
             host_environment={"HOME": str(host_home)},
-            disable_codex_credential_isolation=True,
+            disable_credential_isolation=True,
         )
 
 

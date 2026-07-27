@@ -563,7 +563,7 @@ def test_readme_documents_the_bounded_codex_credential_contract():
         "reflect a token through an allowed OpenAI authority and later "
         "exfiltrate",
         "authorization-header and path enforcement, is explicitly deferred",
-        "`--disable-codex-credential-isolation` restores a live read-write "
+        "`--disable-credential-isolation` restores a live read-write "
         "mount",
         "The untrusted guest can read and modify the real host credential",
         "Direct-projection and brokered launches use different sandbox "
@@ -592,7 +592,7 @@ def test_codex_run_help_and_manual_cover_preflight_rotation_and_retry():
         "future connections",
         "existing connection keeps its prior snapshot",
         "new LibreSBX Codex invocation and retry",
-        "--disable-codex-credential-isolation live-mounts the host auth.json "
+        "--disable-credential-isolation live-mounts the host auth.json "
         "read-write",
         "untrusted guest can modify the host credential",
     ):
@@ -609,7 +609,7 @@ def test_codex_run_help_and_manual_cover_preflight_rotation_and_retry():
         "new LibreSBX Codex invocation and retry",
         "not complete credential non-exportability",
         "allowed OpenAI authority may reflect the token",
-        "disable\\-codex\\-credential\\-isolation",
+        "disable\\-credential\\-isolation",
         "explicit temporary fallback",
         "untrusted guest can read and modify the real host credential",
     ):

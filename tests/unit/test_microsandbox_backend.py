@@ -5554,7 +5554,7 @@ def test_direct_codex_auth_projection_skips_boundary_version_and_preflight(
         agent="codex",
         template=replace(template, runs=()),
         host_environment={"HOME": str(home)},
-        disable_codex_credential_isolation=True,
+        disable_credential_isolation=True,
     )
     runner = CredentialBoundaryRunner(plan, version_output="malformed")
     session = MicrosandboxSession(

@@ -404,7 +404,7 @@ class TestCodexCredentialBoundaryDryRun:
 
         result = run_sandbox(
             [
-                "--disable-codex-credential-isolation",
+                "--disable-credential-isolation",
                 "--dry-run",
                 "codex",
             ],
@@ -430,7 +430,7 @@ class TestCodexCredentialBoundaryDryRun:
         self, sandbox_bin, tmp_path
     ):
         project, home, auth = self._host(tmp_path)
-        flag = "--disable-codex-credential-isolation"
+        flag = "--disable-credential-isolation"
 
         non_codex = run_sandbox(
             [flag, "--dry-run", "true"],
