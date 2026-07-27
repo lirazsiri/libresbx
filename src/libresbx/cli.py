@@ -128,6 +128,7 @@ Invocation-only options:
 
 Examples:
   sbx codex                       Run Codex in the current directory
+  sbx -t codex /bin/bash          Open an interactive shell in the Codex sandbox
   sbx path/to/project codex       Run Codex in path/to/project
   sbx path/to/project             Open a shell in path/to/project
   sbx --no-net run codex          Put run options before an explicit 'run'

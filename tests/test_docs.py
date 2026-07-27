@@ -186,7 +186,7 @@ def test_man_page_renders_user_configuration_template_format_and_examples():
     assert "COMMAND MODEL" in prose
     assert "sbx codex = sbx run codex" in prose
     assert "built-in template names, not additional top-level commands" in prose
-    assert "sbx --template codex /bin/bash" in prose
+    assert "sbx -t codex /bin/bash" in prose
     assert "SANDBOX REUSE" in prose
     assert "most recently created one" in prose
     assert "--new" in prose
@@ -795,9 +795,10 @@ def test_public_docs_explain_implicit_run_and_configuration_specific_reuse():
     assert "the run command is implicit" in help_text
 
     assert "built-in template names, not additional top-level" in readme
-    assert "sbx --template codex /bin/bash" in readme
+    assert "sbx -t codex /bin/bash" in readme
     quick_start = readme.split("## Quick start", 1)[1].split("##", 1)[0]
-    assert re.search(r"sbx codex[^\n]*\nsbx --template codex /bin/bash", quick_start)
+    assert re.search(r"sbx codex[^\n]*\nsbx -t codex /bin/bash", quick_start)
+    assert re.search(r"sbx codex[^\n]*\n\s*sbx -t codex /bin/bash", help_text)
     assert "make these options sticky for this project" in readme
     assert "exits without starting a sandbox" in " ".join(readme.split())
     assert "most recently created one" in " ".join(readme.split())
