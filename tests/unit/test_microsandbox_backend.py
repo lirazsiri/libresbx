@@ -3021,6 +3021,20 @@ def test_guest_sync_operations_use_exact_production_provider_argv():
             "exec",
             "--no-tty",
             "--quiet",
+            "--user",
+            "root",
+            "box",
+            "--",
+            "chmod",
+            "0444",
+            "--",
+            "/tmp/heads.bundle",
+        ),
+        (
+            "/usr/bin/msb",
+            "exec",
+            "--no-tty",
+            "--quiet",
             "--workdir",
             "/workspace/project",
             "box",
@@ -3033,6 +3047,8 @@ def test_guest_sync_operations_use_exact_production_provider_argv():
             "exec",
             "--no-tty",
             "--quiet",
+            "--user",
+            "root",
             "box",
             "--",
             "rm",
@@ -3041,6 +3057,45 @@ def test_guest_sync_operations_use_exact_production_provider_argv():
             "/tmp/heads.bundle",
         ),
     ]
+
+
+@pytest.mark.parametrize("command", ["chmod", "rm"])
+def test_guest_sync_operations_classify_privileged_temp_failures_as_transport(
+    command,
+):
+    calls = []
+
+    def run(argv, **_kwargs):
+        calls.append(tuple(argv))
+        return subprocess.CompletedProcess(
+            argv,
+            17 if command in argv else 0,
+            "",
+            "",
+        )
+
+    operations = _guest_sync_operations(
+        run,
+        "/usr/bin/msb",
+        {"HOME": "/host/home"},
+        "box",
+    )
+
+    with pytest.raises(GitSyncFailure) as caught:
+        if command == "chmod":
+            operations.copy_bundle("/host/heads.bundle", "/tmp/heads.bundle")
+        else:
+            operations.remove_temporary("/tmp/heads.bundle")
+
+    assert caught.value.category == "transport"
+    privileged = calls[-1]
+    assert privileged[privileged.index("--user") + 1] == "root"
+    assert privileged[-4:] == (
+        command,
+        "0444" if command == "chmod" else "-f",
+        "--",
+        "/tmp/heads.bundle",
+    )
 
 
 @pytest.mark.parametrize("stdout", ["not-json", "[]", "{}", '{"status":"Paused"}'])

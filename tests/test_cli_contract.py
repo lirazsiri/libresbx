@@ -940,7 +940,7 @@ def test_explicit_sync_production_runner_keeps_completed_inbound_on_guest_cleanu
     assert not host_temporary.exists()
 
 
-@pytest.mark.parametrize("stage", ["copy", "exec"])
+@pytest.mark.parametrize("stage", ["copy", "prepare", "exec"])
 def test_explicit_sync_production_runner_bounds_guest_provider_output(
     tmp_path, monkeypatch, capsys, stage
 ):
@@ -954,6 +954,8 @@ def test_explicit_sync_production_runner_bounds_guest_provider_output(
 
     def overflowing_bounded(argv, **kwargs):
         bounded_calls.append(tuple(argv))
+        if stage == "prepare" and argv[1] == "copy":
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
         return subprocess.CompletedProcess(
             argv,
             0,
@@ -962,7 +964,7 @@ def test_explicit_sync_production_runner_bounds_guest_provider_output(
         )
 
     def inbound(_state, operations):
-        if stage == "copy":
+        if stage in {"copy", "prepare"}:
             operations.copy_bundle("/host/heads.bundle", "/tmp/heads.bundle")
         else:
             operations.execute("/workspace", ("git", "status"))
@@ -987,7 +989,14 @@ def test_explicit_sync_production_runner_bounds_guest_provider_output(
     assert captured.out == ""
     assert "failed (resource limit)" in captured.err
     assert "HOSTILE-GUEST-OUTPUT" not in captured.err
-    assert len(bounded_calls) == 1
+    assert len(bounded_calls) == (2 if stage == "prepare" else 1)
+    if stage == "prepare":
+        assert bounded_calls[-1][-4:] == (
+            "chmod",
+            "0444",
+            "--",
+            "/tmp/heads.bundle",
+        )
 
 
 @pytest.mark.parametrize("failure_stage", ["start", "stop", "copy", "exec"])

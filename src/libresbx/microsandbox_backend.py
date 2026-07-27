@@ -2421,6 +2421,22 @@ def _guest_sync_operations(
                 f"{sandbox_name}:{guest_path}",
             )
         )
+        checked(
+            (
+                executable,
+                "exec",
+                "--no-tty",
+                "--quiet",
+                "--user",
+                "root",
+                sandbox_name,
+                "--",
+                "chmod",
+                "0444",
+                "--",
+                guest_path,
+            )
+        )
 
     def execute(guest_root: str, command: Sequence[str]) -> None:
         checked(
@@ -2444,6 +2460,8 @@ def _guest_sync_operations(
                 "exec",
                 "--no-tty",
                 "--quiet",
+                "--user",
+                "root",
                 sandbox_name,
                 "--",
                 "rm",
