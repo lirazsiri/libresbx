@@ -1211,6 +1211,65 @@ def test_explicit_sync_combined_inbound_and_restore_failure_orders_safe_facts(
     assert "may remain running" in captured.err
     assert sum(call[1] == "stop" for call in calls) == 1
     assert all(call[1] != "sync" for call in calls)
+@pytest.mark.parametrize(
+    ("argv", "stdin_tty", "uses_pty"),
+    (
+        (["codex"], True, True),
+        (["claude"], True, True),
+        (["--template", "codex", "bash"], True, False),
+        (["--template", "claude", "bash"], True, False),
+        (["codex"], False, False),
+        (["echo", "ordinary"], True, False),
+    ),
+)
+def test_cli_activates_host_paste_only_for_unoverridden_tty_agents(
+    tmp_path, monkeypatch, argv, stdin_tty, uses_pty
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    executable = _executable(home / ".local" / "bin" / "msb")
+    ordinary_calls = []
+    pty_calls = []
+
+    def run(arguments, **kwargs):
+        arguments = tuple(arguments)
+        ordinary_calls.append((arguments, kwargs))
+        if arguments == (str(executable), "--version"):
+            stdout = "microsandbox 0.5.3\n"
+        elif arguments[1:4] == ("list", "--format", "json"):
+            stdout = "[]"
+        else:
+            stdout = ""
+        return subprocess.CompletedProcess(arguments, 0, stdout, "")
+
+    def pty_run(arguments, **kwargs):
+        pty_calls.append((tuple(arguments), kwargs))
+        return 23
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: stdin_tty)
+    outcome = main(
+        argv,
+        environment={"HOME": str(home), "PATH": ""},
+        microsandbox_dependencies=MicrosandboxDependencies(
+            run=run,
+            pty_run=pty_run,
+        ),
+    )
+
+    if uses_pty:
+        assert outcome == 23
+        assert len(pty_calls) == 1
+        command = pty_calls[0][0]
+        assert "--tty" in command
+        separator = command.index("--")
+        agent = argv[0]
+        assert os.path.basename(command[separator + 1]) == agent
+        assert callable(pty_calls[0][1]["paste"])
+    else:
+        assert outcome == 0
+        assert pty_calls == []
+        assert any(call[0][1] == "exec" for call in ordinary_calls)
 
 
 def test_direct_sync_report_escapes_raw_ref_bytes_without_reading_commits(

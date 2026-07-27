@@ -2,12 +2,12 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | APPROVED |
+| **Status** | IN_PROGRESS |
 | **Slug** | `host-to-guest-paste` |
 | **Date** | 2026-07-26 |
 | **Author** | Codex |
 | **Appetite** | medium |
-| **Branch** | `feature/guest-paste-bridge` |
+| **Branch** | `feature/host-to-guest-paste` |
 | **Repos touched** | libresbx |
 | **Design** | [DESIGN.md](../../brainstorms/host-to-guest-paste/DESIGN.md) |
 
@@ -395,6 +395,41 @@ home/image; keep active-TUI failures silent; treat an injection write after
 child exit as normal cleanup/outcome handling with no retry or rollback; and
 append the manual Codex/Claude evidence here with terminal, display protocol,
 clipboard provider, agent versions, keystroke, and observed result.
+
+### Group 1 execution review — 2026-07-26T09:46:50Z
+
+- **Candidate commit:** `83b174a1aa1f17584ad21bcc50946744baea5df1`
+- **Execution reviewer:** `/root/paste_group1_review`
+- **Quality reviewer:** `/root/paste_group1_quality`
+- **Verdict:** **SHIP** from both reviewers after two fix loops.
+- **Evidence:** The final candidate implements the one-shot clipboard and
+  transfer primitive without a watcher or guest-callable surface. Independent
+  probes verified strict LF/CRLF local-file parsing, bounded stdout/stderr,
+  wall-clock clipboard deadlines including descendant-held pipes, cleanup on
+  injected selector/read/setup failures, sequential argv-only `msb copy`
+  without a transfer timeout, ordered partial success, and native Ctrl+V
+  fallback exactly when zero copies succeed. Orchestrator validation passed:
+  `PYTHONPATH=src python3 -m pytest -q tests/unit/test_host_paste.py`
+  (`45 passed`), `git diff --check`, and source compilation.
+
+### Group 2 execution review — 2026-07-26T10:46:00Z
+
+- **Candidate commit:** `ddb96ffe4805df6170f30f2a491397617f302865`
+- **Execution reviewer:** `/root/paste_group1_review`
+- **Quality reviewer:** `/root/paste_group1_quality`
+- **Verdict:** **SHIP** from both reviewers after two fix loops.
+- **Evidence:** Real local-process probes verified controlling/foreground PTY
+  stdin, direct inherited stdout/stderr, drain-only master handling, exact
+  four-term activation, byte-transparent input, streaming bracketed-paste
+  protection, Ctrl+C, resize, external signal and job-control coordination,
+  raw/canonical host-EOF hangup, exit status, restoration, and exception-safe
+  descriptor cleanup. Orchestrator validation passed the required five-file
+  suite (`613 passed`), compilation, and `git diff --check`.
+- **Residual risk:** A deliberately premature `SIGCONT` can theoretically land
+  in the tiny interval after the resume check and before self-`SIGTSTP`.
+  Reviewers rated this LOW and non-blocking: normal controllers resume only
+  after observing the stopped process; the host terminal is already restored
+  and the child stopped throughout the residual window.
 
 ---
 

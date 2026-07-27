@@ -3390,6 +3390,99 @@ def test_new_live_sandbox_aligns_parent_before_workload(tmp_path):
     ]
 
 
+@pytest.mark.parametrize(
+    ("agent", "tty", "command", "uses_pty"),
+    (
+        ("codex", True, ("codex",), True),
+        ("claude", True, ("/opt/bin/claude", "--resume"), True),
+        ("codex", False, ("codex",), False),
+        (None, True, ("codex",), False),
+        ("codex", True, (), False),
+        ("codex", True, ("bash",), False),
+        ("claude", True, ("bash",), False),
+        ("codex", True, ("/opt/bin/not-codex",), False),
+    ),
+)
+def test_host_paste_pty_has_exact_four_part_workload_guard(
+    tmp_path, agent, tty, command, uses_pty
+):
+    plan = _plan(
+        tmp_path,
+        command=command,
+        agent=agent,
+        tty=tty,
+        host_environment={},
+    )
+    ordinary_calls = []
+    pty_calls = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        ordinary_calls.append((argv, kwargs))
+        stdout = "[]" if argv[1] == "list" else ""
+        returncode = 31 if argv == plan.exec_argv("/usr/bin/msb") else 0
+        return subprocess.CompletedProcess(argv, returncode, stdout, "")
+
+    def pty_run(argv, **kwargs):
+        pty_calls.append((tuple(argv), kwargs))
+        return 23
+
+    outcome = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"TERM": "xterm"},
+        dependencies=MicrosandboxDependencies(run=run, pty_run=pty_run),
+    ).execute()
+
+    if uses_pty:
+        assert outcome.exit_code == 23
+        assert len(pty_calls) == 1
+        assert pty_calls[0][0] == plan.exec_argv("/usr/bin/msb")
+        assert pty_calls[0][1]["environment"] == {"TERM": "xterm"}
+        assert callable(pty_calls[0][1]["paste"])
+        assert not any(
+            argv == plan.exec_argv("/usr/bin/msb") for argv, _kwargs in ordinary_calls
+        )
+    else:
+        assert outcome.exit_code == 31
+        assert pty_calls == []
+        workload = next(
+            kwargs
+            for argv, kwargs in ordinary_calls
+            if argv == plan.exec_argv("/usr/bin/msb")
+        )
+        assert workload == {"env": {"TERM": "xterm"}, "check": False}
+
+
+def test_provider_copy_never_uses_managed_host_paste_pty():
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        return subprocess.CompletedProcess(argv, 19, "", "")
+
+    def forbidden_pty(*_args, **_kwargs):
+        raise AssertionError("provider copy entered managed PTY runner")
+
+    outcome = execute_provider_command(
+        ("copy", "local", "box:/tmp/item"),
+        executable="/usr/bin/msb",
+        environment={"HOME": "/host"},
+        dependencies=MicrosandboxDependencies(
+            run=run,
+            pty_run=forbidden_pty,
+        ),
+    )
+
+    assert outcome.exit_code == 19
+    assert calls == [
+        (
+            ("/usr/bin/msb", "copy", "local", "box:/tmp/item"),
+            {"env": {"HOME": "/host"}, "check": False},
+        )
+    ]
+
+
 def test_session_holds_actual_workload_lease_until_explicit_close(tmp_path):
     plan = _plan(tmp_path)
     events = []
