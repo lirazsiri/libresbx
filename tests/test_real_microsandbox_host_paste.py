@@ -41,8 +41,8 @@ MSB_IMAGE = "LIBRESBX_TEST_MSB_IMAGE"
 INITIAL_SIZE = (31, 91)
 RESIZED_SIZE = (47, 123)
 GUEST_PATHS = (
-    "/tmp/libresbx-paste-realhostpaste-1-first_payload.txt",
-    "/tmp/libresbx-paste-realhostpaste-2-second_fixture_.txt",
+    "/tmp/pasted-real01-1-first_payload.txt",
+    "/tmp/pasted-real01-2-second_fixture_.txt",
 )
 PROVIDER = "/fixture/wl-paste"
 WAIT_SECONDS = 300.0
@@ -434,7 +434,7 @@ def test_real_host_paste_uses_active_guest_pty_and_only_named_sandbox(
     paste_dependencies = HostPasteDependencies(
         which=which,
         run_bounded=run_bounded,
-        token=lambda: "realhostpaste",
+        token=lambda: "real01",
     )
     exec_popen_calls: list[tuple[tuple[str, ...], dict[str, object]]] = []
     real_popen = host_paste_module.subprocess.Popen
