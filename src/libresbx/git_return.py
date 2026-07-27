@@ -1112,9 +1112,10 @@ def direct_sync_guest_heads(
             source_root, validated_prefix, active_limits
         )
         fetched_digest = _canonical_ref_digest(fetched)
-        _prune_host_equivalent_direct_sync_refs(
+        _prune_host_contained_direct_sync_refs(
             deps,
             source_root,
+            validated_prefix,
             fetched,
             active_limits,
         )
@@ -1168,13 +1169,14 @@ def _canonical_ref_digest(refs: Mapping[bytes, str]) -> str:
     return digest.hexdigest()
 
 
-def _prune_host_equivalent_direct_sync_refs(
+def _prune_host_contained_direct_sync_refs(
     deps: SyncDependencies,
     source_root: str,
+    prefix: RemoteTrackingPrefix,
     refs: Mapping[bytes, str],
     limits: SyncLimits,
 ) -> None:
-    """Remove guest refs whose targets already exist as host branch tips."""
+    """Remove guest refs whose commits are reachable from host branches."""
 
     completed = _sync_git(
         deps,
@@ -1190,17 +1192,38 @@ def _prune_host_equivalent_direct_sync_refs(
         for oid in host_oids
     ):
         raise GitSyncFailure("ref-transaction")
-    equivalent = tuple(
+    if not host_oids:
+        return
+    completed = _sync_git(
+        deps,
+        source_root,
+        (
+            "for-each-ref",
+            "--format=%(objectname)",
+            *(f"--merged={oid}" for oid in sorted(host_oids)),
+            prefix.namespace,
+        ),
+        limits,
+        "inspect guest branches merged into host branches",
+    )
+    merged_oids = set(completed.stdout.splitlines())
+    if any(
+        len(oid) not in {40, 64}
+        or any(character not in "0123456789abcdef" for character in oid)
+        for oid in merged_oids
+    ):
+        raise GitSyncFailure("ref-transaction")
+    contained = tuple(
         (name, oid)
         for name, oid in sorted(refs.items())
-        if oid in host_oids
+        if oid in merged_oids
     )
     _delete_direct_sync_refs(
         deps,
         source_root,
-        equivalent,
+        contained,
         limits,
-        operation="remove guest refs equivalent to host branches",
+        operation="remove guest refs merged into host branches",
     )
 
 

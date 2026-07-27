@@ -88,8 +88,8 @@ source-side in-place object corruption cannot affect it. Seed mode is saved by
 
 After managed workloads, LibreSBX automatically mirrors guest branches into
 remote-tracking refs in the host repository. Guest branches already merged
-into guest `main` are omitted. The host checkout and local branches are left
-unchanged.
+into guest `main`, or already reachable from a host local branch, are omitted.
+The host checkout and local branches are left unchanged.
 
 Managed run options must appear before the project or workload. This includes
 an explicit `run`: use `sbx --no-net run codex`, not

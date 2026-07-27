@@ -900,8 +900,9 @@ when LibreSBX selected a variant. Force-updated and deleted guest branches move
 or remove their corresponding remote-tracking refs. Guest branches already
 merged into guest
 .B main
-are omitted, and previously returned refs are removed when their branches
-become merged. Successful sandbox removal leaves the last returned refs
+or already reachable from a host local branch are omitted, and previously
+returned refs are removed when their branches become merged. Successful
+sandbox removal leaves the last returned refs
 available for review. Before removal, LibreSBX also refuses an isolated Git
 worktree with uncommitted Git changes. Commit wanted work to a
 branch first, or use
