@@ -70,10 +70,11 @@ def test_name_help_distinguishes_managed_run_selection_from_exec():
     assert "managed run (including the implicit top-level `run`)" in readme
     assert "existing launch directory matching exactly one sandbox" in readme
     assert "existing launch directory matching one sandbox" in exec_help
-    assert "automatically allocates an interactive terminal" in readme
-    assert "bare bash, claude, codex, fish, sh, or zsh" in exec_help
+    assert "automatically allocate an interactive terminal" in readme
+    assert "claude and codex commands plus bare bash" in exec_help
     assert "automatically receive a terminal" in exec_help
-    assert "Explicit -i or -t options take precedence" in exec_help
+    assert "--no-tty" in exec_help
+    assert "Explicit -i, -t, or --no-tty options take precedence" in exec_help
 
 
 def test_claude_account_snapshot_boundary_is_precise_on_public_surfaces():

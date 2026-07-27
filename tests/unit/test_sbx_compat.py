@@ -248,6 +248,7 @@ def test_lifecycle_selectors_are_preserved(argv, selector, force):
         (["--interactive"], "--stream"),
         (["-t"], "--tty"),
         (["--tty"], "--tty"),
+        (["--no-tty"], "--no-tty"),
         (["-it"], "--tty"),
         (["-ti"], "--tty"),
         (["-i", "-t"], "--tty"),
@@ -284,12 +285,27 @@ def test_exec_bare_interactive_command_uses_attached_terminal(command):
 
 
 @pytest.mark.parametrize(
+    "command",
+    [
+        ("claude", "--resume", "session"),
+        ("codex", "resume"),
+        ("/opt/bin/codex", "exec", "prompt"),
+    ],
+)
+def test_exec_agent_command_with_arguments_uses_attached_terminal(command):
+    request = classify(
+        ["exec", "box", "--", *command],
+        interactive_terminal=True,
+    )
+
+    assert request.argv == ("exec", "--tty", "box", "--", *command)
+
+
+@pytest.mark.parametrize(
     ("interactive_terminal", "command"),
     [
         (False, ("bash",)),
         (True, ("bash", "-l")),
-        (True, ("claude", "-p", "hello")),
-        (True, ("codex", "exec", "hello")),
         (True, ("sh", "-c", "echo hi")),
         (True, ("python3",)),
     ],
@@ -306,13 +322,21 @@ def test_exec_does_not_infer_tty_without_a_bare_command_on_attached_terminal(
     assert request.argv == ("exec", "--no-tty", "box", "--", *command)
 
 
-def test_exec_explicit_interactive_mode_overrides_bare_command_inference():
+@pytest.mark.parametrize(
+    ("option", "mode"),
+    [
+        ("-i", "--stream"),
+        ("-t", "--tty"),
+        ("--no-tty", "--no-tty"),
+    ],
+)
+def test_exec_explicit_transport_overrides_agent_inference(option, mode):
     request = classify(
-        ["exec", "-i", "box", "--", "bash"],
+        ["exec", option, "box", "--", "codex", "resume"],
         interactive_terminal=True,
     )
 
-    assert request.argv == ("exec", "--stream", "box", "--", "bash")
+    assert request.argv == ("exec", mode, "box", "--", "codex", "resume")
 
 
 def test_exec_options_preserve_order_and_resolve_host_environment():
@@ -466,7 +490,7 @@ def test_known_docker_commands_are_actionably_unsupported(command):
             ["exec", "--detach", "box", "true"],
             "Docker exec option or operand '--detach' is outside LibreSBX's "
             "translation-only boundary; supported syntax: sbx exec "
-            "[-i|--interactive] [-t|--tty] [-e ENV|--env ENV] "
+            "[-i|--interactive] [-t|--tty|--no-tty] [-e ENV|--env ENV] "
             "[-w DIR|--workdir DIR] [-u USER|--user USER] SELECTOR [--] "
             "COMMAND [ARG...]. This form is deferred; use the Microsandbox CLI "
             "directly if it provides the needed primitive.",

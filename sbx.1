@@ -196,27 +196,30 @@ or a bare environment name copied from the host. Use
 .BR \-i / \--interactive
 to keep input open and
 .BR \-t / \--tty
-to allocate a terminal; the short flags may be combined as
+to allocate a terminal. Use
+.B \--no\-tty
+to disable automatic terminal allocation. The short flags may be combined as
 .B \-it
 or
 .BR \-ti .
-When stdin and stdout are terminals, bare
-.BR bash ,
+When stdin and stdout are terminals,
 .BR claude ,
-.BR codex ,
+.B codex
+commands automatically receive a terminal, as do bare
+.BR bash ,
 .BR fish ,
 .BR sh ,
 or
 .B zsh
-commands automatically receive a terminal. Explicit
+commands. Explicit
 .B \-i
-or
+,
 .B \-t
-takes precedence. Commands with arguments, such as
-.B "sh \-c"
 or
-.BR "codex exec" ,
-remain non-interactive by default.
+.B \--no\-tty
+takes precedence. Use
+.B \--no\-tty
+for scripted agent commands.
 .PP
 For
 .BR cp ,

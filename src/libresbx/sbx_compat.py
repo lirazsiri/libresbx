@@ -15,9 +15,8 @@ from enum import Enum
 
 
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
-_INTERACTIVE_COMMAND_NAMES = frozenset(
-    {"bash", "claude", "codex", "fish", "sh", "zsh"}
-)
+_INTERACTIVE_AGENT_NAMES = frozenset({"claude", "codex"})
+_INTERACTIVE_SHELL_NAMES = frozenset({"bash", "fish", "sh", "zsh"})
 _MANAGED_GLOBALS = {
     "--no-net",
     "--save",
@@ -200,14 +199,15 @@ unique name fragment, or existing launch directory matching one sandbox.
 Options:
   -i, --interactive       Keep input open
   -t, --tty               Allocate a terminal
+  --no-tty                Disable automatic terminal allocation
   -e, --env ENV           Set NAME=VALUE or copy NAME from the host
   -w, --workdir DIR       Set the working directory
   -u, --user USER         Run as a user
 
 Short flags -it and -ti may be combined.
-When stdin and stdout are terminals, bare bash, claude, codex, fish, sh, or zsh
-commands automatically receive a terminal. Explicit -i or -t options take
-precedence.
+When stdin and stdout are terminals, claude and codex commands plus bare bash,
+fish, sh, and zsh commands automatically receive a terminal. Explicit -i, -t,
+or --no-tty options take precedence.
 """,
     "sync": """Usage: sbx sync SELECTOR
 
@@ -496,6 +496,7 @@ def _parse_exec(
     rest = list(operands)
     interactive = False
     tty = False
+    transport_explicit = False
     translated: list[str] = []
     target: str | None = None
     while rest:
@@ -507,11 +508,18 @@ def _parse_exec(
             break
         if token in {"-i", "--interactive"}:
             interactive = True
+            transport_explicit = True
         elif token in {"-t", "--tty"}:
             tty = True
+            transport_explicit = True
         elif token in {"-it", "-ti"}:
             interactive = True
             tty = True
+            transport_explicit = True
+        elif token == "--no-tty":
+            interactive = False
+            tty = False
+            transport_explicit = True
         elif token in {"-e", "--env", "-w", "--workdir", "-u", "--user"}:
             if not rest:
                 raise CompatibilityError(f"exec {token} requires a value")
@@ -539,7 +547,7 @@ def _parse_exec(
             raise _unsupported_option(
                 "exec",
                 token,
-                "sbx exec [-i|--interactive] [-t|--tty] "
+                "sbx exec [-i|--interactive] [-t|--tty|--no-tty] "
                 "[-e ENV|--env ENV] [-w DIR|--workdir DIR] "
                 "[-u USER|--user USER] SELECTOR [--] COMMAND [ARG...]",
             )
@@ -552,10 +560,9 @@ def _parse_exec(
     if not rest:
         raise CompatibilityError("exec requires a COMMAND")
     if (
-        not interactive
-        and not tty
+        not transport_explicit
         and interactive_terminal
-        and _is_bare_interactive_command(rest)
+        and _uses_implicit_tty(rest)
     ):
         tty = True
     mode = "--tty" if tty else "--stream" if interactive else "--no-tty"
@@ -566,10 +573,10 @@ def _parse_exec(
     )
 
 
-def _is_bare_interactive_command(command: Sequence[str]) -> bool:
-    return (
-        len(command) == 1
-        and command[0].rsplit("/", 1)[-1] in _INTERACTIVE_COMMAND_NAMES
+def _uses_implicit_tty(command: Sequence[str]) -> bool:
+    name = command[0].rsplit("/", 1)[-1]
+    return name in _INTERACTIVE_AGENT_NAMES or (
+        len(command) == 1 and name in _INTERACTIVE_SHELL_NAMES
     )
 
 
