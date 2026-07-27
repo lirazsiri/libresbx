@@ -115,6 +115,7 @@ class TestUsage:
         assert "--autostop" in r.stdout
         assert "--keepalive" in r.stdout
         assert "--disable-git-isolation" in r.stdout
+        assert "--disable-codex-credential-isolation" in r.stdout
         assert "Commands:" in r.stdout
         assert "the run command is implicit" in r.stdout
         assert r.stdout.count("man sbx") == 1
@@ -200,6 +201,14 @@ class TestUsage:
         assert options.verbose is True
         assert options.environment == (("MODE", "test"),)
         assert command == ("command", "argument with spaces")
+
+    def test_codex_credential_isolation_opt_out_is_invocation_only(self):
+        options, command = parse_args(
+            ["--disable-codex-credential-isolation", "codex"]
+        )
+
+        assert options.disable_codex_credential_isolation is True
+        assert command == ("codex",)
 
     def test_unambiguous_short_options_match_long_options(self):
         options, command = parse_args(
@@ -330,6 +339,22 @@ class TestUsage:
 
         assert result == 1
         assert "invocation-only" in capsys.readouterr().err
+        assert not (tmp_path / ".config" / "libresbx" / "config").exists()
+
+    def test_disable_codex_credential_isolation_cannot_be_saved(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        monkeypatch.chdir(tmp_path)
+
+        result = main(
+            ["--disable-codex-credential-isolation", "--save"],
+            environment={"HOME": str(tmp_path)},
+        )
+
+        assert result == 1
+        assert "--disable-codex-credential-isolation is invocation-only" in (
+            capsys.readouterr().err
+        )
         assert not (tmp_path / ".config" / "libresbx" / "config").exists()
 
     @pytest.mark.parametrize("arguments", [["--new", "--save"], ["--name", "7486", "--save"]])

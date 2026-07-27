@@ -492,6 +492,104 @@ def test_codex_oauth_auth_is_never_mounted_or_copied(tmp_path):
     )
 
 
+def test_codex_direct_auth_opt_out_restores_live_host_projection(tmp_path):
+    host_home = tmp_path / "host-home"
+    auth = _oauth_auth(host_home / ".codex" / "auth.json")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    template = builtin_template("codex")
+    assert template is not None
+
+    brokered = MicrosandboxPlan.build(
+        str(workspace),
+        ("codex",),
+        agent="codex",
+        template=template,
+        host_environment={"HOME": str(host_home)},
+        cpus="1",
+        memory="1G",
+    )
+    direct = MicrosandboxPlan.build(
+        str(workspace),
+        ("codex",),
+        agent="codex",
+        template=template,
+        host_environment={"HOME": str(host_home)},
+        cpus="1",
+        memory="1G",
+        disable_codex_credential_isolation=True,
+    )
+    argv = direct.create_argv("/usr/bin/msb")
+    guest_auth = "/home/agent/.codex/auth.json"
+
+    assert f"{auth}:{guest_auth}" in _argument_values(argv, "--mount-file")
+    assert os.path.dirname(guest_auth) not in _argument_values(argv, "--mkdir")
+    assert direct.secrets == ()
+    assert direct.secret_environment == ()
+    assert direct.codex_credential_boundary is None
+    assert direct.codex_auth_path is None
+    assert direct.codex_account_id is None
+    assert direct.template == template
+    assert not any("sbx.codex-" in argument for argument in argv)
+    assert direct.identity != brokered.identity
+    assert direct.sandbox_name != brokered.sandbox_name
+
+
+@pytest.mark.parametrize(
+    ("agent", "environment", "error"),
+    (
+        (
+            "claude",
+            {},
+            "requires built-in Codex",
+        ),
+        (
+            "codex",
+            {"OPENAI_API_KEY": "synthetic-api-key"},
+            "cannot be used when OPENAI_API_KEY is set",
+        ),
+    ),
+)
+def test_codex_direct_auth_opt_out_rejects_inapplicable_modes(
+    tmp_path, agent, environment, error
+):
+    host_home = tmp_path / "host-home"
+    _oauth_auth(host_home / ".codex" / "auth.json")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    template = builtin_template(agent)
+    assert template is not None
+
+    with pytest.raises(ValueError, match=error):
+        MicrosandboxPlan.build(
+            str(workspace),
+            (agent,),
+            agent=agent,
+            template=template,
+            host_environment={"HOME": str(host_home), **environment},
+            disable_codex_credential_isolation=True,
+        )
+
+
+def test_codex_direct_auth_opt_out_requires_host_auth(tmp_path):
+    host_home = tmp_path / "host-home"
+    host_home.mkdir()
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    template = builtin_template("codex")
+    assert template is not None
+
+    with pytest.raises(ValueError, match=r"requires host ~/.codex/auth.json"):
+        MicrosandboxPlan.build(
+            str(workspace),
+            ("codex",),
+            agent="codex",
+            template=template,
+            host_environment={"HOME": str(host_home)},
+            disable_codex_credential_isolation=True,
+        )
+
+
 def test_codex_api_key_precedence_never_reads_or_projects_host_auth(tmp_path):
     host_home = tmp_path / "host-home"
     auth = host_home / ".codex" / "auth.json"

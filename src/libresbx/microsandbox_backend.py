@@ -391,6 +391,7 @@ class MicrosandboxPlan:
         git_identity: Sequence[tuple[str, str]] = (),
         workspace_policy: WorkspacePolicy | None = None,
         state_layout: StateLayout | None = None,
+        disable_codex_credential_isolation: bool = False,
         canonicalize: Callable[[str], str] = os.path.realpath,
         is_directory: Callable[[str], bool] = os.path.isdir,
         exists: Callable[[str], bool] = os.path.exists,
@@ -541,7 +542,40 @@ class MicrosandboxPlan:
         codex_auth_path: str | None = None
         codex_account_id: str | None = None
         api_key = host_values.get("OPENAI_API_KEY")
-        if network and agent == "codex" and api_key:
+        if disable_codex_credential_isolation:
+            if agent != "codex" or builtin_agent != "codex":
+                raise ValueError(
+                    "--disable-codex-credential-isolation requires built-in Codex"
+                )
+            if api_key:
+                raise ValueError(
+                    "--disable-codex-credential-isolation cannot be used when "
+                    "OPENAI_API_KEY is set"
+                )
+            home = host_values.get("HOME")
+            if not home:
+                raise ValueError(
+                    "--disable-codex-credential-isolation requires HOME"
+                )
+            source = canonicalize(
+                os.path.join(home, _AGENT_AUTH_RELATIVE["codex"])
+            )
+            if not exists(source):
+                raise ValueError(
+                    "--disable-codex-credential-isolation requires host "
+                    "~/.codex/auth.json"
+                )
+            projections.append(
+                MicrosandboxProjection(
+                    source,
+                    _agent_credential_destination("codex", effective_image),
+                    ProjectionMode.READ_WRITE,
+                    False,
+                )
+            )
+            projections = list(_deduplicate_projections(projections))
+            _reject_projection_conflicts(projections)
+        elif network and agent == "codex" and api_key:
             secrets.append(("OPENAI_API_KEY", "api.openai.com"))
             secret_environment.append(("OPENAI_API_KEY", api_key))
             codex_credential_boundary = (

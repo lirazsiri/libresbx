@@ -123,6 +123,7 @@ Options for one run:
 | `--force` | With `--name`, use the sandbox's stored workspace mode |
 | `--new` | Create a distinct fresh sandbox |
 | `--disable-git-isolation` | Live-mount the host Git worktree instead of creating an isolated copy |
+| `--disable-codex-credential-isolation` | Live-mount host `~/.codex/auth.json` into built-in Codex |
 | `-d`, `--dry-run` | Preview without acquiring resources |
 | `-v`, `--verbose` | Show template preparation commands |
 
@@ -665,13 +666,24 @@ In Microsandbox mode, `--ro-bind` and template `COPY` create private copies.
 Changes to those copies do not reach the source, but the copies persist in the
 sandbox.
 
-Codex and Claude use separate persistent sandboxes. Built-in Codex never mounts
-or copies the host's real `auth.json`. Sign in with Codex on the host before
-starting an OAuth-backed Codex sandbox, for example with `codex login`; guest
-login and refresh are not supported. Claude has a separate credential contract
-and may mount its existing login state when an API key is not provided. Code
-inside that Claude sandbox can read and modify the mounted credential. Revoke
-it after a suspected compromise.
+Codex and Claude use separate persistent sandboxes. By default, built-in Codex
+never mounts or copies the host's real `auth.json`. Sign in with Codex on the
+host before starting an OAuth-backed Codex sandbox, for example with
+`codex login`; under the default boundary, guest login and refresh are not
+supported. Claude has a separate credential contract and may mount its existing
+login state when an API key is not provided. Code inside that Claude sandbox
+can read and modify the mounted credential. Revoke it after a suspected
+compromise.
+
+As a temporary, explicit fallback for built-in OAuth Codex,
+`--disable-codex-credential-isolation` restores a live read-write mount from
+host `~/.codex/auth.json` to guest `/home/agent/.codex/auth.json`. This bypasses
+the Codex OAuth facade, Microsandbox secret mapping, and host credential
+preflight for that invocation. The untrusted guest can read and modify the real
+host credential, and guest changes affect the host immediately. The option is
+invocation-only, cannot be saved, cannot be combined with `OPENAI_API_KEY`, and
+requires an existing host `auth.json`. Direct-projection and brokered launches
+use different sandbox identities and therefore do not reuse each other.
 
 Only when creating a fresh sandbox through the built-in `sbx claude` shortcut
 with subscription authentication, LibreSBX separately reads the trusted host

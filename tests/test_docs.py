@@ -537,7 +537,8 @@ def test_readme_documents_the_bounded_codex_credential_contract():
     prose = " ".join(readme.split())
 
     for phrase in (
-        "Built-in Codex never mounts or copies the host's real `auth.json`",
+        "By default, built-in Codex never mounts or copies the host's real "
+        "`auth.json`",
         "Sign in with Codex on the host before starting an OAuth-backed Codex "
         "sandbox, for example with `codex login`",
         "`OPENAI_API_KEY` is registered with Microsandbox only for "
@@ -562,6 +563,11 @@ def test_readme_documents_the_bounded_codex_credential_contract():
         "reflect a token through an allowed OpenAI authority and later "
         "exfiltrate",
         "authorization-header and path enforcement, is explicitly deferred",
+        "`--disable-codex-credential-isolation` restores a live read-write "
+        "mount",
+        "The untrusted guest can read and modify the real host credential",
+        "Direct-projection and brokered launches use different sandbox "
+        "identities",
     ):
         assert phrase in prose, phrase
 
@@ -586,11 +592,14 @@ def test_codex_run_help_and_manual_cover_preflight_rotation_and_retry():
         "future connections",
         "existing connection keeps its prior snapshot",
         "new LibreSBX Codex invocation and retry",
+        "--disable-codex-credential-isolation live-mounts the host auth.json "
+        "read-write",
+        "untrusted guest can modify the host credential",
     ):
         assert phrase in run_help, phrase
 
     for phrase in (
-        "Built-in Codex never mounts or copies the host's real",
+        "By default, built-in Codex never mounts or copies the host's real",
         "Sign in on the host with",
         "asks host Codex app-server to refresh when needed",
         "New Codex sandboxes use",
@@ -600,6 +609,9 @@ def test_codex_run_help_and_manual_cover_preflight_rotation_and_retry():
         "new LibreSBX Codex invocation and retry",
         "not complete credential non-exportability",
         "allowed OpenAI authority may reflect the token",
+        "disable\\-codex\\-credential\\-isolation",
+        "explicit temporary fallback",
+        "untrusted guest can read and modify the real host credential",
     ):
         assert phrase in manual_prose, phrase
     assert "msb create \\--secret" in manual

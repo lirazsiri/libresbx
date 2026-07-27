@@ -121,9 +121,10 @@ Invocation-only options:
   --force                           With --name, use its stored workspace mode
   --new                             Always create a distinct fresh sandbox
   --disable-git-isolation           Live-mount the host Git worktree instead of isolating it
+  --disable-codex-credential-isolation
+                                     Live-mount host auth.json into built-in Codex
   -v, --verbose                     Show template preparation progress
   -d, --dry-run                     Preview without acquiring resources
-
 Other actions:
   -h, --help                        Show this help
 Examples:
@@ -166,6 +167,7 @@ class ParsedOptions:
     template: str | None = None
     verbose: bool = False
     no_git_isolation: bool = False
+    disable_codex_credential_isolation: bool = False
     autostop: bool | None = None
     git_seed_mode: str | None = None
 
@@ -197,6 +199,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
     template: str | None = None
     verbose = False
     no_git_isolation = False
+    disable_codex_credential_isolation = False
     autostop: bool | None = None
     git_seed_mode: str | None = None
     rest = list(argv)
@@ -233,6 +236,8 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             dry_run = True
         elif argument == "--disable-git-isolation":
             no_git_isolation = True
+        elif argument == "--disable-codex-credential-isolation":
+            disable_codex_credential_isolation = True
         elif argument.startswith("--git-seed-mode="):
             git_seed_mode = _git_seed_mode(argument.split("=", 1)[1])
         elif argument in ("--git-seed-mode", "-g"):
@@ -305,6 +310,9 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             template=template,
             verbose=verbose,
             no_git_isolation=no_git_isolation,
+            disable_codex_credential_isolation=(
+                disable_codex_credential_isolation
+            ),
             autostop=autostop,
             git_seed_mode=git_seed_mode,
         ),
@@ -514,6 +522,9 @@ def _run_microsandbox(
                 git_identity=git_identity,
                 workspace_policy=workspace_policy,
                 state_layout=state_layout,
+                disable_codex_credential_isolation=(
+                    options.disable_codex_credential_isolation
+                ),
             )
 
         plan = build(resolved_template, agent_payload)
@@ -558,6 +569,8 @@ def _run_microsandbox(
         preview_notices = []
         if workspace_policy.warning:
             preview_notices.append(f"\n# {workspace_policy.warning}\n")
+        if options.disable_codex_credential_isolation:
+            preview_notices.append(f"\n# {_codex_direct_auth_warning()}\n")
         if workspace_policy.live_mask_error:
             preview_notices.append(
                 "\n# launch-blocked: " + workspace_policy.live_mask_error + "\n"
@@ -629,6 +642,12 @@ def _run_microsandbox(
     )
     if workspace_policy.warning:
         print(f"# {workspace_policy.warning}", file=sys.stderr, flush=True)
+    if options.disable_codex_credential_isolation:
+        print(
+            f"# {_codex_direct_auth_warning()}",
+            file=sys.stderr,
+            flush=True,
+        )
     try:
         outcome = session.execute()
         plan = getattr(session, "plan", plan)
@@ -783,6 +802,13 @@ def _isolated_workspace_hooks(
 
 def _outcome_succeeded(outcome: CommandOutcome) -> bool:
     return outcome.signal is None and outcome.exit_code == 0
+
+
+def _codex_direct_auth_warning() -> str:
+    return (
+        "WARNING: Codex credential isolation is disabled; the untrusted guest "
+        "can read and modify host ~/.codex/auth.json, and changes affect the host."
+    )
 
 
 def _stale_snapshot_notice() -> str:
@@ -1314,6 +1340,12 @@ def main(
                 raise InfrastructureFailure(
                     "--disable-git-isolation is invocation-only and cannot be combined "
                     "with --save.",
+                    stream=OutputStream.STDERR,
+                )
+            if options.disable_codex_credential_isolation:
+                raise InfrastructureFailure(
+                    "--disable-codex-credential-isolation is invocation-only and "
+                    "cannot be combined with --save.",
                     stream=OutputStream.STDERR,
                 )
             path = store.amend(

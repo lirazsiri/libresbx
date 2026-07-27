@@ -437,6 +437,18 @@ Live-mount the host Git worktree for this invocation instead of creating an
 isolated copy. Guest changes directly affect the host. This affects sandbox
 identity.
 .TP
+.B \--disable\-codex\-credential\-isolation
+For built-in OAuth Codex, live-mount host
+.I ~/.codex/auth.json
+read-write at
+.IR /home/agent/.codex/auth.json .
+This bypasses the OAuth facade, Microsandbox secret mapping, and host
+credential preflight for this invocation. The untrusted guest can read and
+modify the host credential, and guest changes affect the host immediately.
+The option requires an existing host credential, cannot be combined with
+.BR OPENAI_API_KEY ,
+and uses a sandbox identity distinct from brokered Codex.
+.TP
 .BR \-v ", " \--verbose
 Show
 .B COPY
@@ -916,8 +928,8 @@ and
 make private copies. Guest changes do not reach the source, but the copies are
 mutable and persist with the sandbox.
 .PP
-When no API key is provided, LibreSBX may project an agent's existing
-subscription login file. Code in that agent sandbox can read and modify the
+When no API key is provided, LibreSBX may project Claude's existing
+subscription login file. Code in that Claude sandbox can read and modify the
 projected OAuth credential, and those changes affect the host credential.
 Revoke it after a suspected compromise.
 .PP
@@ -954,7 +966,7 @@ Codex and Claude use separate persistent sandboxes. Removing a sandbox discards
 guest-private sessions and copies but cannot undo writes already made through
 live mounts.
 .PP
-Built-in Codex never mounts or copies the host's real
+By default, built-in Codex never mounts or copies the host's real
 .IR auth.json .
 Sign in on the host with
 .B codex login
@@ -969,6 +981,15 @@ Codex invocation and retry. Destination and verified-TLS binding prevents
 direct substitution onto attacker destinations, but provides destination
 isolation, not complete credential non-exportability: an allowed OpenAI
 authority may reflect the token. Header and path enforcement is deferred.
+.PP
+The invocation-only
+.B \--disable\-codex\-credential\-isolation
+option is an explicit temporary fallback that restores the former live
+read-write host
+.I auth.json
+projection. It bypasses the brokered credential boundary, warns before launch,
+and cannot reuse a brokered Codex sandbox. The untrusted guest can read and
+modify the real host credential, and those changes affect the host.
 .SH EXAMPLES
 .nf
 # Built-in template shortcuts

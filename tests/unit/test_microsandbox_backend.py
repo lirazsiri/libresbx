@@ -5539,6 +5539,37 @@ def test_noncredential_plan_does_not_require_exact_msb_version(tmp_path):
     assert all(argv[1] != "--version" for argv, _options in runner.calls)
 
 
+def test_direct_codex_auth_projection_skips_boundary_version_and_preflight(
+    tmp_path,
+):
+    home = tmp_path / "home"
+    auth = home / ".codex" / "auth.json"
+    auth.parent.mkdir(parents=True)
+    auth.write_text("direct projection does not parse this file")
+    template = builtin_template("codex")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        command=("codex",),
+        agent="codex",
+        template=replace(template, runs=()),
+        host_environment={"HOME": str(home)},
+        disable_codex_credential_isolation=True,
+    )
+    runner = CredentialBoundaryRunner(plan, version_output="malformed")
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"HOME": str(home)},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    assert session._codex_preflight is None
+    assert session.execute().exit_code == 0
+    assert all(argv[1] != "--version" for argv, _options in runner.calls)
+    assert all(argv[1] != "modify" for argv, _options in runner.calls)
+
+
 def test_direct_reuse_rejects_legacy_codex_boundary_before_start_or_exec(tmp_path):
     template = builtin_template("codex")
     assert template is not None

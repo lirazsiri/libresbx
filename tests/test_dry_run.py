@@ -396,6 +396,70 @@ class TestCodexCredentialBoundaryDryRun:
         assert "attacker.invalid" not in result.stdout
         assert "synthetic-api-key-sentinel" not in result.stdout
         assert "malformed-auth-sentinel" not in result.stdout
+
+    def test_direct_auth_opt_out_previews_live_projection_and_warning(
+        self, sandbox_bin, tmp_path
+    ):
+        project, home, auth = self._host(tmp_path)
+
+        result = run_sandbox(
+            [
+                "--disable-codex-credential-isolation",
+                "--dry-run",
+                "codex",
+            ],
+            cwd=project,
+            env={"HOME": str(home), "OPENAI_API_KEY": ""},
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert (
+            f"--mount-file {auth}:/home/agent/.codex/auth.json"
+            in result.stdout
+        )
+        assert "CODEX_OAUTH_ACCESS_TOKEN" not in result.stdout
+        assert "--secret" not in result.stdout
+        assert "sbx.codex-boundary" not in result.stdout
+        assert "WARNING: Codex credential isolation is disabled" in result.stderr
+        assert "untrusted guest can read and modify host ~/.codex/auth.json" in (
+            result.stderr
+        )
+        assert "changes affect the host" in result.stderr
+
+    def test_direct_auth_opt_out_rejects_non_oauth_invocations(
+        self, sandbox_bin, tmp_path
+    ):
+        project, home, auth = self._host(tmp_path)
+        flag = "--disable-codex-credential-isolation"
+
+        non_codex = run_sandbox(
+            [flag, "--dry-run", "true"],
+            cwd=project,
+            env={"HOME": str(home), "OPENAI_API_KEY": ""},
+        )
+        api_key = run_sandbox(
+            [flag, "--dry-run", "codex"],
+            cwd=project,
+            env={
+                "HOME": str(home),
+                "OPENAI_API_KEY": "synthetic-api-key-sentinel",
+            },
+        )
+        auth.unlink()
+        missing_auth = run_sandbox(
+            [flag, "--dry-run", "codex"],
+            cwd=project,
+            env={"HOME": str(home), "OPENAI_API_KEY": ""},
+        )
+
+        assert non_codex.returncode == 1
+        assert "requires built-in Codex" in non_codex.stderr
+        assert api_key.returncode == 1
+        assert "cannot be used when OPENAI_API_KEY is set" in api_key.stderr
+        assert "synthetic-api-key-sentinel" not in api_key.stderr
+        assert missing_auth.returncode == 1
+        assert "requires host ~/.codex/auth.json" in missing_auth.stderr
+
     def test_newline_bearing_runtime_paths_cannot_forge_dry_run_lines(
         self, sandbox_bin, tmp_path
     ):

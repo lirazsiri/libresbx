@@ -22,6 +22,7 @@ _MANAGED_GLOBALS = {
     "--save",
     "--dry-run",
     "--disable-git-isolation",
+    "--disable-codex-credential-isolation",
     "--force",
     "--new",
     "--help",
@@ -152,6 +153,8 @@ Codex credentials:
   'msb create --secret'; reused sandboxes use 'msb modify --secret'. Updates
   apply to future connections; an existing connection keeps its prior snapshot.
   After an expired-snapshot failure, start a new LibreSBX Codex invocation and retry.
+  Temporary fallback: --disable-codex-credential-isolation live-mounts the host
+  auth.json read-write. The untrusted guest can modify the host credential.
 
 Options that can be saved (put these before 'run'):
   --no-net                   Block network access
@@ -170,6 +173,8 @@ Options for one run (put these before 'run'):
   --force                    Use the named sandbox's stored workspace mode
   --new                      Always create a distinct fresh sandbox
   --disable-git-isolation    Live-mount the host Git worktree
+  --disable-codex-credential-isolation
+                             Live-mount host auth.json into built-in Codex
   -v, --verbose              Show template preparation progress
   -d, --dry-run              Preview without acquiring resources
 
