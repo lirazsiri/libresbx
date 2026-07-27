@@ -31,7 +31,7 @@ PAYLOAD_LIMIT = 16 * 1024 * 1024
 PASTE_PREFIX_TIMEOUT = 0.05
 _FILE_TARGETS = ("text/uri-list", "x-special/gnome-copied-files")
 _SUPPORTED_TARGETS = (*_FILE_TARGETS, "image/png")
-_TOKEN_RE = re.compile(r"^[a-z0-9]+$")
+_TOKEN_RE = re.compile(r"^[a-z0-9]{1,6}$")
 _GUEST_BASENAME_LIMIT = 96
 
 
@@ -165,7 +165,7 @@ class HostPasteDependencies:
     run_bounded: BoundedRunner = _bounded_run
     mkstemp: Callable[..., tuple[int, str]] = tempfile.mkstemp
     unlink: Callable[[str], None] = os.unlink
-    token: Callable[[], str] = lambda: secrets.token_hex(8)
+    token: Callable[[], str] = lambda: secrets.token_hex(3)
 
 
 @dataclass(frozen=True)
@@ -733,12 +733,14 @@ def host_paste(
 
     token = deps.token()
     if not _TOKEN_RE.fullmatch(token):
-        token = secrets.token_hex(8)
+        token = secrets.token_hex(3)
+    multiple_items = len(sources) > 1
     sequences: list[bytes] = []
     try:
         for index, (source, basename) in enumerate(zip(sources, basenames), start=1):
+            item = f"-{index}" if multiple_items else ""
             guest_suffix = ".png" if basename is None else f"-{basename}"
-            guest_path = f"/tmp/libresbx-paste-{token}-{index}{guest_suffix}"
+            guest_path = f"/tmp/pasted-{token}{item}{guest_suffix}"
             try:
                 copied = deps.run_bounded(
                     (

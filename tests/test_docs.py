@@ -135,7 +135,7 @@ def test_host_clipboard_paste_contract_is_documented_on_both_public_surfaces():
         "no polling",
         "no fan-out",
         "only for the active named sandbox",
-        "libresbx-paste-",
+        "pasted-<6-hex-code>-",
         "recognizable sanitized source basename",
         "without host directory information",
         "generated PNG name",

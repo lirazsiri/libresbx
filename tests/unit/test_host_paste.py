@@ -917,7 +917,7 @@ def test_file_transaction_uses_normalized_sanitized_basename(
     result = host_paste("active", dependencies=fixture.deps())
 
     copy = next(call for call in fixture.calls if call[0][1] == "copy")
-    guest_path = f"/tmp/libresbx-paste-abc123-1-{basename}"
+    guest_path = f"/tmp/pasted-abc123-{basename}"
     assert copy[0] == ("msb", "copy", source, f"active:{guest_path}")
     assert result.sequences == (bracketed_paste(guest_path),)
 
@@ -932,13 +932,13 @@ def test_file_target_precedes_png_and_copies_sequentially(tmp_path):
             "msb",
             "copy",
             "/host/one.txt",
-            "only-active:/tmp/libresbx-paste-abc123-1-one.txt",
+            "only-active:/tmp/pasted-abc123-1-one.txt",
         ),
         (
             "msb",
             "copy",
             "/host/two.md",
-            "only-active:/tmp/libresbx-paste-abc123-2-two.md",
+            "only-active:/tmp/pasted-abc123-2-two.md",
         ),
     ]
     assert all(call[1] is None for call in copies)
@@ -957,7 +957,7 @@ def test_file_target_precedes_png_and_copies_sequentially(tmp_path):
             "-R",
             "a+rX",
             "--",
-            "/tmp/libresbx-paste-abc123-1-one.txt",
+            "/tmp/pasted-abc123-1-one.txt",
         ),
         (
             "msb",
@@ -972,14 +972,14 @@ def test_file_target_precedes_png_and_copies_sequentially(tmp_path):
             "-R",
             "a+rX",
             "--",
-            "/tmp/libresbx-paste-abc123-2-two.md",
+            "/tmp/pasted-abc123-2-two.md",
         ),
     ]
     assert all(call[1] is None for call in readability)
     assert result.forward_native is False
     assert result.sequences == (
-        bracketed_paste("/tmp/libresbx-paste-abc123-1-one.txt"),
-        bracketed_paste("/tmp/libresbx-paste-abc123-2-two.md"),
+        bracketed_paste("/tmp/pasted-abc123-1-one.txt"),
+        bracketed_paste("/tmp/pasted-abc123-2-two.md"),
     )
     assert all(
         b"/host/" not in sequence
@@ -996,9 +996,9 @@ def test_root_mode_copy_becomes_accessible_to_managed_guest_user(
 ):
     source = "/host/tree" if directory_tree else "/host/one.txt"
     guest_path = (
-        "/tmp/libresbx-paste-abc123-1-tree"
+        "/tmp/pasted-abc123-tree"
         if directory_tree
-        else "/tmp/libresbx-paste-abc123-1-one.txt"
+        else "/tmp/pasted-abc123-one.txt"
     )
     fixture = Fixture(
         tmp_path,
@@ -1066,7 +1066,7 @@ def test_partial_copy_success_keeps_order_and_swallows_native_paste(tmp_path):
     result = host_paste("active", dependencies=fixture.deps())
     assert result.forward_native is False
     assert result.sequences == (
-        bracketed_paste("/tmp/libresbx-paste-abc123-2-two.md"),
+        bracketed_paste("/tmp/pasted-abc123-2-two.md"),
     )
 
 
@@ -1076,7 +1076,7 @@ def test_readability_failure_skips_item_and_continues(tmp_path):
 
     assert result.forward_native is False
     assert result.sequences == (
-        bracketed_paste("/tmp/libresbx-paste-abc123-2-two.md"),
+        bracketed_paste("/tmp/pasted-abc123-2-two.md"),
     )
 
 
@@ -1119,7 +1119,7 @@ def test_png_is_safely_staged_and_always_removed(tmp_path):
     result = host_paste("active", dependencies=fixture.deps())
     copy = next(call for call in fixture.calls if call[0][1] == "copy")
     staging = copy[0][2]
-    assert copy[0][3] == "active:/tmp/libresbx-paste-abc123-1.png"
+    assert copy[0][3] == "active:/tmp/pasted-abc123.png"
     assert copy[1] is None
     assert fixture.unlinked == [staging]
     assert not Path(staging).exists()
@@ -1223,7 +1223,7 @@ def test_copy_process_exception_skips_item_and_continues(tmp_path):
     result = host_paste("active", dependencies=dependencies)
     assert result.forward_native is False
     assert result.sequences == (
-        bracketed_paste("/tmp/libresbx-paste-abc123-2-two.md"),
+        bracketed_paste("/tmp/pasted-abc123-2-two.md"),
     )
 
 
