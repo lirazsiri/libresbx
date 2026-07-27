@@ -40,6 +40,7 @@ class Fixture:
         targets: bytes = b"text/uri-list\nimage/png\n",
         payloads: dict[str, bytes] | None = None,
         copy_statuses: list[int] | None = None,
+        readability_statuses: list[int] | None = None,
     ) -> None:
         self.tmp_path = tmp_path
         self.targets = targets
@@ -48,6 +49,7 @@ class Fixture:
             "image/png": b"\x89PNG fixture",
         }
         self.copy_statuses = list(copy_statuses or [])
+        self.readability_statuses = list(readability_statuses or [])
         self.calls: list[tuple[tuple[str, ...], float | None, int]] = []
         self.unlinked: list[str] = []
 
@@ -70,7 +72,14 @@ class Fixture:
             return subprocess.CompletedProcess(
                 argv, 0, self.payloads[target], b"provider secret"
             )
-        status = self.copy_statuses.pop(0) if self.copy_statuses else 0
+        if argv[1] == "copy":
+            status = self.copy_statuses.pop(0) if self.copy_statuses else 0
+        else:
+            status = (
+                self.readability_statuses.pop(0)
+                if self.readability_statuses
+                else 0
+            )
         return subprocess.CompletedProcess(
             argv, status, b"raw host path /host/one.txt", b"copy secret"
         )
@@ -803,6 +812,40 @@ def test_file_target_precedes_png_and_copies_sequentially(tmp_path):
         ),
     ]
     assert all(call[1] is None for call in copies)
+    readability = [call for call in fixture.calls if call[0][1] == "exec"]
+    assert [call[0] for call in readability] == [
+        (
+            "msb",
+            "exec",
+            "--no-tty",
+            "--quiet",
+            "--user",
+            "root",
+            "only-active",
+            "--",
+            "chmod",
+            "-R",
+            "a+rX",
+            "--",
+            "/tmp/libresbx-paste-abc123-1.txt",
+        ),
+        (
+            "msb",
+            "exec",
+            "--no-tty",
+            "--quiet",
+            "--user",
+            "root",
+            "only-active",
+            "--",
+            "chmod",
+            "-R",
+            "a+rX",
+            "--",
+            "/tmp/libresbx-paste-abc123-2.md",
+        ),
+    ]
+    assert all(call[1] is None for call in readability)
     assert result.forward_native is False
     assert result.sequences == (
         bracketed_paste("/tmp/libresbx-paste-abc123-1.txt"),
@@ -817,6 +860,77 @@ def test_file_target_precedes_png_and_copies_sequentially(tmp_path):
     )
 
 
+@pytest.mark.parametrize("directory_tree", [False, True], ids=["file", "directory"])
+def test_root_mode_copy_becomes_accessible_to_managed_guest_user(
+    tmp_path, directory_tree
+):
+    source = "/host/tree" if directory_tree else "/host/one.txt"
+    guest_path = (
+        "/tmp/libresbx-paste-abc123-1"
+        if directory_tree
+        else "/tmp/libresbx-paste-abc123-1.txt"
+    )
+    fixture = Fixture(
+        tmp_path,
+        payloads={"text/uri-list": f"file://{source}\n".encode()},
+    )
+    guest_copy = tmp_path / "guest-copy"
+    nested_copy = guest_copy / "nested" / "file.txt"
+    modes_before_correction: list[tuple[int, ...]] = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        if argv[1] == "copy":
+            if directory_tree:
+                nested_copy.parent.mkdir(parents=True)
+                nested_copy.write_bytes(b"clipboard file")
+                nested_copy.chmod(0o600)
+                nested_copy.parent.chmod(0o700)
+                guest_copy.chmod(0o700)
+            else:
+                guest_copy.write_bytes(b"clipboard file")
+                guest_copy.chmod(0o600)
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+        if argv[1] == "exec":
+            paths = (
+                (guest_copy, nested_copy.parent, nested_copy)
+                if directory_tree
+                else (guest_copy,)
+            )
+            modes_before_correction.append(
+                tuple(path.stat().st_mode & 0o777 for path in paths)
+            )
+            corrected = subprocess.run(
+                (*argv[-5:-1], str(guest_copy)),
+                check=False,
+                capture_output=True,
+            )
+            return subprocess.CompletedProcess(
+                argv,
+                corrected.returncode,
+                corrected.stdout,
+                corrected.stderr,
+            )
+        return fixture.run(argv, **kwargs)
+
+    dependencies = HostPasteDependencies(
+        which=fixture.which,
+        run_bounded=run,
+        token=lambda: "abc123",
+    )
+    result = host_paste("active", dependencies=dependencies)
+
+    if directory_tree:
+        assert modes_before_correction == [(0o700, 0o700, 0o600)]
+        assert guest_copy.stat().st_mode & 0o555 == 0o555
+        assert nested_copy.parent.stat().st_mode & 0o555 == 0o555
+        assert nested_copy.stat().st_mode & 0o444 == 0o444
+    else:
+        assert modes_before_correction == [(0o600,)]
+        assert guest_copy.stat().st_mode & 0o444 == 0o444
+    assert result.sequences == (bracketed_paste(guest_path),)
+
+
 def test_partial_copy_success_keeps_order_and_swallows_native_paste(tmp_path):
     fixture = Fixture(tmp_path, copy_statuses=[7, 0])
     result = host_paste("active", dependencies=fixture.deps())
@@ -824,6 +938,28 @@ def test_partial_copy_success_keeps_order_and_swallows_native_paste(tmp_path):
     assert result.sequences == (
         bracketed_paste("/tmp/libresbx-paste-abc123-2.md"),
     )
+
+
+def test_readability_failure_skips_item_and_continues(tmp_path):
+    fixture = Fixture(tmp_path, readability_statuses=[7, 0])
+    result = host_paste("active", dependencies=fixture.deps())
+
+    assert result.forward_native is False
+    assert result.sequences == (
+        bracketed_paste("/tmp/libresbx-paste-abc123-2.md"),
+    )
+
+
+def test_zero_readability_success_forwards_native_ctrl_v(tmp_path):
+    fixture = Fixture(
+        tmp_path,
+        payloads={"text/uri-list": b"file:///host/one.txt\n"},
+        readability_statuses=[7],
+    )
+    result = host_paste("active", dependencies=fixture.deps())
+
+    assert result.forward_native is True
+    assert result.sequences == ()
 
 
 @pytest.mark.parametrize("statuses", [[4], [4, 5]])
@@ -848,7 +984,7 @@ def test_png_is_safely_staged_and_always_removed(tmp_path):
         tmp_path,
         targets=b"image/png\n",
         payloads={"image/png": b"\x89PNG private pixels"},
-        copy_statuses=[9],
+        readability_statuses=[9],
     )
     result = host_paste("active", dependencies=fixture.deps())
     copy = next(call for call in fixture.calls if call[0][1] == "copy")
@@ -890,14 +1026,13 @@ def test_missing_reader_performs_no_process_calls(tmp_path):
     assert fixture.calls == []
 
 
-def test_clipboard_calls_are_one_shot_bounded_and_copy_has_no_timeout(tmp_path):
+def test_clipboard_calls_are_one_shot_bounded_and_transfers_have_no_timeout(tmp_path):
     fixture = Fixture(tmp_path)
     host_paste("active", dependencies=fixture.deps())
-    assert len(fixture.calls) == 4
+    assert len(fixture.calls) == 6
     assert fixture.calls[0][1] == CLIPBOARD_TIMEOUT
     assert fixture.calls[1][1] == CLIPBOARD_TIMEOUT
-    assert fixture.calls[2][1] is None
-    assert fixture.calls[3][1] is None
+    assert all(call[1] is None for call in fixture.calls[2:])
 
 
 def test_tool_failures_are_silent_native_fallback(tmp_path):
