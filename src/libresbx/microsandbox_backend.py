@@ -48,6 +48,7 @@ from .git_return import (
     StateLayout,
     SyncLimits,
     WORKSPACE_MODE_LABEL,
+    WorkspaceMode,
     WorkspacePolicy,
     initialize_state_layout,
     isolated_identity_fragment,
@@ -1141,6 +1142,7 @@ def select_microsandbox_plan(
     plan: MicrosandboxPlan,
     *,
     selector: str | None,
+    force_workspace_mode: bool = False,
     executable: str,
     environment: Mapping[str, str],
     dependencies: MicrosandboxDependencies | None = None,
@@ -1218,17 +1220,23 @@ def select_microsandbox_plan(
         for item in candidates
         if requested_mode is None or item[1].get(WORKSPACE_MODE_LABEL) == requested_mode
     ]
-    if selector is not None and candidates and not mode_candidates:
-        option = (
-            " without --disable-git-isolation"
-            if requested_mode == "isolated-git"
-            else " with --disable-git-isolation"
+    if (
+        selector is not None
+        and candidates
+        and not mode_candidates
+        and not force_workspace_mode
+    ):
+        matched_modes = sorted(
+            {str(item[1].get(WORKSPACE_MODE_LABEL)) for item in candidates}
         )
+        stored = ", ".join(repr(mode) for mode in matched_modes)
         raise _failure(
-            f"Sandbox selector {selector!r} matches a different workspace mode; "
-            f"retry{option}"
+            f"Sandbox selector {selector!r} has workspace mode {stored}, but "
+            f"this launch requests {requested_mode!r}; retry with --force to "
+            "use the sandbox's existing workspace configuration"
         )
-    candidates = mode_candidates
+    if mode_candidates or not force_workspace_mode:
+        candidates = mode_candidates
 
     selected: tuple[Mapping[str, object], Mapping[str, object]] | None = None
     if selector is None:
@@ -1269,11 +1277,31 @@ def select_microsandbox_plan(
     host_cwd = labels.get(_HOST_CWD_LABEL)
     if not all(isinstance(value, str) and value for value in (name, identity, guest_cwd, host_cwd)):
         raise _failure(f"Managed sandbox {name!r} has incomplete identity labels")
-    if name == plan.sandbox_name and identity == plan.identity:
-        return plan, True
+    selected_plan = plan
+    selected_mode = labels.get(WORKSPACE_MODE_LABEL)
+    if (
+        force_workspace_mode
+        and selected_mode != requested_mode
+        and plan.workspace_policy is not None
+    ):
+        try:
+            authoritative_mode = WorkspaceMode(selected_mode)
+        except (TypeError, ValueError) as error:
+            raise _failure(
+                f"Managed sandbox {name!r} has an unknown workspace mode"
+            ) from error
+        selected_plan = replace(
+            plan,
+            workspace_policy=replace(
+                plan.workspace_policy,
+                mode=authoritative_mode,
+            ),
+        )
+    if name == selected_plan.sandbox_name and identity == selected_plan.identity:
+        return selected_plan, True
     return (
         replace(
-            plan,
+            selected_plan,
             sandbox_name=name,
             identity=identity,
             cwd=guest_cwd,

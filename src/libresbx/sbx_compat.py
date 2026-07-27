@@ -21,6 +21,7 @@ _MANAGED_GLOBALS = {
     "--save",
     "--dry-run",
     "--disable-git-isolation",
+    "--force",
     "--new",
     "--help",
     "-h",
@@ -164,13 +165,14 @@ Options that can be saved (put these before 'run'):
   -t, --template SELECTOR    Apply an environment template
 
 Options for one run (put these before 'run'):
-  --name SELECTOR            Select a compatible sandbox for this managed run
+  --name SELECTOR            Select a sandbox for this managed run
+  --force                    Use the named sandbox's stored workspace mode
   --new                      Always create a distinct fresh sandbox
   --disable-git-isolation    Live-mount the host Git worktree
   -v, --verbose              Show template preparation progress
   -d, --dry-run              Preview without acquiring resources
 
-Docker-style position exception: --name, --new, --cpus, and --memory may also
+Docker-style position exception: --name, --force, --new, --cpus, and --memory may also
 appear immediately after 'run'.
 
 Add --save to save explicitly supplied options for the current project and
@@ -382,9 +384,9 @@ def _parse_run(arguments: tuple[str, ...]) -> ManagedRequest:
     normalized_globals: list[str] = []
     used_new_option = False
     while operands:
-        if operands[0] == "--new":
-            operands.pop(0)
-            normalized_globals.append("--new")
+        if operands[0] in {"--force", "--new"}:
+            option = operands.pop(0)
+            normalized_globals.append(option)
             used_new_option = True
             continue
         if operands[0] in {"-c", "--cpus", "-m", "--memory", "--name"}:

@@ -901,7 +901,13 @@ def test_explicit_selector_rejects_a_different_workspace_mode(tmp_path):
         },
     }
 
-    with pytest.raises(InfrastructureFailure, match="different workspace mode"):
+    with pytest.raises(
+        InfrastructureFailure,
+        match=(
+            "has workspace mode 'isolated-git', but this launch requests "
+            "'live-non-git'; retry with --force"
+        ),
+    ):
         select_microsandbox_plan(
             plan,
             selector="isolated",
@@ -909,6 +915,81 @@ def test_explicit_selector_rejects_a_different_workspace_mode(tmp_path):
             environment={},
             dependencies=_selection_dependencies(records, labels),
         )
+
+
+def test_force_uses_named_sandbox_workspace_mode_as_authoritative(tmp_path):
+    policy = plan_workspace(str(tmp_path), no_git_isolation=True)
+    plan = _plan(tmp_path, workspace_policy=policy)
+    name = "sbx-project-isolated"
+    records = [{"name": name, "created_at": "2026-07-20T10:00:00Z"}]
+    labels = {
+        name: {
+            **_managed_labels(plan, identity="1" * 64),
+            "sbx.workspace-mode": "isolated-git",
+        },
+    }
+
+    selected, existing = select_microsandbox_plan(
+        plan,
+        selector="isolated",
+        force_workspace_mode=True,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=_selection_dependencies(records, labels),
+    )
+
+    assert existing is True
+    assert selected.sandbox_name == name
+    assert selected.workspace_policy is not None
+    assert selected.workspace_policy.mode.value == "isolated-git"
+
+
+def test_force_resolves_live_git_to_live_non_git_mismatch(tmp_path):
+    subprocess.run(("git", "init", "-q", str(tmp_path)), check=True)
+    policy = plan_workspace(str(tmp_path), no_git_isolation=True)
+    assert policy.mode is WorkspaceMode.LIVE_GIT
+    plan = _plan(
+        tmp_path,
+        workspace_policy=policy,
+        state_layout=StateLayout(str(tmp_path / "state")),
+    )
+    name = "sbx-project-live"
+    records = [{"name": name, "created_at": "2026-07-20T10:00:00Z"}]
+    labels = {
+        name: {
+            **_managed_labels(plan, identity="2" * 64),
+            "sbx.workspace-mode": "live-non-git",
+        },
+    }
+    dependencies = _selection_dependencies(records, labels)
+
+    with pytest.raises(
+        InfrastructureFailure,
+        match=(
+            "has workspace mode 'live-non-git', but this launch requests "
+            "'live-git'; retry with --force"
+        ),
+    ):
+        select_microsandbox_plan(
+            plan,
+            selector="project-live",
+            executable="/usr/bin/msb",
+            environment={},
+            dependencies=dependencies,
+        )
+
+    selected, existing = select_microsandbox_plan(
+        plan,
+        selector="project-live",
+        force_workspace_mode=True,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=dependencies,
+    )
+
+    assert existing is True
+    assert selected.workspace_policy is not None
+    assert selected.workspace_policy.mode is WorkspaceMode.LIVE_NON_GIT
 
 
 def test_unique_selector_can_select_a_sandbox_from_another_workspace(tmp_path):

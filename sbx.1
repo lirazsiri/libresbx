@@ -312,9 +312,16 @@ Use
 to reconnect to a particular sandbox by full name or name fragment. A globally
 unique match works from any directory. If several names match, exactly one
 match for the current launch directory disambiguates the selector; otherwise
-LibreSBX reports the matching names. The selected sandbox must match whether
-.B --disable-git-isolation
-was requested.
+LibreSBX reports the matching names. By default, the selected sandbox must
+match the workspace mode requested by the current directory and
+.BR --disable-git-isolation .
+On a mismatch, LibreSBX reports both modes. Use
+.B --force
+with
+.B --name
+to make the named sandbox authoritative and use its stored workspace mode.
+This override does not bypass Codex credential-boundary or agent-toolchain
+checks.
 .PP
 Creation options configure a newly created sandbox. Reconnecting preserves the
 selected sandbox's existing configuration and private state.
@@ -336,6 +343,7 @@ sbx \--no\-net run codex
 .PP
 For Docker-style compatibility,
 .BR \--name ,
+.BR \--force ,
 .BR \--new ,
 .BR \--cpus ,
 and
@@ -405,6 +413,13 @@ These options cannot be saved.
 Reconnect to an existing sandbox by full name or unique name fragment.
 Cannot be combined with
 .BR --new .
+.TP
+.B \--force
+With
+.BR --name ,
+use the selected sandbox's stored workspace mode instead of requiring it to
+match the current launch. Requires
+.BR --name .
 .TP
 .B \--new
 Always create a distinct fresh sandbox. Cannot be combined with

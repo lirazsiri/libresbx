@@ -117,7 +117,8 @@ Run options:
   -s, --save                        Save supplied run options, then exit
 
 Invocation-only options:
-  --name SELECTOR                   Select a compatible sandbox for this managed run
+  --name SELECTOR                   Select a sandbox for this managed run
+  --force                           With --name, use its stored workspace mode
   --new                             Always create a distinct fresh sandbox
   --disable-git-isolation           Live-mount the host Git worktree instead of isolating it
   -v, --verbose                     Show template preparation progress
@@ -159,6 +160,7 @@ class ParsedOptions:
     cpus: str | None = None
     memory: str | None = None
     name: str | None = None
+    force: bool = False
     new: bool = False
     environment: tuple[tuple[str, str], ...] = ()
     template: str | None = None
@@ -189,6 +191,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
     cpus: str | None = None
     memory: str | None = None
     name: str | None = None
+    force = False
     new = False
     environment: list[tuple[str, str]] = []
     template: str | None = None
@@ -244,6 +247,8 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             autostop = False
         elif argument == "--new":
             new = True
+        elif argument == "--force":
+            force = True
         elif argument.startswith("--name="):
             name = argument.split("=", 1)[1]
             if not name:
@@ -279,6 +284,8 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
         else:
             raise InfrastructureFailure(f"Unknown option: {argument} (try --help)")
 
+    if force and name is None:
+        raise InfrastructureFailure("--force requires --name")
     if name is not None and new:
         raise InfrastructureFailure("--name and --new cannot be used together")
 
@@ -292,6 +299,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             cpus=cpus,
             memory=memory,
             name=name,
+            force=force,
             new=new,
             environment=tuple(environment),
             template=template,
@@ -563,19 +571,34 @@ def _run_microsandbox(
         plan, _ = select_microsandbox_plan(
             plan,
             selector=options.name,
+            force_workspace_mode=options.force,
             executable=executable,
             environment=msb_environment,
             dependencies=dependencies,
         )
+        selected_policy = getattr(plan, "workspace_policy", workspace_policy)
+        if selected_policy is not workspace_policy:
+            workspace_policy = selected_policy
+            assert workspace_policy is not None
 
     if workspace_policy.masks:
         initialize_state_layout(state_layout)
     active_state: list[GenerationState] = []
-    hooks = _isolated_workspace_hooks(
-        plan,
-        workspace_policy,
-        state_layout,
-        active=active_state,
+    hooks = (
+        _isolated_workspace_hooks(
+            plan,
+            workspace_policy,
+            state_layout,
+            active=active_state,
+            authoritative_reuse=True,
+        )
+        if options.force
+        else _isolated_workspace_hooks(
+            plan,
+            workspace_policy,
+            state_layout,
+            active=active_state,
+        )
     )
     fallback_hooks = (
         _isolated_workspace_hooks(
@@ -681,6 +704,7 @@ def _isolated_workspace_hooks(
     layout: StateLayout,
     *,
     active: list[GenerationState] | None = None,
+    authoritative_reuse: bool = False,
 ) -> MicrosandboxWorkspaceHooks:
     current = active if active is not None else []
 
@@ -729,7 +753,7 @@ def _isolated_workspace_hooks(
                 sandbox_name=plan.sandbox_name,
                 labels=labels,
             )
-            if runtime_state is not None:
+            if runtime_state is not None and not authoritative_reuse:
                 runtime_state = load_generation(
                     layout,
                     sandbox_name=plan.sandbox_name,

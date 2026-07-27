@@ -93,8 +93,8 @@ unchanged.
 
 Managed run options must appear before the project or workload. This includes
 an explicit `run`: use `sbx --no-net run codex`, not
-`sbx run --no-net codex`. For Docker-style compatibility, `--name`, `--new`,
-`--cpus`, and `--memory` are also accepted immediately after `run`.
+`sbx run --no-net codex`. For Docker-style compatibility, `--name`, `--force`,
+`--new`, `--cpus`, and `--memory` are also accepted immediately after `run`.
 
 Options that can be saved:
 
@@ -119,7 +119,8 @@ Options for one run:
 
 | Option | Purpose |
 |---|---|
-| `--name SELECTOR` | Select a compatible existing sandbox for this managed run |
+| `--name SELECTOR` | Select an existing sandbox for this managed run |
+| `--force` | With `--name`, use the sandbox's stored workspace mode |
 | `--new` | Create a distinct fresh sandbox |
 | `--disable-git-isolation` | Live-mount the host Git worktree instead of creating an isolated copy |
 | `-d`, `--dry-run` | Preview without acquiring resources |
@@ -158,7 +159,7 @@ created one with the requested Git-isolation mode is selected. A new sandbox
 is created only when the directory has none in that mode.
 
 For a managed run (including the implicit top-level `run`), use
-`--name SELECTOR` before the workload to select a compatible existing sandbox:
+`--name SELECTOR` before the workload to select an existing sandbox:
 
 ```bash
 sbx --name 7486 codex
@@ -169,8 +170,17 @@ The selector matches a sandbox name or name fragment. A globally unique match
 works from any directory. If the fragment has several global matches, exactly
 one match belonging to the current launch directory disambiguates it;
 otherwise LibreSBX reports the matching names and asks for a more specific
-selector. The selected sandbox must match whether `--disable-git-isolation` was
-requested, so live host access is never enabled implicitly.
+selector. By default, the selected sandbox must match the workspace mode
+requested by the current directory and `--disable-git-isolation`. On a
+mismatch, LibreSBX reports both modes. Add `--force` to make the named sandbox
+authoritative and use its existing workspace configuration:
+
+```bash
+sbx --name 7486 --force codex
+```
+
+`--force` requires `--name`. It overrides only the workspace-mode check;
+Codex credential-boundary and agent-toolchain checks still apply.
 
 This option still starts the requested managed workload; it is not a general
 way to run a command inside an existing sandbox. For that, use `sbx exec` with

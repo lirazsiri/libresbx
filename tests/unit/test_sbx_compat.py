@@ -119,6 +119,12 @@ def test_run_name_selector_is_translated_as_a_managed_global():
     )
 
 
+def test_run_force_is_translated_with_a_named_selector():
+    assert classify(["run", "--force", "--name", "7486", "codex"]) == ManagedRequest(
+        ("--force", "--name", "7486", "run", "codex")
+    )
+
+
 def test_run_new_is_translated_as_a_managed_global():
     assert classify(["run", "--new", "codex"]) == ManagedRequest(
         ("--new", "run", "codex")

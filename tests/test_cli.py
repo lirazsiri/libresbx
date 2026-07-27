@@ -281,6 +281,16 @@ class TestUsage:
         with pytest.raises(InfrastructureFailure, match="cannot be used together"):
             parse_args(["--name", "7486", "--new", "codex"])
 
+    def test_force_requires_name_and_marks_named_selection_authoritative(self):
+        options, command = parse_args(["--force", "--name", "7486", "codex"])
+
+        assert options.force is True
+        assert options.name == "7486"
+        assert command == ("codex",)
+
+        with pytest.raises(InfrastructureFailure, match="requires --name"):
+            parse_args(["--force", "codex"])
+
     @pytest.mark.parametrize(
         "selector",
         [
