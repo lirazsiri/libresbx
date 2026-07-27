@@ -716,6 +716,38 @@ def test_explicit_sync_composite_reporting_is_truthful_bounded_and_safe(
     assert getattr(captured, "out" if stream == "err" else "err") == ""
 
 
+def test_explicit_sync_reports_removed_remote_refs(tmp_path, capsys):
+    state, _document, prefix = _isolated_runtime(tmp_path)
+    result = DirectSyncResult(
+        prefix,
+        (),
+        (
+            DirectSyncRef(
+                b"refs/remotes/sbx/main",
+                "a" * 40,
+                None,
+            ),
+        ),
+        "0" * 64,
+    )
+    outcome = MicrosandboxSyncOutcome(
+        outbound=SyncDirectionState.COMPLETED,
+        inbound=SyncDirectionState.COMPLETED,
+        runtime=SyncRuntimeState.RUNNING,
+        outbound_result=result,
+    )
+
+    cli._report_explicit_sync(
+        "box",
+        SimpleNamespace(state=state),
+        outcome,
+    )
+
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert "removed refs/remotes/sbx/main aaaaaaaaaaaa" in captured.out
+
+
 def test_explicit_sync_suppresses_raw_outbound_failure_diagnostics(
     tmp_path, monkeypatch, capsys
 ):
