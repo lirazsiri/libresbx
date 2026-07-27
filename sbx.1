@@ -125,7 +125,7 @@ or
 .BR claude ;
 terminal mode is enabled; the command is nonempty; and the basename of its
 first word is exactly the selected agent. A command override such as
-.B "sbx \-\-template codex /bin/bash"
+.B "sbx \-t codex /bin/bash"
 or the corresponding Claude override therefore does not activate it.
 .PP
 Install
@@ -1054,7 +1054,7 @@ modify the real host credential, and those changes affect the host.
 .nf
 # Built-in template shortcuts
 sbx codex                         # Run the Codex default entrypoint
-sbx \--template codex /bin/bash   # Open a shell in the Codex template
+sbx \-t codex /bin/bash           # Open an interactive shell in the Codex sandbox
 sbx claude
 
 # Run ordinary commands

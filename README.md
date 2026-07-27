@@ -39,7 +39,7 @@ well.
 
 ```bash
 sbx codex                          # run Codex in the current directory
-sbx --template codex /bin/bash     # replace the template entrypoint
+sbx -t codex /bin/bash             # open an interactive shell in the Codex sandbox
 sbx path/to/project codex          # run Codex in the provided project directory
 sbx python3 script.py              # run a command in the current directory
 sbx path/to/project python3 script.py
@@ -159,7 +159,7 @@ copied-file paths for a managed Codex or Claude session. The bridge activates
 only when all four resolved-plan conditions are true: the agent is exactly
 `codex` or `claude`; terminal mode is enabled; the command is nonempty; and the
 basename of its first word is exactly the selected agent. A command override
-such as `sbx --template codex /bin/bash` or the corresponding Claude override
+such as `sbx -t codex /bin/bash` or the corresponding Claude override
 therefore does not activate it.
 
 Install `wl-paste` from `wl-clipboard` for Wayland, or `xclip` for X11.
