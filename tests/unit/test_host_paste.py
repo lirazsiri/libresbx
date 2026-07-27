@@ -26,6 +26,7 @@ from libresbx.host_paste import (
     HostPasteResult,
     _bounded_run,
     _close_pty_resources,
+    _sanitized_basename,
     bracketed_paste,
     host_paste,
     parse_local_file_list,
@@ -873,6 +874,54 @@ def test_parse_local_file_list_rejects_invalid_or_mixed_lists(mime_type, payload
     assert parse_local_file_list(payload, mime_type) is None
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("/private/customer report.txt", "customer_report.txt"),
+        ("/private/-leading-dash", "_leading-dash"),
+        ("/private/...", "item"),
+        ("/", "item"),
+        ("/private/project/", "project"),
+        ("/private/back\\slash?.txt", "back_slash_.txt"),
+        ("/private/control\tname", "control_name"),
+        ("/private/bad\udcffname", "bad_name"),
+        ("/private/résumé.txt", "r_sum_.txt"),
+        (f"/private/{'a' * 120}.txt", "a" * 96),
+        (f"/private/{'.' * 96}a", "item"),
+        ("/discarded/directory/leaf.txt", "leaf.txt"),
+    ],
+)
+def test_sanitized_basename_is_safe_bounded_and_leaf_only(source, expected):
+    assert _sanitized_basename(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("uri", "source", "basename"),
+    [
+        ("file:///host/project/", "/host/project/", "project"),
+        (
+            f"file:///host/{'.' * 96}a",
+            f"/host/{'.' * 96}a",
+            "item",
+        ),
+    ],
+)
+def test_file_transaction_uses_normalized_sanitized_basename(
+    tmp_path, uri, source, basename
+):
+    fixture = Fixture(
+        tmp_path,
+        payloads={"text/uri-list": f"{uri}\n".encode()},
+    )
+
+    result = host_paste("active", dependencies=fixture.deps())
+
+    copy = next(call for call in fixture.calls if call[0][1] == "copy")
+    guest_path = f"/tmp/libresbx-paste-abc123-1-{basename}"
+    assert copy[0] == ("msb", "copy", source, f"active:{guest_path}")
+    assert result.sequences == (bracketed_paste(guest_path),)
+
+
 def test_file_target_precedes_png_and_copies_sequentially(tmp_path):
     fixture = Fixture(tmp_path)
     result = host_paste("only-active", dependencies=fixture.deps())
@@ -883,13 +932,13 @@ def test_file_target_precedes_png_and_copies_sequentially(tmp_path):
             "msb",
             "copy",
             "/host/one.txt",
-            "only-active:/tmp/libresbx-paste-abc123-1.txt",
+            "only-active:/tmp/libresbx-paste-abc123-1-one.txt",
         ),
         (
             "msb",
             "copy",
             "/host/two.md",
-            "only-active:/tmp/libresbx-paste-abc123-2.md",
+            "only-active:/tmp/libresbx-paste-abc123-2-two.md",
         ),
     ]
     assert all(call[1] is None for call in copies)
@@ -908,7 +957,7 @@ def test_file_target_precedes_png_and_copies_sequentially(tmp_path):
             "-R",
             "a+rX",
             "--",
-            "/tmp/libresbx-paste-abc123-1.txt",
+            "/tmp/libresbx-paste-abc123-1-one.txt",
         ),
         (
             "msb",
@@ -923,14 +972,14 @@ def test_file_target_precedes_png_and_copies_sequentially(tmp_path):
             "-R",
             "a+rX",
             "--",
-            "/tmp/libresbx-paste-abc123-2.md",
+            "/tmp/libresbx-paste-abc123-2-two.md",
         ),
     ]
     assert all(call[1] is None for call in readability)
     assert result.forward_native is False
     assert result.sequences == (
-        bracketed_paste("/tmp/libresbx-paste-abc123-1.txt"),
-        bracketed_paste("/tmp/libresbx-paste-abc123-2.md"),
+        bracketed_paste("/tmp/libresbx-paste-abc123-1-one.txt"),
+        bracketed_paste("/tmp/libresbx-paste-abc123-2-two.md"),
     )
     assert all(
         b"/host/" not in sequence
@@ -947,9 +996,9 @@ def test_root_mode_copy_becomes_accessible_to_managed_guest_user(
 ):
     source = "/host/tree" if directory_tree else "/host/one.txt"
     guest_path = (
-        "/tmp/libresbx-paste-abc123-1"
+        "/tmp/libresbx-paste-abc123-1-tree"
         if directory_tree
-        else "/tmp/libresbx-paste-abc123-1.txt"
+        else "/tmp/libresbx-paste-abc123-1-one.txt"
     )
     fixture = Fixture(
         tmp_path,
@@ -1017,7 +1066,7 @@ def test_partial_copy_success_keeps_order_and_swallows_native_paste(tmp_path):
     result = host_paste("active", dependencies=fixture.deps())
     assert result.forward_native is False
     assert result.sequences == (
-        bracketed_paste("/tmp/libresbx-paste-abc123-2.md"),
+        bracketed_paste("/tmp/libresbx-paste-abc123-2-two.md"),
     )
 
 
@@ -1027,7 +1076,7 @@ def test_readability_failure_skips_item_and_continues(tmp_path):
 
     assert result.forward_native is False
     assert result.sequences == (
-        bracketed_paste("/tmp/libresbx-paste-abc123-2.md"),
+        bracketed_paste("/tmp/libresbx-paste-abc123-2-two.md"),
     )
 
 
@@ -1174,7 +1223,7 @@ def test_copy_process_exception_skips_item_and_continues(tmp_path):
     result = host_paste("active", dependencies=dependencies)
     assert result.forward_native is False
     assert result.sequences == (
-        bracketed_paste("/tmp/libresbx-paste-abc123-2.md"),
+        bracketed_paste("/tmp/libresbx-paste-abc123-2-two.md"),
     )
 
 

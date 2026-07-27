@@ -171,10 +171,12 @@ no fan-out, and no watcher, clipboard history, or background daemon.
 
 For that one key-triggered transaction, LibreSBX uses `msb copy` sequentially
 and only for the active named sandbox, then inserts one generated safe
-`/tmp/libresbx-paste-...` path per successful item. Original host paths are not
-inserted. Successful guest files remain until that sandbox's `/tmp` is cleared
-by its normal lifetime; temporary host PNG staging is removed after the copy
-attempt. No display, Wayland, or X11 socket is exposed to the guest.
+`/tmp/libresbx-paste-...` path per successful item. Copied files and directories
+retain a recognizable sanitized source basename without host directory
+information; clipboard PNG bytes use a generated PNG name. Successful guest
+files remain until that sandbox's `/tmp` is cleared by its normal lifetime;
+temporary host PNG staging is removed after the copy attempt. No display,
+Wayland, or X11 socket is exposed to the guest.
 
 Partial file-list failures insert every successful sibling path in clipboard
 order. If no copy succeeds—including an empty or unsupported clipboard, a
