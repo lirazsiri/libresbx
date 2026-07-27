@@ -18,7 +18,6 @@ import time
 import tty
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Protocol, TypeAlias
 from urllib.parse import unquote_to_bytes, urlsplit
 
@@ -33,6 +32,7 @@ PASTE_PREFIX_TIMEOUT = 0.05
 _FILE_TARGETS = ("text/uri-list", "x-special/gnome-copied-files")
 _SUPPORTED_TARGETS = (*_FILE_TARGETS, "image/png")
 _TOKEN_RE = re.compile(r"^[a-z0-9]+$")
+_GUEST_BASENAME_LIMIT = 96
 
 
 def _bounded_run(
@@ -615,6 +615,20 @@ def parse_local_file_list(payload: bytes, mime_type: str) -> tuple[str, ...] | N
     return tuple(paths) or None
 
 
+def _sanitized_basename(source: str) -> str:
+    """Return a bounded ASCII leaf name without exposing directory components."""
+
+    basename = os.path.basename(source.rstrip("/"))
+    sanitized = re.sub(r"[^A-Za-z0-9._-]+", "_", basename)[
+        :_GUEST_BASENAME_LIMIT
+    ]
+    if sanitized.startswith("-"):
+        sanitized = f"_{sanitized[1:]}"
+    if not sanitized or not sanitized.strip("."):
+        sanitized = "item"
+    return sanitized
+
+
 def _provider_commands(
     dependencies: HostPasteDependencies,
 ) -> tuple[tuple[tuple[str, ...], Callable[[str], tuple[str, ...]]], ...]:
@@ -709,22 +723,22 @@ def host_paste(
                     pass
             return HostPasteResult((), True)
         sources = (staging,)
-        suffixes = (".png",)
+        basenames: tuple[str | None, ...] = (None,)
     else:
         parsed = parse_local_file_list(payload, mime_type)
         if parsed is None:
             return HostPasteResult((), True)
         sources = parsed
-        suffixes = tuple(Path(source).suffix[:16] for source in sources)
+        basenames = tuple(_sanitized_basename(source) for source in sources)
 
     token = deps.token()
     if not _TOKEN_RE.fullmatch(token):
         token = secrets.token_hex(8)
     sequences: list[bytes] = []
     try:
-        for index, (source, suffix) in enumerate(zip(sources, suffixes), start=1):
-            safe_suffix = suffix if re.fullmatch(r"\.[A-Za-z0-9]{1,15}", suffix) else ""
-            guest_path = f"/tmp/libresbx-paste-{token}-{index}{safe_suffix}"
+        for index, (source, basename) in enumerate(zip(sources, basenames), start=1):
+            guest_suffix = ".png" if basename is None else f"-{basename}"
+            guest_path = f"/tmp/libresbx-paste-{token}-{index}{guest_suffix}"
             try:
                 copied = deps.run_bounded(
                     (
