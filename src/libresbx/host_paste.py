@@ -738,7 +738,34 @@ def host_paste(
                 )
             except (OSError, subprocess.SubprocessError):
                 continue
-            if copied.returncode == 0 and len(copied.stdout) <= OUTPUT_LIMIT:
+            if copied.returncode != 0 or len(copied.stdout) > OUTPUT_LIMIT:
+                continue
+            try:
+                made_readable = deps.run_bounded(
+                    (
+                        msb_executable,
+                        "exec",
+                        "--no-tty",
+                        "--quiet",
+                        "--user",
+                        "root",
+                        sandbox_name,
+                        "--",
+                        "chmod",
+                        "-R",
+                        "a+rX",
+                        "--",
+                        guest_path,
+                    ),
+                    timeout=None,
+                    output_limit=OUTPUT_LIMIT,
+                )
+            except (OSError, subprocess.SubprocessError):
+                continue
+            if (
+                made_readable.returncode == 0
+                and len(made_readable.stdout) <= OUTPUT_LIMIT
+            ):
                 sequences.append(bracketed_paste(guest_path))
     finally:
         if staging is not None:
