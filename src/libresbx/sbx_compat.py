@@ -15,7 +15,9 @@ from enum import Enum
 
 
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
-_INTERACTIVE_SHELL_NAMES = frozenset({"bash", "fish", "sh", "zsh"})
+_INTERACTIVE_COMMAND_NAMES = frozenset(
+    {"bash", "claude", "codex", "fish", "sh", "zsh"}
+)
 _MANAGED_GLOBALS = {
     "--no-net",
     "--save",
@@ -203,8 +205,9 @@ Options:
   -u, --user USER         Run as a user
 
 Short flags -it and -ti may be combined.
-When stdin and stdout are terminals, bash, fish, sh, or zsh with no arguments
-automatically receives a terminal. Explicit -i or -t options take precedence.
+When stdin and stdout are terminals, bare bash, claude, codex, fish, sh, or zsh
+commands automatically receive a terminal. Explicit -i or -t options take
+precedence.
 """,
     "sync": """Usage: sbx sync SELECTOR
 
@@ -552,7 +555,7 @@ def _parse_exec(
         not interactive
         and not tty
         and interactive_terminal
-        and _is_bare_interactive_shell(rest)
+        and _is_bare_interactive_command(rest)
     ):
         tty = True
     mode = "--tty" if tty else "--stream" if interactive else "--no-tty"
@@ -563,10 +566,10 @@ def _parse_exec(
     )
 
 
-def _is_bare_interactive_shell(command: Sequence[str]) -> bool:
+def _is_bare_interactive_command(command: Sequence[str]) -> bool:
     return (
         len(command) == 1
-        and command[0].rsplit("/", 1)[-1] in _INTERACTIVE_SHELL_NAMES
+        and command[0].rsplit("/", 1)[-1] in _INTERACTIVE_COMMAND_NAMES
     )
 
 

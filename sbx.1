@@ -200,18 +200,22 @@ to allocate a terminal; the short flags may be combined as
 .B \-it
 or
 .BR \-ti .
-When stdin and stdout are terminals,
+When stdin and stdout are terminals, bare
 .BR bash ,
+.BR claude ,
+.BR codex ,
 .BR fish ,
 .BR sh ,
 or
 .B zsh
-with no arguments automatically receives a terminal. Explicit
+commands automatically receive a terminal. Explicit
 .B \-i
 or
 .B \-t
-takes precedence. Shell commands with arguments, such as
-.BR "sh \-c" ,
+takes precedence. Commands with arguments, such as
+.B "sh \-c"
+or
+.BR "codex exec" ,
 remain non-interactive by default.
 .PP
 For

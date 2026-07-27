@@ -591,10 +591,11 @@ sbx cp ./report.txt devbox:/workspace/report.txt
 `sbx exec` runs an arbitrary command inside an existing sandbox. Its selector
 may be the full sandbox name, a unique name fragment, or an existing launch
 directory matching exactly one sandbox. Ambiguous selectors are rejected with
-the matching names. When stdin and stdout are terminals, invoking `bash`,
-`fish`, `sh`, or `zsh` without arguments automatically allocates an interactive
-terminal. Explicit `-i` or `-t` options take precedence, and shell commands with
-arguments such as `sh -c 'git status --porcelain'` remain non-interactive. Use
+the matching names. When stdin and stdout are terminals, invoking bare `bash`,
+`claude`, `codex`, `fish`, `sh`, or `zsh` commands automatically allocates an
+interactive terminal. Explicit `-i` or `-t` options take precedence, and
+commands with arguments such as `sh -c 'git status --porcelain'` or
+`codex exec PROMPT` remain non-interactive. Use
 `sbx exec -it SELECTOR -- COMMAND` to request an interactive terminal explicitly.
 
 For `exec`, `ls`, `stop`, and `rm`, a selector may be a sandbox name fragment or

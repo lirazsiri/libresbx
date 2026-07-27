@@ -261,16 +261,26 @@ def test_exec_transport_mode(options, mode):
 
 
 @pytest.mark.parametrize(
-    "shell",
-    ["bash", "/bin/bash", "fish", "/usr/bin/sh", "zsh"],
+    "command",
+    [
+        "bash",
+        "/bin/bash",
+        "claude",
+        "/opt/bin/claude",
+        "codex",
+        "/usr/local/bin/codex",
+        "fish",
+        "/usr/bin/sh",
+        "zsh",
+    ],
 )
-def test_exec_bare_shell_uses_attached_interactive_terminal(shell):
+def test_exec_bare_interactive_command_uses_attached_terminal(command):
     request = classify(
-        ["exec", "box", "--", shell],
+        ["exec", "box", "--", command],
         interactive_terminal=True,
     )
 
-    assert request.argv == ("exec", "--tty", "box", "--", shell)
+    assert request.argv == ("exec", "--tty", "box", "--", command)
 
 
 @pytest.mark.parametrize(
@@ -278,11 +288,13 @@ def test_exec_bare_shell_uses_attached_interactive_terminal(shell):
     [
         (False, ("bash",)),
         (True, ("bash", "-l")),
+        (True, ("claude", "-p", "hello")),
+        (True, ("codex", "exec", "hello")),
         (True, ("sh", "-c", "echo hi")),
         (True, ("python3",)),
     ],
 )
-def test_exec_does_not_infer_tty_without_a_bare_shell_on_attached_terminal(
+def test_exec_does_not_infer_tty_without_a_bare_command_on_attached_terminal(
     interactive_terminal,
     command,
 ):
@@ -294,7 +306,7 @@ def test_exec_does_not_infer_tty_without_a_bare_shell_on_attached_terminal(
     assert request.argv == ("exec", "--no-tty", "box", "--", *command)
 
 
-def test_exec_explicit_interactive_mode_overrides_bare_shell_inference():
+def test_exec_explicit_interactive_mode_overrides_bare_command_inference():
     request = classify(
         ["exec", "-i", "box", "--", "bash"],
         interactive_terminal=True,

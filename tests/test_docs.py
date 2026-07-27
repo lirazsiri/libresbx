@@ -71,7 +71,8 @@ def test_name_help_distinguishes_managed_run_selection_from_exec():
     assert "existing launch directory matching exactly one sandbox" in readme
     assert "existing launch directory matching one sandbox" in exec_help
     assert "automatically allocates an interactive terminal" in readme
-    assert "automatically receives a terminal" in exec_help
+    assert "bare bash, claude, codex, fish, sh, or zsh" in exec_help
+    assert "automatically receive a terminal" in exec_help
     assert "Explicit -i or -t options take precedence" in exec_help
 
 
