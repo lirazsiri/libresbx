@@ -337,6 +337,20 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   errors must state what failed, why the mode is unsupported, and the next
   action (remove the flag or use built-in subscription auth).
 
+### Group 1 execution review — 2026-07-27
+
+- **Reviewed commit:** `99b2ba79fcf6da630f9f9bea8650579443064645`
+- **Verdict:** SHIP
+- **Validation:** independent `git diff --check HEAD^ HEAD` passed; supplied
+  exact-tree group validation passed `344 passed in 3.96s`.
+- **Evidence:** the parser discards refresh state and enforces token freshness;
+  normal Claude OAuth plans use the MSB placeholder and destination-bound
+  `api.anthropic.com` secret; exact runtime and provider labels gate reuse;
+  matching reuse reconciles the reread token before start or exec.
+- **Non-blocking MEDIUM:** the exact-version failure message still names the
+  Codex boundary when enforcing the Claude boundary; use a provider-neutral or
+  provider-specific diagnostic in a later touched path.
+
 ---
 
 ## Files to Create/Modify
