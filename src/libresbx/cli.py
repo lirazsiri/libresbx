@@ -812,7 +812,7 @@ def _codex_direct_auth_warning() -> str:
 
 def _stale_snapshot_notice() -> str:
     return (
-        "Isolated snapshot: run 'sbx sync <exact-name>' to exchange committed "
+        "Isolated snapshot: run 'sbx git-sync <exact-name>' to exchange committed "
         "branches without recycling; remove and relaunch only to refresh "
         "uncommitted host files or other creation-snapshot content that sync "
         "does not transfer."
@@ -1246,7 +1246,7 @@ def main(
                 if route.argv[:1] == ("--debug",)
                 else route.argv[0]
             )
-            safe_sync_provider = provider_command == "sync"
+            safe_sync_provider = provider_command == "git-sync"
             executable = discover_microsandbox(
                 home=home,
                 environment=runtime_environment,
@@ -1256,7 +1256,7 @@ def main(
             )
             lifecycle_hooks = None
             inventory_hooks = None
-            if provider_command in {"list", "exec", "sync", "stop", "rm"}:
+            if provider_command in {"list", "exec", "git-sync", "stop", "rm"}:
                 try:
                     state_layout = StateLayout.from_environment(runtime_environment)
                 except GitWorkspaceError as error:
@@ -1268,7 +1268,7 @@ def main(
                 inventory_hooks = _provider_inventory_hooks(
                     state_layout, executable, runtime_environment
                 )
-            if provider_command in {"exec", "sync", "stop", "rm"}:
+            if provider_command in {"exec", "git-sync", "stop", "rm"}:
                 lifecycle_hooks = _provider_lifecycle_hooks(
                     state_layout, executable, runtime_environment
                 )

@@ -226,7 +226,7 @@ def test_compatibility_contract_is_discoverable_without_bloating_top_level_help(
 
     compact_help = " ".join(HELP_TEXT.split())
     assert (
-        "  sync      Exchange committed branches with one isolated Git sandbox"
+        "  git-sync  Exchange committed branches with one isolated Git sandbox"
         in HELP_TEXT
     )
     for phrase in (
@@ -477,7 +477,7 @@ def test_public_docs_explain_the_isolated_git_user_contract():
             assert phrase.casefold() in document.casefold(), phrase
         assert "sbx*/branch" not in document
 
-    assert "sbx*/branch" not in compatibility_help_text("sync")
+    assert "sbx*/branch" not in compatibility_help_text("git-sync")
 
     for document in (readme, manual):
         for phrase in (
@@ -505,7 +505,7 @@ def test_public_docs_explain_the_isolated_git_user_contract():
     assert "live\\-workspace" not in raw_manual
     for document in (readme, manual):
         for phrase in (
-            "sbx sync [SELECTOR]",
+            "sbx git-sync [SELECTOR]",
             "outbound direction runs first",
             "reserved guest",
             "host/*",

@@ -149,7 +149,7 @@ print((wheel_dir / name).resolve())
         assert "--template SELECTOR" in result.stdout
         assert "run       Run a template or command" in result.stdout
         assert (
-            "sync      Exchange committed branches with one isolated Git sandbox"
+            "git-sync  Exchange committed branches with one isolated Git sandbox"
             in result.stdout
         )
         assert "Microsandbox" in result.stdout

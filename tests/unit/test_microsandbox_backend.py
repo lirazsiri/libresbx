@@ -1857,7 +1857,7 @@ def test_explicit_sync_running_continuity_and_lock_held_order():
     hooks = _sync_hooks(events, reported)
 
     outcome = execute_provider_command(
-        ("sync",),
+        ("git-sync",),
         executable="/usr/bin/msb",
         selector="box",
         environment={},
@@ -1883,7 +1883,7 @@ def test_explicit_sync_stopped_runtime_is_started_and_restored_once():
     runner = LifecycleSyncRunner(status="Stopped", events=events)
 
     outcome = execute_provider_command(
-        ("sync",),
+        ("git-sync",),
         executable="/usr/bin/msb",
         selector="box",
         environment={},
@@ -1933,7 +1933,7 @@ def test_outbound_partial_failure_skips_inbound_and_retry_converges():
     dependencies = MicrosandboxDependencies(run=runner)
 
     first = execute_provider_command(
-        ("sync",),
+        ("git-sync",),
         executable="/usr/bin/msb",
         selector="box",
         environment={},
@@ -1941,7 +1941,7 @@ def test_outbound_partial_failure_skips_inbound_and_retry_converges():
         lifecycle_hooks=hooks,
     )
     second = execute_provider_command(
-        ("sync",),
+        ("git-sync",),
         executable="/usr/bin/msb",
         selector="box",
         environment={},
@@ -1997,7 +1997,7 @@ def test_inbound_one_shot_failure_retries_without_losing_outbound_publication():
     dependencies = MicrosandboxDependencies(run=runner)
 
     first = execute_provider_command(
-        ("sync",),
+        ("git-sync",),
         executable="/usr/bin/msb",
         selector="box",
         environment={},
@@ -2006,7 +2006,7 @@ def test_inbound_one_shot_failure_retries_without_losing_outbound_publication():
     )
     first_publication = explicit_reports[0][1].outbound_result
     second = execute_provider_command(
-        ("sync",),
+        ("git-sync",),
         executable="/usr/bin/msb",
         selector="box",
         environment={},
@@ -2156,7 +2156,7 @@ def test_real_git_inbound_retry_preserves_outbound_and_converges(tmp_path):
     dependencies = MicrosandboxDependencies(run=run)
 
     first = execute_provider_command(
-        ("sync",),
+        ("git-sync",),
         executable=str(fake_msb),
         selector="box",
         environment=environment,
@@ -2181,7 +2181,7 @@ def test_real_git_inbound_retry_preserves_outbound_and_converges(tmp_path):
     assert all(not os.path.exists(path) for path in copied_guest_bundles)
 
     second = execute_provider_command(
-        ("sync",),
+        ("git-sync",),
         executable=str(fake_msb),
         selector="box",
         environment=environment,
@@ -2224,7 +2224,7 @@ def test_inbound_and_restore_failures_preserve_all_outcome_facts():
         _raise_infrastructure_sync_failure(GitSyncFailure("transport"))
 
     outcome = execute_provider_command(
-        ("sync",),
+        ("git-sync",),
         executable="/usr/bin/msb",
         selector="box",
         environment={},
@@ -2254,7 +2254,7 @@ def test_cleanup_outcomes_distinguish_best_effort_guest_from_host_failure():
         return InboundSyncResult(guest_cleanup_failed=True)
 
     guest = execute_provider_command(
-        ("sync",),
+        ("git-sync",),
         executable="/usr/bin/msb",
         selector="box",
         environment={},
@@ -2283,7 +2283,7 @@ def test_cleanup_outcomes_distinguish_best_effort_guest_from_host_failure():
         )
 
     host = execute_provider_command(
-        ("sync",),
+        ("git-sync",),
         executable="/usr/bin/msb",
         selector="box",
         environment={},
@@ -2339,7 +2339,7 @@ def test_explicit_and_lifecycle_sync_critical_sections_serialize():
     def explicit():
         outcomes.append(
             execute_provider_command(
-                ("sync",),
+                ("git-sync",),
                 executable="/usr/bin/msb",
                 selector="box",
                 environment={},
@@ -2596,7 +2596,7 @@ def test_execute_provider_command_uses_distinct_sync_reporters():
     )
 
     sync = execute_provider_command(
-        ("sync",),
+        ("git-sync",),
         executable="/usr/bin/msb",
         selector="box",
         environment={},
@@ -2668,7 +2668,7 @@ def test_explicit_sync_can_run_while_exec_workload_is_active():
     def invoke_sync():
         try:
             execute_provider_command(
-                ("sync",),
+                ("git-sync",),
                 executable="/usr/bin/msb",
                 selector="box",
                 environment={},
@@ -2801,7 +2801,7 @@ def test_real_generation_lock_covers_provider_lifecycle_and_removed_callback(
     lifecycle = threading.Thread(target=invoke, args=(command,))
     explicit = threading.Thread(
         target=invoke,
-        args=("sync",),
+        args=("git-sync",),
         name="explicit-sync",
     )
     lifecycle.start()
@@ -2887,7 +2887,7 @@ def test_production_generation_lock_blocks_provider_stop_during_explicit_sync(
     explicit = threading.Thread(
         target=lambda: outcomes.append(
             execute_provider_command(
-                ("sync",),
+                ("git-sync",),
                 executable="/usr/bin/msb",
                 selector="box",
                 environment={},

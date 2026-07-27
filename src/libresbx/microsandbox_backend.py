@@ -1599,10 +1599,10 @@ def execute_provider_command(
     prefix = (executable, *debug_prefix)
     selected_names: tuple[str, ...] = ()
     command = operation[len(debug_prefix)]
-    if command == "sync":
+    if command == "git-sync":
         if selector == "/":
             raise _failure(
-                "sync does not accept '/' because it requires exactly one sandbox; "
+                "git-sync does not accept '/' because it requires exactly one sandbox; "
                 "run 'sbx ls /', then retry with an exact name"
             )
         if safe_sync_provider:
@@ -1633,7 +1633,7 @@ def execute_provider_command(
         if selector is not None and not names:
             guidance = (
                 "; run 'sbx ls /', then retry with an exact name"
-                if command == "sync"
+                if command == "git-sync"
                 else ""
             )
             raise _failure(
@@ -1653,7 +1653,7 @@ def execute_provider_command(
             joined = ", ".join(names)
             raise _failure(f"Sandbox selector {selector!r} is ambiguous: {joined}")
         if selector is not None:
-            if command == "sync" and len(names) > 1:
+            if command == "git-sync" and len(names) > 1:
                 exact = [name for name in names if name == selector]
                 if exact:
                     names = exact
@@ -1696,13 +1696,13 @@ def execute_provider_command(
             environment=runtime_environment,
             hooks=lifecycle_hooks,
         )
-    if command == "sync" and lifecycle_hooks is None:
+    if command == "git-sync" and lifecycle_hooks is None:
         raise _failure(
-            "sync is available only for LibreSBX-managed isolated Git sandboxes"
+            "git-sync is available only for LibreSBX-managed isolated Git sandboxes"
         )
-    if lifecycle_hooks is not None and command == "sync":
+    if lifecycle_hooks is not None and command == "git-sync":
         if len(selected_names) != 1:
-            raise _failure("sync requires exactly one resolved sandbox")
+            raise _failure("git-sync requires exactly one resolved sandbox")
         outcome = _execute_lifecycle_sync(
             selected_names[0],
             run=run,
@@ -2258,24 +2258,24 @@ def _execute_lifecycle_sync(
     initial = _inspect_lifecycle_target(run, executable, environment, name)
     if initial.labels.get(_MANAGED_LABEL) != "true":
         raise _failure(
-            "sync requires a LibreSBX-managed sandbox; launch it with 'sbx run' first"
+            "git-sync requires a LibreSBX-managed sandbox; launch it with 'sbx run' first"
         )
     workspace_mode = initial.labels.get(WORKSPACE_MODE_LABEL)
     if workspace_mode == "live-git":
         raise _failure(
-            "sync is unavailable for a live-mounted Git sandbox because host and "
+            "git-sync is unavailable for a live-mounted Git sandbox because host and "
             "guest already share the worktree"
         )
     if workspace_mode == "live-non-git":
         raise _failure(
-            "sync requires a sandbox launched from a Git worktree with "
+            "git-sync requires a sandbox launched from a Git worktree with "
             "isolation enabled"
         )
     if workspace_mode != "isolated-git":
-        raise _failure("sync requires a managed isolated Git sandbox")
+        raise _failure("git-sync requires a managed isolated Git sandbox")
     isolated = hooks.load_isolated(name, initial.labels)
     if isolated is None:
-        raise _failure("sync requires a managed isolated Git sandbox")
+        raise _failure("git-sync requires a managed isolated Git sandbox")
 
     outbound = SyncDirectionState.FAILED
     inbound = SyncDirectionState.SKIPPED

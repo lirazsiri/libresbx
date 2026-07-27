@@ -244,7 +244,7 @@ def test_explicit_sync_reports_both_fixed_namespaces_without_native_forwarding(
     monkeypatch.setattr("libresbx.cli.synchronize_host_heads_locked", inbound)
 
     assert main(
-        ["sync", "box"],
+        ["git-sync", "box"],
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(run),
     ) == 0
@@ -257,10 +257,10 @@ def test_explicit_sync_reports_both_fixed_namespaces_without_native_forwarding(
         "outbound",
         "inbound",
     ]
-    assert all(call[1] != "sync" for call in calls)
+    assert all(call[1] != "git-sync" for call in calls)
 
 
-@pytest.mark.parametrize("command", ["sync", "stop", "rm"])
+@pytest.mark.parametrize("command", ["git-sync", "stop", "rm"])
 @pytest.mark.parametrize("failure_phase", ["entry", "exit"])
 @pytest.mark.parametrize(
     "failure_type",
@@ -333,7 +333,7 @@ def test_lifecycle_generation_sync_lock_failures_are_bounded(
 @pytest.mark.parametrize(
     ("labels", "message"),
     [
-        ({}, "sync requires a LibreSBX-managed sandbox"),
+        ({}, "git-sync requires a LibreSBX-managed sandbox"),
         (
             {MANAGED_LABEL: "true", WORKSPACE_MODE_LABEL: "live-git"},
             "live-mounted Git sandbox",
@@ -344,7 +344,7 @@ def test_lifecycle_generation_sync_lock_failures_are_bounded(
         ),
         (
             {MANAGED_LABEL: "true", WORKSPACE_MODE_LABEL: "isolated-git"},
-            "sync requires a managed isolated Git sandbox",
+            "git-sync requires a managed isolated Git sandbox",
         ),
     ],
 )
@@ -376,7 +376,7 @@ def test_explicit_sync_rejects_nonisolated_target_classes_with_host_guidance(
     )
 
     assert main(
-        ["sync", "box"],
+        ["git-sync", "box"],
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(run),
     ) == 1
@@ -412,7 +412,7 @@ def test_explicit_sync_rejects_missing_and_ambiguous_selectors_before_inspect(
         )
 
     assert main(
-        ["sync", selector],
+        ["git-sync", selector],
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(run),
     ) == 1
@@ -422,7 +422,7 @@ def test_explicit_sync_rejects_missing_and_ambiguous_selectors_before_inspect(
     assert "run 'sbx ls /'" in error
     assert "retry with an exact name" in error
     assert "hostile raw selector diagnostic" not in error
-    assert all(call[1] != "sync" for call in calls)
+    assert all(call[1] != "git-sync" for call in calls)
 
 
 @pytest.mark.parametrize("records", [[], [{"name": "box"}], [{"name": "a"}, {"name": "b"}]])
@@ -436,7 +436,7 @@ def test_explicit_sync_rejects_root_selector_without_provider_activity(
         return subprocess.CompletedProcess(argv, 0, json.dumps(records), "")
 
     assert main(
-        ["sync", "/"],
+        ["git-sync", "/"],
         environment={"HOME": str(tmp_path)},
         microsandbox_dependencies=MicrosandboxDependencies(run=run),
     ) == 1
@@ -449,7 +449,9 @@ def test_explicit_sync_rejects_root_selector_without_provider_activity(
     assert calls == []
 
 
-@pytest.mark.parametrize("argv", [["sync", "--help"], ["help", "sync"]])
+@pytest.mark.parametrize(
+    "argv", [["git-sync", "--help"], ["help", "git-sync"]]
+)
 def test_explicit_sync_help_routes_through_real_main(capsys, argv):
     assert main(argv, environment={}) == 0
 
@@ -457,7 +459,7 @@ def test_explicit_sync_help_routes_through_real_main(capsys, argv):
     assert captured.err == ""
     normalized = " ".join(captured.out.split())
     for fact in (
-        "Usage: sbx sync [SELECTOR]",
+        "Usage: sbx git-sync [SELECTOR]",
         "committed branches",
         "publish first",
         "Neither phase checks out or merges",
@@ -533,12 +535,12 @@ def test_explicit_sync_preserves_unique_name_and_launch_directory_selectors(
         lambda *_args: InboundSyncResult(),
     )
     if selector_kind == "fragment":
-        argv = ["sync", "one"]
+        argv = ["git-sync", "one"]
     elif selector_kind == "directory":
-        argv = ["sync", str(source)]
+        argv = ["git-sync", str(source)]
     else:
         monkeypatch.chdir(source)
-        argv = ["sync"]
+        argv = ["git-sync"]
 
     assert main(
         argv,
@@ -549,7 +551,7 @@ def test_explicit_sync_preserves_unique_name_and_launch_directory_selectors(
     captured = capsys.readouterr()
     assert captured.err == ""
     assert "Git synchronization for box-one" in captured.out
-    assert all(call[1] != "sync" for call in calls)
+    assert all(call[1] != "git-sync" for call in calls)
 
 
 @pytest.mark.parametrize(
@@ -595,7 +597,7 @@ def test_explicit_sync_default_directory_requires_exactly_one_match(
         return subprocess.CompletedProcess(argv, 0, stdout, "")
 
     assert main(
-        ["sync"],
+        ["git-sync"],
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(run),
     ) == 1
@@ -745,7 +747,7 @@ def test_explicit_sync_suppresses_raw_outbound_failure_diagnostics(
     )
 
     assert main(
-        ["sync", "box"],
+        ["git-sync", "box"],
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(run),
     ) == 1
@@ -755,7 +757,7 @@ def test_explicit_sync_suppresses_raw_outbound_failure_diagnostics(
     assert "guest host/* was skipped" in error
     assert "retry is safe and converges the owned namespaces" in error
     assert "raw hostile" not in error
-    assert all(call[1] != "sync" for call in calls)
+    assert all(call[1] != "git-sync" for call in calls)
 
 
 @pytest.mark.parametrize(
@@ -809,7 +811,7 @@ def test_explicit_sync_suppresses_hostile_early_provider_failures(
     )
 
     assert main(
-        ["sync", "box"],
+        ["git-sync", "box"],
         environment={"HOME": str(home)},
         microsandbox_dependencies=MicrosandboxDependencies(run=run),
     ) == 1
@@ -818,7 +820,7 @@ def test_explicit_sync_suppresses_hostile_early_provider_failures(
     assert captured.out == ""
     assert "Git synchronization failed (provider)." in captured.err
     assert "HOSTILE-" not in captured.err
-    assert all(call[1] != "sync" for call in calls if len(call) > 1)
+    assert all(call[1] != "git-sync" for call in calls if len(call) > 1)
 
 
 @pytest.mark.parametrize("exception_type", [OSError, ValueError])
@@ -883,7 +885,7 @@ def test_explicit_sync_suppresses_hostile_provider_exceptions(
     )
 
     assert main(
-        ["sync", "box"],
+        ["git-sync", "box"],
         environment={"HOME": str(home)},
         microsandbox_dependencies=MicrosandboxDependencies(run=run),
     ) == 1
@@ -931,7 +933,7 @@ def test_explicit_sync_production_runner_keeps_completed_inbound_on_guest_cleanu
     )
     monkeypatch.setattr("libresbx.cli.synchronize_host_heads_locked", inbound)
 
-    assert main(["sync", "box"], environment={"HOME": str(home)}) == 0
+    assert main(["git-sync", "box"], environment={"HOME": str(home)}) == 0
 
     captured = capsys.readouterr()
     assert captured.err == ""
@@ -983,7 +985,7 @@ def test_explicit_sync_production_runner_bounds_guest_provider_output(
     )
     monkeypatch.setattr("libresbx.cli.synchronize_host_heads_locked", inbound)
 
-    assert main(["sync", "box"], environment={"HOME": str(home)}) == 1
+    assert main(["git-sync", "box"], environment={"HOME": str(home)}) == 1
 
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -1068,7 +1070,7 @@ def test_explicit_sync_suppresses_hostile_later_provider_failures(
     )
 
     assert main(
-        ["sync", "box"],
+        ["git-sync", "box"],
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(run),
     ) == 1
@@ -1082,7 +1084,7 @@ def test_explicit_sync_suppresses_hostile_later_provider_failures(
         assert "failed (transport)" in captured.err
     if failure_stage in {"start", "stop"}:
         assert "runtime state is uncertain" in captured.err
-    assert all(call[1] != "sync" for call in calls)
+    assert all(call[1] != "git-sync" for call in calls)
 
 
 @pytest.mark.parametrize("outbound_state", ["completed", "partial"])
@@ -1133,7 +1135,7 @@ def test_explicit_sync_restore_failure_preserves_direction_facts_and_order(
     )
 
     assert main(
-        ["sync", "box"],
+        ["git-sync", "box"],
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(run),
     ) == 1
@@ -1150,7 +1152,7 @@ def test_explicit_sync_restore_failure_preserves_direction_facts_and_order(
     assert first < second < restored
     assert "HOSTILE-" not in captured.err
     assert sum(call[1] == "stop" for call in calls) == 1
-    assert all(call[1] != "sync" for call in calls)
+    assert all(call[1] != "git-sync" for call in calls)
 
 
 def test_explicit_sync_combined_inbound_and_restore_failure_orders_safe_facts(
@@ -1199,7 +1201,7 @@ def test_explicit_sync_combined_inbound_and_restore_failure_orders_safe_facts(
     )
 
     assert main(
-        ["sync", "box"],
+        ["git-sync", "box"],
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(run),
     ) == 1
@@ -1218,7 +1220,7 @@ def test_explicit_sync_combined_inbound_and_restore_failure_orders_safe_facts(
     assert outbound < inbound < retry < uncertain
     assert "may remain running" in captured.err
     assert sum(call[1] == "stop" for call in calls) == 1
-    assert all(call[1] != "sync" for call in calls)
+    assert all(call[1] != "git-sync" for call in calls)
 @pytest.mark.parametrize(
     ("argv", "stdin_tty", "uses_pty"),
     (
@@ -2998,7 +3000,7 @@ def test_post_exec_sync_failure_obeys_workload_exit_precedence(
     error = capsys.readouterr().err
     assert "Git synchronization failed (host operation)." in error
     assert "sync broke" not in error
-    assert "sbx sync <exact-name>" in error
+    assert "sbx git-sync <exact-name>" in error
     assert "exchange committed branches without recycling" in error
     assert "uncommitted host files" in error
     assert "creation-snapshot content that sync does not transfer" in error

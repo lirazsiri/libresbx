@@ -137,7 +137,7 @@ reference.
 
 ## Command model
 
-LibreSBX has a small set of explicit commands: `run`, `ls`, `exec`, `sync`,
+LibreSBX has a small set of explicit commands: `run`, `ls`, `exec`, `git-sync`,
 `stop`, `rm`, `cp`, `version`, `diagnose` (alias: `doctor`), and `help`.
 
 If the first word is not one of those commands, LibreSBX treats the whole line
@@ -251,7 +251,7 @@ exchange committed branches in both directions with an existing isolated
 sandbox, use:
 
 ```bash
-sbx sync [SELECTOR]
+sbx git-sync [SELECTOR]
 ```
 
 `SELECTOR` may be an exact sandbox name, a unique name fragment, or its existing
@@ -569,7 +569,7 @@ requiring Docker:
 | `sbx run ...` | Run a named template or arbitrary command |
 | `sbx ls [OPTIONS] [SELECTOR]` | List sandboxes for the current directory by default |
 | `sbx exec ...` | Execute a command in a sandbox |
-| `sbx sync [SELECTOR]` | Exchange committed branches with one isolated Git sandbox; defaults to the current directory |
+| `sbx git-sync [SELECTOR]` | Exchange committed branches with one isolated Git sandbox; defaults to the current directory |
 | `sbx stop [SELECTOR]` | Stop sandboxes for the current directory by default |
 | `sbx rm [--force] SELECTOR` | Remove selected sandboxes; `--force` permits multiple matches or dirty isolated Git worktrees |
 | `sbx cp ...` | Copy between the host and a sandbox |
@@ -584,7 +584,7 @@ sbx run -- python3 -m pytest -q
 sbx ls --json
 sbx ls /                       # List sandboxes from every directory
 sbx exec -e TERM -w /workspace devbox -- bash
-sbx sync devbox
+sbx git-sync devbox
 sbx stop devbox
 sbx rm --force devbox
 sbx cp ./report.txt devbox:/workspace/report.txt

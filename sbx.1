@@ -51,7 +51,7 @@ These output modes are mutually exclusive.
 Execute a command in a sandbox. See
 .BR "sbx help exec" .
 .TP
-.B sync
+.B git-sync
 Exchange committed branches in both directions with one managed isolated Git
 sandbox.
 .TP
@@ -124,7 +124,7 @@ sbx [OPTIONS] run AGENT [ARG...]
 sbx [OPTIONS] run \-- COMMAND [ARG...]
 sbx ls [OPTIONS] [SELECTOR]
 sbx exec [OPTIONS] SELECTOR [\--] COMMAND [ARG...]
-sbx sync [SELECTOR]
+sbx git-sync [SELECTOR]
 sbx stop [SELECTOR]
 sbx rm [OPTIONS] SELECTOR
 sbx cp SOURCE DESTINATION
@@ -156,7 +156,7 @@ unless
 is supplied.
 .PP
 For
-.BR sync ,
+.BR git-sync ,
 the selector must resolve to exactly one sandbox. It may be an exact name, a
 unique name fragment, or the sandbox's existing launch directory. Use
 .B sbx ls /
@@ -869,7 +869,7 @@ To explicitly exchange committed branches in both directions with an existing
 isolated sandbox, run:
 .PP
 .nf
-sbx sync [SELECTOR]
+sbx git-sync [SELECTOR]
 .fi
 .PP
 When
