@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | APPROVED |
+| **Status** | IN_PROGRESS |
 | **Slug** | `claude-oauth-boundary` |
 | **Date** | 2026-07-27 |
 | **Author** | Codex + user |
