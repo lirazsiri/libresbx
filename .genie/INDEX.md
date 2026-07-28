@@ -10,14 +10,13 @@ _None._
 
 ## Ready
 
-_None._
+- [Staged synchronization integrations](brainstorms/extensible-sync-integrations/DESIGN.md)
+  — revised driver-neutral design for built-in Git plus simple predeclared
+  regular-file staging for external adapters; awaiting fresh design and plan
+  review.
 
 ## Poured
 
-- [Extensible synchronization integrations](wishes/extensible-sync-integrations/WISH.md)
-  — APPROVED plan for one trusted host-controlled `sync` lifecycle: Git
-  remains built in by default, while optional niche integrations are
-  configured only from LibreSBX user/project configuration.
 - [Codex host-mediated credentials](wishes/codex-oauth-boundary/WISH.md)
   — revised plan for invocation-preflight host refresh and destination-bound
   API-key/OAuth use through exact MSB 0.6.6, without interrupting existing
