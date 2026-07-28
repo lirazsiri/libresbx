@@ -716,8 +716,9 @@ Normal built-in Claude subscription OAuth also keeps the host's real
 `~/.claude/.credentials.json` out of the guest. LibreSBX reads only the current
 access token and account identity, requires a sufficiently fresh token without
 refreshing or logging in, and maps `CLAUDE_CODE_OAUTH_TOKEN` only for
-`api.anthropic.com`. The host credential remains canonical. Reused sandboxes
-receive a reconciled current mapping for future connections.
+the `Authorization: Bearer` header at `api.anthropic.com`. The host credential
+remains canonical. Reused sandboxes receive a reconciled current mapping for
+future connections.
 
 As a temporary, explicit fallback for a Codex or Claude agent invocation,
 `--disable-credential-isolation` instead live-mounts the provider's host
@@ -773,9 +774,12 @@ Codex needs locally.
 Before each new LibreSBX Codex invocation, LibreSBX rereads host Codex
 authentication. During that invocation preflight only, it asks host
 `codex app-server` to refresh when the access token needs it. LibreSBX supplies
-the current API key or OAuth access token mapping with `msb create --secret`
-for a new sandbox and with `msb modify --secret` for a reused sandbox before
-starting or executing Codex. There is no background refresh monitor.
+the current OAuth access token to new sandboxes with
+`msb create --secret-exact-header`, restricted to the
+`Authorization: Bearer` header at `chatgpt.com`. New API-key sandboxes retain
+the generic `msb create --secret` mapping for `api.openai.com`. Reused
+sandboxes rotate either credential with `msb modify --secret` before starting
+or executing Codex. There is no background refresh monitor.
 
 Claude OAuth follows the same invocation-preflight pattern. LibreSBX rereads
 host `~/.claude/.credentials.json`, and when the access token is within its
@@ -789,29 +793,29 @@ token is actually invalid; a token that is merely inside the refresh window
 but still server-valid is retried on the next invocation instead. There is no
 background refresh monitor.
 
-Built-in Codex requires Microsandbox 0.6.6 or newer for its credential boundary.
+Exact-header built-in Codex and Claude OAuth require Microsandbox 0.6.7 or
+newer. Codex API-key authentication retains its Microsandbox 0.6.6 floor.
 The real `msb --version` command must write one canonical stable release line,
 such as `msb 0.6.7`, followed by one newline to stdout and nothing to stderr.
 Other LibreSBX workloads retain their ordinary Microsandbox version contract.
 
-Both `msb create --secret` and `msb modify --secret` establish the mapping used
-by future connections; modify live-swaps it without stopping the sandbox or its
-processes. A connection already open at the time of an update keeps its prior
-snapshot. If that connection outlives the old token and a request fails, start
-a new LibreSBX Codex invocation and retry; its preflight applies the current
-mapping. LibreSBX does not interrupt existing Codex sessions to force a cutover.
+OAuth creation uses `msb create --secret-exact-header`; API-key creation uses
+`msb create --secret`. `msb modify --secret` rotates either mapping for future
+connections without stopping the sandbox or its processes. A connection
+already open at the time of an update keeps its prior snapshot. If that
+connection outlives the old token and a request fails, start a new LibreSBX
+Codex invocation and retry; its preflight applies the current mapping. LibreSBX
+does not interrupt existing Codex sessions to force a cutover.
 
-The authority and verified-TLS binding prevents Microsandbox from directly
-substituting a real credential onto a connection to an attacker-controlled
-hostname or raw IP. Such a destination receives only the placeholder or causes
-the configured block-and-terminate response. This provides destination
-isolation, not complete credential
-non-exportability from an actively compromised guest. Microsandbox 0.6.6 does
-not restrict substitution at an allowed authority to a particular header,
-field, method, or path. A guest may be able to reflect a token through an
-allowed OpenAI authority and later exfiltrate the recovered value. Protection
-against that allowed-authority reflection, including stricter
-authorization-header and path enforcement, is explicitly deferred.
+The authority, verified-TLS, and exact-header binding prevents Microsandbox
+from substituting a real OAuth credential onto an attacker-controlled
+destination or outside the `Authorization: Bearer` header at the allowed
+authority. Other destinations and header placements receive only the
+placeholder or cause the configured block-and-terminate response. This
+provides destination and header-placement isolation, not complete credential
+non-exportability from an actively compromised guest. Protection
+against allowed-authority response reflection and path-specific substitution
+is explicitly deferred.
 
 Managed removal keeps returned Git branches but discards sandbox state. It
 cannot undo writes already made through live mounts.

@@ -75,10 +75,10 @@ def _production_sync_msb(path, document, *, remove_status=0):
     return path
 
 
-def _microsandbox_dependencies(run):
+def _microsandbox_dependencies(run, *, version="msb 0.6.7\n"):
     def supported_run(argv, **kwargs):
         if tuple(argv)[1:] == ("--version",):
-            return subprocess.CompletedProcess(argv, 0, "microsandbox 0.5.3\n", "")
+            return subprocess.CompletedProcess(argv, 0, version, "")
         return run(argv, **kwargs)
 
     return MicrosandboxDependencies(run=supported_run)
@@ -1278,7 +1278,7 @@ def test_cli_activates_host_paste_only_for_unoverridden_tty_agents(
         arguments = tuple(arguments)
         ordinary_calls.append((arguments, kwargs))
         if arguments == (str(executable), "--version"):
-            stdout = "msb 0.6.6\n"
+            stdout = "msb 0.6.7\n"
         elif arguments[1:4] == ("list", "--format", "json"):
             stdout = "[]"
         else:
@@ -1582,8 +1582,17 @@ def test_compatibility_lifecycle_exec_restarts_crashed_target(tmp_path):
     ]
 
 
-def test_compatibility_lifecycle_exec_refreshes_codex_secret_before_recovery(
-    tmp_path,
+@pytest.mark.parametrize(
+    ("schema", "version", "expected"),
+    (
+        ("2", "msb 0.6.7\n", 0),
+        ("1", "msb 0.6.7\n", 1),
+        ("2", "msb 0.6.6\n", 1),
+    ),
+    ids=("current", "destination-only-schema", "old-msb"),
+)
+def test_compatibility_lifecycle_exec_admits_exact_header_codex_before_recovery(
+    tmp_path, schema, version, expected
 ):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
@@ -1624,7 +1633,11 @@ def test_compatibility_lifecycle_exec_refreshes_codex_secret_before_recovery(
                 {
                     "status": "Crashed",
                     "active_config": {
-                        "labels": {"sbx.codex-auth-mode": "oauth"},
+                        "labels": {
+                            "sbx.codex-boundary-schema": schema,
+                            "sbx.codex-auth-mode": "oauth",
+                            "sbx.codex-account-id": "account-1",
+                        },
                         "network": {
                             "secrets": {
                                 "secrets": [
@@ -1647,10 +1660,15 @@ def test_compatibility_lifecycle_exec_refreshes_codex_secret_before_recovery(
     result = main(
         ["exec", "box", "--", "echo", "hello"],
         environment={"HOME": str(home)},
-        microsandbox_dependencies=_microsandbox_dependencies(run),
+        microsandbox_dependencies=_microsandbox_dependencies(
+            run, version=version
+        ),
     )
 
-    assert result == 0
+    assert result == expected
+    if expected:
+        assert [call[0][1] for call in calls] == ["list", "inspect"]
+        return
     modify_call = next(call for call in calls if call[0][1] == "modify")
     assert modify_call[0][1:] == (
         "modify",
@@ -1717,7 +1735,13 @@ def test_compatibility_lifecycle_exec_refreshes_claude_secret_before_recovery(
                 {
                     "status": "Crashed",
                     "active_config": {
-                        "labels": {"sbx.claude-auth-mode": "oauth"},
+                        "labels": {
+                            "sbx.claude-boundary-schema": "2",
+                            "sbx.claude-auth-mode": "oauth",
+                            "sbx.claude-account-id": (
+                                "account-uuid:organization-uuid"
+                            ),
+                        },
                         "network": {
                             "secrets": {
                                 "secrets": [

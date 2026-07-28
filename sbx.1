@@ -1055,16 +1055,18 @@ By default, built-in Codex never mounts or copies the host's real
 Sign in on the host with
 .B codex login
 before running OAuth-backed Codex. Before each new Codex invocation, LibreSBX
-asks host Codex app-server to refresh when needed. New Codex sandboxes use
-.BR "msb create \--secret" ;
-reused sandboxes use
+asks host Codex app-server to refresh when needed. New OAuth sandboxes use
+.BR "msb create \--secret\-exact\-header"
+to restrict substitution to the Authorization Bearer header at chatgpt.com.
+New API-key sandboxes use
+.BR "msb create \--secret" .
+Reused sandboxes in either mode use
 .BR "msb modify \--secret" .
 Both mappings apply to future connections, while an existing connection keeps
 its prior snapshot. After an expired-snapshot failure, start a new LibreSBX
-Codex invocation and retry. Destination and verified-TLS binding prevents
-direct substitution onto attacker destinations, but provides destination
-isolation, not complete credential non-exportability: an allowed OpenAI
-authority may reflect the token. Header and path enforcement is deferred.
+Codex invocation and retry. Destination, verified-TLS, and exact-header binding
+prevents substitution onto attacker destinations or outside the Authorization
+Bearer header, but does not provide complete credential non-exportability.
 .PP
 Before each new Claude invocation, LibreSBX likewise rereads host
 .I ~/.claude/.credentials.json
@@ -1077,7 +1079,10 @@ its credentials file. LibreSBX never implements or calls Anthropic's OAuth
 token endpoint directly. Unlike Codex, Claude has no metadata-only
 forced-rotation call, so this only succeeds once the access token is actually
 invalid; a token merely inside the refresh window but still server-valid is
-retried on the next invocation instead.
+retried on the next invocation instead. New Claude OAuth sandboxes restrict
+substitution to the Authorization Bearer header at api.anthropic.com.
+Exact-header Codex and Claude OAuth require canonical Microsandbox 0.6.7 or
+newer; Codex API-key authentication retains its 0.6.6 floor.
 .PP
 The invocation-only
 .B \--disable\-credential\-isolation

@@ -600,24 +600,28 @@ def test_readme_documents_the_bounded_codex_credential_contract():
         "registers only the current access token for `chatgpt.com`",
         "During that invocation preflight only",
         "`codex app-server` to refresh when the access token needs it",
-        "`msb create --secret` for a new sandbox",
-        "`msb modify --secret` for a reused sandbox",
+        "`msb create --secret-exact-header`, restricted to the "
+        "`Authorization: Bearer` header at `chatgpt.com`",
+        "New API-key sandboxes retain the generic `msb create --secret`",
+        "rotate either credential with `msb modify --secret`",
         "There is no background refresh monitor",
-        "requires Microsandbox 0.6.6 or newer",
+        "Exact-header built-in Codex and Claude OAuth require Microsandbox "
+        "0.6.7 or newer",
+        "Codex API-key authentication retains its Microsandbox 0.6.6 floor",
         "such as `msb 0.6.7`, followed by one newline to stdout and nothing "
         "to stderr",
-        "Both `msb create --secret` and `msb modify --secret` establish the "
-        "mapping used by future connections",
+        "OAuth creation uses `msb create --secret-exact-header`",
+        "`msb modify --secret` rotates either mapping for future connections",
         "connection already open at the time of an update keeps its prior "
         "snapshot",
         "start a new LibreSBX Codex invocation and retry",
-        "authority and verified-TLS binding prevents Microsandbox from "
-        "directly substituting a real credential onto a connection to an "
-        "attacker-controlled hostname or raw IP",
-        "destination isolation, not complete credential non-exportability",
-        "reflect a token through an allowed OpenAI authority and later "
-        "exfiltrate",
-        "authorization-header and path enforcement, is explicitly deferred",
+        "authority, verified-TLS, and exact-header binding prevents "
+        "Microsandbox from substituting a real OAuth credential onto an "
+        "attacker-controlled destination",
+        "destination and header-placement isolation, not complete credential "
+        "non-exportability",
+        "allowed-authority response reflection and path-specific substitution "
+        "is explicitly deferred",
         "`--disable-credential-isolation` instead live-mounts the provider's "
         "host credential file read-write",
         "The untrusted guest can read and modify the real host credential",
@@ -641,9 +645,9 @@ def test_codex_run_help_and_manual_cover_preflight_rotation_and_retry():
         "For OAuth-backed Codex, sign in on the host with 'codex login'",
         "Before each OAuth-backed Codex invocation",
         "asks host codex app-server to refresh when needed",
-        "In both OAuth and API-key modes",
-        "new sandboxes use 'msb create --secret'",
-        "reused sandboxes use 'msb modify --secret'",
+        "New OAuth sandboxes use 'msb create --secret-exact-header'",
+        "API-key sandboxes use 'msb create --secret'",
+        "Reused sandboxes in both modes use 'msb modify --secret'",
         "future connections",
         "existing connection keeps its prior snapshot",
         "new LibreSBX Codex invocation and retry",
@@ -659,18 +663,19 @@ def test_codex_run_help_and_manual_cover_preflight_rotation_and_retry():
         "By default, built-in Codex never mounts or copies the host's real",
         "Sign in on the host with",
         "asks host Codex app-server to refresh when needed",
-        "New Codex sandboxes use",
-        "reused sandboxes use",
+        "New OAuth sandboxes use",
+        "Reused sandboxes in either mode use",
         "future connections",
         "existing connection keeps its prior snapshot",
         "new LibreSBX Codex invocation and retry",
-        "not complete credential non-exportability",
-        "allowed OpenAI authority may reflect the token",
+        "does not provide complete credential non-exportability",
+        "Authorization Bearer header",
         "disable\\-credential\\-isolation",
         "explicit temporary fallback",
         "untrusted guest can read and modify the real host credential",
     ):
         assert phrase in manual_prose, phrase
+    assert "msb create \\--secret\\-exact\\-header" in manual
     assert "msb create \\--secret" in manual
     assert "msb modify \\--secret" in manual
     assert "codex login" in manual
@@ -685,7 +690,8 @@ def test_public_docs_cover_isolated_and_live_mount_claude_credentials():
     for phrase in (
         "Normal built-in Claude subscription OAuth",
         "keeps the host's real `~/.claude/.credentials.json` out of the guest",
-        "maps `CLAUDE_CODE_OAUTH_TOKEN` only for `api.anthropic.com`",
+        "maps `CLAUDE_CODE_OAUTH_TOKEN` only for the `Authorization: Bearer` "
+        "header at `api.anthropic.com`",
         "without refreshing or logging in",
         "The Claude fallback also omits the account-metadata snapshot",
         "read/write/refresh authority",

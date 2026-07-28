@@ -4961,6 +4961,9 @@ def test_agent_plan_requires_network_and_uses_host_side_secret_reference(tmp_pat
     rendered = " ".join(plan.create_argv("/usr/bin/msb"))
 
     assert plan.secrets == (("OPENAI_API_KEY", "api.openai.com"),)
+    assert plan.exact_header_secrets == ()
+    assert "--secret" in plan.create_argv("/usr/bin/msb")
+    assert "--secret-exact-header" not in plan.create_argv("/usr/bin/msb")
     assert "OPENAI_API_KEY@api.openai.com" in rendered
     assert "must-not-appear" not in rendered
     assert "must-not-appear" not in repr(plan)
@@ -5004,8 +5007,13 @@ def test_subscription_auth_uses_facade_and_chatgpt_bound_secret(tmp_path):
     joined = " ".join(rendered)
 
     assert codex.secrets == (("CODEX_OAUTH_ACCESS_TOKEN", "chatgpt.com"),)
-    assert "CODEX_OAUTH_ACCESS_TOKEN@chatgpt.com" in rendered
-    assert "sbx.codex-boundary-schema=1" in rendered
+    assert (
+        "CODEX_OAUTH_ACCESS_TOKEN@chatgpt.com;"
+        "header=Authorization;scheme=Bearer"
+    ) in rendered
+    assert "--secret-exact-header" in rendered
+    assert "--secret" not in rendered
+    assert "sbx.codex-boundary-schema=2" in rendered
     assert "sbx.codex-auth-mode=oauth" in rendered
     assert any(
         argument.startswith("sbx.codex-account-id=") for argument in rendered
@@ -5339,11 +5347,17 @@ class CredentialBoundaryRunner:
     def __init__(
         self,
         plan,
-        version_output="msb 0.6.6\n",
+        version_output=None,
         version_error="",
     ):
         self.plan = plan
-        self.version_output = version_output
+        oauth = (
+            plan.codex_credential_boundary is not None
+            and plan.codex_credential_boundary[1] == "oauth"
+        ) or plan.claude_credential_boundary is not None
+        self.version_output = version_output or (
+            "msb 0.6.7\n" if oauth else "msb 0.6.6\n"
+        )
         self.version_error = version_error
         self.calls = []
 
@@ -5412,8 +5426,12 @@ class CredentialReuseRunner:
         self.calls.append((argv, kwargs))
         operation = argv[1]
         if operation == "--version":
+            oauth = (
+                self.plan.codex_credential_boundary is not None
+                and self.plan.codex_credential_boundary[1] == "oauth"
+            ) or self.plan.claude_credential_boundary is not None
             return subprocess.CompletedProcess(
-                argv, 0, "msb 0.6.6\n", ""
+                argv, 0, "msb 0.6.7\n" if oauth else "msb 0.6.6\n", ""
             )
         if operation == "list":
             return subprocess.CompletedProcess(
@@ -5540,7 +5558,7 @@ def test_claude_oauth_plan_uses_placeholder_secret_and_exact_labels(tmp_path):
     )
     assert plan.claude_credential_boundary is not None
     schema, auth_mode, account_identity = plan.claude_credential_boundary
-    assert (schema, auth_mode) == ("1", "oauth")
+    assert (schema, auth_mode) == ("2", "oauth")
     assert re.fullmatch(r"[0-9a-f]{64}", account_identity)
     rendered = plan.create_argv("/usr/bin/msb")
     labels = set(
@@ -5549,10 +5567,16 @@ def test_claude_oauth_plan_uses_placeholder_secret_and_exact_labels(tmp_path):
         if argument == "--label"
     )
     assert {
-        "sbx.claude-boundary-schema=1",
+        "sbx.claude-boundary-schema=2",
         "sbx.claude-auth-mode=oauth",
         f"sbx.claude-account-id={account_identity}",
     } <= labels
+    assert (
+        "CLAUDE_CODE_OAUTH_TOKEN@api.anthropic.com;"
+        "header=Authorization;scheme=Bearer"
+    ) in rendered
+    assert "--secret-exact-header" in rendered
+    assert "--secret" not in rendered
     assert "--on-secret-violation" in rendered
     assert "block-and-terminate" in rendered
     joined = " ".join(rendered)
@@ -6233,6 +6257,46 @@ def test_codex_credential_boundary_accepts_newer_stable_msb_versions(
     ]
 
 
+@pytest.mark.parametrize("agent", ("codex", "claude"))
+def test_oauth_exact_header_requires_msb_0_6_7_before_runtime_mutation(
+    tmp_path, agent
+):
+    home = tmp_path / "home"
+    if agent == "codex":
+        _write_oauth_auth(home, access_token=_oauth_access_token(10_000))
+    else:
+        _write_claude_oauth(home)
+    template = builtin_template(agent)
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        command=(agent,),
+        agent=agent,
+        template=replace(template, runs=()),
+        host_environment={"HOME": str(home)},
+    )
+    runner = CredentialBoundaryRunner(plan, version_output="msb 0.6.6\n")
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"HOME": str(home)},
+        dependencies=MicrosandboxDependencies(
+            run=runner,
+            codex_credentials=CodexCredentialDependencies(
+                wall_clock=lambda: 1_000,
+            ),
+            claude_credentials=ClaudeCredentialDependencies(
+                wall_clock=lambda: 1_700_000_000,
+            ),
+        ),
+    )
+
+    with pytest.raises(InfrastructureFailure, match=r"0\.6\.7"):
+        session.execute()
+
+    assert [argv[1] for argv, _options in runner.calls] == ["--version"]
+
+
 def test_claude_credential_boundary_accepts_newer_stable_msb_versions(tmp_path):
     home = tmp_path / "home"
     _write_claude_oauth(home)
@@ -6426,6 +6490,78 @@ def test_direct_reuse_rejects_legacy_codex_boundary_before_start_or_exec(tmp_pat
         "inspect",
     ]
     assert "synthetic-api-key-sentinel" not in str(calls)
+
+
+def test_oauth_reuse_rejects_destination_only_schema_before_secret_reload(
+    tmp_path,
+):
+    home = tmp_path / "home"
+    _write_oauth_auth(home, access_token=_oauth_access_token(10_000))
+    template = builtin_template("codex")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        command=("codex",),
+        agent="codex",
+        template=replace(template, runs=()),
+        host_environment={"HOME": str(home)},
+    )
+    assert plan.codex_credential_boundary is not None
+    calls = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        calls.append((argv, kwargs))
+        if argv[1] == "--version":
+            return subprocess.CompletedProcess(argv, 0, "msb 0.6.7\n", "")
+        if argv[1] == "list":
+            return subprocess.CompletedProcess(
+                argv, 0, json.dumps([{"name": plan.sandbox_name}]), ""
+            )
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {
+                        "status": "Stopped",
+                        "config": {
+                            "labels": {
+                                "sbx.managed": "true",
+                                "sbx.identity": plan.identity,
+                                "sbx.codex-boundary-schema": "1",
+                                "sbx.codex-auth-mode": "oauth",
+                                "sbx.codex-account-id": (
+                                    plan.codex_credential_boundary[2]
+                                ),
+                            }
+                        },
+                    }
+                ),
+                "",
+            )
+        raise AssertionError(argv)
+
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"HOME": str(home)},
+        dependencies=MicrosandboxDependencies(
+            run=run,
+            codex_credentials=CodexCredentialDependencies(
+                wall_clock=lambda: 1_000,
+            ),
+        ),
+    )
+
+    with pytest.raises(InfrastructureFailure, match="credential boundary"):
+        session.execute()
+
+    assert [argv[1] for argv, _options in calls] == [
+        "--version",
+        "list",
+        "inspect",
+    ]
 
 
 class FakeRunner:

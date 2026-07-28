@@ -154,7 +154,7 @@ class _SnapshotRunner:
         self.calls.append(argv)
         operation = argv[1]
         if operation == "--version":
-            return subprocess.CompletedProcess(argv, 0, "msb 0.6.6\n", "")
+            return subprocess.CompletedProcess(argv, 0, "msb 0.6.7\n", "")
         if operation == "list":
             records = (
                 f'[{{"name": {json.dumps(self.plan.sandbox_name)}}}]'
@@ -531,6 +531,11 @@ def test_codex_oauth_auth_is_never_mounted_or_copied(tmp_path):
     )
     assert "/home/agent/.codex/auth.json" not in _argument_values(
         argv, "--copy-file"
+    )
+    assert _argument_values(argv, "--secret") == ()
+    assert _argument_values(argv, "--secret-exact-header") == (
+        "CODEX_OAUTH_ACCESS_TOKEN@chatgpt.com;"
+        "header=Authorization;scheme=Bearer",
     )
 
 
@@ -962,6 +967,12 @@ def test_builtin_claude_oauth_plan_filters_and_privately_copies_account_metadata
             },
             "settings": {"apiKey": "top-level-api-key-secret"},
         },
+    )
+    argv = plan.create_argv("/usr/bin/msb")
+    assert _argument_values(argv, "--secret") == ()
+    assert _argument_values(argv, "--secret-exact-header") == (
+        "CLAUDE_CODE_OAUTH_TOKEN@api.anthropic.com;"
+        "header=Authorization;scheme=Bearer",
     )
     snapshot = plan.claude_account_snapshot
     assert snapshot is not None

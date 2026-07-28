@@ -94,20 +94,20 @@ _AGENT_COMPATIBILITY_VERSION = "1"
 _CODEX_BOUNDARY_SCHEMA_LABEL = "sbx.codex-boundary-schema"
 _CODEX_AUTH_MODE_LABEL = "sbx.codex-auth-mode"
 _CODEX_ACCOUNT_ID_LABEL = "sbx.codex-account-id"
-_CODEX_BOUNDARY_SCHEMA = "1"
+_CODEX_API_KEY_BOUNDARY_SCHEMA = "1"
+_OAUTH_BOUNDARY_SCHEMA = "2"
 _CODEX_API_KEY_ACCOUNT = "none"
 _CLAUDE_BOUNDARY_SCHEMA_LABEL = "sbx.claude-boundary-schema"
 _CLAUDE_AUTH_MODE_LABEL = "sbx.claude-auth-mode"
 _CLAUDE_ACCOUNT_ID_LABEL = "sbx.claude-account-id"
-_CLAUDE_BOUNDARY_SCHEMA = "1"
 _CLAUDE_DIRECT_CREDENTIALS_LABEL = "sbx.claude-direct-credentials"
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _MEMORY = re.compile(r"([1-9][0-9]*)([mMgG])\Z")
 _MAX_CPUS = 256
 _MAX_DEFAULT_MEMORY_MIB = 32 * 1024
 _MINIMUM_MICROSANDBOX_VERSION = (0, 5, 3)
-_CODEX_BOUNDARY_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 6)
-_CLAUDE_BOUNDARY_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 6)
+_CODEX_API_KEY_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 6)
+_EXACT_HEADER_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 7)
 _CODEX_OPERATION_TIMEOUT_SECONDS = 15.0
 _MICROSANDBOX_VERSION = re.compile(
     r"(?:^|\s)v?(\d+)\.(\d+)\.(\d+)([-+][0-9A-Za-z.-]+)?(?:\s|$)"
@@ -358,6 +358,23 @@ class MicrosandboxMask:
 
 
 @dataclass(frozen=True)
+class MicrosandboxExactHeaderSecret:
+    """Create-time exact-header placement for one destination-bound secret."""
+
+    name: str
+    authority: str
+    header: str
+    scheme: str
+
+    @property
+    def specification(self) -> str:
+        return (
+            f"{self.name}@{self.authority};"
+            f"header={self.header};scheme={self.scheme}"
+        )
+
+
+@dataclass(frozen=True)
 class MicrosandboxPlan:
     """Complete immutable translation of one invocation to Microsandbox."""
 
@@ -394,6 +411,7 @@ class MicrosandboxPlan:
     tty: bool
     template_selector: str | None
     template: ResolvedTemplate | None
+    exact_header_secrets: tuple[MicrosandboxExactHeaderSecret, ...] = ()
 
     @classmethod
     def build(
@@ -564,6 +582,7 @@ class MicrosandboxPlan:
         if agent is not None and tty:
             forwarded = _agent_terminal_environment(forwarded, host_values)
         secrets: list[tuple[str, str]] = []
+        exact_header_secrets: list[MicrosandboxExactHeaderSecret] = []
         secret_environment: list[tuple[str, str]] = []
         codex_credential_boundary: tuple[str, str, str] | None = None
         codex_auth_path: str | None = None
@@ -622,7 +641,7 @@ class MicrosandboxPlan:
             secrets.append(("OPENAI_API_KEY", "api.openai.com"))
             secret_environment.append(("OPENAI_API_KEY", api_key))
             codex_credential_boundary = (
-                _CODEX_BOUNDARY_SCHEMA,
+                _CODEX_API_KEY_BOUNDARY_SCHEMA,
                 "api-key",
                 _CODEX_API_KEY_ACCOUNT,
             )
@@ -646,11 +665,19 @@ class MicrosandboxPlan:
                     facade_json=credentials.facade_json,
                 )
                 secrets.append((CODEX_OAUTH_SECRET_ENV, "chatgpt.com"))
+                exact_header_secrets.append(
+                    MicrosandboxExactHeaderSecret(
+                        CODEX_OAUTH_SECRET_ENV,
+                        "chatgpt.com",
+                        "Authorization",
+                        "Bearer",
+                    )
+                )
                 secret_environment.append(
                     (CODEX_OAUTH_SECRET_ENV, credentials.access_token)
                 )
                 codex_credential_boundary = (
-                    _CODEX_BOUNDARY_SCHEMA,
+                    _OAUTH_BOUNDARY_SCHEMA,
                     "oauth",
                     credentials.account_identity,
                 )
@@ -694,6 +721,14 @@ class MicrosandboxPlan:
                         secrets.append(
                             (CLAUDE_OAUTH_SECRET_ENV, "api.anthropic.com")
                         )
+                        exact_header_secrets.append(
+                            MicrosandboxExactHeaderSecret(
+                                CLAUDE_OAUTH_SECRET_ENV,
+                                "api.anthropic.com",
+                                "Authorization",
+                                "Bearer",
+                            )
+                        )
                         secret_environment.append(
                             (CLAUDE_OAUTH_SECRET_ENV, credentials.access_token)
                         )
@@ -707,7 +742,7 @@ class MicrosandboxPlan:
                             )
                         )
                         claude_credential_boundary = (
-                            _CLAUDE_BOUNDARY_SCHEMA,
+                            _OAUTH_BOUNDARY_SCHEMA,
                             "oauth",
                             credentials.account_identity,
                         )
@@ -759,6 +794,10 @@ class MicrosandboxPlan:
         _reject_template_conflicts(
             template_projections, projections, mask_destinations
         )
+        exact_headers = {
+            (secret.name, secret.authority): secret
+            for secret in exact_header_secrets
+        }
         identity_document = {
             "cwd": workspace_cwd,
             "image": effective_image,
@@ -782,7 +821,18 @@ class MicrosandboxPlan:
             ],
             "hidden_paths": hidden,
             "secrets": [
-                {"name": name, "authority": authority}
+                {
+                    "name": name,
+                    "authority": authority,
+                    **(
+                        {
+                            "header": exact_headers[(name, authority)].header,
+                            "scheme": exact_headers[(name, authority)].scheme,
+                        }
+                        if (name, authority) in exact_headers
+                        else {}
+                    ),
+                }
                 for name, authority in secrets
             ],
         }
@@ -881,6 +931,7 @@ class MicrosandboxPlan:
             tty=tty,
             template_selector=template_selector,
             template=template,
+            exact_header_secrets=tuple(exact_header_secrets),
         )
 
     def create_argv(
@@ -954,8 +1005,18 @@ class MicrosandboxPlan:
             argv.extend(("--memory", self.memory))
         if not self.network:
             argv.append("--no-net")
+        exact_headers = {
+            (secret.name, secret.authority): secret
+            for secret in self.exact_header_secrets
+        }
         for name, host in self.secrets:
-            argv.extend(("--secret", f"{name}@{host}"))
+            exact_header = exact_headers.get((name, host))
+            if exact_header is None:
+                argv.extend(("--secret", f"{name}@{host}"))
+            else:
+                argv.extend(
+                    ("--secret-exact-header", exact_header.specification)
+                )
         if self.secrets:
             argv.extend(("--on-secret-violation", "block-and-terminate"))
 
@@ -1574,8 +1635,10 @@ def _codex_credential_boundary_labels(
     if values == (None, None, None):
         return None
     if (
-        values[0] == _CODEX_BOUNDARY_SCHEMA
-        and values[1] in {"api-key", "oauth"}
+        (
+            values[:2] == (_CODEX_API_KEY_BOUNDARY_SCHEMA, "api-key")
+            or values[:2] == (_OAUTH_BOUNDARY_SCHEMA, "oauth")
+        )
         and isinstance(values[2], str)
         and bool(values[2])
     ):
@@ -1595,8 +1658,7 @@ def _claude_credential_boundary_labels(
     if values == (None, None, None):
         return None
     if (
-        values[0] == _CLAUDE_BOUNDARY_SCHEMA
-        and values[1] == "oauth"
+        values[:2] == (_OAUTH_BOUNDARY_SCHEMA, "oauth")
         and isinstance(values[2], str)
         and bool(values[2])
     ):
@@ -2325,6 +2387,47 @@ def _lifecycle_reconcile_secrets(
     return recovery_environment
 
 
+def _require_lifecycle_oauth_admission(
+    run,
+    executable: str,
+    environment: Mapping[str, str],
+    inspected: _InspectedSandbox,
+) -> None:
+    """Admit only current exact-header OAuth sandboxes to direct execution."""
+
+    labels = inspected.labels
+    oauth_boundaries = (
+        (
+            "Codex",
+            labels.get(_CODEX_AUTH_MODE_LABEL),
+            _codex_credential_boundary_labels(labels),
+        ),
+        (
+            "Claude",
+            labels.get(_CLAUDE_AUTH_MODE_LABEL),
+            _claude_credential_boundary_labels(labels),
+        ),
+    )
+    requires_exact_header = False
+    for provider, auth_mode, boundary in oauth_boundaries:
+        if auth_mode != "oauth":
+            continue
+        if boundary is None or boundary[0] != _OAUTH_BOUNDARY_SCHEMA:
+            raise _failure(
+                f"Microsandbox {inspected.name!r} has an incompatible "
+                f"{provider} OAuth credential boundary. Remove it explicitly "
+                "with 'msb rm --force --quiet' and retry."
+            )
+        requires_exact_header = True
+    if requires_exact_header:
+        _require_supported_microsandbox(
+            executable,
+            environment=environment,
+            dependencies=MicrosandboxDependencies(run=run),
+            minimum_version=_EXACT_HEADER_MINIMUM_MICROSANDBOX_VERSION,
+        )
+
+
 def _execute_lifecycle_exec(
     operation: tuple[str, ...],
     name: str,
@@ -2337,6 +2440,9 @@ def _execute_lifecycle_exec(
     workload = hooks.acquire_workload(name)
     try:
         inspected = _inspect_lifecycle_target(run, executable, environment, name)
+        _require_lifecycle_oauth_admission(
+            run, executable, environment, inspected
+        )
         isolated = hooks.load_isolated(name, inspected.labels)
         status = inspected.status
         recovery_verb = _LIFECYCLE_RECOVERY_VERBS.get(status or "")
@@ -3304,19 +3410,25 @@ class MicrosandboxSession:
             self._workload_lease = self._lifecycle_hooks.acquire_workload(
                 self.plan.sandbox_name
             )
-        if self.plan.codex_credential_boundary is not None:
+        codex_boundary = self.plan.codex_credential_boundary
+        if codex_boundary is not None:
+            minimum_version = (
+                _EXACT_HEADER_MINIMUM_MICROSANDBOX_VERSION
+                if codex_boundary[1] == "oauth"
+                else _CODEX_API_KEY_MINIMUM_MICROSANDBOX_VERSION
+            )
             _require_supported_microsandbox(
                 self.executable,
                 environment=self._environment,
                 dependencies=MicrosandboxDependencies(run=self._run),
-                minimum_version=_CODEX_BOUNDARY_MINIMUM_MICROSANDBOX_VERSION,
+                minimum_version=minimum_version,
             )
         if self.plan.claude_credential_boundary is not None:
             _require_supported_microsandbox(
                 self.executable,
                 environment=self._environment,
                 dependencies=MicrosandboxDependencies(run=self._run),
-                minimum_version=_CLAUDE_BOUNDARY_MINIMUM_MICROSANDBOX_VERSION,
+                minimum_version=_EXACT_HEADER_MINIMUM_MICROSANDBOX_VERSION,
             )
         records = self._list()
         record = next(

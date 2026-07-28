@@ -218,7 +218,12 @@ class TestEnvironmentTemplateDryRun:
         assert result.returncode == 0, result.stderr
         assert f"# resolved-file {template}" in result.stdout
         assert str(credentials) not in result.stdout
-        assert "CLAUDE_CODE_OAUTH_TOKEN@api.anthropic.com" in result.stdout
+        assert "--secret-exact-header" in result.stdout
+        assert (
+            "CLAUDE_CODE_OAUTH_TOKEN@api.anthropic.com;"
+            "header=Authorization;scheme=Bearer"
+        ) in result.stdout
+        assert "--secret CLAUDE_CODE_OAUTH_TOKEN" not in result.stdout
         assert "fixture-oauth-token" not in result.stdout
         assert "refresh-sentinel" not in result.stdout
         assert "/home/agent/.claude.json" not in result.stdout
@@ -261,7 +266,12 @@ class TestEnvironmentTemplateDryRun:
         assert result.returncode == 0, result.stderr
         assert "# selector claude" in result.stdout
         assert str(credentials) not in result.stdout
-        assert "CLAUDE_CODE_OAUTH_TOKEN@api.anthropic.com" in result.stdout
+        assert "--secret-exact-header" in result.stdout
+        assert (
+            "CLAUDE_CODE_OAUTH_TOKEN@api.anthropic.com;"
+            "header=Authorization;scheme=Bearer"
+        ) in result.stdout
+        assert "--secret CLAUDE_CODE_OAUTH_TOKEN" not in result.stdout
         assert "fixture-oauth-token" not in result.stdout
         assert "refresh-sentinel" not in result.stdout
         assert "/home/agent/.claude.json" not in result.stdout
@@ -310,7 +320,12 @@ class TestEnvironmentTemplateDryRun:
         assert result.returncode == 0, result.stderr
         assert "# selector claude" in result.stdout
         assert str(credentials) not in result.stdout
-        assert "CLAUDE_CODE_OAUTH_TOKEN@api.anthropic.com" in result.stdout
+        assert "--secret-exact-header" in result.stdout
+        assert (
+            "CLAUDE_CODE_OAUTH_TOKEN@api.anthropic.com;"
+            "header=Authorization;scheme=Bearer"
+        ) in result.stdout
+        assert "--secret CLAUDE_CODE_OAUTH_TOKEN" not in result.stdout
         assert "fixture-oauth-token" not in result.stdout
         assert "refresh-sentinel" not in result.stdout
         assert "# copy-account-metadata-after-create" not in result.stdout
@@ -573,7 +588,12 @@ class TestCodexCredentialBoundaryDryRun:
         )
 
         assert result.returncode == 0, result.stderr
-        assert "CODEX_OAUTH_ACCESS_TOKEN@chatgpt.com" in result.stdout
+        assert "--secret-exact-header" in result.stdout
+        assert (
+            "CODEX_OAUTH_ACCESS_TOKEN@chatgpt.com;"
+            "header=Authorization;scheme=Bearer"
+        ) in result.stdout
+        assert "--secret CODEX_OAUTH_ACCESS_TOKEN" not in result.stdout
         assert "$MSB_CODEX_OAUTH_ACCESS_TOKEN" in result.stdout
         assert "block-and-terminate" in result.stdout
         assert "api.openai.com" not in result.stdout

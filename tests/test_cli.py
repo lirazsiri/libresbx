@@ -161,10 +161,11 @@ class TestUsage:
         )
         assert "Before each OAuth-backed Codex invocation" in prose
         assert "asks host codex app-server to refresh when needed" in prose
-        assert "In both OAuth and API-key modes" in prose
-        assert "new sandboxes use" in prose
+        assert "New OAuth sandboxes use" in prose
+        assert "'msb create --secret-exact-header'" in prose
+        assert "API-key sandboxes use" in prose
         assert "'msb create --secret'" in prose
-        assert "reused sandboxes use 'msb modify --secret'" in prose
+        assert "Reused sandboxes in both modes use 'msb modify --secret'" in prose
         assert "future connections" in prose
         assert "existing connection keeps its prior snapshot" in prose
         assert "new LibreSBX Codex invocation and retry" in prose
@@ -1258,7 +1259,12 @@ class TestUsage:
         assert result == 0
         assert "docker/sandbox-templates:claude-code" in rendered
         assert str(credentials) not in rendered
-        assert "CLAUDE_CODE_OAUTH_TOKEN@api.anthropic.com" in rendered
+        assert "--secret-exact-header" in rendered
+        assert (
+            "CLAUDE_CODE_OAUTH_TOKEN@api.anthropic.com;"
+            "header=Authorization;scheme=Bearer"
+        ) in rendered
+        assert "--secret CLAUDE_CODE_OAUTH_TOKEN" not in rendered
         assert "fixture-oauth-token" not in rendered
         execute = rendered.split("# execute\n", 1)[1]
         assert execute.count("--dangerously-skip-permissions") == 1
