@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | APPROVED |
+| **Status** | IN_PROGRESS |
 | **Slug** | `exact-header-secret-placement` |
 | **Date** | 2026-07-28 |
 | **Author** | Codex + user |
@@ -71,19 +71,19 @@ repeat the same proof without using a real provider token.
 
 ## Success Criteria
 
-- [ ] An opt-in test against the installed real MSB observes the random
+- [x] An opt-in test against the installed real MSB observes the random
   sentinel only for exactly one `Authorization: Bearer <placeholder>` request
   at the allowed TLS authority.
-- [ ] The same endpoint does not observe the sentinel when the placeholder is
+- [x] The same endpoint does not observe the sentinel when the placeholder is
   sent in another header, with no/wrong scheme, as a combined value, or in
   duplicate `Authorization` fields; every negative request reaches the fake
   API with the literal placeholder and every duplicate value is inspected.
-- [ ] No real credential, raw account identity, or sentinel is printed on
+- [x] No real credential, raw account identity, or sentinel is printed on
   failures, dry runs, diagnostics, or committed fixtures.
-- [ ] If the installed MSB fails, the failure is reproduced in a focused
+- [x] If the installed MSB fails, the failure is reproduced in a focused
   upstream test, repaired without consuming the dirty primary checkout, and
   the identical black-box test passes against the rebuilt binary.
-- [ ] The tested installed binary is recorded by resolved path, version,
+- [x] The tested installed binary is recorded by resolved path, version,
   SHA-256, and ELF Build ID; any rebuilt artifact is recorded the same way
   alongside its exact clean source commit.
 
@@ -117,16 +117,16 @@ OAuth-shaped secret only in the allowed exact header.
    through `LIBRESBX_TEST_MSB=<absolute-rebuilt-msb>`.
 
 **Acceptance Criteria:**
-- [ ] The artificial real-runtime proof distinguishes correct placement from
+- [x] The artificial real-runtime proof distinguishes correct placement from
   every wrong-placement case and passes against the tested binary.
-- [ ] The correct request arrives with the real random sentinel and every
+- [x] The correct request arrives with the real random sentinel and every
   negative request arrives at its unique path with only literal placeholder
   values, including all duplicate `Authorization` values.
-- [ ] After live rotation, a fresh correct request receives the new sentinel,
+- [x] After live rotation, a fresh correct request receives the new sentinel,
   every wrong-placement case still arrives unchanged, and the existing
   pre-rotation connection keeps its old snapshot without a restart.
-- [ ] Existing destination-binding and live-rotation coverage remains green.
-- [ ] Any Microsandbox change is confined to the reproduced defect, does not
+- [x] Existing destination-binding and live-rotation coverage remains green.
+- [x] Any Microsandbox change is confined to the reproduced defect, does not
   overwrite the dirty primary checkout, and passes its focused Rust tests.
 
 **Validation:**
@@ -150,12 +150,12 @@ LIBRESBX_TEST_MSB=<worktree>/target/debug/msb LIBRESBX_REAL_MSB_CODEX_SYNTHETIC=
 
 _What must be verified on dev after merge. The QA agent tests each criterion._
 
-- [ ] Run the opt-in real-MSB test against the installed/rebuilt binary and
+- [x] Run the opt-in real-MSB test against the installed/rebuilt binary and
   confirm positive placement plus every negative control.
-- [ ] Confirm the fake API saw the sentinel only in the one correct
+- [x] Confirm the fake API saw the sentinel only in the one correct
   `Authorization: Bearer` request and saw literal placeholders in all wrong
   placements.
-- [ ] Run the full LibreSBX suite and conditional focused Microsandbox tests.
+- [x] Run the full LibreSBX suite and conditional focused Microsandbox tests.
 
 ---
 
@@ -188,6 +188,30 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   `/home/z/.local/opt/microsandbox/v0.6.7/bin/msb`, version `0.6.7`, SHA-256
   `7ca381d6871d7cb62594d72a7b4360244a8d5ed9b87f4219997efb9a24192412`,
   Build ID `0d67e1029e1331285f01a49444c8fe876fef23d6`.
+
+### Group 1 execution review — 2026-07-28T15:23:36+08:00
+
+- **Reviewed commits:** `3b0f8950364cefb6a56e035a937bea323060f232`,
+  `b39f53843189fee803c20db9ce13f757c74d0ab8`
+- **Verdict:** SHIP
+- **Scope:** only `tests/test_real_microsandbox_codex_credentials.py`
+  changed; no production LibreSBX or Microsandbox source changed.
+- **Boundary evidence:** the fake HTTPS API received the real sentinel only
+  for the exact `Authorization: Bearer` request. Wrong header, missing/wrong
+  scheme, combined value, duplicate target fields, and a disallowed authority
+  all arrived with literal placeholders. The complete matrix passed before
+  and after live rotation, while the pre-rotation connection retained its old
+  snapshot without interruption.
+- **Validation:** focused real-runtime proof passed `2 passed in 6.50s`;
+  `git diff --check` passed; worktree was clean. The full suite produced
+  `1358 passed, 15 skipped, 2 failed`; both failures reproduced unchanged on
+  clean `main` and concern unrelated packaging/help and subprocess import-path
+  behavior.
+- **Quality review:** SHIP with no remaining findings after stable
+  installation-local `libkrunfw.so`/`.so.5` discovery replaced a
+  version-specific filename.
+- **Conditional repair:** not exercised because the installed Microsandbox
+  proof passed; `/home/z/src/microsandbox` was not modified.
 
 ---
 
