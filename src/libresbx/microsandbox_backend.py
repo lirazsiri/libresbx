@@ -570,33 +570,52 @@ class MicrosandboxPlan:
         claude_credentials_path: str | None = None
         claude_profile_path: str | None = None
         api_key = host_values.get("OPENAI_API_KEY")
+        anthropic_key = host_values.get("ANTHROPIC_API_KEY")
         if disable_credential_isolation:
-            if agent != "codex" or builtin_agent != "codex":
+            if agent == "claude":
+                if (
+                    builtin_agent != "claude"
+                    or template is None
+                    or template.path is not None
+                    or not command
+                    or command[0] != "claude"
+                ):
+                    raise ValueError(
+                        "--disable-credential-isolation for Claude requires "
+                        "the built-in Claude subscription invocation"
+                    )
+                if anthropic_key:
+                    raise ValueError(
+                        "--disable-credential-isolation cannot be used when "
+                        "ANTHROPIC_API_KEY is set"
+                    )
+                relative_auth = _AGENT_AUTH_RELATIVE["claude"]
+            elif agent == "codex" and builtin_agent == "codex":
+                if api_key:
+                    raise ValueError(
+                        "--disable-credential-isolation cannot be used when "
+                        "OPENAI_API_KEY is set"
+                    )
+                relative_auth = _AGENT_AUTH_RELATIVE["codex"]
+            else:
                 raise ValueError(
                     "--disable-credential-isolation requires built-in Codex"
-                )
-            if api_key:
-                raise ValueError(
-                    "--disable-credential-isolation cannot be used when "
-                    "OPENAI_API_KEY is set"
                 )
             home = host_values.get("HOME")
             if not home:
                 raise ValueError(
                     "--disable-credential-isolation requires HOME"
                 )
-            source = canonicalize(
-                os.path.join(home, _AGENT_AUTH_RELATIVE["codex"])
-            )
+            source = canonicalize(os.path.join(home, relative_auth))
             if not exists(source):
                 raise ValueError(
                     "--disable-credential-isolation requires host "
-                    "~/.codex/auth.json"
+                    f"~/{relative_auth}"
                 )
             projections.append(
                 MicrosandboxProjection(
                     source,
-                    _agent_credential_destination("codex", effective_image),
+                    _agent_credential_destination(agent, effective_image),
                     ProjectionMode.READ_WRITE,
                     False,
                 )
@@ -641,7 +660,6 @@ class MicrosandboxPlan:
                 )
                 codex_auth_path = auth_path
                 codex_account_id = credentials.account_id
-        anthropic_key = host_values.get("ANTHROPIC_API_KEY")
         if network and agent == "claude" and anthropic_key:
             secrets.append(("ANTHROPIC_API_KEY", "api.anthropic.com"))
             secret_environment.append(("ANTHROPIC_API_KEY", anthropic_key))
@@ -659,7 +677,11 @@ class MicrosandboxPlan:
         )
 
         subscription_auth = False
-        if agent == "claude" and not secrets:
+        if (
+            not disable_credential_isolation
+            and agent == "claude"
+            and not secrets
+        ):
             home = host_values.get("HOME")
             if home:
                 relative_source = _AGENT_AUTH_RELATIVE[agent]

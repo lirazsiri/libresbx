@@ -6179,6 +6179,40 @@ def test_direct_codex_auth_projection_skips_boundary_version_and_preflight(
     assert all(argv[1] != "modify" for argv, _options in runner.calls)
 
 
+def test_direct_claude_auth_projection_skips_boundary_version_and_preflight(
+    tmp_path,
+):
+    home = tmp_path / "home"
+    credentials = home / ".claude" / ".credentials.json"
+    credentials.parent.mkdir(parents=True)
+    credentials.write_text("direct projection does not parse this file")
+    template = builtin_template("claude")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        command=("claude",),
+        agent="claude",
+        template=replace(template, runs=()),
+        host_environment={
+            "HOME": str(home),
+            "OPENAI_API_KEY": "codex-only-key",
+        },
+        disable_credential_isolation=True,
+    )
+    runner = CredentialBoundaryRunner(plan, version_output="malformed")
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"HOME": str(home)},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    assert session._claude_preflight is None
+    assert session.execute().exit_code == 0
+    assert all(argv[1] != "--version" for argv, _options in runner.calls)
+    assert all(argv[1] != "modify" for argv, _options in runner.calls)
+
+
 def test_direct_reuse_rejects_legacy_codex_boundary_before_start_or_exec(tmp_path):
     template = builtin_template("codex")
     assert template is not None

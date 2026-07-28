@@ -121,7 +121,7 @@ Invocation-only options:
   --force                           With --name, use its stored workspace mode
   --new                             Always create a distinct fresh sandbox
   --disable-git-isolation           Live-mount the host Git worktree instead of isolating it
-  --disable-credential-isolation    Live-mount host auth.json into built-in Codex
+  --disable-credential-isolation    Live-mount built-in Codex/Claude credentials
   -v, --verbose                     Show template preparation progress
   -d, --dry-run                     Preview without acquiring resources
   -h, --help                        Show this help
@@ -570,7 +570,7 @@ def _run_microsandbox(
         if workspace_policy.warning:
             preview_notices.append(f"\n# {workspace_policy.warning}\n")
         if options.disable_credential_isolation:
-            preview_notices.append(f"\n# {_codex_direct_auth_warning()}\n")
+            preview_notices.append(f"\n# {_direct_auth_warning(plan.agent)}\n")
         if workspace_policy.live_mask_error:
             preview_notices.append(
                 "\n# launch-blocked: " + workspace_policy.live_mask_error + "\n"
@@ -644,7 +644,7 @@ def _run_microsandbox(
         print(f"# {workspace_policy.warning}", file=sys.stderr, flush=True)
     if options.disable_credential_isolation:
         print(
-            f"# {_codex_direct_auth_warning()}",
+            f"# {_direct_auth_warning(plan.agent)}",
             file=sys.stderr,
             flush=True,
         )
@@ -804,7 +804,15 @@ def _outcome_succeeded(outcome: CommandOutcome) -> bool:
     return outcome.signal is None and outcome.exit_code == 0
 
 
-def _codex_direct_auth_warning() -> str:
+def _direct_auth_warning(agent: str | None) -> str:
+    if agent == "claude":
+        return (
+            "WARNING: Claude credential isolation is disabled; the untrusted "
+            "guest gets read/write/refresh authority over host "
+            "~/.claude/.credentials.json. Surviving guest processes retain "
+            "that authority for the sandbox mount lifetime, until the sandbox "
+            "is stopped or removed."
+        )
     return (
         "WARNING: Codex credential isolation is disabled; the untrusted guest "
         "can read and modify host ~/.codex/auth.json, and changes affect the host."

@@ -325,6 +325,149 @@ class TestEnvironmentTemplateDryRun:
             assert "# entrypoint" in result.stdout
         assert not marker.exists()
 
+
+class TestClaudeCredentialIsolationFallbackDryRun:
+    @staticmethod
+    def _host(tmp_path):
+        project = tmp_path / "project"
+        project.mkdir()
+        home = tmp_path / "home"
+        binary = home / ".local" / "bin" / "msb"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("fixture")
+        binary.chmod(0o700)
+        credentials = home / ".claude" / ".credentials.json"
+        credentials.parent.mkdir(parents=True)
+        credentials.write_text("unparsed-refresh-credential-sentinel")
+        (home / ".claude.json").write_text(
+            '{"hasCompletedOnboarding":true,'
+            '"oauthAccount":{"accountUuid":"account-secret-uuid",'
+            '"emailAddress":"person@example.test",'
+            '"organizationUuid":"org-secret-uuid",'
+            '"organizationName":"Sensitive Org"}}'
+        )
+        return project, home, credentials
+
+    def test_previews_only_live_credentials_mount_and_provider_warning(
+        self, sandbox_bin, tmp_path
+    ):
+        project, home, credentials = self._host(tmp_path)
+
+        result = run_sandbox(
+            [
+                "--disable-credential-isolation",
+                "--dry-run",
+                "claude",
+            ],
+            cwd=project,
+            env={
+                "HOME": str(home),
+                "ANTHROPIC_API_KEY": "",
+                "OPENAI_API_KEY": "codex-only-key-sentinel",
+            },
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert (
+            f"--mount-file {credentials}:"
+            "/home/agent/.claude/.credentials.json"
+        ) in result.stdout
+        for absent in (
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "--secret",
+            "sbx.claude-boundary",
+            "# copy-account-metadata-after-create",
+            "<private-claude-account-snapshot>",
+            "unparsed-refresh-credential-sentinel",
+            "codex-only-key-sentinel",
+            "person@example.test",
+            "org-secret-uuid",
+            "Sensitive Org",
+        ):
+            assert absent not in result.stdout
+            assert absent not in result.stderr
+        assert "WARNING: Claude credential isolation is disabled" in result.stderr
+        assert "read/write/refresh authority" in result.stderr
+        assert "surviving guest processes retain that authority" in (
+            result.stderr.lower()
+        )
+        assert "sandbox mount lifetime" in result.stderr
+        assert "until the sandbox is stopped or removed" in result.stderr
+
+    def test_rejects_api_key_custom_command_and_missing_credentials_redacted(
+        self, sandbox_bin, tmp_path
+    ):
+        project, home, credentials = self._host(tmp_path)
+        flag = "--disable-credential-isolation"
+        api_key_value = "anthropic-key-secret-sentinel"
+
+        api_key = run_sandbox(
+            [flag, "--dry-run", "claude"],
+            cwd=project,
+            env={
+                "HOME": str(home),
+                "ANTHROPIC_API_KEY": api_key_value,
+                "OPENAI_API_KEY": "",
+            },
+        )
+        custom_command = run_sandbox(
+            [flag, "--template", "claude", "--dry-run", "true"],
+            cwd=project,
+            env={
+                "HOME": str(home),
+                "ANTHROPIC_API_KEY": "",
+                "OPENAI_API_KEY": "",
+            },
+        )
+        xdg = tmp_path / "xdg"
+        custom_template = xdg / "libresbx" / "templates" / "claude"
+        custom_template.parent.mkdir(parents=True)
+        custom_template.write_text("ENV CUSTOM_CLAUDE=true\n")
+        custom_template_result = run_sandbox(
+            [flag, "--dry-run", "claude"],
+            cwd=project,
+            env={
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(xdg),
+                "ANTHROPIC_API_KEY": "",
+                "OPENAI_API_KEY": "",
+            },
+        )
+        credentials.unlink()
+        missing_credentials = run_sandbox(
+            [flag, "--dry-run", "claude"],
+            cwd=project,
+            env={
+                "HOME": str(home),
+                "ANTHROPIC_API_KEY": "",
+                "OPENAI_API_KEY": "",
+            },
+        )
+
+        assert api_key.returncode == 1
+        assert "cannot be used when ANTHROPIC_API_KEY is set" in api_key.stderr
+        assert api_key_value not in api_key.stderr
+        assert custom_command.returncode == 1
+        assert "requires the built-in Claude subscription invocation" in (
+            custom_command.stderr
+        )
+        assert "unparsed-refresh-credential-sentinel" not in custom_command.stderr
+        assert custom_template_result.returncode == 1
+        assert "requires the built-in Claude subscription invocation" in (
+            custom_template_result.stderr
+        )
+        assert "unparsed-refresh-credential-sentinel" not in (
+            custom_template_result.stderr
+        )
+        assert missing_credentials.returncode == 1
+        assert "requires host ~/.claude/.credentials.json" in (
+            missing_credentials.stderr
+        )
+        assert "unparsed-refresh-credential-sentinel" not in (
+            missing_credentials.stderr
+        )
+
+
 class TestCodexCredentialBoundaryDryRun:
     @staticmethod
     def _host(tmp_path):
