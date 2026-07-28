@@ -90,12 +90,19 @@ Apply these table rules:
   bidirectionally, and directional mode takes the source row.
 - `task_dependencies` is a set of edges and unions without deletion.
 - `task_events` and legacy `stage_log` are append-only semantic multisets.
-  For every non-ID semantic value, bidirectional planned count is
+  `stage_log` uses `(task_id,stage,note,created_at)` and `task_events` uses
+  `(task_id,kind,note,author_kind,author,created_at)`. For every value,
+  bidirectional planned count is
   `max(left_count,right_count)` and directional planned count is
   `max(destination_count,source_count)`; additions get destination-local IDs.
+- Legacy kinds `comment`, `move`, `claim`, `release`, `block`, `unblock`, and
+  `report` map to event `kind=stage,note=note`. Any other stage maps to
+  `kind=comment` and note `stage + ': ' + note` when note is non-null, else
+  `stage`. Authors are null; `task_id` and `created_at` are preserved.
 - The pinned writer's `meta.stage_log_backfill_v1` value must be a decimal
   timestamp. One valid present marker fills a missing marker only after the
-  merged history invariant holds. Two valid differing markers converge
+  merged `task_events` count for every mapped semantic event is at least its
+  mapped `stage_log` count. Two valid differing markers converge
   bidirectionally to the numerically smaller timestamp; directional source
   authority also requires the invariant. Invalid or invariant-failing values
   conflict. Unknown keys add when missing, converge when equal, conflict on
@@ -117,12 +124,17 @@ staging directory, fsync, and atomic rename. Live database, WAL, and SHM files
 are never copied, replaced, renamed, or unlinked. Apply and restore logical
 table contents only through transactions on live handles.
 
-The default snapshot root is
-`<dirname(first-destination-db)>/sync-snapshots`, where directional mode's
-first destination is its sole destination and bidirectional mode uses the
-first positional database. Manifest v1 records format/operation versions,
-generation ID, canonical identities, roles/paths, each destination's logical
-preimage and planned postimage, snapshot hashes, `created_at`, and state.
+Bidirectional mode sorts both canonical database paths and derives a stable
+domain-separated `pair-id` from the sorted pair. Its default root is
+`<dirname(lexicographically-first-canonical-db)>/sync-snapshots/<pair-id>`, so
+reversing arguments finds the same unresolved generation after acquiring both
+path/advisory locks. Directional mode remains adjacent to its canonical
+destination because reversing authority is distinct. Manifest roles identify
+each database.
+
+Manifest v1 records format/operation versions, generation ID, canonical
+identities, roles/paths, each destination's logical preimage and planned
+postimage, snapshot hashes, `created_at`, and state.
 Durability order is exact: write payloads/provisional manifest; fsync payloads;
 write and fsync the complete manifest with final hashes; fsync staging; rename
 staging to final; fsync the root. Incomplete staging is ignored and cleaned
@@ -136,13 +148,14 @@ preimages become `recovered` without a write; any other digest becomes
 classification. State changes use atomic manifest rewrite plus file and
 directory fsync.
 
-Default retention is three complete generations. `--keep-snapshots 0` keeps a
-complete generation only in process-temporary storage for same-process
-recovery, then removes it; the user explicitly waives crash and later-process
-rollback. Explicit pair rollback is distinct from crash recovery: after target
-and manifest validation it snapshots arbitrary current state into a new
-complete generation, then intentionally restores the selected older generation
-regardless of current logical digest.
+Default retention is three complete generations. `--keep-snapshots 0` uses a
+process-owned mode-`0700` `mkdtemp` beneath the OS temporary directory, never
+publishes or discovers it from the snapshot root, and makes later recovery
+impossible. Best-effort cleanup follows every exit after the recovery attempt,
+and cleanup failure is reported. Explicit pair rollback remains distinct from
+crash recovery: after target and manifest validation it snapshots arbitrary
+current state into a new complete generation, then intentionally restores the
+selected older generation regardless of current logical digest.
 
 ## Risks and mitigations
 
@@ -151,6 +164,9 @@ regardless of current logical digest.
 - A crash can interrupt snapshot publication or pair apply. Test every
   cut-point; only atomically published manifests are rollback candidates, and
   incomplete staging is never mistaken for a generation.
+- Reversed bidirectional arguments could hide recovery state. Derive the pair
+  root/ID from sorted canonical paths and resolve it under both locks before
+  every mutating run.
 - Older writers ignore advisory locks. SQLite write locks and bounded busy
   handling are authoritative during apply and restore.
 - Same-version databases can have stale additive shapes. Require the complete
@@ -162,6 +178,9 @@ regardless of current logical digest.
 - Two forks can independently append byte-identical semantic events. Maximum
   counts unavoidably undercount that case; distinguishing it requires manual or
   snapshot ancestry and is out of scope.
+- Serialize/deserialize might not include committed WAL state under the
+  intended locks. Make it Group 3's first stop-first proof; return to design on
+  failure and never fall back to copying live files.
 - Conservative same-key conflicts require manual resolution. Document the
   behavior rather than invent ancestry.
 
@@ -178,13 +197,19 @@ regardless of current logical digest.
   internals are allowed, and a trigger fixture proves guest SQL never runs.
 - Multiset tests assert the exact maximum-count formulas and document the
   unavoidable independently-identical-event undercount.
+- History tests assert the exact two tuples, seven legacy direct mappings,
+  unknown-stage mapping, nullable notes, null authors, and preserved task/time.
 - Valid backfill markers converge to the smaller decimal timestamp only after
-  invariant validation; invalid markers conflict.
+  the exact mapped-count invariant; invalid markers conflict.
 - Snapshots use `Database.serialize()` and validate with
   `Database.deserialize()`; restore uses live transactions only.
+- Reverse-argument bidirectional crash tests find the same sorted-path pair
+  root/ID; directional roots remain destination-adjacent and role-sensitive.
 - Snapshot root, manifest v1 pre/post fields, exact durability order, atomic
-  state rewrites, recovery classification, staging cleanup, retention, `N=0`,
-  and distinct explicit rollback behavior are tested.
+  state rewrites, recovery classification, staging cleanup, retention, private
+  `0700` OS-temp `N=0` cleanup/reporting, and explicit rollback are tested.
+- Group 3 first proves serialize/deserialize with intended locks reproduces
+  committed-WAL logical state; failure stops manifest work with no copy fallback.
 - Older writers during apply and restore serialize or fail within the busy
   bound without an overwritten write.
 - Crash cut-points cannot expose an incomplete rollback generation or claim

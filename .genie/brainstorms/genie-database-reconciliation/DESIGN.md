@@ -113,16 +113,24 @@ preimage and applies these rules:
   prove ancestry. Directional mode treats the source row as authoritative.
 - `task_dependencies` is a set of dependency edges and is unioned.
 - `task_events` and legacy `stage_log` are append-only semantic multisets.
-  Each event occurrence is identified by all semantic non-ID columns. For
-  every semantic value, bidirectional planned count is
+  The exact `stage_log` tuple is
+  `(task_id, stage, note, created_at)`; the exact `task_events` tuple is
+  `(task_id, kind, note, author_kind, author, created_at)`. For every semantic
+  value, bidirectional planned count is
   `max(left_count, right_count)` and directional destination planned count is
   `max(destination_count, source_count)`. Missing occurrences receive
   destination-local IDs. This preserves append-only destination history and
   makes repeated sync idempotent.
+- The pinned legacy mapping preserves `task_id` and `created_at` and sets both
+  author fields to null. Stage kinds `comment`, `move`, `claim`, `release`,
+  `block`, `unblock`, and `report` map to `kind=stage` and `note=note`. Any
+  other stage maps to `kind=comment`; its note is `stage + ': ' + note` when
+  the legacy note is non-null, otherwise just `stage`.
 - `meta` is key-specific. The pinned writer emits
   `stage_log_backfill_v1` as a decimal timestamp. Equal valid values converge;
-  one valid present marker fills a missing marker only after the merged
-  `task_events`/`stage_log` contents satisfy the current backfill invariant.
+  one valid present marker fills a missing marker only when, for every mapped
+  semantic event, the merged `task_events` multiset occurrence count is at
+  least the mapped `stage_log` occurrence count.
   When both valid markers differ and that invariant holds, bidirectional mode
   deterministically chooses the numerically smaller timestamp, allowing
   independently normalized forks to converge. Directional mode may choose the
@@ -162,10 +170,21 @@ deserializing them into an isolated database. Snapshot bytes are recovery
 inputs only. Restore reads their logical table contents and writes those
 contents through transactions on live handles.
 
-The default snapshot root is
-`<dirname(first-destination-db)>/sync-snapshots`. In directional mode the sole
-destination is first; in bidirectional mode the first positional database is
-first. An explicitly configured root overrides the default.
+For bidirectional discovery, canonicalize A and B, sort the two canonical paths
+lexicographically, and compute `pair-id` as a stable domain-separated hash
+encoding of both sorted paths. The default pair root is
+`<dirname(lexicographically-first-canonical-db)>/sync-snapshots/<pair-id>`.
+Reversing CLI arguments therefore produces the same pair root and ID; manifest
+roles still identify each database. Before any mutating bidirectional run,
+acquire both path/advisory locks, resolve that canonical pair root, and recover
+or refuse its newest unresolved complete generation before planning a new
+write.
+
+Directional authority makes source/destination reversal a different
+operation, so its default root remains adjacent to the canonical destination
+at `<dirname(canonical-destination-db)>/sync-snapshots`; manifest roles record
+source and destination. An explicitly configured root overrides the applicable
+default without changing manifest roles.
 
 Each generation ID names a directory whose manifest records:
 
@@ -216,10 +235,12 @@ logical images transactionally and reports user rollback rather than
 `recovered`.
 
 After success, retain the newest `--keep-snapshots N` complete generations;
-the default is three. With `N=0`, create and validate a complete generation in
-process-temporary storage for same-process recovery, then remove it before
-successful exit. The option explicitly waives crash recovery and rollback
-from a later process.
+the default is three. With `N=0`, use a private mode-`0700` `mkdtemp` beneath
+the OS temporary directory. It is process-owned, never published under or
+discovered from a snapshot root, and exists only for the current recovery
+attempt. After every exit path following that attempt, best-effort cleanup runs
+and cleanup failure is reported. Later-process recovery is explicitly
+impossible.
 
 ## Alternatives considered
 
@@ -248,6 +269,8 @@ from a later process.
 | 8 | Manifest v1 records preimages and planned postimages and follows the exact payload/manifest/fsync/rename order. | Durable classification on the next invocation is deterministic. |
 | 9 | `N=0` provides same-process recovery only and waives crash/later rollback. | Zero retention cannot truthfully promise durable recovery. |
 | 10 | Crash recovery classifies only recorded pre/post digests; explicit rollback may restore an older generation after snapshotting arbitrary current state. | Automatic repair must never overwrite unrelated state, while intentional rollback has different user authority. |
+| 11 | Bidirectional pair identity derives from sorted canonical paths, independent of CLI order; directional identity remains role-sensitive. | Crash recovery must find one pair generation while source authority reversal remains a distinct operation. |
+| 12 | Group 3 starts with a stop-first serialize/deserialize feasibility gate under intended locks and committed WAL content. | The design must not build manifests on an unproved snapshot primitive or fall back to live-file copying. |
 
 ## Risks & Assumptions
 
@@ -260,6 +283,9 @@ from a later process.
 | 5 | Retention removes needed recovery. | High | Prune only complete non-selected generations after success; document the explicit `N=0` waiver. |
 | 6 | Future schema changes semantics. | Medium | Fail exact-current validation and require new reviewed table rules. |
 | 7 | Independent forks add byte-identical event occurrences. | Medium | Use maximum counts and document unavoidable undercount; ancestry/manual resolution is explicitly out. |
+| 8 | Argument reversal hides an unresolved pair generation in another root. | High | Derive root and pair ID from sorted canonical paths, lock both paths, and recover/refuse before new bidirectional mutation. |
+| 9 | Serialize omits committed WAL content under intended locks. | High | Run the Group 3 feasibility gate first; if logical images differ, stop and return to design with no file-copy fallback. |
+| 10 | `N=0` temporary state leaks or appears durable. | Medium | Use private OS-temp `mkdtemp`, never publish/discover it, clean after every recovery exit, and report cleanup failure. |
 
 ## Success Criteria
 
@@ -276,9 +302,13 @@ from a later process.
   `max(destination_count,source_count)` with destination-local IDs; repeated
   sync is idempotent and the identical-independent-addition undercount is
   documented.
+- [ ] History tests use exact tuples for `stage_log` and `task_events` and the
+  exact pinned mapping for all seven backfillable kinds, unknown kinds,
+  nullable notes, null authors, and preserved task/time fields.
 - [ ] Valid decimal `stage_log_backfill_v1` markers fill missing values only
-  after the invariant holds; differing bidirectional markers converge to the
-  numerically smaller value; invalid/invariant-failing values conflict.
+  when every mapped merged event count is at least its mapped legacy count;
+  differing bidirectional markers converge to the numerically smaller value;
+  invalid/invariant-failing values conflict.
 - [ ] Normalized fingerprint tests cover `user_version`, sorted named column
   attributes, foreign keys, index semantics, and CHECK constraints. Fresh and
   every supported additive-history fixture after normal open share the
@@ -301,14 +331,18 @@ from a later process.
 - [ ] Manifest v1 records format/operation versions plus each destination's
   preimage and planned postimage; publication tests enforce payload fsync,
   complete-manifest write/fsync, staging-dir fsync, rename, then root fsync.
-- [ ] Default snapshot root, generation ID, safe stale-staging cleanup, and
-  atomic manifest state rewrites with file/directory fsync are tested.
+- [ ] Bidirectional default root and pair ID derive from sorted canonical
+  paths; reversing A/B resolves the same unresolved generation under both
+  locks. Directional reversal remains role-sensitive and destination-adjacent.
+- [ ] Generation ID, manifest roles, safe stale-staging cleanup, and atomic
+  manifest state rewrites with file/directory fsync are tested.
 - [ ] Crash tests at each snapshot-publication, first/second apply, manifest,
   recovery, rollback, and pruning cut-point expose no incomplete rollback
   generation and never claim false convergence.
-- [ ] Default retention is three; arbitrary nonnegative `N` works; `N=0`
-  preserves same-process recovery and explicitly provides no crash or
-  later-process rollback.
+- [ ] Default retention is three; arbitrary nonnegative `N` works; `N=0` uses
+  a private `0700` OS-temp `mkdtemp`, is never root-published/discovered,
+  cleans after every post-recovery exit, reports cleanup failure, and cannot
+  support later recovery.
 - [ ] Before new mutation, next-invocation and immediate recovery classify the
   newest unresolved complete generation exactly as both-post converged,
   mixed restored-to-pre, both-pre recovered/no-write, or other
@@ -329,6 +363,9 @@ from a later process.
   `bun run typecheck`, `bun run dead-code`, and `bun run check` pass.
 - [ ] No LibreSBX protocol, adapter, coordinator, lifecycle artifact, or test
   is implemented by this wish.
+- [ ] Group 3's first test proves serialize/deserialize under intended write
+  locks includes committed WAL logical content; failure stops before manifest
+  work and returns to design without a file-copy fallback.
 
 ## Next Step
 
@@ -337,8 +374,8 @@ An independent reviewer must review this amended design before wish execution.
 <!-- genie-design-review:start -->
 ## Design Review Evidence
 
-- **Verdict:** SHIP
-- **Reviewed content SHA-256:** `98ae3042c4c423dd1115cc3a4b84eee24ac724d0ebb26900ec97642e3a80ae8a`
-- **Reviewer:** /root/design_review
-- **Reviewed at:** 2026-07-28T10:45:33.000Z
+- **Verdict:** PENDING
+- **Reviewed content SHA-256:** PENDING
+- **Reviewer:** PENDING
+- **Reviewed at:** PENDING
 <!-- genie-design-review:end -->

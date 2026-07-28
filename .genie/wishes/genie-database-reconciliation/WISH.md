@@ -86,6 +86,9 @@ follow-on is neither specified nor created here.
 | 8 | Manifest v1 records operation version and each destination's pre/post digest and follows an exact durability order. | Next-invocation crash classification becomes deterministic. |
 | 9 | Default retention is three; `N=0` offers same-process recovery only. | Zero retained generations explicitly waives crash and later-process rollback. |
 | 10 | Crash recovery is pre/post classification; explicit rollback may restore older state only after snapshotting arbitrary current state. | Automatic repair and intentional user authority must not be conflated. |
+| 11 | Bidirectional root and pair ID derive from both sorted canonical paths; directional root remains destination-adjacent. | Argument order cannot hide pair recovery, while reversed source authority is a distinct operation. |
+| 12 | Legacy history uses pinned exact tuples/mapping and the marker requires mapped event counts to cover legacy counts. | Backfill convergence must match the real writer rather than an abstract event relation. |
+| 13 | Group 3 begins with a stop-first committed-WAL serialize/deserialize proof under intended locks. | Failure invalidates the snapshot design and must not trigger a live-file-copy fallback. |
 
 ## Simplicity Case
 
@@ -120,9 +123,16 @@ follow-on is neither specified nor created here.
 - [ ] Documentation calls out unavoidable undercount when both forks
   independently add byte-identical semantic events; manual/snapshot ancestry
   needed to distinguish them remains out.
+- [ ] `stage_log` identity is exactly `(task_id,stage,note,created_at)` and
+  `task_events` identity is exactly
+  `(task_id,kind,note,author_kind,author,created_at)`.
+- [ ] Legacy `comment/move/claim/release/block/unblock/report` map to
+  `kind=stage,note=note`; other stages map to `kind=comment` and the exact
+  prefixed/fallback note, with null authors and preserved task/time.
 - [ ] A valid decimal `stage_log_backfill_v1` marker fills a missing marker
-  only after invariant validation; two valid bidirectional markers converge to
-  the numerically smaller timestamp; invalid/invariant-failing markers conflict.
+  only when every mapped event occurrence count covers the mapped legacy
+  count; two valid bidirectional markers converge to the numerically smaller
+  timestamp; invalid/invariant-failing markers conflict.
 - [ ] Absence never propagates deletion; uniqueness, reference, corrupt-state,
   and integrity ambiguity stop rather than guess.
 - [ ] The accepted fingerprint contains `user_version`; required named columns
@@ -150,11 +160,17 @@ follow-on is neither specified nor created here.
 - [ ] Apply, recovery, and rollback restore logical table contents through
   transactions on live handles only; live DB/WAL/SHM files are never copied,
   renamed, replaced, or unlinked.
-- [ ] Default root is
-  `<dirname(first-destination-db)>/sync-snapshots`; manifest v1 records
-  format/operation version, ID, canonical identities, roles/paths, per-target
-  preimage and planned postimage digests, snapshot hashes, `created_at`, and
-  state.
+- [ ] Bidirectional canonical paths are sorted and domain-separated into one
+  stable `pair-id`; default root is
+  `<dirname(lexicographically-first-canonical-db)>/sync-snapshots/<pair-id>`.
+  Reversing A/B yields the same root/ID and manifest roles identify each DB.
+- [ ] Before any mutating bidirectional run, both path/advisory locks are held
+  while that canonical root recovers or refuses its newest unresolved complete
+  generation. Directional root stays canonical-destination-adjacent and
+  role-sensitive.
+- [ ] Manifest v1 records format/operation version, ID, canonical identities,
+  roles/paths, per-target preimage and planned postimage digests, snapshot
+  hashes, `created_at`, and state.
 - [ ] Publication order is payloads/provisional manifest, payload fsync,
   complete manifest with final hashes, complete-manifest fsync, staging-dir
   fsync, staging-to-final rename, and snapshot-root fsync.
@@ -164,8 +180,9 @@ follow-on is neither specified nor created here.
   and pruning cut-points never expose an incomplete rollback point or claim
   false convergence.
 - [ ] Default `N=3` and arbitrary nonnegative retention work. `N=0` uses a
-  process-temporary complete generation for same-process recovery and
-  explicitly waives crash and later-process rollback.
+  private mode-`0700` OS-temp `mkdtemp`, never publishes/discovers it at the
+  snapshot root, cleans best-effort after every recovery exit, reports cleanup
+  failure, and makes later recovery impossible.
 - [ ] Before new mutation, immediate and next-invocation recovery inspect the
   newest unresolved complete generation under both locks: both post becomes
   converged; mixed restores post to pre; both pre becomes recovered/no-write;
@@ -182,6 +199,9 @@ follow-on is neither specified nor created here.
 - [ ] Focused tests and all real repository gates pass without a version bump.
 - [ ] No LibreSBX protocol, adapter, coordinator, lifecycle artifact, fixture,
   documentation, or integration test is delivered by this wish.
+- [ ] Group 3's first gate proves serialize/deserialize under intended locks
+  reproduces committed-WAL logical state; failure returns to design before
+  manifest work, with no live-file-copy fallback.
 
 ## Execution Strategy
 
@@ -224,6 +244,9 @@ contract and tests.
 - [ ] Exact multiset count formulas, identical-independent-addition undercount,
   smaller valid backfill timestamp, invalid marker, and invariant failure are
   explicit tests.
+- [ ] Tests cover the exact history tuples, all seven direct legacy mappings,
+  unknown-stage/non-null and null-note mapping, null authors, preserved
+  task/time, and the exact marker mapped-count invariant.
 - [ ] Bidirectional, directional, conflict, deletion-absence, idempotency, and
   bounded corrupt-input results are deterministic.
 - [ ] Stale same-version additive shapes fail read-only with exact normal-open
@@ -281,16 +304,24 @@ truthful across crashes.
 **Deliverables:**
 1. Create `src/lib/v5/db-sync-snapshots.ts` and
    `src/lib/v5/db-sync-snapshots.test.ts`.
-2. Serialize consistent prewrite bytes, deserialize and validate them, and
+2. First prove, under intended write locks and with committed WAL content,
+   that serialize/deserialize reproduces the complete logical image; stop and
+   return to design on failure without file-copy fallback.
+3. Serialize consistent prewrite bytes, deserialize and validate them, and
    publish manifest v1 using the exact payload/provisional, payload-fsync,
    complete-manifest, manifest-fsync, staging-fsync, rename, root-fsync order.
-3. Implement newest-unresolved pre/post classification, atomic durable state
+4. Implement sorted-canonical-path pair discovery, newest-unresolved pre/post
+   classification, atomic durable state
    transitions, logical transactional recovery, distinct explicit pair
    rollback, stale-staging cleanup, retention, and exact `N=0` behavior.
 
 **Acceptance Criteria:**
+- [ ] The first test proves committed-WAL logical parity under intended locks;
+  failure stops the group before manifest code and permits no copy fallback.
 - [ ] Manifest format/operation versions, per-destination pre/post digests,
   default/override root, hashes, and exact durability order match the design.
+- [ ] Reversed-argument crash tests resolve the same pair ID/root and newest
+  unresolved generation under both locks; directional reversal does not.
 - [ ] Both-post, mixed, both-pre, and unexpected next-invocation/immediate
   classifications persist safely and never overwrite unrelated state.
 - [ ] Explicit rollback snapshots arbitrary current state into a new complete
@@ -300,8 +331,8 @@ truthful across crashes.
   within the busy bound.
 - [ ] Injected crashes at every publication, apply, recovery, rollback, and
   pruning cut-point preserve truthful discoverable state.
-- [ ] Default three, arbitrary `N`, and process-temporary `N=0` waiver are
-  covered exactly.
+- [ ] Default three, arbitrary `N`, and private `0700` OS-temp `N=0`
+  ownership/non-publication/cleanup-failure/later-impossibility are exact.
 
 **Validation:**
 
@@ -363,9 +394,10 @@ bun run check
   history, explicit-column SQL, normalization guidance, and no schema mutation.
 - [ ] Maximum multiset counts and valid smaller-timestamp backfill convergence
   are deterministic and idempotent.
+- [ ] Exact legacy tuple mapping and marker mapped-count invariant pass.
 - [ ] Current and older writers, WAL content, partial commits, restore, crash
-  cut-points, pair rollback, and every retention mode preserve integrity and
-  truthful status.
+  cut-points including reversed arguments, pair rollback, and every retention
+  mode preserve integrity and truthful status.
 - [ ] Prior/current Genie CLI, database, and MCP behavior remains compatible.
 - [ ] Full real repository gates pass at the pinned-base descendant.
 - [ ] No LibreSBX integration artifact appears in the implementation diff.
@@ -382,6 +414,9 @@ bun run check
 | Schema normalization accepts extra user objects. | High | Enforce an exact closed inventory before planning/locks and reject all triggers, views, virtual tables, and unexpected user objects. |
 | Conservative conflicts are frequent. | Medium | Document manual resolution; add ancestry only after measured need and a separate schema decision. |
 | Independent forks append byte-identical events. | Medium | Use maximum counts and document unavoidable undercount; distinguishing them requires out-of-scope ancestry/manual input. |
+| Reversed arguments select a different pair root. | High | Sort canonical paths, derive one stable domain-separated pair ID, and recover/refuse under both locks before mutation. |
+| Serialize/deserialize omits committed WAL content. | High | Make parity the first Group 3 feasibility gate and return to design without file-copy fallback. |
+| `N=0` temporary state appears durable or leaks. | Medium | Use private `0700` OS-temp `mkdtemp`, never publish it, clean after every recovery exit, and report cleanup failure. |
 
 ---
 
