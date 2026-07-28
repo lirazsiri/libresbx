@@ -758,6 +758,18 @@ the current API key or OAuth access token mapping with `msb create --secret`
 for a new sandbox and with `msb modify --secret` for a reused sandbox before
 starting or executing Codex. There is no background refresh monitor.
 
+Claude OAuth follows the same invocation-preflight pattern. LibreSBX rereads
+host `~/.claude/.credentials.json`, and when the access token is within its
+refresh window, it invokes the host `claude` CLI itself (`--safe-mode`,
+non-interactive, no session persistence) so Claude's own client performs the
+rotation and rewrites its credentials file, exactly as it already does the
+first time a real request rejects an expired token. LibreSBX never implements
+or calls Anthropic's OAuth token endpoint directly. Unlike Codex, Claude has no
+metadata-only forced-rotation call, so this only succeeds once the access
+token is actually invalid; a token that is merely inside the refresh window
+but still server-valid is retried on the next invocation instead. There is no
+background refresh monitor.
+
 Built-in Codex requires Microsandbox 0.6.6 or newer for its credential boundary.
 The real `msb --version` command must write one canonical stable release line,
 such as `msb 0.6.7`, followed by one newline to stdout and nothing to stderr.

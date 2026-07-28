@@ -78,11 +78,14 @@ with no unresolved product choice that requires a separate brainstorm.
   allow/disallow boundary proof, conditional live client QA, and user
   documentation.
 
-### OUT
+### OUT (superseded 2026-07-28 for automatic refresh; see Decisions)
 
-- Refreshing, rotating, logging into, logging out of, or otherwise mutating a
-  real Claude credential without a later explicit user authorization.
+- ~~Refreshing, rotating, logging into, logging out of, or otherwise mutating a
+  real Claude credential without a later explicit user authorization.~~
+  Superseded: the user explicitly authorized automatic refresh on 2026-07-28.
 - Implementing Claude's OAuth protocol or calling its token endpoint directly.
+  Still OUT — automatic refresh (below) delegates to the real host `claude`
+  CLI instead.
 - A custom proxy, credential daemon, token store, provider-general broker, or
   guest-owned refresh mechanism.
 - Header/path restrictions or complete non-exportability from an active guest
@@ -105,7 +108,8 @@ with no unresolved product choice that requires a separate brainstorm.
 |---|----------|-----------|
 | 1 | Use Claude Code's supported `CLAUDE_CODE_OAUTH_TOKEN` environment variable with an MSB placeholder. | It avoids fabricating or projecting `.credentials.json`; the guest needs only an external access token and has no refresh token to use. |
 | 2 | Bind OAuth to `api.anthropic.com` and keep `--on-secret-violation block-and-terminate`. | Installed Claude Code identifies this as its first-party API authority, and MSB can substitute only after verified TLS to that host. |
-| 3 | Fail closed when host access-token expiry is absent, malformed, expired, or within a five-minute window. | The user has not authorized a real Claude refresh, and an expired token cannot prove positive guest access safely. |
+| 3 | Fail closed when host access-token expiry is absent, malformed, expired, or within a five-minute window, *unless* an automatic refresh (Decision 8) recovers it first. | Superseded 2026-07-28: the user explicitly authorized automatic refresh, redefining this wish's original OUT-of-scope boundary. An expired token cannot prove positive guest access safely; automatic refresh restores freshness before this check is reached. |
+| 8 | On near-expiry, invoke the real host `claude` CLI (`--safe-mode --no-session-persistence -p "..." --model haiku`, isolated scratch cwd) instead of implementing Anthropic's OAuth refresh endpoint directly, mirroring Codex's delegation to `codex app-server`. | Codex exposes a metadata-only forced-rotate RPC (`account/read {"refreshToken": true}`); Claude Code has no equivalent primitive. Manual research (real installed Claude CLI, isolated scratch `HOME`, real credentials never touched) confirmed `claude auth status`/`claude doctor` never refresh, but a real `-p` invocation does transparently rotate an actually-invalid token via the stored `refreshToken` and persists it to `.credentials.json` — the same mechanism Claude Code already uses reactively after any real 401. `--safe-mode` was chosen over `--bare` because `--bare` forces API-key-only auth and never touches the OAuth credential at all. This can only recover a token that has truly expired, not one merely inside the lead window but still server-valid; that known asymmetry with Codex is accepted, not treated as a defect. |
 | 4 | Use the exact trusted host profile tuple `(oauthAccount.accountUuid, oauthAccount.organizationUuid)` for Claude OAuth reuse identity. | Installed Claude populates these fields from login/refresh `tokenAccount`; the persisted OAuth shape does not retain `tokenAccount` and its access token is opaque. Under the project threat model host auth/profile state is trusted but may be invalid, so an absent or changed tuple is an ordinary fail-closed operational error rather than a new adversarial boundary. |
 | 5 | Label Claude OAuth sandboxes with `sbx.claude-boundary-schema=1`, `sbx.claude-auth-mode=oauth`, and `sbx.claude-account-id=<fingerprint>`. | Exact provider-specific labels prevent legacy, direct-mode, or another-account reuse without altering Codex or Claude API-key labels. |
 | 6 | Define `<fingerprint>` as lowercase hex SHA-256 over a domain-separated, length-framed profile tuple. | Hash `b"libresbx-claude-account-label-v1"` followed, in tuple order, by each UTF-8 value prefixed with its unsigned 8-byte big-endian byte length. This is deterministic and avoids putting raw account identifiers in runtime labels. |
@@ -147,10 +151,12 @@ document that still presents it as pending is non-authoritative.
 - [ ] Exact MSB 0.6.6 is required for isolated built-in Claude credentials, and
   legacy, wrong-mode, or wrong-account sandboxes are rejected before modify,
   start, or exec.
-- [ ] Empty access tokens and absent, malformed, expired, or near-expiry
-  `expiresAt` metadata fail before sandbox creation/reuse without invoking
-  refresh or echoing credential values; non-empty opaque access tokens are
-  accepted.
+- [ ] Empty access tokens and absent or malformed `expiresAt` metadata fail
+  before sandbox creation/reuse without echoing credential values; non-empty
+  opaque access tokens are accepted. Near-expiry credentials (Decision 8,
+  2026-07-28) trigger one locked, delegated real-`claude` CLI refresh attempt
+  before failing; a refresh that still leaves the token near-expiry or
+  expired fails exactly as before, without leaking token/refresh values.
 - [ ] Trusted credential expiry and the exact profile account tuple are reread
   and validated immediately before both `msb create` and
   `msb modify --secret`; account mismatch rejects before modify, start, or
@@ -351,6 +357,35 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   Codex boundary when enforcing the Claude boundary; use a provider-neutral or
   provider-specific diagnostic in a later touched path.
 
+### Automatic refresh addendum — 2026-07-28
+
+- **Authorization:** the user explicitly redefined this wish's original
+  OUT-of-scope refresh boundary mid-conversation ("I am redefining those
+  boundaries... we should auto refresh Claude OAuth credentials if we can do
+  that cleanly"), on the condition that libresbx never implements Anthropic's
+  OAuth protocol itself (Decisions 3 and 8 above).
+- **Evidence:** manual research against the real installed `claude` CLI
+  (2.1.220), always in an isolated scratch `HOME` with the real
+  `~/.claude/.credentials.json` never mutated, established that `claude auth
+  status`/`claude doctor` never refresh, but `claude -p "..."` transparently
+  rotates an actually-invalid access token via its stored `refreshToken` and
+  persists the result to disk — confirmed via corrupted-token round-trips.
+- **Implementation:** `load_claude_oauth_credentials` no longer enforces
+  freshness; `ClaudeOAuthPreflight` gained the same double-checked-lock,
+  refresh-then-reread control flow as `CodexOAuthPreflight`, delegating to
+  `_refresh_with_claude_cli` (`claude --safe-mode --no-session-persistence -p
+  "..." --model haiku` in an isolated scratch cwd) instead of calling
+  Anthropic's OAuth endpoint directly.
+- **Validation:** `tests/unit/test_claude_credentials.py` rewritten to cover
+  refresh-then-reread, lock concurrency, account-mismatch pre/post-refresh,
+  timeout/non-zero-exit, and still-stale-after-refresh fail-closed cases,
+  mirroring `tests/unit/test_codex_credentials.py`. New opt-in
+  `tests/test_real_claude_credentials.py` (gated by
+  `LIBRESBX_REAL_HOST_AGENTS=1`) proves the real CLI repairs a corrupted
+  access token end-to-end with zero side effects (a canary `SessionStart`
+  hook never fires under `--safe-mode`) and leaves the real host credentials
+  file untouched; it was run and passed against this developer's real login.
+
 ---
 
 ## Files to Create/Modify
@@ -367,6 +402,7 @@ tests/unit/test_microsandbox_backend.py
 tests/test_cli.py
 tests/test_dry_run.py
 tests/test_real_microsandbox_claude_auth.py
+tests/test_real_claude_credentials.py
 tests/test_docs.py
 README.md
 sbx.1

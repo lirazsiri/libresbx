@@ -1045,6 +1045,19 @@ direct substitution onto attacker destinations, but provides destination
 isolation, not complete credential non-exportability: an allowed OpenAI
 authority may reflect the token. Header and path enforcement is deferred.
 .PP
+Before each new Claude invocation, LibreSBX likewise rereads host
+.I ~/.claude/.credentials.json
+and, when the access token is within its refresh window, runs the host
+.B claude
+CLI itself
+.RB ( \-\-safe\-mode ,
+non-interactive) so Claude's own client performs the rotation and rewrites
+its credentials file. LibreSBX never implements or calls Anthropic's OAuth
+token endpoint directly. Unlike Codex, Claude has no metadata-only
+forced-rotation call, so this only succeeds once the access token is actually
+invalid; a token merely inside the refresh window but still server-valid is
+retried on the next invocation instead.
+.PP
 The invocation-only
 .B \--disable\-credential\-isolation
 option is an explicit temporary fallback that restores the former live
