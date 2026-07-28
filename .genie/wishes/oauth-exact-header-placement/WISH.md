@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | IN_PROGRESS |
+| **Status** | SHIPPED |
 | **Slug** | `oauth-exact-header-placement` |
 | **Date** | 2026-07-28 |
 | **Author** | Codex + user |
@@ -84,7 +84,7 @@ under the older destination-only OAuth policy.
   existing refresh and recovery behavior remains unchanged.
 - [x] API-key plans retain ordinary destination-bound `--secret` behavior and
   their existing runtime compatibility.
-- [ ] Focused synthetic/configuration tests, the normal test suite,
+- [x] Focused synthetic/configuration tests, the normal test suite,
   documentation checks, and `git diff --check` pass without reading or using a
   live credential and without hostile probes.
 
@@ -231,6 +231,33 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   but the literal complete-suite command remains non-green because of that
   unrelated baseline failure. The task and wish therefore remain
   `in_progress`; local `main` has not been fast-forwarded.
+
+### Integration and final QA — 2026-07-28
+
+- **Authorized integration:** after a final rebase onto current local `main`,
+  the OAuth topic passed its focused gate (`703 passed in 13.99s`) and
+  fast-forwarded `main` to
+  `8b199bff141ca0bc576754da986b34ae0024a841`.
+- **Archived feature branch:** local
+  `refs/heads/feat/oauth-exact-header-placement` moved atomically to
+  `refs/archived/feat/oauth-exact-header-placement` at the exact integrated
+  tip `8b199bff141ca0bc576754da986b34ae0024a841`.
+- **Baseline repair:** the user separately authorized fixing the stale
+  packaging expectation. Commit
+  `2c83b9783d36932181e50894d97c6fbb6e014f42`
+  (`Fix stale packaging help expectation`) removed only the obsolete
+  `Other actions` assertion. Independent review returned SHIP with no
+  findings; the targeted installed-wheel smoke passed.
+- **Final validation:** on the integrated OAuth plus baseline-fix tree,
+  `PYTHONPATH="$PWD/src" pytest -q` passed `1399 passed, 16 skipped in
+  71.71s`; `git diff --check` passed. No live credential, provider request,
+  login, refresh, or deliberate bypass probe ran.
+- **Archived fix branch:** local
+  `refs/heads/fix/packaging-help-baseline` moved atomically to
+  `refs/archived/fix/packaging-help-baseline` at
+  `2c83b9783d36932181e50894d97c6fbb6e014f42`.
+- **Lifecycle:** task `t_ms4do20vc65ca76d` is `done`; all success and QA
+  criteria are satisfied. The wish is SHIPPED.
 
 ---
 
