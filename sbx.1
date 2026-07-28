@@ -495,8 +495,17 @@ isolated copy. Guest changes directly affect the host. This affects sandbox
 identity.
 .TP
 .B \--disable\-credential\-isolation
-For built-in OAuth Codex or built-in Claude subscription OAuth, live-mount the
-provider's host credential file read-write at its normal guest destination.
+For a Codex or Claude agent invocation, live-mount the provider's host
+credential file read-write at its fixed guest destination. The built-in agent
+images use
+.I /home/agent/.codex/auth.json
+for Codex and
+.I /home/agent/.claude/.credentials.json
+for Claude. Other custom FROM images use
+.I /root/.codex/auth.json
+and
+.IR /root/.claude/.credentials.json ,
+respectively.
 This bypasses brokered secret mapping, credential-boundary labels, version
 preflight, and credential reconciliation for this invocation. Claude also
 omits the account-metadata snapshot. The untrusted guest can read and modify
@@ -508,8 +517,9 @@ identity distinct from brokered authentication. It cannot be combined with
 .B OPENAI_API_KEY
 for Codex or
 .B ANTHROPIC_API_KEY
-for Claude. The Claude fallback does not support custom templates or arbitrary
-commands.
+for Claude. Support is keyed to selecting the Codex or Claude agent template,
+not to built-in template provenance. Standalone custom FROM templates with
+those names are supported.
 .TP
 .BR \-v ", " \--verbose
 Show
@@ -1071,13 +1081,13 @@ retried on the next invocation instead.
 .PP
 The invocation-only
 .B \--disable\-credential\-isolation
-option is an explicit temporary fallback for built-in Codex OAuth and built-in
-Claude subscription OAuth. It restores a live read-write host credential
-projection, bypasses the brokered credential boundary, warns before launch,
-and cannot reuse the provider's brokered sandbox. The untrusted guest can read
-and modify the real host credential, and those changes affect the host. Claude
-also grants refresh authority for the sandbox mount lifetime, including to
-surviving guest processes, until the sandbox is stopped or removed.
+option is an explicit temporary fallback for a Codex or Claude agent
+invocation. It restores a live read-write host credential projection, bypasses
+the brokered credential boundary, warns before launch, and cannot reuse the
+provider's brokered sandbox. The untrusted guest can read and modify the real
+host credential, and those changes affect the host. Claude also grants refresh
+authority for the sandbox mount lifetime, including to surviving guest
+processes, until the sandbox is stopped or removed.
 .SH EXAMPLES
 .nf
 # Built-in template shortcuts

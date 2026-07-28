@@ -631,6 +631,73 @@ def test_claude_direct_auth_opt_out_restores_only_live_host_projection(tmp_path)
 
 
 @pytest.mark.parametrize(
+    ("agent", "relative_auth", "guest_auth"),
+    (
+        ("codex", ".codex/auth.json", "/root/.codex/auth.json"),
+        (
+            "claude",
+            ".claude/.credentials.json",
+            "/root/.claude/.credentials.json",
+        ),
+    ),
+)
+def test_direct_auth_opt_out_supports_standalone_agent_template(
+    tmp_path, agent, relative_auth, guest_auth
+):
+    host_home = tmp_path / "host-home"
+    auth = host_home / relative_auth
+    auth.parent.mkdir(parents=True)
+    auth.write_text("standalone-template-credential")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    template = builtin_template(agent)
+    assert template is not None
+    template = replace(
+        template,
+        path=f"/host/custom/{agent}",
+        image=f"custom/{agent}:latest",
+        builtin_agent=None,
+        agent_fallback_run=None,
+    )
+
+    direct = MicrosandboxPlan.build(
+        str(workspace),
+        (agent,),
+        agent=agent,
+        template=template,
+        host_environment={"HOME": str(host_home)},
+        disable_credential_isolation=True,
+    )
+
+    assert f"{auth}:{guest_auth}" in _argument_values(
+        direct.create_argv("/usr/bin/msb"), "--mount-file"
+    )
+
+
+@pytest.mark.parametrize(
+    ("agent", "template_agent"),
+    (("codex", "claude"), ("claude", "codex")),
+)
+def test_direct_auth_opt_out_rejects_mismatched_builtin_agent(
+    tmp_path, agent, template_agent
+):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    template = builtin_template(template_agent)
+    assert template is not None
+
+    with pytest.raises(ValueError, match="provenance does not match agent"):
+        MicrosandboxPlan.build(
+            str(workspace),
+            (agent,),
+            agent=agent,
+            template=template,
+            host_environment={"HOME": str(tmp_path / "host-home")},
+            disable_credential_isolation=True,
+        )
+
+
+@pytest.mark.parametrize(
     ("agent", "environment", "error"),
     (
         (
@@ -661,6 +728,41 @@ def test_codex_direct_auth_opt_out_rejects_inapplicable_modes(
         )
 
 
+@pytest.mark.parametrize("source", ("forwarded", "template"))
+def test_codex_direct_auth_opt_out_rejects_effective_forwarded_api_key(
+    tmp_path, source
+):
+    host_home = tmp_path / "host-home"
+    auth = host_home / ".codex" / "auth.json"
+    auth.parent.mkdir(parents=True)
+    auth.write_text("credential-secret-sentinel")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    template = builtin_template("codex")
+    assert template is not None
+    environment = (("OPENAI_API_KEY", "forwarded-api-key-sentinel"),)
+    if source == "template":
+        template = replace(template, environment=environment)
+        environment = template.environment
+
+    with pytest.raises(
+        ValueError,
+        match="cannot be used when OPENAI_API_KEY is set",
+    ) as caught:
+        MicrosandboxPlan.build(
+            str(workspace),
+            ("codex",),
+            agent="codex",
+            template=template,
+            environment=environment,
+            host_environment={"HOME": str(host_home)},
+            disable_credential_isolation=True,
+        )
+
+    assert "forwarded-api-key-sentinel" not in str(caught.value)
+    assert "credential-secret-sentinel" not in str(caught.value)
+
+
 @pytest.mark.parametrize(
     ("command", "template_factory", "environment", "error"),
     (
@@ -669,21 +771,6 @@ def test_codex_direct_auth_opt_out_rejects_inapplicable_modes(
             lambda: builtin_template("claude"),
             {"ANTHROPIC_API_KEY": "synthetic-api-key"},
             "cannot be used when ANTHROPIC_API_KEY is set",
-        ),
-        (
-            ("true",),
-            lambda: builtin_template("claude"),
-            {},
-            "requires the built-in Claude subscription invocation",
-        ),
-        (
-            ("claude",),
-            lambda: replace(
-                builtin_template("claude"),
-                path="/host/custom/claude",
-            ),
-            {},
-            "requires the built-in Claude subscription invocation",
         ),
     ),
 )

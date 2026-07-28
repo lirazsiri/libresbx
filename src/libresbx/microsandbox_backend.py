@@ -574,28 +574,18 @@ class MicrosandboxPlan:
         claude_profile_path: str | None = None
         api_key = host_values.get("OPENAI_API_KEY")
         anthropic_key = host_values.get("ANTHROPIC_API_KEY")
+        forwarded_openai_key = dict(forwarded).get("OPENAI_API_KEY")
         forwarded_anthropic_key = dict(forwarded).get("ANTHROPIC_API_KEY")
         if disable_credential_isolation:
             if agent == "claude":
-                if (
-                    builtin_agent != "claude"
-                    or template is None
-                    or template.path is not None
-                    or not command
-                    or command[0] != "claude"
-                ):
-                    raise ValueError(
-                        "--disable-credential-isolation for Claude requires "
-                        "the built-in Claude subscription invocation"
-                    )
                 if anthropic_key or forwarded_anthropic_key:
                     raise ValueError(
                         "--disable-credential-isolation cannot be used when "
                         "ANTHROPIC_API_KEY is set"
                     )
                 relative_auth = _AGENT_AUTH_RELATIVE["claude"]
-            elif agent == "codex" and builtin_agent == "codex":
-                if api_key:
+            elif agent == "codex":
+                if api_key or forwarded_openai_key:
                     raise ValueError(
                         "--disable-credential-isolation cannot be used when "
                         "OPENAI_API_KEY is set"
@@ -603,7 +593,8 @@ class MicrosandboxPlan:
                 relative_auth = _AGENT_AUTH_RELATIVE["codex"]
             else:
                 raise ValueError(
-                    "--disable-credential-isolation requires built-in Codex"
+                    "--disable-credential-isolation requires a Codex or "
+                    "Claude agent invocation"
                 )
             home = host_values.get("HOME")
             if not home:

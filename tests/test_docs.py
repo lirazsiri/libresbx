@@ -649,7 +649,8 @@ def test_codex_run_help_and_manual_cover_preflight_rotation_and_retry():
         "new LibreSBX Codex invocation and retry",
         "--disable-credential-isolation live-mounts the host credential file "
         "read-write",
-        "built-in Codex OAuth or built-in Claude subscription OAuth",
+        "Codex or Claude agent invocations, including standalone custom FROM "
+        "templates",
         "untrusted guest can modify and refresh the host credential",
     ):
         assert phrase in run_help, phrase
@@ -691,7 +692,10 @@ def test_public_docs_cover_isolated_and_live_mount_claude_credentials():
         "surviving guest processes retain that authority for the sandbox mount "
         "lifetime until the sandbox is stopped or removed",
         "`OPENAI_API_KEY` does not gate Claude",
-        "not custom templates or arbitrary commands",
+        "Standalone custom `FROM` templates with either of those names are "
+        "supported",
+        "Other custom `FROM` images use the fixed destinations "
+        "`/root/.codex/auth.json` and `/root/.claude/.credentials.json`",
     ):
         assert phrase in readme, phrase
 
@@ -704,7 +708,9 @@ def test_public_docs_cover_isolated_and_live_mount_claude_credentials():
         "surviving guest processes retain that authority for the sandbox mount "
         "lifetime until the sandbox is stopped or removed",
         "ANTHROPIC_API_KEY",
-        "custom templates or arbitrary commands",
+        "Standalone custom FROM templates with those names are supported",
+        "/root/.codex/auth.json",
+        "/root/.claude/.credentials.json",
     ):
         assert phrase in manual, phrase
 
@@ -715,7 +721,8 @@ def test_public_docs_cover_isolated_and_live_mount_claude_credentials():
         "mapping",
         "--disable-credential-isolation live-mounts the host credential file "
         "read-write",
-        "built-in Claude subscription OAuth",
+        "Codex or Claude agent invocations, including standalone custom FROM "
+        "templates",
     ):
         assert phrase in run_help, phrase
 

@@ -394,7 +394,7 @@ class TestClaudeCredentialIsolationFallbackDryRun:
         assert "sandbox mount lifetime" in result.stderr
         assert "until the sandbox is stopped or removed" in result.stderr
 
-    def test_rejects_api_key_custom_command_and_missing_credentials_redacted(
+    def test_supports_agent_templates_and_preserves_direct_auth_validation(
         self, sandbox_bin, tmp_path
     ):
         project, home, credentials = self._host(tmp_path)
@@ -433,6 +433,17 @@ class TestClaudeCredentialIsolationFallbackDryRun:
                 "OPENAI_API_KEY": "",
             },
         )
+        custom_template.write_text("FROM custom/claude:latest\n")
+        standalone_template_result = run_sandbox(
+            [flag, "--dry-run", "claude"],
+            cwd=project,
+            env={
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(xdg),
+                "ANTHROPIC_API_KEY": "",
+                "OPENAI_API_KEY": "",
+            },
+        )
         credentials.unlink()
         missing_credentials = run_sandbox(
             [flag, "--dry-run", "claude"],
@@ -447,17 +458,28 @@ class TestClaudeCredentialIsolationFallbackDryRun:
         assert api_key.returncode == 1
         assert "cannot be used when ANTHROPIC_API_KEY is set" in api_key.stderr
         assert api_key_value not in api_key.stderr
-        assert custom_command.returncode == 1
-        assert "requires the built-in Claude subscription invocation" in (
-            custom_command.stderr
+        assert custom_command.returncode == 0, custom_command.stderr
+        assert (
+            f"--mount-file {credentials}:"
+            "/home/agent/.claude/.credentials.json"
+        ) in custom_command.stdout
+        assert custom_template_result.returncode == 0, custom_template_result.stderr
+        assert (
+            f"--mount-file {credentials}:"
+            "/home/agent/.claude/.credentials.json"
+        ) in custom_template_result.stdout
+        assert standalone_template_result.returncode == 0, (
+            standalone_template_result.stderr
         )
-        assert "unparsed-refresh-credential-sentinel" not in custom_command.stderr
-        assert custom_template_result.returncode == 1
-        assert "requires the built-in Claude subscription invocation" in (
-            custom_template_result.stderr
+        assert f"# resolved-file {custom_template}" in (
+            standalone_template_result.stdout
         )
+        assert (
+            f"--mount-file {credentials}:"
+            "/root/.claude/.credentials.json"
+        ) in standalone_template_result.stdout
         assert "unparsed-refresh-credential-sentinel" not in (
-            custom_template_result.stderr
+            standalone_template_result.stdout
         )
         assert missing_credentials.returncode == 1
         assert "requires host ~/.claude/.credentials.json" in (
@@ -616,6 +638,32 @@ class TestCodexCredentialBoundaryDryRun:
         )
         assert "changes affect the host" in result.stderr
 
+    def test_direct_auth_opt_out_supports_standalone_from_template(
+        self, sandbox_bin, tmp_path
+    ):
+        project, home, auth = self._host(tmp_path)
+        xdg = tmp_path / "xdg"
+        template = xdg / "libresbx" / "templates" / "codex"
+        template.parent.mkdir(parents=True)
+        template.write_text("FROM custom/codex:latest\n")
+
+        result = run_sandbox(
+            ["--disable-credential-isolation", "--dry-run", "codex"],
+            cwd=project,
+            env={
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(xdg),
+                "OPENAI_API_KEY": "",
+            },
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert f"# resolved-file {template}" in result.stdout
+        assert (
+            f"--mount-file {auth}:/root/.codex/auth.json"
+            in result.stdout
+        )
+
     def test_direct_auth_opt_out_rejects_non_oauth_invocations(
         self, sandbox_bin, tmp_path
     ):
@@ -643,12 +691,42 @@ class TestCodexCredentialBoundaryDryRun:
         )
 
         assert non_codex.returncode == 1
-        assert "requires built-in Codex" in non_codex.stderr
+        assert "requires a Codex or Claude agent invocation" in non_codex.stderr
         assert api_key.returncode == 1
         assert "cannot be used when OPENAI_API_KEY is set" in api_key.stderr
         assert "synthetic-api-key-sentinel" not in api_key.stderr
         assert missing_auth.returncode == 1
         assert "requires host ~/.codex/auth.json" in missing_auth.stderr
+
+    @pytest.mark.parametrize("source", ("config", "cli"))
+    def test_direct_auth_opt_out_rejects_effective_forwarded_api_key_redacted(
+        self, sandbox_bin, tmp_path, source
+    ):
+        project, home, _auth = self._host(tmp_path)
+        xdg = tmp_path / "xdg"
+        api_key_value = f"{source}-openai-key-secret-sentinel"
+        arguments = ["--disable-credential-isolation", "--dry-run", "codex"]
+        if source == "config":
+            config = xdg / "libresbx" / "config"
+            config.parent.mkdir(parents=True)
+            config.write_text(f"env OPENAI_API_KEY={api_key_value}\n")
+        else:
+            arguments[0:0] = ["--env", f"OPENAI_API_KEY={api_key_value}"]
+
+        result = run_sandbox(
+            arguments,
+            cwd=project,
+            env={
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(xdg),
+                "OPENAI_API_KEY": "",
+            },
+        )
+
+        assert result.returncode == 1
+        assert "cannot be used when OPENAI_API_KEY is set" in result.stderr
+        assert api_key_value not in result.stdout
+        assert api_key_value not in result.stderr
 
     def test_newline_bearing_runtime_paths_cannot_forge_dry_run_lines(
         self, sandbox_bin, tmp_path

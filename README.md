@@ -123,7 +123,7 @@ Options for one run:
 | `--force` | With `--name`, use the sandbox's stored workspace mode |
 | `--new` | Create a distinct fresh sandbox |
 | `--disable-git-isolation` | Live-mount the host Git worktree instead of creating an isolated copy |
-| `--disable-credential-isolation` | Live-mount built-in Codex or Claude host credentials |
+| `--disable-credential-isolation` | Live-mount Codex or Claude host credentials |
 | `-d`, `--dry-run` | Preview without acquiring resources |
 | `-v`, `--verbose` | Show template preparation commands |
 
@@ -719,17 +719,19 @@ refreshing or logging in, and maps `CLAUDE_CODE_OAUTH_TOKEN` only for
 `api.anthropic.com`. The host credential remains canonical. Reused sandboxes
 receive a reconciled current mapping for future connections.
 
-As a temporary, explicit fallback for built-in Codex OAuth or built-in Claude
-subscription OAuth, `--disable-credential-isolation` instead live-mounts the
-provider's host credential file read-write at its normal guest destination.
-For Codex this maps `~/.codex/auth.json` to
-`/home/agent/.codex/auth.json`; for Claude it maps
+As a temporary, explicit fallback for a Codex or Claude agent invocation,
+`--disable-credential-isolation` instead live-mounts the provider's host
+credential file read-write at its fixed guest destination.
+For the built-in agent images, Codex maps `~/.codex/auth.json` to
+`/home/agent/.codex/auth.json` and Claude maps
 `~/.claude/.credentials.json` to
-`/home/agent/.claude/.credentials.json`. The fallback bypasses the provider's
-brokered secret mapping, boundary labels, version preflight, and credential
-reconciliation. The Claude fallback also omits the account-metadata snapshot.
-The untrusted guest can read and modify the real host credential, and guest
-changes affect the host immediately. With Claude, the guest receives
+`/home/agent/.claude/.credentials.json`. Other custom `FROM` images use the
+fixed destinations `/root/.codex/auth.json` and
+`/root/.claude/.credentials.json`, respectively. The fallback bypasses the
+provider's brokered secret mapping, boundary labels, version preflight, and
+credential reconciliation. The Claude fallback also omits the account-metadata
+snapshot. The untrusted guest can read and modify the real host credential,
+and guest changes affect the host immediately. With Claude, the guest receives
 read/write/refresh authority, and surviving guest processes retain that
 authority for the sandbox mount lifetime until the sandbox is stopped or
 removed.
@@ -737,10 +739,10 @@ removed.
 The option is invocation-only and cannot be saved. Each provider requires its
 existing host credential file. It cannot be combined with `OPENAI_API_KEY` for
 Codex or `ANTHROPIC_API_KEY` for Claude; `OPENAI_API_KEY` does not gate Claude.
-The Claude fallback accepts only the built-in Claude subscription invocation,
-not custom templates or arbitrary commands. Direct-projection and brokered
-launches use different sandbox identities and therefore do not reuse each
-other.
+Support is keyed to selecting the `codex` or `claude` agent template, not to
+built-in template provenance. Standalone custom `FROM` templates with either
+of those names are supported. Direct-projection and brokered launches use
+different sandbox identities and therefore do not reuse each other.
 
 Only when creating a fresh sandbox through the built-in `sbx claude` shortcut
 with subscription authentication, LibreSBX separately reads the trusted host

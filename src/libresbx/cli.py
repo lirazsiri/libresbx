@@ -121,7 +121,7 @@ Invocation-only options:
   --force                           With --name, use its stored workspace mode
   --new                             Always create a distinct fresh sandbox
   --disable-git-isolation           Live-mount the host Git worktree instead of isolating it
-  --disable-credential-isolation    Live-mount built-in Codex/Claude credentials
+  --disable-credential-isolation    Live-mount Codex/Claude credentials
   -v, --verbose                     Show template preparation progress
   -d, --dry-run                     Preview without acquiring resources
   -h, --help                        Show this help

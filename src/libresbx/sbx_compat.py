@@ -161,7 +161,8 @@ Claude credentials:
 
 Explicit unsafe fallback:
   --disable-credential-isolation live-mounts the host credential file
-  read-write for built-in Codex OAuth or built-in Claude subscription OAuth.
+  read-write for Codex or Claude agent invocations, including standalone custom
+  FROM templates.
   The untrusted guest can modify and refresh the host credential.
 
 Options that can be saved (put these before 'run'):
@@ -182,7 +183,7 @@ Options for one run (put these before 'run'):
   --new                      Always create a distinct fresh sandbox
   --disable-git-isolation    Live-mount the host Git worktree
   --disable-credential-isolation
-                             Live-mount built-in Codex/Claude credentials
+                             Live-mount Codex/Claude credentials
   -v, --verbose              Show template preparation progress
   -d, --dry-run              Preview without acquiring resources
 
