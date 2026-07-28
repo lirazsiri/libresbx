@@ -3437,6 +3437,7 @@ class MicrosandboxSession:
             credentials_path,
             profile_path,
             selected_account_identity=boundary[2],
+            environment=self._environment,
             dependencies=self._claude_dependencies,
         )
 

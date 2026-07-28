@@ -5580,6 +5580,56 @@ def test_claude_oauth_reuse_reconciles_before_start_or_exec(tmp_path, status):
     assert "synthetic-claude-refresh" not in repr(runner.calls)
 
 
+def test_claude_oauth_create_refreshes_near_expiry_token_via_host_cli(tmp_path):
+    home = tmp_path / "home"
+    _write_claude_oauth(
+        home,
+        access_token="near-expiry-claude-access",
+        expires_at=1_700_000_100_000,
+    )
+    template = builtin_template("claude")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        command=("claude",),
+        agent="claude",
+        template=replace(template, runs=()),
+        host_environment={"HOME": str(home), "PATH": "/bin"},
+    )
+    runner = CredentialBoundaryRunner(plan)
+    refresh_calls = []
+
+    def run(argv, environment, cwd):
+        refresh_calls.append((argv, environment, cwd))
+        _write_claude_oauth(
+            home,
+            access_token="rotated-claude-access",
+            expires_at=9_999_999_999_999,
+        )
+        return subprocess.CompletedProcess(argv, 0)
+
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"HOME": str(home), "PATH": "/bin"},
+        dependencies=MicrosandboxDependencies(
+            run=runner,
+            claude_credentials=ClaudeCredentialDependencies(
+                run=run,
+                wall_clock=lambda: 1_700_000_000,
+            ),
+        ),
+    )
+
+    assert session.execute().exit_code == 0
+
+    assert len(refresh_calls) == 1
+    create = next(call for call in runner.calls if call[0][1] == "create")
+    assert create[1]["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == "rotated-claude-access"
+    assert "near-expiry-claude-access" not in repr(runner.calls)
+    assert "synthetic-claude-refresh" not in repr(runner.calls)
+
+
 @pytest.mark.parametrize(
     "failure",
     ("near-expiry", "account-change"),
@@ -5610,6 +5660,11 @@ def test_claude_oauth_reconcile_failure_prevents_runtime_mutation(
         dependencies=MicrosandboxDependencies(
             run=runner,
             claude_credentials=ClaudeCredentialDependencies(
+                run=lambda _argv, _environment, _cwd: pytest.fail(
+                    "account mismatch invoked claude"
+                )
+                if failure != "near-expiry"
+                else subprocess.CompletedProcess((), 0),
                 wall_clock=lambda: 1_700_000_000,
             ),
         ),
