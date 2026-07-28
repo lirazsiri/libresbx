@@ -82,14 +82,26 @@ The coordinator holds exclusive workload admission, which blocks new workload
 leases, and an exclusive workload lock across the complete Git-plus-adapter
 pipeline. Lock ordering is always admission before workload. Explicit
 `sbx sync` acquires exclusive admission, tries the exclusive workload lock
-nonblocking, and refuses if any workload lease is active. At post-run/post-exec,
-the completed command acquires exclusive admission before releasing its own
-shared workload lease; the coordinator then lets all other shared leases drain
-and acquires the exclusive workload lock before synchronization. Pre-stop and
-pre-remove reuse their existing admission and workload exclusion. Admission
-and exclusion remain held through restoration and are released in reverse
-order. A detached or background guest process outside LibreSBX's workload
-leases is the only accepted residual race.
+nonblocking, and refuses if any workload lease is active.
+
+No process blocks for exclusive admission while retaining a shared workload
+lease. At post-run/post-exec, the completed command releases its own shared
+workload lease before blocking for exclusive admission. After it acquires
+admission, the coordinator acquires the exclusive workload lock, waiting for
+any workload that entered during that gap to drain, and revalidates the durable
+target before synchronization. Two concurrent completions may therefore
+serialize two idempotent automatic synchronizations. If remove wins the gap and
+successfully performs its pre-sync and removal, the later post-workload
+revalidation treats that boundary as superseded; if the target remains, its
+post-sync proceeds.
+
+Pre-remove reuses its existing admission and workload exclusion. Pre-stop
+adopts the same ordering: acquire exclusive admission, wait for active shared
+workload leases to drain, acquire exclusive workload exclusion, then perform
+pre-stop sync and stop. Admission and exclusion remain held through the
+prepared session and restoration and are released in reverse order. A detached
+or background guest process outside LibreSBX's workload leases is the only
+accepted residual race.
 
 Both staged reads and copy-back writes resolve beneath the managed guest
 workspace and do not follow the final path component. Reads accept one bounded
@@ -114,8 +126,9 @@ host path. `GUEST_RELATIVE_FILE` is a nonempty normalized POSIX path with no
 NUL, leading slash, empty/`.`/`..` component, or workspace escape. It identifies
 one required regular file below the managed guest workspace. External v1
 staged-file adapters are eligible only for LibreSBX-managed isolated Git
-workspaces. Live Git workspaces and non-Git sandboxes retain their current
-synchronization behavior and run no external adapter in v1.
+workspaces. Explicit `sbx sync` preserves the current errors for live-Git,
+live-non-Git, and unmanaged targets. Automatic boundaries for those ineligible
+modes remain unchanged no-ops and run no external adapter in v1.
 
 Global definitions establish ordered slots. A project definition with the same
 name wholly replaces the executable and guest path in that slot. New project
@@ -192,7 +205,6 @@ operation above. Staging is always cleaned.
 - Post-run/post-exec preserves workload failure precedence; a successful
   workload surfaces sync failure. Pre-stop/pre-remove sync or restoration
   failure prevents the destructive mutation.
-- No applicable Git and no configured adapter is a successful no-op.
 
 Adapters run sequentially in configured order and stop on the first failure.
 Every target result preserves completed, failed/partial, and skipped step facts;
@@ -226,7 +238,7 @@ failure.
 | 6 | Trusted project-local adapters are allowed unless actively guest-writable. | This matches the repository threat model and keeps simple wrappers usable. |
 | 7 | Adapters own host transactions and semantics; LibreSBX owns guest staging and lifecycle facts. | Genie/SQLite policy stays outside LibreSBX. |
 | 8 | Stop on first failure and preserve truthful partial facts. | This is deterministic without a distributed transaction or rollback platform. |
-| 9 | External v1 adapters run only for managed isolated Git workspaces. | Live Git and non-Git behavior remain unchanged while v1 has one precise workspace boundary. |
+| 9 | External v1 adapters run only for managed isolated Git workspaces. | Explicit sync preserves current errors for ineligible targets, while their automatic boundaries remain unchanged no-ops. |
 
 ## Risks & Assumptions
 
@@ -254,14 +266,26 @@ failure.
   current guest-writable exposure; workspace or guest content cannot select or
   replace adapter authority.
 - [ ] External v1 adapters run only for LibreSBX-managed isolated Git
-  workspaces; live Git and non-Git synchronization behavior remains unchanged
-  and runs no external adapter.
+  workspaces; explicit sync retains current live-Git, live-non-Git, and
+  unmanaged-target errors, while automatic boundaries in those modes remain
+  unchanged no-ops and run no external adapter.
 - [ ] Explicit sync acquires exclusive admission then refuses a busy exclusive
-  workload lock; post-run/post-exec hand off from the command's shared lease
-  under exclusive admission; pre-stop/pre-remove reuse their exclusion; every
+  workload lock. Post-run/post-exec releases the completed command's shared
+  lease before blocking for admission, then drains gap entrants under admission
+  and exclusive workload exclusion; pre-remove reuses existing exclusion;
+  pre-stop adopts admission and drains workloads before sync and stop. Every
   path holds admission and exclusive workload exclusion through Git, adapters,
   and restoration, with only detached/background guest processes as a residual
   race.
+- [ ] Two overlapping workloads can complete without a shared-to-exclusive
+  lock-upgrade deadlock; their post-workload boundaries may serialize two
+  idempotent automatic synchronizations.
+- [ ] If remove wins the post-workload admission gap and successfully pre-syncs
+  and removes the target, later target revalidation marks the post-workload
+  boundary superseded; if the target remains, post-sync proceeds.
+- [ ] Pre-stop blocks new admissions, waits for every active shared workload
+  lease to drain, acquires exclusive workload exclusion, then performs pre-stop
+  sync and stop.
 - [ ] With no configured adapter, no external process or staging copy occurs;
   Git behavior changes only through the public command rename.
 - [ ] A standalone Genie-shaped fixture receives one staged guest database,

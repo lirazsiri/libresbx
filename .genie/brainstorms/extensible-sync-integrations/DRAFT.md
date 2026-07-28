@@ -20,7 +20,9 @@ without learning how LibreSBX's current or future sandbox driver works.
 Use one fixed coordinator and one internal prepared driver session. Keep Git
 built in and first. For LibreSBX-managed isolated Git workspaces only, each
 external v1 adapter declares exactly one required workspace-relative regular
-file; live Git and non-Git targets run no external adapter:
+file. Explicit sync retains current errors for live-Git, live-non-Git, and
+unmanaged targets; their automatic boundaries remain unchanged no-ops and run
+no external adapter:
 
 ```text
 sync-hook genie /absolute/host/adapter .genie/genie.db
@@ -43,10 +45,16 @@ The fixed order is durable target resolution, exclusive workload admission and
 workload exclusion, prepared-session inspection/recovery of current writable
 exposures, fresh target-root config validation, Git/adapters, then one
 restoration. Explicit sync acquires admission before trying the exclusive
-workload lock. Post-run/post-exec acquires exclusive admission before releasing
-the completed command's shared lease, drains other leases, and then takes
-exclusive workload exclusion. Pre-stop/pre-remove reuse their existing
-exclusion. Only detached/background guest processes remain an accepted race.
+workload lock. No process blocks for exclusive admission while holding a shared
+workload lease. Post-run/post-exec releases the completed command's shared
+lease, acquires exclusive admission, drains any workload that entered the gap
+under exclusive workload exclusion, and revalidates the target. Two completions
+may serialize two idempotent automatic syncs. A removal that wins the gap and
+successfully pre-syncs/removes supersedes the later boundary; if the target
+remains, post-sync proceeds. Pre-remove reuses its existing exclusion. Pre-stop
+adopts admission, drains workloads, takes exclusive workload exclusion, and
+then syncs and stops. Only detached/background guest processes remain an
+accepted race.
 
 ## Explicit Deferrals
 
