@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | IN_PROGRESS |
+| **Status** | SHIPPED |
 | **Slug** | `exact-header-secret-placement` |
 | **Date** | 2026-07-28 |
 | **Author** | Codex + user |
@@ -217,6 +217,12 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   version-specific filename.
 - **Conditional repair:** not exercised because the installed Microsandbox
   proof passed; `/home/z/src/microsandbox` was not modified.
+
+### Integration — 2026-07-28
+
+- Local `main` fast-forwarded to the reviewed, rebased topic at `5fe7cd0`.
+- Required QA and focused real-runtime validation were complete before this
+  transition; the wish is SHIPPED.
 
 ---
 
