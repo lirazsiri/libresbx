@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -90,9 +91,32 @@ def isolated_user_environment(tmp_path, monkeypatch):
     (home / ".config").mkdir()
     (claude / "projects" / encoded_default_cwd).mkdir(parents=True)
     (claude / "skills").mkdir()
-    (claude / ".credentials.json").write_text("{}\n")
+    (claude / ".credentials.json").write_text(
+        json.dumps(
+            {
+                "claudeAiOauth": {
+                    "accessToken": "fixture-claude-access-token",
+                    "expiresAt": 9_999_999_999_999,
+                    "refreshToken": "fixture-claude-refresh-token",
+                }
+            }
+        )
+        + "\n"
+    )
     (claude / "settings.json").write_text("{}\n")
     (claude / "CLAUDE.md").write_text("# fixture\n")
+    (home / ".claude.json").write_text(
+        json.dumps(
+            {
+                "hasCompletedOnboarding": True,
+                "oauthAccount": {
+                    "accountUuid": "fixture-claude-account-uuid",
+                    "organizationUuid": "fixture-claude-organization-uuid",
+                },
+            }
+        )
+        + "\n"
+    )
 
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv(

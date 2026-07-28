@@ -1278,7 +1278,7 @@ def test_cli_activates_host_paste_only_for_unoverridden_tty_agents(
         arguments = tuple(arguments)
         ordinary_calls.append((arguments, kwargs))
         if arguments == (str(executable), "--version"):
-            stdout = "microsandbox 0.5.3\n"
+            stdout = "msb 0.6.6\n"
         elif arguments[1:4] == ("list", "--format", "json"):
             stdout = "[]"
         else:

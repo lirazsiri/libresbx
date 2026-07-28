@@ -19,6 +19,7 @@ PLANNED_MODULES = {
     "host_agents",
     "host_paste",
     "codex_credentials",
+    "claude_credentials",
     "environment_templates",
     "config",
     "git_return",
@@ -36,6 +37,8 @@ LEGAL_IMPORTS = {
     "host_paste": set(),
     # Host Codex OAuth handling is isolated behind injected host seams.
     "codex_credentials": set(),
+    # Host Claude OAuth handling is isolated behind injected host seams.
+    "claude_credentials": set(),
     # Flat template resolution is an independently usable planning boundary.
     "environment_templates": {"codex_credentials", "errors"},
     "config": {"errors"},
@@ -43,6 +46,7 @@ LEGAL_IMPORTS = {
     "git_return": set(),
     # The optional microVM adapter consumes resolved templates as immutable plans.
     "microsandbox_backend": {
+        "claude_credentials",
         "codex_credentials",
         "environment_templates",
         "errors",

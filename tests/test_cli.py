@@ -1220,7 +1220,15 @@ class TestUsage:
         _microsandbox(home)
         credentials = home / ".claude" / ".credentials.json"
         credentials.parent.mkdir(parents=True, exist_ok=True)
-        credentials.write_text("{}\n")
+        credentials.write_text(
+            '{"claudeAiOauth":{"accessToken":"fixture-oauth-token",'
+            '"expiresAt":9999999999999,"refreshToken":"refresh-sentinel"}}'
+        )
+        (home / ".claude.json").write_text(
+            '{"hasCompletedOnboarding":true,'
+            '"oauthAccount":{"accountUuid":"account-secret-uuid",'
+            '"organizationUuid":"org-secret-uuid"}}'
+        )
         template = _named_template(
             tmp_path / "xdg",
             "claude",
@@ -1249,7 +1257,9 @@ class TestUsage:
 
         assert result == 0
         assert "docker/sandbox-templates:claude-code" in rendered
-        assert f"{credentials}:/home/agent/.claude/.credentials.json" in rendered
+        assert str(credentials) not in rendered
+        assert "CLAUDE_CODE_OAUTH_TOKEN@api.anthropic.com" in rendered
+        assert "fixture-oauth-token" not in rendered
         execute = rendered.split("# execute\n", 1)[1]
         assert execute.count("--dangerously-skip-permissions") == 1
         assert "claude --dangerously-skip-permissions --model opus" in execute
