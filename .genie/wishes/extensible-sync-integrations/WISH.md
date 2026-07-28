@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | DRAFT |
+| **Status** | APPROVED |
 | **Slug** | `extensible-sync-integrations` |
 | **Date** | 2026-07-28 |
 | **Author** | Codex + user |
@@ -417,6 +417,18 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   the enumerated seven-variable environment “eight-variable,” and Group 2's
   provider-boundary tests were absent from the file inventory and did not
   explicitly move Microsandbox assertions below the generic session.
+
+### Final staged plan re-review — 2026-07-28T11:50:22Z
+
+- **Target:** `a61dee49a49958fc20f0816a82f6300052c33efc`
+- **WISH SHA-256:** `c3cf28dc3783a881c30ff41d15e14ee08eaab403624e689566ce6fd6a98815e0`
+- **Governing design digest:** `49bdc310c8b498f1c520293f3aef72f7894a32ac67717ff0d86b98098f80e385`
+- **Verdict:** **SHIP**
+- **Evidence:** Formal, architecture, and adversarial reviews found no
+  severity-tagged gaps. The exact seven-variable environment, generic Git
+  session boundary, provider-specific test ownership, internal-only Group 2,
+  atomic lifecycle/public Group 3, reporting, enabled-runtime evidence, file
+  inventory, dependencies, and validation commands are complete.
 
 ### Superseded execution — 2026-07-28
 
