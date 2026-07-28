@@ -3098,6 +3098,81 @@ def test_successful_pre_stop_sync_does_not_stop_originally_stopped_target_twice(
     assert calls.count((str(binary), "stop", "box")) == 1
 
 
+def test_stop_recovers_crashed_target_via_restart(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    state, document, _prefix = _isolated_runtime(tmp_path, status="Crashed")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
+        if argv[1] == "inspect":
+            stdout = json.dumps(document)
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation_locked",
+        lambda *a, **k: _unchanged_sync(),
+    )
+
+    result = main(
+        ["stop", "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    )
+
+    assert result == 0
+    assert calls[-2:] == [
+        (str(binary), "restart", "--quiet", "box"),
+        (str(binary), "stop", "box"),
+    ]
+    assert calls.count((str(binary), "stop", "box")) == 1
+
+
+def test_rm_recovers_crashed_target_via_restart(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    state, document, _prefix = _isolated_runtime(tmp_path, status="Crashed")
+    calls = []
+    discarded = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
+        if argv[1] == "inspect":
+            stdout = json.dumps(document)
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
+    monkeypatch.setattr(
+        "libresbx.cli.guest_worktree_is_clean",
+        lambda *a, **k: True,
+    )
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation_locked",
+        lambda *a, **k: _unchanged_sync(),
+    )
+    monkeypatch.setattr(
+        "libresbx.cli.discard_generation",
+        lambda *args: discarded.append(args),
+    )
+
+    result = main(
+        ["rm", "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    )
+
+    assert result == 0
+    assert (str(binary), "restart", "--quiet", "box") in calls
+    assert (str(binary), "rm", "box") in calls
+    assert discarded
+
+
 def test_multi_target_stop_filters_only_originally_stopped_isolated_target(
     tmp_path, monkeypatch
 ):

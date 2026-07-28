@@ -2048,6 +2048,29 @@ def test_explicit_sync_stopped_runtime_is_started_and_restored_once():
     assert reported[-1][1].runtime is SyncRuntimeState.RESTORED_STOPPED
 
 
+def test_explicit_sync_crashed_runtime_is_restarted_and_restored_once():
+    events = []
+    reported = []
+    runner = LifecycleSyncRunner(status="Crashed", events=events)
+
+    outcome = execute_provider_command(
+        ("git-sync",),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        lifecycle_hooks=_sync_hooks(events, reported),
+    )
+
+    assert outcome.exit_code == 0
+    operations = [call[1] for call in runner.calls]
+    assert operations.count("restart") == 1
+    assert operations.count("stop") == 1
+    assert events.index("lock-enter") < events.index("restart")
+    assert events.index("stop") < events.index("lock-exit")
+    assert reported[-1][1].runtime is SyncRuntimeState.RESTORED_STOPPED
+
+
 def test_outbound_partial_failure_skips_inbound_and_retry_converges():
     events = []
     reported = []
@@ -7334,6 +7357,39 @@ def test_session_reconnects_owned_stopped_sandbox(tmp_path):
     assert [call[0][1] for call in runner.calls] == ["list", "inspect", "start", "exec"]
     assert progress == [
         f"Starting persistent Microsandbox '{plan.sandbox_name}'.",
+        f"Executing command in Microsandbox '{plan.sandbox_name}'.",
+    ]
+    assert session.notices[0].startswith("Reconnected to")
+
+
+def test_session_reconnects_owned_crashed_sandbox_via_restart(tmp_path):
+    plan = _plan(tmp_path)
+    inspected = {
+        "status": "Crashed",
+        "active_config": None,
+        "config": {
+            "labels": {"sbx.managed": "true", "sbx.identity": plan.identity}
+        },
+    }
+    runner = FakeRunner(
+        plan,
+        records=[{"name": plan.sandbox_name, "status": "Crashed"}],
+        inspect=inspected,
+    )
+    progress = []
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        progress=progress.append,
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    session.execute()
+
+    assert [call[0][1] for call in runner.calls] == ["list", "inspect", "restart", "exec"]
+    assert progress == [
+        f"Restarting persistent Microsandbox '{plan.sandbox_name}'.",
         f"Executing command in Microsandbox '{plan.sandbox_name}'.",
     ]
     assert session.notices[0].startswith("Reconnected to")

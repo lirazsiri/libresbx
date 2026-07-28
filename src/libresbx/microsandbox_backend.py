@@ -1983,7 +1983,7 @@ def _execute_lifecycle_operation(
                         already_stopped.add(name)
                     except InfrastructureFailure as error:
                         raise _provider_lifecycle_failure(command) from error
-                elif inspected.status != "Stopped":
+                elif inspected.status not in {"Stopped", "Crashed"}:
                     raise _failure(
                         f"Microsandbox {name!r} is {inspected.status!r}, "
                         "not removable"
@@ -2115,7 +2115,7 @@ def _execute_synchronized_lifecycle_transition(
         already_stopped = {
             inspected.name
             for inspected, _isolated, _result in synchronized
-            if inspected.status == "Stopped"
+            if inspected.status in _LIFECYCLE_RECOVERY_VERBS
         }
         remaining = tuple(name for name in names if name not in already_stopped)
         if not remaining:
@@ -2428,14 +2428,18 @@ def _coordinated_locked_runtime(
         raise _failure("isolated Git labels disappeared before synchronization")
     if not hooks.same_generation(locked_isolated, current_isolated):
         raise _failure("isolated Git generation changed before synchronization")
-    temporarily_started = refreshed.status == "Stopped"
+    recovery_verb = _LIFECYCLE_RECOVERY_VERBS.get(refreshed.status or "")
+    temporarily_started = recovery_verb is not None
     if temporarily_started:
+        recovery_environment = _lifecycle_reconcile_secrets(
+            run, executable, inspected.name, environment, refreshed
+        )
         try:
             _run_provider_checked(
                 run,
-                (executable, "start", "--quiet", inspected.name),
-                environment,
-                "temporarily start sandbox for Git synchronization",
+                (executable, recovery_verb, "--quiet", inspected.name),
+                recovery_environment,
+                f"temporarily {recovery_verb} sandbox for Git synchronization",
             )
         except InfrastructureFailure as primary:
             raise _LifecyclePreparationFailure(
@@ -2530,7 +2534,7 @@ def _execute_lifecycle_sync(
             ) as (inspected, current_isolated):
                 runtime = (
                     SyncRuntimeState.RESTORED_STOPPED
-                    if inspected.status == "Stopped"
+                    if inspected.status in _LIFECYCLE_RECOVERY_VERBS
                     else SyncRuntimeState.RUNNING
                 )
                 try:
@@ -3284,13 +3288,15 @@ class MicrosandboxSession:
             status = inspected.get("status")
             self._reconcile_codex_credentials(reuse=True)
             self._reconcile_claude_credentials(reuse=True)
-            if status == "Stopped":
+            recovery_verb = _LIFECYCLE_RECOVERY_VERBS.get(status or "")
+            if recovery_verb is not None:
+                verbed = "Starting" if recovery_verb == "start" else "Restarting"
                 self._report(
-                    f"Starting persistent Microsandbox '{self.plan.sandbox_name}'."
+                    f"{verbed} persistent Microsandbox '{self.plan.sandbox_name}'."
                 )
                 self._checked(
-                    (self.executable, "start", "--quiet", self.plan.sandbox_name),
-                    "start sandbox",
+                    (self.executable, recovery_verb, "--quiet", self.plan.sandbox_name),
+                    f"{recovery_verb} sandbox",
                 )
                 started_for_readiness = True
             elif status != "Running":
