@@ -480,6 +480,24 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   no-follow and sibling-replacement guarantees. No public, lifecycle, version,
   or out-of-scope machinery changed.
 
+### Group 2 execution review — 2026-07-28
+
+- **Base:** `d779764fcbb380f84a70bb9374c146b23725184b`
+- **Candidate:** `631eba2b710d8a4f403e4dbcb1897c4c1f75e5af`
+- **Verdict:** **FIX-FIRST**
+- **Validation:** Required suite produced `498 passed, 3 failed`; the identical
+  three process-group tests fail on base and leave already-killed PID-1-adopted
+  zombies, so they are recorded as an environment baseline rather than a
+  candidate regression. Compatibility suite reported `494 passed`;
+  `git diff --check` passed.
+- **Evidence:** Provider ownership, generic-session Git tests, pipeline order,
+  restoration, and unchanged public/version surface were sound. Review found
+  four candidate gaps: provider Git stderr must drain concurrently and whole
+  process groups must receive identity-anchored bounded cleanup; rooted atomic
+  copy-back must loop through short writes; config failure must retain a known
+  skipped Git fact; and large dirty porcelain output must remain classified as
+  dirty rather than resource-limit failure.
+
 ### Superseded execution — 2026-07-28
 
 - The prior provider-aware one-shot hook plan and Group 1 candidate
