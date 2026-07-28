@@ -84,13 +84,25 @@ explicit named column lists.
 
 The confirmed user tables are `boards`, `hire_roster`, `meta`, `stage_log`,
 `task_dependencies`, `task_events`, `tasks`, and `wish_groups`.
+The inventory is closed: exactly those eight user tables, exactly the
+supported named columns and normalized attributes per table, and exactly the
+expected non-internal indexes, uniqueness rules, foreign keys, and constraints
+are accepted. Any additional user table, column, index, view, trigger, virtual
+table, or other non-internal `sqlite_schema` object is rejected. SQLite-owned
+internal objects such as `sqlite_sequence` are allowed only when implied by
+the supported schema; they are neither executed nor treated as user schema.
+Rejecting every trigger before planning prevents guest-defined SQL from
+executing when reconciliation later writes live tables.
+
 `PRAGMA user_version` remains `1`, but it is insufficient by itself because
 `tasks` and `boards` have gained nullable columns without a version change.
 Fresh databases and every supported additive-history fixture, after opening
 through Genie's normal current open path, must produce the same accepted
 fingerprint. An unnormalized or unsupported shape fails with an actionable
-instruction to use that path before retrying. Reconciliation performs no
-normalization and creates no schema object.
+instruction to use that path before retrying. A fixture with any extra table,
+column, index, view, trigger, virtual table, or other non-internal object must
+fail before logical planning or mutation-authority acquisition.
+Reconciliation performs no normalization and creates no schema object.
 
 The planner records a stable logical digest of each transaction-consistent
 preimage and applies these rules:
@@ -228,7 +240,7 @@ from a later process.
 |---|----------|-----------|
 | 1 | Implement from the pinned Genie commit on a dedicated external `git gtr` branch. | Execution must target the verified repository rather than guessed paths. |
 | 2 | The standalone wish has no LibreSBX dependency or integration group. | A future integration wish can depend on both shipped prerequisites without blocking this feature. |
-| 3 | Compare a normalized structural fingerprint for all eight current tables. | Raw DDL, `cid`, and declaration order are not semantic; `user_version=1` alone misses supported additive history. |
+| 3 | Compare a closed normalized structural fingerprint: exactly eight tables, supported named columns, and expected non-internal schema objects only. | Raw DDL/order is not semantic, but accepting extra objects would broaden behavior and could execute guest triggers during writes. |
 | 4 | Mutable rows conflict bidirectionally and source wins directionally; absence never deletes. | This is conservative without requiring ancestry. |
 | 5 | Dependency edges are a set; both history tables use maximum semantic occurrence counts with local IDs. | `max` preserves append-only destination history and idempotency without inventing ancestry. |
 | 6 | Require decimal `stage_log_backfill_v1` timestamps and converge valid bidirectional markers to the smaller value after invariant validation. | Independently normalized forks then converge deterministically while invalid metadata remains a conflict. |
@@ -244,7 +256,7 @@ from a later process.
 | 1 | A pair apply becomes partial or uncertain. | High | Classify current digests against manifest v1 pre/post values and restore only a recorded post side. |
 | 2 | Crash occurs at any generation publication or apply cut-point. | High | Follow the exact durability order, inspect the newest unresolved complete generation first, and test every cut-point. |
 | 3 | Older writers ignore advisory locks. | High | SQLite write locks, preimage revalidation, and bounded busy behavior remain authoritative during apply and restore. |
-| 4 | Raw schema equality rejects equivalent history or misses semantic drift. | High | Compare the normalized structural fingerprint, exercise CHECK constraints, use named columns, and test fresh plus normalized history fixtures. |
+| 4 | Schema normalization accidentally accepts an extra user object. | High | Enforce the closed table/column/index/constraint inventory before planning or locks; reject all views, triggers, virtual tables, and other non-internal objects. |
 | 5 | Retention removes needed recovery. | High | Prune only complete non-selected generations after success; document the explicit `N=0` waiver. |
 | 6 | Future schema changes semantics. | Medium | Fail exact-current validation and require new reviewed table rules. |
 | 7 | Independent forks add byte-identical event occurrences. | Medium | Use maximum counts and document unavoidable undercount; ancestry/manual resolution is explicitly out. |
@@ -271,6 +283,13 @@ from a later process.
   attributes, foreign keys, index semantics, and CHECK constraints. Fresh and
   every supported additive-history fixture after normal open share the
   accepted fingerprint; reconciliation never normalizes schema.
+- [ ] The accepted inventory is exactly eight named user tables, their exact
+  supported named columns, and expected non-internal indexes/uniqueness/
+  constraints. Extra columns, tables, indexes, views, triggers, virtual tables,
+  and all other non-internal objects fail before planning or mutation locks.
+- [ ] SQLite internal objects are accepted only when implied by the supported
+  schema and are never executed or modeled as user schema; a trigger fixture
+  proves guest-defined SQL cannot execute during reconciliation writes.
 - [ ] Every reconciliation read and write names columns explicitly.
 - [ ] Both live inputs are write-locked in canonical order and preimages are
   revalidated before mutation; all waits are bounded.

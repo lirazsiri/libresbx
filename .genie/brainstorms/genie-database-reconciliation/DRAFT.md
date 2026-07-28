@@ -69,10 +69,19 @@ or merely `user_version=1`. It includes sorted required named-column
 type/not-null/default/PK attributes independent of `cid`, normalized foreign
 keys, index uniqueness/origin/partial/column semantics, and known CHECK
 constraints normalized from DDL or validated on an isolated deserialized copy.
-All SQL uses explicit named columns. Fresh and every supported additive-history
-fixture must share the accepted fingerprint after Genie's normal current open
-path. An unnormalized shape gets that guidance; reconciliation itself never
-normalizes or alters schema.
+All SQL uses explicit named columns. The allowlist is exactly the eight named
+user tables, exactly their supported named columns/attributes, and exactly the
+expected non-internal indexes, uniqueness rules, foreign keys, and constraints.
+Any extra user table, column, index, view, trigger, virtual table, or other
+non-internal `sqlite_schema` object is rejected before planning or mutation
+locks. SQLite internal objects such as `sqlite_sequence` are allowed only when
+implied by the supported schema and are never executed or modeled as user
+schema. Rejecting triggers prevents guest-defined SQL from running during
+reconciliation writes.
+
+Fresh and every supported additive-history fixture must share the accepted
+fingerprint after Genie's normal current open path. An unnormalized shape gets
+that guidance; reconciliation itself never normalizes or alters schema.
 
 Apply these table rules:
 
@@ -147,6 +156,9 @@ regardless of current logical digest.
 - Same-version databases can have stale additive shapes. Require the complete
   accepted structural fingerprint and direct normalization through Genie's
   existing open path.
+- Normalization could accidentally accept a guest-defined schema object.
+  Enforce the closed inventory before planning/locks; explicitly reject
+  triggers so guest SQL cannot run during writes.
 - Two forks can independently append byte-identical semantic events. Maximum
   counts unavoidably undercount that case; distinguishing it requires manual or
   snapshot ancestry and is out of scope.
@@ -161,6 +173,9 @@ regardless of current logical digest.
 - The normalized structural fingerprint covers named columns, foreign keys,
   indexes, and checks; normalized additive-history fixtures match fresh state,
   every query names columns, and the feature changes no schema object.
+- Extra columns, tables, indexes, views, triggers, virtual tables, and other
+  non-internal objects fail before planning/locks; only schema-implied SQLite
+  internals are allowed, and a trigger fixture proves guest SQL never runs.
 - Multiset tests assert the exact maximum-count formulas and document the
   unavoidable independently-identical-event undercount.
 - Valid backfill markers converge to the smaller decimal timestamp only after
