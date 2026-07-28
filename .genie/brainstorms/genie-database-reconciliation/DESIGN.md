@@ -71,16 +71,26 @@ pre-implements that follow-on.
 
 ### Exact schema and merge rules
 
-Open both inputs read-only for planning and require their complete
-`sqlite_schema` to equal Genie's current complete schema. The confirmed user
-tables are `boards`, `hire_roster`, `meta`, `stage_log`,
+Open both inputs read-only for planning and compare a normalized structural
+schema fingerprint, not raw `sqlite_schema` text or column order. The
+fingerprint contains `user_version`; each required named column's normalized
+type, not-null, default, and primary-key attributes sorted by table/column name
+independently of `cid`; normalized `foreign_key_list`; and normalized
+`index_list`/`index_xinfo` uniqueness, origin, partial, expression, and column
+semantics. Known `CHECK` constraints are normalized from table DDL where
+parsing is unambiguous and are otherwise exercised against an isolated
+`Database.deserialize()` planning copy. All feature reads and writes use
+explicit named column lists.
+
+The confirmed user tables are `boards`, `hire_roster`, `meta`, `stage_log`,
 `task_dependencies`, `task_events`, `tasks`, and `wish_groups`.
 `PRAGMA user_version` remains `1`, but it is insufficient by itself because
 `tasks` and `boards` have gained nullable columns without a version change.
-A stale same-version additive shape fails with an actionable instruction to
-open and normalize the database through Genie's normal current open path
-before sync. Reconciliation performs no normalization and creates no schema
-object.
+Fresh databases and every supported additive-history fixture, after opening
+through Genie's normal current open path, must produce the same accepted
+fingerprint. An unnormalized or unsupported shape fails with an actionable
+instruction to use that path before retrying. Reconciliation performs no
+normalization and creates no schema object.
 
 The planner records a stable logical digest of each transaction-consistent
 preimage and applies these rules:
@@ -91,16 +101,23 @@ preimage and applies these rules:
   prove ancestry. Directional mode treats the source row as authoritative.
 - `task_dependencies` is a set of dependency edges and is unioned.
 - `task_events` and legacy `stage_log` are append-only semantic multisets.
-  Each event occurrence is identified by all semantic non-ID columns.
-  Destination occurrence counts rise to the planned multiset count using new
-  destination-local IDs; equal occurrences are not collapsed, and local ID
-  collisions do not lose events.
-- `meta` is key-specific. For `stage_log_backfill_v1`, equal values converge
-  and a present completion marker may fill a missing marker only after the
-  merged `task_events`/`stage_log` contents satisfy the current backfill
-  invariant. Incompatible present marker values conflict. An unknown meta key
-  adds when absent and converges when equal; differing values conflict
-  bidirectionally and follow explicit source authority directionally.
+  Each event occurrence is identified by all semantic non-ID columns. For
+  every semantic value, bidirectional planned count is
+  `max(left_count, right_count)` and directional destination planned count is
+  `max(destination_count, source_count)`. Missing occurrences receive
+  destination-local IDs. This preserves append-only destination history and
+  makes repeated sync idempotent.
+- `meta` is key-specific. The pinned writer emits
+  `stage_log_backfill_v1` as a decimal timestamp. Equal valid values converge;
+  one valid present marker fills a missing marker only after the merged
+  `task_events`/`stage_log` contents satisfy the current backfill invariant.
+  When both valid markers differ and that invariant holds, bidirectional mode
+  deterministically chooses the numerically smaller timestamp, allowing
+  independently normalized forks to converge. Directional mode may choose the
+  source marker only when the same invariant holds. Invalid decimal markers
+  or an invariant failure conflict. An unknown meta key adds when absent and
+  converges when equal; differing values conflict bidirectionally and follow
+  explicit source authority directionally.
 - Destination-only rows remain in both modes. Absence never propagates
   deletion. Unique collisions, dangling references, corrupt state, or failed
   integrity checks stop rather than guess.
@@ -112,8 +129,8 @@ result validation without locks that mutate state, snapshots, or writes.
 
 Acquire stable advisory locks and bounded SQLite write locks on both live
 inputs in canonical identity order, including the source in directional mode.
-Under those locks, reread the exact schema and logical preimage digests. Abort
-or replan before snapshots if either preimage changed.
+Under those locks, recompute the accepted structural fingerprint and logical
+preimage digests. Abort or replan before snapshots if either preimage changed.
 
 Apply the validated logical plan through transactions on the live `bun:sqlite`
 `Database` handles in dependency-safe order. Run foreign-key, integrity, and
@@ -140,35 +157,51 @@ first. An explicitly configured root overrides the default.
 
 Each generation ID names a directory whose manifest records:
 
+- manifest format version `1` and reconciliation operation version;
 - generation ID;
 - canonical database identity;
 - operation role and recorded path for each destination;
-- logical preimage digest;
+- logical preimage and planned postimage digest for each destination;
 - serialized snapshot hash;
 - `created_at`;
 - generation state.
 
-Write snapshots and a provisional manifest into a root-local staging
-directory. Validate and fsync every file and the staging directory, mark the
-manifest complete, then atomically rename only that sidecar directory into its
-final generation name and fsync the root. Only a complete published manifest
-is a rollback point. Incomplete staging directories are ignored and safely
-cleaned on the next successful sync or rollback. Atomic rename is never used
-on a live SQLite artifact.
+Publication order is exact: write payloads and a provisional manifest in a
+root-local staging directory; fsync every payload; write the complete manifest
+containing all final hashes; fsync that complete manifest; fsync the staging
+directory; rename the staging directory to its final generation name; fsync
+the snapshot root. Only that published complete manifest is a recovery or
+rollback input. Incomplete staging directories are ignored and safely cleaned
+on the next successful operation. Atomic rename is never used on a live SQLite
+artifact.
 
-A bidirectional operation produces one pair generation before either
-destination commit. If a later commit is partial or uncertain, retain the
-advisory locks, reacquire SQLite write locks on both inputs in canonical order,
-and verify that each identity is the captured preimage or attempted postimage.
-Restore only an expected changed destination by transactionally replacing its
-logical contents from the validated serialized snapshot. An unexpected
-intervening identity is never overwritten and yields truthful incomplete
-recovery.
+A bidirectional operation produces one unresolved complete pair generation
+before either destination commit. Before any later mutating operation, acquire
+both path locks and inspect the most recent unresolved complete generation.
+Classify each current logical digest against that destination's recorded
+preimage and planned postimage:
 
-`rollback GENERATION` selects a complete pair generation. It locks both live
-identities, verifies expected preimage/postimage relationships, snapshots the
-current state first, and restores both logical images transactionally. The
-current-state generation makes rollback itself recoverable.
+- both postimages: persist state `converged`;
+- one preimage and one postimage: transactionally restore the postimage side
+  to its preimage, then persist state `recovered`;
+- both preimages: perform no database write and persist state `recovered`;
+- any other digest: persist state `uncertain`, require manual action, and
+  overwrite nothing.
+
+For a one-destination operation, postimage means `converged`, preimage means
+`recovered` without a write, and any other digest means `uncertain`.
+Immediate same-process recovery uses exactly this classifier. Each sidecar
+state transition uses an atomic manifest rewrite: write and fsync the
+replacement manifest, rename it over the manifest, then fsync the generation
+directory. No new mutating work starts while an unresolved or uncertain
+generation remains.
+
+`rollback GENERATION` is an explicit user action, not crash recovery. After
+canonical target/manifest validation, it snapshots arbitrary current state
+into a new complete generation, then may intentionally restore the selected
+older generation regardless of current logical digest. It restores both
+logical images transactionally and reports user rollback rather than
+`recovered`.
 
 After success, retain the newest `--keep-snapshots N` complete generations;
 the default is three. With `N=0`, create and validate a complete generation in
@@ -185,6 +218,9 @@ from a later process.
 4. Adding tombstones or base state violates the no-schema-change requirement.
 5. Including LibreSBX protocol work would couple two independently shippable
    wishes and duplicate its adapter/coordinator ownership.
+6. Exact multiset ancestry cannot distinguish two forks independently adding
+   byte-identical semantic events. Preserving both would require snapshot/base
+   ancestry or manual input, which is out of scope.
 
 ## Decisions
 
@@ -192,24 +228,26 @@ from a later process.
 |---|----------|-----------|
 | 1 | Implement from the pinned Genie commit on a dedicated external `git gtr` branch. | Execution must target the verified repository rather than guessed paths. |
 | 2 | The standalone wish has no LibreSBX dependency or integration group. | A future integration wish can depend on both shipped prerequisites without blocking this feature. |
-| 3 | Require all eight exact current tables and complete schema shape. | `user_version=1` does not distinguish stale additive `tasks`/`boards` shapes. |
+| 3 | Compare a normalized structural fingerprint for all eight current tables. | Raw DDL, `cid`, and declaration order are not semantic; `user_version=1` alone misses supported additive history. |
 | 4 | Mutable rows conflict bidirectionally and source wins directionally; absence never deletes. | This is conservative without requiring ancestry. |
-| 5 | Dependency edges are a set; both history tables are semantic multisets with local IDs. | This preserves compatible additions and meaningful duplicate events. |
-| 6 | Handle `stage_log_backfill_v1` explicitly and unknown differing meta values conservatively. | Backfill completion has known semantics; unknown metadata must not be guessed. |
+| 5 | Dependency edges are a set; both history tables use maximum semantic occurrence counts with local IDs. | `max` preserves append-only destination history and idempotency without inventing ancestry. |
+| 6 | Require decimal `stage_log_backfill_v1` timestamps and converge valid bidirectional markers to the smaller value after invariant validation. | Independently normalized forks then converge deterministically while invalid metadata remains a conflict. |
 | 7 | Serialize consistent snapshots, deserialize to validate, and restore logical rows through live transactions. | These are the confirmed Bun/SQLite primitives and avoid live-file replacement. |
-| 8 | Publish only complete fsynced sidecar generations; default root is adjacent to the first destination. | Rollback discovery and crash behavior become deterministic. |
+| 8 | Manifest v1 records preimages and planned postimages and follows the exact payload/manifest/fsync/rename order. | Durable classification on the next invocation is deterministic. |
 | 9 | `N=0` provides same-process recovery only and waives crash/later rollback. | Zero retention cannot truthfully promise durable recovery. |
+| 10 | Crash recovery classifies only recorded pre/post digests; explicit rollback may restore an older generation after snapshotting arbitrary current state. | Automatic repair must never overwrite unrelated state, while intentional rollback has different user authority. |
 
 ## Risks & Assumptions
 
 | # | Risk | Severity | Mitigation |
 |---|------|----------|------------|
-| 1 | A pair apply becomes partial or uncertain. | High | Snapshot both first, check expected identities, and transactionally restore logical contents. |
-| 2 | Crash occurs at any generation publication or apply cut-point. | High | Fsync and atomically publish sidecars only; ignore incomplete staging; test every cut-point. |
+| 1 | A pair apply becomes partial or uncertain. | High | Classify current digests against manifest v1 pre/post values and restore only a recorded post side. |
+| 2 | Crash occurs at any generation publication or apply cut-point. | High | Follow the exact durability order, inspect the newest unresolved complete generation first, and test every cut-point. |
 | 3 | Older writers ignore advisory locks. | High | SQLite write locks, preimage revalidation, and bounded busy behavior remain authoritative during apply and restore. |
-| 4 | Same-version stale additive schema reaches planning. | High | Compare the complete schema read-only and direct users to the normal current open path for normalization. |
+| 4 | Raw schema equality rejects equivalent history or misses semantic drift. | High | Compare the normalized structural fingerprint, exercise CHECK constraints, use named columns, and test fresh plus normalized history fixtures. |
 | 5 | Retention removes needed recovery. | High | Prune only complete non-selected generations after success; document the explicit `N=0` waiver. |
 | 6 | Future schema changes semantics. | Medium | Fail exact-current validation and require new reviewed table rules. |
+| 7 | Independent forks add byte-identical event occurrences. | Medium | Use maximum counts and document unavoidable undercount; ancestry/manual resolution is explicitly out. |
 
 ## Success Criteria
 
@@ -221,13 +259,19 @@ from a later process.
 - [ ] Directional mode uses source authority for shared mutable and unknown
   meta keys, adds source-only state, preserves destination-only state, and
   never writes the source.
-- [ ] Semantic multiset counts and destination-local IDs preserve duplicate
-  events and harmless ID collisions in both history tables.
-- [ ] `stage_log_backfill_v1` is propagated only when its invariant holds;
-  incompatible marker and unknown differing bidirectional meta values conflict.
-- [ ] Complete exact schema is checked read-only. A stale same-version
-  nullable-column shape is rejected with normal-open normalization guidance,
-  and reconciliation changes no schema object or `user_version`.
+- [ ] For each history semantic value, bidirectional count is
+  `max(left_count,right_count)` and directional count is
+  `max(destination_count,source_count)` with destination-local IDs; repeated
+  sync is idempotent and the identical-independent-addition undercount is
+  documented.
+- [ ] Valid decimal `stage_log_backfill_v1` markers fill missing values only
+  after the invariant holds; differing bidirectional markers converge to the
+  numerically smaller value; invalid/invariant-failing values conflict.
+- [ ] Normalized fingerprint tests cover `user_version`, sorted named column
+  attributes, foreign keys, index semantics, and CHECK constraints. Fresh and
+  every supported additive-history fixture after normal open share the
+  accepted fingerprint; reconciliation never normalizes schema.
+- [ ] Every reconciliation read and write names columns explicitly.
 - [ ] Both live inputs are write-locked in canonical order and preimages are
   revalidated before mutation; all waits are bounded.
 - [ ] Prewrite bytes come from `Database.serialize()` under held locks and pass
@@ -235,18 +279,25 @@ from a later process.
 - [ ] Apply, immediate recovery, and rollback modify live databases only
   through transactions; no live DB/WAL/SHM file is copied, replaced, renamed,
   or unlinked.
-- [ ] Default snapshot root, generation ID, required manifest fields,
-  staging/fsync/atomic sidecar completion, and safe stale-staging cleanup are
-  executable and tested.
+- [ ] Manifest v1 records format/operation versions plus each destination's
+  preimage and planned postimage; publication tests enforce payload fsync,
+  complete-manifest write/fsync, staging-dir fsync, rename, then root fsync.
+- [ ] Default snapshot root, generation ID, safe stale-staging cleanup, and
+  atomic manifest state rewrites with file/directory fsync are tested.
 - [ ] Crash tests at each snapshot-publication, first/second apply, manifest,
   recovery, rollback, and pruning cut-point expose no incomplete rollback
   generation and never claim false convergence.
 - [ ] Default retention is three; arbitrary nonnegative `N` works; `N=0`
   preserves same-process recovery and explicitly provides no crash or
   later-process rollback.
-- [ ] Pair rollback selects a complete generation, snapshots current state,
-  checks expected preimage/postimage identities, restores transactionally, and
-  remains recoverable.
+- [ ] Before new mutation, next-invocation and immediate recovery classify the
+  newest unresolved complete generation exactly as both-post converged,
+  mixed restored-to-pre, both-pre recovered/no-write, or other
+  uncertain/manual with no overwrite.
+- [ ] Explicit pair rollback validates canonical targets/manifest, snapshots
+  arbitrary current state into a new complete generation, intentionally
+  restores the selected older generation regardless of current digest, and
+  never labels that action crash recovery.
 - [ ] An older Genie writer attempting a write during apply and during restore
   either completes outside the locked interval or receives bounded busy; its
   state is never overwritten unexpectedly.
