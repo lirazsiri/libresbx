@@ -10,14 +10,15 @@ _None._
 
 ## Ready
 
-- [Genie database reconciliation](brainstorms/genie-database-reconciliation/DESIGN.md)
-  — source-grounded standalone Genie wish for conservative bidirectional and
-  directional merge of the exact eight-table schema with serialized snapshots
-  and transactional rollback; it depends on nothing. Any future LibreSBX
-  integration is a separate wish depending on both shipped prerequisites.
+_None._
 
 ## Poured
 
+- [Genie database reconciliation](wishes/genie-database-reconciliation/WISH.md)
+  — APPROVED source-grounded standalone Genie plan for conservative
+  bidirectional and directional merge of the closed eight-table schema with
+  serialized snapshots and transactional rollback. It depends on nothing;
+  future LibreSBX wiring remains a separate wish.
 - [Extensible synchronization integrations](wishes/extensible-sync-integrations/WISH.md)
   — APPROVED plan for one trusted host-controlled `sync` lifecycle: Git
   remains built in by default, while optional niche integrations are

@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | DRAFT |
+| **Status** | APPROVED |
 | **Slug** | `genie-database-reconciliation` |
 | **Date** | 2026-07-28 |
 | **Author** | Codex + user |
@@ -422,7 +422,27 @@ bun run check
 
 ## Review Results
 
-_PENDING independent review of this amended source-grounded candidate._
+### Plan review — 2026-07-28T10:55:28Z
+
+- **Context:** Plan review
+- **Target commit:** `c81ef3cd7b6e8a9379b2b0711c958f8d3dffac8c`
+- **WISH SHA-256:** `4621c61b254a82992aa7ba0bf14f990e66c9c360022de265be2076ff10883824`
+- **Reviewer:** `/root/design_review`
+- **Verdict:** SHIP
+- **Gaps:** none
+- **Evidence:** Verified fresh digest-bound design SHIP evidence; four
+  sequential groups each have concrete deliverables, acceptance criteria,
+  validations, and dependencies; authoritative repository/base/files/gates,
+  closed schema, canonical pair discovery, recovery, rollback, retention,
+  `N=0`, WAL feasibility, no-schema-change, and LibreSBX exclusion contracts
+  are executable.
+
+### Questioner lens — final advisory
+
+- Canonical pair discovery, private `N=0` lifecycle, exact history identity,
+  the stop-first WAL feasibility gate, source grounding, and standalone scope
+  resolve all prior advisory gaps.
+- No remaining execution-blocking assumption was identified.
 
 ---
 
