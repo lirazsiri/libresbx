@@ -2502,6 +2502,9 @@ def _pre_lifecycle_failure(
     command: str,
     failure: _LifecyclePreparationFailure,
 ) -> InfrastructureFailure:
+    if isinstance(failure.primary, _DirtyWorktreeFailure):
+        return _failure(failure.primary.message)
+
     context = []
     safe_message = _safe_lifecycle_message(failure.primary)
     if safe_message is not None:

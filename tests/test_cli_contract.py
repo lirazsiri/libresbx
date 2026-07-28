@@ -2304,11 +2304,10 @@ def test_managed_rm_refuses_dirty_isolated_worktree_without_force(
             (str(binary), "stop", "box"),
         ]
     error = capsys.readouterr().err
-    assert (
+    assert error == (
         "Sandbox 'box' has uncommitted Git changes; commit them to a branch "
-        "or retry removal with --force."
-    ) in error
-    assert "Managed rm failed before the requested operation was attempted." in error
+        "or retry removal with --force.\n"
+    )
 
 
 def test_managed_rm_force_skips_dirty_check_but_still_synchronizes(
