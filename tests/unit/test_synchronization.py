@@ -349,6 +349,45 @@ def test_success_terminates_closed_stdio_descendant_before_install(tmp_path):
     assert not marker.exists()
 
 
+def test_group_is_signaled_before_session_leader_is_reaped(tmp_path, monkeypatch):
+    guest = tmp_path / "guest"
+    guest.write_bytes(b"input")
+    session = FakeSession(guest)
+    events = []
+    real_popen = subprocess.Popen
+    real_killpg = os.killpg
+
+    def recording_popen(*args, **kwargs):
+        process = real_popen(*args, **kwargs)
+        real_wait = process.wait
+
+        def recording_wait(*wait_args, **wait_kwargs):
+            events.append("reap")
+            return real_wait(*wait_args, **wait_kwargs)
+
+        process.wait = recording_wait
+        return process
+
+    def recording_killpg(process_group, requested_signal):
+        if requested_signal != 0:
+            events.append("signal")
+        return real_killpg(process_group, requested_signal)
+
+    monkeypatch.setattr(subprocess, "Popen", recording_popen)
+    monkeypatch.setattr(os, "killpg", recording_killpg)
+
+    outcome = run_staged_sync_hook(
+        _hook(_copy_program(tmp_path)),
+        SyncReason.EXPLICIT,
+        _target(tmp_path),
+        session,
+    )
+
+    assert outcome.state is SyncStepState.COMPLETED
+    assert events[0] == "signal"
+    assert events.count("reap") == 1
+
+
 @pytest.mark.parametrize(
     "interruption",
     [KeyboardInterrupt("stop synchronization"), SystemExit(130)],

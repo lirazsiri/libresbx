@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 from .config import SyncHook, validate_guest_relative_file
 from .models import (
@@ -190,6 +191,10 @@ def _run_in_staging(
             )
     finally:
         _terminate_process_group(process, limits)
+        try:
+            process.wait(timeout=0)
+        except subprocess.TimeoutExpired:
+            pass
     if supervision_failure is not None:
         if process.returncode is not None:
             returncode = process.returncode
@@ -320,18 +325,15 @@ def _collect_bounded(
             if failure is not None:
                 break
         if failure is None:
-            remaining = deadline - time.monotonic()
-            try:
-                returncode = process.wait(timeout=max(0.0, remaining))
-            except subprocess.TimeoutExpired:
-                failure = f"adapter exceeded {limits.wall_seconds:g} seconds"
-            else:
+            returncode = _wait_for_unreaped_leader(process, deadline)
+            if returncode is not None:
                 return (
                     returncode,
                     bytes(streams[process.stdout.fileno()][1]),
                     bytes(streams[process.stderr.fileno()][1]),
                     None,
                 )
+            failure = f"adapter exceeded {limits.wall_seconds:g} seconds"
         return (
             process.returncode if process.returncode is not None else -signal.SIGKILL,
             bytes(streams[process.stdout.fileno()][1]),
@@ -340,6 +342,25 @@ def _collect_bounded(
         )
     finally:
         selector.close()
+
+
+def _wait_for_unreaped_leader(
+    process: subprocess.Popen[bytes], deadline: float
+) -> int | None:
+    while True:
+        observed = os.waitid(
+            os.P_PID,
+            process.pid,
+            os.WEXITED | os.WNOHANG | os.WNOWAIT,
+        )
+        if observed is not None:
+            if observed.si_code == os.CLD_EXITED:
+                return observed.si_status
+            return -observed.si_status
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        time.sleep(min(0.01, remaining))
 
 
 def _terminate_process_group(
@@ -363,15 +384,38 @@ def _wait_for_process_group_exit(
 ) -> bool:
     deadline = time.monotonic() + timeout
     while True:
-        process.poll()
-        try:
-            os.killpg(process.pid, 0)
-        except ProcessLookupError:
+        if not _process_group_has_live_members(process.pid):
             return True
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return False
         time.sleep(min(0.01, remaining))
+
+
+def _process_group_has_live_members(process_group: int) -> bool:
+    try:
+        entries = os.scandir("/proc")
+    except OSError:
+        return True
+    with entries:
+        for entry in entries:
+            if not entry.name.isdigit():
+                continue
+            try:
+                status = Path(entry.path, "stat").read_text()
+                closing = status.rfind(")")
+                if closing < 0:
+                    continue
+                fields = status[closing + 2 :].split()
+                if (
+                    len(fields) > 2
+                    and int(fields[2]) == process_group
+                    and fields[0] != "Z"
+                ):
+                    return True
+            except (FileNotFoundError, PermissionError, OSError, ValueError):
+                continue
+    return False
 
 
 def _failed(hook: SyncHook, message: str) -> SyncStepOutcome:
