@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | APPROVED |
+| **Status** | IN_PROGRESS |
 | **Slug** | `extensible-sync-integrations` |
 | **Date** | 2026-07-28 |
 | **Author** | Codex + user |
