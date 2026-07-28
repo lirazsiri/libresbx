@@ -10,7 +10,11 @@ _None._
 
 ## Ready
 
-_None._
+- [Genie database reconciliation](brainstorms/genie-database-reconciliation/DESIGN.md)
+  — WRS 100/100 draft for conservative bidirectional and directional merge of
+  divergent Genie SQLite state with bounded snapshots and rollback; the
+  standalone Genie command may ship independently, while LibreSBX automatic
+  invocation depends on the approved extensible-sync-integrations wish.
 
 ## Poured
 
