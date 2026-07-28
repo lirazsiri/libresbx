@@ -456,12 +456,11 @@ class TestClaudeCredentialIsolationFallbackDryRun:
             assert absent not in result.stdout
             assert absent not in result.stderr
         assert "WARNING: Claude credential isolation is disabled" in result.stderr
-        assert "read/write/refresh authority" in result.stderr
-        assert "surviving guest processes retain that authority" in (
-            result.stderr.lower()
-        )
-        assert "sandbox mount lifetime" in result.stderr
-        assert "until the sandbox is stopped or removed" in result.stderr
+        assert (
+            "untrusted guest can read and modify host "
+            "~/.claude/.credentials.json"
+        ) in result.stderr
+        assert "changes affect the host" in result.stderr
 
     def test_supports_agent_templates_and_preserves_direct_auth_validation(
         self, sandbox_bin, tmp_path

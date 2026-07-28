@@ -1033,10 +1033,8 @@ def _direct_auth_warning(agent: str | None) -> str:
     if agent == "claude":
         return (
             "WARNING: Claude credential isolation is disabled; the untrusted "
-            "guest gets read/write/refresh authority over host "
-            "~/.claude/.credentials.json. Surviving guest processes retain "
-            "that authority for the sandbox mount lifetime, until the sandbox "
-            "is stopped or removed."
+            "guest can read and modify host ~/.claude/.credentials.json, and "
+            "changes affect the host."
         )
     return (
         "WARNING: Codex credential isolation is disabled; the untrusted guest "
