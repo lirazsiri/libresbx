@@ -6029,7 +6029,6 @@ def test_codex_preflight_has_no_monitor_or_process_control_seams(tmp_path):
     ("version_output", "version_error"),
     (
         ("msb 0.6.5\n", ""),
-        ("msb 0.6.7\n", ""),
         ("msb 0.6.6-rc1\n", ""),
         ("warning: update from 0.6.6 to 0.7.0", ""),
         ("msb 0.6.6 v0.7.0\n", ""),
@@ -6045,7 +6044,7 @@ def test_codex_preflight_has_no_monitor_or_process_control_seams(tmp_path):
         ("", "msb 0.6.6\n"),
     ),
 )
-def test_codex_credential_boundary_requires_exact_msb_0_6_6(
+def test_codex_credential_boundary_requires_msb_0_6_6_or_newer(
     tmp_path, version_output, version_error
 ):
     template = builtin_template("codex")
@@ -6075,7 +6074,38 @@ def test_codex_credential_boundary_requires_exact_msb_0_6_6(
     assert "synthetic-api-key-sentinel" not in str(runner.calls)
 
 
-def test_claude_credential_boundary_requires_exact_msb_0_6_6(tmp_path):
+@pytest.mark.parametrize(
+    "version_output", ("msb 0.6.6\n", "msb 0.6.7\n", "msb 1.0.0\n")
+)
+def test_codex_credential_boundary_accepts_newer_stable_msb_versions(
+    tmp_path, version_output
+):
+    template = builtin_template("codex")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        agent="codex",
+        template=template,
+        host_environment={"OPENAI_API_KEY": "synthetic-api-key-sentinel"},
+    )
+    runner = CredentialBoundaryRunner(plan, version_output=version_output)
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"OPENAI_API_KEY": "synthetic-api-key-sentinel"},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    assert session.execute().exit_code == 0
+    assert [argv[1] for argv, _options in runner.calls] == [
+        "--version",
+        "list",
+        "create",
+        "exec",
+    ]
+
+
+def test_claude_credential_boundary_accepts_newer_stable_msb_versions(tmp_path):
     home = tmp_path / "home"
     _write_claude_oauth(home)
     template = builtin_template("claude")
@@ -6099,15 +6129,12 @@ def test_claude_credential_boundary_requires_exact_msb_0_6_6(tmp_path):
         ),
     )
 
-    with pytest.raises(InfrastructureFailure, match=r"0\.6\.6"):
-        session.execute()
+    assert session.execute().exit_code == 0
 
-    assert [argv[1] for argv, _options in runner.calls] == ["--version"]
-    assert "synthetic-claude-access" not in repr(runner.calls)
-    assert "synthetic-claude-refresh" not in repr(runner.calls)
+    assert [argv[1] for argv, _options in runner.calls][:2] == ["--version", "list"]
 
 
-def test_noncredential_plan_does_not_require_exact_msb_version(tmp_path):
+def test_noncredential_plan_does_not_require_credential_boundary_version(tmp_path):
     plan = _plan(tmp_path, command=("true",))
     runner = CredentialBoundaryRunner(plan, version_output="malformed")
     session = MicrosandboxSession(

@@ -758,10 +758,10 @@ the current API key or OAuth access token mapping with `msb create --secret`
 for a new sandbox and with `msb modify --secret` for a reused sandbox before
 starting or executing Codex. There is no background refresh monitor.
 
-Microsandbox 0.6.6 is the exact supported credential boundary for built-in
-Codex. The real `msb --version` command must write exactly `msb 0.6.6` followed
-by one newline to stdout and nothing to stderr. Other LibreSBX workloads retain
-their ordinary Microsandbox version contract.
+Built-in Codex requires Microsandbox 0.6.6 or newer for its credential boundary.
+The real `msb --version` command must write one canonical stable release line,
+such as `msb 0.6.7`, followed by one newline to stdout and nothing to stderr.
+Other LibreSBX workloads retain their ordinary Microsandbox version contract.
 
 Both `msb create --secret` and `msb modify --secret` establish the mapping used
 by future connections; modify live-swaps it without stopping the sandbox or its

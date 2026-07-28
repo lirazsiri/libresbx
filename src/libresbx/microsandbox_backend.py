@@ -105,12 +105,13 @@ _MEMORY = re.compile(r"([1-9][0-9]*)([mMgG])\Z")
 _MAX_CPUS = 256
 _MAX_DEFAULT_MEMORY_MIB = 32 * 1024
 _MINIMUM_MICROSANDBOX_VERSION = (0, 5, 3)
-_CODEX_BOUNDARY_MICROSANDBOX_VERSION = (0, 6, 6)
-_CLAUDE_BOUNDARY_MICROSANDBOX_VERSION = (0, 6, 6)
+_CODEX_BOUNDARY_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 6)
+_CLAUDE_BOUNDARY_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 6)
 _CODEX_OPERATION_TIMEOUT_SECONDS = 15.0
 _MICROSANDBOX_VERSION = re.compile(
     r"(?:^|\s)v?(\d+)\.(\d+)\.(\d+)([-+][0-9A-Za-z.-]+)?(?:\s|$)"
 )
+_CANONICAL_MICROSANDBOX_VERSION = re.compile(r"msb (\d+)\.(\d+)\.(\d+)\n\Z")
 _TERMINAL_ENVIRONMENT = (
     "COLORTERM",
     "TERM_PROGRAM",
@@ -3256,14 +3257,14 @@ class MicrosandboxSession:
                 self.executable,
                 environment=self._environment,
                 dependencies=MicrosandboxDependencies(run=self._run),
-                exact_version=_CODEX_BOUNDARY_MICROSANDBOX_VERSION,
+                minimum_version=_CODEX_BOUNDARY_MINIMUM_MICROSANDBOX_VERSION,
             )
         if self.plan.claude_credential_boundary is not None:
             _require_supported_microsandbox(
                 self.executable,
                 environment=self._environment,
                 dependencies=MicrosandboxDependencies(run=self._run),
-                exact_version=_CLAUDE_BOUNDARY_MICROSANDBOX_VERSION,
+                minimum_version=_CLAUDE_BOUNDARY_MINIMUM_MICROSANDBOX_VERSION,
             )
         records = self._list()
         record = next(
@@ -4331,7 +4332,7 @@ def _require_supported_microsandbox(
     environment: Mapping[str, str] | None,
     dependencies: MicrosandboxDependencies | None,
     safe_sync_provider: bool = False,
-    exact_version: tuple[int, int, int] | None = None,
+    minimum_version: tuple[int, int, int] | None = None,
 ) -> None:
     run = (dependencies or MicrosandboxDependencies()).run
     try:
@@ -4356,14 +4357,20 @@ def _require_supported_microsandbox(
     raw_stderr = completed.stderr or ""
     stdout = raw_stdout.strip()
     stderr = raw_stderr.strip()
-    if exact_version is not None:
-        required = ".".join(str(part) for part in exact_version)
-        if raw_stdout != f"msb {required}\n" or raw_stderr:
+    if minimum_version is not None:
+        required = ".".join(str(part) for part in minimum_version)
+        canonical = _CANONICAL_MICROSANDBOX_VERSION.fullmatch(raw_stdout)
+        version = (
+            tuple(int(part) for part in canonical.group(1, 2, 3))
+            if canonical is not None
+            else None
+        )
+        if raw_stderr or version is None or version < minimum_version:
             raise _failure(
-                "Could not verify the exact Microsandbox version from canonical "
+                "Could not verify a supported Microsandbox version from canonical "
                 f"'msb --version' stdout: {stdout!r}; stderr: {stderr!r}. "
-                "The Codex credential "
-                f"boundary requires exactly Microsandbox {required}."
+                "The credential boundary requires Microsandbox "
+                f"{required} or newer."
             )
         return
 

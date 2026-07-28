@@ -603,8 +603,9 @@ def test_readme_documents_the_bounded_codex_credential_contract():
         "`msb create --secret` for a new sandbox",
         "`msb modify --secret` for a reused sandbox",
         "There is no background refresh monitor",
-        "write exactly `msb 0.6.6` followed by one newline to stdout and "
-        "nothing to stderr",
+        "requires Microsandbox 0.6.6 or newer",
+        "such as `msb 0.6.7`, followed by one newline to stdout and nothing "
+        "to stderr",
         "Both `msb create --secret` and `msb modify --secret` establish the "
         "mapping used by future connections",
         "connection already open at the time of an update keeps its prior "
