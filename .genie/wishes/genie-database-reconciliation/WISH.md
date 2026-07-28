@@ -480,6 +480,28 @@ bun run check
   `src/lib/v5/db-reconciliation.ts` and its focused test; snapshots, CLI,
   documentation, schema, version, and LibreSBX integration remain untouched.
 
+### Group 3 execution review — blocked after fix cap, 2026-07-28
+
+- **Current candidate:** `9006480dee1e4f54fb7d7819164069a09bb1bfe9`
+- **Fix attempts:** `8c62e00`, `0baeb29`, and `9006480` (3/3 allowed).
+- **Quality review:** SHIP. Descriptor-relative publication, rewrite, cleanup,
+  pruning, bounded reads, errno-aware enumeration, trusted-anchor root
+  traversal, cleanup reporting, and snapshot-handle ownership passed review.
+- **Functional review:** BLOCKED by one HIGH Darwin `N=0` edge. Darwin
+  `mkdtemp()` commonly returns a lexical path beneath `/var` or `/tmp`, which
+  are OS symlink aliases. The strict no-follow root walker rejects that alias
+  after the private directory is created, before cleanup ownership is
+  recorded, so the temporary recovery directory can leak.
+- **Evidence:** 118 focused tests passed with 783 assertions; typecheck,
+  Biome, Knip, complexity, and diff-check passed; Darwin x64/arm64 and Linux
+  musl cross-compilation passed; native Darwin and musl execution were not
+  available on this host.
+- **Diagnosis:** environment/tool validation plus exhausted fix cap. The
+  smallest corrective route is to bind the physical/canonical path of the
+  newly created private directory, own cleanup before binding can fail, add a
+  symlink-aliased-temp regression, and obtain native Darwin `N=0` lifecycle
+  evidence. Group 3 stays `in_progress`; Group 4 remains dependency-blocked.
+
 ---
 
 ## Files to Create/Modify
