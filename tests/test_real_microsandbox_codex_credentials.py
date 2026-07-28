@@ -53,7 +53,7 @@ _DISALLOWED_HOST = "disallowed.synthetic.invalid"
 _IMAGE = "python:3.12-alpine"
 _COMMAND_TIMEOUT = 120.0
 _CREATE_TIMEOUT = 10 * 60.0
-_LIBKRUNFW_FILENAME = "libkrunfw.so.5.6.0"
+_LIBKRUNFW_FILENAMES = ("libkrunfw.so", "libkrunfw.so.5")
 _BASE_CHILD_KEYS = frozenset(
     {
         "MSB_HOME",
@@ -246,14 +246,14 @@ def _with_installed_runtime(
     msb: Path,
 ) -> dict[str, str]:
     configured = os.environ.get("MSB_LIBKRUNFW_PATH")
+    installed_lib = msb.parent.parent / "lib"
+    user_lib = (
+        Path(pwd.getpwuid(os.getuid()).pw_dir) / ".microsandbox" / "lib"
+    )
     candidates = (
         *((Path(configured),) if configured else ()),
-        msb.parent / _LIBKRUNFW_FILENAME,
-        msb.parent.parent / "lib" / _LIBKRUNFW_FILENAME,
-        Path(pwd.getpwuid(os.getuid()).pw_dir)
-        / ".microsandbox"
-        / "lib"
-        / _LIBKRUNFW_FILENAME,
+        *(installed_lib / name for name in _LIBKRUNFW_FILENAMES),
+        *(user_lib / name for name in _LIBKRUNFW_FILENAMES),
     )
     for candidate in candidates:
         if candidate.is_file():
