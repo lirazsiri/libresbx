@@ -144,7 +144,6 @@ def _run_in_staging(
             relative_file,
             input_path,
             max_bytes=limits.input_bytes,
-            no_follow=True,
         )
         _validate_regular_file(input_path, limits.input_bytes, label="staged input")
         if os.path.lexists(output_path):
@@ -176,20 +175,24 @@ def _run_in_staging(
             hook, f"adapter could not be started: {_safe_error(error)}"
         ), False
     try:
-        returncode, stdout, stderr, supervision_failure = _collect_bounded(
-            process, limits
-        )
-    except Exception as error:
+        try:
+            returncode, stdout, stderr, supervision_failure = _collect_bounded(
+                process, limits
+            )
+        except Exception as error:
+            return (
+                _partial(
+                    hook,
+                    f"adapter supervision failed: {_safe_error(error)}",
+                    returncode=process.returncode,
+                ),
+                True,
+            )
+    finally:
         _terminate_process_group(process, limits)
-        return (
-            _partial(
-                hook,
-                f"adapter supervision failed: {_safe_error(error)}",
-                returncode=process.returncode,
-            ),
-            True,
-        )
     if supervision_failure is not None:
+        if process.returncode is not None:
+            returncode = process.returncode
         return (
             _partial(
                 hook,
@@ -225,8 +228,6 @@ def _run_in_staging(
             output_path,
             relative_file,
             max_bytes=limits.output_bytes,
-            no_follow=True,
-            sibling_replace=True,
         )
     except Exception as error:
         return (
@@ -331,7 +332,6 @@ def _collect_bounded(
                     bytes(streams[process.stderr.fileno()][1]),
                     None,
                 )
-        _terminate_process_group(process, limits)
         return (
             process.returncode if process.returncode is not None else -signal.SIGKILL,
             bytes(streams[process.stdout.fileno()][1]),
@@ -349,22 +349,29 @@ def _terminate_process_group(
         os.killpg(process.pid, signal.SIGTERM)
     except ProcessLookupError:
         pass
-    deadline = time.monotonic() + limits.term_seconds
-    while time.monotonic() < deadline:
+    if _wait_for_process_group_exit(process, limits.term_seconds):
+        return
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return
+    _wait_for_process_group_exit(process, limits.kill_seconds)
+
+
+def _wait_for_process_group_exit(
+    process: subprocess.Popen[bytes], timeout: float
+) -> bool:
+    deadline = time.monotonic() + timeout
+    while True:
         process.poll()
         try:
             os.killpg(process.pid, 0)
         except ProcessLookupError:
-            return
-        time.sleep(min(0.01, max(0.0, deadline - time.monotonic())))
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    try:
-        process.wait(timeout=limits.kill_seconds)
-    except subprocess.TimeoutExpired:
-        pass
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(0.01, remaining))
 
 
 def _failed(hook: SyncHook, message: str) -> SyncStepOutcome:

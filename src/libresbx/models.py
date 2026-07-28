@@ -231,8 +231,9 @@ class PreparedSyncSession(Protocol):
         host_path: str,
         *,
         max_bytes: int,
-        no_follow: bool,
-    ) -> None: ...
+    ) -> None:
+        """Copy a bounded file without following the final guest component."""
+        ...
 
     def copy_to_guest(
         self,
@@ -240,10 +241,10 @@ class PreparedSyncSession(Protocol):
         guest_relative_path: str,
         *,
         max_bytes: int,
-        no_follow: bool,
-        sibling_replace: bool,
-    ) -> None: ...
+    ) -> None:
+        """Replace the final guest component through a sibling temporary file."""
+        ...
 
-    def remove_guest(
-        self, guest_relative_path: str, *, no_follow: bool
-    ) -> None: ...
+    def remove_guest(self, guest_relative_path: str) -> None:
+        """Remove the final guest component without following it."""
+        ...
