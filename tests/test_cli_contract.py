@@ -3590,12 +3590,13 @@ def test_managed_run_pending_removal_is_diagnostic_and_cleanup_stays_under_lease
         "not remove it without a successful final Git synchronization.",
         "Git synchronization also failed after workload failure: "
         "Git synchronization failed (host operation).",
+        "# Microsandbox ID: box",
     ]
 
 
 @pytest.mark.parametrize("configured_at", ["global", "project", "cli"])
 def test_managed_run_autostops_only_when_enabled(
-    tmp_path, monkeypatch, configured_at
+    tmp_path, monkeypatch, capsys, configured_at
 ):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
@@ -3640,9 +3641,10 @@ def test_managed_run_autostops_only_when_enabled(
         microsandbox_dependencies=_microsandbox_dependencies(subprocess.run),
     ) == 0
     assert events == ["execute", "stop", "close"]
+    assert "# Microsandbox ID:" not in capsys.readouterr().err
 
 
-def test_managed_run_keeps_running_by_default(tmp_path, monkeypatch):
+def test_managed_run_keeps_running_by_default(tmp_path, monkeypatch, capsys):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     _executable(home / ".local" / "bin" / "msb")
@@ -3671,11 +3673,12 @@ def test_managed_run_keeps_running_by_default(tmp_path, monkeypatch):
         microsandbox_dependencies=_microsandbox_dependencies(subprocess.run),
     ) == 0
     assert events == ["close"]
+    assert capsys.readouterr().err == "# Microsandbox ID: box\n"
 
 
 @pytest.mark.parametrize("configured_at", ["global", "project"])
 def test_keepalive_overrides_configured_autostop(
-    tmp_path, monkeypatch, configured_at
+    tmp_path, monkeypatch, capsys, configured_at
 ):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
@@ -3709,6 +3712,7 @@ def test_keepalive_overrides_configured_autostop(
         microsandbox_dependencies=_microsandbox_dependencies(subprocess.run),
     ) == 0
     assert events == ["close"]
+    assert capsys.readouterr().err == "# Microsandbox ID: box\n"
 
 
 @pytest.mark.parametrize(

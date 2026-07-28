@@ -700,6 +700,12 @@ def _run_microsandbox(
                 raise InfrastructureFailure(
                     "\n".join(context), stream=OutputStream.STDERR
                 ) from error
+        else:
+            print(
+                f"# Microsandbox ID: {plan.sandbox_name}",
+                file=sys.stderr,
+                flush=True,
+            )
         if sync_failure is not None and _outcome_succeeded(outcome):
             raise sync_failure
         policy_notices = (

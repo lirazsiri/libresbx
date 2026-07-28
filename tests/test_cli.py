@@ -449,15 +449,19 @@ class TestUsage:
             assert "# Creating persistent Microsandbox" in captured.err
             assert "# Executing command in Microsandbox" in captured.err
             assert "# Created persistent Microsandbox" in captured.err
+            assert "# Microsandbox ID: sbx-" in captured.err
             assert "\n\n# Created persistent Microsandbox" in captured.err
             assert all(
                 not line or line.startswith("# ") for line in captured.err.splitlines()
             )
         else:
-            assert captured.err == (
+            error_lines = captured.err.splitlines()
+            assert error_lines[0] == (
                 "# Warning: This is a live-mounted host directory; "
-                "the sandbox can modify it.\n"
+                "the sandbox can modify it."
             )
+            assert len(error_lines) == 2
+            assert error_lines[1].startswith("# Microsandbox ID: sbx-")
 
     def test_codex_api_key_reaches_only_msb_create_secret_environment(
         self, tmp_path, monkeypatch, capsys
@@ -643,7 +647,8 @@ class TestUsage:
         )
 
         assert result == 0
-        assert stderr.text == warning + "# workload started\n"
+        assert stderr.text.startswith(warning + "# workload started\n")
+        assert stderr.text.splitlines()[-1].startswith("# Microsandbox ID: sbx-")
         assert stderr.text.count(warning) == 1
 
     def test_named_template_entrypoint_appends_args_and_redacts_environment(

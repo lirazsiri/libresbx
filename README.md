@@ -245,7 +245,9 @@ configuration and private state.
 The effective value is selected in this order: command line, project
 configuration, global configuration, then the default (`keepalive`). Save
 `autostop` to stop a sandbox after each command, or save `keepalive` in a
-project to override a global `autostop`.
+project to override a global `autostop`. On exit, a managed run that leaves its
+sandbox running prints `# Microsandbox ID: NAME` for later selection with
+`--name`.
 
 ## Isolated Git workspace
 

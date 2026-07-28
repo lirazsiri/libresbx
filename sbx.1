@@ -389,6 +389,11 @@ checks.
 .PP
 Creation options configure a newly created sandbox. Reconnecting preserves the
 selected sandbox's existing configuration and private state.
+.PP
+On exit, a managed run that leaves its sandbox running prints
+.B # Microsandbox ID: NAME
+for later selection with
+.BR --name .
 .SH RUN AND CONFIGURATION OPTIONS
 The options in this section configure managed runs rather than
 .BR ls ,
