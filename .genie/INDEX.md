@@ -19,6 +19,10 @@ _None._
   bidirectional and directional merge of the closed eight-table schema with
   serialized snapshots and transactional rollback. It depends on nothing;
   future LibreSBX wiring remains a separate wish.
+- [Cloudflare remote sandbox provider](wishes/cloudflare-sandbox-backend/WISH.md)
+  — APPROVED plan for an explicit, fail-closed Cloudflare provider backed by a
+  user-deployed Sandbox SDK gateway, one current R2 workspace backup, and
+  provider-equivalent CLI lifecycle.
 - [Extensible synchronization integrations](wishes/extensible-sync-integrations/WISH.md)
   — APPROVED plan for one trusted host-controlled `sync` lifecycle: Git
   remains built in by default, while optional niche integrations are
