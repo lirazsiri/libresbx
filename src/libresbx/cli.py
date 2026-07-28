@@ -702,7 +702,7 @@ def _run_microsandbox(
                 ) from error
         else:
             print(
-                f"# Microsandbox ID: {plan.sandbox_name}",
+                f"\n# Microsandbox ID: {plan.sandbox_name}",
                 file=sys.stderr,
                 flush=True,
             )

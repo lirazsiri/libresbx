@@ -460,8 +460,9 @@ class TestUsage:
                 "# Warning: This is a live-mounted host directory; "
                 "the sandbox can modify it."
             )
-            assert len(error_lines) == 2
-            assert error_lines[1].startswith("# Microsandbox ID: sbx-")
+            assert len(error_lines) == 3
+            assert error_lines[1] == ""
+            assert error_lines[2].startswith("# Microsandbox ID: sbx-")
 
     def test_codex_api_key_reaches_only_msb_create_secret_environment(
         self, tmp_path, monkeypatch, capsys
@@ -648,6 +649,7 @@ class TestUsage:
 
         assert result == 0
         assert stderr.text.startswith(warning + "# workload started\n")
+        assert "\n\n# Microsandbox ID: sbx-" in stderr.text
         assert stderr.text.splitlines()[-1].startswith("# Microsandbox ID: sbx-")
         assert stderr.text.count(warning) == 1
 

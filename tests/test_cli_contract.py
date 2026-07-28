@@ -3590,6 +3590,7 @@ def test_managed_run_pending_removal_is_diagnostic_and_cleanup_stays_under_lease
         "not remove it without a successful final Git synchronization.",
         "Git synchronization also failed after workload failure: "
         "Git synchronization failed (host operation).",
+        "",
         "# Microsandbox ID: box",
     ]
 
@@ -3673,7 +3674,7 @@ def test_managed_run_keeps_running_by_default(tmp_path, monkeypatch, capsys):
         microsandbox_dependencies=_microsandbox_dependencies(subprocess.run),
     ) == 0
     assert events == ["close"]
-    assert capsys.readouterr().err == "# Microsandbox ID: box\n"
+    assert capsys.readouterr().err == "\n# Microsandbox ID: box\n"
 
 
 @pytest.mark.parametrize("configured_at", ["global", "project"])
@@ -3712,7 +3713,7 @@ def test_keepalive_overrides_configured_autostop(
         microsandbox_dependencies=_microsandbox_dependencies(subprocess.run),
     ) == 0
     assert events == ["close"]
-    assert capsys.readouterr().err == "# Microsandbox ID: box\n"
+    assert capsys.readouterr().err == "\n# Microsandbox ID: box\n"
 
 
 @pytest.mark.parametrize(
