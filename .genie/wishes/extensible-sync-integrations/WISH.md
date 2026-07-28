@@ -478,6 +478,36 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   boundary, truthful multi-target mutation wording, concrete adapter
   artifacts, complete help coverage, and auditable real-runtime evidence.
 
+### Group 1 execution review — 2026-07-28T10:20:31Z
+
+- **Base:** `4401be8d5c172902d31d4fc644e097d55876ef17`
+- **Candidate sequence:** `763cc1919d0fd617adc758fb931b4a9789a62031`,
+  `0ae29484c22d77c20a9a873a110bf5246eb96929`,
+  `8b4da58a605419c63deffd719cbef17886f294ce`,
+  `cc5214f166d804f626348f7b620aa4d96b188f12`
+- **Validation:** The final candidate passed the exact Group 1 validation with
+  `141 passed`; the affected backend/CLI suites passed with `598 passed`.
+- **Verdict:** **BLOCKED** after fix loop 3/3.
+- **Closed findings:** Executable authority is target-bound; lexical config
+  paths are retained; raw config hooks cannot cross into the runner;
+  runtime-status nullability, descendant cleanup, exact direct adapter argv,
+  and complete executable/interpreter symlink-chain validation are covered.
+  Architecture and security advisory re-reviews returned **SHIP** for the final
+  candidate.
+- **Remaining HIGH gap:** `config.py::_validate_resolution_chain` still checks
+  only each original prefix and its final `realpath`. A trusted outer XDG
+  symlink whose raw target traverses a project or active writable exposure can
+  hide that forbidden intermediate component behind a safe final resolution.
+  Configuration-document resolution needs the same bounded component-by-
+  component absolute/relative symlink-target walk as executable resolution,
+  with project/writable pivot and safe relative multi-link tests.
+- **Diagnosis:** Incomplete remediation across the separate config and
+  executable path resolvers. This is not missing context, ambiguous
+  specification, environment failure, overdesign, or model capacity.
+  Automatic fix budget is exhausted (`attempts=3/3`,
+  `effort_escalations=0/2`); Group 1 and its task remain in progress pending
+  explicit direction.
+
 ---
 
 ## Files to Create/Modify
