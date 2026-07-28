@@ -18,8 +18,9 @@ without learning how LibreSBX's current or future sandbox driver works.
 ## Chosen Direction
 
 Use one fixed coordinator and one internal prepared driver session. Keep Git
-built in and first. Each external v1 adapter declares exactly one required
-workspace-relative regular file:
+built in and first. For LibreSBX-managed isolated Git workspaces only, each
+external v1 adapter declares exactly one required workspace-relative regular
+file; live Git and non-Git targets run no external adapter:
 
 ```text
 sync-hook genie /absolute/host/adapter .genie/genie.db
@@ -38,6 +39,15 @@ snapshots, and host replacement. LibreSBX owns target locking, fresh
 target-root configuration, workload refusal, runtime preparation/restoration,
 driver-neutral staging, bounds/cleanup, and truthful partial outcomes.
 
+The fixed order is durable target resolution, exclusive workload admission and
+workload exclusion, prepared-session inspection/recovery of current writable
+exposures, fresh target-root config validation, Git/adapters, then one
+restoration. Explicit sync acquires admission before trying the exclusive
+workload lock. Post-run/post-exec acquires exclusive admission before releasing
+the completed command's shared lease, drains other leases, and then takes
+exclusive workload exclusion. Pre-stop/pre-remove reuse their existing
+exclusion. Only detached/background guest processes remain an accepted race.
+
 ## Explicit Deferrals
 
 - No live helper, socket, RPC, capability descriptor, or external streaming.
@@ -53,9 +63,15 @@ driver-neutral staging, bounds/cleanup, and truthful partial outcomes.
   internal session.
 - A Genie-shaped fixture stages `.genie/genie.db`, runs the three-path merge,
   and writes one result back without provider knowledge.
-- Explicit sync refuses active workload leases; all failure stages stop later
-  work, attempt restoration once, and retain completed/failed/partial/skipped
-  facts.
+- Both file directions are bounded and rooted beneath the managed guest
+  workspace with a no-follow final component; copy-back uses a temporary
+  sibling plus no-follow atomic replacement where supported.
+- Pre-invocation config/staging failure means failed with host unchanged. Once
+  adapter invocation begins, timeout, signal/nonzero exit, diagnostic overflow,
+  invalid/missing output, copy-back failure, or an uncertain background-process
+  race means partial/host-may-have-changed, stops later work, restores once,
+  and fails the boundary; invalid or unavailable output never reaches the
+  guest.
 - Project-local trusted adapters are allowed unless an active writable exposure
   makes their resolution guest-controlled.
 - No configured adapter means no adapter process or staging I/O.

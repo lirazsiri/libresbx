@@ -52,9 +52,10 @@ for each external adapter through a driver-neutral boundary.
 LibreSBX owns one fixed pipeline:
 
 ```text
-resolve target and fresh target project config
-acquire the target synchronization lock
-open one prepared driver session
+resolve the durable managed target
+acquire exclusive workload admission and workload exclusion
+open one prepared driver session; inspect/recover current writable exposures
+load and validate fresh target-root configuration
 run built-in Git when applicable
 run configured file adapters in order
 close the session and attempt one restoration
@@ -70,17 +71,34 @@ provider state root, provider environment, or provider-specific argv. A future
 driver may implement the same internal capabilities.
 
 The durable managed target's canonical host `source_root` selects project
-configuration regardless of invocation CWD. Global and target-project config
-are loaded fresh for each synchronization after current writable exposures are
-inspected; launch-time adapter definitions are not cached.
+configuration regardless of invocation CWD. The coordinator first resolves
+that durable target, then establishes workload exclusion, then opens the
+prepared driver session and inspects or recovers its current writable
+exposures. Only after that inspection does it load and validate global and
+target-project configuration fresh for this synchronization; launch-time
+adapter definitions are not cached.
 
-Explicit `sbx sync` refuses while a LibreSBX workload lease is active for the
-selected target. Automatic post-run/post-exec synchronization occurs only after
-that workload has exited. Pre-stop/pre-remove retains the current admission and
-workload-lease safeguards. A guest background process outside LibreSBX's
-workload lease can still race staged data; this is an accepted guest-data risk,
-not host authority. The driver makes one bounded, no-follow regular-file copy,
-and the trusted adapter must validate the resulting untrusted bytes.
+The coordinator holds exclusive workload admission, which blocks new workload
+leases, and an exclusive workload lock across the complete Git-plus-adapter
+pipeline. Lock ordering is always admission before workload. Explicit
+`sbx sync` acquires exclusive admission, tries the exclusive workload lock
+nonblocking, and refuses if any workload lease is active. At post-run/post-exec,
+the completed command acquires exclusive admission before releasing its own
+shared workload lease; the coordinator then lets all other shared leases drain
+and acquires the exclusive workload lock before synchronization. Pre-stop and
+pre-remove reuse their existing admission and workload exclusion. Admission
+and exclusion remain held through restoration and are released in reverse
+order. A detached or background guest process outside LibreSBX's workload
+leases is the only accepted residual race.
+
+Both staged reads and copy-back writes resolve beneath the managed guest
+workspace and do not follow the final path component. Reads accept one bounded
+regular file. Writes replace one bounded regular file through a temporary
+sibling and a no-follow atomic rename where the driver/filesystem supports it.
+An uncertain replacement or a race with an accepted detached/background guest
+process is a partial outcome. These controls bound LibreSBX's guest effects;
+they do not claim containment from a sandbox-internal adversary. The trusted
+adapter must still validate all staged untrusted bytes.
 
 ### One-file external adapter
 
@@ -94,7 +112,10 @@ no-sync-hook NAME
 `NAME` matches `[a-z][a-z0-9-]{0,62}`. The executable is a nonempty absolute
 host path. `GUEST_RELATIVE_FILE` is a nonempty normalized POSIX path with no
 NUL, leading slash, empty/`.`/`..` component, or workspace escape. It identifies
-one required regular file below the managed guest workspace.
+one required regular file below the managed guest workspace. External v1
+staged-file adapters are eligible only for LibreSBX-managed isolated Git
+workspaces. Live Git workspaces and non-Git sandboxes retain their current
+synchronization behavior and run no external adapter in v1.
 
 Global definitions establish ordered slots. A project definition with the same
 name wholly replaces the executable and guest path in that slot. New project
@@ -144,22 +165,27 @@ genie-sync \
 
 The adapter owns database validation, host locking, conflict handling,
 snapshots, and atomic host replacement. On exit zero, LibreSBX requires
-`output` to be one bounded, newly created, non-symlink regular file and copies
-it back to the original guest relative path. Staging is always cleaned.
+`output` to be one bounded, newly created, non-symlink regular file and replaces
+the original guest relative path using the bounded, workspace-rooted copy-back
+operation above. Staging is always cleaned.
 
 ### Total failure behavior
 
 - Git failure records Git failed/partial, skips every external adapter, attempts
   restoration once, and makes explicit sync fail.
-- Input staging failure records that adapter failed, skips its process and all
-  later adapters, attempts restoration once, and makes explicit sync fail.
-- Adapter timeout, signal/nonzero exit, excessive diagnostics, or invalid or
-  missing output performs no guest write, records the adapter failed, skips
-  later adapters, attempts restoration once, and makes explicit sync fail.
-- Guest write failure records the adapter partial because trusted host state
-  may already have changed, skips later adapters, attempts restoration once,
-  and makes explicit sync fail. Retry is expected to converge through
-  adapter-owned idempotency; LibreSBX does not roll host state back.
+- Configuration or input-staging failure before adapter invocation records that
+  adapter failed with host state unchanged, skips its process and all later
+  adapters, attempts restoration once, and makes the boundary fail.
+- Once adapter invocation begins, every timeout, signal/nonzero exit,
+  diagnostic overflow, exit-zero invalid or missing output, or copy-back
+  failure records the adapter partial because trusted host state may already
+  have changed. Invalid or unavailable output performs no guest write. The
+  coordinator skips later adapters, attempts restoration exactly once, and
+  makes the boundary fail.
+- An uncertain copy-back replacement, including an accepted
+  detached/background-process race, is partial even when the final guest file
+  cannot be determined. Retry is expected to converge through adapter-owned
+  idempotency; LibreSBX does not roll host state back.
 - Successful Git and adapter effects are retained when a later step fails.
 - Restoration failed/uncertain is recorded alongside step facts, makes explicit
   sync fail, and prevents pending stop/remove mutation.
@@ -200,14 +226,15 @@ failure.
 | 6 | Trusted project-local adapters are allowed unless actively guest-writable. | This matches the repository threat model and keeps simple wrappers usable. |
 | 7 | Adapters own host transactions and semantics; LibreSBX owns guest staging and lifecycle facts. | Genie/SQLite policy stays outside LibreSBX. |
 | 8 | Stop on first failure and preserve truthful partial facts. | This is deterministic without a distributed transaction or rollback platform. |
+| 9 | External v1 adapters run only for managed isolated Git workspaces. | Live Git and non-Git behavior remain unchanged while v1 has one precise workspace boundary. |
 
 ## Risks & Assumptions
 
 | # | Risk | Severity | Mitigation |
 |---|------|----------|------------|
-| 1 | An explicit writable exposure lets the guest replace adapter authority. | High | Inspect current writable exposures and reject config/executable resolution through them before config use or invocation. |
-| 2 | A guest database changes during staging or contains hostile bytes. | High | Refuse active workload leases, make a bounded no-follow regular-file copy, document residual background-process races, and require adapter validation. |
-| 3 | Host replacement succeeds but guest write fails. | High | Record partial outcome, retain host snapshot/idempotency responsibility in the adapter, and make retry safe without claiming rollback. |
+| 1 | An explicit writable exposure lets the guest replace adapter authority. | High | After workload exclusion, inspect/recover current writable exposures in the prepared session, then reject fresh config/executable resolution through them before invocation. |
+| 2 | A guest database changes during staging or copy-back, or contains hostile bytes. | High | Hold exclusive admission and workload exclusion across the pipeline, use bounded workspace-rooted no-follow reads and sibling replacement, accept only detached/background-process races, classify uncertainty as partial, and require adapter validation. |
+| 3 | An invoked adapter changes trusted host state but later times out, fails, overflows diagnostics, emits invalid output, or cannot complete guest replacement. | High | Classify every post-start failure as partial/host-may-have-changed, suppress guest writes without valid output, stop later adapters, restore once, retain host snapshot/idempotency responsibility in the adapter, and fail the boundary without claiming rollback. |
 | 4 | A future driver lacks one required capability. | Medium | Fail session preparation before adapter invocation; do not expose provider fallbacks. |
 | 5 | A large database exhausts host resources. | Medium | Bound input, output, diagnostics, runtime, and staging cleanup. |
 | 6 | The coordinator grows into a workflow engine. | Medium | One fixed Git-then-adapters pipeline; defer dynamic operations, events, retries, filters, and background state. |
@@ -226,20 +253,40 @@ failure.
 - [ ] Trusted project-local adapters work unless their resolution crosses a
   current guest-writable exposure; workspace or guest content cannot select or
   replace adapter authority.
-- [ ] Explicit sync refuses an active workload lease; automatic boundaries and
-  residual guest-background-process behavior match the design.
+- [ ] External v1 adapters run only for LibreSBX-managed isolated Git
+  workspaces; live Git and non-Git synchronization behavior remains unchanged
+  and runs no external adapter.
+- [ ] Explicit sync acquires exclusive admission then refuses a busy exclusive
+  workload lock; post-run/post-exec hand off from the command's shared lease
+  under exclusive admission; pre-stop/pre-remove reuse their exclusion; every
+  path holds admission and exclusive workload exclusion through Git, adapters,
+  and restoration, with only detached/background guest processes as a residual
+  race.
 - [ ] With no configured adapter, no external process or staging copy occurs;
   Git behavior changes only through the public command rename.
 - [ ] A standalone Genie-shaped fixture receives one staged guest database,
   invokes a three-path merge command, snapshots/replaces host state, and emits
   one valid output without importing LibreSBX.
-- [ ] Adapter exit failure changes no guest file; missing, symlink, directory,
-  oversized, escaped, or stale output fails before guest write.
+- [ ] Both staged read and copy-back are bounded, rooted beneath the managed
+  guest workspace, and no-follow at the final component; copy-back uses a
+  temporary sibling and no-follow atomic replacement where supported, and any
+  uncertain/background race is partial without claiming sandbox-internal
+  adversary containment.
+- [ ] Adapter invalid or unavailable output changes no guest file; every
+  timeout, signal/nonzero exit, diagnostic overflow, exit-zero invalid/missing
+  output, copy-back failure, or uncertain replacement after invocation starts
+  is partial/host-may-have-changed, skips later adapters, restores once, and
+  fails the boundary. Pre-invocation config/staging failures remain failed with
+  host state unchanged.
 - [ ] Git, staging, adapter, guest-write, and restoration failures produce the
   exact completed/failed-or-partial/skipped facts and precedence defined above.
 - [ ] Explicit, post-run, post-exec, pre-stop, and pre-remove paths use one
   lock/prepared-session envelope; initially stopped targets receive exactly one
   restoration attempt.
+- [ ] Pipeline order is durable target resolution, exclusive
+  admission/workload coordination, prepared-session exposure
+  inspection/recovery, fresh target-root config validation, Git/adapters, then
+  one restoration.
 - [ ] Help, README, man page, packaging, focused/full tests, and an enabled
   real-Microsandbox Genie-shaped proof pass with no version bump.
 
