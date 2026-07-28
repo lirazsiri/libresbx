@@ -191,8 +191,11 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ### Group 1 execution review — 2026-07-28T15:23:36+08:00
 
-- **Reviewed commits:** `3b0f8950364cefb6a56e035a937bea323060f232`,
-  `b39f53843189fee803c20db9ce13f757c74d0ab8`
+- **Reviewed commits:**
+  `7dfdb05fc5febdc15129ffcbf15d2d2eb40340af` (exact-header proof),
+  `f1bacea1d5a10b673c0f45fe9dc0593fe40ce741` (stable runtime
+  lookup), rebased onto current `main`
+  `bd53203f66c4a103e0c8c20b5a643b2e745f5f52`
 - **Verdict:** SHIP
 - **Scope:** only `tests/test_real_microsandbox_codex_credentials.py`
   changed; no production LibreSBX or Microsandbox source changed.
@@ -206,7 +209,9 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   `git diff --check` passed; worktree was clean. The full suite produced
   `1358 passed, 15 skipped, 2 failed`; both failures reproduced unchanged on
   clean `main` and concern unrelated packaging/help and subprocess import-path
-  behavior.
+  behavior. After rebasing onto
+  `bd53203f66c4a103e0c8c20b5a643b2e745f5f52`, the focused proof passed
+  again with `2 passed in 6.36s` and `git diff --check` remained clean.
 - **Quality review:** SHIP with no remaining findings after stable
   installation-local `libkrunfw.so`/`.so.5` discovery replaced a
   version-specific filename.
