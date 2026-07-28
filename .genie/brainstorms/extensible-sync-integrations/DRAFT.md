@@ -12,47 +12,50 @@
 
 ## Problem
 
-External tools such as Genie need to reconcile private guest files with host
-state without learning how LibreSBX's current or future sandbox driver works.
+A trusted host tool such as Genie needs to reconcile one private guest database
+without learning how LibreSBX's current or future sandbox driver works.
 
 ## Chosen Direction
 
-Use one coordinator and internal driver-neutral session for built-in Git and
-external adapters. Keep Git built in. External v1 adapters receive only
-predeclared regular files staged from the managed guest workspace and may
-produce only predeclared regular-file outputs copied back by LibreSBX.
-
-For a Genie adapter:
+Use one fixed coordinator and one internal prepared driver session. Keep Git
+built in and first. Each external v1 adapter declares exactly one required
+workspace-relative regular file:
 
 ```text
-guest .genie/genie.db -> private input/database
-genie-sync host.db input/database output/merged
-private output/merged -> guest .genie/genie.db
+sync-hook genie /absolute/host/adapter .genie/genie.db
 ```
 
-The adapter owns Genie validation, host locking, snapshots, conflicts, and host
-replacement. LibreSBX owns target locking, runtime preparation/restoration,
-driver-neutral guest copies, staging limits/cleanup, and truthful partial
-outcomes.
+LibreSBX stages the guest file to a private input path, invokes `adapter sync`
+with host project/input/output environment values, validates one output, and
+copies it back to the same guest path. The adapter can run:
+
+```text
+genie-sync HOST_DB STAGED_GUEST_DB MERGED_OUTPUT
+```
+
+The adapter owns database validation, host locking, conflict handling,
+snapshots, and host replacement. LibreSBX owns target locking, fresh
+target-root configuration, workload refusal, runtime preparation/restoration,
+driver-neutral staging, bounds/cleanup, and truthful partial outcomes.
 
 ## Explicit Deferrals
 
-- No live session helper, socket, RPC, inherited descriptor, or external
-  `exec-stream`.
-- No dynamic file requests, directories, absolute guest paths, optional files,
-  deletions, retries, parallelism, or workflow/event engine.
-- No external Git plugin in v1; Git remains built in behind the same internal
-  driver boundary.
+- No live helper, socket, RPC, capability descriptor, or external streaming.
+- No multiple files, aliases, directories, optional inputs, deletion, absolute
+  guest paths, retries, parallelism, filters, or workflow engine.
+- No external Git plugin; Git remains built in behind the same internal driver
+  session.
 - No generic merge semantics or LibreSBX-owned Genie/SQLite implementation.
 
 ## Acceptance Anchors
 
-- A Genie-shaped fixture can invoke
-  `genie-sync HOST_DB GUEST_DB MERGED_DB` using a staged guest database and
-  write the merged result back through both Microsandbox and a fake second
-  driver.
-- Existing built-in Git behavior remains lossless and cannot observe
-  Microsandbox details above the driver layer.
-- Adapter failure causes no guest write; partial application of multiple
-  successful outputs is reported exactly and is safely retryable.
+- Existing Git behavior remains lossless and provider details stay below the
+  internal session.
+- A Genie-shaped fixture stages `.genie/genie.db`, runs the three-path merge,
+  and writes one result back without provider knowledge.
+- Explicit sync refuses active workload leases; all failure stages stop later
+  work, attempt restoration once, and retain completed/failed/partial/skipped
+  facts.
+- Project-local trusted adapters are allowed unless an active writable exposure
+  makes their resolution guest-controlled.
 - No configured adapter means no adapter process or staging I/O.
