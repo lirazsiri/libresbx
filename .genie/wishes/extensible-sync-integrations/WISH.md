@@ -195,9 +195,10 @@ and driver-session contracts without changing current lifecycle behavior.
   no-follow seams, synthetic environment, timeout/output bounds, cleanup, and
   failed versus partial classification.
 - [ ] Runner tests pin exact `ABSOLUTE_EXECUTABLE sync` argv, private staging
-  CWD, the eight-variable environment, five reason values, absolute path
-  values, `PATH=os.defpath`, and absence of inherited caller variables; a
-  wrapper locates any non-default `genie-sync` executable itself.
+  CWD, exact set equality for the seven-variable environment, five reason
+  values, absolute path values, `PATH=os.defpath`, and absence of inherited
+  caller variables; a wrapper locates any non-default `genie-sync` executable
+  itself.
 - [ ] `models.py` remains dependency-free; config imports no coordinator,
   provider, or CLI; synchronization imports no CLI or Microsandbox backend;
   architecture tests encode the intended graph.
@@ -235,6 +236,9 @@ activating adapters or changing the public CLI or lifecycle surface.
   session abstraction.
 - [ ] Fake-session tests prove no Microsandbox/provider value crosses into the
   coordinator, Git synchronizer, or external adapter.
+- [ ] Git synchronizer unit/contract tests use the generic fake-session
+  boundary; Microsandbox argv/environment assertions move below that boundary,
+  and no provider-bearing `git_return` compatibility alias remains.
 - [ ] Every stage failure skips later steps, attempts restoration once, and
   preserves exact failed/partial/completed/skipped facts.
 - [ ] Architecture tests pin session ownership after the real provider
@@ -403,6 +407,17 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   returned **FIX-FIRST** on those concrete validation and reporting gaps; no
   deferred RPC, multi-file, registry, or recovery machinery was requested.
 
+### Staged plan re-review — 2026-07-28T11:46:30Z
+
+- **Target:** `6ac4aea4fa5dfa6de419e55b974abcc3366944ff`
+- **WISH SHA-256:** `cc9593b999b4fbff138326d0c256cb3d141136450bc44140ad62e6d97cc7e809`
+- **Verdict:** **FIX-FIRST**
+- **Evidence:** Formal review returned SHIP. Architecture and adversarial
+  advisory reviews found two concrete scope-consistency gaps: Group 1 called
+  the enumerated seven-variable environment “eight-variable,” and Group 2's
+  provider-boundary tests were absent from the file inventory and did not
+  explicitly move Microsandbox assertions below the generic session.
+
 ### Superseded execution — 2026-07-28
 
 - The prior provider-aware one-shot hook plan and Group 1 candidate
@@ -430,9 +445,11 @@ src/libresbx/sbx_compat.py
 src/libresbx/cli.py
 src/libresbx/microsandbox_backend.py
 tests/unit/test_config.py
+tests/unit/test_git_return.py
 tests/unit/test_synchronization.py
 tests/unit/test_sbx_compat.py
 tests/unit/test_microsandbox_backend.py
+tests/contract/test_git_return_transport.py
 tests/test_cli.py
 tests/test_cli_contract.py
 tests/test_architecture.py
