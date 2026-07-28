@@ -64,7 +64,9 @@ def test_builtin_agent_templates_update_clis_to_latest_with_verbose_output():
 def test_builtin_agent_templates_copy_global_memory_and_hash_its_contents(
     tmp_path, agent, relative_source, destination
 ):
-    home = tmp_path / "home"
+    # A separate directory from the autouse `home` fixture, which always
+    # seeds its own .claude/CLAUDE.md for test isolation.
+    home = tmp_path / "agent-home"
     source = home / relative_source
     source.parent.mkdir(parents=True, exist_ok=True)
     source.write_text("first memory\n")
@@ -75,23 +77,47 @@ def test_builtin_agent_templates_copy_global_memory_and_hash_its_contents(
 
     assert first is not None
     assert first.copies == (TemplateCopy(str(source), destination, "file"),)
-    assert first.builtin_memory_copy == first.copies[0]
+    assert first.builtin_memory_copies == first.copies
     assert updated is not None
     assert updated.copies == first.copies
-    assert updated.builtin_memory_copy == updated.copies[0]
+    assert updated.builtin_memory_copies == updated.copies
     assert updated.digest != first.digest
 
 
 def test_builtin_agent_templates_ignore_missing_global_memory(tmp_path):
-    template = builtin_template("codex", home=str(tmp_path / "home"))
+    template = builtin_template("codex", home=str(tmp_path / "agent-home"))
 
     assert template is not None
     assert template.copies == ()
-    assert template.builtin_memory_copy is None
+    assert template.builtin_memory_copies == ()
+
+
+@pytest.mark.parametrize("agent", ["codex", "claude"])
+def test_builtin_agent_templates_copy_both_global_memory_files(tmp_path, agent):
+    home = tmp_path / "agent-home"
+    claude_memory = home / ".claude" / "CLAUDE.md"
+    claude_memory.parent.mkdir(parents=True)
+    claude_memory.write_text("# claude memory\n")
+    codex_memory = home / ".codex" / "AGENTS.md"
+    codex_memory.parent.mkdir(parents=True)
+    codex_memory.write_text("# codex memory\n")
+
+    template = builtin_template(agent, home=str(home))
+
+    assert template is not None
+    assert set(template.copies) == {
+        TemplateCopy(
+            str(claude_memory), "/home/agent/.claude/CLAUDE.md", "file"
+        ),
+        TemplateCopy(
+            str(codex_memory), "/home/agent/.codex/AGENTS.md", "file"
+        ),
+    }
+    assert template.builtin_memory_copies == template.copies
 
 
 def test_builtin_agent_template_follows_trusted_global_memory_symlink(tmp_path):
-    home = tmp_path / "home"
+    home = tmp_path / "agent-home"
     memory = tmp_path / "dotfiles" / "AGENTS.md"
     memory.parent.mkdir()
     memory.write_text("# shared global memory\n")
@@ -212,7 +238,7 @@ def test_user_template_never_claims_builtin_provenance(tmp_path):
 
     assert resolved.builtin_agent is None
     assert resolved.agent_fallback_run is None
-    assert resolved.builtin_memory_copy is None
+    assert resolved.builtin_memory_copies == ()
 
 
 def test_builtin_overlay_inherits_agent_fallback_and_keeps_custom_setup(tmp_path):
@@ -229,7 +255,7 @@ def test_builtin_overlay_inherits_agent_fallback_and_keeps_custom_setup(tmp_path
     assert overlay.image == base.image
     assert overlay.builtin_agent == "codex"
     assert overlay.agent_fallback_run == base.agent_fallback_run
-    assert overlay.builtin_memory_copy is None
+    assert overlay.builtin_memory_copies == ()
     assert overlay.runs == (TemplateRun("echo custom", 1),)
     assert overlay.environment == (("CUSTOM", "yes"),)
     assert overlay.entrypoint == ("codex", "--custom")
@@ -237,7 +263,7 @@ def test_builtin_overlay_inherits_agent_fallback_and_keeps_custom_setup(tmp_path
 
 
 def test_builtin_overlay_keeps_global_memory_copy(tmp_path):
-    home = tmp_path / "home"
+    home = tmp_path / "agent-home"
     memory = home / ".codex" / "AGENTS.md"
     memory.parent.mkdir(parents=True)
     memory.write_text("# global\n")
@@ -252,7 +278,7 @@ def test_builtin_overlay_keeps_global_memory_copy(tmp_path):
             "file",
         ),
     )
-    assert overlay.builtin_memory_copy == overlay.copies[0]
+    assert overlay.builtin_memory_copies == overlay.copies
 
 
 def resolve(path, *, cwd=None, home=None, xdg_config_home=None):

@@ -302,17 +302,33 @@ def test_builtin_agent_memory_uses_post_create_copy_without_preboot_parent_chang
 
     assert f"{memory}:{guest_memory}" not in _argument_values(argv, "--copy-file")
     assert os.path.dirname(guest_memory) not in _argument_values(argv, "--mkdir")
+    guest_parent = os.path.dirname(guest_memory)
     assert plan.builtin_agent_state_copy_argv("/usr/bin/msb") == (
         (
-            "/usr/bin/msb",
-            "copy",
-            "--quiet",
-            str(memory),
-            f"{plan.sandbox_name}:{guest_memory}",
+            (
+                "/usr/bin/msb",
+                "exec",
+                "--no-tty",
+                "--quiet",
+                plan.sandbox_name,
+                "--",
+                "/bin/sh",
+                "-c",
+                f"mkdir -p {guest_parent}",
+            ),
+            (
+                "/usr/bin/msb",
+                "copy",
+                "--quiet",
+                str(memory),
+                f"{plan.sandbox_name}:{guest_memory}",
+            ),
         ),
     )
     rendered = format_dry_run(plan, "/usr/bin/msb")
     assert f"COPY {memory} {guest_memory}" in rendered
+    assert "# prepare-built-in-agent-state-directory" in rendered
+    assert f"mkdir -p {guest_parent}" in rendered
     assert "# copy-built-in-agent-state-after-create" in rendered
     assert f"copy --quiet {memory} {plan.sandbox_name}:{guest_memory}" in rendered
     assert "--copy-file" not in rendered
