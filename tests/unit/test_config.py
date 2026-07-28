@@ -6,7 +6,10 @@ from libresbx.config import (
     ConfigAmendment,
     ConfigDocument,
     ConfigStore,
+    SyncHook,
+    SyncHookProvenance,
     encode_project_path,
+    validate_guest_relative_file,
 )
 from libresbx.errors import InfrastructureFailure, OutputStream
 
@@ -319,3 +322,172 @@ def test_config_document_identity_is_not_runtime_coverage(tmp_path):
     child = tmp_path / "root" / "child"
     assert store.document_identity("root/../root/child") == str(child)
     assert not hasattr(store, "is_covered")
+
+
+def _executable(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\nexit 0\n")
+    path.chmod(0o755)
+    return path
+
+
+def test_sync_hooks_replace_global_slots_then_append_or_suppress_with_provenance(
+    tmp_path,
+):
+    project = tmp_path / "project"
+    project.mkdir()
+    store = store_for(project, tmp_path)
+    global_path = Path(store.global_path)
+    global_path.parent.mkdir(parents=True)
+    global_path.write_text(
+        "sync-hook first /global/first .state/first.db\n"
+        "sync-hook second /global/second .state/second.db\n"
+        "sync-hook third /global/third .state/third.db\n"
+    )
+    project_path = Path(store.path)
+    project_path.parent.mkdir(parents=True)
+    project_path.write_text(
+        "sync-hook second /project/replacement data/replacement.db\n"
+        "no-sync-hook first\n"
+        "sync-hook appended /project/appended data/new.db\n"
+    )
+
+    assert store.load().sync_hooks == (
+        SyncHook(
+            "second",
+            "/project/replacement",
+            "data/replacement.db",
+            SyncHookProvenance(str(project_path), 1),
+        ),
+        SyncHook(
+            "third",
+            "/global/third",
+            ".state/third.db",
+            SyncHookProvenance(str(global_path), 3),
+        ),
+        SyncHook(
+            "appended",
+            "/project/appended",
+            "data/new.db",
+            SyncHookProvenance(str(project_path), 3),
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "fragment"),
+    [
+        ("sync-hook\n", "requires exactly"),
+        ("sync-hook Upper /bin/true state\n", "requires exactly"),
+        ("sync-hook name relative state\n", "must be absolute"),
+        ("sync-hook name /bin/true /absolute\n", "must be relative"),
+        ("sync-hook name /bin/true a//b\n", "normalized POSIX"),
+        ("sync-hook name /bin/true a/./b\n", "normalized POSIX"),
+        ("sync-hook name /bin/true a/../b\n", "normalized POSIX"),
+        ("sync-hook name /bin/true trailing/\n", "normalized POSIX"),
+        ("sync-hook name /bin/true file extra\n", "requires exactly"),
+        ("no-sync-hook missing extra\n", "exactly one"),
+        ("sync-hook same /bin/true one\nno-sync-hook same\n", "more than once"),
+    ],
+)
+def test_sync_hook_grammar_and_document_duplicates_are_config_errors(
+    tmp_path, text, fragment
+):
+    store = store_for(tmp_path, tmp_path)
+    path = Path(store.path)
+    path.parent.mkdir(parents=True)
+    path.write_text(text)
+
+    with pytest.raises(InfrastructureFailure, match=fragment):
+        store.load()
+
+
+def test_no_sync_hook_is_project_only_and_must_name_a_global_slot(tmp_path):
+    store = store_for(tmp_path, tmp_path)
+    global_path = Path(store.global_path)
+    global_path.parent.mkdir(parents=True)
+    global_path.write_text("no-sync-hook absent\n")
+
+    with pytest.raises(InfrastructureFailure, match="only in project"):
+        store.load()
+
+    global_path.write_text("")
+    project_path = Path(store.path)
+    project_path.parent.mkdir(parents=True)
+    project_path.write_text("no-sync-hook absent\n")
+    with pytest.raises(InfrastructureFailure, match="undefined global"):
+        store.load()
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["state.db", ".genie/genie.db", "a-b/c_d", "backslash\\is-a-posix-name"],
+)
+def test_guest_relative_file_accepts_normalized_posix_relative_names(value):
+    assert validate_guest_relative_file(value) == value
+
+
+def test_fresh_target_loading_uses_target_project_not_invocation_project(tmp_path):
+    invocation = tmp_path / "invocation"
+    target = tmp_path / "target"
+    invocation.mkdir()
+    target.mkdir()
+    store = store_for(invocation, tmp_path)
+    target_store = store_for(target, tmp_path)
+    executable = _executable(target / "trusted-hook")
+    Path(target_store.path).parent.mkdir(parents=True)
+    Path(target_store.path).write_text(
+        f"sync-hook target {executable} .genie/genie.db\n"
+    )
+
+    loaded = store.load_for_synchronization(str(target))
+
+    assert loaded.sync_hooks[0].name == "target"
+    assert loaded.sync_hooks[0].provenance.path == target_store.path
+
+
+def test_project_local_executable_is_trusted_without_active_writable_exposure(
+    tmp_path,
+):
+    project = tmp_path / "project"
+    project.mkdir()
+    executable = _executable(project / "tools" / "sync")
+    store = store_for(project, tmp_path)
+    Path(store.path).parent.mkdir(parents=True)
+    Path(store.path).write_text(
+        f"sync-hook local {executable} .genie/genie.db\n"
+    )
+
+    assert store.load_for_synchronization().sync_hooks[0].executable == str(
+        executable
+    )
+
+
+@pytest.mark.parametrize("authority", ["config", "executable", "symlink-target"])
+def test_active_writable_exposure_rejects_config_or_executable_resolution(
+    tmp_path, authority
+):
+    project = tmp_path / "project"
+    project.mkdir()
+    writable = tmp_path / "writable"
+    writable.mkdir()
+    store = store_for(project, tmp_path)
+    executable = _executable(tmp_path / "trusted" / "sync")
+    if authority == "executable":
+        executable = _executable(writable / "sync")
+    elif authority == "symlink-target":
+        unsafe = _executable(writable / "sync")
+        executable = tmp_path / "sync-link"
+        executable.symlink_to(unsafe)
+    path = Path(store.path)
+    path.parent.mkdir(parents=True)
+    path.write_text(f"sync-hook fixture {executable} state.db\n")
+    exposures = (str(writable),)
+    if authority == "config":
+        exposures = (str(path.parent),)
+
+    with pytest.raises(
+        InfrastructureFailure,
+        match="active guest-writable exposure",
+    ):
+        store.load_for_synchronization(writable_exposures=exposures)

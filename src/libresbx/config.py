@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import os
+import re
+import stat
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
 
 from .errors import InfrastructureFailure, OutputStream
 
@@ -18,6 +20,40 @@ BOOLEAN_DIRECTIVES = frozenset({"no-net", "autostop", "keepalive"})
 PATH_DIRECTIVES = frozenset({"bind", "ro-bind"})
 SCALAR_DIRECTIVES = frozenset({"cpus", "memory", "git-seed-mode"})
 GIT_SEED_MODES = frozenset({"fast", "hardened"})
+SYNC_HOOK_NAME = re.compile(r"[a-z][a-z0-9-]{0,62}\Z")
+
+
+@dataclass(frozen=True)
+class SyncHookProvenance:
+    """The config document and line supplying one effective hook."""
+
+    path: str
+    line: int
+
+
+@dataclass(frozen=True)
+class SyncHook:
+    """One ordered external staged-file adapter definition."""
+
+    name: str
+    executable: str
+    guest_relative_file: str
+    provenance: SyncHookProvenance
+
+
+@dataclass(frozen=True)
+class _SyncHookEntry:
+    name: str
+    executable: str | None
+    guest_relative_file: str | None
+    path: str
+    line: int
+
+
+@dataclass(frozen=True)
+class _LoadedConfig:
+    document: ConfigDocument
+    hooks: tuple[_SyncHookEntry, ...]
 
 
 def validate_template_selector_text(value: str) -> str:
@@ -58,6 +94,7 @@ class ConfigDocument:
     template: str | None = None
     autostop: bool | None = None
     git_seed_mode: str | None = None
+    sync_hooks: tuple[SyncHook, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -89,6 +126,8 @@ class ConfigStore:
         if not os.path.isabs(cwd):
             raise ValueError("config cwd must be absolute")
         self._cwd = cwd
+        self._project_root = os.path.realpath(cwd)
+        self._filename = filename
         if xdg_config_home is not None and xdg_config_home != "":
             if not os.path.isabs(xdg_config_home):
                 raise ValueError("xdg_config_home must be an absolute path")
@@ -97,18 +136,23 @@ class ConfigStore:
             if not home or not os.path.isabs(home):
                 raise ValueError("config home must be an absolute path")
             base = os.path.join(home, ".config")
-        self._root = os.path.realpath(os.path.join(base, CONFIG_DIR))
+        self._config_base = base
+        self._root = os.path.join(base, CONFIG_DIR)
         self._global_path = os.path.join(self._root, filename)
         self._project_dir = os.path.join(
             self._root,
             PROJECTS_DIR,
-            encode_project_path(os.path.realpath(cwd)),
+            encode_project_path(self._project_root),
         )
         self._path = os.path.join(self._project_dir, filename)
 
     @property
     def path(self) -> str:
         return self._path
+
+    @property
+    def project_root(self) -> str:
+        return self._project_root
 
     @property
     def root(self) -> str:
@@ -143,13 +187,82 @@ class ConfigStore:
         return os.path.realpath(expanded)
 
     def load(self) -> ConfigDocument:
-        document = ConfigDocument()
-        for path in (self._global_path, self._path):
-            if os.path.isfile(path):
-                document = _merge_documents(document, self._load_one(path))
+        """Load configuration without activating any external executable."""
+
+        return self._load_documents(())
+
+    def load_for_synchronization(
+        self,
+        target_root: str | None = None,
+        *,
+        writable_exposures: Iterable[str] = (),
+    ) -> ConfigDocument:
+        """Load fresh target-root config and validate active execution authority."""
+
+        target = self._project_root if target_root is None else target_root
+        if not isinstance(target, str) or not os.path.isabs(target):
+            raise InfrastructureFailure(
+                "synchronization target root must be an absolute path",
+                stream=OutputStream.STDERR,
+            )
+        exposures = tuple(writable_exposures)
+        for exposure in exposures:
+            if not isinstance(exposure, str) or not os.path.isabs(exposure):
+                raise InfrastructureFailure(
+                    "writable host exposure must be an absolute path",
+                    stream=OutputStream.STDERR,
+                )
+        fresh = ConfigStore(
+            os.path.realpath(target),
+            home=None,
+            xdg_config_home=self._config_base,
+            filename=self._filename,
+        )
+        document = fresh._load_documents(exposures)
+        for hook in document.sync_hooks:
+            _validate_sync_hook_executable(hook, exposures)
         return document
 
-    def _load_one(self, path: str) -> ConfigDocument:
+    def _load_documents(self, writable_exposures: tuple[str, ...]) -> ConfigDocument:
+        global_loaded = self._load_one(
+            self._global_path,
+            project=False,
+            writable_exposures=writable_exposures,
+        )
+        project_loaded = self._load_one(
+            self._path,
+            project=True,
+            writable_exposures=writable_exposures,
+        )
+        document = ConfigDocument()
+        if global_loaded is not None:
+            document = _merge_documents(document, global_loaded.document)
+        if project_loaded is not None:
+            document = _merge_documents(document, project_loaded.document)
+        return ConfigDocument(
+            net=document.net,
+            binds=document.binds,
+            ro_binds=document.ro_binds,
+            cpus=document.cpus,
+            memory=document.memory,
+            environment=document.environment,
+            template=document.template,
+            autostop=document.autostop,
+            git_seed_mode=document.git_seed_mode,
+            sync_hooks=self._merge_sync_hooks(global_loaded, project_loaded),
+        )
+
+    def _load_one(
+        self,
+        path: str,
+        *,
+        project: bool,
+        writable_exposures: tuple[str, ...],
+    ) -> _LoadedConfig | None:
+        if writable_exposures:
+            _validate_resolution_authority(path, writable_exposures, "config document")
+        if not os.path.isfile(path):
+            return None
         net = None
         binds: list[str] = []
         ro_binds: list[str] = []
@@ -159,10 +272,75 @@ class ConfigStore:
         template: str | None = None
         autostop = None
         git_seed_mode: str | None = None
+        hook_entries: list[_SyncHookEntry] = []
+        hook_names: set[str] = set()
         with open(path) as config_file:
             for lineno, line in enumerate(config_file, 1):
                 directive, value = _line_directive(line)
                 if directive is None:
+                    continue
+                if directive in {"sync-hook", "no-sync-hook"}:
+                    fields = value.split() if value is not None else []
+                    if directive == "no-sync-hook":
+                        if not project:
+                            raise self._invalid(
+                                lineno,
+                                "'no-sync-hook' is valid only in project config",
+                                path=path,
+                            )
+                        if len(fields) != 1 or not SYNC_HOOK_NAME.fullmatch(
+                            fields[0]
+                        ):
+                            raise self._invalid(
+                                lineno,
+                                "'no-sync-hook' requires exactly one valid NAME",
+                                path=path,
+                            )
+                        name = fields[0]
+                        executable = None
+                        guest_relative_file = None
+                    else:
+                        if len(fields) != 3 or not SYNC_HOOK_NAME.fullmatch(
+                            fields[0]
+                        ):
+                            raise self._invalid(
+                                lineno,
+                                "'sync-hook' requires exactly NAME "
+                                "ABSOLUTE_EXECUTABLE GUEST_RELATIVE_FILE",
+                                path=path,
+                            )
+                        name, executable, guest_relative_file = fields
+                        if "\x00" in executable or not os.path.isabs(executable):
+                            raise self._invalid(
+                                lineno,
+                                "'sync-hook' executable must be absolute "
+                                "and contain no NUL",
+                                path=path,
+                            )
+                        try:
+                            validate_guest_relative_file(guest_relative_file)
+                        except ValueError as error:
+                            raise self._invalid(
+                                lineno,
+                                f"'sync-hook' guest file {error}",
+                                path=path,
+                            ) from error
+                    if name in hook_names:
+                        raise self._invalid(
+                            lineno,
+                            f"sync hook name '{name}' appears more than once",
+                            path=path,
+                        )
+                    hook_names.add(name)
+                    hook_entries.append(
+                        _SyncHookEntry(
+                            name,
+                            executable,
+                            guest_relative_file,
+                            path,
+                            lineno,
+                        )
+                    )
                     continue
                 if directive in BOOLEAN_DIRECTIVES:
                     if value is not None:
@@ -241,17 +419,52 @@ class ConfigStore:
                     binds.append(identity)
                 else:
                     ro_binds.append(identity)
-        return ConfigDocument(
-            True if net is None else net,
-            tuple(binds),
-            tuple(ro_binds),
-            cpus,
-            memory,
-            tuple(environment),
-            template,
-            autostop,
-            git_seed_mode,
+        return _LoadedConfig(
+            ConfigDocument(
+                True if net is None else net,
+                tuple(binds),
+                tuple(ro_binds),
+                cpus,
+                memory,
+                tuple(environment),
+                template,
+                autostop,
+                git_seed_mode,
+            ),
+            tuple(hook_entries),
         )
+
+    def _merge_sync_hooks(
+        self,
+        global_loaded: _LoadedConfig | None,
+        project_loaded: _LoadedConfig | None,
+    ) -> tuple[SyncHook, ...]:
+        hooks: list[SyncHook | None] = []
+        positions: dict[str, int] = {}
+        global_names: set[str] = set()
+        for entry in global_loaded.hooks if global_loaded is not None else ():
+            assert entry.executable is not None
+            assert entry.guest_relative_file is not None
+            global_names.add(entry.name)
+            positions[entry.name] = len(hooks)
+            hooks.append(_entry_hook(entry))
+        for entry in project_loaded.hooks if project_loaded is not None else ():
+            if entry.executable is None:
+                if entry.name not in global_names:
+                    raise self._invalid(
+                        entry.line,
+                        f"'no-sync-hook' names undefined global hook '{entry.name}'",
+                        path=entry.path,
+                    )
+                hooks[positions.pop(entry.name)] = None
+                continue
+            hook = _entry_hook(entry)
+            if entry.name in positions:
+                hooks[positions[entry.name]] = hook
+            else:
+                positions[entry.name] = len(hooks)
+                hooks.append(hook)
+        return tuple(hook for hook in hooks if hook is not None)
 
     def amend(self, amendment: ConfigAmendment) -> str:
         if amendment.template is not None:
@@ -344,6 +557,114 @@ def encode_project_path(path: str) -> str:
     """Encode a project path as one readable Claude-style component."""
 
     return path.replace("/", "-").replace(".", "-")
+
+
+def validate_guest_relative_file(value: str) -> str:
+    """Require one normalized non-rooted POSIX file spelling."""
+
+    if not value:
+        raise ValueError("must not be empty")
+    if "\x00" in value:
+        raise ValueError("must not contain a NUL byte")
+    if value.startswith("/"):
+        raise ValueError("must be relative")
+    components = value.split("/")
+    if any(component in {"", ".", ".."} for component in components):
+        raise ValueError("must be a normalized POSIX relative path")
+    return value
+
+
+def _entry_hook(entry: _SyncHookEntry) -> SyncHook:
+    assert entry.executable is not None
+    assert entry.guest_relative_file is not None
+    return SyncHook(
+        entry.name,
+        entry.executable,
+        entry.guest_relative_file,
+        SyncHookProvenance(entry.path, entry.line),
+    )
+
+
+def _validate_sync_hook_executable(
+    hook: SyncHook, writable_exposures: tuple[str, ...]
+) -> None:
+    try:
+        _validate_resolution_authority(
+            hook.executable,
+            writable_exposures,
+            "sync-hook executable",
+        )
+        metadata = os.stat(hook.executable)
+    except InfrastructureFailure as error:
+        raise InfrastructureFailure(
+            f"{hook.provenance.path}:{hook.provenance.line}: {error.message}",
+            stream=OutputStream.STDERR,
+        ) from error
+    except OSError as error:
+        raise InfrastructureFailure(
+            f"{hook.provenance.path}:{hook.provenance.line}: "
+            f"sync-hook executable cannot be inspected: {error.strerror}",
+            stream=OutputStream.STDERR,
+        ) from error
+    if not stat.S_ISREG(metadata.st_mode):
+        raise InfrastructureFailure(
+            f"{hook.provenance.path}:{hook.provenance.line}: "
+            "sync-hook executable must be a regular file",
+            stream=OutputStream.STDERR,
+        )
+    if not os.access(hook.executable, os.X_OK):
+        raise InfrastructureFailure(
+            f"{hook.provenance.path}:{hook.provenance.line}: "
+            "sync-hook executable must be executable",
+            stream=OutputStream.STDERR,
+        )
+
+
+def _validate_resolution_authority(
+    path: str,
+    writable_exposures: tuple[str, ...],
+    label: str,
+) -> None:
+    if not os.path.isabs(path):
+        raise InfrastructureFailure(
+            f"{label} path must be absolute",
+            stream=OutputStream.STDERR,
+        )
+    if "\x00" in path:
+        raise InfrastructureFailure(
+            f"{label} path contains a NUL byte",
+            stream=OutputStream.STDERR,
+        )
+    forbidden = tuple(
+        candidate
+        for exposure in writable_exposures
+        for candidate in (
+            os.path.normpath(exposure),
+            os.path.realpath(exposure),
+        )
+    )
+    current = os.path.sep
+    for component in path.split(os.path.sep)[1:]:
+        if not component:
+            continue
+        current = os.path.join(current, component)
+        for candidate in (
+            os.path.normpath(current),
+            os.path.realpath(current),
+        ):
+            if any(_path_is_within(candidate, root) for root in forbidden):
+                raise InfrastructureFailure(
+                    f"{label} resolution crosses active guest-writable "
+                    f"exposure {candidate!r}",
+                    stream=OutputStream.STDERR,
+                )
+
+
+def _path_is_within(path: str, root: str) -> bool:
+    try:
+        return os.path.commonpath((path, root)) == root
+    except ValueError:
+        return False
 
 
 def _merge_documents(base: ConfigDocument, override: ConfigDocument) -> ConfigDocument:
