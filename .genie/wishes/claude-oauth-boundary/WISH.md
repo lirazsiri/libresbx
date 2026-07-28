@@ -372,6 +372,17 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 - **Required correction:** use a direct-fallback-only reuse discriminator while
   preserving pre-feature Claude API-key planning and runtime behavior.
 
+### Group 2 execution re-review — 2026-07-28
+
+- **Reviewed commit:** `8876c3d40199869be461008ac87cdc9ae290920d`
+- **Verdict:** SHIP
+- **Validation:** focused affected tests passed `19 passed, 332 deselected`;
+  package build and `git diff --check` passed.
+- **Evidence:** the explicit Claude fallback mounts credentials read-write;
+  direct/API-key cross-reuse is rejected in both directions; effective API-key
+  bypasses fail redacted; ordinary Claude API-key and Codex behavior remain
+  unchanged.
+
 ---
 
 ## Files to Create/Modify
