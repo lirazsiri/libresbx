@@ -273,6 +273,39 @@ def test_direct_sync_omits_differently_named_ref_at_host_branch_tip(tmp_path):
     assert _git(root, "rev-parse", "refs/remotes/upstream/same-tip") == seed
 
 
+def test_direct_sync_removes_guest_main_after_host_merge(tmp_path):
+    root = _seed_repository(tmp_path)
+    _state, guest = _private_state(tmp_path, root)
+    prefix = RemoteTrackingPrefix("sbx")
+    transport = _transport(tmp_path, guest)
+    (guest / "tracked").write_text("guest\n")
+    _git(guest, "commit", "-qam", "guest change")
+    guest_main = _git(guest, "rev-parse", "HEAD")
+    (root / "host-only").write_text("host\n")
+    _git(root, "add", "host-only")
+    _git(root, "commit", "-qm", "host change")
+
+    first = direct_sync_guest_heads(str(root), prefix, transport)
+
+    remote_main = _direct_ref(prefix, "main")
+    assert first.updated == (
+        DirectSyncRef(os.fsencode(remote_main), None, guest_main),
+    )
+    _git(root, "merge", "--no-ff", "-m", "merge guest main", remote_main)
+
+    second = direct_sync_guest_heads(str(root), prefix, transport)
+
+    assert second.removed == (
+        DirectSyncRef(os.fsencode(remote_main), guest_main, None),
+    )
+    assert _git(
+        root,
+        "for-each-ref",
+        "--format=%(refname)",
+        prefix.namespace,
+    ) == ""
+
+
 def test_direct_sync_uses_transport_state_environment_not_process_globals(
     tmp_path, monkeypatch
 ):

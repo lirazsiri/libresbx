@@ -88,8 +88,8 @@ source-side in-place object corruption cannot affect it. Seed mode is saved by
 
 After managed workloads, LibreSBX automatically mirrors guest branches into
 remote-tracking refs in the host repository. Guest branches already merged
-into guest `main` are omitted. The host checkout and local branches are left
-unchanged.
+into guest `main`, or already reachable from a host local branch, are omitted.
+The host checkout and local branches are left unchanged.
 
 Managed run options must appear before the project or workload. This includes
 an explicit `run`: use `sbx --no-net run codex`, not
@@ -758,10 +758,10 @@ the current API key or OAuth access token mapping with `msb create --secret`
 for a new sandbox and with `msb modify --secret` for a reused sandbox before
 starting or executing Codex. There is no background refresh monitor.
 
-Microsandbox 0.6.6 is the exact supported credential boundary for built-in
-Codex. The real `msb --version` command must write exactly `msb 0.6.6` followed
-by one newline to stdout and nothing to stderr. Other LibreSBX workloads retain
-their ordinary Microsandbox version contract.
+Built-in Codex requires Microsandbox 0.6.6 or newer for its credential boundary.
+The real `msb --version` command must write one canonical stable release line,
+such as `msb 0.6.7`, followed by one newline to stdout and nothing to stderr.
+Other LibreSBX workloads retain their ordinary Microsandbox version contract.
 
 Both `msb create --secret` and `msb modify --secret` establish the mapping used
 by future connections; modify live-swaps it without stopping the sandbox or its

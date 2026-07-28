@@ -22,6 +22,7 @@ from libresbx import microsandbox_backend
 from libresbx.codex_credentials import (
     CodexCredentialDependencies,
 )
+from libresbx.claude_credentials import ClaudeCredentialDependencies
 from libresbx.environment_templates import (
     ResolvedTemplate,
     TemplateCopy,
@@ -297,6 +298,45 @@ def _write_oauth_auth(
         )
     )
     return auth
+
+
+def _write_claude_oauth(
+    home,
+    *,
+    access_token="synthetic-claude-access",
+    expires_at=9_999_999_999_999,
+    account_uuid="synthetic-claude-account",
+    organization_uuid="synthetic-claude-organization",
+):
+    credentials = home / ".claude" / ".credentials.json"
+    credentials.parent.mkdir(parents=True, exist_ok=True)
+    credentials.write_text(
+        json.dumps(
+            {
+                "claudeAiOauth": {
+                    "accessToken": access_token,
+                    "expiresAt": expires_at,
+                    "refreshToken": "synthetic-claude-refresh",
+                    "refreshTokenExpiresAt": 1_900_000_000_000,
+                }
+            }
+        )
+    )
+    profile = home / ".claude.json"
+    profile.write_text(
+        json.dumps(
+            {
+                "hasCompletedOnboarding": True,
+                "oauthAccount": {
+                    "accountUuid": account_uuid,
+                    "organizationUuid": organization_uuid,
+                    "emailAddress": "person@example.test",
+                    "organizationName": "Synthetic Organization",
+                },
+            }
+        )
+    )
+    return credentials, profile
 
 
 class FakeCodexRefreshProcess:
@@ -791,6 +831,113 @@ def test_selection_reuses_exact_codex_credential_boundary(tmp_path):
         "sbx.codex-boundary-schema": schema,
         "sbx.codex-auth-mode": auth_mode,
         "sbx.codex-account-id": account_identity,
+    }
+
+    selected, existing = select_microsandbox_plan(
+        plan,
+        selector=name,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=_selection_dependencies(
+            [{"name": name, "created_at": "2026-07-20T10:00:00Z"}],
+            {name: labels},
+        ),
+    )
+
+    assert existing is True
+    assert selected.sandbox_name == name
+    assert selected.identity == "9" * 64
+
+
+@pytest.mark.parametrize(
+    "boundary",
+    (
+        None,
+        ("0", "oauth", "different-account"),
+        ("1", "direct", "different-account"),
+        ("1", "oauth", "different-account"),
+    ),
+)
+def test_selection_requires_exact_claude_credential_boundary(
+    tmp_path, boundary
+):
+    home = tmp_path / "home"
+    _write_claude_oauth(home)
+    template = builtin_template("claude")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        agent="claude",
+        template=template,
+        host_environment={"HOME": str(home)},
+    )
+    assert plan.agent_compatibility is not None
+    name = "sbx-candidate"
+    labels = {
+        **_managed_labels(plan, identity="9" * 64),
+        "sbx.agent-kind": plan.agent_compatibility[0],
+        "sbx.agent-mode": plan.agent_compatibility[1],
+        "sbx.agent-payload": plan.agent_compatibility[2],
+        "sbx.agent-compatibility-version": "1",
+    }
+    if boundary is not None:
+        schema, auth_mode, account_identity = boundary
+        labels.update(
+            {
+                "sbx.claude-boundary-schema": schema,
+                "sbx.claude-auth-mode": auth_mode,
+                "sbx.claude-account-id": account_identity,
+            }
+        )
+    dependencies = _selection_dependencies(
+        [{"name": name, "created_at": "2026-07-20T10:00:00Z"}],
+        {name: labels},
+    )
+
+    selected, existing = select_microsandbox_plan(
+        plan,
+        selector=None,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=dependencies,
+    )
+
+    assert existing is False
+    assert selected is plan
+    with pytest.raises(InfrastructureFailure, match="Claude credential boundary"):
+        select_microsandbox_plan(
+            plan,
+            selector=name,
+            executable="/usr/bin/msb",
+            environment={},
+            dependencies=dependencies,
+        )
+
+
+def test_selection_reuses_exact_claude_credential_boundary(tmp_path):
+    home = tmp_path / "home"
+    _write_claude_oauth(home)
+    template = builtin_template("claude")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        agent="claude",
+        template=template,
+        host_environment={"HOME": str(home)},
+    )
+    assert plan.agent_compatibility is not None
+    assert plan.claude_credential_boundary is not None
+    name = "sbx-candidate"
+    schema, auth_mode, account_identity = plan.claude_credential_boundary
+    labels = {
+        **_managed_labels(plan, identity="9" * 64),
+        "sbx.agent-kind": plan.agent_compatibility[0],
+        "sbx.agent-mode": plan.agent_compatibility[1],
+        "sbx.agent-payload": plan.agent_compatibility[2],
+        "sbx.agent-compatibility-version": "1",
+        "sbx.claude-boundary-schema": schema,
+        "sbx.claude-auth-mode": auth_mode,
+        "sbx.claude-account-id": account_identity,
     }
 
     selected, existing = select_microsandbox_plan(
@@ -1897,6 +2044,29 @@ def test_explicit_sync_stopped_runtime_is_started_and_restored_once():
     assert operations.count("start") == 1
     assert operations.count("stop") == 1
     assert events.index("lock-enter") < events.index("start")
+    assert events.index("stop") < events.index("lock-exit")
+    assert reported[-1][1].runtime is SyncRuntimeState.RESTORED_STOPPED
+
+
+def test_explicit_sync_crashed_runtime_is_restarted_and_restored_once():
+    events = []
+    reported = []
+    runner = LifecycleSyncRunner(status="Crashed", events=events)
+
+    outcome = execute_provider_command(
+        ("git-sync",),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        lifecycle_hooks=_sync_hooks(events, reported),
+    )
+
+    assert outcome.exit_code == 0
+    operations = [call[1] for call in runner.calls]
+    assert operations.count("restart") == 1
+    assert operations.count("stop") == 1
+    assert events.index("lock-enter") < events.index("restart")
     assert events.index("stop") < events.index("lock-exit")
     assert reported[-1][1].runtime is SyncRuntimeState.RESTORED_STOPPED
 
@@ -5121,14 +5291,28 @@ class CredentialBoundaryRunner:
 
 
 def _credential_reuse_inspection(plan, *, status):
-    schema, auth_mode, account_identity = plan.codex_credential_boundary
     labels = {
         "sbx.managed": "true",
         "sbx.identity": plan.identity,
-        "sbx.codex-boundary-schema": schema,
-        "sbx.codex-auth-mode": auth_mode,
-        "sbx.codex-account-id": account_identity,
     }
+    if plan.codex_credential_boundary is not None:
+        schema, auth_mode, account_identity = plan.codex_credential_boundary
+        labels.update(
+            {
+                "sbx.codex-boundary-schema": schema,
+                "sbx.codex-auth-mode": auth_mode,
+                "sbx.codex-account-id": account_identity,
+            }
+        )
+    if plan.claude_credential_boundary is not None:
+        schema, auth_mode, account_identity = plan.claude_credential_boundary
+        labels.update(
+            {
+                "sbx.claude-boundary-schema": schema,
+                "sbx.claude-auth-mode": auth_mode,
+                "sbx.claude-account-id": account_identity,
+            }
+        )
     key = "config" if status == "Stopped" else "active_config"
     return {
         "status": status,
@@ -5259,6 +5443,189 @@ def test_oauth_secret_source_is_child_environment_only(tmp_path):
         assert _oauth_access_token(10_000) not in rendered
         assert "synthetic-refresh-sentinel" not in rendered
         assert "synthetic-id-sentinel" not in rendered
+
+
+def test_claude_oauth_plan_uses_placeholder_secret_and_exact_labels(tmp_path):
+    home = tmp_path / "home"
+    credentials, _profile = _write_claude_oauth(home)
+    template = builtin_template("claude")
+    assert template is not None
+
+    plan = _plan(
+        tmp_path,
+        command=("claude",),
+        agent="claude",
+        template=replace(template, runs=()),
+        host_environment={"HOME": str(home)},
+    )
+
+    assert plan.secrets == (
+        ("CLAUDE_CODE_OAUTH_TOKEN", "api.anthropic.com"),
+    )
+    assert dict(plan.environment)["CLAUDE_CODE_OAUTH_TOKEN"] == (
+        "$MSB_CLAUDE_CODE_OAUTH_TOKEN"
+    )
+    assert plan.claude_credential_boundary is not None
+    schema, auth_mode, account_identity = plan.claude_credential_boundary
+    assert (schema, auth_mode) == ("1", "oauth")
+    assert re.fullmatch(r"[0-9a-f]{64}", account_identity)
+    rendered = plan.create_argv("/usr/bin/msb")
+    labels = set(
+        rendered[index + 1]
+        for index, argument in enumerate(rendered[:-1])
+        if argument == "--label"
+    )
+    assert {
+        "sbx.claude-boundary-schema=1",
+        "sbx.claude-auth-mode=oauth",
+        f"sbx.claude-account-id={account_identity}",
+    } <= labels
+    assert "--on-secret-violation" in rendered
+    assert "block-and-terminate" in rendered
+    joined = " ".join(rendered)
+    assert str(credentials) not in joined
+    assert "/home/agent/.claude/.credentials.json" not in joined
+    assert "synthetic-claude-access" not in joined
+    assert "synthetic-claude-refresh" not in joined
+    assert "synthetic-claude-account" not in repr(plan)
+    assert "synthetic-claude-organization" not in repr(plan)
+
+
+def test_claude_oauth_create_uses_access_only_in_secret_child_environment(
+    tmp_path,
+):
+    home = tmp_path / "home"
+    _write_claude_oauth(home)
+    template = builtin_template("claude")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        command=("claude",),
+        agent="claude",
+        template=replace(template, runs=()),
+        host_environment={"HOME": str(home), "PATH": "/bin"},
+    )
+    runner = CredentialBoundaryRunner(plan)
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"HOME": str(home), "PATH": "/bin"},
+        dependencies=MicrosandboxDependencies(
+            run=runner,
+            claude_credentials=ClaudeCredentialDependencies(
+                wall_clock=lambda: 1_700_000_000,
+            ),
+        ),
+    )
+
+    assert session.execute().exit_code == 0
+
+    create = next(call for call in runner.calls if call[0][1] == "create")
+    assert create[1]["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == (
+        "synthetic-claude-access"
+    )
+    assert "synthetic-claude-refresh" not in repr(runner.calls)
+    for argv, options in runner.calls:
+        if argv[1] != "create":
+            assert "CLAUDE_CODE_OAUTH_TOKEN" not in options["env"]
+        assert "synthetic-claude-access" not in " ".join(argv)
+
+
+@pytest.mark.parametrize("status", ("Running", "Stopped"))
+def test_claude_oauth_reuse_reconciles_before_start_or_exec(tmp_path, status):
+    home = tmp_path / "home"
+    _write_claude_oauth(home, access_token="initial-claude-access")
+    template = builtin_template("claude")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        command=("claude",),
+        agent="claude",
+        template=replace(template, runs=()),
+        host_environment={"HOME": str(home)},
+    )
+    _write_claude_oauth(home, access_token="current-claude-access")
+    runner = CredentialReuseRunner(plan, status=status)
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"HOME": str(home)},
+        dependencies=MicrosandboxDependencies(
+            run=runner,
+            claude_credentials=ClaudeCredentialDependencies(
+                wall_clock=lambda: 1_700_000_000,
+            ),
+        ),
+    )
+
+    assert session.execute().exit_code == 0
+
+    operations = [argv[1] for argv, _options in runner.calls]
+    modify_index = operations.index("modify")
+    assert modify_index < operations.index("exec")
+    if status == "Stopped":
+        assert modify_index < operations.index("start")
+    modify = runner.calls[modify_index]
+    assert modify[0] == (
+        "/usr/bin/msb",
+        "modify",
+        "--secret",
+        "CLAUDE_CODE_OAUTH_TOKEN@api.anthropic.com",
+        plan.sandbox_name,
+    )
+    assert modify[1]["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == (
+        "current-claude-access"
+    )
+    assert "initial-claude-access" not in repr(runner.calls)
+    assert "synthetic-claude-refresh" not in repr(runner.calls)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    ("near-expiry", "account-change"),
+)
+def test_claude_oauth_reconcile_failure_prevents_runtime_mutation(
+    tmp_path, failure
+):
+    home = tmp_path / "home"
+    _write_claude_oauth(home)
+    template = builtin_template("claude")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        command=("claude",),
+        agent="claude",
+        template=replace(template, runs=()),
+        host_environment={"HOME": str(home)},
+    )
+    if failure == "near-expiry":
+        _write_claude_oauth(home, expires_at=1_700_000_300_000)
+    else:
+        _write_claude_oauth(home, account_uuid="different-account")
+    runner = CredentialReuseRunner(plan, status="Stopped")
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"HOME": str(home)},
+        dependencies=MicrosandboxDependencies(
+            run=runner,
+            claude_credentials=ClaudeCredentialDependencies(
+                wall_clock=lambda: 1_700_000_000,
+            ),
+        ),
+    )
+
+    with pytest.raises(InfrastructureFailure) as caught:
+        session.execute()
+
+    message = str(caught.value)
+    assert "synthetic-claude-access" not in message
+    assert "synthetic-claude-refresh" not in message
+    assert "different-account" not in message
+    operations = [argv[1] for argv, _options in runner.calls]
+    assert "modify" not in operations
+    assert "start" not in operations
+    assert "exec" not in operations
 
 
 @pytest.mark.parametrize("status", ("Running", "Stopped"))
@@ -5662,7 +6029,6 @@ def test_codex_preflight_has_no_monitor_or_process_control_seams(tmp_path):
     ("version_output", "version_error"),
     (
         ("msb 0.6.5\n", ""),
-        ("msb 0.6.7\n", ""),
         ("msb 0.6.6-rc1\n", ""),
         ("warning: update from 0.6.6 to 0.7.0", ""),
         ("msb 0.6.6 v0.7.0\n", ""),
@@ -5678,7 +6044,7 @@ def test_codex_preflight_has_no_monitor_or_process_control_seams(tmp_path):
         ("", "msb 0.6.6\n"),
     ),
 )
-def test_codex_credential_boundary_requires_exact_msb_0_6_6(
+def test_codex_credential_boundary_requires_msb_0_6_6_or_newer(
     tmp_path, version_output, version_error
 ):
     template = builtin_template("codex")
@@ -5708,7 +6074,67 @@ def test_codex_credential_boundary_requires_exact_msb_0_6_6(
     assert "synthetic-api-key-sentinel" not in str(runner.calls)
 
 
-def test_noncredential_plan_does_not_require_exact_msb_version(tmp_path):
+@pytest.mark.parametrize(
+    "version_output", ("msb 0.6.6\n", "msb 0.6.7\n", "msb 1.0.0\n")
+)
+def test_codex_credential_boundary_accepts_newer_stable_msb_versions(
+    tmp_path, version_output
+):
+    template = builtin_template("codex")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        agent="codex",
+        template=template,
+        host_environment={"OPENAI_API_KEY": "synthetic-api-key-sentinel"},
+    )
+    runner = CredentialBoundaryRunner(plan, version_output=version_output)
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"OPENAI_API_KEY": "synthetic-api-key-sentinel"},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    assert session.execute().exit_code == 0
+    assert [argv[1] for argv, _options in runner.calls] == [
+        "--version",
+        "list",
+        "create",
+        "exec",
+    ]
+
+
+def test_claude_credential_boundary_accepts_newer_stable_msb_versions(tmp_path):
+    home = tmp_path / "home"
+    _write_claude_oauth(home)
+    template = builtin_template("claude")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        agent="claude",
+        template=template,
+        host_environment={"HOME": str(home)},
+    )
+    runner = CredentialBoundaryRunner(plan, version_output="msb 0.6.7\n")
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"HOME": str(home)},
+        dependencies=MicrosandboxDependencies(
+            run=runner,
+            claude_credentials=ClaudeCredentialDependencies(
+                wall_clock=lambda: 1_700_000_000,
+            ),
+        ),
+    )
+
+    assert session.execute().exit_code == 0
+
+    assert [argv[1] for argv, _options in runner.calls][:2] == ["--version", "list"]
+
+
+def test_noncredential_plan_does_not_require_credential_boundary_version(tmp_path):
     plan = _plan(tmp_path, command=("true",))
     runner = CredentialBoundaryRunner(plan, version_output="malformed")
     session = MicrosandboxSession(
@@ -6958,6 +7384,39 @@ def test_session_reconnects_owned_stopped_sandbox(tmp_path):
     assert [call[0][1] for call in runner.calls] == ["list", "inspect", "start", "exec"]
     assert progress == [
         f"Starting persistent Microsandbox '{plan.sandbox_name}'.",
+        f"Executing command in Microsandbox '{plan.sandbox_name}'.",
+    ]
+    assert session.notices[0].startswith("Reconnected to")
+
+
+def test_session_reconnects_owned_crashed_sandbox_via_restart(tmp_path):
+    plan = _plan(tmp_path)
+    inspected = {
+        "status": "Crashed",
+        "active_config": None,
+        "config": {
+            "labels": {"sbx.managed": "true", "sbx.identity": plan.identity}
+        },
+    }
+    runner = FakeRunner(
+        plan,
+        records=[{"name": plan.sandbox_name, "status": "Crashed"}],
+        inspect=inspected,
+    )
+    progress = []
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        progress=progress.append,
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    session.execute()
+
+    assert [call[0][1] for call in runner.calls] == ["list", "inspect", "restart", "exec"]
+    assert progress == [
+        f"Restarting persistent Microsandbox '{plan.sandbox_name}'.",
         f"Executing command in Microsandbox '{plan.sandbox_name}'.",
     ]
     assert session.notices[0].startswith("Reconnected to")

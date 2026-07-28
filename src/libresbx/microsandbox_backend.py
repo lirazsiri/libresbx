@@ -29,6 +29,15 @@ from .codex_credentials import (
     CodexOAuthPreflight,
     load_codex_oauth_credentials,
 )
+from .claude_credentials import (
+    CLAUDE_OAUTH_PLACEHOLDER,
+    CLAUDE_OAUTH_SECRET_ENV,
+    ClaudeCredentialDependencies,
+    ClaudeCredentialFailure,
+    ClaudeOAuthCredentials,
+    ClaudeOAuthPreflight,
+    load_claude_oauth_credentials,
+)
 from .environment_templates import (
     BUILTIN_TEMPLATE_IMAGES,
     ResolvedTemplate,
@@ -87,16 +96,22 @@ _CODEX_AUTH_MODE_LABEL = "sbx.codex-auth-mode"
 _CODEX_ACCOUNT_ID_LABEL = "sbx.codex-account-id"
 _CODEX_BOUNDARY_SCHEMA = "1"
 _CODEX_API_KEY_ACCOUNT = "none"
+_CLAUDE_BOUNDARY_SCHEMA_LABEL = "sbx.claude-boundary-schema"
+_CLAUDE_AUTH_MODE_LABEL = "sbx.claude-auth-mode"
+_CLAUDE_ACCOUNT_ID_LABEL = "sbx.claude-account-id"
+_CLAUDE_BOUNDARY_SCHEMA = "1"
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _MEMORY = re.compile(r"([1-9][0-9]*)([mMgG])\Z")
 _MAX_CPUS = 256
 _MAX_DEFAULT_MEMORY_MIB = 32 * 1024
 _MINIMUM_MICROSANDBOX_VERSION = (0, 5, 3)
-_CODEX_BOUNDARY_MICROSANDBOX_VERSION = (0, 6, 6)
+_CODEX_BOUNDARY_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 6)
+_CLAUDE_BOUNDARY_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 6)
 _CODEX_OPERATION_TIMEOUT_SECONDS = 15.0
 _MICROSANDBOX_VERSION = re.compile(
     r"(?:^|\s)v?(\d+)\.(\d+)\.(\d+)([-+][0-9A-Za-z.-]+)?(?:\s|$)"
 )
+_CANONICAL_MICROSANDBOX_VERSION = re.compile(r"msb (\d+)\.(\d+)\.(\d+)\n\Z")
 _TERMINAL_ENVIRONMENT = (
     "COLORTERM",
     "TERM_PROGRAM",
@@ -366,6 +381,9 @@ class MicrosandboxPlan:
     codex_credential_boundary: tuple[str, str, str] | None
     codex_auth_path: str | None = field(repr=False)
     codex_account_id: str | None = field(repr=False)
+    claude_credential_boundary: tuple[str, str, str] | None
+    claude_credentials_path: str | None = field(repr=False)
+    claude_profile_path: str | None = field(repr=False)
     agent: str | None
     agent_payload: HostAgentPayload | None
     agent_compatibility: tuple[str, str, str] | None
@@ -548,6 +566,9 @@ class MicrosandboxPlan:
         codex_credential_boundary: tuple[str, str, str] | None = None
         codex_auth_path: str | None = None
         codex_account_id: str | None = None
+        claude_credential_boundary: tuple[str, str, str] | None = None
+        claude_credentials_path: str | None = None
+        claude_profile_path: str | None = None
         api_key = host_values.get("OPENAI_API_KEY")
         if disable_credential_isolation:
             if agent != "codex" or builtin_agent != "codex":
@@ -645,17 +666,48 @@ class MicrosandboxPlan:
                 destination = _agent_credential_destination(agent, effective_image)
                 source = canonicalize(os.path.join(home, relative_source))
                 if exists(source):
-                    projections.append(
-                        MicrosandboxProjection(
-                            source,
-                            destination,
-                            ProjectionMode.READ_WRITE,
-                            False,
+                    if builtin_agent == "claude":
+                        profile_path = canonicalize(
+                            os.path.join(home, ".claude.json")
                         )
-                    )
+                        credentials = load_claude_oauth_credentials(
+                            source,
+                            profile_path,
+                        )
+                        secrets.append(
+                            (CLAUDE_OAUTH_SECRET_ENV, "api.anthropic.com")
+                        )
+                        secret_environment.append(
+                            (CLAUDE_OAUTH_SECRET_ENV, credentials.access_token)
+                        )
+                        forwarded = _validate_environment(
+                            (
+                                *forwarded,
+                                (
+                                    CLAUDE_OAUTH_SECRET_ENV,
+                                    CLAUDE_OAUTH_PLACEHOLDER,
+                                ),
+                            )
+                        )
+                        claude_credential_boundary = (
+                            _CLAUDE_BOUNDARY_SCHEMA,
+                            "oauth",
+                            credentials.account_identity,
+                        )
+                        claude_credentials_path = source
+                        claude_profile_path = profile_path
+                    else:
+                        projections.append(
+                            MicrosandboxProjection(
+                                source,
+                                destination,
+                                ProjectionMode.READ_WRITE,
+                                False,
+                            )
+                        )
+                        projections = list(_deduplicate_projections(projections))
+                        _reject_projection_conflicts(projections)
                     subscription_auth = True
-                    projections = list(_deduplicate_projections(projections))
-                    _reject_projection_conflicts(projections)
 
         claude_account_snapshot = None
         if (
@@ -733,6 +785,13 @@ class MicrosandboxPlan:
                 "auth_mode": auth_mode,
                 "account_id": account_identity,
             }
+        if claude_credential_boundary is not None:
+            schema, auth_mode, account_identity = claude_credential_boundary
+            identity_document["claude_credential_boundary"] = {
+                "schema": schema,
+                "auth_mode": auth_mode,
+                "account_id": account_identity,
+            }
         if workspace_parent_ownership is not None:
             identity_document["workspace_parent_ownership"] = (
                 workspace_parent_ownership
@@ -791,6 +850,9 @@ class MicrosandboxPlan:
             codex_credential_boundary=codex_credential_boundary,
             codex_auth_path=codex_auth_path,
             codex_account_id=codex_account_id,
+            claude_credential_boundary=claude_credential_boundary,
+            claude_credentials_path=claude_credentials_path,
+            claude_profile_path=claude_profile_path,
             agent=agent,
             agent_payload=agent_payload,
             agent_compatibility=agent_compatibility,
@@ -850,6 +912,15 @@ class MicrosandboxPlan:
             argv.extend(("--label", f"{_CODEX_AUTH_MODE_LABEL}={auth_mode}"))
             argv.extend(
                 ("--label", f"{_CODEX_ACCOUNT_ID_LABEL}={account_identity}")
+            )
+        if self.claude_credential_boundary is not None:
+            schema, auth_mode, account_identity = self.claude_credential_boundary
+            argv.extend(
+                ("--label", f"{_CLAUDE_BOUNDARY_SCHEMA_LABEL}={schema}")
+            )
+            argv.extend(("--label", f"{_CLAUDE_AUTH_MODE_LABEL}={auth_mode}"))
+            argv.extend(
+                ("--label", f"{_CLAUDE_ACCOUNT_ID_LABEL}={account_identity}")
             )
         for name, value in runtime_labels:
             argv.extend(("--label", f"{name}={value}"))
@@ -987,25 +1058,28 @@ class MicrosandboxPlan:
     def _is_builtin_agent_memory_projection(
         self, projection: MicrosandboxProjection
     ) -> bool:
-        """Match only the memory copy resolved by the built-in template."""
+        """Match only a memory copy resolved by the built-in template."""
 
-        memory = (
-            self.template.builtin_memory_copy
+        memories = (
+            self.template.builtin_memory_copies
             if self.template is not None
-            else None
+            else ()
         )
         # Preboot --mkdir/--copy-file can re-own existing ancestors such as
         # /home/agent as root when the nested image directory already exists.
         return (
-            memory is not None
+            bool(memories)
             and self.agent is not None
             and self.template is not None
             and self.template.builtin_agent == self.agent
             and self.image == BUILTIN_TEMPLATE_IMAGES.get(self.agent)
             and projection.mode is ProjectionMode.READ_ONLY
-            and projection.source == memory.source
-            and projection.destination == memory.destination
-            and projection.directory == (memory.kind == "directory")
+            and any(
+                projection.source == memory.source
+                and projection.destination == memory.destination
+                and projection.directory == (memory.kind == "directory")
+                for memory in memories
+            )
         )
 
     def _is_isolated_workspace_projection(
@@ -1041,20 +1115,42 @@ class MicrosandboxPlan:
 
     def builtin_agent_state_copy_argv(
         self, executable: str
-    ) -> tuple[tuple[str, ...], ...]:
-        """Copy read-only built-in agent state after sandbox creation."""
+    ) -> tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]:
+        """Prepare and copy read-only built-in agent state after creation.
 
-        return tuple(
-            (
+        Each entry pairs a guest `mkdir -p` for the destination's parent
+        directory with the `msb copy` that follows it. The mkdir runs
+        through `exec` as the sandbox's default user rather than sandbox
+        creation's preboot root, since a cross-agent memory file's parent
+        directory (e.g. `.claude` inside a Codex image) is not guaranteed
+        to already exist in every built-in agent's base image.
+        """
+
+        result: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
+        for projection in self.projections:
+            if not self._is_builtin_agent_memory_projection(projection):
+                continue
+            parent = posixpath.dirname(projection.destination)
+            mkdir_argv = (
+                executable,
+                "exec",
+                "--no-tty",
+                "--quiet",
+                self.sandbox_name,
+                "--",
+                "/bin/sh",
+                "-c",
+                f"mkdir -p {shlex.quote(parent)}",
+            )
+            copy_argv = (
                 executable,
                 "copy",
                 "--quiet",
                 projection.source,
                 f"{self.sandbox_name}:{projection.destination}",
             )
-            for projection in self.projections
-            if self._is_builtin_agent_memory_projection(projection)
-        )
+            result.append((mkdir_argv, copy_argv))
+        return tuple(result)
 
     def claude_account_copy_argv(
         self, executable: str
@@ -1180,6 +1276,7 @@ class MicrosandboxDependencies:
     host_agents: HostAgentDependencies | None = None
     bounded_run: Callable[..., subprocess.CompletedProcess[bytes]] | None = None
     codex_credentials: CodexCredentialDependencies | None = None
+    claude_credentials: ClaudeCredentialDependencies | None = None
     pty_run: PtyRunner | None = None
     host_paste: HostPasteDependencies | None = None
 
@@ -1271,6 +1368,24 @@ def select_microsandbox_plan(
             "credential boundary; retry without --name"
         )
     selection_scope = boundary_candidates
+
+    requested_claude_boundary = plan.claude_credential_boundary
+    claude_boundary_candidates = [
+        item
+        for item in selection_scope
+        if _claude_credential_boundary_labels(item[1])
+        == requested_claude_boundary
+    ]
+    if (
+        selector is not None
+        and selection_scope
+        and not claude_boundary_candidates
+    ):
+        raise _failure(
+            f"Sandbox selector {selector!r} matches a different Claude "
+            "credential boundary; retry without --name"
+        )
+    selection_scope = claude_boundary_candidates
 
     requested_agent = plan.agent_compatibility
     agent_candidates = [
@@ -1431,6 +1546,27 @@ def _codex_credential_boundary_labels(
     return ("", "invalid", "")
 
 
+def _claude_credential_boundary_labels(
+    labels: Mapping[str, object],
+) -> tuple[str, str, str] | None:
+    values = (
+        labels.get(_CLAUDE_BOUNDARY_SCHEMA_LABEL),
+        labels.get(_CLAUDE_AUTH_MODE_LABEL),
+        labels.get(_CLAUDE_ACCOUNT_ID_LABEL),
+    )
+    if values == (None, None, None):
+        return None
+    if (
+        values[0] == _CLAUDE_BOUNDARY_SCHEMA
+        and values[1] == "oauth"
+        and isinstance(values[2], str)
+        and bool(values[2])
+    ):
+        schema, auth_mode, account_identity = values
+        return schema, auth_mode, account_identity
+    return ("", "invalid", "")
+
+
 def _sandbox_created_at(record: Mapping[str, object]) -> datetime:
     value = record.get("created_at")
     if not isinstance(value, str):
@@ -1517,6 +1653,7 @@ class _InspectedSandbox:
     name: str
     status: str | None
     labels: Mapping[str, object]
+    declared_secrets: tuple[tuple[str, str], ...] = ()
 
 
 class SyncDirectionState(Enum):
@@ -1847,7 +1984,7 @@ def _execute_lifecycle_operation(
                         already_stopped.add(name)
                     except InfrastructureFailure as error:
                         raise _provider_lifecycle_failure(command) from error
-                elif inspected.status != "Stopped":
+                elif inspected.status not in {"Stopped", "Crashed"}:
                     raise _failure(
                         f"Microsandbox {name!r} is {inspected.status!r}, "
                         "not removable"
@@ -1979,7 +2116,7 @@ def _execute_synchronized_lifecycle_transition(
         already_stopped = {
             inspected.name
             for inspected, _isolated, _result in synchronized
-            if inspected.status == "Stopped"
+            if inspected.status in _LIFECYCLE_RECOVERY_VERBS
         }
         remaining = tuple(name for name in names if name not in already_stopped)
         if not remaining:
@@ -2053,6 +2190,92 @@ def _execute_synchronized_lifecycle_transition(
     return outcome
 
 
+_LIFECYCLE_RECOVERY_VERBS = {"Stopped": "start", "Crashed": "restart"}
+
+
+def _reload_secret(
+    env_var: str, environment: Mapping[str, str], labels: Mapping[str, object]
+) -> str | None:
+    """Reload one declared secret using its original, source-specific logic.
+
+    Most secrets (OPENAI_API_KEY, ANTHROPIC_API_KEY, ...) are plain host
+    environment passthroughs: whatever the host currently exports for that
+    name is already visible in `environment`, so there is nothing separate
+    to reload. Codex and Claude OAuth are the exceptions: each is derived
+    from a host credentials file rather than an ambient env var, using the
+    same loader relied on when the sandbox was first created or reused.
+    """
+
+    if env_var == CODEX_OAUTH_SECRET_ENV:
+        if labels.get(_CODEX_AUTH_MODE_LABEL) != "oauth":
+            return None
+        home = environment.get("HOME")
+        if not home:
+            return None
+        auth_path = os.path.join(home, _AGENT_AUTH_RELATIVE["codex"])
+        try:
+            return load_codex_oauth_credentials(auth_path).access_token
+        except (OSError, ValueError):
+            return None
+    if env_var == CLAUDE_OAUTH_SECRET_ENV:
+        if labels.get(_CLAUDE_AUTH_MODE_LABEL) != "oauth":
+            return None
+        home = environment.get("HOME")
+        if not home:
+            return None
+        credentials_path = os.path.join(home, _AGENT_AUTH_RELATIVE["claude"])
+        profile_path = os.path.join(home, ".claude.json")
+        try:
+            return load_claude_oauth_credentials(
+                credentials_path, profile_path
+            ).access_token
+        except (OSError, ValueError):
+            return None
+    return None
+
+
+def _lifecycle_reconcile_secrets(
+    run,
+    executable: str,
+    name: str,
+    environment: Mapping[str, str],
+    inspected: _InspectedSandbox,
+) -> Mapping[str, str]:
+    """Refresh whatever declared secrets this sandbox has a reload source for,
+    and return the environment the subsequent start/restart call should use.
+
+    `exec` can be the first thing to touch a sandbox after it crashed, long
+    after whatever host shell originally supplied its secrets is gone.
+    Microsandbox re-reads each declared secret from its *own* process
+    environment when booting a sandbox; a `modify --secret` rotation alone
+    (LibreSBX's existing mechanism for refreshing a live sandbox's outbound
+    credentials) does not leave anything behind for a later `start`/
+    `restart` to pick up, so a reloaded value is threaded into the returned
+    environment as well as rotated via `modify`, so a running guest's
+    outbound requests use the same fresh value. The set of required secrets
+    comes from Microsandbox's own reported config, not anything
+    LibreSBX-specific, so this covers every agent kind LibreSBX supports.
+    A secret with no known reload source is left untouched for
+    Microsandbox's own error to explain.
+    """
+
+    recovery_environment = environment
+    for env_var, authority in inspected.declared_secrets:
+        value = _reload_secret(env_var, environment, inspected.labels)
+        if value is None:
+            continue
+        if recovery_environment is environment:
+            recovery_environment = dict(environment)
+        recovery_environment[env_var] = value
+        _run_provider_checked(
+            run,
+            (executable, "modify", "--secret", f"{env_var}@{authority}", name),
+            recovery_environment,
+            "reconcile sandbox secret",
+        )
+    return recovery_environment
+
+
 def _execute_lifecycle_exec(
     operation: tuple[str, ...],
     name: str,
@@ -2067,12 +2290,16 @@ def _execute_lifecycle_exec(
         inspected = _inspect_lifecycle_target(run, executable, environment, name)
         isolated = hooks.load_isolated(name, inspected.labels)
         status = inspected.status
-        if status == "Stopped":
+        recovery_verb = _LIFECYCLE_RECOVERY_VERBS.get(status or "")
+        if recovery_verb is not None:
+            recovery_environment = _lifecycle_reconcile_secrets(
+                run, executable, name, environment, inspected
+            )
             _run_provider_checked(
                 run,
-                (executable, "start", "--quiet", name),
-                environment,
-                "start sandbox",
+                (executable, recovery_verb, "--quiet", name),
+                recovery_environment,
+                f"{recovery_verb} sandbox",
             )
         elif status != "Running":
             raise _failure(f"Microsandbox {name!r} is {status!r}, not runnable")
@@ -2202,14 +2429,18 @@ def _coordinated_locked_runtime(
         raise _failure("isolated Git labels disappeared before synchronization")
     if not hooks.same_generation(locked_isolated, current_isolated):
         raise _failure("isolated Git generation changed before synchronization")
-    temporarily_started = refreshed.status == "Stopped"
+    recovery_verb = _LIFECYCLE_RECOVERY_VERBS.get(refreshed.status or "")
+    temporarily_started = recovery_verb is not None
     if temporarily_started:
+        recovery_environment = _lifecycle_reconcile_secrets(
+            run, executable, inspected.name, environment, refreshed
+        )
         try:
             _run_provider_checked(
                 run,
-                (executable, "start", "--quiet", inspected.name),
-                environment,
-                "temporarily start sandbox for Git synchronization",
+                (executable, recovery_verb, "--quiet", inspected.name),
+                recovery_environment,
+                f"temporarily {recovery_verb} sandbox for Git synchronization",
             )
         except InfrastructureFailure as primary:
             raise _LifecyclePreparationFailure(
@@ -2304,7 +2535,7 @@ def _execute_lifecycle_sync(
             ) as (inspected, current_isolated):
                 runtime = (
                     SyncRuntimeState.RESTORED_STOPPED
-                    if inspected.status == "Stopped"
+                    if inspected.status in _LIFECYCLE_RECOVERY_VERBS
                     else SyncRuntimeState.RUNNING
                 )
                 try:
@@ -2554,7 +2785,38 @@ def _inspect_lifecycle_target(run, executable, environment, name) -> _InspectedS
         name=name,
         status=document.get("status") if isinstance(document.get("status"), str) else None,
         labels=labels if isinstance(labels, dict) else {},
+        declared_secrets=_inspection_declared_secrets(active),
     )
+
+
+def _inspection_declared_secrets(
+    active_config: Mapping[str, object] | None,
+) -> tuple[tuple[str, str], ...]:
+    """Return (env_var, authority) pairs Microsandbox reports this sandbox
+    needs, straight from its own config rather than anything LibreSBX
+    tracks separately."""
+
+    if not isinstance(active_config, dict):
+        return ()
+    network = active_config.get("network")
+    secrets = network.get("secrets") if isinstance(network, dict) else None
+    declared = secrets.get("secrets") if isinstance(secrets, dict) else None
+    if not isinstance(declared, list):
+        return ()
+    pairs: list[tuple[str, str]] = []
+    for entry in declared:
+        if not isinstance(entry, dict) or not isinstance(entry.get("env_var"), str):
+            continue
+        allowed_hosts = entry.get("allowed_hosts")
+        authority = None
+        if isinstance(allowed_hosts, list):
+            for host in allowed_hosts:
+                if isinstance(host, dict) and isinstance(host.get("exact"), str):
+                    authority = host["exact"]
+                    break
+        if authority is not None:
+            pairs.append((entry["env_var"], authority))
+    return tuple(pairs)
 
 
 def _run_provider(run, argv, environment, operation):
@@ -2922,7 +3184,8 @@ def _inspection_config(
     if isinstance(active, dict):
         return active
     configured = inspected.get("config")
-    if inspected.get("status") == "Stopped" and isinstance(configured, dict):
+    status = inspected.get("status")
+    if status in _LIFECYCLE_RECOVERY_VERBS and isinstance(configured, dict):
         return configured
     return None
 
@@ -2966,6 +3229,7 @@ class MicrosandboxSession:
         )
         self._use_default_bounded_probe = dependencies is None
         self._codex_dependencies = resolved_dependencies.codex_credentials
+        self._claude_dependencies = resolved_dependencies.claude_credentials
         self._pty_run = (
             dependencies.pty_run
             if dependencies is not None and dependencies.pty_run is not None
@@ -2984,6 +3248,7 @@ class MicrosandboxSession:
         self._workload_lease: object | None = None
         self.notices: tuple[str, ...] = ()
         self._codex_preflight = self._build_codex_preflight()
+        self._claude_preflight = self._build_claude_preflight()
 
     def execute(self) -> CommandOutcome:
         if self._workload_lease is None and self._lifecycle_hooks is not None:
@@ -2995,7 +3260,14 @@ class MicrosandboxSession:
                 self.executable,
                 environment=self._environment,
                 dependencies=MicrosandboxDependencies(run=self._run),
-                exact_version=_CODEX_BOUNDARY_MICROSANDBOX_VERSION,
+                minimum_version=_CODEX_BOUNDARY_MINIMUM_MICROSANDBOX_VERSION,
+            )
+        if self.plan.claude_credential_boundary is not None:
+            _require_supported_microsandbox(
+                self.executable,
+                environment=self._environment,
+                dependencies=MicrosandboxDependencies(run=self._run),
+                minimum_version=_CLAUDE_BOUNDARY_MINIMUM_MICROSANDBOX_VERSION,
             )
         records = self._list()
         record = next(
@@ -3005,25 +3277,30 @@ class MicrosandboxSession:
         started_for_readiness = False
         if record is None:
             self._reconcile_codex_credentials(reuse=False)
+            self._reconcile_claude_credentials(reuse=False)
             self._create()
             action = "Created"
         else:
             inspected = self._inspect()
             self._validate_owned_identity(inspected, operation="reuse")
             self._validate_codex_credential_boundary(inspected)
+            self._validate_claude_credential_boundary(inspected)
             if self.plan.masks:
                 self._validate_mask_mounts(inspected)
             if self._workspace_hooks is not None:
                 self._workspace_hooks.validate_reuse(self._runtime_labels(inspected))
             status = inspected.get("status")
             self._reconcile_codex_credentials(reuse=True)
-            if status == "Stopped":
+            self._reconcile_claude_credentials(reuse=True)
+            recovery_verb = _LIFECYCLE_RECOVERY_VERBS.get(status or "")
+            if recovery_verb is not None:
+                verbed = "Starting" if recovery_verb == "start" else "Restarting"
                 self._report(
-                    f"Starting persistent Microsandbox '{self.plan.sandbox_name}'."
+                    f"{verbed} persistent Microsandbox '{self.plan.sandbox_name}'."
                 )
                 self._checked(
-                    (self.executable, "start", "--quiet", self.plan.sandbox_name),
-                    "start sandbox",
+                    (self.executable, recovery_verb, "--quiet", self.plan.sandbox_name),
+                    f"{recovery_verb} sandbox",
                 )
                 started_for_readiness = True
             elif status != "Running":
@@ -3149,6 +3426,23 @@ class MicrosandboxSession:
             dependencies=self._codex_dependencies,
         )
 
+    def _build_claude_preflight(self) -> ClaudeOAuthPreflight | None:
+        credentials_path = self.plan.claude_credentials_path
+        profile_path = self.plan.claude_profile_path
+        if credentials_path is None and profile_path is None:
+            return None
+        if credentials_path is None or profile_path is None:
+            raise ValueError("Claude OAuth plan has incomplete host paths")
+        boundary = self.plan.claude_credential_boundary
+        if boundary is None or boundary[1] != "oauth":
+            raise ValueError("Claude OAuth plan has no selected account identity")
+        return ClaudeOAuthPreflight(
+            credentials_path,
+            profile_path,
+            selected_account_identity=boundary[2],
+            dependencies=self._claude_dependencies,
+        )
+
     def _reconcile_codex_credentials(self, *, reuse: bool) -> None:
         boundary = self.plan.codex_credential_boundary
         if boundary is None:
@@ -3196,10 +3490,55 @@ class MicrosandboxSession:
             ),
         )
 
-    def _modify_secret(self, name: str) -> None:
+    def _reconcile_claude_credentials(self, *, reuse: bool) -> None:
+        boundary = self.plan.claude_credential_boundary
+        if boundary is None:
+            return
+        if boundary[1] != "oauth" or self._claude_preflight is None:
+            raise _failure("Claude OAuth plan has no host credential preflight.")
+        try:
+            credentials = self._claude_preflight.reconcile()
+        except ClaudeCredentialFailure as error:
+            raise _failure(
+                f"Could not reconcile host Claude authentication: {error}"
+            ) from error
+        self._set_claude_credentials(credentials)
+        if reuse:
+            self._modify_secret(
+                CLAUDE_OAUTH_SECRET_ENV,
+                operation="reconcile Claude secret",
+            )
+
+    def _set_claude_credentials(
+        self, credentials: ClaudeOAuthCredentials
+    ) -> None:
+        boundary = self.plan.claude_credential_boundary
+        if (
+            boundary is None
+            or boundary[1] != "oauth"
+            or credentials.account_identity != boundary[2]
+        ):
+            raise _failure(
+                "Host Claude authentication no longer matches the selected sandbox."
+            )
+        current = dict(self.plan.secret_environment)
+        if CLAUDE_OAUTH_SECRET_ENV not in current:
+            raise _failure("Claude OAuth plan has no access-token secret source.")
+        current[CLAUDE_OAUTH_SECRET_ENV] = credentials.access_token
+        self.plan = replace(
+            self.plan,
+            secret_environment=tuple(
+                (name, current[name])
+                for name, _value in self.plan.secret_environment
+            ),
+        )
+
+    def _modify_secret(
+        self, name: str, *, operation: str = "reconcile Codex secret"
+    ) -> None:
         self._checked(
             self.plan.modify_secret_argv(self.executable, name),
-            "reconcile Codex secret",
+            operation,
             child_environment=self.plan.secret_child_environment(
                 self._environment
             ),
@@ -3370,9 +3709,14 @@ class MicrosandboxSession:
     def _copy_builtin_agent_state(self) -> None:
         """Install built-in agent state without preboot ownership changes."""
 
-        for argv in self.plan.builtin_agent_state_copy_argv(self.executable):
+        for mkdir_argv, copy_argv in self.plan.builtin_agent_state_copy_argv(
+            self.executable
+        ):
+            self._checked(
+                mkdir_argv, "prepare built-in agent state directory"
+            )
             self._copy_after_create(
-                argv,
+                copy_argv,
                 "Could not copy built-in agent state into Microsandbox.",
             )
 
@@ -3787,6 +4131,22 @@ class MicrosandboxSession:
                 "'msb rm --force --quiet' and retry."
             )
 
+    def _validate_claude_credential_boundary(
+        self, inspected: Mapping[str, object]
+    ) -> None:
+        expected = self.plan.claude_credential_boundary
+        if expected is None:
+            return
+        actual = _claude_credential_boundary_labels(
+            self._runtime_labels(inspected)
+        )
+        if actual != expected:
+            raise _failure(
+                f"Microsandbox '{self.plan.sandbox_name}' has an incompatible "
+                "Claude credential boundary. Remove it explicitly with "
+                "'msb rm --force --quiet' and retry."
+            )
+
     @staticmethod
     def _runtime_labels(inspected: Mapping[str, object]) -> Mapping[str, object]:
         active_config = _inspection_config(inspected)
@@ -3975,7 +4335,7 @@ def _require_supported_microsandbox(
     environment: Mapping[str, str] | None,
     dependencies: MicrosandboxDependencies | None,
     safe_sync_provider: bool = False,
-    exact_version: tuple[int, int, int] | None = None,
+    minimum_version: tuple[int, int, int] | None = None,
 ) -> None:
     run = (dependencies or MicrosandboxDependencies()).run
     try:
@@ -4000,14 +4360,20 @@ def _require_supported_microsandbox(
     raw_stderr = completed.stderr or ""
     stdout = raw_stdout.strip()
     stderr = raw_stderr.strip()
-    if exact_version is not None:
-        required = ".".join(str(part) for part in exact_version)
-        if raw_stdout != f"msb {required}\n" or raw_stderr:
+    if minimum_version is not None:
+        required = ".".join(str(part) for part in minimum_version)
+        canonical = _CANONICAL_MICROSANDBOX_VERSION.fullmatch(raw_stdout)
+        version = (
+            tuple(int(part) for part in canonical.group(1, 2, 3))
+            if canonical is not None
+            else None
+        )
+        if raw_stderr or version is None or version < minimum_version:
             raise _failure(
-                "Could not verify the exact Microsandbox version from canonical "
+                "Could not verify a supported Microsandbox version from canonical "
                 f"'msb --version' stdout: {stdout!r}; stderr: {stderr!r}. "
-                "The Codex credential "
-                f"boundary requires exactly Microsandbox {required}."
+                "The credential boundary requires Microsandbox "
+                f"{required} or newer."
             )
         return
 
@@ -4124,10 +4490,14 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
             + _dry_run_join(workspace_copy)
         )
     snapshot = plan.claude_account_snapshot
-    for argv in plan.builtin_agent_state_copy_argv(executable):
+    for mkdir_argv, copy_argv in plan.builtin_agent_state_copy_argv(executable):
+        blocks.append(
+            "# prepare-built-in-agent-state-directory\n"
+            + _dry_run_join(mkdir_argv)
+        )
         blocks.append(
             "# copy-built-in-agent-state-after-create\n"
-            + _dry_run_join(argv)
+            + _dry_run_join(copy_argv)
         )
     if snapshot is not None:
         blocks.append(

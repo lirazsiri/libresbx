@@ -38,9 +38,13 @@ BUILTIN_TEMPLATE_ENTRYPOINTS: dict[str, tuple[str, ...]] = {
     ),
     "codex": ("codex", "--dangerously-bypass-approvals-and-sandbox"),
 }
-_BUILTIN_TEMPLATE_MEMORIES = {
-    "claude": (".claude/CLAUDE.md", "/home/agent/.claude/CLAUDE.md"),
-    "codex": (".codex/AGENTS.md", "/home/agent/.codex/AGENTS.md"),
+_GLOBAL_MEMORY_FILES: tuple[tuple[str, str], ...] = (
+    (".claude/CLAUDE.md", "/home/agent/.claude/CLAUDE.md"),
+    (".codex/AGENTS.md", "/home/agent/.codex/AGENTS.md"),
+)
+_BUILTIN_TEMPLATE_MEMORIES: dict[str, tuple[tuple[str, str], ...]] = {
+    "claude": _GLOBAL_MEMORY_FILES,
+    "codex": _GLOBAL_MEMORY_FILES,
 }
 
 __all__ = [
@@ -87,7 +91,7 @@ class ResolvedTemplate:
     entrypoint: tuple[str, ...] | None = None
     builtin_agent: Literal["codex", "claude"] | None = None
     agent_fallback_run: TemplateRun | None = None
-    builtin_memory_copy: TemplateCopy | None = None
+    builtin_memory_copies: tuple[TemplateCopy, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -214,8 +218,7 @@ def builtin_template(name: str, *, home: str | None = None) -> ResolvedTemplate 
     fallback_run = TemplateRun(
         f"npm install --global {package}", 1, verbose=True
     )
-    memory_copy = _resolve_builtin_memory(name, home)
-    hashed_copies = () if memory_copy is None else (memory_copy,)
+    hashed_copies = _resolve_builtin_memory(name, home)
     copies = tuple(item.value for item in hashed_copies)
     digest = _template_digest(image, hashed_copies, (fallback_run,), ())
     return ResolvedTemplate(
@@ -228,7 +231,7 @@ def builtin_template(name: str, *, home: str | None = None) -> ResolvedTemplate 
         entrypoint,
         builtin_agent=name,
         agent_fallback_run=fallback_run,
-        builtin_memory_copy=memory_copy.value if memory_copy is not None else None,
+        builtin_memory_copies=copies,
     )
 
 
@@ -312,21 +315,25 @@ def overlay_builtin_template(
         overlay.entrypoint if overlay.entrypoint is not None else base.entrypoint,
         builtin_agent=base.builtin_agent,
         agent_fallback_run=base.agent_fallback_run,
-        builtin_memory_copy=base.builtin_memory_copy,
+        builtin_memory_copies=base.builtin_memory_copies,
     )
 
 
-def _resolve_builtin_memory(name: str, home: str | None) -> _HashedCopy | None:
+def _resolve_builtin_memory(name: str, home: str | None) -> tuple[_HashedCopy, ...]:
     if home is None or not os.path.isabs(home):
-        return None
-    relative_source, destination = _BUILTIN_TEMPLATE_MEMORIES[name]
-    source = os.path.realpath(os.path.join(home, *relative_source.split("/")))
-    if not os.path.isfile(source):
-        return None
-    return _resolve_copy(
-        _ParsedCopy(source, destination, 1),
-        template_path=f"<builtin:{name}>",
-    )
+        return ()
+    resolved: list[_HashedCopy] = []
+    for relative_source, destination in _BUILTIN_TEMPLATE_MEMORIES[name]:
+        source = os.path.realpath(os.path.join(home, *relative_source.split("/")))
+        if not os.path.isfile(source):
+            continue
+        resolved.append(
+            _resolve_copy(
+                _ParsedCopy(source, destination, 1),
+                template_path=f"<builtin:{name}>",
+            )
+        )
+    return tuple(resolved)
 
 
 def _require_explicit_directory_path(value: str, name: str) -> str:

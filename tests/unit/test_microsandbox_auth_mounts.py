@@ -61,9 +61,29 @@ def _claude_plan(tmp_path, account, *, environment=None, profile_bytes=None):
     host_home = tmp_path / "host-home"
     credentials = host_home / ".claude" / ".credentials.json"
     credentials.parent.mkdir(parents=True, exist_ok=True)
-    credentials.write_text("fixture-oauth-token")
+    credentials.write_text(
+        json.dumps(
+            {
+                "claudeAiOauth": {
+                    "accessToken": "fixture-oauth-token",
+                    "expiresAt": 9_999_999_999_999,
+                    "refreshToken": "fixture-refresh-token",
+                }
+            }
+        )
+    )
     profile = host_home / ".claude.json"
     if account is not None:
+        if isinstance(account, dict) and isinstance(
+            account.get("oauthAccount"), dict
+        ):
+            account = {
+                **account,
+                "oauthAccount": {
+                    "accountUuid": "fixture-account-uuid",
+                    **account["oauthAccount"],
+                },
+            }
         profile.write_text(json.dumps(account))
     elif profile_bytes is not None:
         profile.write_bytes(profile_bytes)
@@ -133,6 +153,8 @@ class _SnapshotRunner:
         argv = tuple(argv)
         self.calls.append(argv)
         operation = argv[1]
+        if operation == "--version":
+            return subprocess.CompletedProcess(argv, 0, "msb 0.6.6\n", "")
         if operation == "list":
             records = (
                 f'[{{"name": {json.dumps(self.plan.sandbox_name)}}}]'
@@ -167,13 +189,16 @@ class _SnapshotRunner:
                 "copy failure included person@example.test and fixture-oauth-token",
             )
         if operation == "inspect":
+            labels = {
+                value.split("=", 1)[0]: value.split("=", 1)[1]
+                for value in _argument_values(
+                    self.plan.create_argv("/usr/bin/msb"), "--label"
+                )
+            }
             document = {
                 "status": "Running",
                 "active_config": {
-                    "labels": {
-                        "sbx.managed": "true",
-                        "sbx.identity": self.plan.identity,
-                    }
+                    "labels": labels,
                 },
             }
             return subprocess.CompletedProcess(argv, 0, json.dumps(document), "")
@@ -302,17 +327,33 @@ def test_builtin_agent_memory_uses_post_create_copy_without_preboot_parent_chang
 
     assert f"{memory}:{guest_memory}" not in _argument_values(argv, "--copy-file")
     assert os.path.dirname(guest_memory) not in _argument_values(argv, "--mkdir")
+    guest_parent = os.path.dirname(guest_memory)
     assert plan.builtin_agent_state_copy_argv("/usr/bin/msb") == (
         (
-            "/usr/bin/msb",
-            "copy",
-            "--quiet",
-            str(memory),
-            f"{plan.sandbox_name}:{guest_memory}",
+            (
+                "/usr/bin/msb",
+                "exec",
+                "--no-tty",
+                "--quiet",
+                plan.sandbox_name,
+                "--",
+                "/bin/sh",
+                "-c",
+                f"mkdir -p {guest_parent}",
+            ),
+            (
+                "/usr/bin/msb",
+                "copy",
+                "--quiet",
+                str(memory),
+                f"{plan.sandbox_name}:{guest_memory}",
+            ),
         ),
     )
     rendered = format_dry_run(plan, "/usr/bin/msb")
     assert f"COPY {memory} {guest_memory}" in rendered
+    assert "# prepare-built-in-agent-state-directory" in rendered
+    assert f"mkdir -p {guest_parent}" in rendered
     assert "# copy-built-in-agent-state-after-create" in rendered
     assert f"copy --quiet {memory} {plan.sandbox_name}:{guest_memory}" in rendered
     assert "--copy-file" not in rendered
@@ -826,15 +867,14 @@ def test_claude_snapshot_fresh_parent_is_created_private(tmp_path):
         },
     ),
 )
-def test_missing_or_incomplete_claude_metadata_keeps_credential_only_plan(
+def test_missing_or_incomplete_claude_identity_fails_closed(
     tmp_path, account
 ):
-    plan = _claude_plan(tmp_path, account)
-    rendered = plan.create_argv("/usr/bin/msb")
+    with pytest.raises((OSError, ValueError)) as caught:
+        _claude_plan(tmp_path, account)
 
-    assert plan.claude_account_snapshot is None
-    assert "/home/agent/.claude/.credentials.json" in " ".join(rendered)
-    assert "/home/agent/.claude.json" not in " ".join(rendered)
+    assert "fixture-oauth-token" not in str(caught.value)
+    assert "fixture-refresh-token" not in str(caught.value)
 
 
 @pytest.mark.parametrize(
@@ -881,25 +921,22 @@ def test_claude_onboarding_marker_must_be_exact_boolean_true(
     rendered = plan.create_argv("/usr/bin/msb")
 
     assert plan.claude_account_snapshot is None
-    assert "/home/agent/.claude/.credentials.json" in " ".join(rendered)
+    assert "/home/agent/.claude/.credentials.json" not in " ".join(rendered)
+    assert "CLAUDE_CODE_OAUTH_TOKEN@api.anthropic.com" in " ".join(rendered)
     assert "/home/agent/.claude.json" not in " ".join(rendered)
 
 
 @pytest.mark.parametrize(
     "profile_bytes", (b"{not valid json", b'{"oauthAccount":"\xff"}')
 )
-def test_malformed_claude_profile_keeps_credential_only_plan(
+def test_malformed_claude_profile_fails_closed(
     tmp_path, profile_bytes
 ):
-    plan = _claude_plan(tmp_path, None, profile_bytes=profile_bytes)
+    with pytest.raises(ValueError) as caught:
+        _claude_plan(tmp_path, None, profile_bytes=profile_bytes)
 
-    assert plan.claude_account_snapshot is None
-    assert "/home/agent/.claude/.credentials.json" in " ".join(
-        plan.create_argv("/usr/bin/msb")
-    )
-    assert "/home/agent/.claude.json" not in " ".join(
-        plan.create_argv("/usr/bin/msb")
-    )
+    assert "fixture-oauth-token" not in str(caught.value)
+    assert "fixture-refresh-token" not in str(caught.value)
 
 
 def test_claude_account_snapshot_dry_run_is_redacted_and_write_free(tmp_path):

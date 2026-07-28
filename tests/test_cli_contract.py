@@ -1,5 +1,6 @@
 """Final CLI-to-runner outcome contracts outside the retained inventory."""
 
+import base64
 import builtins
 import os
 import json
@@ -716,6 +717,38 @@ def test_explicit_sync_composite_reporting_is_truthful_bounded_and_safe(
     assert getattr(captured, "out" if stream == "err" else "err") == ""
 
 
+def test_explicit_sync_reports_removed_remote_refs(tmp_path, capsys):
+    state, _document, prefix = _isolated_runtime(tmp_path)
+    result = DirectSyncResult(
+        prefix,
+        (),
+        (
+            DirectSyncRef(
+                b"refs/remotes/sbx/main",
+                "a" * 40,
+                None,
+            ),
+        ),
+        "0" * 64,
+    )
+    outcome = MicrosandboxSyncOutcome(
+        outbound=SyncDirectionState.COMPLETED,
+        inbound=SyncDirectionState.COMPLETED,
+        runtime=SyncRuntimeState.RUNNING,
+        outbound_result=result,
+    )
+
+    cli._report_explicit_sync(
+        "box",
+        SimpleNamespace(state=state),
+        outcome,
+    )
+
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert "removed refs/remotes/sbx/main aaaaaaaaaaaa" in captured.out
+
+
 def test_explicit_sync_suppresses_raw_outbound_failure_diagnostics(
     tmp_path, monkeypatch, capsys
 ):
@@ -1245,7 +1278,7 @@ def test_cli_activates_host_paste_only_for_unoverridden_tty_agents(
         arguments = tuple(arguments)
         ordinary_calls.append((arguments, kwargs))
         if arguments == (str(executable), "--version"):
-            stdout = "microsandbox 0.5.3\n"
+            stdout = "msb 0.6.6\n"
         elif arguments[1:4] == ("list", "--format", "json"):
             stdout = "[]"
         else:
@@ -1516,6 +1549,335 @@ def test_compatibility_lifecycle_exec_starts_stopped_target(tmp_path):
         ),
     ]
     assert "capture_output" not in calls[-1][1]
+
+
+def test_compatibility_lifecycle_exec_restarts_crashed_target(tmp_path):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        if "list" in argv:
+            stdout = '[{"name":"box"}]'
+        elif "inspect" in argv:
+            stdout = '{"status":"Crashed"}'
+        else:
+            stdout = ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    result = main(
+        ["exec", "-i", "box", "--", "echo", "hello"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    )
+
+    assert result == 0
+    assert [call[0] for call in calls] == [
+        (str(binary), "list", "--format", "json"),
+        (str(binary), "inspect", "--format", "json", "box"),
+        (str(binary), "restart", "--quiet", "box"),
+        (str(binary), "exec", "--stream", "box", "--", "echo", "hello"),
+    ]
+
+
+def test_compatibility_lifecycle_exec_refreshes_codex_secret_before_recovery(
+    tmp_path,
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    codex_home = home / ".codex"
+    codex_home.mkdir(parents=True)
+    id_token_payload = (
+        base64.urlsafe_b64encode(
+            json.dumps(
+                {"https://api.openai.com/auth": {"chatgpt_account_id": "account-1"}}
+            ).encode()
+        )
+        .rstrip(b"=")
+        .decode()
+    )
+    (codex_home / "auth.json").write_text(
+        json.dumps(
+            {
+                "auth_mode": "chatgpt",
+                "last_refresh": "2026-01-01T00:00:00Z",
+                "tokens": {
+                    "id_token": f"header.{id_token_payload}.synthetic-sentinel",
+                    "access_token": "fresh-access-token",
+                    "refresh_token": "",
+                    "account_id": "account-1",
+                },
+            }
+        )
+    )
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        if "list" in argv:
+            stdout = '[{"name":"box"}]'
+        elif "inspect" in argv:
+            stdout = json.dumps(
+                {
+                    "status": "Crashed",
+                    "active_config": {
+                        "labels": {"sbx.codex-auth-mode": "oauth"},
+                        "network": {
+                            "secrets": {
+                                "secrets": [
+                                    {
+                                        "env_var": "CODEX_OAUTH_ACCESS_TOKEN",
+                                        "allowed_hosts": [
+                                            {"exact": "chatgpt.com"}
+                                        ],
+                                    }
+                                ]
+                            }
+                        },
+                    },
+                }
+            )
+        else:
+            stdout = ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    result = main(
+        ["exec", "box", "--", "echo", "hello"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    )
+
+    assert result == 0
+    modify_call = next(call for call in calls if call[0][1] == "modify")
+    assert modify_call[0][1:] == (
+        "modify",
+        "--secret",
+        "CODEX_OAUTH_ACCESS_TOKEN@chatgpt.com",
+        "box",
+    )
+    assert modify_call[1]["env"]["CODEX_OAUTH_ACCESS_TOKEN"] == (
+        "fresh-access-token"
+    )
+    restart_call = next(
+        call for call in calls if call[0][1:3] == ("restart", "--quiet")
+    )
+    assert restart_call[1]["env"]["CODEX_OAUTH_ACCESS_TOKEN"] == (
+        "fresh-access-token"
+    )
+    exec_call = calls[-1]
+    assert "CODEX_OAUTH_ACCESS_TOKEN" not in exec_call[1]["env"]
+    assert [call[0][1] for call in calls] == [
+        "list",
+        "inspect",
+        "modify",
+        "restart",
+        "exec",
+    ]
+
+
+def test_compatibility_lifecycle_exec_refreshes_claude_secret_before_recovery(
+    tmp_path,
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    claude_home = home / ".claude"
+    claude_home.mkdir(parents=True, exist_ok=True)
+    (claude_home / ".credentials.json").write_text(
+        json.dumps(
+            {
+                "claudeAiOauth": {
+                    "accessToken": "fresh-access-token",
+                    "expiresAt": 4_000_000_000_000,
+                }
+            }
+        )
+    )
+    (home / ".claude.json").write_text(
+        json.dumps(
+            {
+                "oauthAccount": {
+                    "accountUuid": "account-uuid",
+                    "organizationUuid": "organization-uuid",
+                }
+            }
+        )
+    )
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        if "list" in argv:
+            stdout = '[{"name":"box"}]'
+        elif "inspect" in argv:
+            stdout = json.dumps(
+                {
+                    "status": "Crashed",
+                    "active_config": {
+                        "labels": {"sbx.claude-auth-mode": "oauth"},
+                        "network": {
+                            "secrets": {
+                                "secrets": [
+                                    {
+                                        "env_var": "CLAUDE_CODE_OAUTH_TOKEN",
+                                        "allowed_hosts": [
+                                            {"exact": "api.anthropic.com"}
+                                        ],
+                                    }
+                                ]
+                            }
+                        },
+                    },
+                }
+            )
+        else:
+            stdout = ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    result = main(
+        ["exec", "box", "--", "echo", "hello"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    )
+
+    assert result == 0
+    modify_call = next(call for call in calls if call[0][1] == "modify")
+    assert modify_call[0][1:] == (
+        "modify",
+        "--secret",
+        "CLAUDE_CODE_OAUTH_TOKEN@api.anthropic.com",
+        "box",
+    )
+    assert modify_call[1]["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == (
+        "fresh-access-token"
+    )
+    restart_call = next(
+        call for call in calls if call[0][1:3] == ("restart", "--quiet")
+    )
+    assert restart_call[1]["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == (
+        "fresh-access-token"
+    )
+    exec_call = calls[-1]
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in exec_call[1]["env"]
+    assert [call[0][1] for call in calls] == [
+        "list",
+        "inspect",
+        "modify",
+        "restart",
+        "exec",
+    ]
+
+
+def test_compatibility_lifecycle_exec_leaves_unrecoverable_secret_missing(
+    tmp_path,
+):
+    """A declared secret with no host-side reload source (e.g. a bare API
+    key the current shell no longer exports) is left for Microsandbox's own
+    error to explain, rather than being silently dropped or invented."""
+
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        if "list" in argv:
+            stdout = '[{"name":"box"}]'
+        elif "inspect" in argv:
+            stdout = json.dumps(
+                {
+                    "status": "Stopped",
+                    "active_config": {
+                        "labels": {},
+                        "network": {
+                            "secrets": {
+                                "secrets": [
+                                    {
+                                        "env_var": "OPENAI_API_KEY",
+                                        "allowed_hosts": [
+                                            {"exact": "api.openai.com"}
+                                        ],
+                                    }
+                                ]
+                            }
+                        },
+                    },
+                }
+            )
+        else:
+            stdout = ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    result = main(
+        ["exec", "box", "--", "echo", "hello"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    )
+
+    assert result == 0
+    assert all(call[0][1] != "modify" for call in calls)
+    start_call = next(
+        call for call in calls if call[0][1:3] == ("start", "--quiet")
+    )
+    assert "OPENAI_API_KEY" not in start_call[1]["env"]
+
+
+def test_compatibility_lifecycle_exec_forwards_present_declared_secret(
+    tmp_path,
+):
+    """A declared secret that the current shell already exports is passed
+    through untouched, generically, for any secret name."""
+
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        if "list" in argv:
+            stdout = '[{"name":"box"}]'
+        elif "inspect" in argv:
+            stdout = json.dumps(
+                {
+                    "status": "Crashed",
+                    "active_config": {
+                        "labels": {},
+                        "network": {
+                            "secrets": {
+                                "secrets": [
+                                    {
+                                        "env_var": "ANTHROPIC_API_KEY",
+                                        "allowed_hosts": [
+                                            {"exact": "api.anthropic.com"}
+                                        ],
+                                    }
+                                ]
+                            }
+                        },
+                    },
+                }
+            )
+        else:
+            stdout = ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    result = main(
+        ["exec", "box", "--", "echo", "hello"],
+        environment={"HOME": str(home), "ANTHROPIC_API_KEY": "already-set"},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    )
+
+    assert result == 0
+    assert all(call[0][1] != "modify" for call in calls)
+    restart_call = next(
+        call for call in calls if call[0][1:3] == ("restart", "--quiet")
+    )
+    assert restart_call[1]["env"]["ANTHROPIC_API_KEY"] == "already-set"
 
 
 @pytest.mark.parametrize(
@@ -2733,6 +3095,81 @@ def test_successful_pre_stop_sync_does_not_stop_originally_stopped_target_twice(
         (str(binary), "stop", "box"),
     ]
     assert calls.count((str(binary), "stop", "box")) == 1
+
+
+def test_stop_recovers_crashed_target_via_restart(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    state, document, _prefix = _isolated_runtime(tmp_path, status="Crashed")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
+        if argv[1] == "inspect":
+            stdout = json.dumps(document)
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation_locked",
+        lambda *a, **k: _unchanged_sync(),
+    )
+
+    result = main(
+        ["stop", "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    )
+
+    assert result == 0
+    assert calls[-2:] == [
+        (str(binary), "restart", "--quiet", "box"),
+        (str(binary), "stop", "box"),
+    ]
+    assert calls.count((str(binary), "stop", "box")) == 1
+
+
+def test_rm_recovers_crashed_target_via_restart(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    state, document, _prefix = _isolated_runtime(tmp_path, status="Crashed")
+    calls = []
+    discarded = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        stdout = json.dumps([{"name": "box"}]) if argv[1] == "list" else ""
+        if argv[1] == "inspect":
+            stdout = json.dumps(document)
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.setattr("libresbx.cli.load_runtime_generation", lambda *a, **k: state)
+    monkeypatch.setattr(
+        "libresbx.cli.guest_worktree_is_clean",
+        lambda *a, **k: True,
+    )
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation_locked",
+        lambda *a, **k: _unchanged_sync(),
+    )
+    monkeypatch.setattr(
+        "libresbx.cli.discard_generation",
+        lambda *args: discarded.append(args),
+    )
+
+    result = main(
+        ["rm", "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    )
+
+    assert result == 0
+    assert (str(binary), "restart", "--quiet", "box") in calls
+    assert (str(binary), "rm", "box") in calls
+    assert discarded
 
 
 def test_multi_target_stop_filters_only_originally_stopped_isolated_target(

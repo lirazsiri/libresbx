@@ -291,8 +291,8 @@ def test_direct_sync_uses_generated_proxy_and_exact_fetch_contract(
     pruned = []
     monkeypatch.setattr(
         git_return,
-        "_prune_host_equivalent_direct_sync_refs",
-        lambda deps, source_root, refs, limits: None,
+        "_prune_host_contained_direct_sync_refs",
+        lambda deps, source_root, active_prefix, refs, limits: None,
     )
     monkeypatch.setattr(
         git_return,
@@ -402,7 +402,7 @@ def test_direct_sync_digest_captures_post_fetch_mapping_before_prune_aba(
     )
     monkeypatch.setattr(
         git_return,
-        "_prune_host_equivalent_direct_sync_refs",
+        "_prune_host_contained_direct_sync_refs",
         lambda *_args: None,
     )
     monkeypatch.setattr(
@@ -822,7 +822,7 @@ def test_outbound_post_fetch_failure_is_marked_possibly_partial(monkeypatch):
     )
     monkeypatch.setattr(
         git_return,
-        "_prune_host_equivalent_direct_sync_refs",
+        "_prune_host_contained_direct_sync_refs",
         lambda *_args: (_ for _ in ()).throw(
             GitSyncFailure("ref-transaction")
         ),

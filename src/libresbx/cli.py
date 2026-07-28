@@ -894,38 +894,8 @@ def _report_sync(
             "Git synchronization failed (ref transaction).",
             stream=OutputStream.STDERR,
         )
-    transitions: list[tuple[str, DirectSyncRef]] = [
-        ("created" if item.old_oid is None else "updated", item)
-        for item in result.updated
-    ]
-    transitions.extend(("removed", item) for item in result.removed)
-    transitions.sort(key=lambda item: (item[1].name, item[0]))
-    rendered: list[str] = []
-    omitted = 0
-    display_limit = SyncLimits().ref_name_bytes
     try:
-        for kind, item in transitions:
-            if not isinstance(item.name, bytes):
-                raise GitSyncFailure("ref-transaction")
-            if len(item.name) > display_limit or len(rendered) >= 4096:
-                omitted += 1
-                continue
-            name = encode_direct_sync_ref(item.name, result.prefix)
-            if kind == "created":
-                if item.new_oid is None:
-                    raise GitSyncFailure("ref-transaction")
-                rendered.append(f"created {name} {_short_oid(item.new_oid)}")
-            elif kind == "updated":
-                if item.old_oid is None or item.new_oid is None:
-                    raise GitSyncFailure("ref-transaction")
-                rendered.append(
-                    f"updated {name} {_short_oid(item.old_oid)} -> "
-                    f"{_short_oid(item.new_oid)}"
-                )
-            else:
-                if item.old_oid is None or item.new_oid is not None:
-                    raise GitSyncFailure("ref-transaction")
-                rendered.append(f"removed {name} {_short_oid(item.old_oid)}")
+        rendered, omitted = _render_sync_transitions(result)
     except (GitSyncFailure, ValueError) as error:
         raise InfrastructureFailure(
             "Git synchronization failed (ref transaction).",
@@ -939,6 +909,43 @@ def _report_sync(
         print(line)
     if omitted:
         print(f"{omitted} additional ref transition(s) omitted.")
+
+
+def _render_sync_transitions(
+    result: DirectSyncResult,
+) -> tuple[list[str], int]:
+    transitions: list[tuple[str, DirectSyncRef]] = [
+        ("created" if item.old_oid is None else "updated", item)
+        for item in result.updated
+    ]
+    transitions.extend(("removed", item) for item in result.removed)
+    transitions.sort(key=lambda item: (item[1].name, item[0]))
+    rendered: list[str] = []
+    omitted = 0
+    display_limit = SyncLimits().ref_name_bytes
+    for kind, item in transitions:
+        if not isinstance(item.name, bytes):
+            raise GitSyncFailure("ref-transaction")
+        if len(item.name) > display_limit or len(rendered) >= 4096:
+            omitted += 1
+            continue
+        name = encode_direct_sync_ref(item.name, result.prefix)
+        if kind == "created":
+            if item.new_oid is None:
+                raise GitSyncFailure("ref-transaction")
+            rendered.append(f"created {name} {_short_oid(item.new_oid)}")
+        elif kind == "updated":
+            if item.old_oid is None or item.new_oid is None:
+                raise GitSyncFailure("ref-transaction")
+            rendered.append(
+                f"updated {name} {_short_oid(item.old_oid)} -> "
+                f"{_short_oid(item.new_oid)}"
+            )
+        else:
+            if item.old_oid is None or item.new_oid is not None:
+                raise GitSyncFailure("ref-transaction")
+            rendered.append(f"removed {name} {_short_oid(item.old_oid)}")
+    return rendered, omitted
 
 
 def _short_oid(value: str) -> str:
@@ -962,6 +969,27 @@ def _report_explicit_sync(
         lines.append(
             f"Guest branches published to sandbox-owned host {host_destination}."
         )
+        if outcome.outbound_result is not None:
+            expected = isolated.state.manifest.remote_tracking_prefix
+            if outcome.outbound_result.prefix != expected:
+                raise InfrastructureFailure(
+                    "Git synchronization failed (ref transaction).",
+                    stream=OutputStream.STDERR,
+                )
+            try:
+                rendered, omitted = _render_sync_transitions(
+                    outcome.outbound_result
+                )
+            except (GitSyncFailure, ValueError) as error:
+                raise InfrastructureFailure(
+                    "Git synchronization failed (ref transaction).",
+                    stream=OutputStream.STDERR,
+                ) from error
+            lines.extend(rendered)
+            if omitted:
+                lines.append(
+                    f"{omitted} additional ref transition(s) omitted."
+                )
     elif outcome.outbound is SyncDirectionState.MAY_BE_PARTIAL:
         lines.append(
             "Guest branch publication to sandbox-owned host "

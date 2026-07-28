@@ -1,6 +1,6 @@
 """Compact synthetic-only smoke test for the real Microsandbox boundary.
 
-The pinned upstream source is superradcompany/microsandbox v0.6.6 commit
+The baseline upstream source is superradcompany/microsandbox v0.6.6 commit
 2367d506103f87fe733d7252c3202b278eadef88. Its tests own the protocol details:
 
 * ``crates/network/lib/secrets/handler.rs``:
@@ -212,7 +212,7 @@ def _require_success(
 def _real_msb() -> Path:
     candidate = os.environ.get(_MSB_OVERRIDE) or _DISCOVERED_MSB
     if not candidate:
-        pytest.fail("opted-in synthetic smoke requires installed msb 0.6.6")
+        pytest.fail("opted-in synthetic smoke requires an installed msb")
     path = Path(candidate)
     if not path.is_absolute():
         pytest.fail("real MSB path must be absolute")
@@ -399,7 +399,7 @@ def test_synthetic_real_msb_destination_boundary_and_live_rotation(
         str(msb),
         environment=environment,
         dependencies=None,
-        exact_version=(0, 6, 6),
+        minimum_version=(0, 6, 6),
     )
     doctor = _run([str(msb), "doctor"], cwd=root, environment=environment)
     _require_success(doctor, "real MSB capability preflight")

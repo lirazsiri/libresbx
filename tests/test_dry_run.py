@@ -194,10 +194,14 @@ class TestEnvironmentTemplateDryRun:
         binary.chmod(0o700)
         credentials = home / ".claude" / ".credentials.json"
         credentials.parent.mkdir(parents=True, exist_ok=True)
-        credentials.write_text("fixture-oauth-token")
+        credentials.write_text(
+            '{"claudeAiOauth":{"accessToken":"fixture-oauth-token",'
+            '"expiresAt":9999999999999,"refreshToken":"refresh-sentinel"}}'
+        )
         (home / ".claude.json").write_text(
             '{"hasCompletedOnboarding":true,'
-            '"oauthAccount":{"emailAddress":"person@example.test",'
+            '"oauthAccount":{"accountUuid":"account-secret-uuid",'
+            '"emailAddress":"person@example.test",'
             '"organizationUuid":"org-secret-uuid",'
             '"organizationName":"Sensitive Org"}}'
         )
@@ -213,10 +217,10 @@ class TestEnvironmentTemplateDryRun:
 
         assert result.returncode == 0, result.stderr
         assert f"# resolved-file {template}" in result.stdout
-        assert (
-            f"{credentials}:/home/agent/.claude/.credentials.json"
-            in result.stdout
-        )
+        assert str(credentials) not in result.stdout
+        assert "CLAUDE_CODE_OAUTH_TOKEN@api.anthropic.com" in result.stdout
+        assert "fixture-oauth-token" not in result.stdout
+        assert "refresh-sentinel" not in result.stdout
         assert "/home/agent/.claude.json" not in result.stdout
         assert "person@example.test" not in result.stdout
         assert "org-secret-uuid" not in result.stdout
@@ -236,10 +240,14 @@ class TestEnvironmentTemplateDryRun:
         binary.chmod(0o700)
         credentials = home / ".claude" / ".credentials.json"
         credentials.parent.mkdir(parents=True, exist_ok=True)
-        credentials.write_text("fixture-oauth-token")
+        credentials.write_text(
+            '{"claudeAiOauth":{"accessToken":"fixture-oauth-token",'
+            '"expiresAt":9999999999999,"refreshToken":"refresh-sentinel"}}'
+        )
         (home / ".claude.json").write_text(
             '{"hasCompletedOnboarding":true,'
-            '"oauthAccount":{"emailAddress":"person@example.test",'
+            '"oauthAccount":{"accountUuid":"account-secret-uuid",'
+            '"emailAddress":"person@example.test",'
             '"organizationUuid":"org-secret-uuid",'
             '"organizationName":"Sensitive Org"}}'
         )
@@ -252,10 +260,10 @@ class TestEnvironmentTemplateDryRun:
 
         assert result.returncode == 0, result.stderr
         assert "# selector claude" in result.stdout
-        assert (
-            f"{credentials}:/home/agent/.claude/.credentials.json"
-            in result.stdout
-        )
+        assert str(credentials) not in result.stdout
+        assert "CLAUDE_CODE_OAUTH_TOKEN@api.anthropic.com" in result.stdout
+        assert "fixture-oauth-token" not in result.stdout
+        assert "refresh-sentinel" not in result.stdout
         assert "/home/agent/.claude.json" not in result.stdout
         assert "person@example.test" not in result.stdout
         assert "org-secret-uuid" not in result.stdout
@@ -281,10 +289,14 @@ class TestEnvironmentTemplateDryRun:
         binary.chmod(0o700)
         credentials = home / ".claude" / ".credentials.json"
         credentials.parent.mkdir(parents=True, exist_ok=True)
-        credentials.write_text("fixture-oauth-token")
+        credentials.write_text(
+            '{"claudeAiOauth":{"accessToken":"fixture-oauth-token",'
+            '"expiresAt":9999999999999,"refreshToken":"refresh-sentinel"}}'
+        )
         (home / ".claude.json").write_text(
             '{"hasCompletedOnboarding":true,'
-            '"oauthAccount":{"emailAddress":"person@example.test",'
+            '"oauthAccount":{"accountUuid":"account-secret-uuid",'
+            '"emailAddress":"person@example.test",'
             '"organizationUuid":"org-secret-uuid",'
             '"organizationName":"Sensitive Org"}}'
         )
@@ -297,10 +309,10 @@ class TestEnvironmentTemplateDryRun:
 
         assert result.returncode == 0, result.stderr
         assert "# selector claude" in result.stdout
-        assert (
-            f"{credentials}:/home/agent/.claude/.credentials.json"
-            in result.stdout
-        )
+        assert str(credentials) not in result.stdout
+        assert "CLAUDE_CODE_OAUTH_TOKEN@api.anthropic.com" in result.stdout
+        assert "fixture-oauth-token" not in result.stdout
+        assert "refresh-sentinel" not in result.stdout
         assert "# copy-account-metadata-after-create" not in result.stdout
         assert "<private-claude-account-snapshot>" not in result.stdout
         assert "/home/agent/.claude.json" not in result.stdout
