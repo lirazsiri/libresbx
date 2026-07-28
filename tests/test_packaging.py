@@ -289,9 +289,12 @@ print((wheel_dir / name).resolve())
     image = f"example.invalid/runtime@sha256:{'a' * 64}"
     destination = "/usr/local/libexec/packaged tool"
     template.write_text(
-        f'FROM {image}\nCOPY "{copy_source}" "{destination}"\n'
+        f"FROM {image}\nINCLUDE packaged-common\n"
         "RUN printf '%s\\n' packaged > /tmp/packaged\n"
         'ENTRYPOINT ["true", "--fixed"]\n'
+    )
+    (template.parent / "packaged-common").write_text(
+        f'COPY "{copy_source}" "{destination}"\n'
         "ENV PACKAGE_TOKEN=literal-package-secret\n"
     )
     smoke_env["XDG_CONFIG_HOME"] = str(xdg)

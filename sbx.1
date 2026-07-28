@@ -739,6 +739,7 @@ Template configuration files use a small subset of Dockerfile syntax:
 .nf
 # comments and blank lines are ignored
 FROM image[:tag][@sha256:<64-hex-digit-digest>]
+INCLUDE fragment-name
 COPY /absolute/host/path /absolute/guest/path
 RUN shell command
 RUN --verbose shell command
@@ -763,6 +764,38 @@ use
 or a plain
 .B node:22-bookworm
 if that is unset.
+.TP
+.BI INCLUDE " fragment-name"
+Optional; may appear once in the top-level template. Resolve the fragment first
+from the project templates directory, then from
+.IR ~/.config/libresbx/templates/ .
+Built-in templates are not fragments. A fragment may contain only
+.BR COPY ,
+.BR RUN ,
+and
+.BR ENV ;
+.BR FROM ,
+.BR ENTRYPOINT ,
+and nested
+.B INCLUDE
+are rejected.
+.PP
+The fragment is composed at parse time. Its
+.B RUN
+instructions retain their position relative to surrounding top-level
+.B RUN
+instructions; the existing
+.B COPY
+creation phase and
+.B ENV
+execution phase are unchanged. The effective semantic digest is computed from
+the composed instructions, so comments and fragment path changes alone do not
+change sandbox identity. Managed
+.B claude
+and
+.B codex
+overlays that include a fragment remain managed when they omit
+.BR FROM .
 .TP
 .BI COPY " /host/source /absolute/guest/path"
 Optional; repeatable. Copy one regular file or directory into the sandbox.

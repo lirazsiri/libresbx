@@ -491,6 +491,7 @@ Template configuration files use a small subset of Dockerfile syntax:
 
 ```text
 FROM image[:tag][@sha256:<64-hex-digit-digest>]
+INCLUDE fragment-name
 COPY /absolute/host/path /absolute/guest/path
 RUN shell command
 RUN --verbose shell command
@@ -515,6 +516,30 @@ upstream. `FROM` may appear at most once. In a named `claude` or `codex`
 overlay, omit it to retain the corresponding managed built-in template. Other
 templates that omit it use LibreSBX's default image, `$SBX_DEFAULT_IMAGE` if
 set, else a plain `node:22-bookworm`.
+
+#### `INCLUDE`
+
+Includes one reusable fragment at that position:
+
+```text
+INCLUDE common
+```
+
+A template may contain at most one top-level `INCLUDE`. The fragment name is
+resolved first in `<project config dir>/templates/`, then in
+`<configuration home>/libresbx/templates/`; built-in templates are not
+fragments. A fragment may contain only `COPY`, `RUN`, and `ENV`. It may not
+contain `FROM`, `ENTRYPOINT`, or another `INCLUDE`.
+
+LibreSBX composes the fragment while parsing the template. Included `RUN`
+instructions keep their position relative to surrounding top-level `RUN`
+instructions, while `COPY` still happens during sandbox creation and `ENV`
+still applies when commands execute. The effective semantic digest covers the
+composed instructions, so moving an unchanged fragment or changing comments
+alone does not select a new sandbox.
+
+Managed `claude` and `codex` overlays may use `INCLUDE` and remain managed when
+they omit `FROM`, just like other no-`FROM` overlays.
 
 #### `COPY`
 

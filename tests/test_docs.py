@@ -238,7 +238,6 @@ def test_man_page_does_not_restore_checkout_configuration_or_runtime_plumbing():
         "read-only empty file",
         "@openai/codex@",
         "@anthropic-ai/claude-code@",
-        "semantic digest",
         "inspect-and-remove",
         "readiness marker",
         "relative sources are resolved",
@@ -806,6 +805,23 @@ def test_readme_uses_plain_user_paths_and_separates_configuration_from_templates
     assert "encoded-project" not in configuration
 
 
+def test_include_contract_is_documented_on_both_public_surfaces():
+    root = Path(__file__).parents[1]
+    readme = (root / "README.md").read_text()
+    manual = (root / "sbx.1").read_text()
+
+    for document in (readme, manual):
+        assert "INCLUDE fragment-name" in document
+        assert "at most one" in document or "may appear once" in document
+        assert "~/.config/libresbx/templates/" in document
+        assert "COPY" in document and "RUN" in document and "ENV" in document
+        assert "FROM" in document and "ENTRYPOINT" in document
+        assert "parse time" in document or "parsing" in document
+        assert "relative to surrounding" in document
+        assert "semantic digest" in document
+        assert "comments" in document
+
+
 def test_readme_contains_the_complete_template_reference():
     root = Path(__file__).parents[1]
     readme = (root / "README.md").read_text()
@@ -880,7 +896,6 @@ def test_readme_omits_runtime_plumbing_from_the_user_guide():
 
     for implementation_detail in (
         "per-layer download",
-        "semantic digest",
         "--copy-file",
         "@openai/codex@",
         "@anthropic-ai/claude-code@",
@@ -888,7 +903,6 @@ def test_readme_omits_runtime_plumbing_from_the_user_guide():
         "readiness marker",
         "inspect-and-remove",
         "encoded-project",
-        "semantic digest",
     ):
         assert implementation_detail not in readme
 

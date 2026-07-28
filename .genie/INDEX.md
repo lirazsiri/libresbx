@@ -18,6 +18,9 @@ _None._
   — APPROVED plan for one trusted host-controlled `sync` lifecycle: Git
   remains built in by default, while optional niche integrations are
   configured only from LibreSBX user/project configuration.
+- [Template includes](wishes/template-includes/WISH.md) — APPROVED
+  single-level, project-first local fragments for sharing setup between Claude
+  and Codex overlays.
 - [Codex host-mediated credentials](wishes/codex-oauth-boundary/WISH.md)
   — revised plan for invocation-preflight host refresh and destination-bound
   API-key/OAuth use through exact MSB 0.6.6, without interrupting existing
