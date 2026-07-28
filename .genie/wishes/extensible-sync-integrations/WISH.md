@@ -19,6 +19,11 @@ guest file. LibreSBX stages that file through an internal driver session, runs
 a trusted host command such as a Genie database reconciler, and copies one
 validated result back without exposing Microsandbox details.
 
+## Problem
+
+LibreSBX lacks a driver-neutral way for a trusted host tool to reconcile one
+private guest file at the same durability boundaries as built-in Git sync.
+
 ## Scope
 
 ### IN
@@ -28,8 +33,8 @@ validated result back without exposing Microsandbox details.
 - Preserve the current lossless Git synchronizer as the built-in first step.
 - Move provider preparation/restoration, Git streaming, guest execution, and
   guest file copies below an internal prepared driver-session interface.
-- Rename the public `git-sync` command to `sync` with a local migration error
-  for the removed spelling.
+- Rename the public `git-sync` command to `sync`; reject the removed spelling
+  as unsupported before provider dispatch.
 - Add ordered global/project
   `sync-hook NAME ABSOLUTE_EXECUTABLE GUEST_RELATIVE_FILE` and project-only
   `no-sync-hook NAME` configuration.
@@ -88,8 +93,9 @@ validated result back without exposing Microsandbox details.
 
 - [ ] `sbx sync [SELECTOR]` preserves current isolated-Git object/ref exchange,
   namespaces, selector behavior, bounded reporting, and error categories.
-- [ ] `git-sync`, `git-sync --help`, and `help git-sync` fail locally with the
-  exact `sync` replacement before provider or workload activity.
+- [ ] `git-sync`, `git-sync --help`, and `help git-sync` are rejected locally
+  as unsupported before provider or workload activity, without an alias or
+  compatibility path.
 - [ ] Provider inspection, lifecycle preparation/restoration, Git full-duplex
   transport, guest execution, and guest copy/remove live behind one prepared
   driver session; no higher layer receives `msb`, `MSB_HOME`, or
@@ -117,6 +123,12 @@ validated result back without exposing Microsandbox details.
 - [ ] Each adapter stages exactly one bounded, rooted, final-component-no-follow
   regular guest file into a private input path and receives one absent output
   path plus reason and host-project environment values.
+- [ ] The adapter runs as `ABSOLUTE_EXECUTABLE sync` with the private staging
+  directory as CWD and exactly `PATH=os.defpath`, `LANG=C`, `LC_ALL=C`,
+  `LIBRESBX_SYNC_REASON`, `LIBRESBX_HOST_PROJECT`, `LIBRESBX_SYNC_INPUT`, and
+  `LIBRESBX_SYNC_OUTPUT`; reason is one of `explicit`, `post-run`, `post-exec`,
+  `pre-stop`, or `pre-remove`, all paths are absolute, and no caller variable
+  is inherited.
 - [ ] Adapter exit zero is accepted only when the output is one newly created,
   bounded, non-symlink regular file; copy-back performs a rooted no-follow
   sibling replacement of the same guest path.
@@ -146,13 +158,13 @@ validated result back without exposing Microsandbox details.
 
 | Group | Agent | Complexity | Model | Description |
 |-------|-------|------------|-------|-------------|
-| 2 | engineer | 5 — orchestration/stateful locks (+4), prior sync rework (+1) | engineer-complex / high | Build the coordinator, driver-session Microsandbox implementation, explicit/post-workload paths, and CLI cutover. |
+| 2 | engineer | 5 — orchestration/stateful session (+4), prior sync rework (+1) | engineer-complex / high | Build the internal coordinator and driver-session Microsandbox implementation while preserving public behavior. |
 
 ### Wave 3 (after Group 2)
 
 | Group | Agent | Complexity | Model | Description |
 |-------|-------|------------|-------|-------------|
-| 3 | engineer | 5 — lifecycle orchestration (+2), stateful concurrency (+2), prior lifecycle rework (+1) | engineer-complex / high | Integrate pre-stop/pre-remove, workload draining, superseded races, and multi-target failure policy. |
+| 3 | engineer | 5 — lifecycle orchestration (+2), stateful concurrency (+2), public cutover (+1) | engineer-complex / high | Atomically activate explicit/post-workload/pre-stop/pre-remove synchronization, reporting, CLI, and public docs. |
 
 ### Wave 4 (after Group 3)
 
@@ -184,6 +196,10 @@ and driver-session contracts without changing current lifecycle behavior.
 - [ ] Staging tests own relative-path validation, input/output size and type,
   no-follow seams, synthetic environment, timeout/output bounds, cleanup, and
   failed versus partial classification.
+- [ ] Runner tests pin exact `ABSOLUTE_EXECUTABLE sync` argv, private staging
+  CWD, the eight-variable environment, five reason values, absolute path
+  values, `PATH=os.defpath`, and absence of inherited caller variables; a
+  wrapper locates any non-default `genie-sync` executable itself.
 - [ ] `models.py` remains dependency-free; config imports no coordinator,
   provider, or CLI; synchronization imports no CLI or Microsandbox backend;
   architecture tests encode the intended graph.
@@ -201,10 +217,10 @@ PYTHONPATH=src pytest -q \
 
 ---
 
-### Group 2: Coordinator, driver session, and CLI cutover
+### Group 2: Internal coordinator and driver session
 
-**Goal:** Route explicit and post-workload synchronization through one prepared
-driver session while preserving Git and workload precedence.
+**Goal:** Build the driver-neutral coordinator behind current behavior without
+activating adapters or changing the public CLI or lifecycle surface.
 
 **Deliverables:**
 1. Extract Microsandbox inspection/preparation/restoration, bounded Git
@@ -212,50 +228,50 @@ driver session while preserving Git and workload precedence.
    internal prepared-session implementation.
 2. Build the Git-then-adapters coordinator with fresh exposure/config recovery,
    stop-first failure semantics, typed outcomes, and one restoration attempt.
-3. Replace public parsing/help/routing of `git-sync` with `sync`, reserve the
-   removed spelling, and route post-run/post-exec through admission/workload
-   handoff and target revalidation.
+3. Adapt existing internal Git synchronization to the session abstraction while
+   leaving adapter activation, public parsing/help, and lifecycle cutover for
+   Group 3.
 
 **Acceptance Criteria:**
 - [ ] Existing Git exchange and exact ref outcomes pass unchanged through the
   session abstraction.
 - [ ] Fake-session tests prove no Microsandbox/provider value crosses into the
   coordinator, Git synchronizer, or external adapter.
-- [ ] Explicit sync busy refusal is nonblocking and has no provider/adapter
-  activity; live/non-Git/unmanaged errors remain local and unchanged.
-- [ ] Concurrent post-workload completions release shared leases before
-  admission, serialize without deadlock, revalidate, and retain workload/sync
-  exit precedence.
 - [ ] Every stage failure skips later steps, attempts restoration once, and
   preserves exact failed/partial/completed/skipped facts.
+- [ ] Architecture tests pin session ownership after the real provider
+  implementation lands, and current `git-sync`, run/exec, stop/remove, help,
+  docs, and packaging behavior remains unchanged.
 
 **Validation:**
 ```bash
 PYTHONPATH=src pytest -q \
+  tests/contract/test_git_return_transport.py \
+  tests/unit/test_git_return.py \
   tests/unit/test_synchronization.py \
-  tests/unit/test_sbx_compat.py \
   tests/unit/test_microsandbox_backend.py \
-  tests/test_cli.py \
-  tests/test_cli_contract.py \
-  -k 'sync or run or exec or workload'
+  tests/test_architecture.py
 ```
 
 **depends-on:** Group 1
 
 ---
 
-### Group 3: Destructive lifecycle and concurrency
+### Group 3: Atomic lifecycle and public cutover
 
-**Goal:** Make pre-stop and pre-remove use the same coherent coordinator and
-preserve deterministic destructive lifecycle safeguards.
+**Goal:** Activate the complete sync lifecycle, user-visible reporting, and
+public command only once every durability boundary is wired.
 
 **Deliverables:**
-1. Reuse existing removal admission/workload exclusion and add equivalent
-   admission-first workload draining to stop.
-2. Integrate coordinator outcomes with single- and multi-target stop/remove,
-   including removal-winning post-workload handoff and target revalidation.
-3. Preserve dirty-worktree, force, active-workload, runtime-restoration, and
-   failure-precedence contracts.
+1. Route explicit sync and post-run/post-exec through admission/workload
+   handoff, target revalidation, and the Group 2 coordinator.
+2. Reuse existing removal admission/workload exclusion, add equivalent
+   admission-first workload draining to stop, and integrate single/multi-target
+   stop/remove including removal-winning post-workload handoff.
+3. Replace public parsing/help/routing with `sync`, reject the removed
+   `git-sync` spelling as unsupported, render bounded adapter/restoration
+   outcomes, and update README/man/help plus affected package assertions in the
+   same cutover.
 
 **Acceptance Criteria:**
 - [ ] Stop blocks new admissions, drains workloads, syncs, then stops; sync or
@@ -268,14 +284,30 @@ preserve deterministic destructive lifecycle safeguards.
   failed preflight.
 - [ ] Existing dirty isolated workspace, force, and active-workload behavior
   remains covered and deterministic.
+- [ ] Explicit sync busy refusal is nonblocking with no provider/adapter
+  activity; live/non-Git/unmanaged errors remain local and unchanged.
+- [ ] Concurrent post-workload completions release shared leases before
+  admission, serialize without deadlock, revalidate, and retain workload/sync
+  exit precedence.
+- [ ] CLI-contract tests render adapter name and config provenance, distinguish
+  host-unchanged failure from host-may-have-changed partial failure, identify
+  skipped later adapters, retain restoration uncertainty, recommend only an
+  idempotent retry after partial outcomes, and safely bound/escape diagnostics.
+- [ ] Help, README, man page, docs gates, package smoke tests, and architecture
+  tests agree at the same commit that activates `sync`; no compatibility alias
+  or transitional public state exists.
 
 **Validation:**
 ```bash
 PYTHONPATH=src pytest -q \
   tests/unit/test_microsandbox_backend.py \
   tests/unit/test_synchronization.py \
+  tests/unit/test_sbx_compat.py \
+  tests/test_cli.py \
   tests/test_cli_contract.py \
-  -k 'sync or stop or remove or workload or lifecycle'
+  tests/test_architecture.py \
+  tests/test_docs.py \
+  tests/test_packaging.py
 ```
 
 **depends-on:** Group 2
@@ -288,8 +320,9 @@ PYTHONPATH=src pytest -q \
 it against packaged and real Microsandbox behavior.
 
 **Deliverables:**
-1. Publish README/man/help migration and exact configuration/staging guidance.
-2. Publish `docs/sync-adapters.md` and a standalone fixture that exercises a
+1. Publish the complete configuration/staging and adapter-author reference in
+   `docs/sync-adapters.md`.
+2. Publish a standalone fixture that exercises a
    three-path Genie-shaped reconciliation from outside the checkout.
 3. Update docs/packaging drift gates and add enabled real-Microsandbox proof for
    explicit and automatic adapter boundaries.
@@ -297,7 +330,8 @@ it against packaged and real Microsandbox behavior.
 **Acceptance Criteria:**
 - [ ] Help, README, man page, diagnostics, and package smoke tests agree on
   `sync`, isolated-Git eligibility, one-file config, environment, and failure
-  semantics; stale `git-sync` exists only in migration tests/docs.
+  semantics; the removed token exists only in unsupported-command tests and
+  implementation safeguards.
 - [ ] The standalone fixture imports no LibreSBX code, validates hostile input,
   snapshots/replaces host state, emits one regular output, and is idempotent.
 - [ ] The real-runtime test proves explicit, post-run, post-exec, pre-stop, and
@@ -312,7 +346,15 @@ PYTHONPATH=src pytest -q \
   tests/test_packaging.py \
   tests/test_real_microsandbox_git_return.py
 PYTHONPATH=src pytest -q
+test -n "${LIBRESBX_TEST_MSB:-}"
+test -n "${LIBRESBX_TEST_MSB_HOME:-}"
+PYTHONPATH=src pytest -q -m real_microsandbox_sync \
+  tests/test_real_microsandbox_git_return.py::test_real_sync_adapter_runs_at_explicit_and_lifecycle_boundaries
 ```
+
+The enabled-lane command is mandatory evidence. If the execution host lacks
+the declared runtime prerequisites, Group 4 records exact-tree CI evidence
+from an enabled lane instead of treating a local skip as proof.
 
 **depends-on:** Group 3
 
@@ -349,6 +391,22 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 _The read-only reviewer returns evidence; the invoking orchestrator appends a timestamped block here after plan, execution, and PR reviews._
 
+### Staged plan review — 2026-07-28T11:33:28Z
+
+- **Target:** `214346341b4810a104343d7cebc16f6839a006eb`
+- **WISH SHA-256:** `c3bd67b57199d89d089b47ad5cebc3d9bd5c7b16ab7be0340dc9c7dedd5b96dd`
+- **Verdict:** **FIX-FIRST**
+- **Evidence:** The linked design stamp verified and the one-file/provider-neutral
+  scope was sound. Review required an internal-only Group 2 followed by one
+  atomic lifecycle/public cutover, removal of migration behavior, a testable
+  problem sentence, exact adapter environment/CWD/reason values, explicit
+  adapter outcome reporting, Git transport/ref gates, architecture gates at
+  the real provider cutover, mandatory enabled-runtime evidence, and
+  `models.py` in the file inventory.
+- **Advisory lenses:** Architecture and adversarial questioner reviews also
+  returned **FIX-FIRST** on those concrete validation and reporting gaps; no
+  deferred RPC, multi-file, registry, or recovery machinery was requested.
+
 ### Superseded execution — 2026-07-28
 
 - The prior provider-aware one-shot hook plan and Group 1 candidate
@@ -369,6 +427,7 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
 .genie/wishes/extensible-sync-integrations/WISH.md
 .genie/INDEX.md
 src/libresbx/config.py
+src/libresbx/models.py
 src/libresbx/synchronization.py
 src/libresbx/git_return.py
 src/libresbx/sbx_compat.py

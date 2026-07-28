@@ -18,7 +18,8 @@ for each external adapter through a driver-neutral boundary.
 
 ### IN
 
-- Replace the public `sbx git-sync` spelling with `sbx sync`.
+- Replace the public `sbx git-sync` spelling with `sbx sync`; reject the removed
+  spelling as an unsupported command before provider dispatch.
 - Keep the current committed-Git exchange as the built-in first synchronizer
   for isolated Git sandboxes.
 - Put runtime preparation/restoration, bounded guest execution/streaming, and
@@ -158,7 +159,8 @@ The input must exist and be a bounded regular file. LibreSBX invokes:
 /absolute/host/adapter sync
 ```
 
-with a synthetic environment containing minimal locale/PATH plus:
+with the private staging directory as its CWD and an environment containing
+exactly `PATH=os.defpath`, `LANG=C`, `LC_ALL=C`, and:
 
 ```text
 LIBRESBX_SYNC_REASON
@@ -166,6 +168,14 @@ LIBRESBX_HOST_PROJECT
 LIBRESBX_SYNC_INPUT
 LIBRESBX_SYNC_OUTPUT
 ```
+
+`LIBRESBX_SYNC_REASON` is exactly one of `explicit`, `post-run`, `post-exec`,
+`pre-stop`, or `pre-remove`. The three path values are absolute; the input and
+output live in the private staging directory, and `LIBRESBX_HOST_PROJECT` is
+the target's canonical host `source_root`. No caller environment variables are
+inherited. Because the configured adapter itself is absolute, a wrapper that
+needs `genie-sync` outside `os.defpath` resolves and invokes that command by an
+absolute path.
 
 For Genie, the adapter runs:
 
@@ -318,12 +328,3 @@ failure.
 
 After an independent design review returns SHIP, persist the evidence below and
 verify its content digest before running `wish`.
-
-<!-- genie-design-review:start -->
-## Design Review Evidence
-
-- **Verdict:** SHIP
-- **Reviewed content SHA-256:** `60dc10b0d5e679240a266073d2e17696ff59ff0e9a749e335def3775f76bc39a`
-- **Reviewer:** /root/staged_sync_design_review
-- **Reviewed at:** 2026-07-28T11:24:56.000Z
-<!-- genie-design-review:end -->
