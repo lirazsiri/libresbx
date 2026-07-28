@@ -33,8 +33,7 @@ private guest file at the same durability boundaries as built-in Git sync.
 - Preserve the current lossless Git synchronizer as the built-in first step.
 - Move provider preparation/restoration, Git streaming, guest execution, and
   guest file copies below an internal prepared driver-session interface.
-- Rename the public `git-sync` command to `sync`; reject the removed spelling
-  as unsupported before provider dispatch.
+- Rename the public `git-sync` command to `sync`.
 - Add ordered global/project
   `sync-hook NAME ABSOLUTE_EXECUTABLE GUEST_RELATIVE_FILE` and project-only
   `no-sync-hook NAME` configuration.
@@ -93,9 +92,8 @@ private guest file at the same durability boundaries as built-in Git sync.
 
 - [ ] `sbx sync [SELECTOR]` preserves current isolated-Git object/ref exchange,
   namespaces, selector behavior, bounded reporting, and error categories.
-- [ ] `git-sync`, `git-sync --help`, and `help git-sync` are rejected locally
-  as unsupported before provider or workload activity, without an alias or
-  compatibility path.
+- [ ] `sync --help` and `help sync` resolve to the new command, and no
+  compatibility alias or fallback preserves the removed public command.
 - [ ] Provider inspection, lifecycle preparation/restoration, Git full-duplex
   transport, guest execution, and guest copy/remove live behind one prepared
   driver session; no higher layer receives `msb`, `MSB_HOME`, or
@@ -268,10 +266,9 @@ public command only once every durability boundary is wired.
 2. Reuse existing removal admission/workload exclusion, add equivalent
    admission-first workload draining to stop, and integrate single/multi-target
    stop/remove including removal-winning post-workload handoff.
-3. Replace public parsing/help/routing with `sync`, reject the removed
-   `git-sync` spelling as unsupported, render bounded adapter/restoration
-   outcomes, and update README/man/help plus affected package assertions in the
-   same cutover.
+3. Replace public parsing/help/routing with `sync`, render bounded
+   adapter/restoration outcomes, and update README/man/help plus affected
+   package assertions in the same cutover.
 
 **Acceptance Criteria:**
 - [ ] Stop blocks new admissions, drains workloads, syncs, then stops; sync or
@@ -294,8 +291,8 @@ public command only once every durability boundary is wired.
   skipped later adapters, retain restoration uncertainty, recommend only an
   idempotent retry after partial outcomes, and safely bound/escape diagnostics.
 - [ ] Help, README, man page, docs gates, package smoke tests, and architecture
-  tests agree at the same commit that activates `sync`; no compatibility alias
-  or transitional public state exists.
+  tests agree at the same commit that activates `sync`; no alias, fallback, or
+  transitional public state exists.
 
 **Validation:**
 ```bash
@@ -330,8 +327,7 @@ it against packaged and real Microsandbox behavior.
 **Acceptance Criteria:**
 - [ ] Help, README, man page, diagnostics, and package smoke tests agree on
   `sync`, isolated-Git eligibility, one-file config, environment, and failure
-  semantics; the removed token exists only in unsupported-command tests and
-  implementation safeguards.
+  semantics; no compatibility behavior preserves the removed public command.
 - [ ] The standalone fixture imports no LibreSBX code, validates hostile input,
   snapshots/replaces host state, emits one regular output, and is idempotent.
 - [ ] The real-runtime test proves explicit, post-run, post-exec, pre-stop, and

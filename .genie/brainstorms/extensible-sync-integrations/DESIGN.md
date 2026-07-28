@@ -18,8 +18,7 @@ for each external adapter through a driver-neutral boundary.
 
 ### IN
 
-- Replace the public `sbx git-sync` spelling with `sbx sync`; reject the removed
-  spelling as an unsupported command before provider dispatch.
+- Replace the public `sbx git-sync` spelling with `sbx sync`.
 - Keep the current committed-Git exchange as the built-in first synchronizer
   for isolated Git sandboxes.
 - Put runtime preparation/restoration, bounded guest execution/streaming, and
@@ -180,7 +179,7 @@ absolute path.
 For Genie, the adapter runs:
 
 ```text
-genie-sync \
+/absolute/path/to/genie-sync \
   "$LIBRESBX_HOST_PROJECT/.genie/genie.db" \
   "$LIBRESBX_SYNC_INPUT" \
   "$LIBRESBX_SYNC_OUTPUT"
@@ -298,6 +297,12 @@ failure.
   sync and stop.
 - [ ] With no configured adapter, no external process or staging copy occurs;
   Git behavior changes only through the public command rename.
+- [ ] Every adapter runs as `ABSOLUTE_EXECUTABLE sync` from the private staging
+  CWD with exactly `PATH=os.defpath`, `LANG=C`, `LC_ALL=C`,
+  `LIBRESBX_SYNC_REASON`, `LIBRESBX_HOST_PROJECT`, `LIBRESBX_SYNC_INPUT`, and
+  `LIBRESBX_SYNC_OUTPUT`; the reason is exactly one of `explicit`, `post-run`,
+  `post-exec`, `pre-stop`, or `pre-remove`, all path values are absolute, and
+  no caller environment variable is inherited.
 - [ ] A standalone Genie-shaped fixture receives one staged guest database,
   invokes a three-path merge command, snapshots/replaces host state, and emits
   one valid output without importing LibreSBX.
@@ -328,3 +333,12 @@ failure.
 
 After an independent design review returns SHIP, persist the evidence below and
 verify its content digest before running `wish`.
+
+<!-- genie-design-review:start -->
+## Design Review Evidence
+
+- **Verdict:** PENDING
+- **Reviewed content SHA-256:** `PENDING`
+- **Reviewer:** PENDING
+- **Reviewed at:** PENDING
+<!-- genie-design-review:end -->
