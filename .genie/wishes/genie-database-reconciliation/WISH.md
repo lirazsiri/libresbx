@@ -460,6 +460,26 @@ bun run check
   added; no snapshot, CLI, documentation, schema, version, or LibreSBX
   integration work entered the implementation.
 
+### Group 2 execution review — 2026-07-28
+
+- **Integrated commit:** `9baad974757ecd9d6c2202cd8656bbec543cc86a`
+- **Functional review:** SHIP after correcting asymmetric no-op/rollback
+  classification and making advisory locking portable to supported musl
+  builds without import-time native loading.
+- **Quality review:** SHIP after binding opened SQLite handles to canonical
+  identities, replacing racy pathname reaping with bounded descriptor locks,
+  validating identity after serialization, preserving cleanup failures, and
+  moving collision-resistant lock artifacts outside repository directories.
+- **Integrated validation:** `bun install --frozen-lockfile` reported no
+  changes; `bun test src/lib/v5/db-reconciliation.test.ts` passed 73 tests;
+  `bun run typecheck` passed. Biome, Knip, complexity, diff-check, and musl
+  cross-compilation also passed on the candidate; native musl execution was
+  unavailable because the validation host has neither a musl loader nor a
+  Docker daemon.
+- **Scope:** the cumulative Group 2 delta remains limited to
+  `src/lib/v5/db-reconciliation.ts` and its focused test; snapshots, CLI,
+  documentation, schema, version, and LibreSBX integration remain untouched.
+
 ---
 
 ## Files to Create/Modify
