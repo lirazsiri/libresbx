@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | IN_PROGRESS |
+| **Status** | SHIPPED |
 | **Slug** | `claude-auth-state` |
 | **Date** | 2026-07-26 |
 | **Author** | Codex |
