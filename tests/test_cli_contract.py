@@ -1,5 +1,6 @@
 """Final CLI-to-runner outcome contracts outside the retained inventory."""
 
+import base64
 import builtins
 import os
 import json
@@ -1548,6 +1549,242 @@ def test_compatibility_lifecycle_exec_starts_stopped_target(tmp_path):
         ),
     ]
     assert "capture_output" not in calls[-1][1]
+
+
+def test_compatibility_lifecycle_exec_restarts_crashed_target(tmp_path):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        if "list" in argv:
+            stdout = '[{"name":"box"}]'
+        elif "inspect" in argv:
+            stdout = '{"status":"Crashed"}'
+        else:
+            stdout = ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    result = main(
+        ["exec", "-i", "box", "--", "echo", "hello"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    )
+
+    assert result == 0
+    assert [call[0] for call in calls] == [
+        (str(binary), "list", "--format", "json"),
+        (str(binary), "inspect", "--format", "json", "box"),
+        (str(binary), "restart", "--quiet", "box"),
+        (str(binary), "exec", "--stream", "box", "--", "echo", "hello"),
+    ]
+
+
+def test_compatibility_lifecycle_exec_refreshes_codex_secret_before_recovery(
+    tmp_path,
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    codex_home = home / ".codex"
+    codex_home.mkdir(parents=True)
+    id_token_payload = (
+        base64.urlsafe_b64encode(
+            json.dumps(
+                {"https://api.openai.com/auth": {"chatgpt_account_id": "account-1"}}
+            ).encode()
+        )
+        .rstrip(b"=")
+        .decode()
+    )
+    (codex_home / "auth.json").write_text(
+        json.dumps(
+            {
+                "auth_mode": "chatgpt",
+                "last_refresh": "2026-01-01T00:00:00Z",
+                "tokens": {
+                    "id_token": f"header.{id_token_payload}.synthetic-sentinel",
+                    "access_token": "fresh-access-token",
+                    "refresh_token": "",
+                    "account_id": "account-1",
+                },
+            }
+        )
+    )
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        if "list" in argv:
+            stdout = '[{"name":"box"}]'
+        elif "inspect" in argv:
+            stdout = json.dumps(
+                {
+                    "status": "Crashed",
+                    "active_config": {
+                        "labels": {"sbx.codex-auth-mode": "oauth"},
+                        "network": {
+                            "secrets": {
+                                "secrets": [
+                                    {
+                                        "env_var": "CODEX_OAUTH_ACCESS_TOKEN",
+                                        "allowed_hosts": [
+                                            {"exact": "chatgpt.com"}
+                                        ],
+                                    }
+                                ]
+                            }
+                        },
+                    },
+                }
+            )
+        else:
+            stdout = ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    result = main(
+        ["exec", "box", "--", "echo", "hello"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    )
+
+    assert result == 0
+    modify_call = next(call for call in calls if call[0][1] == "modify")
+    assert modify_call[0][1:] == (
+        "modify",
+        "--secret",
+        "CODEX_OAUTH_ACCESS_TOKEN@chatgpt.com",
+        "box",
+    )
+    assert modify_call[1]["env"]["CODEX_OAUTH_ACCESS_TOKEN"] == (
+        "fresh-access-token"
+    )
+    restart_call = next(
+        call for call in calls if call[0][1:3] == ("restart", "--quiet")
+    )
+    assert restart_call[1]["env"]["CODEX_OAUTH_ACCESS_TOKEN"] == (
+        "fresh-access-token"
+    )
+    exec_call = calls[-1]
+    assert "CODEX_OAUTH_ACCESS_TOKEN" not in exec_call[1]["env"]
+    assert [call[0][1] for call in calls] == [
+        "list",
+        "inspect",
+        "modify",
+        "restart",
+        "exec",
+    ]
+
+
+def test_compatibility_lifecycle_exec_leaves_unrecoverable_secret_missing(
+    tmp_path,
+):
+    """A declared secret with no host-side reload source (e.g. a bare API
+    key the current shell no longer exports) is left for Microsandbox's own
+    error to explain, rather than being silently dropped or invented."""
+
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        if "list" in argv:
+            stdout = '[{"name":"box"}]'
+        elif "inspect" in argv:
+            stdout = json.dumps(
+                {
+                    "status": "Stopped",
+                    "active_config": {
+                        "labels": {},
+                        "network": {
+                            "secrets": {
+                                "secrets": [
+                                    {
+                                        "env_var": "OPENAI_API_KEY",
+                                        "allowed_hosts": [
+                                            {"exact": "api.openai.com"}
+                                        ],
+                                    }
+                                ]
+                            }
+                        },
+                    },
+                }
+            )
+        else:
+            stdout = ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    result = main(
+        ["exec", "box", "--", "echo", "hello"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    )
+
+    assert result == 0
+    assert all(call[0][1] != "modify" for call in calls)
+    start_call = next(
+        call for call in calls if call[0][1:3] == ("start", "--quiet")
+    )
+    assert "OPENAI_API_KEY" not in start_call[1]["env"]
+
+
+def test_compatibility_lifecycle_exec_forwards_present_declared_secret(
+    tmp_path,
+):
+    """A declared secret that the current shell already exports is passed
+    through untouched, generically, for any secret name."""
+
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        if "list" in argv:
+            stdout = '[{"name":"box"}]'
+        elif "inspect" in argv:
+            stdout = json.dumps(
+                {
+                    "status": "Crashed",
+                    "active_config": {
+                        "labels": {},
+                        "network": {
+                            "secrets": {
+                                "secrets": [
+                                    {
+                                        "env_var": "ANTHROPIC_API_KEY",
+                                        "allowed_hosts": [
+                                            {"exact": "api.anthropic.com"}
+                                        ],
+                                    }
+                                ]
+                            }
+                        },
+                    },
+                }
+            )
+        else:
+            stdout = ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    result = main(
+        ["exec", "box", "--", "echo", "hello"],
+        environment={"HOME": str(home), "ANTHROPIC_API_KEY": "already-set"},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    )
+
+    assert result == 0
+    assert all(call[0][1] != "modify" for call in calls)
+    restart_call = next(
+        call for call in calls if call[0][1:3] == ("restart", "--quiet")
+    )
+    assert restart_call[1]["env"]["ANTHROPIC_API_KEY"] == "already-set"
 
 
 @pytest.mark.parametrize(

@@ -1517,6 +1517,7 @@ class _InspectedSandbox:
     name: str
     status: str | None
     labels: Mapping[str, object]
+    declared_secrets: tuple[tuple[str, str], ...] = ()
 
 
 class SyncDirectionState(Enum):
@@ -2053,6 +2054,78 @@ def _execute_synchronized_lifecycle_transition(
     return outcome
 
 
+_LIFECYCLE_RECOVERY_VERBS = {"Stopped": "start", "Crashed": "restart"}
+
+
+def _reload_secret(
+    env_var: str, environment: Mapping[str, str], labels: Mapping[str, object]
+) -> str | None:
+    """Reload one declared secret using its original, source-specific logic.
+
+    Most secrets (OPENAI_API_KEY, ANTHROPIC_API_KEY, ...) are plain host
+    environment passthroughs: whatever the host currently exports for that
+    name is already visible in `environment`, so there is nothing separate
+    to reload. Codex OAuth is the one exception: it is derived from the
+    host's `~/.codex/auth.json` rather than an ambient env var, using the
+    same loader relied on when the sandbox was first created or reused.
+    """
+
+    if env_var == CODEX_OAUTH_SECRET_ENV:
+        if labels.get(_CODEX_AUTH_MODE_LABEL) != "oauth":
+            return None
+        home = environment.get("HOME")
+        if not home:
+            return None
+        auth_path = os.path.join(home, _AGENT_AUTH_RELATIVE["codex"])
+        try:
+            return load_codex_oauth_credentials(auth_path).access_token
+        except (OSError, ValueError):
+            return None
+    return None
+
+
+def _lifecycle_reconcile_secrets(
+    run,
+    executable: str,
+    name: str,
+    environment: Mapping[str, str],
+    inspected: _InspectedSandbox,
+) -> Mapping[str, str]:
+    """Refresh whatever declared secrets this sandbox has a reload source for,
+    and return the environment the subsequent start/restart call should use.
+
+    `exec` can be the first thing to touch a sandbox after it crashed, long
+    after whatever host shell originally supplied its secrets is gone.
+    Microsandbox re-reads each declared secret from its *own* process
+    environment when booting a sandbox; a `modify --secret` rotation alone
+    (LibreSBX's existing mechanism for refreshing a live sandbox's outbound
+    credentials) does not leave anything behind for a later `start`/
+    `restart` to pick up, so a reloaded value is threaded into the returned
+    environment as well as rotated via `modify`, so a running guest's
+    outbound requests use the same fresh value. The set of required secrets
+    comes from Microsandbox's own reported config, not anything
+    LibreSBX-specific, so this covers every agent kind LibreSBX supports.
+    A secret with no known reload source is left untouched for
+    Microsandbox's own error to explain.
+    """
+
+    recovery_environment = environment
+    for env_var, authority in inspected.declared_secrets:
+        value = _reload_secret(env_var, environment, inspected.labels)
+        if value is None:
+            continue
+        if recovery_environment is environment:
+            recovery_environment = dict(environment)
+        recovery_environment[env_var] = value
+        _run_provider_checked(
+            run,
+            (executable, "modify", "--secret", f"{env_var}@{authority}", name),
+            recovery_environment,
+            "reconcile sandbox secret",
+        )
+    return recovery_environment
+
+
 def _execute_lifecycle_exec(
     operation: tuple[str, ...],
     name: str,
@@ -2067,12 +2140,16 @@ def _execute_lifecycle_exec(
         inspected = _inspect_lifecycle_target(run, executable, environment, name)
         isolated = hooks.load_isolated(name, inspected.labels)
         status = inspected.status
-        if status == "Stopped":
+        recovery_verb = _LIFECYCLE_RECOVERY_VERBS.get(status or "")
+        if recovery_verb is not None:
+            recovery_environment = _lifecycle_reconcile_secrets(
+                run, executable, name, environment, inspected
+            )
             _run_provider_checked(
                 run,
-                (executable, "start", "--quiet", name),
-                environment,
-                "start sandbox",
+                (executable, recovery_verb, "--quiet", name),
+                recovery_environment,
+                f"{recovery_verb} sandbox",
             )
         elif status != "Running":
             raise _failure(f"Microsandbox {name!r} is {status!r}, not runnable")
@@ -2551,7 +2628,38 @@ def _inspect_lifecycle_target(run, executable, environment, name) -> _InspectedS
         name=name,
         status=document.get("status") if isinstance(document.get("status"), str) else None,
         labels=labels if isinstance(labels, dict) else {},
+        declared_secrets=_inspection_declared_secrets(active),
     )
+
+
+def _inspection_declared_secrets(
+    active_config: Mapping[str, object] | None,
+) -> tuple[tuple[str, str], ...]:
+    """Return (env_var, authority) pairs Microsandbox reports this sandbox
+    needs, straight from its own config rather than anything LibreSBX
+    tracks separately."""
+
+    if not isinstance(active_config, dict):
+        return ()
+    network = active_config.get("network")
+    secrets = network.get("secrets") if isinstance(network, dict) else None
+    declared = secrets.get("secrets") if isinstance(secrets, dict) else None
+    if not isinstance(declared, list):
+        return ()
+    pairs: list[tuple[str, str]] = []
+    for entry in declared:
+        if not isinstance(entry, dict) or not isinstance(entry.get("env_var"), str):
+            continue
+        allowed_hosts = entry.get("allowed_hosts")
+        authority = None
+        if isinstance(allowed_hosts, list):
+            for host in allowed_hosts:
+                if isinstance(host, dict) and isinstance(host.get("exact"), str):
+                    authority = host["exact"]
+                    break
+        if authority is not None:
+            pairs.append((entry["env_var"], authority))
+    return tuple(pairs)
 
 
 def _run_provider(run, argv, environment, operation):
@@ -2919,7 +3027,8 @@ def _inspection_config(
     if isinstance(active, dict):
         return active
     configured = inspected.get("config")
-    if inspected.get("status") == "Stopped" and isinstance(configured, dict):
+    status = inspected.get("status")
+    if status in _LIFECYCLE_RECOVERY_VERBS and isinstance(configured, dict):
         return configured
     return None
 
