@@ -4213,17 +4213,27 @@ class MicrosandboxSession:
                     run_options["capture_output"] = True
                 completed = self._run(argv, **run_options)
             except (OSError, ValueError) as error:
+                source = (
+                    instruction.path
+                    or self.plan.template.path
+                    or "<builtin>"
+                )
                 raise _failure(
                     f"Environment template {selector!r} instruction "
-                    f"{self.plan.template.path}:{instruction.line} could not "
+                    f"{source}:{instruction.line} could not "
                     f"run: {error}."
                 ) from error
             if completed.returncode != 0:
                 detail = (completed.stderr or completed.stdout or "").strip()
                 suffix = f": {detail}" if detail else ""
+                source = (
+                    instruction.path
+                    or self.plan.template.path
+                    or "<builtin>"
+                )
                 raise _failure(
                     f"Environment template {selector!r} instruction "
-                    f"{self.plan.template.path}:{instruction.line} failed with "
+                    f"{source}:{instruction.line} failed with "
                     f"status {completed.returncode}{suffix}."
                 )
     def _report_state_loss_warning(self, reason: str) -> None:
@@ -4702,8 +4712,14 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
         )
     if plan.template is not None and plan.template.runs:
         for instruction in plan.template.runs:
+            source = instruction.path
+            label = (
+                str(instruction.line)
+                if source is None or source == plan.template.path
+                else _dry_run_quote(f"{source}:{instruction.line}")
+            )
             blocks.append(
-                f"# prepare-if-needed {instruction.line}\n"
+                f"# prepare-if-needed {label}\n"
                 + _dry_run_join(
                     plan.preparation_argv(executable, instruction)
                 )

@@ -1464,7 +1464,13 @@ def _lookup_named_template(
             continue
         if found:
             template = resolve_template(
-                selector, cwd=cwd, home=home, xdg_config_home=xdg_config_home
+                selector,
+                cwd=cwd,
+                home=home,
+                xdg_config_home=xdg_config_home,
+                project_template_directory=os.path.join(
+                    store.project_dir, "templates"
+                ),
             )
             if template.image is None:
                 base = builtin_template(name, home=home)
@@ -1561,7 +1567,13 @@ def _resolve_execution(
         )
         if default_selector is not None:
             default_template = resolve_template(
-                default_selector, cwd=cwd, home=home, xdg_config_home=xdg_config_home
+                default_selector,
+                cwd=cwd,
+                home=home,
+                xdg_config_home=xdg_config_home,
+                project_template_directory=os.path.join(
+                    store.project_dir, "templates"
+                ),
             )
             resolved = default_template.entrypoint or command
             return default_template, None, resolved, None

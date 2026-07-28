@@ -299,6 +299,331 @@ def write_template(path, contents):
     return path
 
 
+def resolve_with_fragments(
+    selector,
+    *,
+    cwd,
+    home,
+    xdg,
+    project_templates,
+):
+    return resolve_template(
+        str(selector),
+        cwd=str(cwd),
+        home=str(home),
+        xdg_config_home=str(xdg),
+        project_template_directory=str(project_templates),
+    )
+
+
+def test_include_prefers_project_fragment_then_falls_back_to_user(tmp_path):
+    home = tmp_path / "home"
+    xdg = tmp_path / "xdg"
+    project_templates = tmp_path / "project-templates"
+    top = write_template(
+        xdg / "libresbx" / "templates" / "dev",
+        "RUN before\nINCLUDE common\nRUN after\n",
+    )
+    user_fragment = write_template(
+        xdg / "libresbx" / "templates" / "common",
+        "RUN user\nENV SOURCE=user\n",
+    )
+    project_fragment = write_template(
+        project_templates / "common",
+        "RUN project\nENV SOURCE=project\n",
+    )
+
+    project = resolve_with_fragments(
+        top,
+        cwd=tmp_path,
+        home=home,
+        xdg=xdg,
+        project_templates=project_templates,
+    )
+    project_fragment.unlink()
+    user = resolve_with_fragments(
+        top,
+        cwd=tmp_path,
+        home=home,
+        xdg=xdg,
+        project_templates=project_templates,
+    )
+
+    assert tuple(item.command for item in project.runs) == (
+        "before",
+        "project",
+        "after",
+    )
+    assert tuple(item.path for item in project.runs) == (
+        str(top),
+        str(project_fragment),
+        str(top),
+    )
+    assert project.environment == (("SOURCE", "project"),)
+    assert tuple(item.command for item in user.runs) == ("before", "user", "after")
+    assert user.runs[1].path == str(user_fragment)
+    assert user.environment == (("SOURCE", "user"),)
+
+
+def test_include_composes_copy_run_and_environment_at_parse_time(tmp_path):
+    home = tmp_path / "home"
+    xdg = tmp_path / "xdg"
+    project_templates = tmp_path / "project-templates"
+    source = tmp_path / "artifact"
+    source.write_text("payload")
+    top = write_template(
+        tmp_path / "top",
+        "RUN first\nINCLUDE common\nRUN last\nENV TOP=yes\n",
+    )
+    fragment = write_template(
+        xdg / "libresbx" / "templates" / "common",
+        f'COPY "{source}" /opt/artifact\n'
+        "RUN --verbose shared setup\n"
+        "ENV SHARED=yes\n",
+    )
+
+    result = resolve_with_fragments(
+        top,
+        cwd=tmp_path,
+        home=home,
+        xdg=xdg,
+        project_templates=project_templates,
+    )
+
+    assert result.copies == (
+        TemplateCopy(str(source), "/opt/artifact", "file"),
+    )
+    assert tuple(item.command for item in result.runs) == (
+        "first",
+        "shared setup",
+        "last",
+    )
+    assert result.runs[1].verbose is True
+    assert result.runs[1].path == str(fragment)
+    assert result.runs[1].line == 2
+    assert result.environment == (("SHARED", "yes"), ("TOP", "yes"))
+
+
+@pytest.mark.parametrize("directive", ["FROM ubuntu:latest", 'ENTRYPOINT ["tool"]'])
+def test_include_rejects_fragment_image_and_entrypoint_at_fragment_source(
+    tmp_path, directive
+):
+    xdg = tmp_path / "xdg"
+    top = write_template(tmp_path / "top", "INCLUDE common\n")
+    fragment = write_template(
+        xdg / "libresbx" / "templates" / "common",
+        f"# fragment\n{directive}\n",
+    )
+
+    with pytest.raises(InfrastructureFailure, match="not allowed") as caught:
+        resolve_with_fragments(
+            top,
+            cwd=tmp_path,
+            home=tmp_path / "home",
+            xdg=xdg,
+            project_templates=tmp_path / "project-templates",
+        )
+
+    assert f"{fragment}:2" in caught.value.message
+
+
+def test_include_rejects_nested_fragment_include_at_fragment_source(tmp_path):
+    xdg = tmp_path / "xdg"
+    top = write_template(tmp_path / "top", "INCLUDE common\n")
+    fragment = write_template(
+        xdg / "libresbx" / "templates" / "common",
+        "# fragment\nINCLUDE nested\n",
+    )
+
+    with pytest.raises(InfrastructureFailure, match="not allowed") as caught:
+        resolve_with_fragments(
+            top,
+            cwd=tmp_path,
+            home=tmp_path / "home",
+            xdg=xdg,
+            project_templates=tmp_path / "project-templates",
+        )
+
+    assert f"{fragment}:2" in caught.value.message
+
+
+@pytest.mark.parametrize(
+    ("include", "message"),
+    [
+        ("INCLUDE\n", "requires exactly one"),
+        ("INCLUDE one two\n", "requires exactly one"),
+        ("INCLUDE ../common\n", "simple extensionless"),
+        ("INCLUDE common.txt\n", "simple extensionless"),
+        ("INCLUDE /absolute\n", "simple extensionless"),
+    ],
+)
+def test_include_rejects_invalid_names_at_including_source(
+    tmp_path, include, message
+):
+    top = write_template(tmp_path / "top", f"# first\n{include}")
+
+    with pytest.raises(InfrastructureFailure, match=message) as caught:
+        resolve_with_fragments(
+            top,
+            cwd=tmp_path,
+            home=tmp_path / "home",
+            xdg=tmp_path / "xdg",
+            project_templates=tmp_path / "project-templates",
+        )
+
+    assert f"{top}:2" in caught.value.message
+
+
+def test_include_rejects_missing_and_second_fragment_at_including_source(tmp_path):
+    xdg = tmp_path / "xdg"
+    missing = write_template(tmp_path / "missing-top", "# first\nINCLUDE absent\n")
+
+    with pytest.raises(InfrastructureFailure, match="does not exist") as caught:
+        resolve_with_fragments(
+            missing,
+            cwd=tmp_path,
+            home=tmp_path / "home",
+            xdg=xdg,
+            project_templates=tmp_path / "project-templates",
+        )
+    assert f"{missing}:2" in caught.value.message
+
+    write_template(xdg / "libresbx" / "templates" / "common", "RUN shared\n")
+    second = write_template(
+        tmp_path / "second-top",
+        "INCLUDE common\n# between\nINCLUDE common\n",
+    )
+    with pytest.raises(InfrastructureFailure, match="at most once") as caught:
+        resolve_with_fragments(
+            second,
+            cwd=tmp_path,
+            home=tmp_path / "home",
+            xdg=xdg,
+            project_templates=tmp_path / "project-templates",
+        )
+    assert f"{second}:3" in caught.value.message
+
+
+def test_include_aggregate_environment_and_copy_conflicts_are_source_located(
+    tmp_path,
+):
+    xdg = tmp_path / "xdg"
+    fragment = xdg / "libresbx" / "templates" / "common"
+    env_top = write_template(
+        tmp_path / "env-top",
+        "ENV DUPLICATE=top\nINCLUDE common\n",
+    )
+    write_template(fragment, "# fragment\nENV DUPLICATE=fragment\n")
+
+    with pytest.raises(InfrastructureFailure, match="duplicates") as caught:
+        resolve_with_fragments(
+            env_top,
+            cwd=tmp_path,
+            home=tmp_path / "home",
+            xdg=xdg,
+            project_templates=tmp_path / "project-templates",
+        )
+    assert f"{fragment}:2" in caught.value.message
+
+    source = tmp_path / "source"
+    source.write_text("data")
+    copy_top = write_template(
+        tmp_path / "copy-top",
+        f'COPY "{source}" /opt/shared\nINCLUDE common\n',
+    )
+    write_template(
+        fragment,
+        f'# fragment\nCOPY "{source}" /opt/shared/child\n',
+    )
+    with pytest.raises(InfrastructureFailure, match="overlaps") as caught:
+        resolve_with_fragments(
+            copy_top,
+            cwd=tmp_path,
+            home=tmp_path / "home",
+            xdg=xdg,
+            project_templates=tmp_path / "project-templates",
+        )
+    assert f"{fragment}:2" in caught.value.message
+
+
+def test_include_digest_tracks_effective_plan_not_fragment_text_or_path(tmp_path):
+    source = tmp_path / "artifact"
+    source.write_text("first")
+    top = write_template(tmp_path / "top", "INCLUDE common\n")
+    first_xdg = tmp_path / "first-xdg"
+    second_xdg = tmp_path / "second-xdg"
+    first_fragment = write_template(
+        first_xdg / "libresbx" / "templates" / "common",
+        f'COPY "{source}" /artifact\nRUN setup\nENV MODE=shared\n',
+    )
+    write_template(
+        second_xdg / "libresbx" / "templates" / "common",
+        "# equivalent fragment at another path\n"
+        "ENV MODE=shared\n"
+        f'COPY "{source}" /ignored/../artifact\n'
+        "  RUN   setup\n",
+    )
+
+    first = resolve_with_fragments(
+        top,
+        cwd=tmp_path,
+        home=tmp_path / "home",
+        xdg=first_xdg,
+        project_templates=tmp_path / "project-templates",
+    )
+    equivalent = resolve_with_fragments(
+        top,
+        cwd=tmp_path,
+        home=tmp_path / "home",
+        xdg=second_xdg,
+        project_templates=tmp_path / "project-templates",
+    )
+    first_fragment.write_text(
+        f'COPY "{source}" /artifact\nRUN changed setup\nENV MODE=shared\n'
+    )
+    changed_operation = resolve_with_fragments(
+        top,
+        cwd=tmp_path,
+        home=tmp_path / "home",
+        xdg=first_xdg,
+        project_templates=tmp_path / "project-templates",
+    )
+    first_fragment.write_text(
+        f'COPY "{source}" /artifact\nRUN setup\nENV MODE=shared\n'
+    )
+    source.write_text("second")
+    changed_artifact = resolve_with_fragments(
+        top,
+        cwd=tmp_path,
+        home=tmp_path / "home",
+        xdg=first_xdg,
+        project_templates=tmp_path / "project-templates",
+    )
+
+    assert first.digest == equivalent.digest
+    assert changed_operation.digest != first.digest
+    assert changed_artifact.digest != first.digest
+
+
+def test_no_include_digest_remains_v4_compatible_with_project_plumbing(tmp_path):
+    template = write_template(
+        tmp_path / "plain",
+        "RUN echo hello\nENV A=1\n",
+    )
+
+    legacy = resolve(template)
+    explicit_project = resolve_template(
+        str(template),
+        cwd=str(tmp_path),
+        home=str(tmp_path),
+        xdg_config_home=str(tmp_path),
+        project_template_directory=str(tmp_path / "project-templates"),
+    )
+
+    assert legacy.digest == explicit_project.digest
+    assert legacy.digest == "74051b2333187ae59289471c078d6d7a3a935506772099a33e1482de27b61767"
+
+
 def test_empty_and_comment_only_templates_are_immutable_plans(tmp_path):
     template = write_template(tmp_path / "empty", "\n# empty\n   # still empty\n")
 

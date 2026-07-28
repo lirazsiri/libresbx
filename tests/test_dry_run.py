@@ -180,6 +180,50 @@ class TestEnvironmentTemplateDryRun:
         assert f"--copy-file '{source}:/opt/tool file'" in result.stdout
         assert not marker.exists()
 
+    def test_include_labels_fragment_run_and_preserves_create_time_phases(
+        self, sandbox_bin, tmp_path
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        home = tmp_path / "home"
+        xdg = tmp_path / "xdg"
+        binary = home / ".local" / "bin" / "msb"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("#!/bin/sh\nexit 99\n")
+        binary.chmod(0o700)
+        source = tmp_path / "artifact"
+        source.write_text("data")
+        templates = xdg / "libresbx" / "templates"
+        templates.mkdir(parents=True)
+        top = templates / "dev"
+        top.write_text("RUN before\nINCLUDE common\nRUN after\n")
+        fragment = templates / "common"
+        fragment.write_text(
+            f'COPY "{source}" /opt/artifact\n'
+            "RUN shared\n"
+            "ENV SHARED=yes\n"
+        )
+
+        result = run_sandbox(
+            ["--template", "dev", "--dry-run", "echo"],
+            cwd=project,
+            env={"HOME": str(home), "XDG_CONFIG_HOME": str(xdg)},
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.index("RUN before") < result.stdout.index("RUN shared")
+        assert result.stdout.index("RUN shared") < result.stdout.index("RUN after")
+        assert f"# prepare-if-needed {fragment}:2" in result.stdout
+        create = result.stdout.split("# create-if-missing\n", 1)[1].split(
+            "\n\n", 1
+        )[0]
+        assert f"--copy-file {source}:/opt/artifact" in create
+        execute = result.stdout.split("# execute\n", 1)[1]
+        assert "--env 'SHARED=<redacted>'" in execute
+        assert result.stdout.index("# create-if-missing") < result.stdout.index(
+            f"# prepare-if-needed {fragment}:2"
+        )
+
     def test_custom_claude_template_excludes_account_snapshot(
         self, sandbox_bin, tmp_path
     ):

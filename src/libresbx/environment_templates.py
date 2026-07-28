@@ -9,7 +9,7 @@ import posixpath
 import re
 import shlex
 import stat
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Literal
 
 from .codex_credentials import (
@@ -76,6 +76,7 @@ class TemplateRun:
     command: str
     line: int
     verbose: bool = False
+    path: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -99,6 +100,7 @@ class _ParsedCopy:
     source: str
     destination: str
     line: int
+    path: str | None = None
 
 
 @dataclass(frozen=True)
@@ -113,6 +115,7 @@ def resolve_template(
     cwd: str,
     home: str,
     xdg_config_home: str | None,
+    project_template_directory: str | None = None,
 ) -> ResolvedTemplate:
     """Resolve, validate, and hash one template using only injected paths."""
 
@@ -130,6 +133,16 @@ def resolve_template(
             if raw_xdg == ""
             else _require_explicit_directory_path(raw_xdg, "xdg_config_home")
         )
+    normalized_project_templates = (
+        None
+        if project_template_directory is None
+        else _require_explicit_directory_path(
+            project_template_directory, "project_template_directory"
+        )
+    )
+    user_template_directory = _user_template_directory(
+        normalized_home, normalized_xdg
+    )
     template_path = _resolve_selector(
         selector,
         cwd=normalized_cwd,
@@ -149,8 +162,10 @@ def resolve_template(
         source,
         template_path=template_path,
         home=normalized_home,
+        project_template_directory=normalized_project_templates,
+        user_template_directory=user_template_directory,
     )
-    _reject_destination_conflicts(parsed_copies, template_path)
+    _reject_destination_conflicts(parsed_copies)
 
     hashed_copies = tuple(
         _resolve_copy(item, template_path=template_path) for item in parsed_copies
@@ -396,9 +411,16 @@ def _resolve_selector(
             stream=OutputStream.STDERR,
         )
 
+    return _normalize_host_path(
+        value,
+        base=_user_template_directory(home, xdg_config_home),
+    )
+
+
+def _user_template_directory(home: str, xdg_config_home: str | None) -> str:
     config_home = xdg_config_home or _normalize_host_path(".config", base=home)
     return _normalize_host_path(
-        os.path.join("libresbx", "templates", value),
+        os.path.join("libresbx", "templates"),
         base=config_home,
     )
 
@@ -431,6 +453,8 @@ def _parse_template(
     *,
     template_path: str,
     home: str,
+    project_template_directory: str | None,
+    user_template_directory: str,
 ) -> tuple[
     str | None,
     tuple[_ParsedCopy, ...],
@@ -438,13 +462,49 @@ def _parse_template(
     tuple[tuple[str, str], ...],
     tuple[str, ...] | None,
 ]:
-    image: str | None = None
     copies: list[_ParsedCopy] = []
     runs: list[TemplateRun] = []
-    environment: dict[str, str] = {}
+    environment: dict[str, tuple[str, str, int]] = {}
+    image, entrypoint = _parse_source(
+        source,
+        source_path=template_path,
+        home=home,
+        project_template_directory=project_template_directory,
+        user_template_directory=user_template_directory,
+        copies=copies,
+        runs=runs,
+        environment=environment,
+        fragment=False,
+    )
+    return (
+        image,
+        tuple(copies),
+        tuple(runs),
+        tuple(
+            (name, value)
+            for name, (value, _path, _line) in environment.items()
+        ),
+        entrypoint,
+    )
+
+
+def _parse_source(
+    source: str,
+    *,
+    source_path: str,
+    home: str,
+    project_template_directory: str | None,
+    user_template_directory: str,
+    copies: list[_ParsedCopy],
+    runs: list[TemplateRun],
+    environment: dict[str, tuple[str, str, int]],
+    fragment: bool,
+) -> tuple[str | None, tuple[str, ...] | None]:
+    image: str | None = None
     entrypoint: tuple[str, ...] | None = None
+    include_seen = False
     for line_number, line in enumerate(source.splitlines(), start=1):
-        location = f"{template_path}:{line_number}"
+        location = f"{source_path}:{line_number}"
         leading_stripped = line.lstrip()
         if not leading_stripped or leading_stripped.startswith("#"):
             continue
@@ -474,11 +534,22 @@ def _parse_template(
                             )
                 if "\0" in payload:
                     raise _failure(location, "RUN command contains a NUL byte")
-                runs.append(TemplateRun(payload, line_number, verbose=verbose))
+                runs.append(
+                    TemplateRun(
+                        payload,
+                        line_number,
+                        verbose=verbose,
+                        path=source_path,
+                    )
+                )
                 continue
         if leading_stripped.startswith("ENTRYPOINT") and (
             len(leading_stripped) == 10 or leading_stripped[10].isspace()
         ):
+            if fragment:
+                raise _failure(
+                    location, "ENTRYPOINT is not allowed in an INCLUDE fragment"
+                )
             if entrypoint is not None:
                 raise _failure(location, "ENTRYPOINT may appear at most once")
             entrypoint = _parse_entrypoint(leading_stripped[10:], location)
@@ -491,7 +562,42 @@ def _parse_template(
             continue
 
         directive, *arguments = words
+        if directive == "INCLUDE":
+            if fragment:
+                raise _failure(
+                    location, "INCLUDE is not allowed in an INCLUDE fragment"
+                )
+            if len(arguments) != 1:
+                raise _failure(
+                    location, "INCLUDE requires exactly one fragment name"
+                )
+            _validate_include_name(arguments[0], location)
+            if include_seen:
+                raise _failure(location, "INCLUDE may appear at most once")
+            include_seen = True
+            fragment_path, fragment_source = _resolve_fragment(
+                arguments[0],
+                location=location,
+                project_template_directory=project_template_directory,
+                user_template_directory=user_template_directory,
+            )
+            _parse_source(
+                fragment_source,
+                source_path=fragment_path,
+                home=home,
+                project_template_directory=project_template_directory,
+                user_template_directory=user_template_directory,
+                copies=copies,
+                runs=runs,
+                environment=environment,
+                fragment=True,
+            )
+            continue
         if directive == "FROM":
+            if fragment:
+                raise _failure(
+                    location, "FROM is not allowed in an INCLUDE fragment"
+                )
             if len(arguments) != 1:
                 raise _failure(location, "FROM requires exactly one image")
             if image is not None:
@@ -504,13 +610,15 @@ def _parse_template(
                     location,
                     "COPY requires exactly one source and one destination",
                 )
-            source_path = _resolve_copy_source(
+            copy_source = _resolve_copy_source(
                 arguments[0],
                 home=home,
                 location=location,
             )
             destination = _normalize_destination(arguments[1], location)
-            copies.append(_ParsedCopy(source_path, destination, line_number))
+            copies.append(
+                _ParsedCopy(copy_source, destination, line_number, path=source_path)
+            )
             continue
         if directive == "ENV":
             if len(arguments) != 1 or "=" not in arguments[0]:
@@ -522,10 +630,60 @@ def _parse_template(
                 raise _failure(location, "ENV contains a NUL byte")
             if name in environment:
                 raise _failure(location, f"ENV duplicates {name!r}")
-            environment[name] = value
+            environment[name] = (value, source_path, line_number)
             continue
         raise _failure(location, f"unknown instruction: {directive}")
-    return image, tuple(copies), tuple(runs), tuple(environment.items()), entrypoint
+    return image, entrypoint
+
+
+def _validate_include_name(name: str, location: str) -> None:
+    basename = os.path.basename(name.rstrip(os.sep))
+    if (
+        not name
+        or "\x00" in name
+        or os.path.isabs(name)
+        or os.sep in name
+        or name in {".", ".."}
+        or not basename
+        or os.path.splitext(basename)[1]
+    ):
+        raise _failure(
+            location,
+            "INCLUDE fragment name must be a simple extensionless name",
+        )
+
+
+def _resolve_fragment(
+    name: str,
+    *,
+    location: str,
+    project_template_directory: str | None,
+    user_template_directory: str,
+) -> tuple[str, str]:
+    directories = tuple(
+        directory
+        for directory in (project_template_directory, user_template_directory)
+        if directory is not None
+    )
+    for directory in directories:
+        path = _normalize_host_path(name, base=directory)
+        try:
+            fragment_stat = _lstat_without_symlinks(
+                path,
+                location=location,
+                subject=f"INCLUDE fragment {name!r}",
+            )
+        except InfrastructureFailure as error:
+            if isinstance(error.__cause__, FileNotFoundError):
+                continue
+            raise
+        if not stat.S_ISREG(fragment_stat.st_mode):
+            raise _failure(
+                location,
+                f"INCLUDE fragment is not a regular file: {path}",
+            )
+        return path, _read_template(path, fragment_stat)
+    raise _failure(location, f"INCLUDE fragment does not exist: {name}")
 
 
 def _parse_entrypoint(remainder: str, location: str) -> tuple[str, ...]:
@@ -596,14 +754,12 @@ def _normalize_destination(value: str, location: str) -> str:
     return normalized
 
 
-def _reject_destination_conflicts(
-    copies: tuple[_ParsedCopy, ...], template_path: str
-) -> None:
+def _reject_destination_conflicts(copies: tuple[_ParsedCopy, ...]) -> None:
     ordered = sorted(copies, key=lambda item: item.destination)
     for position, current in enumerate(ordered):
         for other in ordered[:position]:
             if _guest_path_contains(other.destination, current.destination):
-                location = f"{template_path}:{current.line}"
+                location = f"{current.path or '<builtin>'}:{current.line}"
                 raise _failure(
                     location,
                     "COPY destination overlaps another template destination: "
@@ -618,7 +774,7 @@ def _guest_path_contains(parent: str, child: str) -> bool:
 
 
 def _resolve_copy(item: _ParsedCopy, *, template_path: str) -> _HashedCopy:
-    location = f"{template_path}:{item.line}"
+    location = f"{item.path or template_path}:{item.line}"
     source_stat = _lstat_without_symlinks(
         item.source,
         location=location,

@@ -1654,6 +1654,48 @@ class TestUsage:
         assert result == 1
         assert "config home must be an absolute path" in capsys.readouterr().err
 
+    @pytest.mark.parametrize(
+        "top_level",
+        ["explicit", "project", "user"],
+    )
+    def test_all_top_level_selectors_use_project_first_include_precedence(
+        self, tmp_path, monkeypatch, capsys, top_level
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        home = tmp_path / "home"
+        xdg = tmp_path / "xdg"
+        _microsandbox(home)
+        store = _store(project, home, xdg)
+        project_templates = Path(store.project_dir) / "templates"
+        project_templates.mkdir(parents=True)
+        (project_templates / "common").write_text("RUN project-fragment\n")
+        _named_template(xdg, "common", "RUN user-fragment\n")
+        if top_level == "explicit":
+            template = tmp_path / "explicit-top"
+            template.write_text("INCLUDE common\n")
+            selector = str(template)
+        elif top_level == "project":
+            template = project_templates / "project-top"
+            template.write_text("INCLUDE common\n")
+            selector = "project-top"
+        else:
+            template = _named_template(xdg, "user-top", "INCLUDE common\n")
+            selector = "user-top"
+        monkeypatch.chdir(project)
+
+        result = main(
+            ["--template", selector, "--dry-run", "echo"],
+            environment={"HOME": str(home), "XDG_CONFIG_HOME": str(xdg)},
+        )
+        rendered = capsys.readouterr().out
+
+        assert result == 0
+        assert f"# resolved-file {template}" in rendered
+        assert "RUN project-fragment" in rendered
+        assert "RUN user-fragment" not in rendered
+        assert f"# prepare-if-needed {project_templates / 'common'}:1" in rendered
+
     def test_existing_default_template_is_selected_for_literal_kvm_command(
         self, tmp_path, monkeypatch, capsys
     ):

@@ -5163,6 +5163,26 @@ def test_template_dry_run_renders_verbose_run_option(tmp_path):
     assert preparation.endswith("-- /bin/sh -c 'npm install package'")
 
 
+def test_template_dry_run_labels_included_run_with_fragment_source(tmp_path):
+    template_path = tmp_path / "template"
+    fragment_path = tmp_path / "fragments" / "common"
+    top = TemplateRun("echo top", 1, path=str(template_path))
+    included = TemplateRun("echo shared", 7, path=str(fragment_path))
+    plan = _plan(
+        tmp_path,
+        template=_template(
+            template_path,
+            runs=(top, included),
+        ),
+    )
+
+    rendered = format_dry_run(plan, "/usr/bin/msb")
+
+    assert "# prepare-if-needed 1\n" in rendered
+    assert f"# prepare-if-needed {fragment_path}:7\n" in rendered
+    assert rendered.index("echo top") < rendered.index("echo shared")
+
+
 def test_dry_run_uses_comment_labels_and_blank_lines_between_commands(tmp_path):
     plan = _plan(tmp_path, command=("codex",))
 
@@ -7234,6 +7254,70 @@ def test_new_guest_runs_template_in_order_and_executes(tmp_path):
         plan.preparation_argv("/usr/bin/msb", template.runs[1])
     )
     assert commands[-1] == plan.exec_argv("/usr/bin/msb")
+
+
+def test_included_run_nonzero_exit_reports_fragment_source(tmp_path):
+    fragment = tmp_path / "fragments" / "common"
+    instruction = TemplateRun("exit 17", 8, path=str(fragment))
+    template = _template(
+        tmp_path / "template",
+        runs=(instruction,),
+    )
+    plan = _plan(
+        tmp_path,
+        template=template,
+        template_selector="dev",
+    )
+    runner = PreparationRunner(
+        plan,
+        fail_instruction_once=instruction.command,
+    )
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    with pytest.raises(InfrastructureFailure, match="failed with status 17") as caught:
+        session.execute()
+
+    assert f"{fragment}:8" in caught.value.message
+    assert f"{template.path}:8" not in caught.value.message
+
+
+@pytest.mark.parametrize("error_type", [OSError, ValueError])
+def test_included_run_start_error_reports_fragment_source(tmp_path, error_type):
+    fragment = tmp_path / "fragments" / "common"
+    instruction = TemplateRun("echo prepare", 9, path=str(fragment))
+    template = _template(
+        tmp_path / "template",
+        runs=(instruction,),
+    )
+    plan = _plan(
+        tmp_path,
+        template=template,
+        template_selector="dev",
+    )
+    runner = PreparationRunner(plan)
+
+    def failing_run(argv, **kwargs):
+        if tuple(argv) == plan.preparation_argv("/usr/bin/msb", instruction):
+            raise error_type("process start failed")
+        return runner(argv, **kwargs)
+
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=failing_run),
+    )
+
+    with pytest.raises(InfrastructureFailure, match="could not run") as caught:
+        session.execute()
+
+    assert f"{fragment}:9" in caught.value.message
+    assert f"{template.path}:9" not in caught.value.message
 
 
 @pytest.mark.parametrize("agent", ["codex", "claude"])
