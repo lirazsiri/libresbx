@@ -123,7 +123,7 @@ Options for one run:
 | `--force` | With `--name`, use the sandbox's stored workspace mode |
 | `--new` | Create a distinct fresh sandbox |
 | `--disable-git-isolation` | Live-mount the host Git worktree instead of creating an isolated copy |
-| `--disable-credential-isolation` | Live-mount host `~/.codex/auth.json` into built-in Codex |
+| `--disable-credential-isolation` | Live-mount built-in Codex or Claude host credentials |
 | `-d`, `--dry-run` | Preview without acquiring resources |
 | `-v`, `--verbose` | Show template preparation commands |
 
@@ -710,20 +710,37 @@ Codex and Claude use separate persistent sandboxes. By default, built-in Codex
 never mounts or copies the host's real `auth.json`. Sign in with Codex on the
 host before starting an OAuth-backed Codex sandbox, for example with
 `codex login`; under the default boundary, guest login and refresh are not
-supported. Claude has a separate credential contract and may mount its existing
-login state when an API key is not provided. Code inside that Claude sandbox
-can read and modify the mounted credential. Revoke it after a suspected
-compromise.
+supported.
 
-As a temporary, explicit fallback for built-in OAuth Codex,
-`--disable-credential-isolation` restores a live read-write mount from
-host `~/.codex/auth.json` to guest `/home/agent/.codex/auth.json`. This bypasses
-the Codex OAuth facade, Microsandbox secret mapping, and host credential
-preflight for that invocation. The untrusted guest can read and modify the real
-host credential, and guest changes affect the host immediately. The option is
-invocation-only, cannot be saved, cannot be combined with `OPENAI_API_KEY`, and
-requires an existing host `auth.json`. Direct-projection and brokered launches
-use different sandbox identities and therefore do not reuse each other.
+Normal built-in Claude subscription OAuth also keeps the host's real
+`~/.claude/.credentials.json` out of the guest. LibreSBX reads only the current
+access token and account identity, requires a sufficiently fresh token without
+refreshing or logging in, and maps `CLAUDE_CODE_OAUTH_TOKEN` only for
+`api.anthropic.com`. The host credential remains canonical. Reused sandboxes
+receive a reconciled current mapping for future connections.
+
+As a temporary, explicit fallback for built-in Codex OAuth or built-in Claude
+subscription OAuth, `--disable-credential-isolation` instead live-mounts the
+provider's host credential file read-write at its normal guest destination.
+For Codex this maps `~/.codex/auth.json` to
+`/home/agent/.codex/auth.json`; for Claude it maps
+`~/.claude/.credentials.json` to
+`/home/agent/.claude/.credentials.json`. The fallback bypasses the provider's
+brokered secret mapping, boundary labels, version preflight, and credential
+reconciliation. The Claude fallback also omits the account-metadata snapshot.
+The untrusted guest can read and modify the real host credential, and guest
+changes affect the host immediately. With Claude, the guest receives
+read/write/refresh authority, and surviving guest processes retain that
+authority for the sandbox mount lifetime until the sandbox is stopped or
+removed.
+
+The option is invocation-only and cannot be saved. Each provider requires its
+existing host credential file. It cannot be combined with `OPENAI_API_KEY` for
+Codex or `ANTHROPIC_API_KEY` for Claude; `OPENAI_API_KEY` does not gate Claude.
+The Claude fallback accepts only the built-in Claude subscription invocation,
+not custom templates or arbitrary commands. Direct-projection and brokered
+launches use different sandbox identities and therefore do not reuse each
+other.
 
 Only when creating a fresh sandbox through the built-in `sbx claude` shortcut
 with subscription authentication, LibreSBX separately reads the trusted host
@@ -738,9 +755,9 @@ fields. The copy contains only `hasCompletedOnboarding: true`,
 The snapshot is copied to the guest-local `/home/agent/.claude.json`. This lets
 Claude bypass login onboarding and report the existing login's identity on its
 first status check. It does not grant authentication: model access still comes
-from the guest-readable and guest-writable OAuth credential projection above.
-Guest changes to the metadata copy do not affect the host file. API-key
-authentication, Codex, custom templates, and arbitrary commands launched with
+from the isolated OAuth secret mapping above. Guest changes to the metadata copy
+do not affect the host file. API-key authentication, the explicit live-mount
+fallback, Codex, custom templates, and arbitrary commands launched with
 `--template claude` never receive this metadata snapshot.
 
 Built-in Codex supports two host-owned authorities. An `OPENAI_API_KEY` is

@@ -956,6 +956,77 @@ def test_selection_reuses_exact_claude_credential_boundary(tmp_path):
     assert selected.identity == "9" * 64
 
 
+@pytest.mark.parametrize("requested_mode", ("direct", "api-key"))
+@pytest.mark.parametrize("selector", (None, "sbx-candidate"))
+def test_selection_rejects_claude_direct_api_key_cross_reuse_before_mutation(
+    tmp_path, requested_mode, selector
+):
+    home = tmp_path / "direct-home"
+    credentials = home / ".claude" / ".credentials.json"
+    credentials.parent.mkdir(parents=True)
+    credentials.write_text("direct projection does not parse credentials")
+    template = builtin_template("claude")
+    assert template is not None
+
+    def build(mode):
+        return _plan(
+            tmp_path,
+            command=("claude",),
+            agent="claude",
+            template=template,
+            host_environment=(
+                {"HOME": str(home)}
+                if mode == "direct"
+                else {"ANTHROPIC_API_KEY": "synthetic-api-key-sentinel"}
+            ),
+            disable_credential_isolation=mode == "direct",
+        )
+
+    requested = build(requested_mode)
+    candidate = build(
+        "api-key" if requested_mode == "direct" else "direct"
+    )
+    assert requested.agent_compatibility == candidate.agent_compatibility
+    assert requested.agent_compatibility is not None
+    name = "sbx-candidate"
+    labels = {
+        **_managed_labels(requested, identity="9" * 64),
+        "sbx.agent-kind": requested.agent_compatibility[0],
+        "sbx.agent-mode": requested.agent_compatibility[1],
+        "sbx.agent-payload": requested.agent_compatibility[2],
+        "sbx.agent-compatibility-version": "1",
+    }
+    if candidate.claude_direct_credentials:
+        labels["sbx.claude-direct-credentials"] = "true"
+    dependencies = _selection_dependencies(
+        [{"name": name, "created_at": "2026-07-20T10:00:00Z"}],
+        {name: labels},
+    )
+
+    if selector is None:
+        selected, existing = select_microsandbox_plan(
+            requested,
+            selector=None,
+            executable="/usr/bin/msb",
+            environment={},
+            dependencies=dependencies,
+        )
+        assert existing is False
+        assert selected is requested
+    else:
+        with pytest.raises(
+            InfrastructureFailure,
+            match="different Claude direct credential mode",
+        ):
+            select_microsandbox_plan(
+                requested,
+                selector=selector,
+                executable="/usr/bin/msb",
+                environment={},
+                dependencies=dependencies,
+            )
+
+
 def test_exact_managed_selector_mismatch_precedes_compatible_fragment(tmp_path):
     plan = _builtin_plan(tmp_path, "codex", local=True)
     assert plan.agent_compatibility is not None
@@ -5313,6 +5384,8 @@ def _credential_reuse_inspection(plan, *, status):
                 "sbx.claude-account-id": account_identity,
             }
         )
+    if plan.claude_direct_credentials:
+        labels["sbx.claude-direct-credentials"] = "true"
     key = "config" if status == "Stopped" else "active_config"
     return {
         "status": status,
@@ -6229,6 +6302,68 @@ def test_direct_codex_auth_projection_skips_boundary_version_and_preflight(
     )
 
     assert session._codex_preflight is None
+    assert session.execute().exit_code == 0
+    assert all(argv[1] != "--version" for argv, _options in runner.calls)
+    assert all(argv[1] != "modify" for argv, _options in runner.calls)
+
+
+def test_direct_claude_auth_projection_skips_boundary_version_and_preflight(
+    tmp_path,
+):
+    home = tmp_path / "home"
+    credentials = home / ".claude" / ".credentials.json"
+    credentials.parent.mkdir(parents=True, exist_ok=True)
+    credentials.write_text("direct projection does not parse this file")
+    template = builtin_template("claude")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        command=("claude",),
+        agent="claude",
+        template=replace(template, runs=()),
+        host_environment={
+            "HOME": str(home),
+            "OPENAI_API_KEY": "codex-only-key",
+        },
+        disable_credential_isolation=True,
+    )
+    runner = CredentialBoundaryRunner(plan, version_output="malformed")
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"HOME": str(home)},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    assert session._claude_preflight is None
+    assert session.execute().exit_code == 0
+    assert all(argv[1] != "--version" for argv, _options in runner.calls)
+    assert all(argv[1] != "modify" for argv, _options in runner.calls)
+
+
+def test_claude_api_key_skips_boundary_version_and_reconcile(tmp_path):
+    template = builtin_template("claude")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        command=("claude",),
+        agent="claude",
+        template=replace(template, runs=()),
+        host_environment={"ANTHROPIC_API_KEY": "synthetic-api-key-sentinel"},
+    )
+    runner = CredentialBoundaryRunner(plan, version_output="malformed")
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={
+            "ANTHROPIC_API_KEY": "synthetic-api-key-sentinel"
+        },
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    assert plan.claude_credential_boundary is None
+    assert plan.claude_direct_credentials is False
+    assert session._claude_preflight is None
     assert session.execute().exit_code == 0
     assert all(argv[1] != "--version" for argv, _options in runner.calls)
     assert all(argv[1] != "modify" for argv, _options in runner.calls)

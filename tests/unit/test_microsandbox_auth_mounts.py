@@ -577,14 +577,62 @@ def test_codex_direct_auth_opt_out_restores_live_host_projection(tmp_path):
     assert direct.sandbox_name != brokered.sandbox_name
 
 
+def test_claude_direct_auth_opt_out_restores_only_live_host_projection(tmp_path):
+    host_home = tmp_path / "host-home"
+    credentials = host_home / ".claude" / ".credentials.json"
+    credentials.parent.mkdir(parents=True)
+    credentials.write_text("direct projection does not parse credentials")
+    (host_home / ".claude.json").write_text(
+        '{"hasCompletedOnboarding":true,'
+        '"oauthAccount":{"accountUuid":"account-uuid",'
+        '"emailAddress":"person@example.test",'
+        '"organizationUuid":"org-uuid",'
+        '"organizationName":"Example Org"}}'
+    )
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    template = builtin_template("claude")
+    assert template is not None
+
+    direct = MicrosandboxPlan.build(
+        str(workspace),
+        ("claude",),
+        agent="claude",
+        template=template,
+        host_environment={
+            "HOME": str(host_home),
+            "OPENAI_API_KEY": "codex-only-key",
+        },
+        state_layout=StateLayout(str(tmp_path / "state")),
+        cpus="1",
+        memory="1G",
+        disable_credential_isolation=True,
+    )
+    argv = direct.create_argv("/usr/bin/msb")
+    guest_credentials = "/home/agent/.claude/.credentials.json"
+
+    assert (
+        f"{credentials}:{guest_credentials}"
+        in _argument_values(argv, "--mount-file")
+    )
+    assert os.path.dirname(guest_credentials) not in _argument_values(
+        argv, "--mkdir"
+    )
+    assert direct.secrets == ()
+    assert direct.secret_environment == ()
+    assert direct.claude_credential_boundary is None
+    assert direct.claude_direct_credentials is True
+    assert direct.claude_credentials_path is None
+    assert direct.claude_profile_path is None
+    assert direct.claude_account_snapshot is None
+    assert direct.template == template
+    assert "sbx.claude-direct-credentials=true" in argv
+    assert not any("sbx.claude-boundary" in argument for argument in argv)
+
+
 @pytest.mark.parametrize(
     ("agent", "environment", "error"),
     (
-        (
-            "claude",
-            {},
-            "requires built-in Codex",
-        ),
         (
             "codex",
             {"OPENAI_API_KEY": "synthetic-api-key"},
@@ -609,6 +657,119 @@ def test_codex_direct_auth_opt_out_rejects_inapplicable_modes(
             agent=agent,
             template=template,
             host_environment={"HOME": str(host_home), **environment},
+            disable_credential_isolation=True,
+        )
+
+
+@pytest.mark.parametrize(
+    ("command", "template_factory", "environment", "error"),
+    (
+        (
+            ("claude",),
+            lambda: builtin_template("claude"),
+            {"ANTHROPIC_API_KEY": "synthetic-api-key"},
+            "cannot be used when ANTHROPIC_API_KEY is set",
+        ),
+        (
+            ("true",),
+            lambda: builtin_template("claude"),
+            {},
+            "requires the built-in Claude subscription invocation",
+        ),
+        (
+            ("claude",),
+            lambda: replace(
+                builtin_template("claude"),
+                path="/host/custom/claude",
+            ),
+            {},
+            "requires the built-in Claude subscription invocation",
+        ),
+    ),
+)
+def test_claude_direct_auth_opt_out_rejects_inapplicable_modes(
+    tmp_path, command, template_factory, environment, error
+):
+    host_home = tmp_path / "host-home"
+    credentials = host_home / ".claude" / ".credentials.json"
+    credentials.parent.mkdir(parents=True)
+    credentials.write_text("credential-secret-sentinel")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    template = template_factory()
+    assert template is not None
+
+    with pytest.raises(ValueError, match=error) as caught:
+        MicrosandboxPlan.build(
+            str(workspace),
+            command,
+            agent="claude",
+            template=template,
+            host_environment={"HOME": str(host_home), **environment},
+            disable_credential_isolation=True,
+        )
+
+    assert "credential-secret-sentinel" not in str(caught.value)
+    assert "synthetic-api-key" not in str(caught.value)
+
+
+@pytest.mark.parametrize("source", ("forwarded", "template"))
+def test_claude_direct_auth_opt_out_rejects_effective_forwarded_api_key(
+    tmp_path, source
+):
+    host_home = tmp_path / "host-home"
+    credentials = host_home / ".claude" / ".credentials.json"
+    credentials.parent.mkdir(parents=True)
+    credentials.write_text("credential-secret-sentinel")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    template = builtin_template("claude")
+    assert template is not None
+    environment = (("ANTHROPIC_API_KEY", "forwarded-api-key-sentinel"),)
+    if source == "template":
+        template = replace(template, environment=environment)
+        environment = template.environment
+
+    with pytest.raises(
+        ValueError,
+        match="cannot be used when ANTHROPIC_API_KEY is set",
+    ) as caught:
+        MicrosandboxPlan.build(
+            str(workspace),
+            ("claude",),
+            agent="claude",
+            template=template,
+            environment=environment,
+            host_environment={"HOME": str(host_home)},
+            disable_credential_isolation=True,
+        )
+
+    assert "forwarded-api-key-sentinel" not in str(caught.value)
+    assert "credential-secret-sentinel" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("environment", "error"),
+    (
+        ({}, "requires HOME"),
+        ({"HOME": "/missing-host-home"}, r"requires host ~/.claude/.credentials.json"),
+    ),
+)
+def test_claude_direct_auth_opt_out_requires_host_credentials(
+    tmp_path, environment, error
+):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    template = builtin_template("claude")
+    assert template is not None
+
+    with pytest.raises(ValueError, match=error):
+        MicrosandboxPlan.build(
+            str(workspace),
+            ("claude",),
+            agent="claude",
+            template=template,
+            host_environment=environment,
             disable_credential_isolation=True,
         )
 
@@ -1021,12 +1182,46 @@ def test_claude_api_key_and_non_claude_plans_exclude_account_snapshot(tmp_path):
 
     assert api_key.claude_account_snapshot is None
     assert api_key.secrets == (("ANTHROPIC_API_KEY", "api.anthropic.com"),)
+    assert api_key.claude_credential_boundary is None
+    assert api_key.claude_direct_credentials is False
+    assert not any(
+        argument.startswith("sbx.claude-")
+        for argument in api_key.create_argv("/usr/bin/msb")
+    )
     assert "/home/agent/.claude/.credentials.json" not in " ".join(
         api_key.create_argv("/usr/bin/msb")
     )
     assert codex.claude_account_snapshot is None
     assert "/home/agent/.claude.json" not in " ".join(
         codex.create_argv("/usr/bin/msb")
+    )
+
+
+def test_forwarded_claude_api_key_preserves_unbounded_environment_mode(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    template = builtin_template("claude")
+    assert template is not None
+
+    plan = MicrosandboxPlan.build(
+        str(workspace),
+        ("claude",),
+        agent="claude",
+        template=template,
+        environment=(("ANTHROPIC_API_KEY", "forwarded-api-key-sentinel"),),
+        host_environment={},
+    )
+
+    assert plan.claude_credential_boundary is None
+    assert plan.claude_direct_credentials is False
+    assert plan.claude_credentials_path is None
+    assert plan.secret_environment == ()
+    assert dict(plan.environment)["ANTHROPIC_API_KEY"] == (
+        "forwarded-api-key-sentinel"
+    )
+    assert not any(
+        argument.startswith("sbx.claude-")
+        for argument in plan.create_argv("/usr/bin/msb")
     )
 
 

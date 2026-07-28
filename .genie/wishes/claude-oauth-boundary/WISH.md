@@ -357,6 +357,38 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   Codex boundary when enforcing the Claude boundary; use a provider-neutral or
   provider-specific diagnostic in a later touched path.
 
+### Group 2 execution review fix-loop 1 — 2026-07-28
+
+- **Reviewed commit:** `349588a38e966847e75d776d99f372ab120e874a`
+- **Verdict:** FIX-FIRST
+- **CRITICAL:** direct Claude and Claude API-key plans both lacked a credential
+  boundary discriminator, allowing automatic or explicit-name cross-mode reuse.
+- **HIGH:** the direct fallback checked only the host environment, allowing a
+  non-empty template/config/CLI-forwarded `ANTHROPIC_API_KEY` to bypass
+  rejection.
+- **Positive evidence:** focused mount, bypass, warning, Codex-preservation, and
+  no-version-bump checks passed; `git diff --check` passed.
+
+### Group 2 execution review fix-loop 2 — 2026-07-28
+
+- **Reviewed commit:** `b11a63cd3ebb170b6cb6e71d4a9d2b191ac75b03`
+- **Verdict:** FIX-FIRST
+- **HIGH:** the reuse fix overcorrected by assigning ordinary Claude API-key
+  plans an OAuth-style boundary, version preflight, and reconcile path.
+- **Required correction:** use a direct-fallback-only reuse discriminator while
+  preserving pre-feature Claude API-key planning and runtime behavior.
+
+### Group 2 execution re-review — 2026-07-28
+
+- **Reviewed commit:** `8876c3d40199869be461008ac87cdc9ae290920d`
+- **Verdict:** SHIP
+- **Validation:** focused affected tests passed `19 passed, 332 deselected`;
+  package build and `git diff --check` passed.
+- **Evidence:** the explicit Claude fallback mounts credentials read-write;
+  direct/API-key cross-reuse is rejected in both directions; effective API-key
+  bypasses fail redacted; ordinary Claude API-key and Codex behavior remain
+  unchanged.
+
 ### Automatic refresh addendum — 2026-07-28
 
 - **Authorization:** the user explicitly redefined this wish's original

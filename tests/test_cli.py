@@ -117,7 +117,7 @@ class TestUsage:
         assert "--disable-git-isolation" in r.stdout
         assert (
             "  --disable-credential-isolation    "
-            "Live-mount host auth.json into built-in Codex\n"
+            "Live-mount built-in Codex/Claude credentials\n"
             in r.stdout
         )
         assert "Other actions:" not in r.stdout

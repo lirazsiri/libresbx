@@ -153,8 +153,16 @@ Codex credentials:
   'msb create --secret'; reused sandboxes use 'msb modify --secret'. Updates
   apply to future connections; an existing connection keeps its prior snapshot.
   After an expired-snapshot failure, start a new LibreSBX Codex invocation and retry.
-  Temporary fallback: --disable-credential-isolation live-mounts the host
-  auth.json read-write. The untrusted guest can modify the host credential.
+
+Claude credentials:
+  Built-in Claude subscription OAuth normally keeps the host credentials file
+  isolated and passes only the current access token through destination-bound
+  secret mapping. API-key mode uses ANTHROPIC_API_KEY instead.
+
+Explicit unsafe fallback:
+  --disable-credential-isolation live-mounts the host credential file
+  read-write for built-in Codex OAuth or built-in Claude subscription OAuth.
+  The untrusted guest can modify and refresh the host credential.
 
 Options that can be saved (put these before 'run'):
   --no-net                   Block network access
@@ -174,7 +182,7 @@ Options for one run (put these before 'run'):
   --new                      Always create a distinct fresh sandbox
   --disable-git-isolation    Live-mount the host Git worktree
   --disable-credential-isolation
-                             Live-mount host auth.json into built-in Codex
+                             Live-mount built-in Codex/Claude credentials
   -v, --verbose              Show template preparation progress
   -d, --dry-run              Preview without acquiring resources
 

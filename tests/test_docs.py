@@ -103,7 +103,7 @@ def test_claude_account_snapshot_boundary_is_precise_on_public_surfaces():
             "incomplete",
             "bypass login onboarding",
             "does not grant authentication",
-            "guest-readable and guest-writable OAuth credential",
+            "isolated OAuth secret mapping",
             "API-key authentication",
             "Codex",
             "custom templates",
@@ -618,8 +618,8 @@ def test_readme_documents_the_bounded_codex_credential_contract():
         "reflect a token through an allowed OpenAI authority and later "
         "exfiltrate",
         "authorization-header and path enforcement, is explicitly deferred",
-        "`--disable-credential-isolation` restores a live read-write "
-        "mount",
+        "`--disable-credential-isolation` instead live-mounts the provider's "
+        "host credential file read-write",
         "The untrusted guest can read and modify the real host credential",
         "Direct-projection and brokered launches use different sandbox "
         "identities",
@@ -647,9 +647,10 @@ def test_codex_run_help_and_manual_cover_preflight_rotation_and_retry():
         "future connections",
         "existing connection keeps its prior snapshot",
         "new LibreSBX Codex invocation and retry",
-        "--disable-credential-isolation live-mounts the host auth.json "
+        "--disable-credential-isolation live-mounts the host credential file "
         "read-write",
-        "untrusted guest can modify the host credential",
+        "built-in Codex OAuth or built-in Claude subscription OAuth",
+        "untrusted guest can modify and refresh the host credential",
     ):
         assert phrase in run_help, phrase
 
@@ -672,6 +673,51 @@ def test_codex_run_help_and_manual_cover_preflight_rotation_and_retry():
     assert "msb create \\--secret" in manual
     assert "msb modify \\--secret" in manual
     assert "codex login" in manual
+
+
+def test_public_docs_cover_isolated_and_live_mount_claude_credentials():
+    root = Path(__file__).parents[1]
+    readme = " ".join((root / "README.md").read_text().split())
+    manual = " ".join((root / "sbx.1").read_text().split())
+    run_help = " ".join(compatibility_help_text("run").split())
+
+    for phrase in (
+        "Normal built-in Claude subscription OAuth",
+        "keeps the host's real `~/.claude/.credentials.json` out of the guest",
+        "maps `CLAUDE_CODE_OAUTH_TOKEN` only for `api.anthropic.com`",
+        "without refreshing or logging in",
+        "The Claude fallback also omits the account-metadata snapshot",
+        "read/write/refresh authority",
+        "surviving guest processes retain that authority for the sandbox mount "
+        "lifetime until the sandbox is stopped or removed",
+        "`OPENAI_API_KEY` does not gate Claude",
+        "not custom templates or arbitrary commands",
+    ):
+        assert phrase in readme, phrase
+
+    for phrase in (
+        "Normal built-in Claude subscription OAuth",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "api.anthropic.com",
+        "without refreshing or logging in",
+        "Claude also omits the account-metadata snapshot",
+        "surviving guest processes retain that authority for the sandbox mount "
+        "lifetime until the sandbox is stopped or removed",
+        "ANTHROPIC_API_KEY",
+        "custom templates or arbitrary commands",
+    ):
+        assert phrase in manual, phrase
+
+    for phrase in (
+        "Built-in Claude subscription OAuth normally keeps the host credentials "
+        "file isolated",
+        "passes only the current access token through destination-bound secret "
+        "mapping",
+        "--disable-credential-isolation live-mounts the host credential file "
+        "read-write",
+        "built-in Claude subscription OAuth",
+    ):
+        assert phrase in run_help, phrase
 
 
 def test_template_option_and_directive_do_not_drift_between_public_surfaces():
