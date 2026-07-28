@@ -239,8 +239,8 @@ and verify its content digest before running `wish`.
 <!-- genie-design-review:start -->
 ## Design Review Evidence
 
-- **Verdict:** PENDING
-- **Reviewed content SHA-256:** PENDING
-- **Reviewer:** PENDING
-- **Reviewed at:** PENDING
+- **Verdict:** SHIP
+- **Reviewed content SHA-256:** `5adc800df3b46668f4a0e15530b3bd0545d55f85fff2356e5a5f913aaf4419d4`
+- **Reviewer:** /root/design_review
+- **Reviewed at:** 2026-07-28T10:17:56.000Z
 <!-- genie-design-review:end -->
