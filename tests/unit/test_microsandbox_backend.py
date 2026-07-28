@@ -996,17 +996,8 @@ def test_selection_rejects_claude_direct_api_key_cross_reuse_before_mutation(
         "sbx.agent-payload": requested.agent_compatibility[2],
         "sbx.agent-compatibility-version": "1",
     }
-    if candidate.claude_credential_boundary is not None:
-        schema, auth_mode, account_identity = (
-            candidate.claude_credential_boundary
-        )
-        labels.update(
-            {
-                "sbx.claude-boundary-schema": schema,
-                "sbx.claude-auth-mode": auth_mode,
-                "sbx.claude-account-id": account_identity,
-            }
-        )
+    if candidate.claude_direct_credentials:
+        labels["sbx.claude-direct-credentials"] = "true"
     dependencies = _selection_dependencies(
         [{"name": name, "created_at": "2026-07-20T10:00:00Z"}],
         {name: labels},
@@ -1025,7 +1016,7 @@ def test_selection_rejects_claude_direct_api_key_cross_reuse_before_mutation(
     else:
         with pytest.raises(
             InfrastructureFailure,
-            match="different Claude credential boundary",
+            match="different Claude direct credential mode",
         ):
             select_microsandbox_plan(
                 requested,
@@ -5393,6 +5384,8 @@ def _credential_reuse_inspection(plan, *, status):
                 "sbx.claude-account-id": account_identity,
             }
         )
+    if plan.claude_direct_credentials:
+        labels["sbx.claude-direct-credentials"] = "true"
     key = "config" if status == "Stopped" else "active_config"
     return {
         "status": status,
@@ -6287,6 +6280,34 @@ def test_direct_claude_auth_projection_skips_boundary_version_and_preflight(
         dependencies=MicrosandboxDependencies(run=runner),
     )
 
+    assert session._claude_preflight is None
+    assert session.execute().exit_code == 0
+    assert all(argv[1] != "--version" for argv, _options in runner.calls)
+    assert all(argv[1] != "modify" for argv, _options in runner.calls)
+
+
+def test_claude_api_key_skips_boundary_version_and_reconcile(tmp_path):
+    template = builtin_template("claude")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        command=("claude",),
+        agent="claude",
+        template=replace(template, runs=()),
+        host_environment={"ANTHROPIC_API_KEY": "synthetic-api-key-sentinel"},
+    )
+    runner = CredentialBoundaryRunner(plan, version_output="malformed")
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={
+            "ANTHROPIC_API_KEY": "synthetic-api-key-sentinel"
+        },
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    assert plan.claude_credential_boundary is None
+    assert plan.claude_direct_credentials is False
     assert session._claude_preflight is None
     assert session.execute().exit_code == 0
     assert all(argv[1] != "--version" for argv, _options in runner.calls)

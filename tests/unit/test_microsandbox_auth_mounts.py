@@ -621,11 +621,13 @@ def test_claude_direct_auth_opt_out_restores_only_live_host_projection(tmp_path)
     assert direct.secrets == ()
     assert direct.secret_environment == ()
     assert direct.claude_credential_boundary is None
+    assert direct.claude_direct_credentials is True
     assert direct.claude_credentials_path is None
     assert direct.claude_profile_path is None
     assert direct.claude_account_snapshot is None
     assert direct.template == template
-    assert not any("sbx.claude-" in argument for argument in argv)
+    assert "sbx.claude-direct-credentials=true" in argv
+    assert not any("sbx.claude-boundary" in argument for argument in argv)
 
 
 @pytest.mark.parametrize(
@@ -1180,7 +1182,12 @@ def test_claude_api_key_and_non_claude_plans_exclude_account_snapshot(tmp_path):
 
     assert api_key.claude_account_snapshot is None
     assert api_key.secrets == (("ANTHROPIC_API_KEY", "api.anthropic.com"),)
-    assert api_key.claude_credential_boundary == ("1", "api-key", "none")
+    assert api_key.claude_credential_boundary is None
+    assert api_key.claude_direct_credentials is False
+    assert not any(
+        argument.startswith("sbx.claude-")
+        for argument in api_key.create_argv("/usr/bin/msb")
+    )
     assert "/home/agent/.claude/.credentials.json" not in " ".join(
         api_key.create_argv("/usr/bin/msb")
     )
@@ -1190,11 +1197,7 @@ def test_claude_api_key_and_non_claude_plans_exclude_account_snapshot(tmp_path):
     )
 
 
-def test_forwarded_claude_api_key_uses_api_key_boundary_without_oauth(tmp_path):
-    host_home = tmp_path / "host-home"
-    credentials = host_home / ".claude" / ".credentials.json"
-    credentials.parent.mkdir(parents=True)
-    credentials.write_text("malformed OAuth must not be parsed in API-key mode")
+def test_forwarded_claude_api_key_preserves_unbounded_environment_mode(tmp_path):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     template = builtin_template("claude")
@@ -1206,12 +1209,20 @@ def test_forwarded_claude_api_key_uses_api_key_boundary_without_oauth(tmp_path):
         agent="claude",
         template=template,
         environment=(("ANTHROPIC_API_KEY", "forwarded-api-key-sentinel"),),
-        host_environment={"HOME": str(host_home)},
+        host_environment={},
     )
 
-    assert plan.claude_credential_boundary == ("1", "api-key", "none")
+    assert plan.claude_credential_boundary is None
+    assert plan.claude_direct_credentials is False
     assert plan.claude_credentials_path is None
     assert plan.secret_environment == ()
+    assert dict(plan.environment)["ANTHROPIC_API_KEY"] == (
+        "forwarded-api-key-sentinel"
+    )
+    assert not any(
+        argument.startswith("sbx.claude-")
+        for argument in plan.create_argv("/usr/bin/msb")
+    )
 
 
 def test_claude_snapshot_is_cleaned_after_create_failure(tmp_path):

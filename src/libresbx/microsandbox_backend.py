@@ -100,7 +100,7 @@ _CLAUDE_BOUNDARY_SCHEMA_LABEL = "sbx.claude-boundary-schema"
 _CLAUDE_AUTH_MODE_LABEL = "sbx.claude-auth-mode"
 _CLAUDE_ACCOUNT_ID_LABEL = "sbx.claude-account-id"
 _CLAUDE_BOUNDARY_SCHEMA = "1"
-_CLAUDE_API_KEY_ACCOUNT = "none"
+_CLAUDE_DIRECT_CREDENTIALS_LABEL = "sbx.claude-direct-credentials"
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _MEMORY = re.compile(r"([1-9][0-9]*)([mMgG])\Z")
 _MAX_CPUS = 256
@@ -383,6 +383,7 @@ class MicrosandboxPlan:
     codex_auth_path: str | None = field(repr=False)
     codex_account_id: str | None = field(repr=False)
     claude_credential_boundary: tuple[str, str, str] | None
+    claude_direct_credentials: bool
     claude_credentials_path: str | None = field(repr=False)
     claude_profile_path: str | None = field(repr=False)
     agent: str | None
@@ -568,6 +569,7 @@ class MicrosandboxPlan:
         codex_auth_path: str | None = None
         codex_account_id: str | None = None
         claude_credential_boundary: tuple[str, str, str] | None = None
+        claude_direct_credentials = False
         claude_credentials_path: str | None = None
         claude_profile_path: str | None = None
         api_key = host_values.get("OPENAI_API_KEY")
@@ -624,6 +626,7 @@ class MicrosandboxPlan:
             )
             projections = list(_deduplicate_projections(projections))
             _reject_projection_conflicts(projections)
+            claude_direct_credentials = agent == "claude"
         elif network and agent == "codex" and api_key:
             secrets.append(("OPENAI_API_KEY", "api.openai.com"))
             secret_environment.append(("OPENAI_API_KEY", api_key))
@@ -665,17 +668,6 @@ class MicrosandboxPlan:
         if network and agent == "claude" and anthropic_key:
             secrets.append(("ANTHROPIC_API_KEY", "api.anthropic.com"))
             secret_environment.append(("ANTHROPIC_API_KEY", anthropic_key))
-        if (
-            network
-            and agent == "claude"
-            and (anthropic_key or forwarded_anthropic_key)
-        ):
-            claude_credential_boundary = (
-                _CLAUDE_BOUNDARY_SCHEMA,
-                "api-key",
-                _CLAUDE_API_KEY_ACCOUNT,
-            )
-
         agent_compatibility = (
             agent_payload.compatibility
             if agent_payload is not None
@@ -692,7 +684,7 @@ class MicrosandboxPlan:
         if (
             not disable_credential_isolation
             and agent == "claude"
-            and not (anthropic_key or forwarded_anthropic_key)
+            and not secrets
         ):
             home = host_values.get("HOME")
             if home:
@@ -826,6 +818,8 @@ class MicrosandboxPlan:
                 "auth_mode": auth_mode,
                 "account_id": account_identity,
             }
+        if claude_direct_credentials:
+            identity_document["claude_direct_credentials"] = True
         if workspace_parent_ownership is not None:
             identity_document["workspace_parent_ownership"] = (
                 workspace_parent_ownership
@@ -885,6 +879,7 @@ class MicrosandboxPlan:
             codex_auth_path=codex_auth_path,
             codex_account_id=codex_account_id,
             claude_credential_boundary=claude_credential_boundary,
+            claude_direct_credentials=claude_direct_credentials,
             claude_credentials_path=claude_credentials_path,
             claude_profile_path=claude_profile_path,
             agent=agent,
@@ -955,6 +950,10 @@ class MicrosandboxPlan:
             argv.extend(("--label", f"{_CLAUDE_AUTH_MODE_LABEL}={auth_mode}"))
             argv.extend(
                 ("--label", f"{_CLAUDE_ACCOUNT_ID_LABEL}={account_identity}")
+            )
+        if self.claude_direct_credentials:
+            argv.extend(
+                ("--label", f"{_CLAUDE_DIRECT_CREDENTIALS_LABEL}=true")
             )
         for name, value in runtime_labels:
             argv.extend(("--label", f"{name}={value}"))
@@ -1421,6 +1420,20 @@ def select_microsandbox_plan(
         )
     selection_scope = claude_boundary_candidates
 
+    requested_claude_direct = plan.claude_direct_credentials
+    claude_direct_candidates = [
+        item
+        for item in selection_scope
+        if _claude_direct_credentials_label(item[1])
+        == requested_claude_direct
+    ]
+    if selector is not None and selection_scope and not claude_direct_candidates:
+        raise _failure(
+            f"Sandbox selector {selector!r} matches a different Claude direct "
+            "credential mode; retry without --name"
+        )
+    selection_scope = claude_direct_candidates
+
     requested_agent = plan.agent_compatibility
     agent_candidates = [
         item
@@ -1592,13 +1605,24 @@ def _claude_credential_boundary_labels(
         return None
     if (
         values[0] == _CLAUDE_BOUNDARY_SCHEMA
-        and values[1] in {"api-key", "oauth"}
+        and values[1] == "oauth"
         and isinstance(values[2], str)
         and bool(values[2])
     ):
         schema, auth_mode, account_identity = values
         return schema, auth_mode, account_identity
     return ("", "invalid", "")
+
+
+def _claude_direct_credentials_label(
+    labels: Mapping[str, object],
+) -> bool | None:
+    value = labels.get(_CLAUDE_DIRECT_CREDENTIALS_LABEL)
+    if value is None:
+        return False
+    if value == "true":
+        return True
+    return None
 
 
 def _sandbox_created_at(record: Mapping[str, object]) -> datetime:
@@ -3319,6 +3343,7 @@ class MicrosandboxSession:
             self._validate_owned_identity(inspected, operation="reuse")
             self._validate_codex_credential_boundary(inspected)
             self._validate_claude_credential_boundary(inspected)
+            self._validate_claude_direct_credentials(inspected)
             if self.plan.masks:
                 self._validate_mask_mounts(inspected)
             if self._workspace_hooks is not None:
@@ -3527,15 +3552,6 @@ class MicrosandboxSession:
     def _reconcile_claude_credentials(self, *, reuse: bool) -> None:
         boundary = self.plan.claude_credential_boundary
         if boundary is None:
-            return
-        if boundary[1] == "api-key":
-            if reuse and "ANTHROPIC_API_KEY" in dict(
-                self.plan.secret_environment
-            ):
-                self._modify_secret(
-                    "ANTHROPIC_API_KEY",
-                    operation="reconcile Claude secret",
-                )
             return
         if boundary[1] != "oauth" or self._claude_preflight is None:
             raise _failure("Claude OAuth plan has no host credential preflight.")
@@ -4187,6 +4203,19 @@ class MicrosandboxSession:
             raise _failure(
                 f"Microsandbox '{self.plan.sandbox_name}' has an incompatible "
                 "Claude credential boundary. Remove it explicitly with "
+                "'msb rm --force --quiet' and retry."
+            )
+
+    def _validate_claude_direct_credentials(
+        self, inspected: Mapping[str, object]
+    ) -> None:
+        actual = _claude_direct_credentials_label(
+            self._runtime_labels(inspected)
+        )
+        if actual != self.plan.claude_direct_credentials:
+            raise _failure(
+                f"Microsandbox '{self.plan.sandbox_name}' has an incompatible "
+                "Claude direct credential mode. Remove it explicitly with "
                 "'msb rm --force --quiet' and retry."
             )
 

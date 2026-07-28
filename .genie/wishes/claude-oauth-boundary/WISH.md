@@ -363,6 +363,15 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 - **Positive evidence:** focused mount, bypass, warning, Codex-preservation, and
   no-version-bump checks passed; `git diff --check` passed.
 
+### Group 2 execution review fix-loop 2 — 2026-07-28
+
+- **Reviewed commit:** `b11a63cd3ebb170b6cb6e71d4a9d2b191ac75b03`
+- **Verdict:** FIX-FIRST
+- **HIGH:** the reuse fix overcorrected by assigning ordinary Claude API-key
+  plans an OAuth-style boundary, version preflight, and reconcile path.
+- **Required correction:** use a direct-fallback-only reuse discriminator while
+  preserving pre-feature Claude API-key planning and runtime behavior.
+
 ---
 
 ## Files to Create/Modify
