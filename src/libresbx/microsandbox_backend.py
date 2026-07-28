@@ -2200,8 +2200,8 @@ def _reload_secret(
     Most secrets (OPENAI_API_KEY, ANTHROPIC_API_KEY, ...) are plain host
     environment passthroughs: whatever the host currently exports for that
     name is already visible in `environment`, so there is nothing separate
-    to reload. Codex OAuth is the one exception: it is derived from the
-    host's `~/.codex/auth.json` rather than an ambient env var, using the
+    to reload. Codex and Claude OAuth are the exceptions: each is derived
+    from a host credentials file rather than an ambient env var, using the
     same loader relied on when the sandbox was first created or reused.
     """
 
@@ -2214,6 +2214,20 @@ def _reload_secret(
         auth_path = os.path.join(home, _AGENT_AUTH_RELATIVE["codex"])
         try:
             return load_codex_oauth_credentials(auth_path).access_token
+        except (OSError, ValueError):
+            return None
+    if env_var == CLAUDE_OAUTH_SECRET_ENV:
+        if labels.get(_CLAUDE_AUTH_MODE_LABEL) != "oauth":
+            return None
+        home = environment.get("HOME")
+        if not home:
+            return None
+        credentials_path = os.path.join(home, _AGENT_AUTH_RELATIVE["claude"])
+        profile_path = os.path.join(home, ".claude.json")
+        try:
+            return load_claude_oauth_credentials(
+                credentials_path, profile_path
+            ).access_token
         except (OSError, ValueError):
             return None
     return None

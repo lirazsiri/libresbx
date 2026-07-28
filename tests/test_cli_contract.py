@@ -1678,6 +1678,99 @@ def test_compatibility_lifecycle_exec_refreshes_codex_secret_before_recovery(
     ]
 
 
+def test_compatibility_lifecycle_exec_refreshes_claude_secret_before_recovery(
+    tmp_path,
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    claude_home = home / ".claude"
+    claude_home.mkdir(parents=True, exist_ok=True)
+    (claude_home / ".credentials.json").write_text(
+        json.dumps(
+            {
+                "claudeAiOauth": {
+                    "accessToken": "fresh-access-token",
+                    "expiresAt": 4_000_000_000_000,
+                }
+            }
+        )
+    )
+    (home / ".claude.json").write_text(
+        json.dumps(
+            {
+                "oauthAccount": {
+                    "accountUuid": "account-uuid",
+                    "organizationUuid": "organization-uuid",
+                }
+            }
+        )
+    )
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        if "list" in argv:
+            stdout = '[{"name":"box"}]'
+        elif "inspect" in argv:
+            stdout = json.dumps(
+                {
+                    "status": "Crashed",
+                    "active_config": {
+                        "labels": {"sbx.claude-auth-mode": "oauth"},
+                        "network": {
+                            "secrets": {
+                                "secrets": [
+                                    {
+                                        "env_var": "CLAUDE_CODE_OAUTH_TOKEN",
+                                        "allowed_hosts": [
+                                            {"exact": "api.anthropic.com"}
+                                        ],
+                                    }
+                                ]
+                            }
+                        },
+                    },
+                }
+            )
+        else:
+            stdout = ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    result = main(
+        ["exec", "box", "--", "echo", "hello"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    )
+
+    assert result == 0
+    modify_call = next(call for call in calls if call[0][1] == "modify")
+    assert modify_call[0][1:] == (
+        "modify",
+        "--secret",
+        "CLAUDE_CODE_OAUTH_TOKEN@api.anthropic.com",
+        "box",
+    )
+    assert modify_call[1]["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == (
+        "fresh-access-token"
+    )
+    restart_call = next(
+        call for call in calls if call[0][1:3] == ("restart", "--quiet")
+    )
+    assert restart_call[1]["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == (
+        "fresh-access-token"
+    )
+    exec_call = calls[-1]
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in exec_call[1]["env"]
+    assert [call[0][1] for call in calls] == [
+        "list",
+        "inspect",
+        "modify",
+        "restart",
+        "exec",
+    ]
+
+
 def test_compatibility_lifecycle_exec_leaves_unrecoverable_secret_missing(
     tmp_path,
 ):
