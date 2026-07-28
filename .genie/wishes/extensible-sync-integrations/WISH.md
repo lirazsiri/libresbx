@@ -466,6 +466,20 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   through signaling, reap it exactly once afterward, and add a deterministic
   signal-before-reap regression.
 
+### Group 1 fix-loop 2 final review — 2026-07-28
+
+- **Candidate:** `63de3376cd32ca2174a9f8bded0acbbff4d91473`
+- **Functional verdict:** **SHIP**
+- **Quality verdict:** **SHIP**
+- **Validation:** Required exact-tree suite passed `111 passed in 2.19s`;
+  `git diff --check` passed.
+- **Evidence:** `waitid(..., WNOWAIT)` preserves the leader as the PGID identity
+  anchor through bounded TERM/KILL cleanup, then reaps exactly once.
+  Deterministic ordering, successful-leader descendant, `KeyboardInterrupt`,
+  and `SystemExit` regressions pass. Session file operations retain intrinsic
+  no-follow and sibling-replacement guarantees. No public, lifecycle, version,
+  or out-of-scope machinery changed.
+
 ### Superseded execution — 2026-07-28
 
 - The prior provider-aware one-shot hook plan and Group 1 candidate
