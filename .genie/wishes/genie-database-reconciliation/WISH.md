@@ -444,6 +444,22 @@ bun run check
   resolve all prior advisory gaps.
 - No remaining execution-blocking assumption was identified.
 
+### Group 1 execution review — 2026-07-28
+
+- **Integrated commit:** `42da61fd00b7a7755d46d3b715536692b3370cb2`
+- **Functional review:** SHIP after fixes for directional marker authority,
+  dependency invariants, alias validation, and path-specific WAL ambiguity.
+- **Quality review:** SHIP after fixes for closed-schema fingerprinting,
+  bounded resource use and diagnostics, wish-group graph validation, and
+  physical-alias safety.
+- **Integrated validation:** `bun install --frozen-lockfile` reported no
+  changes; `bun test src/lib/v5/db-reconciliation.test.ts` passed 44 tests;
+  `bun run typecheck` passed; the reviewed worktree was clean at the exact
+  integrated commit.
+- **Scope:** only `src/lib/v5/db-reconciliation.ts` and its focused test were
+  added; no snapshot, CLI, documentation, schema, version, or LibreSBX
+  integration work entered the implementation.
+
 ---
 
 ## Files to Create/Modify
