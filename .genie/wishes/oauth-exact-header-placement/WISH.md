@@ -210,6 +210,28 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   fakes only. No live credential, provider request, login, refresh, or
   deliberate bypass probe was used.
 
+### Post-rebase execution review — 2026-07-28T16:45:38+08:00
+
+- **Current base:** local `main` advanced to
+  `1a1a138ccbfb63960cb943694b47667e125c5eb1`
+  (`fix: support custom templates in direct auth`). The topic rebased cleanly;
+  the implementation is now
+  `f842456ec2793be8b3769feb8e1304590f4b7906` and this lifecycle document was
+  rewritten as `c196c49d1a1f3b73b43b5746d1b503d7df0aaabe`.
+- **Verdict:** execution reviewer and auth/secret quality reviewer both
+  returned SHIP with no findings. The inherited custom-template direct-auth
+  branch remains separate from brokered OAuth, creates no exact-header secret
+  or OAuth boundary, and retains its current-main tests and documentation.
+- **Rebased validation:** the focused command passed `703 passed in 13.44s`;
+  the complete absolute-`PYTHONPATH` suite produced `1398 passed, 16 skipped,
+  1 failed in 54.00s`; `git diff --check` passed. The sole failure remains the
+  same baseline packaging assertion described above, and
+  `tests/test_packaging.py` is unchanged by this topic.
+- **Gate state:** the implementation and affected regression gates are clean,
+  but the literal complete-suite command remains non-green because of that
+  unrelated baseline failure. The task and wish therefore remain
+  `in_progress`; local `main` has not been fast-forwarded.
+
 ---
 
 ## Files to Create/Modify
