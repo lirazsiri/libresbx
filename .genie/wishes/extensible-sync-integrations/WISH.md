@@ -516,6 +516,23 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   fallback cleanup when group identity is unavailable; surface cleanup failure;
   add deterministic interruption/startup/identity-loss/deadline regressions.
 
+### Group 2 fix-loop 2 re-review — 2026-07-28
+
+- **Candidate:** `8c081aae091cdd2fbdd28323e57ac05d71f20ce5`
+- **Verdict:** **FIX-FIRST**
+- **Validation:** Required suite produced `513 passed` plus only the identical
+  three base PID-1-zombie failures; focused ownership tests passed `27`, the
+  deadline regression passed five runs, and `git diff --check` passed.
+- **Evidence:** Preparation/restoration, transactional acquisition, aggregate
+  deadlines, and prior fixes are sound. One HIGH uncertainty-reporting gap
+  remains: after provider-group identity verification is lost, bounded
+  exact-child cleanup is incorrectly recorded as whole-group success even
+  though a same-group descendant may remain.
+- **Fix route:** Continue avoiding unverifiable group signals and clean/reap the
+  exact owned child, but retain cleanup as unverified, make close fail, attach
+  or surface the uncertainty from constructor/finish, and add a deterministic
+  regression proving no group signal plus truthful cleanup failure.
+
 ### Superseded execution — 2026-07-28
 
 - The prior provider-aware one-shot hook plan and Group 1 candidate
