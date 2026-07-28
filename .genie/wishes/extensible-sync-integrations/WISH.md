@@ -498,6 +498,24 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   skipped Git fact; and large dirty porcelain output must remain classified as
   dirty rather than resource-limit failure.
 
+### Group 2 fix-loop 1 re-review — 2026-07-28
+
+- **Candidate:** `f8c39f0f54206fc271fe0527171c3a266795c193`
+- **Functional verdict:** **SHIP**
+- **Quality verdict:** **FIX-FIRST**
+- **Validation:** Required suite produced `504 passed` plus only the identical
+  three base PID-1-zombie failures; `git diff --check` passed.
+- **Evidence:** The four prior transport, short-write, outcome, and dirty-state
+  gaps are closed. Quality review found two remaining transactional-lifecycle
+  gaps: `BaseException` during provider preparation can bypass restoration, and
+  transport/FIFO ownership can leak when thread startup or identity capture
+  fails. Verification loss can also skip bounded fallback signaling and
+  cleanup failure is not surfaced.
+- **Fix route:** Put preparation inside the restoration boundary; make process,
+  FIFO, and thread acquisition transactionally cleanup-safe; bound exact-child
+  fallback cleanup when group identity is unavailable; surface cleanup failure;
+  add deterministic interruption/startup/identity-loss/deadline regressions.
+
 ### Superseded execution — 2026-07-28
 
 - The prior provider-aware one-shot hook plan and Group 1 candidate
