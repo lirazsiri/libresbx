@@ -22,6 +22,7 @@ PLANNED_MODULES = {
     "claude_credentials",
     "environment_templates",
     "config",
+    "synchronization",
     "git_return",
     "microsandbox_backend",
     "sbx_compat",
@@ -42,6 +43,8 @@ LEGAL_IMPORTS = {
     # Flat template resolution is an independently usable planning boundary.
     "environment_templates": {"codex_credentials", "errors"},
     "config": {"errors"},
+    # Staged-file synchronization consumes only config and driver-neutral values.
+    "synchronization": {"config", "models"},
     # Git return owns discovery/state policy and has no runtime-adapter dependency.
     "git_return": set(),
     # The optional microVM adapter consumes resolved templates as immutable plans.
@@ -107,6 +110,22 @@ NORMALIZATION_OWNERS = frozenset(
         ("config", "ConfigStore.document_identity", "os.path.expanduser"),
         ("config", "ConfigStore.document_identity", "os.path.realpath"),
         ("config", "ConfigStore.__init__", "os.path.realpath"),
+        (
+            "config",
+            "ConfigStore.load_for_synchronization",
+            "os.path.realpath",
+        ),
+        (
+            "config",
+            "_validate_resolution_authority",
+            "os.path.normpath",
+        ),
+        (
+            "config",
+            "_validate_resolution_authority",
+            "os.path.realpath",
+        ),
+        ("config", "_path_is_within", "os.path.commonpath"),
         (
             "environment_templates",
             "_normalize_host_path",
