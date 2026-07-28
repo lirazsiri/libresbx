@@ -57,7 +57,18 @@ def _builtin_memory_plan(tmp_path, agent, relative_memory):
     return plan, memory, f"/home/agent/{relative_memory}"
 
 
-def _claude_plan(tmp_path, account, *, environment=None, profile_bytes=None):
+def _claude_plan(
+    tmp_path,
+    account,
+    *,
+    environment=None,
+    profile_bytes=None,
+    settings=None,
+    template=None,
+    template_selector=None,
+    command=("claude",),
+    disable_credential_isolation=False,
+):
     host_home = tmp_path / "host-home"
     credentials = host_home / ".claude" / ".credentials.json"
     credentials.parent.mkdir(parents=True, exist_ok=True)
@@ -87,21 +98,27 @@ def _claude_plan(tmp_path, account, *, environment=None, profile_bytes=None):
         profile.write_text(json.dumps(account))
     elif profile_bytes is not None:
         profile.write_bytes(profile_bytes)
+    if settings is not None:
+        (host_home / ".claude" / "settings.json").write_text(
+            json.dumps(settings)
+        )
     workspace = tmp_path / "workspace"
     workspace.mkdir(exist_ok=True)
     values = {"HOME": str(host_home)}
     values.update(environment or {})
-    template = builtin_template("claude")
+    template = template or builtin_template("claude")
     assert template is not None
     return MicrosandboxPlan.build(
         str(workspace),
-        ("claude",),
+        command,
         agent="claude",
         template=template,
+        template_selector=template_selector,
         host_environment=values,
         state_layout=StateLayout(str(tmp_path / "state")),
         cpus="1",
         memory="1G",
+        disable_credential_isolation=disable_credential_isolation,
     )
 
 
@@ -582,7 +599,7 @@ def test_codex_direct_auth_opt_out_restores_live_host_projection(tmp_path):
     assert direct.sandbox_name != brokered.sandbox_name
 
 
-def test_claude_direct_auth_opt_out_restores_only_live_host_projection(tmp_path):
+def test_claude_direct_auth_opt_out_restores_filtered_account_snapshot(tmp_path):
     host_home = tmp_path / "host-home"
     credentials = host_home / ".claude" / ".credentials.json"
     credentials.parent.mkdir(parents=True)
@@ -629,7 +646,20 @@ def test_claude_direct_auth_opt_out_restores_only_live_host_projection(tmp_path)
     assert direct.claude_direct_credentials is True
     assert direct.claude_credentials_path is None
     assert direct.claude_profile_path is None
-    assert direct.claude_account_snapshot is None
+    assert direct.claude_account_snapshot is not None
+    assert direct.claude_account_snapshot.document() == {
+        "hasCompletedOnboarding": True,
+        "oauthAccount": {
+            "emailAddress": "person@example.test",
+            "organizationUuid": "org-uuid",
+            "organizationName": "Example Org",
+        },
+        "projects": {
+            str(workspace): {
+                "hasTrustDialogAccepted": True,
+            },
+        },
+    }
     assert direct.template == template
     assert "sbx.claude-direct-credentials=true" in argv
     assert not any("sbx.claude-boundary" in argument for argument in argv)
@@ -671,12 +701,14 @@ def test_direct_auth_opt_out_supports_standalone_agent_template(
         agent=agent,
         template=template,
         host_environment={"HOME": str(host_home)},
+        state_layout=StateLayout(str(tmp_path / "state")),
         disable_credential_isolation=True,
     )
 
     assert f"{auth}:{guest_auth}" in _argument_values(
         direct.create_argv("/usr/bin/msb"), "--mount-file"
     )
+    assert direct.claude_account_snapshot is None
 
 
 @pytest.mark.parametrize(
@@ -1065,6 +1097,158 @@ def test_builtin_claude_oauth_plan_filters_and_privately_copies_account_metadata
         sibling_before.st_mtime_ns,
         sibling_before.st_ctime_ns,
     )
+
+
+def test_named_builtin_claude_overlay_receives_filtered_account_snapshot(tmp_path):
+    overlay_path = tmp_path / "named-claude-template"
+    overlay_path.write_text("ENV TEAM_CLAUDE=true\n")
+    overlay = ResolvedTemplate(
+        str(overlay_path),
+        None,
+        (),
+        "d" * 64,
+        environment=(("TEAM_CLAUDE", "true"),),
+    )
+    template = overlay_builtin_template("claude", overlay)
+    account = {
+        "hasCompletedOnboarding": True,
+        "oauthAccount": {
+            "emailAddress": "person@example.test",
+            "organizationUuid": "org-uuid",
+            "organizationName": "Example Org",
+            "accessToken": "must-not-cross",
+        },
+        "projects": {"/private/host/project": {"history": ["must-not-cross"]}},
+    }
+
+    plan = _claude_plan(
+        tmp_path,
+        account,
+        template=template,
+        template_selector="claude",
+    )
+
+    assert plan.template is not None
+    assert plan.template.builtin_agent == "claude"
+    assert plan.template.path == str(overlay_path)
+    assert plan.claude_account_snapshot is not None
+    assert plan.claude_account_snapshot.document() == {
+        "hasCompletedOnboarding": True,
+        "oauthAccount": {
+            "emailAddress": "person@example.test",
+            "organizationUuid": "org-uuid",
+            "organizationName": "Example Org",
+        },
+        "projects": {
+            str(tmp_path / "workspace"): {
+                "hasTrustDialogAccepted": True,
+            },
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "disable_credential_isolation",
+    (False, True),
+    ids=("brokered", "direct"),
+)
+def test_builtin_claude_subscription_forwards_only_allowlisted_theme(
+    tmp_path, disable_credential_isolation
+):
+    template = builtin_template("claude")
+    assert template is not None
+    assert template.entrypoint is not None
+    plan = _claude_plan(
+        tmp_path,
+        {
+            "hasCompletedOnboarding": True,
+            "oauthAccount": {
+                "emailAddress": "person@example.test",
+                "organizationUuid": "org-uuid",
+                "organizationName": "Example Org",
+            },
+        },
+        settings={
+            "theme": "dark-ansi",
+            "apiKey": "must-not-cross",
+            "permissions": {"allow": ["must-not-cross"]},
+        },
+        template=template,
+        command=(*template.entrypoint, "-p", "fixture prompt"),
+        disable_credential_isolation=disable_credential_isolation,
+    )
+
+    settings_index = plan.command.index("--settings") + 1
+    assert json.loads(plan.command[settings_index]) == {
+        "skipDangerousModePermissionPrompt": True,
+        "theme": "dark-ansi",
+    }
+    assert plan.command[-2:] == ("-p", "fixture prompt")
+    assert "must-not-cross" not in "\0".join(plan.command)
+
+
+def test_standalone_claude_template_excludes_complete_host_snapshot(tmp_path):
+    template = builtin_template("claude")
+    assert template is not None
+    template = replace(
+        template,
+        path="/host/custom/claude",
+        image="custom/claude:latest",
+        builtin_agent=None,
+        agent_fallback_run=None,
+    )
+
+    plan = _claude_plan(
+        tmp_path,
+        {
+            "hasCompletedOnboarding": True,
+            "oauthAccount": {
+                "emailAddress": "person@example.test",
+                "organizationUuid": "org-uuid",
+                "organizationName": "Example Org",
+            },
+        },
+        template=template,
+        template_selector="claude",
+    )
+
+    assert plan.claude_account_snapshot is None
+    assert "/home/agent/.claude.json" not in "\0".join(
+        plan.create_argv("/usr/bin/msb")
+    )
+
+
+@pytest.mark.parametrize(
+    "settings",
+    (
+        {},
+        {"theme": "private-custom-theme"},
+        {"theme": True},
+        {"theme": ["dark"]},
+    ),
+    ids=("missing", "unknown", "boolean", "array"),
+)
+def test_invalid_or_missing_claude_theme_is_not_forwarded(tmp_path, settings):
+    template = builtin_template("claude")
+    assert template is not None
+    assert template.entrypoint is not None
+
+    plan = _claude_plan(
+        tmp_path,
+        {
+            "hasCompletedOnboarding": True,
+            "oauthAccount": {
+                "emailAddress": "person@example.test",
+                "organizationUuid": "org-uuid",
+                "organizationName": "Example Org",
+            },
+        },
+        settings=settings,
+        template=template,
+        command=template.entrypoint,
+    )
+
+    assert plan.command == template.entrypoint
 
 
 def test_claude_snapshot_fresh_parent_is_created_private(tmp_path):

@@ -130,6 +130,16 @@ _CLAUDE_ACCOUNT_FIELDS = (
     "organizationUuid",
     "organizationName",
 )
+_CLAUDE_THEMES = frozenset(
+    {
+        "dark",
+        "dark-ansi",
+        "dark-daltonized",
+        "light",
+        "light-ansi",
+        "light-daltonized",
+    }
+)
 _CLAUDE_ACCOUNT_SNAPSHOT_DIRECTORY = "claude-account-snapshots"
 _POST_CREATE_COPY_TIMEOUT = 30
 _POST_CREATE_WORKSPACE_COPY_TIMEOUT = 600
@@ -209,6 +219,52 @@ def _read_claude_account_fields(
     if any(not isinstance(value, str) or not value for _name, value in fields):
         return None
     return fields
+
+
+def _read_claude_theme(path: str) -> str | None:
+    """Return only one known built-in Claude color theme."""
+
+    try:
+        with open(path, encoding="utf-8") as stream:
+            document = json.load(stream)
+    except (OSError, UnicodeError, ValueError, TypeError, RecursionError):
+        return None
+    if not isinstance(document, dict):
+        return None
+    theme = document.get("theme")
+    return theme if isinstance(theme, str) and theme in _CLAUDE_THEMES else None
+
+
+def _with_claude_theme_setting(
+    command: Sequence[str], theme: str | None
+) -> tuple[str, ...]:
+    """Merge one validated theme into Claude's inline settings object."""
+
+    planned = tuple(command)
+    if theme is None:
+        return planned
+    try:
+        option = planned.index("--settings")
+    except ValueError:
+        separator = planned.index("--") if "--" in planned else len(planned)
+        settings = json.dumps({"theme": theme}, separators=(",", ":"))
+        return (
+            *planned[:separator],
+            "--settings",
+            settings,
+            *planned[separator:],
+        )
+    if option + 1 >= len(planned):
+        return planned
+    try:
+        settings_document = json.loads(planned[option + 1])
+    except (ValueError, TypeError, RecursionError):
+        return planned
+    if not isinstance(settings_document, dict):
+        return planned
+    settings_document["theme"] = theme
+    settings = json.dumps(settings_document, separators=(",", ":"))
+    return (*planned[: option + 1], settings, *planned[option + 2 :])
 
 
 def _materialize_claude_account_snapshot(
@@ -698,7 +754,6 @@ class MicrosandboxPlan:
             else None
         )
 
-        subscription_auth = False
         if (
             not disable_credential_isolation
             and agent == "claude"
@@ -759,35 +814,41 @@ class MicrosandboxPlan:
                         )
                         projections = list(_deduplicate_projections(projections))
                         _reject_projection_conflicts(projections)
-                    subscription_auth = True
 
         claude_account_snapshot = None
-        if (
+        claude_subscription_invocation = (
             builtin_agent == "claude"
-            and template is not None
-            and template.path is None
-            and template_selector is None
             and agent == "claude"
-            and command
+            and bool(command)
             and command[0] == "claude"
-            and subscription_auth
-            and state_layout is not None
-        ):
+            and (
+                claude_credential_boundary is not None
+                or claude_direct_credentials
+            )
+        )
+        if claude_subscription_invocation:
             home = host_values.get("HOME")
             assert home is not None
             fields = _read_claude_account_fields(os.path.join(home, ".claude.json"))
             if fields is not None:
-                if not os.path.isabs(state_layout.root):
-                    raise ValueError("private state root must be absolute")
-                snapshot_source = _new_claude_account_snapshot_source(
-                    state_layout.root
+                command = _with_claude_theme_setting(
+                    command,
+                    _read_claude_theme(
+                        os.path.join(home, ".claude", "settings.json")
+                    ),
                 )
-                claude_account_snapshot = ClaudeAccountSnapshot(
-                    source=snapshot_source,
-                    destination=f"{_BUILTIN_AGENT_HOME}/.claude.json",
-                    fields=fields,
-                    trusted_project=workspace_cwd,
-                )
+                if state_layout is not None:
+                    if not os.path.isabs(state_layout.root):
+                        raise ValueError("private state root must be absolute")
+                    snapshot_source = _new_claude_account_snapshot_source(
+                        state_layout.root
+                    )
+                    claude_account_snapshot = ClaudeAccountSnapshot(
+                        source=snapshot_source,
+                        destination=f"{_BUILTIN_AGENT_HOME}/.claude.json",
+                        fields=fields,
+                        trusted_project=workspace_cwd,
+                    )
 
         template_projections = _template_projections(template)
         mask_destinations = tuple(mask.destination for mask in masks)

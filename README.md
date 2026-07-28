@@ -757,12 +757,13 @@ For the built-in agent images, Codex maps `~/.codex/auth.json` to
 fixed destinations `/root/.codex/auth.json` and
 `/root/.claude/.credentials.json`, respectively. The fallback bypasses the
 provider's brokered secret mapping, boundary labels, version preflight, and
-credential reconciliation. The Claude fallback also omits the account-metadata
-snapshot. The untrusted guest can read and modify the real host credential,
-and guest changes affect the host immediately. With Claude, the guest receives
-read/write/refresh authority, and surviving guest processes retain that
-authority for the sandbox mount lifetime until the sandbox is stopped or
-removed.
+credential reconciliation. The built-in Claude fallback still receives the
+filtered account-metadata snapshot described below; standalone custom `FROM`
+templates do not. The untrusted guest can read and modify the real host
+credential, and guest changes affect the host immediately. With Claude, the
+guest receives read/write/refresh authority, and surviving guest processes
+retain that authority for the sandbox mount lifetime until the sandbox is
+stopped or removed.
 
 The option is invocation-only and cannot be saved. Each provider requires its
 existing host credential file. It cannot be combined with `OPENAI_API_KEY` for
@@ -772,23 +773,36 @@ built-in template provenance. Standalone custom `FROM` templates with either
 of those names are supported. Direct-projection and brokered launches use
 different sandbox identities and therefore do not reuse each other.
 
-Only when creating a fresh sandbox through the built-in `sbx claude` shortcut
-with subscription authentication, LibreSBX separately reads the trusted host
-`~/.claude.json` and copies a filtered account-metadata snapshot. This happens
-only when top-level `hasCompletedOnboarding` is exactly boolean `true` and all
-three account fields below are complete, non-empty strings. A missing, false,
-or malformed marker or missing or incomplete account metadata keeps the launch
+Only when creating a fresh sandbox through a verified built-in `sbx claude`
+invocation with subscription authentication, LibreSBX separately reads the
+trusted host `~/.claude.json` and copies a filtered account-metadata snapshot.
+This includes the shipped template, named no-`FROM` templates overlaid on it,
+and both brokered and explicit live-mount authentication. It happens only when
+top-level `hasCompletedOnboarding` is exactly boolean `true` and all three
+account fields below are complete, non-empty strings. A missing, false, or
+malformed marker or missing or incomplete account metadata keeps the launch
 credential-only, so Claude may show onboarding or report incomplete identity
 fields. The copy contains only `hasCompletedOnboarding: true`,
-`oauthAccount.emailAddress`, `oauthAccount.organizationUuid`, and
-`oauthAccount.organizationName`; it excludes tokens and all other Claude state.
+`oauthAccount.emailAddress`, `oauthAccount.organizationUuid`,
+`oauthAccount.organizationName`, and a trust marker for the current guest
+project; it excludes tokens, host project history, and all other Claude state.
 The snapshot is copied to the guest-local `/home/agent/.claude.json`. This lets
 Claude bypass login onboarding and report the existing login's identity on its
-first status check. It does not grant authentication: model access still comes
-from the isolated OAuth secret mapping above. Guest changes to the metadata copy
-do not affect the host file. API-key authentication, the explicit live-mount
-fallback, Codex, custom templates, and arbitrary commands launched with
-`--template claude` never receive this metadata snapshot.
+first status check.
+
+When that complete subscription state includes a recognized built-in theme in
+host `~/.claude/settings.json`, LibreSBX merges only the validated `theme`
+value into Claude's inline `--settings` object. The accepted values are `dark`,
+`light`, `dark-daltonized`, `light-daltonized`, `dark-ansi`, and `light-ansi`.
+The existing `skipDangerousModePermissionPrompt` setting remains in place;
+missing or invalid themes are ignored, and no other host setting is projected.
+
+The filtered startup projection does not grant authentication: model access
+still comes from the isolated OAuth secret mapping or the explicit direct
+credential mount above. Guest changes to the metadata copy do not affect the
+host file. API-key authentication, Codex, standalone custom `FROM` templates,
+and arbitrary non-Claude commands launched with `--template claude` never
+receive this metadata snapshot.
 
 Built-in Codex supports two host-owned authorities. An `OPENAI_API_KEY` is
 registered with Microsandbox only for `api.openai.com`. With ChatGPT OAuth,

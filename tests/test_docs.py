@@ -692,7 +692,9 @@ def test_public_docs_cover_isolated_and_live_mount_claude_credentials():
         "maps `CLAUDE_CODE_OAUTH_TOKEN` only for the `Authorization: Bearer` "
         "header at `api.anthropic.com`",
         "without refreshing or logging in",
-        "The Claude fallback also omits the account-metadata snapshot",
+        "The built-in Claude fallback still receives the filtered "
+        "account-metadata snapshot",
+        "merges only the validated `theme` value",
         "read/write/refresh authority",
         "surviving guest processes retain that authority for the sandbox mount "
         "lifetime until the sandbox is stopped or removed",
@@ -709,7 +711,9 @@ def test_public_docs_cover_isolated_and_live_mount_claude_credentials():
         "CLAUDE_CODE_OAUTH_TOKEN",
         "api.anthropic.com",
         "without refreshing or logging in",
-        "Claude also omits the account-metadata snapshot",
+        "The built-in Claude fallback still receives the filtered "
+        "account-metadata snapshot",
+        "no other host setting is projected",
         "surviving guest processes retain that authority for the sandbox mount "
         "lifetime until the sandbox is stopped or removed",
         "ANTHROPIC_API_KEY",

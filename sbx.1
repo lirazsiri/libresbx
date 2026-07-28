@@ -512,11 +512,12 @@ and
 .IR /root/.claude/.credentials.json ,
 respectively.
 This bypasses brokered secret mapping, credential-boundary labels, version
-preflight, and credential reconciliation for this invocation. Claude also
-omits the account-metadata snapshot. The untrusted guest can read and modify
-the host credential, and guest changes affect the host immediately. For
-Claude, this includes refresh authority; surviving guest processes retain that
-authority for the sandbox mount lifetime until the sandbox is stopped or
+preflight, and credential reconciliation for this invocation. The built-in
+Claude fallback still receives the filtered account-metadata snapshot described
+below; standalone custom FROM templates do not. The untrusted guest can read
+and modify the host credential, and guest changes affect the host immediately.
+For Claude, this includes refresh authority; surviving guest processes retain
+that authority for the sandbox mount lifetime until the sandbox is stopped or
 removed. The option requires an existing host credential and uses a sandbox
 identity distinct from brokered authentication. It cannot be combined with
 .B OPENAI_API_KEY
@@ -1055,13 +1056,15 @@ only for
 The host credential remains canonical. Reused sandboxes receive a reconciled
 current mapping for future connections.
 .PP
-Only when creating a fresh sandbox through the built-in
+Only when creating a fresh sandbox through a verified built-in
 .B sbx claude
-shortcut with subscription authentication, LibreSBX separately reads the
+invocation with subscription authentication, LibreSBX separately reads the
 trusted host
 .I ~/.claude.json
-and copies a filtered account-metadata snapshot. This happens only when all
-three account fields below are complete, non-empty strings and top-level
+and copies a filtered account-metadata snapshot. This includes the shipped
+template, named no-FROM templates overlaid on it, and both brokered and
+explicit live-mount authentication. This happens only when all three account
+fields below are complete, non-empty strings and top-level
 .B hasCompletedOnboarding
 is exactly boolean
 .BR true .
@@ -1072,15 +1075,37 @@ incomplete identity fields. The copy contains only
 .BR oauthAccount.emailAddress ,
 .BR oauthAccount.organizationUuid ,
 and
-.BR oauthAccount.organizationName ;
-tokens and all other Claude state are excluded. This metadata lets Claude
+.BR oauthAccount.organizationName ,
+plus a trust marker for the current guest project; tokens, host project
+history, and all other Claude state are excluded. This metadata lets Claude
 bypass login onboarding and report the existing login's identity on its first
 status check after LibreSBX copies it to the guest-local
 .IR /home/agent/.claude.json .
-It does not grant authentication: model access still comes from the isolated
-OAuth secret mapping. Guest changes to the metadata copy do not affect the
-host file. API-key authentication, the explicit live-mount fallback, Codex,
-custom templates, and arbitrary commands launched with
+When that complete subscription state includes a recognized built-in theme in
+host
+.IR ~/.claude/settings.json ,
+LibreSBX merges only the validated
+.B theme
+value into Claude's inline
+.B \-\-settings
+object. Accepted values are
+.BR dark ,
+.BR light ,
+.BR dark-daltonized ,
+.BR light-daltonized ,
+.BR dark-ansi ,
+and
+.BR light-ansi .
+The existing
+.B skipDangerousModePermissionPrompt
+setting remains in place; missing or invalid themes are ignored, and no other
+host setting is projected.
+.PP
+The filtered startup projection does not grant authentication: model access
+still comes from the isolated OAuth secret mapping or the explicit direct
+credential mount. Guest changes to the metadata copy do not affect the host
+file. API-key authentication, Codex, standalone custom FROM templates, and
+arbitrary non-Claude commands launched with
 .B "\-\-template claude"
 never receive this metadata snapshot.
 .PP

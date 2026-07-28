@@ -224,7 +224,7 @@ class TestEnvironmentTemplateDryRun:
             f"# prepare-if-needed {fragment}:2"
         )
 
-    def test_custom_claude_template_excludes_account_snapshot(
+    def test_named_builtin_claude_overlay_includes_redacted_account_snapshot(
         self, sandbox_bin, tmp_path
     ):
         project = tmp_path / "project"
@@ -241,6 +241,10 @@ class TestEnvironmentTemplateDryRun:
         credentials.write_text(
             '{"claudeAiOauth":{"accessToken":"fixture-oauth-token",'
             '"expiresAt":9999999999999,"refreshToken":"refresh-sentinel"}}'
+        )
+        (credentials.parent / "settings.json").write_text(
+            '{"theme":"light-daltonized",'
+            '"apiKey":"settings-secret-sentinel"}'
         )
         (home / ".claude.json").write_text(
             '{"hasCompletedOnboarding":true,'
@@ -270,7 +274,12 @@ class TestEnvironmentTemplateDryRun:
         assert "--secret CLAUDE_CODE_OAUTH_TOKEN" not in result.stdout
         assert "fixture-oauth-token" not in result.stdout
         assert "refresh-sentinel" not in result.stdout
-        assert "/home/agent/.claude.json" not in result.stdout
+        assert '"theme":"light-daltonized"' in result.stdout
+        assert '"skipDangerousModePermissionPrompt":true' in result.stdout
+        assert "settings-secret-sentinel" not in result.stdout
+        assert "# copy-account-metadata-after-create" in result.stdout
+        assert "<private-claude-account-snapshot>" in result.stdout
+        assert "/home/agent/.claude.json" in result.stdout
         assert "person@example.test" not in result.stdout
         assert "org-secret-uuid" not in result.stdout
         assert "Sensitive Org" not in result.stdout
@@ -330,7 +339,7 @@ class TestEnvironmentTemplateDryRun:
         [(), ("claude", "auth", "status")],
         ids=("template-default-entrypoint", "explicit-claude-command"),
     )
-    def test_explicit_builtin_claude_template_excludes_account_snapshot(
+    def test_explicit_builtin_claude_template_includes_redacted_account_snapshot(
         self, sandbox_bin, tmp_path, command
     ):
         project = tmp_path / "project"
@@ -372,9 +381,9 @@ class TestEnvironmentTemplateDryRun:
         assert "--secret CLAUDE_CODE_OAUTH_TOKEN" not in result.stdout
         assert "fixture-oauth-token" not in result.stdout
         assert "refresh-sentinel" not in result.stdout
-        assert "# copy-account-metadata-after-create" not in result.stdout
-        assert "<private-claude-account-snapshot>" not in result.stdout
-        assert "/home/agent/.claude.json" not in result.stdout
+        assert "# copy-account-metadata-after-create" in result.stdout
+        assert "<private-claude-account-snapshot>" in result.stdout
+        assert "/home/agent/.claude.json" in result.stdout
         assert "person@example.test" not in result.stdout
         assert "org-secret-uuid" not in result.stdout
         assert "Sensitive Org" not in result.stdout
@@ -407,7 +416,7 @@ class TestClaudeCredentialIsolationFallbackDryRun:
         )
         return project, home, credentials
 
-    def test_previews_only_live_credentials_mount_and_provider_warning(
+    def test_previews_live_credentials_and_redacted_account_snapshot(
         self, sandbox_bin, tmp_path
     ):
         project, home, credentials = self._host(tmp_path)
@@ -431,12 +440,13 @@ class TestClaudeCredentialIsolationFallbackDryRun:
             f"--mount-file {credentials}:"
             "/home/agent/.claude/.credentials.json"
         ) in result.stdout
+        assert "# copy-account-metadata-after-create" in result.stdout
+        assert "<private-claude-account-snapshot>" in result.stdout
+        assert "/home/agent/.claude.json" in result.stdout
         for absent in (
             "CLAUDE_CODE_OAUTH_TOKEN",
             "--secret",
             "sbx.claude-boundary",
-            "# copy-account-metadata-after-create",
-            "<private-claude-account-snapshot>",
             "unparsed-refresh-credential-sentinel",
             "codex-only-key-sentinel",
             "person@example.test",
