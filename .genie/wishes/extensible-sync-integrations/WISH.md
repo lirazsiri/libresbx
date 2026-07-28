@@ -449,6 +449,23 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   leader/closed-stdio-descendant and interruption regressions; make the
   driver-operation safety invariants intrinsic instead of optional.
 
+### Group 1 fix-loop 1 re-review — 2026-07-28T12:32:29Z
+
+- **Candidate:** `84c493ec4040d41fbd3bf0435eea4ff0eb0a0385`
+- **Functional verdict:** **SHIP**
+- **Quality verdict:** **FIX-FIRST**
+- **Validation:** Required exact-tree suite passed `110 passed in 2.66s`;
+  `git diff --check` passed.
+- **Evidence:** Process groups now receive cleanup on success, failure, and
+  base exceptions; regressions cover a zero-exit leader with a closed-stdio
+  descendant plus `KeyboardInterrupt` and `SystemExit`. Session file-operation
+  safety is intrinsic. Quality re-review found one remaining HIGH identity
+  race: the leader is reaped before `killpg`, so its numeric PGID could be
+  reused for an unrelated host group.
+- **Fix route:** Keep the leader unreaped as the owned-group identity anchor
+  through signaling, reap it exactly once afterward, and add a deterministic
+  signal-before-reap regression.
+
 ### Superseded execution — 2026-07-28
 
 - The prior provider-aware one-shot hook plan and Group 1 candidate
