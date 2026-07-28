@@ -351,6 +351,18 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   Codex boundary when enforcing the Claude boundary; use a provider-neutral or
   provider-specific diagnostic in a later touched path.
 
+### Group 2 execution review fix-loop 1 — 2026-07-28
+
+- **Reviewed commit:** `349588a38e966847e75d776d99f372ab120e874a`
+- **Verdict:** FIX-FIRST
+- **CRITICAL:** direct Claude and Claude API-key plans both lacked a credential
+  boundary discriminator, allowing automatic or explicit-name cross-mode reuse.
+- **HIGH:** the direct fallback checked only the host environment, allowing a
+  non-empty template/config/CLI-forwarded `ANTHROPIC_API_KEY` to bypass
+  rejection.
+- **Positive evidence:** focused mount, bypass, warning, Codex-preservation, and
+  no-version-bump checks passed; `git diff --check` passed.
+
 ---
 
 ## Files to Create/Modify

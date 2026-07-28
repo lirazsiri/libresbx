@@ -711,6 +711,41 @@ def test_claude_direct_auth_opt_out_rejects_inapplicable_modes(
     assert "synthetic-api-key" not in str(caught.value)
 
 
+@pytest.mark.parametrize("source", ("forwarded", "template"))
+def test_claude_direct_auth_opt_out_rejects_effective_forwarded_api_key(
+    tmp_path, source
+):
+    host_home = tmp_path / "host-home"
+    credentials = host_home / ".claude" / ".credentials.json"
+    credentials.parent.mkdir(parents=True)
+    credentials.write_text("credential-secret-sentinel")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    template = builtin_template("claude")
+    assert template is not None
+    environment = (("ANTHROPIC_API_KEY", "forwarded-api-key-sentinel"),)
+    if source == "template":
+        template = replace(template, environment=environment)
+        environment = template.environment
+
+    with pytest.raises(
+        ValueError,
+        match="cannot be used when ANTHROPIC_API_KEY is set",
+    ) as caught:
+        MicrosandboxPlan.build(
+            str(workspace),
+            ("claude",),
+            agent="claude",
+            template=template,
+            environment=environment,
+            host_environment={"HOME": str(host_home)},
+            disable_credential_isolation=True,
+        )
+
+    assert "forwarded-api-key-sentinel" not in str(caught.value)
+    assert "credential-secret-sentinel" not in str(caught.value)
+
+
 @pytest.mark.parametrize(
     ("environment", "error"),
     (
@@ -1145,6 +1180,7 @@ def test_claude_api_key_and_non_claude_plans_exclude_account_snapshot(tmp_path):
 
     assert api_key.claude_account_snapshot is None
     assert api_key.secrets == (("ANTHROPIC_API_KEY", "api.anthropic.com"),)
+    assert api_key.claude_credential_boundary == ("1", "api-key", "none")
     assert "/home/agent/.claude/.credentials.json" not in " ".join(
         api_key.create_argv("/usr/bin/msb")
     )
@@ -1152,6 +1188,30 @@ def test_claude_api_key_and_non_claude_plans_exclude_account_snapshot(tmp_path):
     assert "/home/agent/.claude.json" not in " ".join(
         codex.create_argv("/usr/bin/msb")
     )
+
+
+def test_forwarded_claude_api_key_uses_api_key_boundary_without_oauth(tmp_path):
+    host_home = tmp_path / "host-home"
+    credentials = host_home / ".claude" / ".credentials.json"
+    credentials.parent.mkdir(parents=True)
+    credentials.write_text("malformed OAuth must not be parsed in API-key mode")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    template = builtin_template("claude")
+    assert template is not None
+
+    plan = MicrosandboxPlan.build(
+        str(workspace),
+        ("claude",),
+        agent="claude",
+        template=template,
+        environment=(("ANTHROPIC_API_KEY", "forwarded-api-key-sentinel"),),
+        host_environment={"HOME": str(host_home)},
+    )
+
+    assert plan.claude_credential_boundary == ("1", "api-key", "none")
+    assert plan.claude_credentials_path is None
+    assert plan.secret_environment == ()
 
 
 def test_claude_snapshot_is_cleaned_after_create_failure(tmp_path):

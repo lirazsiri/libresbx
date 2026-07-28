@@ -956,6 +956,86 @@ def test_selection_reuses_exact_claude_credential_boundary(tmp_path):
     assert selected.identity == "9" * 64
 
 
+@pytest.mark.parametrize("requested_mode", ("direct", "api-key"))
+@pytest.mark.parametrize("selector", (None, "sbx-candidate"))
+def test_selection_rejects_claude_direct_api_key_cross_reuse_before_mutation(
+    tmp_path, requested_mode, selector
+):
+    home = tmp_path / "direct-home"
+    credentials = home / ".claude" / ".credentials.json"
+    credentials.parent.mkdir(parents=True)
+    credentials.write_text("direct projection does not parse credentials")
+    template = builtin_template("claude")
+    assert template is not None
+
+    def build(mode):
+        return _plan(
+            tmp_path,
+            command=("claude",),
+            agent="claude",
+            template=template,
+            host_environment=(
+                {"HOME": str(home)}
+                if mode == "direct"
+                else {"ANTHROPIC_API_KEY": "synthetic-api-key-sentinel"}
+            ),
+            disable_credential_isolation=mode == "direct",
+        )
+
+    requested = build(requested_mode)
+    candidate = build(
+        "api-key" if requested_mode == "direct" else "direct"
+    )
+    assert requested.agent_compatibility == candidate.agent_compatibility
+    assert requested.agent_compatibility is not None
+    name = "sbx-candidate"
+    labels = {
+        **_managed_labels(requested, identity="9" * 64),
+        "sbx.agent-kind": requested.agent_compatibility[0],
+        "sbx.agent-mode": requested.agent_compatibility[1],
+        "sbx.agent-payload": requested.agent_compatibility[2],
+        "sbx.agent-compatibility-version": "1",
+    }
+    if candidate.claude_credential_boundary is not None:
+        schema, auth_mode, account_identity = (
+            candidate.claude_credential_boundary
+        )
+        labels.update(
+            {
+                "sbx.claude-boundary-schema": schema,
+                "sbx.claude-auth-mode": auth_mode,
+                "sbx.claude-account-id": account_identity,
+            }
+        )
+    dependencies = _selection_dependencies(
+        [{"name": name, "created_at": "2026-07-20T10:00:00Z"}],
+        {name: labels},
+    )
+
+    if selector is None:
+        selected, existing = select_microsandbox_plan(
+            requested,
+            selector=None,
+            executable="/usr/bin/msb",
+            environment={},
+            dependencies=dependencies,
+        )
+        assert existing is False
+        assert selected is requested
+    else:
+        with pytest.raises(
+            InfrastructureFailure,
+            match="different Claude credential boundary",
+        ):
+            select_microsandbox_plan(
+                requested,
+                selector=selector,
+                executable="/usr/bin/msb",
+                environment={},
+                dependencies=dependencies,
+            )
+
+
 def test_exact_managed_selector_mismatch_precedes_compatible_fragment(tmp_path):
     plan = _builtin_plan(tmp_path, "codex", local=True)
     assert plan.agent_compatibility is not None
@@ -6184,7 +6264,7 @@ def test_direct_claude_auth_projection_skips_boundary_version_and_preflight(
 ):
     home = tmp_path / "home"
     credentials = home / ".claude" / ".credentials.json"
-    credentials.parent.mkdir(parents=True)
+    credentials.parent.mkdir(parents=True, exist_ok=True)
     credentials.write_text("direct projection does not parse this file")
     template = builtin_template("claude")
     assert template is not None

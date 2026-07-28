@@ -100,6 +100,7 @@ _CLAUDE_BOUNDARY_SCHEMA_LABEL = "sbx.claude-boundary-schema"
 _CLAUDE_AUTH_MODE_LABEL = "sbx.claude-auth-mode"
 _CLAUDE_ACCOUNT_ID_LABEL = "sbx.claude-account-id"
 _CLAUDE_BOUNDARY_SCHEMA = "1"
+_CLAUDE_API_KEY_ACCOUNT = "none"
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _MEMORY = re.compile(r"([1-9][0-9]*)([mMgG])\Z")
 _MAX_CPUS = 256
@@ -571,6 +572,7 @@ class MicrosandboxPlan:
         claude_profile_path: str | None = None
         api_key = host_values.get("OPENAI_API_KEY")
         anthropic_key = host_values.get("ANTHROPIC_API_KEY")
+        forwarded_anthropic_key = dict(forwarded).get("ANTHROPIC_API_KEY")
         if disable_credential_isolation:
             if agent == "claude":
                 if (
@@ -584,7 +586,7 @@ class MicrosandboxPlan:
                         "--disable-credential-isolation for Claude requires "
                         "the built-in Claude subscription invocation"
                     )
-                if anthropic_key:
+                if anthropic_key or forwarded_anthropic_key:
                     raise ValueError(
                         "--disable-credential-isolation cannot be used when "
                         "ANTHROPIC_API_KEY is set"
@@ -663,6 +665,16 @@ class MicrosandboxPlan:
         if network and agent == "claude" and anthropic_key:
             secrets.append(("ANTHROPIC_API_KEY", "api.anthropic.com"))
             secret_environment.append(("ANTHROPIC_API_KEY", anthropic_key))
+        if (
+            network
+            and agent == "claude"
+            and (anthropic_key or forwarded_anthropic_key)
+        ):
+            claude_credential_boundary = (
+                _CLAUDE_BOUNDARY_SCHEMA,
+                "api-key",
+                _CLAUDE_API_KEY_ACCOUNT,
+            )
 
         agent_compatibility = (
             agent_payload.compatibility
@@ -680,7 +692,7 @@ class MicrosandboxPlan:
         if (
             not disable_credential_isolation
             and agent == "claude"
-            and not secrets
+            and not (anthropic_key or forwarded_anthropic_key)
         ):
             home = host_values.get("HOME")
             if home:
@@ -1580,7 +1592,7 @@ def _claude_credential_boundary_labels(
         return None
     if (
         values[0] == _CLAUDE_BOUNDARY_SCHEMA
-        and values[1] == "oauth"
+        and values[1] in {"api-key", "oauth"}
         and isinstance(values[2], str)
         and bool(values[2])
     ):
@@ -3515,6 +3527,15 @@ class MicrosandboxSession:
     def _reconcile_claude_credentials(self, *, reuse: bool) -> None:
         boundary = self.plan.claude_credential_boundary
         if boundary is None:
+            return
+        if boundary[1] == "api-key":
+            if reuse and "ANTHROPIC_API_KEY" in dict(
+                self.plan.secret_environment
+            ):
+                self._modify_secret(
+                    "ANTHROPIC_API_KEY",
+                    operation="reconcile Claude secret",
+                )
             return
         if boundary[1] != "oauth" or self._claude_preflight is None:
             raise _failure("Claude OAuth plan has no host credential preflight.")

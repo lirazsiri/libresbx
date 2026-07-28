@@ -156,8 +156,8 @@ Codex credentials:
 
 Claude credentials:
   Built-in Claude subscription OAuth normally keeps the host credentials file
-  isolated and passes only the current access token through Microsandbox secret
-  mapping. API-key mode uses ANTHROPIC_API_KEY instead.
+  isolated and passes only the current access token through destination-bound
+  secret mapping. API-key mode uses ANTHROPIC_API_KEY instead.
 
 Explicit unsafe fallback:
   --disable-credential-isolation live-mounts the host credential file

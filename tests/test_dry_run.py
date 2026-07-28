@@ -337,7 +337,7 @@ class TestClaudeCredentialIsolationFallbackDryRun:
         binary.write_text("fixture")
         binary.chmod(0o700)
         credentials = home / ".claude" / ".credentials.json"
-        credentials.parent.mkdir(parents=True)
+        credentials.parent.mkdir(parents=True, exist_ok=True)
         credentials.write_text("unparsed-refresh-credential-sentinel")
         (home / ".claude.json").write_text(
             '{"hasCompletedOnboarding":true,'
@@ -466,6 +466,40 @@ class TestClaudeCredentialIsolationFallbackDryRun:
         assert "unparsed-refresh-credential-sentinel" not in (
             missing_credentials.stderr
         )
+
+    @pytest.mark.parametrize("source", ("config", "cli"))
+    def test_rejects_effective_forwarded_api_key_redacted(
+        self, sandbox_bin, tmp_path, source
+    ):
+        project, home, _credentials = self._host(tmp_path)
+        xdg = tmp_path / "xdg"
+        api_key_value = f"{source}-anthropic-key-secret-sentinel"
+        arguments = ["--disable-credential-isolation", "--dry-run", "claude"]
+        if source == "config":
+            config = xdg / "libresbx" / "config"
+            config.parent.mkdir(parents=True)
+            config.write_text(f"env ANTHROPIC_API_KEY={api_key_value}\n")
+        else:
+            arguments[0:0] = [
+                "--env",
+                f"ANTHROPIC_API_KEY={api_key_value}",
+            ]
+
+        result = run_sandbox(
+            arguments,
+            cwd=project,
+            env={
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(xdg),
+                "ANTHROPIC_API_KEY": "",
+                "OPENAI_API_KEY": "",
+            },
+        )
+
+        assert result.returncode == 1
+        assert "cannot be used when ANTHROPIC_API_KEY is set" in result.stderr
+        assert api_key_value not in result.stdout
+        assert api_key_value not in result.stderr
 
 
 class TestCodexCredentialBoundaryDryRun:

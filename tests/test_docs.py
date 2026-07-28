@@ -103,7 +103,7 @@ def test_claude_account_snapshot_boundary_is_precise_on_public_surfaces():
             "incomplete",
             "bypass login onboarding",
             "does not grant authentication",
-            "guest-readable and guest-writable OAuth credential",
+            "isolated OAuth secret mapping",
             "API-key authentication",
             "Codex",
             "custom templates",
@@ -711,7 +711,8 @@ def test_public_docs_cover_isolated_and_live_mount_claude_credentials():
     for phrase in (
         "Built-in Claude subscription OAuth normally keeps the host credentials "
         "file isolated",
-        "passes only the current access token through Microsandbox secret mapping",
+        "passes only the current access token through destination-bound secret "
+        "mapping",
         "--disable-credential-isolation live-mounts the host credential file "
         "read-write",
         "built-in Claude subscription OAuth",
