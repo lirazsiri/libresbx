@@ -430,6 +430,25 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   atomic lifecycle/public Group 3, reporting, enabled-runtime evidence, file
   inventory, dependencies, and validation commands are complete.
 
+### Group 1 execution review — 2026-07-28T12:14:53Z
+
+- **Base:** `11552056cf733e1ce81811300f2a6e510be0a21c`
+- **Candidate:** `a3b5612d2998a140478c91004eb2b5c3eb7663c8`
+- **Functional verdict:** **SHIP**
+- **Quality verdict:** **FIX-FIRST**
+- **Validation:** Required exact-tree suite passed: `107 passed in 1.61s`;
+  independent engineer run passed `107 passed in 1.58s`. `git diff --check`
+  passed.
+- **Evidence:** Config, immutable models, one-file staging, exact process
+  contract, classification, cleanup, and architecture scope passed functional
+  review. Quality review found one HIGH process-supervision gap: a successful
+  leader or `BaseException` could leave an owned same-group descendant alive.
+  It also found one MEDIUM interface gap: mandatory no-follow and sibling
+  replacement guarantees were caller-selected booleans.
+- **Fix route:** Add all-terminal-path process-group cleanup plus successful
+  leader/closed-stdio-descendant and interruption regressions; make the
+  driver-operation safety invariants intrinsic instead of optional.
+
 ### Superseded execution — 2026-07-28
 
 - The prior provider-aware one-shot hook plan and Group 1 candidate
