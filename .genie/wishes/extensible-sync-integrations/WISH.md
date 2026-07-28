@@ -533,6 +533,28 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   or surface the uncertainty from constructor/finish, and add a deterministic
   regression proving no group signal plus truthful cleanup failure.
 
+### Group 2 fix-loop 3 final review — 2026-07-28
+
+- **Candidate:** `9aa7c0ff2870a06664639df3b12328fc5fc6e802`
+- **Functional verdict:** **SHIP**
+- **Quality verdict:** **BLOCKED**
+- **Validation:** Fixer gate produced `514 passed` plus only the three base
+  PID-1-zombie failures; orchestrator produced `513 passed`, the same three,
+  and one unchanged timing-sensitive idle test that immediately passed alone.
+  Focused supervision passed `13`; `git diff --check` passed.
+- **Closed:** Verification loss now avoids unverifiable group signals,
+  boundedly cleans the exact child/resources, retains cleanup as unverified,
+  and surfaces or attaches that uncertainty on every relevant path.
+- **Remaining HIGH gaps:** A bridge cleanup/late-finish failure after successful
+  fetch can report `refs_may_have_changed=false`, and a real provider
+  start/restart that changes runtime state before failing can leave
+  `_temporarily_started=false`, making the coordinator's restoration attempt a
+  false `NOT_REQUIRED`.
+- **Diagnosis:** Concrete reproducible correctness gaps after fix loop 3/3;
+  not missing context, ambiguous specification, environment failure,
+  overdesign, or model capacity. Group 2 remains in progress and its clean lane
+  is preserved pending explicit authorization for an additional fix iteration.
+
 ### Superseded execution — 2026-07-28
 
 - The prior provider-aware one-shot hook plan and Group 1 candidate
