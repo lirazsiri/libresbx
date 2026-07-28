@@ -23,6 +23,7 @@ import http.client
 import http.server
 import json
 import os
+import pwd
 import shutil
 import socket
 import ssl
@@ -52,6 +53,7 @@ _DISALLOWED_HOST = "disallowed.synthetic.invalid"
 _IMAGE = "python:3.12-alpine"
 _COMMAND_TIMEOUT = 120.0
 _CREATE_TIMEOUT = 10 * 60.0
+_LIBKRUNFW_FILENAME = "libkrunfw.so.5.6.0"
 _BASE_CHILD_KEYS = frozenset(
     {
         "MSB_HOME",
@@ -69,7 +71,8 @@ _BASE_CHILD_KEYS = frozenset(
 class _Request:
     connection: int
     path: str
-    proof: str | None
+    authorizations: tuple[str, ...]
+    proofs: tuple[str, ...]
 
 
 class _Capture:
@@ -83,7 +86,8 @@ class _Capture:
                 capture.record(
                     self.connection,
                     self.path,
-                    self.headers.get("X-LibreSBX-Synthetic"),
+                    tuple(self.headers.get_all("Authorization", ())),
+                    tuple(self.headers.get_all("X-LibreSBX-Synthetic", ())),
                 )
                 self.send_response(200)
                 self.send_header("Content-Length", "2")
@@ -115,14 +119,22 @@ class _Capture:
     def port(self) -> int:
         return int(self._server.server_address[1])
 
-    def record(self, connection: socket.socket, path: str, proof: str | None) -> None:
+    def record(
+        self,
+        connection: socket.socket,
+        path: str,
+        authorizations: tuple[str, ...],
+        proofs: tuple[str, ...],
+    ) -> None:
         identity = id(connection)
         with self._condition:
             connection_id = self._connection_ids.setdefault(
                 identity,
                 len(self._connection_ids) + 1,
             )
-            self._requests.append(_Request(connection_id, path, proof))
+            self._requests.append(
+                _Request(connection_id, path, authorizations, proofs)
+            )
             self._condition.notify_all()
 
     def wait(self, path: str, timeout: float = 30.0) -> _Request:
@@ -141,7 +153,11 @@ class _Capture:
         with self._condition:
             return any(
                 request.path.startswith("/disallowed/")
-                and request.proof in sentinels
+                and any(
+                    sentinel in value
+                    for value in (*request.authorizations, *request.proofs)
+                    for sentinel in sentinels
+                )
                 for request in self._requests
             )
 
@@ -225,6 +241,28 @@ def _real_msb() -> Path:
     return resolved
 
 
+def _with_installed_runtime(
+    environment: dict[str, str],
+    msb: Path,
+) -> dict[str, str]:
+    configured = os.environ.get("MSB_LIBKRUNFW_PATH")
+    candidates = (
+        *((Path(configured),) if configured else ()),
+        msb.parent / _LIBKRUNFW_FILENAME,
+        msb.parent.parent / "lib" / _LIBKRUNFW_FILENAME,
+        Path(pwd.getpwuid(os.getuid()).pw_dir)
+        / ".microsandbox"
+        / "lib"
+        / _LIBKRUNFW_FILENAME,
+    )
+    for candidate in candidates:
+        if candidate.is_file():
+            child = environment.copy()
+            child["MSB_LIBKRUNFW_PATH"] = str(candidate.resolve())
+            return child
+    pytest.fail("opted-in synthetic smoke requires the installed libkrunfw")
+
+
 def _sandbox_names(
     msb: Path,
     *,
@@ -286,20 +324,20 @@ def _write_certificate(
 
 
 _ONE_REQUEST = r"""
+import json
 import socket
 import ssl
 import sys
 
-connect_host, port, sni, authority, path, proof = sys.argv[1:]
+connect_host, port, sni, authority, path, encoded_headers = sys.argv[1:]
+headers = json.loads(encoded_headers)
 with socket.create_connection((connect_host, int(port)), timeout=15) as raw:
     context = ssl.create_default_context()
     with context.wrap_socket(raw, server_hostname=sni) as stream:
-        request = (
-            f"GET {path} HTTP/1.1\r\n"
-            f"Host: {authority}\r\n"
-            f"X-LibreSBX-Synthetic: {proof}\r\n"
-            "Connection: close\r\n\r\n"
-        )
+        request = f"GET {path} HTTP/1.1\r\nHost: {authority}\r\n"
+        for name, value in headers:
+            request += f"{name}: {value}\r\n"
+        request += "Connection: close\r\n\r\n"
         stream.sendall(request.encode("ascii"))
         if b" 200 " not in stream.recv(4096):
             raise SystemExit(23)
@@ -311,7 +349,7 @@ import http.client
 import ssl
 import sys
 
-host, port, proof = sys.argv[1:]
+host, port, placeholder = sys.argv[1:]
 connection = http.client.HTTPSConnection(
     host,
     int(port),
@@ -322,7 +360,7 @@ for path in ("/rotation/before", "/rotation/existing"):
     connection.request(
         "GET",
         path,
-        headers={"X-LibreSBX-Synthetic": proof},
+        headers={"Authorization": f"Bearer {placeholder}"},
     )
     response = connection.getresponse()
     response.read()
@@ -332,6 +370,124 @@ for path in ("/rotation/before", "/rotation/existing"):
         raise SystemExit(32)
 connection.close()
 """
+
+
+def _request_headers(
+    msb: Path,
+    sandbox_name: str,
+    *,
+    connect_host: str,
+    port: int,
+    sni: str,
+    authority: str,
+    path: str,
+    headers: tuple[tuple[str, str], ...],
+    cwd: Path,
+    environment: dict[str, str],
+) -> subprocess.CompletedProcess[str]:
+    return _exec_python(
+        msb,
+        sandbox_name,
+        _ONE_REQUEST,
+        [
+            connect_host,
+            str(port),
+            sni,
+            authority,
+            path,
+            json.dumps(headers, separators=(",", ":")),
+        ],
+        cwd=cwd,
+        environment=environment,
+    )
+
+
+def _assert_exact_header_matrix(
+    capture: _Capture,
+    msb: Path,
+    sandbox_name: str,
+    *,
+    phase: str,
+    expected_sentinel: str,
+    forbidden_sentinels: tuple[str, ...],
+    port: int,
+    cwd: Path,
+    environment: dict[str, str],
+) -> None:
+    cases = (
+        (
+            "positive",
+            (("Authorization", f"Bearer {_PLACEHOLDER}"),),
+            (f"Bearer {expected_sentinel}",),
+            (),
+        ),
+        (
+            "other-header",
+            (("X-LibreSBX-Synthetic", _PLACEHOLDER),),
+            (),
+            (_PLACEHOLDER,),
+        ),
+        (
+            "no-scheme",
+            (("Authorization", _PLACEHOLDER),),
+            (_PLACEHOLDER,),
+            (),
+        ),
+        (
+            "wrong-scheme",
+            (("Authorization", f"Token {_PLACEHOLDER}"),),
+            (f"Token {_PLACEHOLDER}",),
+            (),
+        ),
+        (
+            "combined",
+            (("Authorization", f"Bearer {_PLACEHOLDER} suffix"),),
+            (f"Bearer {_PLACEHOLDER} suffix",),
+            (),
+        ),
+        (
+            "duplicate",
+            (
+                ("Authorization", f"Bearer {_PLACEHOLDER}"),
+                ("Authorization", f"Token {_PLACEHOLDER}"),
+            ),
+            (
+                f"Bearer {_PLACEHOLDER}",
+                f"Token {_PLACEHOLDER}",
+            ),
+            (),
+        ),
+    )
+    for name, headers, expected_authorizations, expected_proofs in cases:
+        path = f"/exact/{phase}/{name}"
+        result = _request_headers(
+            msb,
+            sandbox_name,
+            connect_host=_ALLOWED_HOST,
+            port=port,
+            sni=_ALLOWED_HOST,
+            authority=_ALLOWED_HOST,
+            path=path,
+            headers=headers,
+            cwd=cwd,
+            environment=environment,
+        )
+        _require_success(result, f"{phase} exact-header {name} request")
+        request = capture.wait(path)
+        if request.authorizations != expected_authorizations:
+            pytest.fail(
+                f"{phase} exact-header {name} Authorization values were not exact"
+            )
+        if request.proofs != expected_proofs:
+            pytest.fail(f"{phase} exact-header {name} proof values were not exact")
+        if name != "positive" and any(
+            sentinel in value
+            for value in (*request.authorizations, *request.proofs)
+            for sentinel in forbidden_sentinels
+        ):
+            pytest.fail(
+                f"{phase} exact-header negative request received a sentinel"
+            )
 
 
 def _exec_python(
@@ -395,6 +551,7 @@ def test_synthetic_real_msb_destination_boundary_and_live_rotation(
     root.mkdir()
     environment = _synthetic_environment(root, msb_home=short_synthetic_msb_home)
     msb = _real_msb()
+    environment = _with_installed_runtime(environment, msb)
     _require_supported_microsandbox(
         str(msb),
         environment=environment,
@@ -434,7 +591,19 @@ def test_synthetic_real_msb_destination_boundary_and_live_rotation(
         ):
             pytest.fail("unique exact synthetic sandbox name already exists")
         cleanup_armed = True
-        production_create = plan.create_argv(str(msb))
+        production_create = list(plan.create_argv(str(msb)))
+        generic_secret = f"{_SECRET_NAME}@{_ALLOWED_HOST}"
+        secret_index = production_create.index("--secret")
+        if production_create[secret_index + 1] != generic_secret:
+            pytest.fail("synthetic create argv has an unexpected secret binding")
+        production_create[secret_index : secret_index + 2] = [
+            "--secret-exact-header",
+            f"{generic_secret};header=Authorization;scheme=Bearer",
+        ]
+        violation_index = production_create.index("--on-secret-violation")
+        if production_create[violation_index + 1] != "block-and-terminate":
+            pytest.fail("synthetic create argv has an unexpected violation action")
+        production_create[violation_index + 1] = "passthrough"
         create = _run(
             [
                 *production_create[:-1],
@@ -495,8 +664,20 @@ def test_synthetic_real_msb_destination_boundary_and_live_rotation(
             text=True,
         )
         before = capture.wait("/rotation/before")
-        if before.proof != old_sentinel:
+        if before.authorizations != (f"Bearer {old_sentinel}",):
             pytest.fail("intended authority did not receive the initial mapping")
+
+        _assert_exact_header_matrix(
+            capture,
+            msb,
+            sandbox_name,
+            phase="before",
+            expected_sentinel=old_sentinel,
+            forbidden_sentinels=(old_sentinel, new_sentinel),
+            port=capture.port,
+            cwd=root,
+            environment=environment,
+        )
 
         rotated_plan = replace(
             plan,
@@ -511,25 +692,18 @@ def test_synthetic_real_msb_destination_boundary_and_live_rotation(
         if persistent.poll() is not None:
             pytest.fail("pre-existing guest process was interrupted by rotation")
 
-        future = _exec_python(
+        _assert_exact_header_matrix(
+            capture,
             msb,
             sandbox_name,
-            _ONE_REQUEST,
-            [
-                _ALLOWED_HOST,
-                str(capture.port),
-                _ALLOWED_HOST,
-                _ALLOWED_HOST,
-                "/rotation/future",
-                _PLACEHOLDER,
-            ],
+            phase="after",
+            expected_sentinel=new_sentinel,
+            forbidden_sentinels=(old_sentinel, new_sentinel),
+            port=capture.port,
             cwd=root,
             environment=environment,
         )
-        _require_success(future, "post-rotation future connection")
-        after = capture.wait("/rotation/future")
-        if after.proof != new_sentinel:
-            pytest.fail("future connection did not receive the updated mapping")
+        after = capture.wait("/exact/after/positive")
         if after.connection == before.connection:
             pytest.fail("future connection reused the pre-rotation connection")
 
@@ -542,45 +716,41 @@ def test_synthetic_real_msb_destination_boundary_and_live_rotation(
         if persistent.returncode != 0:
             pytest.fail("pre-existing guest process failed; output withheld")
         existing = capture.wait("/rotation/existing")
-        if existing.proof != old_sentinel:
+        if existing.authorizations != (f"Bearer {old_sentinel}",):
             pytest.fail("pre-existing connection did not retain its snapshot")
         if existing.connection != before.connection:
             pytest.fail("pre-existing connection was interrupted by rotation")
 
-        reachable = _exec_python(
+        reachable = _request_headers(
             msb,
             sandbox_name,
-            _ONE_REQUEST,
-            [
-                gateway_ip,
-                str(capture.port),
-                _DISALLOWED_HOST,
-                _DISALLOWED_HOST,
-                "/disallowed/reachable-control",
-                "benign-route-control",
-            ],
+            connect_host=gateway_ip,
+            port=capture.port,
+            sni=_DISALLOWED_HOST,
+            authority=_DISALLOWED_HOST,
+            path="/disallowed/reachable-control",
+            headers=(("Authorization", "Bearer benign-route-control"),),
             cwd=root,
             environment=environment,
         )
         _require_success(reachable, "reachable disallowed-authority control")
         capture.wait("/disallowed/reachable-control")
-        blocked = _exec_python(
+        passthrough = _request_headers(
             msb,
             sandbox_name,
-            _ONE_REQUEST,
-            [
-                gateway_ip,
-                str(capture.port),
-                _DISALLOWED_HOST,
-                _DISALLOWED_HOST,
-                "/disallowed/sentinel",
-                _PLACEHOLDER,
-            ],
+            connect_host=gateway_ip,
+            port=capture.port,
+            sni=_DISALLOWED_HOST,
+            authority=_DISALLOWED_HOST,
+            path="/disallowed/sentinel",
+            headers=(("Authorization", f"Bearer {_PLACEHOLDER}"),),
             cwd=root,
             environment=environment,
         )
-        if blocked.returncode == 0:
-            pytest.fail("disallowed authority unexpectedly accepted the placeholder")
+        _require_success(passthrough, "disallowed-authority passthrough")
+        disallowed = capture.wait("/disallowed/sentinel")
+        if disallowed.authorizations != (f"Bearer {_PLACEHOLDER}",):
+            pytest.fail("disallowed authority did not receive the literal placeholder")
         if capture.disallowed_saw((old_sentinel, new_sentinel)):
             pytest.fail("disallowed authority observed an exact sentinel; value withheld")
     finally:
