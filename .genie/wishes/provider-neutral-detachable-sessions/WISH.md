@@ -324,6 +324,17 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
+### Group 1 quality review — SHIP
+
+- **Verdict:** SHIP
+- **Reviewed commit:** `585cd38cbc227e59a00af71ed9aa14ae8faca1d9`
+- **Reviewer:** `/root/quality_pnds_group_1`
+- **Evidence:** Normalized name prefiltering avoids unrelated provider calls;
+  attachment uses a typed atomic claim/conflict; nested provider evidence types
+  fail closed; display sanitization has one implementation. Required, backend,
+  focused CLI, and contract/architecture suites passed 268, 294, 157, and 38
+  tests respectively, with 161 focused CLI tests deselected.
+
 ### Group 1 quality review — fix loop 1
 
 - **Verdict:** FIX-FIRST
