@@ -2773,9 +2773,19 @@ def _execute_lifecycle_exec(
             return outcome
         try:
             with _drained_workload_exclusion(hooks, name):
-                _synchronize_lifecycle_target(
+                current_isolated = _revalidate_post_workload_target(
                     inspected,
                     isolated,
+                    run=run,
+                    executable=executable,
+                    environment=environment,
+                    hooks=hooks,
+                )
+                if current_isolated is None:
+                    return outcome
+                _synchronize_lifecycle_target(
+                    inspected,
+                    current_isolated,
                     reason="post-exec",
                     run=run,
                     guest_sync_run=run,
@@ -2815,6 +2825,39 @@ def _drained_workload_exclusion(
         if workload is not None:
             hooks.release_lock(workload)
         hooks.release_lock(admission)
+
+
+def _revalidate_post_workload_target(
+    inspected: _InspectedSandbox,
+    isolated: object,
+    *,
+    run,
+    executable: str,
+    environment: Mapping[str, str],
+    hooks: MicrosandboxLifecycleHooks,
+) -> object | None:
+    """Revalidate a delayed post boundary after workload drain."""
+
+    current_isolated = hooks.load_isolated(inspected.name, inspected.labels)
+    if current_isolated is not None:
+        if not hooks.same_generation(isolated, current_isolated):
+            raise _failure(
+                "isolated Git generation changed before post-workload "
+                "synchronization"
+            )
+        return current_isolated
+
+    records, _names = _resolve_selector(
+        run,
+        (executable,),
+        environment,
+        inspected.name,
+    )
+    if any(record.get("name") == inspected.name for record in records):
+        raise _failure(
+            "isolated Git state disappeared before post-workload synchronization"
+        )
+    return None
 
 
 def _synchronize_lifecycle_target(
@@ -3882,9 +3925,19 @@ class MicrosandboxSession:
         if isolated is None or pending_removal:
             return None
         with _drained_workload_exclusion(hooks, self.plan.sandbox_name):
-            return _synchronize_lifecycle_target(
+            current_isolated = _revalidate_post_workload_target(
                 inspected,
                 isolated,
+                run=self._run,
+                executable=self.executable,
+                environment=self._environment,
+                hooks=hooks,
+            )
+            if current_isolated is None:
+                return None
+            return _synchronize_lifecycle_target(
+                inspected,
+                current_isolated,
                 reason="post-run",
                 run=self._run,
                 guest_sync_run=self._run,
