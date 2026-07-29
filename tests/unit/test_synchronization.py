@@ -1,5 +1,6 @@
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -10,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import libresbx.synchronization as synchronization
 from libresbx.errors import InfrastructureFailure
 from libresbx.models import ProjectionMode, SyncHook, SyncHookSource
 from libresbx.sync_client import copy_from, copy_to, popen, run
@@ -107,6 +109,34 @@ def test_no_hook_validates_suppression_source_without_starting_work(tmp_path):
     assert "guest-writable" in outcome.failure
 
 
+def test_unproven_hard_kill_driver_is_rejected_before_hook_start(tmp_path):
+    hook = _hook(tmp_path, "unproven")
+
+    def unexpected(*_args, **_kwargs):
+        raise AssertionError("unproven driver must not start hook work")
+
+    outcome = run_sync_hooks(
+        (hook,),
+        reason="explicit",
+        host_project=str(tmp_path),
+        guest_root="/workspace",
+        host_environment={},
+        writable_exposures=(),
+        materialize_guest_exec=unexpected,
+        dependencies=SyncHookDependencies(
+            bounded_run=unexpected,
+            make_tempdir=unexpected,
+            remove_tree=unexpected,
+        ),
+    )
+
+    assert not outcome.succeeded
+    assert outcome.hooks == ()
+    assert not outcome.host_may_have_changed
+    assert not outcome.cleanup_failed
+    assert "no proven hard-kill guest-termination contract" in outcome.failure
+
+
 def test_writable_exposure_selection_uses_only_read_write_host_sources():
     projections = (
         SimpleNamespace(source="/writable", mode=ProjectionMode.READ_WRITE),
@@ -143,6 +173,7 @@ def test_hooks_run_in_order_with_exact_argv_cwd_and_reserved_environment(tmp_pat
         },
         writable_exposures=(),
         materialize_guest_exec=_materialize,
+        hard_kill_guest_termination_proven=True,
         dependencies=_dependencies(tmp_path, bounded_run),
     )
 
@@ -189,6 +220,7 @@ def test_first_nonzero_hook_stops_later_hooks_and_is_partial(tmp_path):
         host_environment={},
         writable_exposures=(),
         materialize_guest_exec=_materialize,
+        hard_kill_guest_termination_proven=True,
         dependencies=_dependencies(tmp_path, bounded_run),
     )
 
@@ -220,6 +252,7 @@ def test_post_start_limits_and_cleanup_failures_are_partial(tmp_path, kind):
         host_environment={},
         writable_exposures=(),
         materialize_guest_exec=_materialize,
+        hard_kill_guest_termination_proven=True,
         dependencies=_dependencies(tmp_path, bounded_run),
         diagnostic_limit=8,
     )
@@ -246,6 +279,7 @@ def test_pre_start_failure_reports_host_unchanged(tmp_path):
         host_environment={},
         writable_exposures=(),
         materialize_guest_exec=lambda _path: pytest.fail("must not materialize"),
+        hard_kill_guest_termination_proven=True,
     )
 
     assert not outcome.succeeded
@@ -264,6 +298,7 @@ def test_private_wrapper_cleanup_failure_after_hook_is_partial(tmp_path):
         host_environment={},
         writable_exposures=(),
         materialize_guest_exec=_materialize,
+        hard_kill_guest_termination_proven=True,
         dependencies=SyncHookDependencies(
             bounded_run=lambda argv, **_kwargs: subprocess.CompletedProcess(
                 argv, 0, b"", b""
@@ -299,6 +334,7 @@ def test_rejects_config_hook_temp_and_wrapper_inside_writable_exposure(tmp_path)
         host_environment={},
         writable_exposures=(str(exposed),),
         materialize_guest_exec=lambda _path: pytest.fail("must not materialize"),
+        hard_kill_guest_termination_proven=True,
     )
     assert "guest-writable" in config_outcome.failure
 
@@ -311,6 +347,7 @@ def test_rejects_config_hook_temp_and_wrapper_inside_writable_exposure(tmp_path)
         host_environment={},
         writable_exposures=(str(exposed),),
         materialize_guest_exec=lambda _path: pytest.fail("must not materialize"),
+        hard_kill_guest_termination_proven=True,
         dependencies=SyncHookDependencies(
             bounded_run=lambda *_a, **_k: pytest.fail("must not run"),
             make_tempdir=lambda **_kwargs: str(exposed),
@@ -327,6 +364,7 @@ def test_rejects_config_hook_temp_and_wrapper_inside_writable_exposure(tmp_path)
         host_environment={},
         writable_exposures=(str(exposed),),
         materialize_guest_exec=lambda _path: _executable(exposed / "wrapper"),
+        hard_kill_guest_termination_proven=True,
         dependencies=_dependencies(
             tmp_path, lambda *_a, **_k: pytest.fail("must not run")
         ),
@@ -419,6 +457,7 @@ def test_default_supervisor_gracefully_terminates_and_reaps_group(
         host_environment=dict(os.environ),
         writable_exposures=(),
         materialize_guest_exec=_materialize,
+        hard_kill_guest_termination_proven=True,
         dependencies=SyncHookDependencies(
             make_tempdir=lambda **kwargs: tempfile.mkdtemp(dir=tmp_path, **kwargs)
         ),
@@ -435,6 +474,121 @@ def test_default_supervisor_gracefully_terminates_and_reaps_group(
     else:
         assert outcome.hooks == ()
         assert "timed out" in outcome.failure
+
+
+def test_default_supervisor_kills_with_unreaped_group_leader_anchor(
+    tmp_path, monkeypatch
+):
+    child_ready = tmp_path / "kill-child-ready"
+    child_pid = tmp_path / "kill-child-pid"
+    leader_pid = tmp_path / "kill-leader-pid"
+    child_source = (
+        "import os, pathlib, signal, time\n"
+        f"pathlib.Path({str(child_pid)!r}).write_text(str(os.getpid()))\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"pathlib.Path({str(child_ready)!r}).write_text('ready')\n"
+        "time.sleep(60)\n"
+    )
+    hook = _hook(
+        tmp_path,
+        "kill-escalation",
+        body=(
+            f"#!{sys.executable}\n"
+            "import os, pathlib, subprocess, sys, time\n"
+            f"pathlib.Path({str(leader_pid)!r}).write_text(str(os.getpid()))\n"
+            f"subprocess.Popen([sys.executable, '-c', {child_source!r}])\n"
+            f"ready = pathlib.Path({str(child_ready)!r})\n"
+            "while not ready.exists(): time.sleep(0.01)\n"
+            "time.sleep(60)\n"
+        ),
+    )
+    real_killpg = os.killpg
+    signals: list[tuple[int, int, bool]] = []
+
+    def anchored_killpg(process_group: int, signum: int) -> None:
+        signals.append(
+            (
+                process_group,
+                signum,
+                Path(f"/proc/{process_group}/stat").exists(),
+            )
+        )
+        real_killpg(process_group, signum)
+
+    monkeypatch.setattr(synchronization, "_PROCESS_CLEANUP_SECONDS", 0.1)
+    monkeypatch.setattr(synchronization.os, "killpg", anchored_killpg)
+    started = time.monotonic()
+
+    outcome = run_sync_hooks(
+        (hook,),
+        reason="explicit",
+        host_project=str(tmp_path),
+        guest_root="/workspace",
+        host_environment=dict(os.environ),
+        writable_exposures=(),
+        materialize_guest_exec=_materialize,
+        hard_kill_guest_termination_proven=True,
+        dependencies=SyncHookDependencies(
+            make_tempdir=lambda **kwargs: tempfile.mkdtemp(dir=tmp_path, **kwargs)
+        ),
+        timeout=0.1,
+    )
+
+    assert time.monotonic() - started < 2
+    assert not outcome.succeeded
+    assert not outcome.cleanup_failed
+    assert "timed out" in outcome.failure
+    observed_leader = int(leader_pid.read_text())
+    assert signals == [
+        (observed_leader, signal.SIGTERM, True),
+        (observed_leader, signal.SIGKILL, True),
+    ]
+    assert not Path(f"/proc/{observed_leader}").exists()
+    child_stat = Path(f"/proc/{int(child_pid.read_text())}/stat")
+    if child_stat.exists():
+        assert child_stat.read_text().rsplit(")", 1)[1].split()[0] == "Z"
+
+
+def test_default_supervisor_reports_uncertain_group_cleanup(
+    tmp_path, monkeypatch
+):
+    hook = _hook(
+        tmp_path,
+        "uncertain-group",
+        body=f"#!{sys.executable}\nimport time\ntime.sleep(60)\n",
+    )
+    real_scandir = os.scandir
+
+    def uncertain_proc(path):
+        if not isinstance(path, int) and os.fspath(path) == "/proc":
+            raise OSError("process group inventory unavailable")
+        return real_scandir(path)
+
+    monkeypatch.setattr(synchronization, "_PROCESS_CLEANUP_SECONDS", 0.05)
+    monkeypatch.setattr(synchronization.os, "scandir", uncertain_proc)
+
+    outcome = run_sync_hooks(
+        (hook,),
+        reason="explicit",
+        host_project=str(tmp_path),
+        guest_root="/workspace",
+        host_environment=dict(os.environ),
+        writable_exposures=(),
+        materialize_guest_exec=_materialize,
+        hard_kill_guest_termination_proven=True,
+        dependencies=SyncHookDependencies(
+            make_tempdir=lambda **kwargs: tempfile.mkdtemp(dir=tmp_path, **kwargs)
+        ),
+        timeout=0.05,
+    )
+
+    assert not outcome.succeeded
+    assert outcome.host_may_have_changed
+    assert outcome.cleanup_failed
+    assert outcome.hooks == ()
+    assert "process cleanup failed" in outcome.failure
+    assert "remained alive after terminate/kill" in outcome.failure
+    assert not tuple(tmp_path.glob("libresbx-sync-*"))
 
 
 def test_sync_client_run_popen_and_copy_use_only_environment_helper(tmp_path):
@@ -532,6 +686,7 @@ def test_materialization_infrastructure_failure_is_pre_start_outcome(tmp_path):
         host_environment={},
         writable_exposures=(),
         materialize_guest_exec=materialize,
+        hard_kill_guest_termination_proven=True,
         dependencies=_dependencies(
             tmp_path, lambda *_args, **_kwargs: pytest.fail("must not run")
         ),

@@ -109,6 +109,7 @@ def run_sync_hooks(
     host_environment: Mapping[str, str],
     writable_exposures: Sequence[str],
     materialize_guest_exec: Callable[[str], str],
+    hard_kill_guest_termination_proven: bool = False,
     hook_config_sources: Sequence[SyncHookSource] = (),
     dependencies: SyncHookDependencies | None = None,
     timeout: float = HOOK_TIMEOUT_SECONDS,
@@ -132,6 +133,13 @@ def run_sync_hooks(
 
     if not hooks:
         return SyncHooksOutcome()
+    if not hard_kill_guest_termination_proven:
+        return SyncHooksOutcome(
+            failure=(
+                "synchronization hook driver has no proven hard-kill "
+                "guest-termination contract"
+            )
+        )
     if reason not in _SYNC_REASONS:
         raise ValueError(f"unsupported synchronization reason: {reason!r}")
     if timeout <= 0:
@@ -207,6 +215,9 @@ def run_sync_hooks(
                         env=environment,
                         timeout=timeout,
                         output_limit=diagnostic_limit,
+                        hard_kill_guest_termination_proven=(
+                            hard_kill_guest_termination_proven
+                        ),
                     )
                 except OSError as error:
                     failure = (
@@ -368,6 +379,7 @@ def _run_hook_bounded(
     env: Mapping[str, str],
     timeout: float,
     output_limit: int,
+    hard_kill_guest_termination_proven: bool,
 ) -> subprocess.CompletedProcess[bytes]:
     """Capture bounded diagnostics and reap one owned hook process group."""
 
@@ -499,7 +511,7 @@ def _run_hook_bounded(
         signal_problem = signal_group(signal.SIGTERM)
     if not group_finished:
         group_finished = wait_for_group(_PROCESS_CLEANUP_SECONDS)
-    if not group_finished:
+    if not group_finished and hard_kill_guest_termination_proven:
         kill_problem = signal_group(signal.SIGKILL)
         signal_problem = signal_problem or kill_problem
         group_finished = wait_for_group(_PROCESS_CLEANUP_SECONDS)

@@ -1126,16 +1126,92 @@ def test_real_microsandbox_provider_contract(
             "workload-lock-released",
             "helper-returned",
         ]
+
+        helper = _start_stream(cancellation_command, environment=environment)
+        readiness, helper_initial_stderr = _readline_bounded(
+            helper,
+            timeout=COMMAND_TIMEOUT,
+            stdout_limit=CANCELLATION_STDOUT_LIMIT,
+            stderr_limit=CANCELLATION_STDERR_LIMIT,
+        )
+        match = re.fullmatch(rb"TARGET-PID=([1-9][0-9]*)\n", readiness)
+        assert match is not None, readiness
+        hard_kill_target_pid = match.group(1).decode("ascii")
+        workload_lock.acquire()
+        hard_kill_events = ["hard-kill-requested"]
+        helper.send_signal(signal.SIGKILL)
+        hard_kill_stdout, _hard_kill_stderr = _communicate_bounded(
+            helper,
+            timeout=COMMAND_TIMEOUT,
+            stdout_limit=CANCELLATION_STDOUT_LIMIT - len(readiness),
+            stderr_limit=CANCELLATION_STDERR_LIMIT,
+            initial_stderr=helper_initial_stderr,
+        )
+        hard_kill_events.append("hard-killed-helper-reaped")
+        assert helper.returncode == -signal.SIGKILL
+        assert hard_kill_stdout == b""
+        helper = None
+        assert workload_lock.locked()
+
+        hard_kill_observation = _run(
+            _stream_command(
+                msb,
+                sandbox_name,
+                (
+                    "sh",
+                    "-c",
+                    "if kill -0 \"$1\" 2>/dev/null; then exit 91; fi; "
+                    "printf 'TARGET-STOPPED=%s\\n' \"$1\"",
+                    "hard-kill-observer",
+                    hard_kill_target_pid,
+                ),
+            ),
+            environment=environment,
+            timeout=COMMAND_TIMEOUT,
+            stdout_limit=OBSERVER_STDOUT_LIMIT,
+            stderr_limit=OBSERVER_STDERR_LIMIT,
+        )
+        _require_success(
+            hard_kill_observation,
+            "fresh hard-kill guest termination observation",
+        )
+        assert hard_kill_observation.stdout == (
+            f"TARGET-STOPPED={hard_kill_target_pid}\n".encode("ascii")
+        )
+        assert hard_kill_observation.stderr == b""
+        hard_kill_events.append("hard-kill-guest-termination-observed")
+        supervisor_cleanup()
+        hard_kill_events.append("hard-kill-supervisor-cleanup-complete")
+        workload_lock.release()
+        hard_kill_events.append("hard-kill-workload-lock-released")
+        assert hard_kill_events == [
+            "hard-kill-requested",
+            "hard-killed-helper-reaped",
+            "hard-kill-guest-termination-observed",
+            "hard-kill-supervisor-cleanup-complete",
+            "hard-kill-workload-lock-released",
+        ]
+        record_property(
+            "microsandbox_hard_kill_evidence",
+            (
+                "SIGKILLed provider helper was reaped; fresh provider "
+                "observation proved its active guest PID stopped before "
+                "supervisor continuation and workload-lock release"
+            ),
+        )
+
         rendered_version = ".".join(str(part) for part in parsed_version)
         record_property(
             "microsandbox_minimum_evidence",
             (
-                "hook-specific minimum 0.6.6 proven; existing admitted "
-                "minimum 0.5.3 is insufficient"
+                "hook-specific minimum 0.6.6 proven for graceful and "
+                "hard-kill guest termination; existing admitted minimum "
+                "0.5.3 is insufficient"
                 if parsed_version == PROVEN_HOOK_SPECIFIC_MINIMUM
                 else (
                     f"runtime {rendered_version} admits proven hook-specific "
-                    "minimum 0.6.6; existing admitted minimum 0.5.3 is "
+                    "minimum 0.6.6 for graceful and hard-kill guest "
+                    "termination; existing admitted minimum 0.5.3 is "
                     "insufficient"
                 )
             ),

@@ -1229,6 +1229,9 @@ def _provider_lifecycle_hooks(
                 host_environment=runtime_environment,
                 writable_exposures=writable_exposures,
                 materialize_guest_exec=materialize_guest_exec,
+                # The materializer enforces the hard-kill-proven 0.6.6 floor
+                # before the bounded hook process can start.
+                hard_kill_guest_termination_proven=True,
                 hook_config_sources=document.sync_hook_sources,
             )
         except InfrastructureFailure as error:
