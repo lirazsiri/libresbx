@@ -18,10 +18,13 @@ sandbox driver's invocation mechanics.
 
 ## Chosen Direction
 
-LibreSBX keeps existing Git synchronization built in and unchanged. One fixed
-coordinator invokes that opaque Git step where applicable, then invokes ordered
-trusted host hooks. While each hook runs, the selected driver materializes a
-temporary executable wrapper and LibreSBX exports its path as
+LibreSBX removes the already-merged obsolete staged-file,
+`PreparedSyncSession`, and `GitByteTransport` path while keeping the pre-staged
+built-in Git synchronization opaque and unchanged. For v1, ordered trusted
+host hooks are eligible only for LibreSBX-managed isolated workspaces. The
+coordinator preserves each durability boundary's current inbound/outbound Git
+callback matrix, then invokes hooks. While each hook runs, the selected driver
+materializes a temporary executable wrapper and LibreSBX exports its path as
 `LIBRESBX_GUEST_EXEC`.
 
 For Microsandbox the generated wrapper is the safely quoted equivalent of:
@@ -29,11 +32,13 @@ For Microsandbox the generated wrapper is the safely quoted equivalent of:
 ```sh
 #!/bin/sh
 exec /absolute/path/to/msb \
-  exec --no-tty --quiet validated-sandbox-name -- "$@"
+  exec --stream --quiet validated-sandbox-name -- "$@"
 ```
 
 The wrapper's ordinary stdin/stdout/stderr and exit status are a transparent,
-full-duplex guest-command channel. A hook may invoke it any number of times:
+full-duplex guest-command channel for the behavior proven by enabled runtime
+tests. No broader arbitrary-signal forwarding claim is made. A hook may invoke
+it any number of times:
 
 ```sh
 "$LIBRESBX_GUEST_EXEC" guest-plan |
@@ -57,6 +62,19 @@ fresh host config, wrapper generation/cleanup, hook process supervision,
 overall bounds, and truthful ordered outcomes. The hook and host state are
 trusted; guest commands, files, and output remain untrusted.
 
+The helper is synchronous and cannot return until guest-command termination is
+established. Admission/workload/lifecycle locks remain held through helper and
+hook exit. Automatic hook timeout is allowed only after an enabled
+Microsandbox test proves helper cancellation terminates the guest command
+before return. Without that proof, Microsandbox hooks are unsupported; v1 does
+not add a quarantine, broker, protocol, persistent cleanup state, or background
+recovery.
+
+The wrapper lives in a new mode-0700 private directory. Before any hook starts,
+LibreSBX resolves the private directory, wrapper, hook config/executable, and
+every existing parent and rejects any direct, parent, or symlink-resolved
+intersection with an active guest-writable host exposure.
+
 ## Simplicity Case
 
 - One driver-generated executable wrapper is the only new guest-access
@@ -66,10 +84,22 @@ trusted; guest commands, files, and output remain untrusted.
 - The trusted hook does not require cryptographic capability revocation.
 - A future driver that cannot reconstruct exec in a child process must present
   a real use case before another binding is added.
+- Managed isolated workspaces are the complete v1 target set; live-mounted and
+  non-Git eligibility wait for a concrete lifecycle/root contract.
 
 ## Acceptance Anchors
 
-- Existing Git sync tests and implementation remain unchanged.
+- The obsolete staged-file, `PreparedSyncSession`, and `GitByteTransport`
+  implementation/tests are removed; pre-staged Git behavior remains unchanged.
+- Characterization tests preserve the current boundary-specific Git callback
+  matrix rather than adding the same Git callbacks everywhere.
+- The wrapper uses exact `msb exec --stream --quiet SANDBOX -- ARGV` structure.
+  Enabled-runtime tests prove exact argv, full-duplex stdio, exact exit status,
+  and cancellation-to-guest-termination behavior.
+- A driver helper is synchronous; locks remain held through helper/hook exit,
+  and automatic timeout is unavailable without proven cancellation.
+- Pre-hook exposure tests reject direct wrapper/private-directory placement,
+  an exposed parent, and symlink resolution into an exposure.
 - A shell hook performs at least three alternating guest/host stages and a
   truly interactive full-duplex exchange through ordinary helper stdio.
 - A Git-style host hook can theoretically use the wrapper as the command that
@@ -79,9 +109,9 @@ trusted; guest commands, files, and output remain untrusted.
 - Hook argv is fixed, host environment is inherited with reserved variables
   overwritten, and relevant host project, guest workspace, reason, temporary
   directory, and wrapper paths are exported.
-- Nonzero, signal, timeout, output overflow, wrapper cleanup uncertainty, or
-  restoration failure returns truthful failed/partial/skipped facts and never
-  claims convergence.
+- Nonzero or demonstrated signal-derived exit, proven-cancellable timeout,
+  output overflow, wrapper cleanup uncertainty, or restoration failure returns
+  truthful failed/partial/skipped facts and never claims convergence.
 - No configured hook means no wrapper, hook process, or hook-specific guest
   operation.
 
@@ -93,5 +123,8 @@ trusted; guest commands, files, and output remain untrusted.
   hook installation, registry, or package manager.
 - No external Git implementation and no refactor of the working built-in Git
   transport.
+- No hook eligibility for live-mounted, non-Git, or unmanaged workspaces in v1.
 - No LibreSBX-owned generic copy, merge, transaction, snapshot, or rollback
   protocol.
+- No timeout where guest-command cancellation is unproven, and no quarantine
+  or persistent recovery subsystem.
