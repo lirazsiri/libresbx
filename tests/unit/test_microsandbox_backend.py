@@ -2662,6 +2662,69 @@ def test_provider_exec_never_syncs_while_detached_inventory_blocks(state):
             "blocked provider exec published Git state"
         ),
     )
+    with pytest.raises(InfrastructureFailure):
+        execute_provider_command(
+            ("exec", "--no-tty", "box", "--", "true"),
+            executable="/usr/bin/msb",
+            inspect_target="box",
+            dependencies=MicrosandboxDependencies(run=run),
+            lifecycle_hooks=hooks,
+        )
+
+    assert events == ["inspect"]
+
+
+def test_provider_exec_reconciles_before_and_after_workload_in_one_recovery():
+    events = []
+    current_status = "Stopped"
+
+    def run(argv, **_kwargs):
+        nonlocal current_status
+        operation = argv[1]
+        if operation == "inspect":
+            events.append("inspect")
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {
+                        "status": current_status,
+                        "config": {"labels": {}},
+                        "active_config": (
+                            {"labels": {}}
+                            if current_status == "Running"
+                            else None
+                        ),
+                    }
+                ),
+                "",
+            )
+        if operation in {"start", "restart"}:
+            current_status = "Running"
+            events.append(operation)
+        elif operation == "stop":
+            current_status = "Stopped"
+            events.append("stop")
+        elif operation == "exec":
+            events.append("execute")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    hooks = _session_hooks(
+        acquire_workload=lambda _name: (
+            events.append("workload-admit") or "workload"
+        ),
+        acquire_removal_admission=lambda _name: (
+            events.append("admission") or "admission"
+        ),
+        try_acquire_workload_exclusive=lambda _name: (
+            events.append("zero") or "zero"
+        ),
+        release_lock=lambda lock: events.append(f"release:{lock}"),
+        session_inventory=lambda _name: (
+            events.append("inventory") or ReconciliationResult(())
+        ),
+    )
+
     outcome = execute_provider_command(
         ("exec", "--no-tty", "box", "--", "true"),
         executable="/usr/bin/msb",
@@ -2671,7 +2734,12 @@ def test_provider_exec_never_syncs_while_detached_inventory_blocks(state):
     )
 
     assert outcome.exit_code == 0
-    assert events.count("exec") == 1
+    assert events.count("start") == 1
+    assert events.count("stop") == 1
+    assert events.index("inventory") < events.index("workload-admit")
+    assert events.index("workload-admit") < events.index("execute")
+    assert events.index("execute") < len(events) - 1 - events[::-1].index("inventory")
+    assert current_status == "Stopped"
 
 
 @pytest.mark.parametrize("state", ("live", "uncertain"))
@@ -2890,6 +2958,139 @@ def test_session_inventory_recovers_before_guest_probe_and_restores(
     assert current_status == "Stopped"
 
 
+@pytest.mark.parametrize(
+    ("status", "recovery_verb"),
+    (("Stopped", "start"), ("Crashed", "restart")),
+)
+@pytest.mark.parametrize("evidence", ("context-only", "provider-record"))
+def test_session_autostop_consumes_one_command_recovery_restoration(
+    status, recovery_verb, evidence
+):
+    events = []
+    current_status = status
+    session_id = SessionId("s-autostop")
+    exit = SessionExit(CommandOutcome(exit_code=0))
+    pending = ReconciliationResult(
+        (
+            ReconciliationItem(
+                session_id, ReconciliationState.PENDING, exit=exit
+            ),
+        )
+    )
+    inventory_calls = 0
+    context = SessionHostContext(
+        sync_required=False,
+        autostop=True,
+        reconciled=evidence == "context-only",
+    )
+
+    def run(argv, **_kwargs):
+        nonlocal current_status
+        operation = argv[1]
+        events.append(operation)
+        if operation == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {
+                        "status": current_status,
+                        "config": {"labels": {}},
+                        "active_config": (
+                            {"labels": {}}
+                            if current_status == "Running"
+                            else None
+                        ),
+                    }
+                ),
+                "",
+            )
+        if operation in {"start", "restart"}:
+            current_status = "Running"
+        elif operation == "stop":
+            current_status = "Stopped"
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    def inventory(_name):
+        nonlocal inventory_calls
+        inventory_calls += 1
+        events.append("inventory")
+        if evidence == "provider-record" and inventory_calls == 1:
+            return pending
+        return ReconciliationResult(())
+
+    hooks = _session_hooks(
+        session_inventory=inventory,
+        list_session_contexts=lambda _name: (
+            ((session_id, context),)
+            if evidence == "context-only"
+            else ()
+        ),
+        load_session_context=lambda _name, _session: context,
+        mark_session_reconciled=lambda *_args: events.append("mark-sync"),
+        mark_session_autostopped=lambda *_args: events.append("mark-autostop"),
+        acknowledge_session=lambda *_args: events.append("ack"),
+        retire_session_context=lambda *_args: events.append("retire"),
+    )
+
+    result = microsandbox_backend._reconcile_detachable_sessions_with_recovery(
+        "box",
+        run=run,
+        executable="/usr/bin/msb",
+        environment={},
+        hooks=hooks,
+    )
+
+    assert result.more_pending is False
+    assert events.count("stop") == 1
+    assert events[:2] == ["inspect", recovery_verb]
+    assert current_status == "Stopped"
+
+
+def test_failed_session_autostop_does_not_retry_recovery_stop():
+    events = []
+    session_id = SessionId("s-autostop")
+    context = SessionHostContext(
+        sync_required=False,
+        autostop=True,
+        reconciled=True,
+    )
+
+    def run(argv, **_kwargs):
+        operation = argv[1]
+        events.append(operation)
+        if operation == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {"status": "Stopped", "config": {"labels": {}}}
+                ),
+                "",
+            )
+        return subprocess.CompletedProcess(
+            argv, 1 if operation == "stop" else 0, "", "injected stop failure"
+        )
+
+    hooks = _session_hooks(
+        session_inventory=lambda _name: (
+            events.append("inventory") or ReconciliationResult(())
+        ),
+        list_session_contexts=lambda _name: ((session_id, context),),
+    )
+
+    result = microsandbox_backend._reconcile_detachable_sessions_with_recovery(
+        "box",
+        run=run,
+        executable="/usr/bin/msb",
+        environment={},
+        hooks=hooks,
+    )
+
+    assert result.more_pending is True
+    assert events.count("stop") == 1
+
+
 @pytest.mark.parametrize("entrypoint", ("sessions", "attach"))
 def test_session_application_recovers_stopped_local_inventory_before_use(
     entrypoint, tmp_path
@@ -3087,6 +3288,79 @@ def test_forced_rm_quiesces_every_session_before_sync_and_provider_stop(
         ("sync-discard-stop-remove", "box"),
         ("release", "exclusive:box"),
         ("release", "admission:box"),
+    ]
+
+
+def test_forced_rm_models_ordinary_busy_separately_from_provider_uncertainty(
+    monkeypatch,
+):
+    events = []
+    zero_attempts = 0
+
+    monkeypatch.setattr(
+        microsandbox_backend,
+        "_execute_prepared_lifecycle_operation",
+        lambda *_args, **_kwargs: (
+            events.append("sync-discard-remove")
+            or CommandOutcome(exit_code=0)
+        ),
+    )
+
+    def run(argv, **_kwargs):
+        events.append(f"provider:{argv[1]}")
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": "box"}])
+        elif argv[1] == "inspect":
+            stdout = json.dumps(
+                {"status": "Running", "active_config": {"labels": {}}}
+            )
+        else:
+            stdout = ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    def try_zero(_name):
+        nonlocal zero_attempts
+        zero_attempts += 1
+        events.append(f"try-zero:{zero_attempts}")
+        return None
+
+    hooks = _session_hooks(
+        acquire_removal_admission=lambda _name: (
+            events.append("admission") or "admission"
+        ),
+        try_acquire_workload_exclusive=try_zero,
+        acquire_workload_exclusive=lambda _name: (
+            events.append("wait-zero") or "exclusive"
+        ),
+        release_lock=lambda lock: events.append(f"release:{lock}"),
+        session_inventory=lambda _name: (
+            events.append("inventory") or ReconciliationResult(())
+        ),
+    )
+
+    outcome = execute_provider_command(
+        ("rm", "--force"),
+        executable="/usr/bin/msb",
+        selector="box",
+        selector_force=True,
+        dependencies=MicrosandboxDependencies(run=run),
+        lifecycle_hooks=hooks,
+    )
+
+    assert outcome.exit_code == 0
+    assert events == [
+        "provider:list",
+        "admission",
+        "provider:inspect",
+        "inventory",
+        "try-zero:1",
+        "try-zero:2",
+        "provider:inspect",
+        "provider:stop",
+        "wait-zero",
+        "sync-discard-remove",
+        "release:exclusive",
+        "release:admission",
     ]
 
 

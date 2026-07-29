@@ -355,6 +355,7 @@ class ReconciliationResult:
 
     work_items: tuple[ReconciliationItem, ...]
     more_pending: bool = False
+    ordinary_busy: bool = False
 
     def __post_init__(self) -> None:
         work_items = tuple(self.work_items)
@@ -367,6 +368,10 @@ class ReconciliationResult:
             raise SessionContractError("reconciliation contains an invalid work item")
         if not isinstance(self.more_pending, bool):
             raise SessionContractError("reconciliation pending state must be boolean")
+        if not isinstance(self.ordinary_busy, bool):
+            raise SessionContractError(
+                "ordinary workload contention state must be boolean"
+            )
         object.__setattr__(self, "work_items", work_items)
 
 

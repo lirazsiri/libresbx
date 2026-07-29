@@ -3689,6 +3689,96 @@ def test_managed_run_keeps_running_by_default(tmp_path, monkeypatch, capsys):
     assert capsys.readouterr().err == "\n# Microsandbox ID: box\n"
 
 
+@pytest.mark.parametrize("autostop_failure", (False, True))
+def test_managed_existing_run_reconciles_pre_and_post_in_one_recovery(
+    tmp_path, monkeypatch, autostop_failure
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    policy = SimpleNamespace(isolated=False, masks=(), warning=None)
+    plan = SimpleNamespace(sandbox_name="box", identity="a" * 64, secrets=())
+    events = []
+    current_status = "Stopped"
+
+    class Provider:
+        def reconcile_sessions(self, _name):
+            events.append("inventory")
+            return ReconciliationResult(())
+
+    class Session:
+        notices = ()
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def execute(self):
+            events.extend(("workload-admit", "execute"))
+            return CommandOutcome(exit_code=0)
+
+        def close(self):
+            events.append("close")
+
+        def stop(self):
+            events.append("autostop")
+            if autostop_failure:
+                raise InfrastructureFailure("injected autostop failure")
+
+    def run(argv, **_kwargs):
+        nonlocal current_status
+        operation = argv[1]
+        if operation == "inspect":
+            events.append("inspect")
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {
+                        "status": current_status,
+                        "config": {"labels": {}},
+                        "active_config": (
+                            {"labels": {}}
+                            if current_status == "Running"
+                            else None
+                        ),
+                    }
+                ),
+                "",
+            )
+        if operation in {"start", "restart"}:
+            current_status = "Running"
+            events.append(operation)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if operation == "stop":
+            events.append("recovery-stop")
+            current_status = "Stopped"
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        raise AssertionError(argv)
+
+    monkeypatch.setattr("libresbx.cli.plan_workspace", lambda *a, **k: policy)
+    monkeypatch.setattr("libresbx.cli.MicrosandboxPlan.build", lambda *a, **k: plan)
+    monkeypatch.setattr(
+        "libresbx.cli.select_microsandbox_plan",
+        lambda value, **kwargs: (value, True),
+    )
+    monkeypatch.setattr("libresbx.cli.MicrosandboxSession", Session)
+    monkeypatch.chdir(tmp_path)
+
+    outcome = main(
+        ["--autostop", "true"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+        session_application=SessionApplication(lambda: (), Provider()),
+    )
+
+    assert outcome == (1 if autostop_failure else 0)
+    assert events.count("start") == 1
+    assert events.count("autostop") == 1
+    assert events.count("recovery-stop") == 0
+    assert events.index("inventory") < events.index("workload-admit")
+    assert events.index("execute") < len(events) - 1 - events[::-1].index("inventory")
+
+
 @pytest.mark.parametrize("state", ("live", "uncertain"))
 def test_managed_run_blocks_sync_and_autostop_on_detached_inventory(
     tmp_path, monkeypatch, state

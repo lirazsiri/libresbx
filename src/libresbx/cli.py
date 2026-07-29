@@ -9,7 +9,7 @@ import signal
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
@@ -92,6 +92,7 @@ from .microsandbox_backend import (
     fresh_microsandbox_plan,
     format_dry_run as format_microsandbox_dry_run,
     _reconcile_detachable_sessions_with_recovery,
+    _session_reconciliation_blocks_effects,
     _session_inventory_runtime,
     reconcile_detachable_sessions,
     resolve_host_git_identity,
@@ -690,8 +691,9 @@ def _run_microsandbox(
             notices=tuple(preview_notices),
         )
 
+    existing = False
     if not options.new:
-        plan, _ = select_microsandbox_plan(
+        plan, existing = select_microsandbox_plan(
             plan,
             selector=options.name,
             force_workspace_mode=options.force,
@@ -747,6 +749,11 @@ def _run_microsandbox(
         lifecycle_hooks=lifecycle_hooks,
     )
     session_closed = False
+    command_stack = ExitStack()
+    command_stack.__enter__()
+    command_admission: object | None = None
+    command_recovery = False
+    command_recovery_name: str | None = None
     if workspace_policy.warning:
         print(f"# {workspace_policy.warning}", file=sys.stderr, flush=True)
     if options.disable_credential_isolation:
@@ -822,6 +829,41 @@ def _run_microsandbox(
                 "exit.",
                 stream=OutputStream.STDERR,
             )
+        recovery = None
+        if existing and lifecycle_hooks.session_inventory is not None:
+            command_recovery_name = plan.sandbox_name
+            command_admission = lifecycle_hooks.acquire_removal_admission(
+                command_recovery_name
+            )
+            recovery = command_stack.enter_context(
+                _session_inventory_runtime(
+                    command_recovery_name,
+                    run=(dependencies or MicrosandboxDependencies()).run,
+                    executable=executable,
+                    environment=runtime_environment,
+                    hooks=lifecycle_hooks,
+                    admission_held=True,
+                )
+            )
+            command_recovery = True
+            initial_sessions = reconcile_detachable_sessions(
+                command_recovery_name,
+                run=(dependencies or MicrosandboxDependencies()).run,
+                executable=executable,
+                environment=runtime_environment,
+                hooks=lifecycle_hooks,
+                admission_held=True,
+                recovery=recovery,
+            )
+            if _session_reconciliation_blocks_effects(initial_sessions):
+                raise InfrastructureFailure(
+                    "Managed execution is blocked by an active or uncertain "
+                    "sandbox workload.",
+                    stream=OutputStream.STDERR,
+                )
+            lifecycle_hooks.release_lock(command_admission)
+            command_admission = None
+
         outcome = session.execute()
         plan = getattr(session, "plan", plan)
         if getattr(session, "removal_is_pending", lambda: False)():
@@ -833,6 +875,11 @@ def _run_microsandbox(
             )
         session.close()
         session_closed = True
+        if command_recovery:
+            assert command_recovery_name is not None
+            command_admission = lifecycle_hooks.acquire_removal_admission(
+                command_recovery_name
+            )
         sync_failure: InfrastructureFailure | None = None
 
         def finalize_managed_run() -> None:
@@ -880,15 +927,30 @@ def _run_microsandbox(
                         "\n".join(context), stream=OutputStream.STDERR
                     ) from error
 
-        effect = _CoordinatedEffect(finalize_managed_run)
-        _reconcile_detachable_sessions_with_recovery(
-            plan.sandbox_name,
-            run=(dependencies or MicrosandboxDependencies()).run,
-            executable=executable,
-            environment=runtime_environment,
-            hooks=lifecycle_hooks,
-            coordinated_effect=effect,
+        effect = _CoordinatedEffect(
+            finalize_managed_run,
+            consumes_runtime=_microsandbox_autostop(options, document),
         )
+        if recovery is None:
+            _reconcile_detachable_sessions_with_recovery(
+                plan.sandbox_name,
+                run=(dependencies or MicrosandboxDependencies()).run,
+                executable=executable,
+                environment=runtime_environment,
+                hooks=lifecycle_hooks,
+                coordinated_effect=effect,
+            )
+        else:
+            reconcile_detachable_sessions(
+                plan.sandbox_name,
+                run=(dependencies or MicrosandboxDependencies()).run,
+                executable=executable,
+                environment=runtime_environment,
+                hooks=lifecycle_hooks,
+                coordinated_effect=effect,
+                admission_held=True,
+                recovery=recovery,
+            )
         if not effect.executed or not _microsandbox_autostop(options, document):
             print(
                 f"\n# Microsandbox ID: {plan.sandbox_name}",
@@ -909,8 +971,20 @@ def _run_microsandbox(
         )
         return _emit_components(outcome=outcome, notices=notices)
     finally:
-        if not session_closed:
-            session.close()
+        try:
+            if not session_closed:
+                session.close()
+        finally:
+            if command_recovery and command_admission is None:
+                assert command_recovery_name is not None
+                command_admission = lifecycle_hooks.acquire_removal_admission(
+                    command_recovery_name
+                )
+            try:
+                command_stack.__exit__(*sys.exc_info())
+            finally:
+                if command_admission is not None:
+                    lifecycle_hooks.release_lock(command_admission)
 
 
 def _isolated_workspace_hooks(

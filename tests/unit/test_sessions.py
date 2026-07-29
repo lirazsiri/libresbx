@@ -268,10 +268,13 @@ def test_reconciliation_accepts_exact_work_bound_and_preserves_pending_state():
         for index in range(MAX_RECONCILIATION_WORK_ITEMS)
     )
 
-    result = ReconciliationResult(items, more_pending=True)
+    result = ReconciliationResult(
+        items, more_pending=True, ordinary_busy=True
+    )
 
     assert len(result.work_items) == 256
     assert result.more_pending is True
+    assert result.ordinary_busy is True
 
 
 def test_reconciliation_rejects_one_work_item_over_the_bound():
