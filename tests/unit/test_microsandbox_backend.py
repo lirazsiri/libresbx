@@ -31,6 +31,8 @@ from libresbx.environment_templates import (
 )
 from libresbx.errors import InfrastructureFailure
 from libresbx.git_return import (
+    acquire_removal_admission,
+    acquire_workload_lease,
     create_generation,
     DirectSyncResult,
     DirtyState,
@@ -42,6 +44,8 @@ from libresbx.git_return import (
     SessionHostContext,
     WorkspaceMode,
     plan_workspace,
+    removal_is_pending,
+    try_acquire_workload_exclusive,
 )
 from libresbx.host_agents import (
     HostAgentPayload,
@@ -58,8 +62,10 @@ from libresbx.microsandbox_backend import (
     MicrosandboxPlan,
     MicrosandboxSession,
     MicrosandboxSyncOutcome,
+    SyncBlockedReason,
     SyncDirectionState,
     SyncRuntimeState,
+    coordinate_managed_workload,
     MicrosandboxWorkspaceHooks,
     default_image,
     discover_microsandbox,
@@ -2363,9 +2369,9 @@ def test_final_detachable_session_syncs_once_then_rechecks_and_autostops(
         ("sync", "box"),
         ("reconciled", "box", "s-one"),
         ("inventory", "box"),
+        ("acknowledged", "box", "s-one"),
         ("provider", "stop"),
         ("autostopped", "box", "s-one"),
-        ("acknowledged", "box", "s-one"),
         ("release", "exclusive"),
         ("release", "admission"),
     ]
@@ -2488,13 +2494,7 @@ def test_acknowledgement_failure_never_autostops_or_loses_durable_mark():
 
     assert result.more_pending is True
     assert result.work_items[0].state is ReconciliationState.RECONCILED
-    assert events == [
-        "durable-mark",
-        "stop",
-        "autostop",
-        "ack",
-        "pending",
-    ]
+    assert events == ["durable-mark", "ack", "pending"]
 
 
 @pytest.mark.parametrize(
@@ -2506,7 +2506,7 @@ def test_acknowledgement_failure_never_autostops_or_loses_durable_mark():
                 autostop=False,
                 reconciled=True,
             ),
-            ["inventory", "inventory", "ack", "retire"],
+            ["inventory", "inventory", "retire"],
         ),
         (
             SessionHostContext(
@@ -2515,7 +2515,7 @@ def test_acknowledgement_failure_never_autostops_or_loses_durable_mark():
                 reconciled=True,
                 autostop_completed=True,
             ),
-            ["inventory", "inventory", "ack", "retire"],
+            ["inventory", "inventory", "retire"],
         ),
     ],
 )
@@ -2620,7 +2620,7 @@ def test_reconciled_unattended_exit_is_not_synchronized_or_replayed_again():
 
 
 @pytest.mark.parametrize("state", ("live", "uncertain"))
-def test_provider_exec_never_syncs_while_detached_inventory_blocks(state):
+def test_provider_exec_shares_live_session_but_blocks_uncertain_inventory(state):
     events = []
     session_id = SessionId("s-blocking")
     result = (
@@ -2662,16 +2662,26 @@ def test_provider_exec_never_syncs_while_detached_inventory_blocks(state):
             "blocked provider exec published Git state"
         ),
     )
-    with pytest.raises(InfrastructureFailure):
-        execute_provider_command(
+    if state == "uncertain":
+        with pytest.raises(InfrastructureFailure, match="uncertain"):
+            execute_provider_command(
+                ("exec", "--no-tty", "box", "--", "true"),
+                executable="/usr/bin/msb",
+                inspect_target="box",
+                dependencies=MicrosandboxDependencies(run=run),
+                lifecycle_hooks=hooks,
+            )
+        assert events == ["inspect"]
+    else:
+        outcome = execute_provider_command(
             ("exec", "--no-tty", "box", "--", "true"),
             executable="/usr/bin/msb",
             inspect_target="box",
             dependencies=MicrosandboxDependencies(run=run),
             lifecycle_hooks=hooks,
         )
-
-    assert events == ["inspect"]
+        assert outcome.exit_code == 0
+        assert events == ["inspect", "inspect", "exec"]
 
 
 def test_provider_exec_reconciles_before_and_after_workload_in_one_recovery():
@@ -2876,6 +2886,128 @@ def test_provider_exec_rearms_recovery_after_pre_session_autostop(
     assert current_status == expected_status
 
 
+@pytest.mark.parametrize(
+    ("status", "recovery_verb"),
+    (("Stopped", "start"), ("Crashed", "restart")),
+)
+@pytest.mark.parametrize(
+    "interruption",
+    (KeyboardInterrupt, SystemExit, GeneratorExit),
+)
+@pytest.mark.parametrize("phase", ("inventory", "synchronization"))
+def test_temporary_runtime_restores_on_base_exception(
+    status, recovery_verb, interruption, phase
+):
+    operations = []
+    isolated = object()
+
+    def run(argv, **_kwargs):
+        operation = argv[1]
+        operations.append(operation)
+        if operation == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {
+                        "status": status,
+                        "config": {"labels": {}},
+                        "active_config": None,
+                    }
+                ),
+                "",
+            )
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    hooks = _session_hooks(
+        load_isolated=lambda *_args: isolated,
+        same_generation=lambda left, right: left is right,
+    )
+    inspected = microsandbox_backend._InspectedSandbox(
+        "box", status, {}
+    )
+
+    with pytest.raises(interruption):
+        if phase == "inventory":
+            with microsandbox_backend._session_inventory_runtime(
+                "box",
+                run=run,
+                executable="/usr/bin/msb",
+                environment={},
+                hooks=hooks,
+            ):
+                raise interruption()
+        else:
+            with microsandbox_backend._coordinated_locked_runtime(
+                inspected,
+                isolated,
+                run=run,
+                executable="/usr/bin/msb",
+                environment={},
+                hooks=hooks,
+            ):
+                raise interruption()
+
+    assert operations.count(recovery_verb) == 1
+    assert operations.count("stop") == 1
+
+
+@pytest.mark.parametrize("phase", ("inventory", "synchronization"))
+def test_restoration_cleanup_failure_preserves_interruption(phase):
+    isolated = object()
+
+    def run(argv, **_kwargs):
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {
+                        "status": "Stopped",
+                        "config": {"labels": {}},
+                        "active_config": None,
+                    }
+                ),
+                "",
+            )
+        if argv[1] == "stop":
+            return subprocess.CompletedProcess(
+                argv, 1, "", "injected restoration failure"
+            )
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    hooks = _session_hooks(
+        load_isolated=lambda *_args: isolated,
+        same_generation=lambda left, right: left is right,
+    )
+    inspected = microsandbox_backend._InspectedSandbox(
+        "box", "Stopped", {}
+    )
+
+    with pytest.raises(KeyboardInterrupt) as raised:
+        if phase == "inventory":
+            with microsandbox_backend._session_inventory_runtime(
+                "box",
+                run=run,
+                executable="/usr/bin/msb",
+                environment={},
+                hooks=hooks,
+            ):
+                raise KeyboardInterrupt()
+        else:
+            with microsandbox_backend._coordinated_locked_runtime(
+                inspected,
+                isolated,
+                run=run,
+                executable="/usr/bin/msb",
+                environment={},
+                hooks=hooks,
+            ):
+                raise KeyboardInterrupt()
+
+    assert isinstance(raised.value.__cause__, InfrastructureFailure)
+
+
 @pytest.mark.parametrize("state", ("live", "uncertain"))
 def test_explicit_sync_skips_both_directions_when_inventory_blocks(state):
     session_id = SessionId("s-blocking")
@@ -2939,6 +3071,11 @@ def test_explicit_sync_skips_both_directions_when_inventory_blocks(state):
 
     assert outcome.outbound is SyncDirectionState.SKIPPED
     assert outcome.inbound is SyncDirectionState.SKIPPED
+    assert outcome.blocked_reason is (
+        SyncBlockedReason.LIVE_SESSION
+        if state == "live"
+        else SyncBlockedReason.UNCERTAIN_SESSION
+    )
 
 
 def test_provider_exec_without_detachable_capability_keeps_existing_sync():
@@ -4666,6 +4803,151 @@ def test_explicit_sync_can_run_while_exec_workload_is_active():
 
     assert errors == []
     assert not workload.is_alive()
+
+
+def test_shared_coordinator_admits_ordinary_workloads_beside_live_session(
+    tmp_path,
+):
+    layout = StateLayout(str(tmp_path / "state"))
+    detachable_live = True
+    detachable = acquire_workload_lease(layout, "box")
+    entered = [threading.Event(), threading.Event()]
+    release = threading.Event()
+    effects = []
+    errors = []
+    session_id = SessionId("s-live")
+
+    def run(argv, **_kwargs):
+        assert argv[1] == "inspect"
+        return subprocess.CompletedProcess(
+            argv,
+            0,
+            json.dumps(
+                {"status": "Running", "active_config": {"labels": {}}}
+            ),
+            "",
+        )
+
+    hooks = _session_hooks(
+        acquire_workload=lambda name: acquire_workload_lease(layout, name),
+        acquire_removal_admission=lambda name: acquire_removal_admission(
+            layout, name
+        ),
+        try_acquire_workload_exclusive=lambda name: (
+            try_acquire_workload_exclusive(layout, name)
+        ),
+        release_lock=lambda lock: lock.release(),
+        removal_is_pending=lambda name: removal_is_pending(layout, name),
+        session_inventory=lambda _name: (
+            ReconciliationResult(
+                (
+                    ReconciliationItem(
+                        session_id, ReconciliationState.LIVE
+                    ),
+                )
+            )
+            if detachable_live
+            else ReconciliationResult(())
+        ),
+    )
+
+    def invoke(index):
+        try:
+            def workload(_recovery):
+                lease = hooks.acquire_workload("box")
+                try:
+                    entered[index].set()
+                    assert release.wait(timeout=5)
+                    return index
+                finally:
+                    hooks.release_lock(lease)
+
+            coordinate_managed_workload(
+                "box",
+                run=run,
+                executable="/usr/bin/msb",
+                environment={},
+                hooks=hooks,
+                workload=workload,
+                coordinated_effect=microsandbox_backend._CoordinatedEffect(
+                    lambda: effects.append("ordinary-finalize")
+                ),
+            )
+        except BaseException as error:
+            errors.append(error)
+
+    threads = [
+        threading.Thread(target=invoke, args=(index,)) for index in range(2)
+    ]
+    for thread in threads:
+        thread.start()
+    assert all(event.wait(timeout=5) for event in entered)
+    assert try_acquire_workload_exclusive(layout, "box") is None
+
+    release.set()
+    for thread in threads:
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+    assert errors == []
+    assert effects == []
+
+    detachable.release()
+    detachable_live = False
+    microsandbox_backend._reconcile_detachable_sessions_with_recovery(
+        "box",
+        run=run,
+        executable="/usr/bin/msb",
+        environment={},
+        hooks=hooks,
+        coordinated_effect=microsandbox_backend._CoordinatedEffect(
+            lambda: effects.extend(("sync", "autostop"))
+        ),
+    )
+
+    assert effects == ["sync", "autostop"]
+
+
+def test_shared_coordinator_preserves_ordinary_no_session_behavior(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    events = []
+    hooks = replace(
+        _session_hooks(),
+        acquire_workload=lambda name: acquire_workload_lease(layout, name),
+        acquire_removal_admission=lambda name: acquire_removal_admission(
+            layout, name
+        ),
+        try_acquire_workload_exclusive=lambda name: (
+            try_acquire_workload_exclusive(layout, name)
+        ),
+        release_lock=lambda lock: lock.release(),
+        session_inventory=None,
+    )
+
+    def workload(_recovery):
+        lease = hooks.acquire_workload("box")
+        try:
+            events.append("workload")
+            return CommandOutcome(exit_code=0)
+        finally:
+            hooks.release_lock(lease)
+
+    value, result = coordinate_managed_workload(
+        "box",
+        run=lambda *_args, **_kwargs: pytest.fail(
+            "ordinary running workload should not inspect provider sessions"
+        ),
+        executable="/usr/bin/msb",
+        environment={},
+        hooks=hooks,
+        workload=workload,
+        coordinated_effect=microsandbox_backend._CoordinatedEffect(
+            lambda: events.append("finalize")
+        ),
+    )
+
+    assert value == CommandOutcome(exit_code=0)
+    assert result == ReconciliationResult(())
+    assert events == ["workload", "finalize"]
 
 
 @pytest.mark.parametrize("command", ["stop", "rm"])

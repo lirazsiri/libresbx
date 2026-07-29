@@ -9,7 +9,7 @@ import signal
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
@@ -85,14 +85,15 @@ from .microsandbox_backend import (
     MicrosandboxSyncOutcome,
     MicrosandboxWorkspaceHooks,
     _CoordinatedEffect,
+    SyncBlockedReason,
     SyncDirectionState,
     SyncRuntimeState,
+    coordinate_managed_workload,
     discover_microsandbox,
     execute_provider_command,
     fresh_microsandbox_plan,
     format_dry_run as format_microsandbox_dry_run,
     _reconcile_detachable_sessions_with_recovery,
-    _session_reconciliation_blocks_effects,
     _session_inventory_runtime,
     reconcile_detachable_sessions,
     resolve_host_git_identity,
@@ -749,11 +750,6 @@ def _run_microsandbox(
         lifecycle_hooks=lifecycle_hooks,
     )
     session_closed = False
-    command_stack = ExitStack()
-    command_stack.__enter__()
-    command_admission: object | None = None
-    command_recovery = False
-    command_recovery_name: str | None = None
     if workspace_policy.warning:
         print(f"# {workspace_policy.warning}", file=sys.stderr, flush=True)
     if options.disable_credential_isolation:
@@ -829,67 +825,33 @@ def _run_microsandbox(
                 "exit.",
                 stream=OutputStream.STDERR,
             )
-        recovery = None
-        if existing and lifecycle_hooks.session_inventory is not None:
-            command_recovery_name = plan.sandbox_name
-            command_admission = lifecycle_hooks.acquire_removal_admission(
-                command_recovery_name
-            )
-            recovery = command_stack.enter_context(
-                _session_inventory_runtime(
-                    command_recovery_name,
-                    run=(dependencies or MicrosandboxDependencies()).run,
-                    executable=executable,
-                    environment=runtime_environment,
-                    hooks=lifecycle_hooks,
-                    admission_held=True,
-                )
-            )
-            command_recovery = True
-            initial_sessions = reconcile_detachable_sessions(
-                command_recovery_name,
-                run=(dependencies or MicrosandboxDependencies()).run,
-                executable=executable,
-                environment=runtime_environment,
-                hooks=lifecycle_hooks,
-                admission_held=True,
-                recovery=recovery,
-            )
-            if _session_reconciliation_blocks_effects(initial_sessions):
-                raise InfrastructureFailure(
-                    "Managed execution is blocked by an active or uncertain "
-                    "sandbox workload.",
-                    stream=OutputStream.STDERR,
-                )
-            lifecycle_hooks.release_lock(command_admission)
-            command_admission = None
-
-        if recovery is not None and recovery.restoration_consumed:
-            # Pre-reconciliation autostop consumed the initial restoration.
-            # Prepare separately so a successful workload restart re-arms it
-            # before execution can fail.
-            session.prepare()
-            recovery.rearm_restoration()
-        outcome = session.execute()
-        plan = getattr(session, "plan", plan)
-        if getattr(session, "removal_is_pending", lambda: False)():
-            print(
-                f"Sandbox '{plan.sandbox_name}' workload ended while removal was "
-                "pending; LibreSBX will not remove it without a successful final "
-                "Git synchronization.",
-                file=sys.stderr,
-            )
-        session.close()
-        session_closed = True
-        if command_recovery:
-            assert command_recovery_name is not None
-            command_admission = lifecycle_hooks.acquire_removal_admission(
-                command_recovery_name
-            )
+        outcome: CommandOutcome | None = None
         sync_failure: InfrastructureFailure | None = None
+
+        def execute_managed_run(recovery) -> CommandOutcome:
+            nonlocal outcome, plan, session_closed
+            if recovery is not None and recovery.restoration_consumed:
+                # A pre-workload autostop consumed the temporary start. Preparing
+                # again makes the ordinary workload's restart the restoration
+                # origin for the shared coordinator.
+                session.prepare()
+                recovery.rearm_restoration()
+            outcome = session.execute()
+            plan = getattr(session, "plan", plan)
+            if getattr(session, "removal_is_pending", lambda: False)():
+                print(
+                    f"Sandbox '{plan.sandbox_name}' workload ended while removal "
+                    "was pending; LibreSBX will not remove it without a successful "
+                    "final Git synchronization.",
+                    file=sys.stderr,
+                )
+            session.close()
+            session_closed = True
+            return outcome
 
         def finalize_managed_run() -> None:
             nonlocal sync_failure
+            assert outcome is not None
             if active_state:
                 isolated = _IsolatedLifecycle(
                     active_state[0],
@@ -937,7 +899,24 @@ def _run_microsandbox(
             finalize_managed_run,
             consumes_runtime=_microsandbox_autostop(options, document),
         )
-        if recovery is None:
+        if existing:
+            coordinated_outcome, _sessions = coordinate_managed_workload(
+                plan.sandbox_name,
+                run=(dependencies or MicrosandboxDependencies()).run,
+                executable=executable,
+                environment=runtime_environment,
+                hooks=lifecycle_hooks,
+                workload=execute_managed_run,
+                coordinated_effect=effect,
+            )
+            if not isinstance(coordinated_outcome, CommandOutcome):
+                raise InfrastructureFailure(
+                    "Managed execution returned invalid coordinated state.",
+                    stream=OutputStream.STDERR,
+                )
+            outcome = coordinated_outcome
+        else:
+            outcome = execute_managed_run(None)
             _reconcile_detachable_sessions_with_recovery(
                 plan.sandbox_name,
                 run=(dependencies or MicrosandboxDependencies()).run,
@@ -945,17 +924,6 @@ def _run_microsandbox(
                 environment=runtime_environment,
                 hooks=lifecycle_hooks,
                 coordinated_effect=effect,
-            )
-        else:
-            reconcile_detachable_sessions(
-                plan.sandbox_name,
-                run=(dependencies or MicrosandboxDependencies()).run,
-                executable=executable,
-                environment=runtime_environment,
-                hooks=lifecycle_hooks,
-                coordinated_effect=effect,
-                admission_held=True,
-                recovery=recovery,
             )
         if not effect.executed or not _microsandbox_autostop(options, document):
             print(
@@ -977,20 +945,8 @@ def _run_microsandbox(
         )
         return _emit_components(outcome=outcome, notices=notices)
     finally:
-        try:
-            if not session_closed:
-                session.close()
-        finally:
-            if command_recovery and command_admission is None:
-                assert command_recovery_name is not None
-                command_admission = lifecycle_hooks.acquire_removal_admission(
-                    command_recovery_name
-                )
-            try:
-                command_stack.__exit__(*sys.exc_info())
-            finally:
-                if command_admission is not None:
-                    lifecycle_hooks.release_lock(command_admission)
+        if not session_closed:
+            session.close()
 
 
 def _isolated_workspace_hooks(
@@ -1249,7 +1205,26 @@ def _report_explicit_sync(
     host_destination = f"{prefix}/*"
     lines = [f"Git synchronization for {sandbox_name}:"]
 
-    if outcome.outbound is SyncDirectionState.COMPLETED:
+    if outcome.blocked_reason is not None:
+        guidance = {
+            SyncBlockedReason.LIVE_SESSION: (
+                "a detachable workload is still live; retry after it exits"
+            ),
+            SyncBlockedReason.UNCERTAIN_SESSION: (
+                f"provider session state is uncertain; run 'sbx sessions "
+                f"{sandbox_name}' to inspect it, then retry"
+            ),
+            SyncBlockedReason.PENDING_RECONCILIATION: (
+                f"ended detachable work is pending reconciliation; run "
+                f"'sbx sessions {sandbox_name}', then retry"
+            ),
+            SyncBlockedReason.ACTIVE_WORKLOAD: (
+                "an ordinary workload is active; retry after it exits"
+            ),
+        }[outcome.blocked_reason]
+        lines.append(f"Synchronization was deferred because {guidance}.")
+        lines.append("No Git synchronization direction was attempted.")
+    elif outcome.outbound is SyncDirectionState.COMPLETED:
         lines.append(
             f"Guest branches published to sandbox-owned host {host_destination}."
         )
@@ -1289,7 +1264,9 @@ def _report_explicit_sync(
             "safe and converges the owned namespaces."
         )
 
-    if outcome.inbound is SyncDirectionState.COMPLETED:
+    if outcome.blocked_reason is not None:
+        pass
+    elif outcome.inbound is SyncDirectionState.COMPLETED:
         lines.append("Host branches imported into guest host/*.")
     elif outcome.inbound is SyncDirectionState.SKIPPED:
         lines.append(

@@ -56,6 +56,9 @@ _PROC_LOCKS_BYTES = 4 * 1024 * 1024
 _INVENTORY_GUEST_OUTPUT_BYTES = 1024 * 1024
 _INVENTORY_GUEST_STDERR_BYTES = 64 * 1024
 _INVENTORY_GUEST_TIMEOUT_SECONDS = 5
+_SESSION_CONTEXT_RECORDS = 256
+_SESSION_CONTEXT_RECORD_BYTES = 16 * 1024
+_SESSION_CONTEXT_CATALOG_BYTES = 1024 * 1024
 
 
 class GitWorkspaceError(ValueError):
@@ -442,43 +445,68 @@ def list_session_host_contexts(
         raise GitWorkspaceError("Microsandbox name is unsafe for host state")
     directory = os.path.join(layout.session_contexts, sandbox_name)
     try:
-        entries = tuple(os.scandir(directory))
+        entries = os.scandir(directory)
     except (FileNotFoundError, NotADirectoryError):
         return ()
-    if len(entries) > 256:
-        raise GitWorkspaceError("session host context catalog exceeds 256 records")
     contexts: list[tuple[str, SessionHostContext]] = []
-    for entry in entries:
-        if (
-            not entry.name.endswith(".json")
-            or not entry.is_file(follow_symlinks=False)
-        ):
-            raise GitWorkspaceError("session host context directory is malformed")
-        try:
-            with open(entry.path, "rb") as stream:
-                payload = stream.read(16 * 1024 + 1)
-        except OSError as error:
-            raise GitWorkspaceError(
-                "session host context could not be read"
-            ) from error
-        if len(payload) > 16 * 1024:
-            raise GitWorkspaceError("session host context exceeds the supported bound")
-        try:
-            document = json.loads(payload)
-        except (UnicodeError, json.JSONDecodeError) as error:
-            raise GitWorkspaceError("session host context is malformed") from error
-        session_id = document.get("session_id") if isinstance(document, dict) else None
-        if not isinstance(session_id, str):
-            raise GitWorkspaceError("session host context has an invalid identity")
-        expected = _session_context_path(
-            layout, sandbox_name, session_id, create_parent=False
-        )
-        if os.path.basename(expected) != entry.name:
-            raise GitWorkspaceError("session host context has an invalid identity")
-        context = load_session_host_context(layout, sandbox_name, session_id)
-        if context is None:
-            raise GitWorkspaceError("session host context disappeared")
-        contexts.append((session_id, context))
+    catalog_bytes = 0
+    with entries:
+        for count, entry in enumerate(entries, start=1):
+            if count > _SESSION_CONTEXT_RECORDS:
+                raise GitWorkspaceError(
+                    "session host context catalog exceeds 256 records"
+                )
+            if (
+                not entry.name.endswith(".json")
+                or not entry.is_file(follow_symlinks=False)
+            ):
+                raise GitWorkspaceError(
+                    "session host context directory is malformed"
+                )
+            try:
+                with open(entry.path, "rb") as stream:
+                    payload = stream.read(_SESSION_CONTEXT_RECORD_BYTES + 1)
+            except OSError as error:
+                raise GitWorkspaceError(
+                    "session host context could not be read"
+                ) from error
+            if len(payload) > _SESSION_CONTEXT_RECORD_BYTES:
+                raise GitWorkspaceError(
+                    "session host context exceeds the supported bound"
+                )
+            catalog_bytes += len(payload)
+            if catalog_bytes > _SESSION_CONTEXT_CATALOG_BYTES:
+                raise GitWorkspaceError(
+                    "session host context catalog exceeds the supported byte bound"
+                )
+            try:
+                document = json.loads(payload)
+            except (UnicodeError, json.JSONDecodeError) as error:
+                raise GitWorkspaceError(
+                    "session host context is malformed"
+                ) from error
+            session_id = (
+                document.get("session_id")
+                if isinstance(document, dict)
+                else None
+            )
+            if not isinstance(session_id, str):
+                raise GitWorkspaceError(
+                    "session host context has an invalid identity"
+                )
+            expected = _session_context_path(
+                layout, sandbox_name, session_id, create_parent=False
+            )
+            if os.path.basename(expected) != entry.name:
+                raise GitWorkspaceError(
+                    "session host context has an invalid identity"
+                )
+            context = load_session_host_context(
+                layout, sandbox_name, session_id
+            )
+            if context is None:
+                raise GitWorkspaceError("session host context disappeared")
+            contexts.append((session_id, context))
     return tuple(contexts)
 
 
@@ -541,16 +569,26 @@ def discard_session_host_contexts(
         raise GitWorkspaceError("Microsandbox name is unsafe for host state")
     directory = os.path.join(layout.session_contexts, sandbox_name)
     try:
-        entries = tuple(os.scandir(directory))
+        iterator = os.scandir(directory)
     except (FileNotFoundError, NotADirectoryError):
         return
-    for entry in entries:
-        if (
-            not entry.name.endswith(".json")
-            or not entry.is_file(follow_symlinks=False)
-        ):
-            raise GitWorkspaceError("session host context directory is malformed")
-        os.unlink(entry.path)
+    entries: list[str] = []
+    with iterator:
+        for count, entry in enumerate(iterator, start=1):
+            if count > _SESSION_CONTEXT_RECORDS:
+                raise GitWorkspaceError(
+                    "session host context catalog exceeds 256 records"
+                )
+            if (
+                not entry.name.endswith(".json")
+                or not entry.is_file(follow_symlinks=False)
+            ):
+                raise GitWorkspaceError(
+                    "session host context directory is malformed"
+                )
+            entries.append(entry.path)
+    for path in entries:
+        os.unlink(path)
     os.rmdir(directory)
 
 

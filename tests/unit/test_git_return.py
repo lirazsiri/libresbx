@@ -1394,6 +1394,46 @@ def test_session_context_catalog_is_bounded_and_identity_checked(tmp_path):
         list_session_host_contexts(layout, "box")
 
 
+def test_session_context_catalog_stops_at_257_entries(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    context = SessionHostContext(sync_required=False, autostop=False)
+    for index in range(257):
+        store_session_host_context(layout, "box", f"s-{index}", context)
+
+    with pytest.raises(GitWorkspaceError, match="exceeds 256 records"):
+        list_session_host_contexts(layout, "box")
+
+
+def test_session_context_catalog_enforces_cumulative_bytes(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    context = SessionHostContext(sync_required=False, autostop=False)
+    for index in range(256):
+        session_id = f"s-{index}"
+        store_session_host_context(layout, "box", session_id, context)
+        path = next(
+            path
+            for path in Path(layout.session_contexts, "box").iterdir()
+            if json.loads(path.read_text())["session_id"] == session_id
+        )
+        path.write_text(path.read_text() + (" " * 4096))
+
+    with pytest.raises(GitWorkspaceError, match="byte bound"):
+        list_session_host_contexts(layout, "box")
+
+
+def test_context_removal_fails_closed_above_bound(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    directory = Path(layout.session_contexts, "box")
+    directory.mkdir(parents=True)
+    for index in range(257):
+        (directory / f"decoy-{index}.json").write_text("{}")
+
+    with pytest.raises(GitWorkspaceError, match="exceeds 256 records"):
+        discard_session_host_contexts(layout, "box")
+
+    assert len(tuple(directory.iterdir())) == 257
+
+
 def test_removed_sandbox_discards_only_its_session_contexts(tmp_path):
     layout = StateLayout(str(tmp_path / "state"))
     context = SessionHostContext(sync_required=False, autostop=False)

@@ -11,6 +11,7 @@ import sys
 import termios
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,6 +20,7 @@ from threading import Event
 import pytest
 
 import libresbx.local_sessions as local_sessions
+from libresbx.git_return import SessionHostContext
 from libresbx.local_sessions import (
     DETACH_SEQUENCE,
     DetachInput,
@@ -27,6 +29,10 @@ from libresbx.local_sessions import (
     MicrosandboxSessionTransport,
     RawPtyProcess,
     local_socket_path,
+)
+from libresbx.microsandbox_backend import (
+    MicrosandboxLifecycleHooks,
+    reconcile_detachable_sessions,
 )
 from libresbx.sessions import (
     MAX_SESSION_RESPONSE_BYTES,
@@ -1031,6 +1037,73 @@ def test_completed_acknowledgement_is_idempotent():
     provider.acknowledge_reconciled("box", connection.session_id)
 
     assert provider.list_sessions("box").records == ()
+
+
+def test_reconciliation_acknowledges_over_running_transport_before_autostop():
+    class RunningTransport(_FakeTransport):
+        running = True
+
+        def capture(self, sandbox, command, *, timeout, output_limit):
+            if command[3] == "libresbx-session-acknowledge":
+                assert self.running
+            return super().capture(
+                sandbox,
+                command,
+                timeout=timeout,
+                output_limit=output_limit,
+            )
+
+    transport = RunningTransport(immediate_exit=0)
+    provider = _provider(transport, "a" * 32)
+    connection = provider.start_terminal(
+        "box", ("true",), TERMINAL, SessionMetadata({})
+    )
+    events = []
+    hooks = MicrosandboxLifecycleHooks(
+        load_isolated=lambda *_args: None,
+        worktree_is_clean=lambda *_args: True,
+        synchronization_lock=lambda *_args: nullcontext(),
+        same_generation=lambda left, right: left is right,
+        synchronize_locked=lambda *_args: None,
+        synchronize_inbound_locked=lambda *_args: None,
+        report_sync=lambda *_args: None,
+        report_explicit_sync=lambda *_args: None,
+        report_stale_snapshot=lambda *_args: None,
+        removed=lambda *_args: None,
+        acquire_workload=lambda *_args: object(),
+        acquire_removal_admission=lambda *_args: object(),
+        try_acquire_workload_exclusive=lambda *_args: object(),
+        acquire_workload_exclusive=lambda *_args: object(),
+        removal_is_pending=lambda *_args: False,
+        release_lock=lambda *_args: None,
+        session_inventory=provider.reconcile_sessions,
+        load_session_context=lambda *_args: SessionHostContext(
+            sync_required=False, autostop=True
+        ),
+        mark_session_reconciled=lambda *_args: events.append("reconciled"),
+        mark_session_autostopped=lambda *_args: events.append("autostopped"),
+        acknowledge_session=provider.acknowledge_reconciled,
+        retire_session_context=lambda *_args: events.append("retired"),
+    )
+
+    def run(argv, **_kwargs):
+        if argv[1] == "stop":
+            transport.running = False
+            events.append("stopped")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    reconcile_detachable_sessions(
+        "box",
+        run=run,
+        executable="/usr/bin/msb",
+        environment={},
+        hooks=hooks,
+    )
+
+    assert connection.session_id not in {
+        record.session_id for record in provider.list_sessions("box").records
+    }
+    assert events == ["reconciled", "stopped", "autostopped", "retired"]
 
 
 def test_257th_live_or_pending_session_is_rejected_before_creation():

@@ -43,6 +43,7 @@ from libresbx.microsandbox_backend import (
     MicrosandboxDependencies,
     MicrosandboxLifecycleHooks,
     MicrosandboxSyncOutcome,
+    SyncBlockedReason,
     SyncDirectionState,
     SyncRuntimeState,
 )
@@ -730,6 +731,38 @@ def test_explicit_sync_composite_reporting_is_truthful_bounded_and_safe(
     assert "raw hostile category" not in output
     assert len(output.splitlines()) <= 5
     assert getattr(captured, "out" if stream == "err" else "err") == ""
+
+
+@pytest.mark.parametrize(
+    ("reason", "guidance"),
+    (
+        (SyncBlockedReason.LIVE_SESSION, "detachable workload is still live"),
+        (SyncBlockedReason.UNCERTAIN_SESSION, "session state is uncertain"),
+        (
+            SyncBlockedReason.PENDING_RECONCILIATION,
+            "pending reconciliation",
+        ),
+    ),
+)
+def test_explicit_sync_reports_typed_deferral_with_retry_guidance(
+    tmp_path, capsys, reason, guidance
+):
+    state, _document, _prefix = _isolated_runtime(tmp_path)
+    cli._report_explicit_sync(
+        "box",
+        SimpleNamespace(state=state),
+        MicrosandboxSyncOutcome(
+            outbound=SyncDirectionState.SKIPPED,
+            inbound=SyncDirectionState.SKIPPED,
+            runtime=SyncRuntimeState.RUNNING,
+            blocked_reason=reason,
+        ),
+    )
+
+    rendered = capsys.readouterr().err
+    assert guidance in rendered
+    assert "retry" in rendered
+    assert "failed (host operation)" not in rendered
 
 
 def test_explicit_sync_reports_removed_remote_refs(tmp_path, capsys):
@@ -3988,7 +4021,7 @@ def test_managed_existing_run_rearms_recovery_after_pre_session_autostop(
 
 
 @pytest.mark.parametrize("state", ("live", "uncertain"))
-def test_managed_run_blocks_sync_and_autostop_on_detached_inventory(
+def test_managed_reuse_shares_live_session_but_blocks_uncertain_inventory(
     tmp_path, monkeypatch, state
 ):
     home = tmp_path / "home"
@@ -4059,7 +4092,7 @@ def test_managed_run_blocks_sync_and_autostop_on_detached_inventory(
     monkeypatch.setattr("libresbx.cli.MicrosandboxPlan.build", lambda *a, **k: plan)
     monkeypatch.setattr(
         "libresbx.cli.select_microsandbox_plan",
-        lambda value, **kwargs: (value, False),
+        lambda value, **kwargs: (value, True),
     )
     monkeypatch.setattr("libresbx.cli.MicrosandboxSession", Session)
     monkeypatch.setattr("libresbx.cli._isolated_workspace_hooks", hooks)
@@ -4078,8 +4111,12 @@ def test_managed_run_blocks_sync_and_autostop_on_detached_inventory(
         session_application=SessionApplication(lambda: (), Provider()),
     )
 
-    assert outcome == 0
-    assert events == ["execute", "close", "inventory"]
+    if state == "live":
+        assert outcome == 0
+        assert events == ["inventory", "execute", "close", "inventory"]
+    else:
+        assert outcome == 1
+        assert events == ["inventory", "close"]
 
 
 @pytest.mark.parametrize("configured_at", ["global", "project"])
