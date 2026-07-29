@@ -10,7 +10,6 @@ import signal
 import stat
 import subprocess
 import threading
-import time
 import uuid
 from pathlib import Path
 from typing import Callable, NoReturn
@@ -207,24 +206,53 @@ def _cleanup_exact_sandbox(
     environment: dict[str, str],
     sandbox_name: str,
 ) -> str | None:
+    problems: list[str] = []
+    removal: subprocess.CompletedProcess[bytes] | None = None
     try:
         removal = _run(
             (str(msb), "rm", "--force", "--quiet", sandbox_name),
             environment=environment,
             timeout=180.0,
         )
-        names = {
-            record.get("name")
-            for record in _list_sandboxes(msb, environment=environment)
-        }
-    except (AssertionError, OSError, subprocess.SubprocessError) as error:
-        return f"exact-sandbox cleanup raised {error!r}"
-    if sandbox_name in names:
-        return (
-            f"sandbox {sandbox_name!r} remains after rm exit={removal.returncode}; "
-            f"rm-stderr={removal.stderr!r}"
+    except (OSError, subprocess.SubprocessError) as error:
+        problems.append(f"exact-sandbox removal raised {error!r}")
+
+    try:
+        listing = _run(
+            (str(msb), "list", "--format", "json"),
+            environment=environment,
+            timeout=120.0,
         )
-    return None
+    except (OSError, subprocess.SubprocessError) as error:
+        problems.append(f"post-cleanup sandbox list raised {error!r}")
+        return "; ".join(problems)
+    if listing.returncode != 0:
+        problems.append(
+            "post-cleanup sandbox list failed: "
+            f"exit={listing.returncode}, stderr={listing.stderr[:512]!r}"
+        )
+        return "; ".join(problems)
+    try:
+        records = json.loads(listing.stdout)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        problems.append(f"post-cleanup sandbox list returned invalid JSON: {error}")
+        return "; ".join(problems)
+    if not isinstance(records, list):
+        problems.append("post-cleanup sandbox list was not a JSON list")
+        return "; ".join(problems)
+    names = {
+        record.get("name") for record in records if isinstance(record, dict)
+    }
+    if sandbox_name in names:
+        removal_status = (
+            "not started" if removal is None else str(removal.returncode)
+        )
+        removal_stderr = b"" if removal is None else removal.stderr[:512]
+        problems.append(
+            f"sandbox {sandbox_name!r} remains after exact removal; "
+            f"rm-status={removal_status}; rm-stderr={removal_stderr!r}"
+        )
+    return "; ".join(problems) or None
 
 
 def _stream_command(
@@ -269,21 +297,112 @@ def _readline(
     return line
 
 
-def _stop_local_client(process: subprocess.Popen[bytes]) -> None:
-    if process.poll() is not None:
-        return
-    process.terminate()
+def _stop_local_client(
+    process: subprocess.Popen[bytes], *, label: str
+) -> str | None:
+    problems: list[str] = []
     try:
-        process.communicate(timeout=10.0)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.communicate(timeout=10.0)
+        if process.poll() is not None:
+            return None
+        process.terminate()
+        try:
+            process.communicate(timeout=10.0)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            try:
+                process.communicate(timeout=10.0)
+            except subprocess.TimeoutExpired as error:
+                problems.append(
+                    f"{label} client remained alive after terminate/kill "
+                    f"timeouts: {error!r}"
+                )
+    except (OSError, subprocess.SubprocessError) as error:
+        problems.append(f"{label} client cleanup raised {error!r}")
+    return "; ".join(problems) or None
+
+
+def _cleanup_provider_resources(
+    helper: subprocess.Popen[bytes] | None,
+    observer: subprocess.Popen[bytes] | None,
+    *,
+    msb: Path,
+    environment: dict[str, str],
+    sandbox_name: str,
+    cleanup_owned: bool,
+) -> str | None:
+    problems: list[str] = []
+    try:
+        for label, process in (("helper", helper), ("observer", observer)):
+            if process is None:
+                continue
+            try:
+                problem = _stop_local_client(process, label=label)
+            except BaseException as error:
+                problem = f"{label} client cleanup raised {error!r}"
+            if problem is not None:
+                problems.append(problem)
+    finally:
+        if cleanup_owned:
+            try:
+                problem = _cleanup_exact_sandbox(
+                    msb,
+                    environment=environment,
+                    sandbox_name=sandbox_name,
+                )
+            except BaseException as error:
+                problem = f"exact-sandbox cleanup raised {error!r}"
+            if problem is not None:
+                problems.append(problem)
+    return "; ".join(problems) or None
+
+
+def _expected_full_duplex_stdout(arbitrary_argv: tuple[str, ...]) -> bytes:
+    rendered = "".join(
+        f"OUT:{index}:{PUMP_VALUE}\n" for index in range(PUMP_LINES)
+    )
+    rendered += f"STDIN-LINES={PUMP_LINES}\n"
+    rendered += "".join(f"ARG=<{argument}>\n" for argument in arbitrary_argv)
+    rendered += "STDOUT-DONE\n"
+    return rendered.encode()
+
+
+def _expected_full_duplex_stderr() -> bytes:
+    rendered = "".join(
+        f"ERR:{index}:{PUMP_VALUE}\n" for index in range(PUMP_LINES)
+    )
+    rendered += "STDERR-DONE\n"
+    return rendered.encode()
+
+
+def _assert_full_duplex_output(
+    stdout: bytes,
+    stderr: bytes,
+    arbitrary_argv: tuple[str, ...],
+) -> None:
+    assert stdout == _expected_full_duplex_stdout(arbitrary_argv)
+    assert stderr == _expected_full_duplex_stderr()
+
+
+def _assert_guest_termination_observed(
+    *,
+    target_pid: str,
+    returncode: int | None,
+    stdout: bytes,
+    stderr: bytes,
+) -> None:
+    assert returncode == 0, (
+        "independent guest observer failed to prove target termination: "
+        f"exit={returncode}, stdout={stdout!r}, stderr={stderr!r}"
+    )
+    assert stdout == f"TARGET-STOPPED={target_pid}\n".encode("ascii"), stdout
+    assert stderr == b"", stderr
 
 
 def _cancel_synchronously(
     helper: subprocess.Popen[bytes],
     observer: subprocess.Popen[bytes],
     *,
+    target_pid: str,
     workload_lock: threading.Lock,
     supervisor_cleanup: Callable[[], None],
     events: list[str],
@@ -299,13 +418,12 @@ def _cancel_synchronously(
         observer_stdout, observer_stderr = observer.communicate(
             timeout=COMMAND_TIMEOUT
         )
-        assert observer.returncode == 0, (
-            "independent guest observer failed to prove target termination: "
-            f"exit={observer.returncode}, stdout={observer_stdout!r}, "
-            f"stderr={observer_stderr!r}"
+        _assert_guest_termination_observed(
+            target_pid=target_pid,
+            returncode=observer.returncode,
+            stdout=observer_stdout,
+            stderr=observer_stderr,
         )
-        assert observer_stdout.startswith(b"TARGET-STOPPED="), observer_stdout
-        assert observer_stderr == b"", observer_stderr
         events.append("guest-termination-observed")
         assert workload_lock.locked()
         supervisor_cleanup()
@@ -358,6 +476,81 @@ while kill -0 "$target_pid" 2>/dev/null; do
 done
 printf 'TARGET-STOPPED=%s\\n' "$target_pid"
 """
+
+
+def test_provider_contract_rejects_reversed_arbitrary_argv() -> None:
+    arbitrary_argv = (
+        "space value",
+        "",
+        "--option-looking",
+        "semi;dollar$glob*",
+        "single'and\"double",
+    )
+    reversed_stdout = _expected_full_duplex_stdout(
+        tuple(reversed(arbitrary_argv))
+    )
+
+    with pytest.raises(AssertionError):
+        _assert_full_duplex_output(
+            reversed_stdout,
+            _expected_full_duplex_stderr(),
+            arbitrary_argv,
+        )
+
+
+def test_provider_contract_rejects_wrong_observer_pid() -> None:
+    with pytest.raises(AssertionError):
+        _assert_guest_termination_observed(
+            target_pid="123",
+            returncode=0,
+            stdout=b"TARGET-STOPPED=999\n",
+            stderr=b"",
+        )
+
+
+def test_provider_contract_cleanup_attempts_exact_removal_after_second_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class DoubleTimeout:
+        returncode = None
+
+        def poll(self) -> None:
+            return None
+
+        def terminate(self) -> None:
+            pass
+
+        def kill(self) -> None:
+            pass
+
+        def communicate(self, timeout: float) -> tuple[bytes, bytes]:
+            raise subprocess.TimeoutExpired(("fake-client",), timeout)
+
+    removal_attempts: list[str] = []
+
+    def record_removal(
+        msb: Path,
+        *,
+        environment: dict[str, str],
+        sandbox_name: str,
+    ) -> None:
+        removal_attempts.append(sandbox_name)
+
+    monkeypatch.setitem(globals(), "_cleanup_exact_sandbox", record_removal)
+    cleanup_problem = _cleanup_provider_resources(
+        DoubleTimeout(),  # type: ignore[arg-type]
+        None,
+        msb=Path("/fake/msb"),
+        environment={},
+        sandbox_name="exact-sandbox",
+        cleanup_owned=True,
+    )
+
+    assert removal_attempts == ["exact-sandbox"]
+    assert cleanup_problem is not None
+    assert "helper client remained alive after terminate/kill timeouts" in (
+        cleanup_problem
+    )
 
 
 def test_real_microsandbox_provider_contract(
@@ -435,17 +628,11 @@ def test_real_microsandbox_provider_contract(
             input_bytes=input_bytes,
         )
         assert full_duplex.returncode == 37
-        stdout = full_duplex.stdout.decode()
-        stderr = full_duplex.stderr.decode()
-        assert stdout.startswith(f"OUT:0:{PUMP_VALUE}\n")
-        assert f"OUT:{PUMP_LINES - 1}:{PUMP_VALUE}\n" in stdout
-        assert f"STDIN-LINES={PUMP_LINES}\n" in stdout
-        for argument in arbitrary_argv:
-            assert f"ARG=<{argument}>\n" in stdout
-        assert stdout.endswith("STDOUT-DONE\n")
-        assert stderr.startswith(f"ERR:0:{PUMP_VALUE}\n")
-        assert f"ERR:{PUMP_LINES - 1}:{PUMP_VALUE}\n" in stderr
-        assert stderr.endswith("STDERR-DONE\n")
+        _assert_full_duplex_output(
+            full_duplex.stdout,
+            full_duplex.stderr,
+            arbitrary_argv,
+        )
 
         cancellation_command = _stream_command(
             msb,
@@ -486,6 +673,7 @@ def test_real_microsandbox_provider_contract(
             _cancel_synchronously(
                 helper,
                 observer,
+                target_pid=target_pid,
                 workload_lock=workload_lock,
                 supervisor_cleanup=supervisor_cleanup,
                 events=events,
@@ -523,22 +711,22 @@ def test_real_microsandbox_provider_contract(
         primary_error = error
         primary_traceback = error.__traceback__
     finally:
-        if helper is not None:
-            _stop_local_client(helper)
-        if observer is not None:
-            _stop_local_client(observer)
-        if cleanup_owned:
-            cleanup_problem = _cleanup_exact_sandbox(
-                msb,
-                environment=environment,
-                sandbox_name=sandbox_name,
-            )
+        cleanup_problem = _cleanup_provider_resources(
+            helper,
+            observer,
+            msb=msb,
+            environment=environment,
+            sandbox_name=sandbox_name,
+            cleanup_owned=cleanup_owned,
+        )
 
     if primary_error is not None:
         if cleanup_problem is not None:
-            raise AssertionError(
-                f"primary failure: {primary_error!r}; cleanup also failed: "
-                f"{cleanup_problem}"
-            ) from primary_error.with_traceback(primary_traceback)
+            cleanup_note = f"cleanup also failed: {cleanup_problem}"
+            add_note = getattr(primary_error, "add_note", None)
+            if add_note is None:
+                primary_error.args = (*primary_error.args, cleanup_note)
+            else:
+                add_note(cleanup_note)
         raise primary_error.with_traceback(primary_traceback)
     assert cleanup_problem is None, cleanup_problem
