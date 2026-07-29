@@ -188,7 +188,7 @@ Options that can be saved (put these before 'run'):
 
 Options for one run (put these before 'run'):
   --name SELECTOR            Select a sandbox for this managed run
-  --detachable               Keep an interactive terminal alive after detaching
+  --detachable               Keep a terminal alive; detach with Ctrl-P Ctrl-Q
   --force                    Use the named sandbox's stored workspace mode
   --new                      Always create a distinct fresh sandbox
   --disable-git-isolation    Live-mount the host Git worktree
@@ -219,6 +219,7 @@ Options:
 List detachable terminal sessions. Sandboxes launched from the current
 directory are selected by default. SELECTOR may be an existing directory or a
 sandbox name fragment; use / to list sessions from all sandboxes.
+Several independent sessions may be live in one sandbox.
 
 Options:
   --json          Print JSON
@@ -235,6 +236,8 @@ must exist. Supplied sandbox and session names accept exact names or unique
 fragments.
 
 Use Ctrl-P Ctrl-Q to detach without terminating the workload.
+Attachments relay the live PTY and resize/redraw events, but do not provide
+historical scrollback. LibreSBX uses guest dtach directly, not tmux or screen.
 """,
     "exec": """Usage: sbx exec [OPTIONS] SELECTOR [--] COMMAND [ARG...]
 
@@ -249,7 +252,7 @@ Options:
   -e, --env ENV           Set NAME=VALUE or copy NAME from the host
   -w, --workdir DIR       Set the working directory
   -u, --user USER         Run as a user
-  --detachable            Keep the terminal session alive after detaching
+  --detachable            Keep a terminal alive; detach with Ctrl-P Ctrl-Q
 
 Short flags -it and -ti may be combined.
 When stdin and stdout are terminals, claude and codex commands plus bare bash,

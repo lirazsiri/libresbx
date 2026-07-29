@@ -146,8 +146,9 @@ reference.
 
 ## Command model
 
-LibreSBX has a small set of explicit commands: `run`, `ls`, `exec`, `git-sync`,
-`stop`, `rm`, `cp`, `version`, `diagnose` (alias: `doctor`), and `help`.
+LibreSBX has a small set of explicit commands: `run`, `ls`, `sessions`,
+`attach`, `exec`, `git-sync`, `stop`, `rm`, `cp`, `version`, `diagnose`
+(alias: `doctor`), and `help`.
 
 If the first word is not one of those commands, LibreSBX treats the whole line
 as a workload to run. These pairs are equivalent:
@@ -257,6 +258,62 @@ configuration, global configuration, then the default (`keepalive`). Save
 project to override a global `autostop`. On exit, a managed run that leaves its
 sandbox running prints `# Microsandbox ID: NAME` for later selection with
 `--name`.
+
+## Detachable terminal sessions
+
+Detachable terminals are opt-in for interactive managed runs and `exec`:
+
+```bash
+sbx --detachable codex
+sbx exec --detachable -it devbox -- bash
+```
+
+Press Ctrl-P Ctrl-Q to return to the host without terminating the workload.
+This sequence is interpreted only while LibreSBX owns the terminal attachment;
+ordinary input, Ctrl-C, and host job control keep their usual meanings. Several
+independent detachable sessions may run concurrently in one sandbox, sharing
+its filesystem and process space while retaining separate PTYs and shell state.
+
+List and reconnect to them with:
+
+```text
+sbx sessions [SELECTOR]
+sbx attach [SELECTOR [SESSION]]
+```
+
+`sessions` defaults to sandboxes launched from the current directory; use `/`
+to list every sandbox. With neither argument, `attach` first tries to select the
+only sandbox for the current directory, then the only sandbox globally. With a
+sandbox but no session, exactly one live detachable session must exist.
+Sandbox and session selectors accept exact names or unique fragments, and
+ambiguity is reported rather than guessed.
+
+LibreSBX runs bare `dtach` inside the guest. It does not start tmux or screen,
+does not add an inner prefix key, and works normally when `sbx` itself is run
+inside a host tmux session. The attachment relays the live PTY, raw terminal
+bytes, and window-size changes. `dtach` asks the application to redraw after
+reattach, but it supplies no historical scrollback; use the outer terminal or
+host tmux scrollback if history matters.
+
+Detaching preserves the live guest process, not the sandbox independently of
+its container lifetime. The session remains available only while its process
+and sandbox survive; `stop`, removal, a runtime loss, or forced termination can
+end it. A live session keeps the sandbox active even when the configured policy
+is `autostop`. Autostop is reconsidered only after the last live session exits
+and required Git synchronization and reconciliation finish.
+
+For an isolated Git workspace, explicit `git-sync` reports that synchronization
+is deferred while a detachable workload is live. Retry after it exits. If an
+ended session is shown as pending, run `sbx sessions SELECTOR` to reconcile it,
+then retry `sbx git-sync SELECTOR`; do not bypass coordination with raw `msb`
+lifecycle commands. `sbx rm --force SELECTOR` explicitly terminates live
+sessions, waits for their cleanup, performs final synchronization, and then
+removes the sandbox.
+
+The selected image must already provide compatible `dtach` 0.9. LibreSBX probes
+this capability before starting a detachable workload and never installs it.
+Add `dtach` in a trusted custom template as described under
+[Install](#install), or omit `--detachable`.
 
 ## Isolated Git workspace
 
@@ -643,6 +700,8 @@ requiring Docker:
 |---|---|
 | `sbx run ...` | Run a named template or arbitrary command |
 | `sbx ls [OPTIONS] [SELECTOR]` | List sandboxes for the current directory by default |
+| `sbx sessions [OPTIONS] [SELECTOR]` | List detachable sessions for the current directory by default |
+| `sbx attach [SELECTOR [SESSION]]` | Reattach one live detachable terminal session |
 | `sbx exec ...` | Execute a command in a sandbox |
 | `sbx git-sync [SELECTOR]` | Exchange committed branches with one isolated Git sandbox; defaults to the current directory |
 | `sbx stop [SELECTOR]` | Stop sandboxes for the current directory by default |
@@ -658,6 +717,8 @@ sbx ./project codex --model gpt-5
 sbx run -- python3 -m pytest -q
 sbx ls --json
 sbx ls /                       # List sandboxes from every directory
+sbx sessions /
+sbx attach devbox
 sbx exec -e TERM -w /workspace devbox -- bash
 sbx git-sync devbox
 sbx stop devbox

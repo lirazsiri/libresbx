@@ -151,7 +151,7 @@ Run options:
 
 Invocation-only options:
   --name SELECTOR                   Select a sandbox for this managed run
-  --detachable                      Keep an interactive terminal alive after detaching
+  --detachable                      Keep a terminal alive; detach with Ctrl-P Ctrl-Q
   --force                           With --name, use its stored workspace mode
   --new                             Always create a distinct fresh sandbox
   --disable-git-isolation           Live-mount the host Git worktree instead of isolating it
