@@ -82,7 +82,9 @@ from .sessions import (
     SandboxRecord,
     SandboxResolutionError,
     SandboxResolutionReason,
+    SandboxSelectorKind,
     match_sandboxes,
+    normalize_sandbox_selector,
     resolve_singular_sandbox,
     sanitize_session_display,
 )
@@ -3393,10 +3395,13 @@ def _resolve_selector(
     cwd = os.getcwd() if current_directory is None else current_directory
     if selector == "/" and not singular:
         return records, [item["name"] for item in named]
-    selector_path = (
-        selector if os.path.isabs(selector) else os.path.join(cwd, selector)
+    normalized_selector = normalize_sandbox_selector(
+        selector,
+        current_directory=cwd,
     )
-    directory_selector = bool(selector and os.path.isdir(selector_path))
+    directory_selector = (
+        normalized_selector.kind is SandboxSelectorKind.DIRECTORY
+    )
     neutral: list[tuple[Mapping[str, object], SandboxRecord]] = []
     for item in named:
         launch_directory = None

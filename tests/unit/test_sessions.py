@@ -478,6 +478,31 @@ def test_bare_attach_ambiguity_reports_only_live_detachable_candidates():
     assert str(caught.value).endswith("ambiguous: one, two")
 
 
+def test_bare_attach_reports_one_live_attached_candidate():
+    record = _live(
+        "box", "owned", attachment=SessionAttachment.ATTACHED
+    )
+
+    with pytest.raises(SessionResolutionError) as caught:
+        resolve_attachable_session((record,), sandbox="box", selector=None)
+
+    assert caught.value.reason is SessionResolutionReason.ATTACHED
+    assert caught.value.candidates == (SessionId("owned"),)
+
+
+def test_bare_attach_does_not_prefer_detached_over_live_attached_candidate():
+    records = (
+        _live("box", "owned", attachment=SessionAttachment.ATTACHED),
+        _live("box", "ready"),
+    )
+
+    with pytest.raises(SessionResolutionError) as caught:
+        resolve_attachable_session(records, sandbox="box", selector=None)
+
+    assert caught.value.reason is SessionResolutionReason.AMBIGUOUS
+    assert caught.value.candidates == (SessionId("owned"), SessionId("ready"))
+
+
 @pytest.mark.parametrize(
     ("output", "expected"),
     [

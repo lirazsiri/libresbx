@@ -1473,6 +1473,49 @@ def test_provider_exec_normalizes_selector_before_matching_provider_names():
     ]
 
 
+@pytest.mark.parametrize("singular", [False, True])
+def test_provider_directory_selector_is_normalized_before_inventory_loading(
+    tmp_path, singular
+):
+    directory = tmp_path / "café"
+    directory.mkdir()
+    selector = str(tmp_path / "cafe\u0301")
+    records = [{"name": "box"}]
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        if argv[1] == "list":
+            stdout = json.dumps(records)
+        else:
+            stdout = json.dumps(
+                {
+                    "active_config": {
+                        "labels": {
+                            "sbx.managed": "true",
+                            "sbx.host-cwd": str(directory),
+                        }
+                    }
+                }
+            )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    _records, names = microsandbox_backend._resolve_selector(
+        run,
+        ("/usr/bin/msb",),
+        {},
+        selector,
+        singular=singular,
+        current_directory=str(tmp_path),
+    )
+
+    assert names == ["box"]
+    assert calls == [
+        ("/usr/bin/msb", "list", "--format", "json"),
+        ("/usr/bin/msb", "inspect", "--format", "json", "box"),
+    ]
+
+
 def test_provider_ambiguity_diagnostic_sanitizes_candidate_names():
     records = [{"name": "box-one\n\x1b"}, {"name": "box-two"}]
 

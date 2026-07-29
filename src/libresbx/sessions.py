@@ -700,7 +700,6 @@ def resolve_attachable_session(
             if record.sandbox == sandbox
             and record.detachable
             and record.liveness is SessionLiveness.LIVE
-            and record.attachment is SessionAttachment.DETACHED
         )
         if attachable:
             selection_records = attachable
