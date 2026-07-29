@@ -14,15 +14,19 @@ _None._
 
 ## Poured
 
+- [Provider-neutral detachable sessions](wishes/provider-neutral-detachable-sessions/WISH.md)
+  — APPROVED local-msb-first plan for multiple independently detachable
+  sessions using a transparent dtach adapter, with a provider-neutral contract
+  for later Cloudflare native sessions.
 - [Genie database reconciliation](wishes/genie-database-reconciliation/WISH.md)
   — APPROVED source-grounded standalone Genie plan for conservative
   bidirectional and directional merge of the closed eight-table schema with
   serialized snapshots and transactional rollback. It depends on nothing;
   future LibreSBX wiring remains a separate wish.
 - [Cloudflare remote sandbox provider](wishes/cloudflare-sandbox-backend/WISH.md)
-  — APPROVED plan for an explicit, fail-closed Cloudflare provider backed by a
-  user-deployed Sandbox SDK gateway, one current R2 workspace backup, and
-  provider-equivalent CLI lifecycle.
+  — FIX-FIRST plan blocked on provider-neutral detachable sessions; its
+  single-workload lease must become bounded multi-session state and receive
+  fresh design/plan review before execution.
 - [Extensible synchronization integrations](wishes/extensible-sync-integrations/WISH.md)
   — APPROVED plan for one trusted host-controlled `sync` lifecycle: Git
   remains built in by default, while optional niche integrations are

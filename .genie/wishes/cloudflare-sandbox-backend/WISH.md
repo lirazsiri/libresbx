@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | APPROVED |
+| **Status** | FIX-FIRST |
 | **Slug** | `cloudflare-sandbox-backend` |
 | **Date** | 2026-07-28 |
 | **Author** | Codex + user |
@@ -99,7 +99,7 @@ that can satisfy that outcome without risking silent local execution.
 
 ## Dependencies
 
-**depends-on:** `extensible-sync-integrations`
+**depends-on:** `extensible-sync-integrations`, `provider-neutral-detachable-sessions`
 **blocks:** none
 
 ## Success Criteria
@@ -581,6 +581,15 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 ---
 
 ## Review Results
+
+### Dependency correction — 2026-07-29
+
+The prior approval is no longer executable: its single active-workload lease
+contradicts the required provider-neutral multi-session contract. Cloudflare
+implementation is blocked on `provider-neutral-detachable-sessions`. After
+that wish ships, revise this design and plan to use bounded per-session records,
+keepalive while any session is live, and quiescent backup publication, then
+obtain fresh design and plan reviews before execution.
 
 ### Plan review — 2026-07-28T11:25:15Z
 

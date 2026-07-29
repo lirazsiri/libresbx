@@ -1,0 +1,335 @@
+# Wish: Provider-neutral detachable sessions
+
+| Field | Value |
+|-------|-------|
+| **Status** | APPROVED |
+| **Slug** | `provider-neutral-detachable-sessions` |
+| **Date** | 2026-07-29 |
+| **Author** | Codex + user |
+| **Appetite** | large |
+| **Branch** | `wish/provider-neutral-detachable-sessions` |
+| **Repos touched** | `libresbx` |
+| **Design** | [DESIGN.md](../../brainstorms/provider-neutral-detachable-sessions/DESIGN.md) |
+
+## Summary
+
+Add opt-in, provider-neutral detachable terminal sessions without narrowing
+LibreSBX's existing ability to run several workloads in one sandbox. Prove the
+contract first on local Microsandbox with transparent guest-side dtach
+sessions, then make the approved Cloudflare provider consume the same
+multi-session boundary through its native session API.
+
+## Scope
+
+### IN
+
+- Add `--detachable` for managed interactive runs and `exec`, with client-side
+  `Ctrl-P Ctrl-Q` detachment that never reaches the guest.
+- Add provider-neutral `sessions` inventory and `attach` commands with existing
+  sandbox-selector conventions.
+- Define bounded session records and a fake provider contract for start, list,
+  attach, terminate, and reconciliation.
+- Implement multiple independent local Microsandbox sessions with one private
+  dtach socket per workload, no inner tmux, and no host daemon.
+- Integrate detached workload accounting with sync, autostop, stop, remove,
+  force, exit status, and lazy reconciliation.
+- Add deterministic unit/contract tests, real opt-in Microsandbox proofs, help,
+  README, manual, and support guidance.
+- Revise the approved Cloudflare plan before its execution to replace one
+  active lease with bounded per-session records and quiescent durability.
+
+### OUT
+
+- Default-on detachable terminals, noninteractive attachment, user-selected
+  session names, multiple clients on one session, collaboration, force-attach,
+  complete terminal recording, or provider-independent scrollback.
+- A host daemon, custom PTY multiplexer, automatic command replay, cleanup
+  scheduler, or cross-provider inventory.
+- Implicit package installation into arbitrary custom images.
+- Live-session survival across sandbox stop, host reboot, provider eviction, or
+  container failure.
+- Cloudflare adapter implementation, release/version work, or a compatibility
+  alias.
+
+## Decisions
+
+| # | Decision | Rationale |
+|---|----------|-----------|
+| 1 | Preserve multiple active sessions per sandbox. | Concurrent workloads are current public behavior and a demonstrated user requirement. |
+| 2 | Make detachable execution opt-in with `--detachable`. | Existing direct PTYs and users' host-tmux workflows remain unchanged. |
+| 3 | Add `sessions` and `attach` above a narrow provider session capability. | Discovery and reconnection remain stable across local and cloud implementations. |
+| 4 | Use sandbox-local opaque session IDs and `attach SELECTOR [SESSION]`. | This retains existing sandbox selector rules without a global session namespace. |
+| 5 | Intercept `Ctrl-P Ctrl-Q` in the LibreSBX client. | The detach sequence is provider-neutral and no carrier-specific control byte reaches the workload. |
+| 6 | Use private dtach sockets locally with dtach detach-key scanning disabled. | dtach preserves one raw PTY without tmux windows, prefixes, status, screen emulation, or nesting behavior. |
+| 7 | Require an explicit dtach capability in the selected image. | LibreSBX must not infer a package manager or mutate a custom image without template authority. |
+| 8 | Limit one provider inventory to 256 records, 1 MiB encoded data, 4 KiB per display field, and 256 reconciliations. | Exact shared bounds make guest/provider parsing and tests deterministic at realistic single-user scale. |
+| 9 | Reconcile ended detached work lazily and never replay it. | A disconnected client cannot finish host sync or autostop, while a daemon would add disproportionate machinery. |
+| 10 | Promise a live PTY and redraw, not historical output. | dtach retains no screen history; Cloudflare's bounded replay remains a provider enhancement. |
+| 11 | Publish remote durable state only after all known writers are quiescent. | Per-session snapshots during concurrent workspace mutation would claim false consistency. |
+
+## Simplicity Case
+
+- **Simplest complete design:** One opt-in flag, two session commands, one
+  five-operation provider capability, private dtach sockets locally, and native
+  provider sessions remotely.
+- **Added machinery:** Inventory is required to choose among multiple sessions;
+  a fixed guest wrapper preserves exact argv/exit status; reconciliation is
+  required because work may exit without a host client. Exact bounds pay for
+  parsing untrusted provider/guest results safely.
+- **Deferred until measured:** Default-on wrapping may be reconsidered only
+  after both local and Cloudflare implementations ship, targeted user testing
+  prefers it, and nested-host-tmux regression tests remain clean. Shared
+  attachment, recording, naming, or force-steal require a separately approved
+  concrete user story.
+- **Complexity removed:** No host daemon, custom multiplexer, tmux nesting,
+  output database, replay log, scheduler, global registry, background cleanup,
+  or single-session admission rule.
+
+## Dependencies
+
+**depends-on:** none
+**blocks:** cloudflare-sandbox-backend
+
+## Success Criteria
+
+- [ ] Without `--detachable`, current local CLI, PTY, signal, paste, concurrent
+  workload, synchronization, and lifecycle behavior remains unchanged.
+- [ ] Two detachable workloads run concurrently in one Microsandbox and can be
+  listed, detached, and reattached independently.
+- [ ] Host tmux nesting shows no inner tmux process, prefix, status, window, or
+  screen model; every non-detach byte passes unchanged.
+- [ ] Deliberate and abrupt detach preserve the workload; resize/`SIGWINCH`,
+  raw terminal traffic, foreground signals, TUI redraw, and attached exit
+  status behave correctly.
+- [ ] Inventory and reconciliation enforce the exact record/byte/field/work
+  limits and sanitize all untrusted display data.
+- [ ] Detached sessions remain active for `ls`, stop/remove refusal, force
+  termination, final sync, and autostop.
+- [ ] Missing dtach and every missing/ambiguous/exited/attached/uncertain
+  selector state fail actionably without starting or replaying a workload.
+- [ ] Documentation states the no-history floor and the stop/reboot/provider
+  failure boundary.
+- [ ] The Cloudflare wish no longer serializes workloads behind one lease and
+  instead depends on this multi-session contract.
+
+## Execution Strategy
+
+### Wave 1 (sequential foundation)
+
+| Group | Agent | Complexity | Model | Description |
+|-------|-------|------------|-------|-------------|
+| 1 | engineer | 4 — stateful protocol and cross-lifecycle contract | engineer-complex / high | Add normalized session types, bounds, parser surface, and fake contract tests. |
+
+### Wave 2 (sequential local proof)
+
+| Group | Agent | Complexity | Model | Description |
+|-------|-------|------------|-------|-------------|
+| 2 | engineer | 4 — PTY/process lifecycle and untrusted guest state | engineer-complex / high | Implement the local dtach adapter and terminal detach/attach transport. |
+| 3 | engineer | 4 — stateful sync/removal/autostop coordination | engineer-complex / high | Integrate reconciliation and all sandbox lifecycle behavior. |
+
+### Wave 3 (parallel validation and plan alignment)
+
+| Group | Agent | Complexity | Model | Description |
+|-------|-------|------------|-------|-------------|
+| 4 | engineer | 2 — docs, real integration tests, and plan dependency update | engineer-standard / high | Prove local behavior, document it, and revise the blocked Cloudflare plan. |
+
+## Execution Groups
+
+### Group 1: Session domain and CLI contract
+
+**Goal:** Define the complete provider-neutral session model before binding it
+to Microsandbox.
+
+**Deliverables:**
+1. Normalized session IDs, records, terminal connection outcomes, liveness,
+   attachment, exit, uncertainty, and reconciliation results.
+2. Exact 256-record, 1-MiB response, 4-KiB field, and 256-work bounds.
+3. `--detachable`, `sessions`, and `attach` parsing/help with a deterministic
+   fake provider.
+
+**Acceptance Criteria:**
+- [ ] Parser and fake-provider tests cover successful multi-session flows and
+  every invalid option, selector, state, and bound.
+- [ ] The contract does not import Microsandbox, dtach, Cloudflare, or CLI
+  presentation details into provider-neutral types.
+- [ ] Ordinary request normalization remains byte-for-byte compatible.
+
+**Validation:**
+```bash
+python3 -m pytest tests/unit/test_sbx_compat.py tests/unit/test_sessions.py -q
+```
+
+**depends-on:** none
+
+---
+
+### Group 2: Local dtach session adapter
+
+**Goal:** Make detachable sessions real on local Microsandbox without tmux or a
+host daemon.
+
+**Deliverables:**
+1. Safe private guest socket layout, dtach capability probe, exact-argv/exit
+   wrapper, session start/list/attach/terminate/reconcile operations.
+2. Raw PTY connection with resize, `SIGWINCH` redraw, client-side
+   `Ctrl-P Ctrl-Q`, abrupt-disconnect handling, and dtach input scanning off.
+3. Bounded hostile guest-output tests and supported-image capability guidance.
+
+**Acceptance Criteria:**
+- [ ] Fake-provider and transport tests run two local dtach sessions
+  concurrently and attach them independently without a real Microsandbox.
+- [ ] Unit PTY tests prove ordinary control sequences are not interpreted by an
+  inner multiplexer and only the complete detach sequence is consumed.
+- [ ] Socket names and guest metadata cannot construct host paths/argv or
+  select a different sandbox/session.
+
+**Validation:**
+```bash
+python3 -m pytest tests/unit/test_local_sessions.py tests/unit/test_host_paste.py -q
+```
+
+**depends-on:** group-1
+
+---
+
+### Group 3: Reconciliation and lifecycle integration
+
+**Goal:** Preserve existing synchronization and destructive-lifecycle
+guarantees when a workload outlives its initiating client.
+
+**Deliverables:**
+1. Active workload accounting that distinguishes attachment from liveness and
+   supports several sessions.
+2. Lazy ended-session reconciliation, deferred sync, pending host-context
+   reporting, and no replay.
+3. Final-workload autostop plus ordinary/forced stop and remove coordination.
+
+**Acceptance Criteria:**
+- [ ] Detached sessions count as active and prevent ordinary stop/remove and
+  premature autostop.
+- [ ] Each of `sessions`, `attach`, `sync`, `exec`, managed `run`, `stop`, and
+  `rm` performs bounded session reconciliation before making its own admission,
+  selection, synchronization, or lifecycle decision; parametrized tests pin
+  every entry point.
+- [ ] Autostop occurs only after the final session is terminal, deferred
+  synchronization succeeds, and a second active-workload check remains zero;
+  failed/pending sync leaves the sandbox running with an actionable result.
+- [ ] Force first closes admission, then inventories and terminates every live
+  session, observes each terminal state, completes the existing
+  synchronization/discard decision, and only then stops or removes the
+  sandbox; failure tests pin each transition.
+- [ ] An unattended exit is reconciled without replay; missing host context
+  remains visibly pending without losing committed guest work.
+- [ ] Concurrent ordinary non-detachable workloads retain current behavior.
+
+**Validation:**
+```bash
+python3 -m pytest tests/unit/test_local_sessions.py tests/unit/test_git_return.py tests/unit/test_microsandbox_backend.py -q
+```
+
+**depends-on:** group-2
+
+---
+
+### Group 4: Real proof, documentation, and Cloudflare alignment
+
+**Goal:** Demonstrate the local contract end to end and make the future remote
+plan preserve it.
+
+**Deliverables:**
+1. Opt-in real Microsandbox tests for concurrent sessions, deliberate/abrupt
+   detach, reattach, redraw, exit, force, and sync.
+2. README, manual, CLI help, support/dependency guidance, and no-history
+   explanation.
+3. Revised Cloudflare design/wish dependency, bounded per-session catalog,
+   keepalive-while-active, and quiescent-backup criteria.
+
+**Acceptance Criteria:**
+- [ ] Real tests record two independently detachable sessions in one sandbox
+  plus deliberate detach, abrupt disconnect, independent reattach, redraw,
+  exit status, force termination, sync, and a nested host-tmux run without
+  inner-tmux artifacts.
+- [ ] Docs distinguish live session persistence from sandbox/container
+  persistence and never promise detached scrollback.
+- [ ] The Cloudflare plan passes review after removing the one-active-lease
+  contradiction and declaring this wish as a dependency.
+- [ ] Full repository checks pass without a version change.
+
+**Validation:**
+```bash
+: "${LIBRESBX_TEST_MSB:?absolute Microsandbox executable required}"
+: "${LIBRESBX_TEST_MSB_HOME:?absolute isolated Microsandbox home required}"
+: "${LIBRESBX_TEST_MSB_IMAGE:?dtach-capable image reference required}"
+command -v tmux
+LIBRESBX_REAL_DETACHABLE_SESSIONS=1 \
+  python3 -m pytest tests/test_real_microsandbox_sessions.py -vv
+make test
+```
+
+**depends-on:** group-3
+
+---
+
+## QA Criteria
+
+_What must be verified on dev after merge. The QA agent tests each criterion._
+
+- [ ] Multiple live sessions share one sandbox while remaining independently
+  addressable and attachable.
+- [ ] Detachment never terminates the remote process, leaks its control bytes,
+  starts a replacement workload, or triggers early sync/autostop.
+- [ ] Local dtach is visually and behaviorally transparent under host tmux.
+- [ ] Stop/remove/force and Git return retain current data-loss protections.
+- [ ] All existing non-detachable flows remain unchanged.
+
+---
+
+## Assumptions / Risks
+
+| Risk | Severity | Mitigation |
+|------|----------|------------|
+| dtach is unavailable in an image. | Medium | Probe before launch; test built-ins; give exact trusted-template guidance for custom images. |
+| A TUI cannot redraw because dtach stores no screen. | Medium | Forward size and `SIGWINCH`, test supported agents, document no history. |
+| Guest code tampers with sockets/status. | Medium | Restrictive path, exact safe IDs, bounded parsing, operational uncertainty, no host effects derived from guest fields. |
+| A detached workload exits without a host client. | Medium | Lazy reconciliation and visibly pending sync; no daemon or false autostop claim. |
+| Concurrent writers make a remote snapshot inconsistent. | High | Permit execution concurrency but publish durable remote state only at quiescence. |
+| Container loss destroys live sessions. | High | Keep alive while active, retain last quiescent backup, and disclaim process checkpointing. |
+
+---
+
+## Review Results
+
+### Plan review — 2026-07-29T03:40:15Z
+
+- **Verdict:** SHIP
+- **Reviewed WISH SHA-256:**
+  `2b7f7fc0fca1130a52243d853042703b82980dbba4b2b022027033c5121c075f`
+- **Governing design reviewed-content SHA-256:**
+  `bd777df9d5a8bba61252d0b3b7a84303ed063732f264394b8f91a98641d88a0f`
+- **Reviewer:** `/root/review_detachable_sessions_wish`
+- **Evidence:** No remaining gaps. The review verified independently
+  shippable fake/local/lifecycle/real-proof groups, reconciliation at every
+  lifecycle entry point, exact autostop and force ordering, fail-fast real-msb
+  prerequisites, and the durable Cloudflare dependency correction.
+
+---
+
+## Files to Create/Modify
+
+```text
+.genie/brainstorms/provider-neutral-detachable-sessions/
+.genie/wishes/provider-neutral-detachable-sessions/WISH.md
+.genie/brainstorms/cloudflare-sandbox-backend/DESIGN.md
+.genie/wishes/cloudflare-sandbox-backend/WISH.md
+README.md
+sbx.1
+src/libresbx/cli.py
+src/libresbx/sbx_compat.py
+src/libresbx/sessions.py
+src/libresbx/local_sessions.py
+src/libresbx/microsandbox_backend.py
+src/libresbx/git_return.py
+tests/unit/test_sessions.py
+tests/unit/test_local_sessions.py
+tests/test_real_microsandbox_sessions.py
+```
