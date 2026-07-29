@@ -1238,6 +1238,28 @@ def test_unique_selector_can_select_a_sandbox_from_another_workspace(tmp_path):
     assert selected.cwd == "/workspace/other"
 
 
+def test_named_selection_normalizes_selector_before_matching_provider_names(
+    tmp_path,
+):
+    plan = _plan(tmp_path)
+    name = "sbx-café"
+    labels = {name: _managed_labels(plan, identity="4" * 64)}
+
+    selected, existing = select_microsandbox_plan(
+        plan,
+        selector="sbx-cafe\u0301",
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=_selection_dependencies(
+            [{"name": name, "created_at": "2026-07-19T10:00:00Z"}],
+            labels,
+        ),
+    )
+
+    assert existing is True
+    assert selected.sandbox_name == name
+
+
 def test_ambiguous_selector_is_disambiguated_by_current_workspace(tmp_path):
     plan = _plan(tmp_path)
     records = [
@@ -1420,6 +1442,58 @@ def test_provider_exec_rejects_ambiguous_name_fragment_after_read_only_cwd_inven
             "sbx-two-587b",
         ),
     ]
+
+
+def test_provider_exec_normalizes_selector_before_matching_provider_names():
+    calls = []
+    name = "sbx-café"
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": name}])
+        else:
+            stdout = '{"status":"Running"}'
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    outcome = execute_provider_command(
+        ("exec", "--no-tty", "sbx-cafe\u0301", "--", "true"),
+        executable="/usr/bin/msb",
+        inspect_target="sbx-cafe\u0301",
+        selector="sbx-cafe\u0301",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    assert outcome.exit_code == 0
+    assert calls == [
+        ("/usr/bin/msb", "list", "--format", "json"),
+        ("/usr/bin/msb", "inspect", "--format", "json", name),
+        ("/usr/bin/msb", "exec", "--no-tty", name, "--", "true"),
+    ]
+
+
+def test_provider_ambiguity_diagnostic_sanitizes_candidate_names():
+    records = [{"name": "box-one\n\x1b"}, {"name": "box-two"}]
+
+    def run(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 0, json.dumps(records), "")
+
+    with pytest.raises(InfrastructureFailure) as caught:
+        execute_provider_command(
+            ("exec", "--no-tty", "box", "--", "true"),
+            executable="/usr/bin/msb",
+            inspect_target="box",
+            selector="box",
+            environment={},
+            dependencies=MicrosandboxDependencies(run=run),
+        )
+
+    assert str(caught.value).endswith(
+        "Sandbox selector 'box' is ambiguous: box-one??, box-two"
+    )
+    assert "\n" not in str(caught.value)
+    assert "\x1b" not in str(caught.value)
 
 
 def test_inventory_json_filters_names_and_overwrites_typed_owned_fields(capsys):

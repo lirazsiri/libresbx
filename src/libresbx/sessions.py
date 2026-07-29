@@ -46,6 +46,15 @@ def normalize_session_field(value: str, *, field: str) -> str:
     return normalized
 
 
+def sanitize_session_display(value: str) -> str:
+    """Render one normalized provider field without terminal control bytes."""
+
+    return "".join(
+        character if "\x20" <= character <= "\x7e" else "?"
+        for character in value
+    )
+
+
 @dataclass(frozen=True, order=True)
 class SessionId:
     """One provider-assigned opaque ID, scoped to a single sandbox."""
@@ -479,7 +488,15 @@ class SandboxResolutionError(SessionContractError):
         self.reason = reason
         self.selector = selector
         self.candidates = tuple(candidates)
-        super().__init__(f"sandbox selector {selector!r} is {reason.value}")
+        detail = ""
+        if self.candidates:
+            detail = ": " + ", ".join(
+                sanitize_session_display(candidate)
+                for candidate in self.candidates
+            )
+        super().__init__(
+            f"sandbox selector {selector!r} is {reason.value}{detail}"
+        )
 
 
 def normalize_sandbox_selector(
@@ -618,7 +635,15 @@ class SessionResolutionError(SessionContractError):
         self.reason = reason
         self.selector = selector
         self.candidates = tuple(candidates)
-        super().__init__(f"session selector {selector!r} is {reason.value}")
+        detail = ""
+        if self.candidates:
+            detail = ": " + ", ".join(
+                sanitize_session_display(candidate.value)
+                for candidate in self.candidates
+            )
+        super().__init__(
+            f"session selector {selector!r} is {reason.value}{detail}"
+        )
 
 
 def resolve_session(
@@ -667,8 +692,20 @@ def resolve_attachable_session(
 ) -> SessionRecord:
     """Select exactly one record, then validate its attach state."""
 
+    selection_records = records
+    if selector is None:
+        attachable = tuple(
+            record
+            for record in records
+            if record.sandbox == sandbox
+            and record.detachable
+            and record.liveness is SessionLiveness.LIVE
+            and record.attachment is SessionAttachment.DETACHED
+        )
+        if attachable:
+            selection_records = attachable
     selected = resolve_session(
-        records,
+        selection_records,
         sandbox=sandbox,
         selector=selector,
     )

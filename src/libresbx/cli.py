@@ -97,6 +97,7 @@ from .sessions import (
     SessionContractError,
     SessionRecord,
     TerminalSpec,
+    sanitize_session_display,
 )
 
 
@@ -438,7 +439,10 @@ def _emit_session_records(
         return
     if output == "quiet":
         for record in records:
-            print(f"{record.sandbox}:{record.session_id.value}")
+            print(
+                f"{sanitize_session_display(record.sandbox)}:"
+                f"{sanitize_session_display(record.session_id.value)}"
+            )
         return
     print("SANDBOX  SESSION  STATUS     ATTACHED  COMMAND  CREATED")
     for record in records:
@@ -450,8 +454,10 @@ def _emit_session_records(
             else "unknown"
         )
         print(
-            f"{record.sandbox}  {record.session_id.value}  "
-            f"{record.liveness.value}  {attached}  {record.command}  "
+            f"{sanitize_session_display(record.sandbox)}  "
+            f"{sanitize_session_display(record.session_id.value)}  "
+            f"{record.liveness.value}  {attached}  "
+            f"{sanitize_session_display(record.command)}  "
             f"{record.created_at.isoformat()}"
         )
 

@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from libresbx.cli import _emit_session_records
 from libresbx.models import CommandOutcome
 from libresbx.sessions import (
     MAX_RECONCILIATION_WORK_ITEMS,
@@ -358,6 +359,20 @@ def test_ambiguous_cwd_falls_back_to_global_and_remains_side_effect_free(
     assert caught.value.candidates == ("one", "two")
 
 
+def test_sandbox_ambiguity_message_sanitizes_and_names_candidates(tmp_path):
+    records = (
+        SandboxRecord("one\n\x1b", str(tmp_path)),
+        SandboxRecord("two", str(tmp_path)),
+    )
+
+    with pytest.raises(SandboxResolutionError) as caught:
+        resolve_singular_sandbox(records, "", current_directory=str(tmp_path))
+
+    assert str(caught.value).endswith("ambiguous: one??, two")
+    assert "\n" not in str(caught.value)
+    assert "\x1b" not in str(caught.value)
+
+
 def test_existing_directory_selector_never_falls_back_to_name_fragment(tmp_path):
     project = tmp_path / "project"
     project.mkdir()
@@ -437,6 +452,58 @@ def test_session_selection_uses_exact_preference_and_reports_ambiguity():
         resolve_attachable_session(records, sandbox="box", selector=None)
     assert caught.value.reason is SessionResolutionReason.AMBIGUOUS
     assert caught.value.candidates == (SessionId("abc"), SessionId("abc-extra"))
+    assert str(caught.value).endswith("ambiguous: abc, abc-extra")
+
+
+def test_bare_attach_selects_only_live_detachable_candidates():
+    records = (_exited(session="ended"), _live("box", "ready"))
+
+    assert resolve_attachable_session(
+        records, sandbox="box", selector=None
+    ).session_id == SessionId("ready")
+
+
+def test_bare_attach_ambiguity_reports_only_live_detachable_candidates():
+    records = (
+        _exited(session="ended"),
+        _live("box", "one"),
+        _live("box", "two"),
+    )
+
+    with pytest.raises(SessionResolutionError) as caught:
+        resolve_attachable_session(records, sandbox="box", selector=None)
+
+    assert caught.value.reason is SessionResolutionReason.AMBIGUOUS
+    assert caught.value.candidates == (SessionId("one"), SessionId("two"))
+    assert str(caught.value).endswith("ambiguous: one, two")
+
+
+@pytest.mark.parametrize(
+    ("output", "expected"),
+    [
+        ("quiet", "box???:safe\n"),
+        (
+            "table",
+            "SANDBOX  SESSION  STATUS     ATTACHED  COMMAND  CREATED\n"
+            "box???  safe  live  no  echo???  2026-07-29T03:00:00+00:00\n",
+        ),
+    ],
+)
+def test_session_text_output_sanitizes_untrusted_display_fields(
+    capsys, output, expected
+):
+    record = SessionRecord(
+        sandbox="box\n\x1b界",
+        session_id=SessionId("safe"),
+        command="echo\n\x1b界",
+        created_at=NOW,
+        liveness=SessionLiveness.LIVE,
+        attachment=SessionAttachment.DETACHED,
+    )
+
+    _emit_session_records((record,), output=output)
+
+    assert capsys.readouterr().out == expected
 
 
 class _FakeConnection:
