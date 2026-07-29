@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Callable, NoReturn
+from typing import Callable, Mapping, NoReturn
 
 import pytest
 
@@ -31,14 +31,25 @@ MSB_IMAGE = "LIBRESBX_TEST_MSB_IMAGE"
 WAIT_SECONDS = 300.0
 INITIAL_SIZE = (29, 87)
 RESIZED_SIZE = (43, 119)
+_CONTROLLED_RUNTIME_INPUTS = (
+    REAL_MODE,
+    MSB_EXECUTABLE,
+    MSB_HOME,
+    MSB_IMAGE,
+)
 
 
 def _fail(message: str) -> NoReturn:
     pytest.fail(message)
 
 
-def _required_resolved_path(variable: str, *, directory: bool) -> Path:
-    raw = os.environ.get(variable)
+def _required_resolved_path(
+    variable: str,
+    *,
+    directory: bool,
+    environment: Mapping[str, str],
+) -> Path:
+    raw = environment.get(variable)
     if not raw:
         purpose = (
             "an isolated, pre-created Microsandbox test home"
@@ -69,12 +80,23 @@ def _required_resolved_path(variable: str, *, directory: bool) -> Path:
     return path
 
 
-def _runtime_inputs() -> tuple[Path, Path, str, Path]:
-    if os.environ.get(REAL_MODE) != "1":
+def _runtime_inputs(
+    environment: Mapping[str, str] | None = None,
+) -> tuple[Path, Path, str, Path]:
+    values = os.environ if environment is None else environment
+    if values.get(REAL_MODE) != "1":
         pytest.skip(f"set {REAL_MODE}=1 to run the real session proof")
-    msb = _required_resolved_path(MSB_EXECUTABLE, directory=False)
-    msb_home = _required_resolved_path(MSB_HOME, directory=True)
-    image = os.environ.get(MSB_IMAGE)
+    msb = _required_resolved_path(
+        MSB_EXECUTABLE,
+        directory=False,
+        environment=values,
+    )
+    msb_home = _required_resolved_path(
+        MSB_HOME,
+        directory=True,
+        environment=values,
+    )
+    image = values.get(MSB_IMAGE)
     if image is None or not image.strip():
         _fail(
             f"{MSB_IMAGE} is required when {REAL_MODE}=1; set it to an existing "
@@ -83,7 +105,7 @@ def _runtime_inputs() -> tuple[Path, Path, str, Path]:
         )
     if image != image.strip() or "\0" in image:
         _fail(f"{MSB_IMAGE} must be a nonempty normalized image reference")
-    tmux_raw = shutil.which("tmux")
+    tmux_raw = shutil.which("tmux", path=values.get("PATH"))
     if tmux_raw is None:
         _fail(
             "tmux is required on the host for nested-terminal transparency; "
@@ -93,6 +115,74 @@ def _runtime_inputs() -> tuple[Path, Path, str, Path]:
     if not tmux.is_absolute() or not tmux.is_file() or not os.access(tmux, os.X_OK):
         _fail(f"host tmux must resolve to an executable regular file: {tmux}")
     return msb, msb_home, image, tmux
+
+
+@pytest.fixture
+def isolated_real_root(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Path:
+    """One short, private root for every host-side scenario artifact."""
+
+    root = tmp_path_factory.mktemp("lbx-real")
+    root.chmod(0o700)
+    try:
+        yield root
+    finally:
+        shutil.rmtree(root)
+        assert not root.exists()
+
+
+def _isolated_environment(
+    root: Path,
+    *,
+    controlled: Mapping[str, str],
+) -> dict[str, str]:
+    directories = {
+        "HOME": root / "home",
+        "XDG_CONFIG_HOME": root / "xdg-config",
+        "XDG_STATE_HOME": root / "xdg-state",
+        "XDG_CACHE_HOME": root / "xdg-cache",
+        "XDG_DATA_HOME": root / "xdg-data",
+        "TMPDIR": root / "tmp",
+        "TMUX_TMPDIR": root / "tmux",
+    }
+    for path in directories.values():
+        path.mkdir(parents=True, exist_ok=True)
+        path.chmod(0o700)
+    environment = {
+        name: controlled[name]
+        for name in _CONTROLLED_RUNTIME_INPUTS
+        if name in controlled
+    }
+    source_root = Path(__file__).resolve().parents[1] / "src"
+    environment.update(
+        {
+            **{name: str(path) for name, path in directories.items()},
+            "PATH": "/usr/bin:/bin",
+            "PYTHONPATH": str(source_root),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONNOUSERSITE": "1",
+            "TERM": "xterm-256color",
+            "LANG": "C.UTF-8",
+            "LC_ALL": "C.UTF-8",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_COUNT": "0",
+            "GIT_CEILING_DIRECTORIES": str(root),
+            "GIT_DISCOVERY_ACROSS_FILESYSTEM": "0",
+        }
+    )
+    return environment
+
+
+def _tree_snapshot(root: Path) -> dict[str, tuple[int, bytes | None]]:
+    return {
+        str(path.relative_to(root)): (
+            stat.S_IMODE(path.lstat().st_mode),
+            path.read_bytes() if path.is_file() else None,
+        )
+        for path in sorted(root.rglob("*"))
+    }
 
 
 def test_real_session_prerequisites_fail_before_runtime_use(
@@ -132,7 +222,7 @@ def test_real_session_prerequisites_fail_before_runtime_use(
         _runtime_inputs()
 
     monkeypatch.setenv(MSB_IMAGE, "fixture/image-with-dtach:1")
-    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setattr(shutil, "which", lambda _name, **_kwargs: None)
     with pytest.raises(
         pytest.fail.Exception, match="tmux is required on the host"
     ):
@@ -144,7 +234,10 @@ def test_governing_real_evidence_opt_in_selects_case_without_skip(
 ) -> None:
     """Prove the documented opt-in runs, rather than skips, the real case."""
 
-    environment = os.environ.copy()
+    environment = _isolated_environment(
+        tmp_path / "meta-environment",
+        controlled=os.environ,
+    )
     environment[REAL_MODE] = "1"
     for variable in (MSB_EXECUTABLE, MSB_HOME, MSB_IMAGE):
         environment.pop(variable, None)
@@ -168,6 +261,114 @@ def test_governing_real_evidence_opt_in_selects_case_without_skip(
     assert result.returncode != 0, evidence
     assert MSB_EXECUTABLE in evidence
     assert "skipped" not in evidence.casefold(), evidence
+
+
+def test_isolated_environment_ignores_ambient_config_and_state(
+    isolated_real_root: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ambient = tmp_path / "ambient"
+    ambient_config = ambient / "config"
+    ambient_state = ambient / "state"
+    ambient_home = ambient / "home"
+    dangerous_bind = ambient / "writable-bind"
+    for path in (ambient_config, ambient_state, ambient_home, dangerous_bind):
+        path.mkdir(parents=True)
+    config = ambient_config / "libresbx" / "config"
+    config.parent.mkdir()
+    config.write_text(
+        f"bind {dangerous_bind}\n"
+        f"template {ambient / 'missing-dangerous-template'}\n"
+    )
+    state_sentinel = ambient_state / "must-not-change"
+    state_sentinel.write_text("ambient state sentinel\n")
+    ambient_values = {
+        "HOME": str(ambient_home),
+        "XDG_CONFIG_HOME": str(ambient_config),
+        "XDG_STATE_HOME": str(ambient_state),
+        "XDG_CACHE_HOME": str(ambient / "cache"),
+        "XDG_DATA_HOME": str(ambient / "data"),
+        "TMPDIR": str(ambient / "tmp"),
+        "TMUX_TMPDIR": str(ambient / "tmux"),
+        "GIT_CONFIG_GLOBAL": str(ambient / "gitconfig"),
+        "SBX_DEFAULT_IMAGE": "ambient/dangerous-image",
+        "SBX_TEMPLATE": str(ambient / "missing-dangerous-template"),
+        "SBX_BIND": str(dangerous_bind),
+        "LIBRESBX_CONFIG_HOME": str(ambient_config),
+        "LIBRESBX_STATE_HOME": str(ambient_state),
+        "LIBRESBX_REAL_TRANSPORT_LOG": str(ambient / "transport-log"),
+        "MSB_HOME": str(ambient / "msb-home"),
+    }
+    for name, value in ambient_values.items():
+        monkeypatch.setenv(name, value)
+    before = _tree_snapshot(ambient)
+
+    environment = _isolated_environment(
+        isolated_real_root,
+        controlled={},
+    )
+    home = Path(environment["HOME"])
+    fake_msb = home / ".local" / "bin" / "msb"
+    fake_msb.parent.mkdir(parents=True)
+    fake_msb.write_text("#!/bin/sh\nexit 0\n")
+    fake_msb.chmod(0o700)
+    project = isolated_real_root / "project"
+    project.mkdir()
+
+    exported = _run(
+        ("/usr/bin/env",),
+        cwd=project,
+        environment=environment,
+    )
+    _require_success(exported, "inspect isolated subprocess environment")
+    observed = dict(
+        line.split("=", 1)
+        for line in exported.stdout.splitlines()
+        if "=" in line
+    )
+    for name in (
+        "HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "TMPDIR",
+        "TMUX_TMPDIR",
+    ):
+        path = Path(observed[name])
+        assert path.is_relative_to(isolated_real_root), (name, path)
+        assert stat.S_IMODE(path.stat().st_mode) == 0o700
+    for name in (
+        "SBX_DEFAULT_IMAGE",
+        "SBX_TEMPLATE",
+        "SBX_BIND",
+        "LIBRESBX_CONFIG_HOME",
+        "LIBRESBX_STATE_HOME",
+        "LIBRESBX_REAL_TRANSPORT_LOG",
+        "MSB_HOME",
+    ):
+        assert name not in observed
+    assert observed["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert observed["GIT_CONFIG_GLOBAL"] == "/dev/null"
+    assert observed["GIT_CONFIG_COUNT"] == "0"
+    assert Path(observed["GIT_CEILING_DIRECTORIES"]) == isolated_real_root
+
+    dry_run = _run(
+        _checkout_command("--dry-run", str(project), "true"),
+        cwd=project,
+        environment=environment,
+    )
+    _require_success(dry_run, "run with isolated config and state")
+    terminal = _HostTmux(
+        Path("/fake/tmux"),
+        cwd=project,
+        environment=environment,
+    )
+    assert terminal.socket_path.is_relative_to(
+        Path(environment["TMUX_TMPDIR"])
+    )
+    assert _tree_snapshot(ambient) == before
 
 
 def _fake_msb_inventory_runner(
@@ -1052,18 +1253,21 @@ done
 
 
 def test_real_microsandbox_two_detachable_sessions_end_to_end(
-    tmp_path: Path,
+    isolated_real_root: Path,
 ) -> None:
-    msb, msb_home, image, tmux = _runtime_inputs()
+    environment = _isolated_environment(
+        isolated_real_root,
+        controlled=os.environ,
+    )
+    msb, msb_home, image, tmux = _runtime_inputs(environment)
     test_identity = f"lbxreal{os.getpid():x}{time.monotonic_ns():x}"
     assert len(test_identity) <= 32
-    project = tmp_path / test_identity
+    project = isolated_real_root / test_identity
     sandbox_prefix = f"sbx-{test_identity}-"
-    home = tmp_path / "isolated-host-home"
+    home = Path(environment["HOME"])
     project.mkdir()
     (home / ".local" / "bin").mkdir(parents=True)
-    (home / ".config").mkdir()
-    transport_log = home / "attachment-transports"
+    transport_log = Path(environment["XDG_STATE_HOME"]) / "attachment-transports"
     msb_wrapper = home / ".local" / "bin" / "msb"
     msb_wrapper.write_text(
         "#!/bin/sh\n"
@@ -1080,16 +1284,10 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
     worker.chmod(0o700)
     token = test_identity
 
-    environment = os.environ.copy()
-    source_root = Path(__file__).resolve().parents[1] / "src"
     environment.update(
         {
-            "HOME": str(home),
             "MSB_HOME": str(msb_home),
-            "PATH": "/usr/bin:/bin",
-            "PYTHONPATH": str(source_root),
             "SBX_DEFAULT_IMAGE": image,
-            "TERM": "xterm-256color",
             "LIBRESBX_REAL_TRANSPORT_LOG": str(transport_log),
         }
     )
