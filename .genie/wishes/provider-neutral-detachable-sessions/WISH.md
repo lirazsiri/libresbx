@@ -334,6 +334,26 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
+### Group 4 execution re-review — fix loop 2
+
+- **Verdict:** FIX-FIRST; real execution remains environment-blocked
+- **Reviewed commit:** `92cd8b0e41cdfdae16c7c8b15d9da0e20d557f5d`
+- **Reviewer:** `/root/review_pnds_group_4`
+- **Finding:** The harness armed tmux cleanup only after the detached server and
+  CLI were already running. Failure while reading server/pane identity could
+  leave the exact tmux/transport/runtime alive while both cleanup handles
+  remained unset.
+- **Required correction:** Arm exact-socket cleanup immediately after
+  `new-session`, capture identity atomically where possible, always attempt
+  bounded exact-server cleanup after possible creation, and compare raw
+  Microsandbox inventory against the preflight baseline to remove only an
+  exact newly created sandbox on setup failure.
+- **Verified resolved:** Governing opt-in/no-skip behavior, normal transport
+  identity cleanup, post-force sandbox absence, stop/removal docs, substantive
+  scenario coverage, and current-main Cloudflare alignment are sound.
+- **External blocker:** Real proof still lacks Microsandbox, tmux, isolated
+  home, and a dtach-capable image.
+
 ### Group 4 execution review — fix loop 1
 
 - **Verdict:** FIX-FIRST; real execution remains environment-blocked
