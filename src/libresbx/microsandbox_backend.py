@@ -1908,6 +1908,7 @@ def execute_provider_command(
     inspect_target: str | None = None,
     selector: str | None = None,
     selector_force: bool = False,
+    current_directory: str | None = None,
     environment: Mapping[str, str] | None = None,
     dependencies: MicrosandboxDependencies | None = None,
     lifecycle_hooks: MicrosandboxLifecycleHooks | None = None,
@@ -1959,6 +1960,7 @@ def execute_provider_command(
             prefix,
             runtime_environment,
             selector,
+            current_directory=current_directory if command == "exec" else None,
         )
         names = list(dict.fromkeys(names))
         if selector is not None and not names:
@@ -2026,6 +2028,7 @@ def execute_provider_command(
             executable=executable,
             environment=runtime_environment,
             hooks=lifecycle_hooks,
+            force_incompatible_oauth=selector_force,
         )
     if command == "git-sync" and lifecycle_hooks is None:
         raise _failure(
@@ -2468,6 +2471,8 @@ def _require_lifecycle_oauth_admission(
     executable: str,
     environment: Mapping[str, str],
     inspected: _InspectedSandbox,
+    *,
+    force_incompatible: bool = False,
 ) -> None:
     """Admit only current exact-header OAuth sandboxes to direct execution."""
 
@@ -2489,11 +2494,22 @@ def _require_lifecycle_oauth_admission(
         if auth_mode != "oauth":
             continue
         if boundary is None or boundary[0] != _OAUTH_BOUNDARY_SCHEMA:
-            raise _failure(
+            message = (
                 f"Microsandbox {inspected.name!r} has an incompatible "
-                f"{provider} OAuth credential boundary. Remove it explicitly "
-                "with 'msb rm --force --quiet' and retry."
+                f"{provider} OAuth credential boundary."
             )
+            if not force_incompatible:
+                raise _failure(
+                    f"{message} Retry with "
+                    f"'sbx exec --force {inspected.name!r} -- COMMAND [ARG...]' "
+                    "to access it anyway."
+                )
+            print(
+                f"# Warning: {message} Continuing because --force was supplied.",
+                file=sys.stderr,
+                flush=True,
+            )
+            continue
         requires_exact_header = True
     if requires_exact_header:
         _require_supported_microsandbox(
@@ -2512,12 +2528,17 @@ def _execute_lifecycle_exec(
     executable: str,
     environment: Mapping[str, str],
     hooks: MicrosandboxLifecycleHooks,
+    force_incompatible_oauth: bool = False,
 ) -> CommandOutcome:
     workload = hooks.acquire_workload(name)
     try:
         inspected = _inspect_lifecycle_target(run, executable, environment, name)
         _require_lifecycle_oauth_admission(
-            run, executable, environment, inspected
+            run,
+            executable,
+            environment,
+            inspected,
+            force_incompatible=force_incompatible_oauth,
         )
         isolated = hooks.load_isolated(name, inspected.labels)
         status = inspected.status
@@ -3301,25 +3322,57 @@ def _inventory_display_status(record: _InventoryRecord) -> str:
     return status
 
 
-def _resolve_selector(run, prefix, environment, selector):
-    listed = _run_provider_captured(
-        run,
-        (*prefix, "list", "--format", "json"),
-        environment,
-        "list sandboxes",
-    )
-    try:
-        records = json.loads(listed.stdout)
-    except (TypeError, json.JSONDecodeError) as error:
-        raise _failure("Microsandbox returned invalid list JSON") from error
-    if not isinstance(records, list) or any(not isinstance(item, dict) for item in records):
-        raise _failure("Microsandbox list JSON is not an array of objects")
+def _resolve_selector(
+    run,
+    prefix,
+    environment,
+    selector,
+    *,
+    current_directory: str | None = None,
+):
+    def list_records(*options):
+        listed = _run_provider_captured(
+            run,
+            (*prefix, "list", "--format", "json", *options),
+            environment,
+            "list sandboxes",
+        )
+        try:
+            result = json.loads(listed.stdout)
+        except (TypeError, json.JSONDecodeError) as error:
+            raise _failure("Microsandbox returned invalid list JSON") from error
+        if not isinstance(result, list) or any(
+            not isinstance(item, dict) for item in result
+        ):
+            raise _failure("Microsandbox list JSON is not an array of objects")
+        return result
+
+    records = list_records()
 
     named = [item for item in records if isinstance(item.get("name"), str)]
     if selector == "/":
         return records, [item["name"] for item in named]
     if not os.path.isdir(selector):
-        return records, [item["name"] for item in named if selector in item["name"]]
+        global_matches = [item["name"] for item in named if selector in item["name"]]
+        if current_directory is None:
+            return records, global_matches
+        exact = [name for name in global_matches if name == selector]
+        if exact:
+            return records, exact
+        if len(global_matches) <= 1:
+            return records, global_matches
+        local_records = list_records(
+            "--label",
+            f"{_MANAGED_LABEL}=true",
+            "--label",
+            f"{_HOST_CWD_LABEL}={current_directory}",
+        )
+        local_matches = [
+            item["name"]
+            for item in local_records
+            if isinstance(item.get("name"), str) and selector in item["name"]
+        ]
+        return records, local_matches or global_matches
 
     directory = os.path.realpath(selector)
     matches = []

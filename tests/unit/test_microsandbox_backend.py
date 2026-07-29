@@ -1433,6 +1433,112 @@ def test_provider_exec_rejects_ambiguous_name_fragment_before_inspect():
     assert calls == [("/usr/bin/msb", "list", "--format", "json")]
 
 
+def test_provider_exec_prefers_sole_current_directory_fragment_match():
+    calls = []
+    local_name = "sbx-libresbx-690afddee667"
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        calls.append(argv)
+        if argv[1] == "list" and "--label" not in argv:
+            stdout = json.dumps(
+                [
+                    {"name": "sbx-helloworld-7f1d54db69f3"},
+                    {"name": local_name},
+                    {"name": "sbx-turnkey2-b69450b5e8e1"},
+                ]
+            )
+        elif argv[1] == "list":
+            assert argv[-4:] == (
+                "--label",
+                "sbx.managed=true",
+                "--label",
+                "sbx.host-cwd=/home/z/projects/libresbx",
+            )
+            stdout = json.dumps([{"name": local_name}])
+        elif argv[1] == "inspect":
+            assert argv[-1] == local_name
+            stdout = '{"status":"Running"}'
+        else:
+            assert argv[1] == "exec"
+            assert local_name in argv
+            stdout = ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    execute_provider_command(
+        ("exec", "--no-tty", "69", "--", "codex"),
+        executable="/usr/bin/msb",
+        inspect_target="69",
+        selector="69",
+        current_directory="/home/z/projects/libresbx",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    assert [call[1] for call in calls] == ["list", "list", "inspect", "exec"]
+
+
+@pytest.mark.parametrize(
+    ("provider", "labels"),
+    [
+        (
+            "Codex",
+            {"sbx.codex-auth-mode": "oauth", "sbx.codex-boundary-schema": "1"},
+        ),
+        (
+            "Claude",
+            {"sbx.claude-auth-mode": "oauth", "sbx.claude-boundary-schema": "1"},
+        ),
+    ],
+)
+def test_forced_lifecycle_oauth_schema_admission_warns_and_continues(
+    provider, labels, capsys
+):
+    inspected = microsandbox_backend._InspectedSandbox(
+        name="sbx-legacy",
+        status="Running",
+        labels=labels,
+    )
+
+    microsandbox_backend._require_lifecycle_oauth_admission(
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("legacy forced admission must not probe version")
+        ),
+        "/usr/bin/msb",
+        {},
+        inspected,
+        force_incompatible=True,
+    )
+
+    warning = capsys.readouterr().err
+    assert f"incompatible {provider} OAuth credential boundary" in warning
+    assert "Continuing because --force was supplied" in warning
+
+
+def test_unforced_lifecycle_oauth_schema_admission_guides_exec_force():
+    inspected = microsandbox_backend._InspectedSandbox(
+        name="sbx-legacy",
+        status="Running",
+        labels={
+            "sbx.codex-auth-mode": "oauth",
+            "sbx.codex-boundary-schema": "1",
+        },
+    )
+
+    with pytest.raises(InfrastructureFailure) as caught:
+        microsandbox_backend._require_lifecycle_oauth_admission(
+            lambda *_args, **_kwargs: None,
+            "/usr/bin/msb",
+            {},
+            inspected,
+        )
+
+    assert (
+        "sbx exec --force 'sbx-legacy' -- COMMAND [ARG...]" in caught.value.message
+    )
+    assert "msb rm" not in caught.value.message
+
+
 def test_inventory_json_filters_names_and_overwrites_typed_owned_fields(capsys):
     long_image = "node:" + "x" * 120
     records = [

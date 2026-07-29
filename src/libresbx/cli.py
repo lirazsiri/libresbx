@@ -1321,6 +1321,11 @@ def main(
                 inspect_target=route.inspect_target,
                 selector=route.selector,
                 selector_force=route.selector_force,
+                current_directory=(
+                    os.path.realpath(os.getcwd())
+                    if provider_command == "exec"
+                    else None
+                ),
                 environment=runtime_environment,
                 dependencies=microsandbox_dependencies,
                 lifecycle_hooks=lifecycle_hooks,

@@ -212,6 +212,7 @@ to host remote-tracking refs after the command. SELECTOR is a sandbox name,
 unique name fragment, or existing launch directory matching one sandbox.
 
 Options:
+  -f, --force             Allow an incompatible legacy OAuth boundary
   -i, --interactive       Keep input open
   -t, --tty               Allocate a terminal
   --no-tty                Disable automatic terminal allocation
@@ -512,6 +513,7 @@ def _parse_exec(
     interactive_terminal: bool = False,
 ) -> ProviderRequest:
     rest = list(operands)
+    force = False
     interactive = False
     tty = False
     transport_explicit = False
@@ -524,7 +526,9 @@ def _parse_exec(
         if not token.startswith("-") or token == "-":
             target = token
             break
-        if token in {"-i", "--interactive"}:
+        if token in {"-f", "--force"}:
+            force = True
+        elif token in {"-i", "--interactive"}:
             interactive = True
             transport_explicit = True
         elif token in {"-t", "--tty"}:
@@ -565,7 +569,7 @@ def _parse_exec(
             raise _unsupported_option(
                 "exec",
                 token,
-                "sbx exec [-i|--interactive] [-t|--tty|--no-tty] "
+                "sbx exec [-f|--force] [-i|--interactive] [-t|--tty|--no-tty] "
                 "[-e ENV|--env ENV] [-w DIR|--workdir DIR] "
                 "[-u USER|--user USER] SELECTOR [--] COMMAND [ARG...]",
             )
@@ -588,6 +592,7 @@ def _parse_exec(
         ("exec", mode, *translated, target, "--", *rest),
         inspect_target=target,
         selector=target,
+        selector_force=force,
     )
 
 

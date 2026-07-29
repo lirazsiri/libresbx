@@ -261,6 +261,14 @@ def test_exec_transport_mode(options, mode):
     assert request.selector == "box"
 
 
+@pytest.mark.parametrize("option", ["-f", "--force"])
+def test_exec_force_is_preserved_for_backend_admission(option):
+    request = classify(["exec", option, "box", "--", "codex"])
+
+    assert request.selector_force is True
+    assert request.argv == ("exec", "--no-tty", "box", "--", "codex")
+
+
 @pytest.mark.parametrize(
     "command",
     [
@@ -489,7 +497,8 @@ def test_known_docker_commands_are_actionably_unsupported(command):
             ["exec", "--detach", "box", "true"],
             "Docker exec option or operand '--detach' is outside LibreSBX's "
             "translation-only boundary; supported syntax: sbx exec "
-            "[-i|--interactive] [-t|--tty|--no-tty] [-e ENV|--env ENV] "
+            "[-f|--force] [-i|--interactive] [-t|--tty|--no-tty] "
+            "[-e ENV|--env ENV] "
             "[-w DIR|--workdir DIR] [-u USER|--user USER] SELECTOR [--] "
             "COMMAND [ARG...]. This form is deferred; use the Microsandbox CLI "
             "directly if it provides the needed primitive.",
