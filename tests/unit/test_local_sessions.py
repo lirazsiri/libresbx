@@ -108,10 +108,12 @@ class _FakeTransport:
         dtach: bool = True,
         namespace_status: int = 0,
         attachment_ready: bool = True,
+        immediate_exit: int | None = None,
     ) -> None:
         self.dtach = dtach
         self.namespace_status = namespace_status
         self.attachment_ready = attachment_ready
+        self.immediate_exit = immediate_exit
         self.sessions: dict[tuple[str, str], _FakeSession] = {}
         self.captures: list[tuple[str, tuple[str, ...], int]] = []
         self.terminals: list[tuple[str, tuple[str, ...], _FakeEndpoint]] = []
@@ -223,6 +225,12 @@ class _FakeTransport:
                 session.socket = True
                 session.attached = self.attachment_ready
                 entered_dtach = True
+                if self.immediate_exit is not None:
+                    session.exit_status = f"{self.immediate_exit}\n".encode()
+                    session.socket = False
+                    session.attached = False
+                    session.claimed = False
+                    session.claim_owner = None
         elif label == "libresbx-session-attach":
             if (
                 session.socket
@@ -625,6 +633,36 @@ def test_start_waits_for_dtach_readiness_and_preserves_started_master_on_failure
         "libresbx-session-ready",
         "libresbx-session-clean",
     ]
+
+
+@pytest.mark.parametrize("exit_code", [7, 0])
+def test_start_fast_exit_returns_connection_with_exact_wait_outcome(exit_code):
+    transport = _FakeTransport(immediate_exit=exit_code)
+    provider = _provider(transport, "6" * 32)
+
+    connection = provider.start_terminal(
+        "box",
+        ("exit-immediately", str(exit_code)),
+        TERMINAL,
+        SessionMetadata({}),
+    )
+
+    session = transport.sessions[("box", connection.session_id.value)]
+    assert session.exit_status == f"{exit_code}\n".encode()
+    assert not session.socket
+    assert not session.claimed
+    assert session.claim_owner is None
+    assert "libresbx-session-clean" not in [
+        command[3] for _sandbox, command, _limit in transport.captures
+    ]
+
+    outcome = connection.wait()
+
+    assert outcome.exit is not None
+    assert outcome.exit.outcome.exit_code == exit_code
+    attach = provider.attach_terminal("box", connection.session_id, TERMINAL)
+    assert attach.conflict is SessionAttachConflict.EXITED
+    assert not transport.terminals[-1][2].entered_dtach
 
 
 def test_ready_started_session_survives_deliberate_and_abrupt_client_disconnects():

@@ -1042,7 +1042,10 @@ class LocalDtachSessionProvider:
                 operation="clean failed detachable session",
             )
             raise
-        if readiness_conflict is not None:
+        if (
+            readiness_conflict is not None
+            and readiness_conflict is not SessionAttachConflict.EXITED
+        ):
             endpoint.detach()
             self._capture(
                 sandbox,
