@@ -10,6 +10,7 @@ import signal
 import stat
 import subprocess
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Callable, NoReturn
@@ -28,6 +29,27 @@ COMMAND_TIMEOUT = 300.0
 CREATE_TIMEOUT = 10 * 60.0
 PUMP_LINES = 4096
 PUMP_VALUE = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+CONTROL_STDOUT_LIMIT = 64 * 1024
+CONTROL_STDERR_LIMIT = 64 * 1024
+FULL_DUPLEX_STDOUT_LIMIT = 300 * 1024
+FULL_DUPLEX_STDERR_LIMIT = 300 * 1024
+CANCELLATION_STDOUT_LIMIT = 64
+CANCELLATION_STDERR_LIMIT = 4 * 1024
+OBSERVER_STDOUT_LIMIT = 64
+OBSERVER_STDERR_LIMIT = 4 * 1024
+PIPE_CHUNK = 64 * 1024
+
+
+class _OutputLimitExceeded(AssertionError):
+    pass
+
+
+def _add_exception_note(error: BaseException, note: str) -> None:
+    add_note = getattr(error, "add_note", None)
+    if add_note is None:
+        error.args = (*error.args, note)
+    else:
+        add_note(note)
 
 
 def _fail(message: str) -> NoReturn:
@@ -84,15 +106,196 @@ def _run(
     environment: dict[str, str],
     timeout: float = COMMAND_TIMEOUT,
     input_bytes: bytes | None = None,
+    stdout_limit: int = CONTROL_STDOUT_LIMIT,
+    stderr_limit: int = CONTROL_STDERR_LIMIT,
 ) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(
+    process = subprocess.Popen(
         argv,
         env=environment,
-        input=input_bytes,
-        capture_output=True,
-        check=False,
-        timeout=timeout,
+        stdin=subprocess.PIPE if input_bytes is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
     )
+    stdout, stderr = _communicate_bounded(
+        process,
+        timeout=timeout,
+        stdout_limit=stdout_limit,
+        stderr_limit=stderr_limit,
+        input_bytes=input_bytes,
+    )
+    return subprocess.CompletedProcess(
+        argv,
+        process.returncode,
+        stdout,
+        stderr,
+    )
+
+
+def _close_process_pipes(process: subprocess.Popen[bytes]) -> None:
+    for pipe in (process.stdin, process.stdout, process.stderr):
+        if pipe is not None and not pipe.closed:
+            try:
+                pipe.close()
+            except OSError:
+                pass
+
+
+def _terminate_and_reap(process: subprocess.Popen[bytes]) -> str | None:
+    problems: list[str] = []
+    try:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=10.0)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                try:
+                    process.wait(timeout=10.0)
+                except subprocess.TimeoutExpired as error:
+                    problems.append(
+                        "local client remained alive after terminate/kill "
+                        f"timeouts: {error!r}"
+                    )
+    except (OSError, subprocess.SubprocessError) as error:
+        problems.append(f"local client termination raised {error!r}")
+    finally:
+        _close_process_pipes(process)
+    return "; ".join(problems) or None
+
+
+def _raise_output_limit(
+    process: subprocess.Popen[bytes],
+    *,
+    stream_name: str,
+    limit: int,
+) -> NoReturn:
+    cleanup_problem = _terminate_and_reap(process)
+    message = f"{stream_name} exceeded the {limit}-byte capture limit"
+    if cleanup_problem is not None:
+        message += f"; {cleanup_problem}"
+    raise _OutputLimitExceeded(message)
+
+
+def _communicate_bounded(
+    process: subprocess.Popen[bytes],
+    *,
+    timeout: float,
+    stdout_limit: int,
+    stderr_limit: int,
+    input_bytes: bytes | None = None,
+    initial_stdout: bytes = b"",
+    initial_stderr: bytes = b"",
+) -> tuple[bytes, bytes]:
+    stdout = bytearray(initial_stdout)
+    stderr = bytearray(initial_stderr)
+    if len(stdout) > stdout_limit:
+        _raise_output_limit(
+            process,
+            stream_name="stdout",
+            limit=stdout_limit,
+        )
+    if len(stderr) > stderr_limit:
+        _raise_output_limit(
+            process,
+            stream_name="stderr",
+            limit=stderr_limit,
+        )
+    deadline = time.monotonic() + timeout
+    input_view = memoryview(input_bytes or b"")
+    input_offset = 0
+    with selectors.DefaultSelector() as selector:
+        assert process.stdout is not None
+        assert process.stderr is not None
+        os.set_blocking(process.stdout.fileno(), False)
+        os.set_blocking(process.stderr.fileno(), False)
+        selector.register(process.stdout, selectors.EVENT_READ, "stdout")
+        selector.register(process.stderr, selectors.EVENT_READ, "stderr")
+        if process.stdin is not None:
+            os.set_blocking(process.stdin.fileno(), False)
+            if input_view:
+                selector.register(process.stdin, selectors.EVENT_WRITE, "stdin")
+            else:
+                process.stdin.close()
+
+        while selector.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                cleanup_problem = _terminate_and_reap(process)
+                error = subprocess.TimeoutExpired(
+                    process.args,
+                    timeout,
+                    output=bytes(stdout),
+                    stderr=bytes(stderr),
+                )
+                if cleanup_problem is not None:
+                    _add_exception_note(error, cleanup_problem)
+                raise error
+            ready = selector.select(remaining)
+            if not ready:
+                continue
+            for key, _events in ready:
+                pipe = key.fileobj
+                if key.data == "stdin":
+                    try:
+                        written = os.write(
+                            key.fd,
+                            input_view[
+                                input_offset : input_offset + PIPE_CHUNK
+                            ],
+                        )
+                    except BlockingIOError:
+                        continue
+                    except BrokenPipeError:
+                        selector.unregister(pipe)
+                        pipe.close()
+                        continue
+                    input_offset += written
+                    if input_offset == len(input_view):
+                        selector.unregister(pipe)
+                        pipe.close()
+                    continue
+
+                output = stdout if key.data == "stdout" else stderr
+                limit = (
+                    stdout_limit if key.data == "stdout" else stderr_limit
+                )
+                read_size = min(PIPE_CHUNK, limit - len(output) + 1)
+                try:
+                    chunk = os.read(key.fd, read_size)
+                except BlockingIOError:
+                    continue
+                except OSError:
+                    chunk = b""
+                if not chunk:
+                    selector.unregister(pipe)
+                    pipe.close()
+                    continue
+                available = limit - len(output)
+                output.extend(chunk[:available])
+                if len(chunk) > available:
+                    _raise_output_limit(
+                        process,
+                        stream_name=key.data,
+                        limit=limit,
+                    )
+
+    remaining = deadline - time.monotonic()
+    try:
+        process.wait(timeout=max(0.0, remaining))
+    except subprocess.TimeoutExpired:
+        cleanup_problem = _terminate_and_reap(process)
+        error = subprocess.TimeoutExpired(
+            process.args,
+            timeout,
+            output=bytes(stdout),
+            stderr=bytes(stderr),
+        )
+        if cleanup_problem is not None:
+            _add_exception_note(error, cleanup_problem)
+        raise error
+    finally:
+        _close_process_pipes(process)
+    return bytes(stdout), bytes(stderr)
 
 
 def _require_success(
@@ -214,7 +417,7 @@ def _cleanup_exact_sandbox(
             environment=environment,
             timeout=180.0,
         )
-    except (OSError, subprocess.SubprocessError) as error:
+    except (OSError, subprocess.SubprocessError, _OutputLimitExceeded) as error:
         problems.append(f"exact-sandbox removal raised {error!r}")
 
     try:
@@ -223,7 +426,7 @@ def _cleanup_exact_sandbox(
             environment=environment,
             timeout=120.0,
         )
-    except (OSError, subprocess.SubprocessError) as error:
+    except (OSError, subprocess.SubprocessError, _OutputLimitExceeded) as error:
         problems.append(f"post-cleanup sandbox list raised {error!r}")
         return "; ".join(problems)
     if listing.returncode != 0:
@@ -275,50 +478,76 @@ def _start_stream(
     return subprocess.Popen(
         command,
         env=environment,
-        stdin=subprocess.PIPE,
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
 
 
-def _readline(
-    process: subprocess.Popen[bytes], *, timeout: float
-) -> bytes:
+def _readline_bounded(
+    process: subprocess.Popen[bytes],
+    *,
+    timeout: float,
+    stdout_limit: int,
+    stderr_limit: int,
+) -> tuple[bytes, bytes]:
     assert process.stdout is not None
+    assert process.stderr is not None
+    stdout = bytearray()
+    stderr = bytearray()
+    deadline = time.monotonic() + timeout
     with selectors.DefaultSelector() as selector:
         selector.register(process.stdout, selectors.EVENT_READ)
-        ready = selector.select(timeout)
-    assert ready, "timed out waiting for the guest command readiness line"
-    line = process.stdout.readline()
-    assert line, (
-        "guest command exited before its readiness line: "
-        f"returncode={process.poll()}"
-    )
-    return line
+        selector.register(process.stderr, selectors.EVENT_READ)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                _terminate_and_reap(process)
+                raise subprocess.TimeoutExpired(process.args, timeout)
+            ready = selector.select(remaining)
+            if not ready:
+                continue
+            for key, _events in ready:
+                if key.fileobj is process.stdout:
+                    chunk = os.read(key.fd, 1)
+                    if not chunk:
+                        return bytes(stdout), bytes(stderr)
+                    stdout.extend(chunk)
+                    if len(stdout) > stdout_limit:
+                        _raise_output_limit(
+                            process,
+                            stream_name="readiness stdout",
+                            limit=stdout_limit,
+                        )
+                    if chunk == b"\n":
+                        return bytes(stdout), bytes(stderr)
+                    continue
+
+                read_size = min(
+                    PIPE_CHUNK,
+                    stderr_limit - len(stderr) + 1,
+                )
+                chunk = os.read(key.fd, read_size)
+                if not chunk:
+                    selector.unregister(key.fileobj)
+                    continue
+                available = stderr_limit - len(stderr)
+                stderr.extend(chunk[:available])
+                if len(chunk) > available:
+                    _raise_output_limit(
+                        process,
+                        stream_name="readiness stderr",
+                        limit=stderr_limit,
+                    )
 
 
 def _stop_local_client(
     process: subprocess.Popen[bytes], *, label: str
 ) -> str | None:
-    problems: list[str] = []
-    try:
-        if process.poll() is not None:
-            return None
-        process.terminate()
-        try:
-            process.communicate(timeout=10.0)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            try:
-                process.communicate(timeout=10.0)
-            except subprocess.TimeoutExpired as error:
-                problems.append(
-                    f"{label} client remained alive after terminate/kill "
-                    f"timeouts: {error!r}"
-                )
-    except (OSError, subprocess.SubprocessError) as error:
-        problems.append(f"{label} client cleanup raised {error!r}")
-    return "; ".join(problems) or None
+    problem = _terminate_and_reap(process)
+    if problem is None:
+        return None
+    return f"{label} client cleanup failed: {problem}"
 
 
 def _cleanup_provider_resources(
@@ -403,6 +632,7 @@ def _cancel_synchronously(
     observer: subprocess.Popen[bytes],
     *,
     target_pid: str,
+    helper_initial_stderr: bytes,
     workload_lock: threading.Lock,
     supervisor_cleanup: Callable[[], None],
     events: list[str],
@@ -413,10 +643,20 @@ def _cancel_synchronously(
     events.append("cancel-requested")
     helper.send_signal(signal.SIGTERM)
     try:
-        helper_stdout, helper_stderr = helper.communicate(timeout=COMMAND_TIMEOUT)
+        readiness_size = len(f"TARGET-PID={target_pid}\n".encode("ascii"))
+        helper_stdout, helper_stderr = _communicate_bounded(
+            helper,
+            timeout=COMMAND_TIMEOUT,
+            stdout_limit=CANCELLATION_STDOUT_LIMIT - readiness_size,
+            stderr_limit=CANCELLATION_STDERR_LIMIT,
+            initial_stderr=helper_initial_stderr,
+        )
         events.append("helper-client-reaped")
-        observer_stdout, observer_stderr = observer.communicate(
-            timeout=COMMAND_TIMEOUT
+        observer_stdout, observer_stderr = _communicate_bounded(
+            observer,
+            timeout=COMMAND_TIMEOUT,
+            stdout_limit=OBSERVER_STDOUT_LIMIT,
+            stderr_limit=OBSERVER_STDERR_LIMIT,
         )
         _assert_guest_termination_observed(
             target_pid=target_pid,
@@ -513,6 +753,9 @@ def test_provider_contract_cleanup_attempts_exact_removal_after_second_timeout(
 ) -> None:
     class DoubleTimeout:
         returncode = None
+        stdin = None
+        stdout = None
+        stderr = None
 
         def poll(self) -> None:
             return None
@@ -523,7 +766,7 @@ def test_provider_contract_cleanup_attempts_exact_removal_after_second_timeout(
         def kill(self) -> None:
             pass
 
-        def communicate(self, timeout: float) -> tuple[bytes, bytes]:
+        def wait(self, timeout: float) -> None:
             raise subprocess.TimeoutExpired(("fake-client",), timeout)
 
     removal_attempts: list[str] = []
@@ -548,9 +791,66 @@ def test_provider_contract_cleanup_attempts_exact_removal_after_second_timeout(
 
     assert removal_attempts == ["exact-sandbox"]
     assert cleanup_problem is not None
-    assert "helper client remained alive after terminate/kill timeouts" in (
+    assert "local client remained alive after terminate/kill timeouts" in (
         cleanup_problem
     )
+
+
+@pytest.mark.parametrize(
+    ("output_fd", "stream_name"),
+    ((1, "stdout"), (2, "stderr")),
+)
+def test_provider_contract_output_overflow_terminates_and_removes_exact_sandbox(
+    monkeypatch: pytest.MonkeyPatch,
+    output_fd: int,
+    stream_name: str,
+) -> None:
+    source = (
+        "import os,time;"
+        f"os.write({output_fd}, b'x' * 4097);"
+        "time.sleep(60)"
+    )
+    process = subprocess.Popen(
+        ("/usr/bin/python3", "-c", source),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    removal_attempts: list[str] = []
+
+    def record_removal(
+        msb: Path,
+        *,
+        environment: dict[str, str],
+        sandbox_name: str,
+    ) -> None:
+        removal_attempts.append(sandbox_name)
+
+    monkeypatch.setitem(globals(), "_cleanup_exact_sandbox", record_removal)
+    try:
+        with pytest.raises(
+            _OutputLimitExceeded,
+            match=rf"{stream_name} exceeded the 4096-byte capture limit",
+        ):
+            _communicate_bounded(
+                process,
+                timeout=10.0,
+                stdout_limit=4096,
+                stderr_limit=4096,
+            )
+    finally:
+        cleanup_problem = _cleanup_provider_resources(
+            process,
+            None,
+            msb=Path("/fake/msb"),
+            environment={},
+            sandbox_name="exact-overflow-sandbox",
+            cleanup_owned=True,
+        )
+
+    assert process.poll() is not None
+    assert removal_attempts == ["exact-overflow-sandbox"]
+    assert cleanup_problem is None
 
 
 def test_real_microsandbox_provider_contract(
@@ -626,6 +926,8 @@ def test_real_microsandbox_provider_contract(
             full_duplex_command,
             environment=environment,
             input_bytes=input_bytes,
+            stdout_limit=FULL_DUPLEX_STDOUT_LIMIT,
+            stderr_limit=FULL_DUPLEX_STDERR_LIMIT,
         )
         assert full_duplex.returncode == 37
         _assert_full_duplex_output(
@@ -640,7 +942,12 @@ def test_real_microsandbox_provider_contract(
             ("/bin/sh", "-c", _cancellable_guest_source(), "hook"),
         )
         helper = _start_stream(cancellation_command, environment=environment)
-        readiness = _readline(helper, timeout=COMMAND_TIMEOUT)
+        readiness, helper_initial_stderr = _readline_bounded(
+            helper,
+            timeout=COMMAND_TIMEOUT,
+            stdout_limit=CANCELLATION_STDOUT_LIMIT,
+            stderr_limit=CANCELLATION_STDERR_LIMIT,
+        )
         match = re.fullmatch(rb"TARGET-PID=([1-9][0-9]*)\n", readiness)
         assert match is not None, readiness
         target_pid = match.group(1).decode("ascii")
@@ -674,6 +981,7 @@ def test_real_microsandbox_provider_contract(
                 helper,
                 observer,
                 target_pid=target_pid,
+                helper_initial_stderr=helper_initial_stderr,
                 workload_lock=workload_lock,
                 supervisor_cleanup=supervisor_cleanup,
                 events=events,
@@ -722,11 +1030,9 @@ def test_real_microsandbox_provider_contract(
 
     if primary_error is not None:
         if cleanup_problem is not None:
-            cleanup_note = f"cleanup also failed: {cleanup_problem}"
-            add_note = getattr(primary_error, "add_note", None)
-            if add_note is None:
-                primary_error.args = (*primary_error.args, cleanup_note)
-            else:
-                add_note(cleanup_note)
+            _add_exception_note(
+                primary_error,
+                f"cleanup also failed: {cleanup_problem}",
+            )
         raise primary_error.with_traceback(primary_traceback)
     assert cleanup_problem is None, cleanup_problem
