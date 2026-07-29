@@ -15,9 +15,9 @@ _None._
 ## Poured
 
 - [Cloudflare remote sandbox provider](wishes/cloudflare-sandbox-backend/WISH.md)
-  — APPROVED provider with Cloudflare-canonical concurrent sessions,
-  five-minute-target live Restic checkpoints, and cleaner
-  quiescent/force-stop durability.
+  — APPROVED shutdown-first Cloudflare provider with concurrent canonical
+  sessions, platform-SIGTERM Restic, exact R2 receipt handoff, bounded process
+  grace, and Coordinator-pushed credential rotation.
 - [Provider-neutral detachable sessions](wishes/provider-neutral-detachable-sessions/WISH.md)
   — APPROVED local-msb-first plan for multiple detachable sessions and one
   shared CWD-first/global-second sandbox selector resolver; bare `sbx attach`

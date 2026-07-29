@@ -30,18 +30,35 @@ version-pinned Worker gateway built on Cloudflare's official Sandbox SDK and
 base image. The gateway adds only the pieces the stock bridge does not provide:
 provider-authoritative LibreSBX inventory, one current Restic snapshot pointer,
 an active-session map, one persistence-job slot, and an optional
-admission-closing lifecycle gate. The
-Coordinator's existing alarm also targets five-minute live backups for active
-dirty workspaces. It does not build a second scheduler, general recovery
-engine, per-sandbox secret database, credential proxy, or custom runtime.
+admission-closing lifecycle gate. One exact-prefix SDK R2 binding mount carries
+the single post-exit receipt that encrypted Restic metadata cannot provide to
+Worker code. The
+Coordinator's existing alarm rotates active-container R2 credentials before
+expiry and finalizes deletion tombstones. It does not build a periodic
+workspace scanner, second scheduler, general recovery
+engine, per-sandbox secret database, bespoke Restic credential proxy, or custom
+runtime.
 
 R2 is required because a Cloudflare sandbox filesystem is ephemeral after the
 container sleeps. A pinned Restic client stores each sandbox in
-`restic/v1/<sandbox-id>/`, publishes one current snapshot during long-lived
-sessions and a cleaner one when writers naturally finish, and restores that
-exact snapshot before later use. The gateway
-derives a unique repository password from one Worker master secret and gives
-Restic temporary `object-read-write` R2 credentials scoped to that prefix.
+`restic/v1/<sandbox-id>/`, publishes one current snapshot on explicit stop or
+Cloudflare-delivered `SIGTERM`, and restores that exact snapshot before later
+use. The gateway derives a unique repository password from one Worker master
+secret and gives Restic maximum-TTL `object-read-write` R2 credentials scoped
+to that prefix. The password and current credential live in runtime files so
+the image-owned shutdown handler does not depend on a late Worker fetch. Each
+container epoch also receives one immutable shutdown generation. For rotation,
+the Coordinator addresses that exact running sandbox and passes the
+replacement bundle on stdin to a fixed image-owned installer, which
+epoch-checks and atomically renames the mode-0600 runtime file.
+Before admission, the Coordinator mounts only the sandbox epoch's receipt
+prefix at `/run/libresbx/receipts`; an exit-0/completion-tagged backup writes
+its resulting snapshot ID there so `onStop` or later recovery can read one
+exact R2 key after the container disk disappears. Because the untrusted guest
+owns both its repository password and receipt mount, this is an operational
+handoff rather than cryptographic proof: the guest can forge selection of any
+existing object in its own repository, and inventory labels the result
+guest-owned persistence.
 
 ## Repository and Platform Fit
 
@@ -76,8 +93,8 @@ Containers orchestration would duplicate the SDK.
   remote, using one bounded RPC stream.
 - A single-tenant authoritative catalog, one current Restic snapshot in a
   per-sandbox R2 prefix, concurrent SDK sessions, revision preconditions, one
-  serialized persistence-job slot, and an admission-closing gate for
-  quiescent checkpoint/restore/stop/remove. Session state uses the
+  serialized persistence-job slot, an image-owned shutdown handler, and an
+  admission-closing gate for stop/restore/remove. Session state uses the
   inherited 256-record, 1-MiB inventory, 4-KiB field, and 256-reconciliation
   limits.
 - Provider-native `--no-net`.
@@ -99,8 +116,11 @@ Containers orchestration would duplicate the SDK.
   protocol, multi-tenancy, warm pools, user-visible snapshot history,
   background reconciliation, a general cleanup queue beyond the bounded
   deletion tombstone alarm, or automatic workload replay.
-- A protected/append-only recovery vault, a SigV4 re-signing proxy, or
+- A protected/append-only recovery vault, a bespoke Restic SigV4 re-signing
+  proxy, or
   master-key rotation/rekey machinery in v1.
+- Mandatory periodic workspace scans or guaranteed recovery from abrupt
+  no-signal container loss.
 - A package version bump outside release work.
 
 ## Settled Decisions
@@ -118,18 +138,23 @@ Containers orchestration would duplicate the SDK.
 6. One bounded tar/Git artifact streams over SDK RPC; no chunk protocol.
 7. One current Restic snapshot uses `restic/v1/<sandbox-id>/`. The gateway uses
    byte-exact KDF contract `1`, a 32-byte CSPRNG master key plus non-secret
-   key ID, and Cloudflare's local-signing flow to supply seven-day temporary
-   `object-read-write` credentials for only that prefix.
+   key ID, and Cloudflare's local-signing flow to supply maximum-seven-day
+   `object-read-write` credentials for only that prefix. It installs the
+   password/current credential and epoch shutdown generation under
+   `/run/libresbx` before admission and rotates active-container credentials
+   48 hours before expiry through an epoch-checked stdin installer and atomic
+   rename. The official SDK mounts only
+   `prefix: "/receipts/v1/<sandbox-id>/<container-epoch>/"`; the helper writes one bounded
+   receipt after exit 0 and completion tagging.
 8. Restore/stop/remove require the inspected catalog revision. Ordinary exec
    and PTY admission is instead an atomic gateway transaction against the
    latest record, so sessions remain concurrent, use independent shell state,
    and share the sandbox filesystem/process space; an uncertain workload
    response is never replayed automatically.
 9. The active-session map models processes and PTYs that can outlive client
-   connections plus narrowly bounded ended-pending-sync results. Stop/remove
-   reconcile first and refuse live/uncertain or ineligible pending work unless
-   explicitly forced; force terminates tracked groups, checkpoints, then uses
-   the shared sync/discard decision.
+   connections plus narrowly bounded ended-pending-sync results. Stop closes
+   admission, revokes input, signals all tracked work, gives it five seconds,
+   force-signals survivors, and starts backup regardless of observed exit.
 10. Later operations reconcile each entry by querying its provider process:
     live stays active, finished detachable work becomes pending-sync, unknown
     is force-only, and a deadline alone never clears it. Every shared-contract
@@ -139,44 +164,41 @@ Containers orchestration would duplicate the SDK.
     attach/reconcile. Gateway attachment generations, heartbeat staleness, and
     both-direction frame checks plus old-proxy revocation enforce one client
     even though Cloudflare permits more; simultaneous collaboration remains
-    outside the shared contract. Starting/preparing reservations block the
-    final-writer quiescent-checkpoint gate, which in turn blocks
-    admission/launch CAS.
-11. A mutating session marks the workspace dirty. A session ending while
-    another remains returns without a quiescent durability claim, but the
-    existing alarm runs serialized `restic backup --force` attempts on a fixed
-    five-minute target while tracked writers remain. Live backups leave
-    admission and PTY input open, publish only verified exit-0 snapshots,
-    record `capture_kind=live`, and leave the workspace dirty. When the set
-    reaches zero, the gateway briefly closes admission and publishes a
-    quiescent snapshot by revision CAS. Detached or unmanaged writers remain
-    unsupported but do not suppress best-effort backup.
-    A live alarm retains its original process handle for at most ten minutes;
-    handler loss never guesses completion, and lifecycle work kills/supersedes
-    the exact live job rather than waiting indefinitely. Dirty is derived from
-    workspace/durable revision inequality. Live publication forgets obsolete
-    snapshots but prune waits for a quiescent boundary.
-    First-live keepalive succeeds before launch; live/unknown/pending-sync
-    state retains it. Only checkpoint plus sync/discard plus a second zero-state
+    outside the shared contract. Starting/preparing reservations cannot pass
+    their launch CAS after an admission-closing stop gate is acquired.
+11. A mutating session marks the workspace dirty, but v1 performs no mandatory
+    periodic scan. Every explicit stop and platform `SIGTERM` invokes one
+    image-owned `restic backup --force` helper after the bounded five-second
+    process grace. A stuck session may make the capture non-atomic but never
+    withholds it. The custom image retains `/sandbox` as entrypoint and uses a
+    signal-forwarded `CMD` supervisor, shutdown marker, and command wrappers.
+    The platform helper caps Restic at 13 minutes, leaving publication and exit
+    headroom before Cloudflare's documented 15-minute `SIGKILL`; Worker
+    `onStop` is post-exit reporting, not the backup hook.
+    Each attempt has a monotonic local number, and the ordinary helper gives
+    only an exit-0 snapshot the completion tag and exact mounted R2 receipt.
+    Lost-hook recovery reads that receipt directly, validates its current key/
+    catalog lineage and referenced object existence, and never claims it can
+    authenticate encrypted tags after container loss. Guest forgery remains
+    confined to an existing object in that guest's own prefix.
+    First-workload keepalive succeeds before launch; live/unknown/pending-sync
+    state retains it. Only sync/discard plus a second zero-state
     reconciliation restores the user's keepalive/autostop policy.
-12. Stop skips backup only when the workspace revision is quiescently durable;
-    a live snapshot never suppresses the final cleaner save. Otherwise stop
-    snapshots and destroys. Remove immediately sweeps the exact sandbox prefix
+12. Stop never skips backup. Explicit failure retains the container for retry;
+    platform shutdown reports failure but cannot retain it. Remove immediately
+    sweeps the exact sandbox Restic and receipt prefixes
     but keeps a visible tombstone through credential expiry plus a one-hour
     guard. The Coordinator's single alarm schedules the minimum indexed
-    deadline across lifecycle recovery, live backup, and tombstones. Due
-    lifecycle recovery runs first; otherwise it alternates live-backup and
-    tombstone classes. It services at most one recovery, one due live backup,
+    deadline across lifecycle recovery, credential refresh, and tombstones.
+    Due lifecycle recovery runs first; otherwise it alternates credential and
+    tombstone classes. It services at most one recovery, one due refresh,
     or bounded due tombstone/object/multipart pages,
-    advances every attempted live deadline, aborts incomplete
+    advances every attempted refresh deadline, aborts incomplete
     multipart uploads, requires zero objects and uploads, and reschedules
     remaining/failing work before records disappear. Wrangler pins
-    `limits.subrequests = 50000`; the bounded worst case is 16,048 R2
-    subrequests and is contract-tested below that deployment limit. Live jobs
-    use a ten-minute provider timeout, request continuation for minute eleven,
-    and treat the 15-minute alarm wall as the original-handler cleanup handoff,
-    not a process-death ceiling. Every admission-closing
-    lifecycle gate is a persisted
+    `limits.subrequests = 50000`; the bounded worst case is 16,080 R2
+    subrequests and is contract-tested below that deployment limit. Every
+    admission-closing lifecycle gate is a persisted
     owning-generation job with phase, deadline, exact provider IDs, and
     continuation recovery, so a reset cannot strand admission closed.
     Deletion uses the nine-minute heartbeat, 15-second request aborts, and
@@ -184,11 +206,11 @@ Containers orchestration would duplicate the SDK.
 13. Wrangler `containers[].instance_type` fixes the sole instance class;
     Cloudflare rejects
     per-sandbox CPU/memory inputs before network activity.
-14. `--no-net` uses provider-native outbound policy. Live and quiescent Restic
-    temporarily receive exact R2 egress; denial returns afterward. Tracked
-    live and unsupported OS-detached processes may share only that
-    R2/own-prefix window, which does not expand their persistence authority; no
-    proxy or second runtime is added. Advanced rules are later.
+14. `--no-net` uses provider-native outbound policy with the exact R2 endpoint
+    allowed for the container lifetime so a shutdown signal never depends on a
+    late policy mutation. Tracked and unsupported OS-detached processes may
+    share only that R2/own-prefix route, which does not expand their persistence
+    authority; no proxy or second runtime is added. Advanced rules are later.
 15. Built-in-agent API-key interception is implemented with Worker secrets
     injected only at exact approved HTTPS destinations/headers during a
     matching active session; configuring either secret is optional. Host
@@ -223,9 +245,10 @@ depend on the originating host and drift from provider state.
 
 ### Thin SDK gateway (chosen)
 
-Adds only authoritative metadata, one Restic snapshot pointer, temporary
-prefix credential derivation, and concurrent-session admission around the
-official SDK primitives.
+Adds only authoritative metadata, one Restic snapshot pointer, one exact
+post-exit receipt through the official R2 binding mount, temporary prefix
+credential derivation, and concurrent-session admission around the official
+SDK primitives.
 
 ### Raw Containers controller
 
@@ -264,21 +287,26 @@ provided by the Sandbox SDK.
 - Isolated Git workspaces, streamed commands, raw PTY, sync, stop/restore,
   repeatable remove, and inventory work through the remote catalog.
 - More than 32 MiB streams without a public remote or custom chunk protocol.
-- A long-lived TUI receives verified live Restic recovery snapshots on a fixed
-  five-minute target without exiting or blocking normal input/admission.
-  Live captures are labeled non-atomic and leave the workspace dirty; the last
-  writer produces the cleaner quiescent durability claim.
-- Capture kind/time, durable revision/snapshot, fixed class, active state, and
-  the deletion tombstone's final-sweep time are inspectable; stop skips rescan
-  only for a quiescently durable current revision.
-- Restoring a live capture increments the container epoch and workspace
+- Explicit stop and platform `SIGTERM` both close/refuse admission, give guest
+  processes five seconds after `SIGTERM`, force survivors, and start the
+  image-owned Restic completion protocol regardless of terminal observation;
+  no five-minute scan runs.
+- Shutdown trigger/time, terminal-observation flag, durable revision/snapshot,
+  fixed class, credential refresh/expiry, active state, and deletion final
+  sweep are inspectable; stop never skips its final backup.
+- Post-exit publication reads one exact bounded R2 receipt written only after
+  ordinary helper exit 0 and completion tagging; lost hooks do not require a
+  surviving container or a Restic metadata scan. The receipt is explicitly
+  guest-owned and does not claim integrity verification against that guest.
+- Restoring a shutdown capture increments the container epoch and workspace
   revision, materializes the selected snapshot as the new durable revision,
-  retains its live lineage, revokes old attachments, exposes old work as
+  retains its shutdown lineage, revokes old attachments, exposes old work as
   provider-lost pending sync, and rebases already-pending results as
   recovery-uncertain so their old Git expectation cannot be claimed.
-- Temporary credentials cannot cross sandbox prefixes; LibreSBX/gateway never
-  writes derived passwords or temporary keys to workspace/catalog/log/
-  diagnostic output, while the matching guest may persist or exfiltrate them.
+- Temporary credentials cannot cross sandbox prefixes; the Coordinator
+  atomically rotates the active container's runtime file 48 hours before
+  expiry, while the matching guest may persist or exfiltrate its own password
+  and credential.
 - Local and real-R2 benchmarks inform operators about Restic and SquashFS cold
   backup/restore behavior through 1,000 mutations; v1's prune policy is fixed
   rather than selected in the final execution group.
