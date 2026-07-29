@@ -51,9 +51,8 @@ These output modes are mutually exclusive.
 Execute a command in a sandbox. See
 .BR "sbx help exec" .
 .TP
-.B git-sync
-Exchange committed branches in both directions with one managed isolated Git
-sandbox.
+.B sync
+Synchronize one managed isolated workspace.
 .TP
 .B stop
 Stop one or more sandboxes.
@@ -181,7 +180,7 @@ sbx [OPTIONS] run AGENT [ARG...]
 sbx [OPTIONS] run \-- COMMAND [ARG...]
 sbx ls [OPTIONS] [SELECTOR]
 sbx exec [OPTIONS] [SELECTOR] [\--] COMMAND [ARG...]
-sbx git-sync [SELECTOR]
+sbx sync [SELECTOR]
 sbx stop [SELECTOR]
 sbx rm [OPTIONS] SELECTOR
 sbx cp SOURCE DESTINATION
@@ -222,7 +221,7 @@ unless
 is supplied.
 .PP
 For
-.BR git-sync ,
+.BR sync ,
 the selector must resolve to exactly one sandbox. It may be an exact name, a
 unique name fragment, or the sandbox's existing launch directory. Use
 .B sbx ls /
@@ -592,6 +591,8 @@ autostop
 keepalive
 env NAME=VALUE
 template SELECTOR
+sync-hook NAME /absolute/executable
+no-sync-hook NAME
 .fi
 .TP
 .B no-net
@@ -629,6 +630,13 @@ Set one KVM environment value. May be repeated.
 .TP
 .BI template " SELECTOR"
 Select an environment template.
+.TP
+.BI sync-hook " NAME /absolute/executable"
+Add an ordered trusted host synchronization hook. A project hook with the same
+name replaces the global hook in its existing slot; a new project hook appends.
+.TP
+.BI no-sync-hook " NAME"
+In project configuration only, remove an inherited global hook.
 .PP
 For example:
 .PP
@@ -990,7 +998,7 @@ To explicitly exchange committed branches in both directions with an existing
 isolated sandbox, run:
 .PP
 .nf
-sbx git-sync [SELECTOR]
+sbx sync [SELECTOR]
 .fi
 .PP
 When
@@ -1030,6 +1038,63 @@ started and LibreSBX makes one attempt to restore it. If restoration cannot be
 confirmed, its runtime state is reported as uncertain and it may remain
 running. Synchronization exchanges committed branch tips only. It does not
 transfer tags or uncommitted files, index state, or worktree changes.
+.SS Synchronization hooks
+Trusted host integrations may extend
+.B sbx sync
+with executable
+.B sync-hook
+entries. Hooks are eligible only for a managed isolated Git workspace, not a
+live, non-Git, unmanaged, detached, or background workspace. They run
+sequentially in configuration order after built-in Git synchronization
+succeeds. Global hooks establish ordered slots; a same-named project hook
+replaces its slot,
+.B no-sync-hook
+removes a global slot, and new project hooks append in project order.
+.PP
+LibreSBX invokes each hook as
+.I EXECUTABLE sync
+with its CWD set to the canonical host project. It supplies:
+.PP
+.nf
+LIBRESBX_SYNC_REASON
+LIBRESBX_SYNC_HOOK
+LIBRESBX_SYNC_HOST_PROJECT
+LIBRESBX_SYNC_GUEST_ROOT
+LIBRESBX_SYNC_TMPDIR
+LIBRESBX_GUEST_EXEC
+.fi
+.PP
+The reason is
+.BR explicit ,
+.BR post-run ,
+.BR post-exec ,
+.BR pre-stop ,
+or
+.BR pre-remove .
+A shell hook runs
+.B "$LIBRESBX_GUEST_EXEC" COMMAND [ARG...]
+with exact guest arguments. Python hooks may use the shipped
+.B libresbx.sync_client
+.BR run ,
+.BR popen ,
+.BR copy_to ,
+and
+.B copy_from
+conveniences. Copying is ordinary stdin/stdout streaming.
+.PP
+The host hook, generated wrapper, executable, and configuration are trusted host
+state. The guest runtime, guest files and processes, copied data, output, and
+diagnostics are untrusted guest data. Hooks must validate guest data and own
+temporary-file copying conventions and atomic publication.
+.PP
+Built-in Git synchronization and hooks are not one atomic transaction. A failed
+or timed-out hook stops later hooks and can leave partial earlier effects.
+Hooks own atomicity, idempotent convergence, and retry policy; write them so a
+repeated
+.B sbx sync
+converges. LibreSBX bounds runtime and diagnostics, terminates the hook process
+group and its active guest command on cancellation, and removes private scratch
+state. Detached or surviving background work is unsupported.
 .PP
 If LibreSBX cannot isolate a repository, it refuses to launch and explains why.
 Use

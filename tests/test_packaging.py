@@ -147,10 +147,8 @@ print((wheel_dir / name).resolve())
         assert "Invocation-only options" in result.stdout
         assert "--template SELECTOR" in result.stdout
         assert "run       Run a template or command" in result.stdout
-        assert (
-            "git-sync  Exchange committed branches with one isolated Git sandbox"
-            in result.stdout
-        )
+        assert "sync      Synchronize one managed isolated workspace" in result.stdout
+        assert "git-sync" not in result.stdout
         assert "Microsandbox" in result.stdout
         assert "the run command is implicit" in result.stdout
         assert "See 'man sbx' for command details" in result.stdout
@@ -196,6 +194,39 @@ print((wheel_dir / name).resolve())
         assert local_help.stdout.startswith("Usage: sbx exec")
         assert provider_log.read_text().splitlines() == calls_after_lifecycle
         local_help_outputs[entry_point] = local_help.stdout
+
+        sync_help = _run(
+            [str(environment / "bin" / entry_point), "sync", "--help"],
+            cwd=smoke_cwd,
+            env=smoke_env,
+        )
+        assert sync_help.stdout.startswith("Usage: sbx sync [SELECTOR]")
+        assert "synchronization hooks run afterward" in sync_help.stdout
+        assert provider_log.read_text().splitlines() == calls_after_lifecycle
+
+        removed_sync = subprocess.run(
+            [str(environment / "bin" / entry_point), "git-sync"],
+            capture_output=True,
+            text=True,
+            cwd=smoke_cwd,
+            env=smoke_env,
+        )
+        assert removed_sync.returncode != 0
+        assert "'git-sync' was renamed to 'sync'" in removed_sync.stderr
+        assert provider_log.read_text().splitlines() == calls_after_lifecycle
+
+        shipped_client = _run(
+            [
+                str(python),
+                "-I",
+                "-c",
+                "from libresbx.sync_client import copy_from,copy_to,popen,run;"
+                "print('sync-client-shipped')",
+            ],
+            cwd=smoke_cwd,
+            env=smoke_env,
+        )
+        assert shipped_client.stdout == "sync-client-shipped\n"
 
         list_help = _run(
             [str(environment / "bin" / entry_point), "ls", "--help"],

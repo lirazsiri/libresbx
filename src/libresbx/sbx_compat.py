@@ -248,6 +248,13 @@ The phases are not atomic. A partial result is retained, and retrying is safe
 and converges both owned namespaces. A stopped sandbox is temporarily started;
 if restoration cannot be confirmed, it may remain running.
 
+Hooks apply only to managed isolated Git workspaces. Trusted host hooks run as
+EXECUTABLE sync from the canonical host project. They receive synchronization
+context plus LIBRESBX_GUEST_EXEC, the only supported interface for exact guest
+argv. Guest data and output are untrusted. Hooks own copy validation,
+atomicity, idempotency, and retries. A failure stops later hooks and can retain
+partial effects. Detached or surviving background work is unsupported.
+
 If sandbox discovery fails, run `sbx ls /`, then retry with an exact name.
 """,
     "stop": """Usage: sbx stop [SELECTOR]

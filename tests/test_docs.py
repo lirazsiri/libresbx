@@ -1,8 +1,10 @@
 """Render-gated checks for the installed manual source."""
 
+import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -279,10 +281,8 @@ def test_compatibility_contract_is_discoverable_without_bloating_top_level_help(
         assert phrase.casefold() in readme_prose.casefold(), phrase
 
     compact_help = " ".join(HELP_TEXT.split())
-    assert (
-        "  git-sync  Exchange committed branches with one isolated Git sandbox"
-        in HELP_TEXT
-    )
+    assert "  sync      Synchronize one managed isolated workspace" in HELP_TEXT
+    assert "git-sync" not in HELP_TEXT
     for phrase in (
         "Commands:",
         "Run options",
@@ -531,7 +531,7 @@ def test_public_docs_explain_the_isolated_git_user_contract():
             assert phrase.casefold() in document.casefold(), phrase
         assert "sbx*/branch" not in document
 
-    assert "sbx*/branch" not in compatibility_help_text("git-sync")
+    assert "sbx*/branch" not in compatibility_help_text("sync")
 
     for document in (readme, manual):
         for phrase in (
@@ -559,7 +559,7 @@ def test_public_docs_explain_the_isolated_git_user_contract():
     assert "live\\-workspace" not in raw_manual
     for document in (readme, manual):
         for phrase in (
-            "sbx git-sync [SELECTOR]",
+            "sbx sync [SELECTOR]",
             "outbound direction runs first",
             "reserved guest",
             "host/*",
@@ -583,6 +583,108 @@ def test_public_docs_explain_the_isolated_git_user_contract():
         assert "fast" in document
         assert "hardened" in document
         assert "sandbox identity" in document
+
+
+def test_sync_hook_examples_are_standalone_executable_and_convergent(tmp_path):
+    root = Path(__file__).parents[1]
+    fixtures = root / "tests" / "fixtures" / "sync_hooks"
+    project = tmp_path / "project"
+    guest = tmp_path / "guest"
+    private = tmp_path / "private"
+    for directory in (project, guest, private):
+        directory.mkdir()
+    wrapper = private / "guest-exec"
+    wrapper.write_text("#!/bin/sh\nexec \"$@\"\n")
+    wrapper.chmod(0o700)
+    environment = os.environ.copy()
+    environment.update(
+        {
+            "PYTHONPATH": str(root / "src"),
+            "LIBRESBX_SYNC_REASON": "explicit",
+            "LIBRESBX_SYNC_HOOK": "fixture",
+            "LIBRESBX_SYNC_HOST_PROJECT": str(project),
+            "LIBRESBX_SYNC_GUEST_ROOT": str(guest),
+            "LIBRESBX_SYNC_TMPDIR": str(private),
+            "LIBRESBX_GUEST_EXEC": str(wrapper),
+        }
+    )
+
+    examples = (
+        fixtures / "shell_hook.sh",
+        fixtures / "python_hook.py",
+        fixtures / "genie_rounds.py",
+    )
+    for example in examples:
+        assert example.stat().st_mode & 0o111
+        command = (
+            (str(example), "sync")
+            if example.suffix == ".sh"
+            else (sys.executable, str(example), "sync")
+        )
+        for _round in range(2):
+            completed = subprocess.run(
+                command,
+                cwd=project,
+                env=environment,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            assert completed.returncode == 0, (
+                example.name,
+                completed.stdout,
+                completed.stderr,
+            )
+
+    assert (project / ".libresbx-shell-sync").read_text() == "shell:explicit\n"
+    assert (project / ".libresbx-python-sync").read_text() == "python:explicit\n"
+    assert (guest / ".genie-shaped-state").read_text() == "converged\n"
+    assert (project / ".libresbx-genie-rounds").read_text().splitlines() == [
+        "guest-plan-1",
+        "host-merge-1",
+        "guest-apply-1",
+        "host-verify-1",
+        "guest-plan-2",
+        "host-merge-2",
+        "guest-apply-2",
+        "host-verify-2",
+    ]
+    genie_source = (fixtures / "genie_rounds.py").read_text().casefold()
+    assert "from libresbx" not in genie_source
+    assert "import libresbx" not in genie_source
+
+
+def test_sync_hook_contract_is_documented_on_public_and_contributor_surfaces():
+    root = Path(__file__).parents[1]
+    raw_readme = (root / "README.md").read_text()
+    raw_manual = (root / "sbx.1").read_text()
+    surfaces = (
+        raw_readme,
+        raw_manual.replace("\\-", "-"),
+        (root / "CONTRIBUTING.md").read_text(),
+    )
+    phrases = (
+        "sbx sync",
+        "sync-hook",
+        "configuration order",
+        "canonical host project",
+        "LIBRESBX_GUEST_EXEC",
+        "managed isolated Git",
+        "trusted host",
+        "untrusted guest",
+        "copy",
+        "atomic",
+        "idempotent",
+        "retry",
+        "partial",
+        "background",
+        "unsupported",
+    )
+    for surface in surfaces:
+        prose = " ".join(surface.split()).casefold()
+        for phrase in phrases:
+            assert phrase.casefold() in prose, phrase
+        assert "git-sync" not in surface
 
 
 def test_readme_documents_the_bounded_codex_credential_contract():

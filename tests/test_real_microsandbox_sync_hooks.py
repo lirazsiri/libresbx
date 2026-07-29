@@ -6,9 +6,11 @@ import json
 import os
 import re
 import selectors
+import shlex
 import signal
 import stat
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -16,6 +18,8 @@ from pathlib import Path
 from typing import Callable, NoReturn
 
 import pytest
+
+from libresbx.config import ConfigStore
 
 
 REAL_MODE = "LIBRESBX_REAL_MSB_SYNC_HOOKS"
@@ -38,6 +42,8 @@ CANCELLATION_STDERR_LIMIT = 4 * 1024
 OBSERVER_STDOUT_LIMIT = 64
 OBSERVER_STDERR_LIMIT = 4 * 1024
 PIPE_CHUNK = 64 * 1024
+SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src"
+SYNC_HOOK_FIXTURES = Path(__file__).parent / "fixtures" / "sync_hooks"
 
 
 class _OutputLimitExceeded(AssertionError):
@@ -104,6 +110,7 @@ def _run(
     argv: tuple[str, ...],
     *,
     environment: dict[str, str],
+    cwd: Path | None = None,
     timeout: float = COMMAND_TIMEOUT,
     input_bytes: bytes | None = None,
     stdout_limit: int = CONTROL_STDOUT_LIMIT,
@@ -112,6 +119,7 @@ def _run(
     process = subprocess.Popen(
         argv,
         env=environment,
+        cwd=cwd,
         stdin=subprocess.PIPE if input_bytes is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -401,6 +409,81 @@ def _create_sandbox(
         for record in _list_sandboxes(msb, environment=environment)
     }
     assert sandbox_name in names
+
+
+def _production_environment(
+    root: Path,
+    *,
+    msb: Path,
+    msb_home: Path,
+    image: str,
+) -> dict[str, str]:
+    home = root / "home"
+    exposed_msb = home / ".local" / "bin" / "msb"
+    exposed_msb.parent.mkdir(parents=True, mode=0o700)
+    exposed_msb.symlink_to(msb)
+    values = {
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(root / "xdg-config"),
+        "XDG_CACHE_HOME": str(root / "xdg-cache"),
+        "XDG_DATA_HOME": str(root / "xdg-data"),
+        "XDG_STATE_HOME": str(root / "xdg-state"),
+        "MSB_HOME": str(msb_home),
+        "PATH": "/usr/bin:/bin",
+        "PYTHONPATH": str(SOURCE_ROOT),
+        "SBX_DEFAULT_IMAGE": image,
+    }
+    for variable in (
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+    ):
+        Path(values[variable]).mkdir(parents=True, mode=0o700)
+    environment = os.environ.copy()
+    environment.update(values)
+    return environment
+
+
+def _production_cli(
+    project: Path,
+    environment: dict[str, str],
+    *arguments: str,
+    timeout: float = CREATE_TIMEOUT,
+) -> subprocess.CompletedProcess[bytes]:
+    return _run(
+        (sys.executable, "-m", "libresbx.cli", *arguments),
+        environment=environment,
+        cwd=project,
+        timeout=timeout,
+    )
+
+
+def _production_sandbox_name(preview: subprocess.CompletedProcess[bytes]) -> str:
+    _require_success(preview, "production dry-run")
+    output = preview.stdout.decode()
+    create_line = output.split("# create-if-missing\n", 1)[1].split(
+        "\n\n", 1
+    )[0]
+    arguments = shlex.split(create_line)
+    return arguments[arguments.index("--name") + 1]
+
+
+def _git(project: Path, *arguments: str) -> str:
+    completed = subprocess.run(
+        ("git", "-C", str(project), *arguments),
+        check=False,
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": "/usr/bin:/bin",
+            "HOME": str(project),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+        },
+    )
+    assert completed.returncode == 0, completed.stderr
+    return completed.stdout.strip()
 
 
 def _cleanup_exact_sandbox(
@@ -748,6 +831,48 @@ def test_provider_contract_rejects_wrong_observer_pid() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    "missing",
+    (MSB_EXECUTABLE, MSB_HOME, MSB_IMAGE),
+)
+def test_enabled_mode_fails_closed_without_each_required_input(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    missing: str,
+) -> None:
+    executable = tmp_path / "msb"
+    executable.write_text("#!/bin/sh\nexit 0\n")
+    executable.chmod(0o700)
+    home = tmp_path / "msb-home"
+    home.mkdir()
+    monkeypatch.setenv(REAL_MODE, "1")
+    monkeypatch.setenv(MSB_EXECUTABLE, str(executable))
+    monkeypatch.setenv(MSB_HOME, str(home))
+    monkeypatch.setenv(MSB_IMAGE, "test/image:exact")
+    monkeypatch.delenv(missing)
+
+    with pytest.raises(pytest.fail.Exception, match=rf"{missing} is required"):
+        _runtime_inputs()
+
+
+def test_enabled_mode_rejects_invalid_noncanonical_inputs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = tmp_path / "msb-home"
+    home.mkdir()
+    monkeypatch.setenv(REAL_MODE, "1")
+    monkeypatch.setenv(MSB_EXECUTABLE, "relative-msb")
+    monkeypatch.setenv(MSB_HOME, str(home))
+    monkeypatch.setenv(MSB_IMAGE, "test/image:exact")
+
+    with pytest.raises(
+        pytest.fail.Exception,
+        match=rf"{MSB_EXECUTABLE} must be an absolute path",
+    ):
+        _runtime_inputs()
+
+
 def test_provider_contract_cleanup_attempts_exact_removal_after_second_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1026,6 +1151,197 @@ def test_real_microsandbox_provider_contract(
             environment=environment,
             sandbox_name=sandbox_name,
             cleanup_owned=cleanup_owned,
+        )
+
+    if primary_error is not None:
+        if cleanup_problem is not None:
+            _add_exception_note(
+                primary_error,
+                f"cleanup also failed: {cleanup_problem}",
+            )
+        raise primary_error.with_traceback(primary_traceback)
+    assert cleanup_problem is None, cleanup_problem
+
+
+def test_production_hook_end_to_end(
+    tmp_path: Path,
+    record_property: Callable[[str, object], None],
+) -> None:
+    """Prove configured hooks through production CLI routing and its wrapper."""
+
+    msb, msb_home, image = _runtime_inputs()
+    environment = _production_environment(
+        tmp_path / "production-runtime",
+        msb=msb,
+        msb_home=msb_home,
+        image=image,
+    )
+    project = tmp_path / "production-project"
+    project.mkdir()
+    _git(project, "init", "-q", "-b", "main")
+    _git(project, "config", "user.name", "Host Test")
+    _git(project, "config", "user.email", "host@example.invalid")
+    (project / "tracked").write_text("production seed\n")
+    _git(project, "add", "tracked")
+    _git(project, "commit", "-qm", "seed")
+
+    preview = _production_cli(
+        project,
+        environment,
+        "--dry-run",
+        "--no-net",
+        "/bin/true",
+    )
+    sandbox_name = _production_sandbox_name(preview)
+    canonical_version, parsed_version = _preflight(
+        msb,
+        environment=environment,
+        sandbox_name=sandbox_name,
+    )
+    record_property("microsandbox_version_output", canonical_version)
+    record_property(
+        "microsandbox_parsed_version",
+        ".".join(str(part) for part in parsed_version),
+    )
+    record_property("production_sandbox_name", sandbox_name)
+
+    cancellation_hook = tmp_path / "cancellation_hook.py"
+    cancellation_hook.write_text(
+        """#!/usr/bin/env python3
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from libresbx.sync_client import popen
+
+if sys.argv[1:] != ["sync"]:
+    raise SystemExit(64)
+target = popen(
+    (
+        "sh",
+        "-c",
+        "trap 'exit 143' HUP INT TERM; "
+        "printf 'TARGET-PID=%s\\\\n' \\\"$$\\\"; "
+        "while :; do sleep 1; done",
+    ),
+    stdout=subprocess.PIPE,
+    text=True,
+)
+assert target.stdout is not None
+readiness = target.stdout.readline()
+match = re.fullmatch(r"TARGET-PID=([1-9][0-9]*)\\n", readiness)
+if match is None:
+    raise RuntimeError(f"bad target readiness: {readiness!r}")
+target_pid = match.group(1)
+observer = popen(
+    (
+        "sh",
+        "-c",
+        "printf 'OBSERVER-READY\\\\n'; "
+        "while kill -0 \\\"$1\\\" 2>/dev/null; do sleep 0.05; done; "
+        "printf 'TARGET-STOPPED=%s\\\\n' \\\"$1\\\"",
+        "observer",
+        target_pid,
+    ),
+    stdout=subprocess.PIPE,
+    text=True,
+)
+assert observer.stdout is not None
+if observer.stdout.readline() != "OBSERVER-READY\\n":
+    raise RuntimeError("observer did not become ready")
+target.terminate()
+target.wait(timeout=60)
+stopped, _ = observer.communicate(timeout=60)
+if target.returncode == 0 or stopped != f"TARGET-STOPPED={target_pid}\\n":
+    raise RuntimeError(
+        f"guest cancellation failed: target={target.returncode}, "
+        f"observer={stopped!r}"
+    )
+event = Path(os.environ["LIBRESBX_SYNC_HOST_PROJECT"]) / ".libresbx-cancellation"
+with event.open("a") as stream:
+    stream.write(
+        "guest-termination-observed|"
+        + os.environ["LIBRESBX_SYNC_TMPDIR"]
+        + "|cwd="
+        + os.getcwd()
+        + "\\n"
+    )
+"""
+    )
+    cancellation_hook.chmod(0o700)
+    config_store = ConfigStore(
+        str(project),
+        home=environment["HOME"],
+        xdg_config_home=environment["XDG_CONFIG_HOME"],
+    )
+
+    primary_error: BaseException | None = None
+    primary_traceback = None
+    cleanup_problem: str | None = None
+    try:
+        created = _production_cli(
+            project,
+            environment,
+            "--no-net",
+            "/bin/true",
+        )
+        _require_success(created, "production managed isolated launch")
+
+        config_path = Path(config_store.global_path)
+        config_path.parent.mkdir(parents=True)
+        config_path.write_text(
+            f"sync-hook shell {SYNC_HOOK_FIXTURES / 'shell_hook.sh'}\n"
+            f"sync-hook python {SYNC_HOOK_FIXTURES / 'python_hook.py'}\n"
+            f"sync-hook cancellation {cancellation_hook}\n"
+        )
+
+        for invocation in (1, 2):
+            synchronized = _production_cli(
+                project,
+                environment,
+                "sync",
+                sandbox_name,
+            )
+            _require_success(
+                synchronized,
+                f"production configured sync invocation {invocation}",
+            )
+            assert (project / ".libresbx-shell-sync").read_text() == (
+                "shell:explicit\n"
+            )
+            assert (project / ".libresbx-python-sync").read_text() == (
+                "python:explicit\n"
+            )
+
+        cancellation_events = (
+            project / ".libresbx-cancellation"
+        ).read_text().splitlines()
+        assert len(cancellation_events) == 2
+        private_directories: list[Path] = []
+        for event in cancellation_events:
+            marker, private, cwd = event.split("|", 2)
+            assert marker == "guest-termination-observed"
+            assert cwd == f"cwd={project.resolve()}"
+            private_directories.append(Path(private))
+        assert len(set(private_directories)) == 2
+        assert all(not directory.exists() for directory in private_directories)
+        record_property(
+            "termination_cleanup_lock_evidence",
+            (
+                "guest termination observed inside each configured hook; "
+                "production private directories absent after return; "
+                "second sbx sync succeeded through the same generation lock"
+            ),
+        )
+    except BaseException as error:
+        primary_error = error
+        primary_traceback = error.__traceback__
+    finally:
+        cleanup_problem = _cleanup_exact_sandbox(
+            msb,
+            environment=environment,
+            sandbox_name=sandbox_name,
         )
 
     if primary_error is not None:

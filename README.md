@@ -137,7 +137,7 @@ reference.
 
 ## Command model
 
-LibreSBX has a small set of explicit commands: `run`, `ls`, `exec`, `git-sync`,
+LibreSBX has a small set of explicit commands: `run`, `ls`, `exec`, `sync`,
 `stop`, `rm`, `cp`, `version`, `diagnose` (alias: `doctor`), and `help`.
 
 If the first word is not one of those commands, LibreSBX treats the whole line
@@ -292,7 +292,7 @@ exchange committed branches in both directions with an existing isolated
 sandbox, use:
 
 ```bash
-sbx git-sync [SELECTOR]
+sbx sync [SELECTOR]
 ```
 
 `SELECTOR` may be an exact sandbox name, a unique name fragment, or its existing
@@ -318,6 +318,62 @@ temporarily started and LibreSBX makes one attempt to restore it; if restoration
 cannot be confirmed, its runtime state is reported as uncertain and it may
 remain running. Synchronization exchanges committed branch tips only: it does
 not transfer tags or uncommitted files, index state, or worktree changes.
+
+### Synchronization hooks
+
+Trusted host integrations can extend `sbx sync` with executable hooks while
+keeping guest execution inside the existing sandbox. Hooks apply only to
+eligible managed isolated Git workspaces. They do not run for live
+`--disable-git-isolation` workspaces, non-Git workspaces, unmanaged sandboxes,
+or detached/background work.
+
+Configure hooks with absolute host paths:
+
+```text
+sync-hook shell-example /absolute/path/to/shell_hook.sh
+sync-hook python-example /absolute/path/to/python_hook.py
+```
+
+Hooks run sequentially in configuration order after built-in Git
+synchronization succeeds. Global hooks establish ordered slots. A project hook
+with the same name replaces that slot, `no-sync-hook NAME` removes a global
+slot, and new project names append in project order. Hook names are unique in
+each file. The hook is invoked as `EXECUTABLE sync`, with its CWD set to the
+canonical host project.
+
+Each hook receives:
+
+| Environment | Meaning |
+|---|---|
+| `LIBRESBX_SYNC_REASON` | `explicit`, `post-run`, `post-exec`, `pre-stop`, or `pre-remove` |
+| `LIBRESBX_SYNC_HOOK` | Current configured hook name |
+| `LIBRESBX_SYNC_HOST_PROJECT` | Canonical absolute host project path |
+| `LIBRESBX_SYNC_GUEST_ROOT` | Absolute corresponding guest workspace root |
+| `LIBRESBX_SYNC_TMPDIR` | Private host scratch directory for this hook sequence |
+| `LIBRESBX_GUEST_EXEC` | Absolute generated executable; run it followed by the exact guest argv |
+
+Shell hooks call `"$LIBRESBX_GUEST_EXEC" COMMAND [ARG...]`. Python hooks can
+import the shipped `libresbx.sync_client` `run`, `popen`, `copy_to`, and
+`copy_from` conveniences. The standalone examples in
+[`tests/fixtures/sync_hooks`](tests/fixtures/sync_hooks) show both forms plus a
+multi-round, Genie-shaped plan/merge/apply integration. Hooks must not invoke a
+guest command through any other interface.
+
+The host hook, generated wrapper, hook executable, and hook configuration are
+trusted host-side code and state. The guest runtime, guest filesystem,
+processes, command output, and copied guest data are untrusted. Validate guest
+data before using it on the host. Copying is ordinary stdin/stdout streaming:
+use temporary files and rename at each destination when atomic publication is
+needed.
+
+Built-in Git synchronization and hooks are not one global transaction. Hooks
+own atomicity, idempotent convergence, and retry policy. A failed or timed-out
+hook stops later hooks, reports that effects may be partial, and may retain
+changes already made by the built-in phase or earlier hooks. Retrying `sbx sync` is
+supported, so hooks should converge when invoked repeatedly. LibreSBX bounds
+hook runtime and diagnostics, terminates the hook process group and its active
+guest command on cancellation, and removes its private scratch directory.
+Detached or surviving background work is unsupported.
 
 If LibreSBX cannot isolate a repository, it refuses to launch and explains why.
 Use `--disable-git-isolation` only when you accept direct host writes: it live-mounts
@@ -372,6 +428,8 @@ Available settings:
 | `env NAME=VALUE` | Set an environment value |
 | `template NAME` | Select a template from the next section |
 | `git-seed-mode MODE` | Use `fast` (default) or `hardened` Git seed creation |
+| `sync-hook NAME /absolute/executable` | Add or replace an ordered trusted host synchronization hook |
+| `no-sync-hook NAME` | Project only: remove an inherited global hook |
 
 Command-line settings override project settings, which override global
 settings; when none specifies lifecycle behavior, the default is `keepalive`.
@@ -635,7 +693,7 @@ requiring Docker:
 | `sbx run ...` | Run a named template or arbitrary command |
 | `sbx ls [OPTIONS] [SELECTOR]` | List sandboxes for the current directory by default |
 | `sbx exec ...` | Execute a command in a sandbox |
-| `sbx git-sync [SELECTOR]` | Exchange committed branches with one isolated Git sandbox; defaults to the current directory |
+| `sbx sync [SELECTOR]` | Synchronize one managed isolated workspace; defaults to the current directory |
 | `sbx stop [SELECTOR]` | Stop sandboxes for the current directory by default |
 | `sbx rm [--force] SELECTOR` | Remove selected sandboxes; `--force` permits multiple matches or dirty isolated Git worktrees |
 | `sbx cp ...` | Copy between the host and a sandbox |
@@ -651,7 +709,7 @@ sbx ls --json
 sbx ls /                       # List sandboxes from every directory
 sbx exec /bin/bash             # Use the sole sandbox for this directory
 sbx exec -e TERM -w /workspace devbox -- bash
-sbx git-sync devbox
+sbx sync devbox
 sbx stop devbox
 sbx rm --force devbox
 sbx cp ./report.txt devbox:/workspace/report.txt
