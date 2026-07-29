@@ -5434,10 +5434,12 @@ class CredentialReuseRunner:
         *,
         status="Running",
         modify_status=0,
+        modify_stderr="",
     ):
         self.plan = plan
         self.status = status
         self.modify_status = modify_status
+        self.modify_stderr = modify_stderr
         self.calls = []
         self.filesystem_sentinel = object()
 
@@ -5471,7 +5473,7 @@ class CredentialReuseRunner:
             )
         if operation == "modify":
             return subprocess.CompletedProcess(
-                argv, self.modify_status, "", ""
+                argv, self.modify_status, "", self.modify_stderr
             )
         if operation == "start":
             self.status = "Running"
@@ -5829,6 +5831,8 @@ def test_api_key_reuse_modifies_secret_before_exec_or_start(tmp_path, status):
         == "changed-synthetic-api-key"
     )
     assert modify_call[1]["timeout"] == 15.0
+    assert modify_call[1]["capture_output"] is True
+    assert modify_call[1]["text"] is True
     assert "changed-synthetic-api-key" not in " ".join(modify_call[0])
 
 
@@ -5840,7 +5844,12 @@ def test_api_key_modify_failure_neither_starts_nor_executes(tmp_path, status):
         agent="codex",
         host_environment={"OPENAI_API_KEY": "changed-synthetic-api-key"},
     )
-    runner = CredentialReuseRunner(plan, status=status, modify_status=9)
+    runner = CredentialReuseRunner(
+        plan,
+        status=status,
+        modify_status=9,
+        modify_stderr="synthetic modify failure",
+    )
     session = MicrosandboxSession(
         plan,
         executable="/usr/bin/msb",
@@ -5848,7 +5857,10 @@ def test_api_key_modify_failure_neither_starts_nor_executes(tmp_path, status):
         dependencies=MicrosandboxDependencies(run=runner),
     )
 
-    with pytest.raises(InfrastructureFailure, match="reconcile Codex secret"):
+    with pytest.raises(
+        InfrastructureFailure,
+        match="reconcile Codex secret.*synthetic modify failure",
+    ):
         session.execute()
 
     operations = [argv[1] for argv, _options in runner.calls]
