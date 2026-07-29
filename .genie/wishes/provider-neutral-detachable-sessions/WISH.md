@@ -326,6 +326,30 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
+### Group 3 execution re-review — fix loop 3
+
+- **Verdict:** FIX-FIRST
+- **Reviewed commit:** `d7547b4a0df91b7ae6999a1f8a595c430393e9c6`
+- **Reviewer:** `/root/review_pnds_group_3`
+- **Findings:** Forced removal confused an ordinary workload's zero-lock
+  contention with uncertain detachable state and aborted before its intended
+  stop/wait path; coordinator autostop followed by recovery restoration could
+  stop the same runtime twice; and managed run/provider exec still reconciled
+  only after workload admission/execution rather than before it.
+- **Required correction:** Model ordinary-busy separately from provider
+  uncertainty for force, mark coordinator autostop as consuming runtime
+  restoration, and put production managed/exec entry through pre-admission
+  reconciliation within one recovery scope while retaining post-workload
+  reconciliation for deferred effects.
+- **Verified improvements:** Actual sync/publication now remains inside
+  admission and workload exclusivity; stop/rm retain sorted admissions; host
+  intents are independently enumerable with safe effect/ack/retirement order;
+  bounded contention is distinct from capacity; no replay, selector scope, and
+  the six-operation contract remain intact.
+- **Validation context:** Focused, architecture, and host-context suites passed
+  673, 19, and 2 tests; compile/diff checks passed. A broader run encountered
+  only the previously reproduced process-reaping failure.
+
 ### Group 3 execution re-review — fix loop 2
 
 - **Verdict:** FIX-FIRST
