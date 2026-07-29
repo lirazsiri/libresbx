@@ -450,6 +450,51 @@ through commit `0a2ad8d7`; they are superseded by reviewed design `7dadb868`.
   a collected zero-skip pass is independently reviewed. Group 2 remains
   unstarted.
 
+### Group 1 runtime proof and execution review — 2026-07-29
+
+- **Commit:** `6de689a5df4752931bc6c840810f6817014ae1b0`
+  (`test: record Microsandbox sync helper runtime proof`)
+- **Ordinary proof:** one explicit opt-in skip, exit zero.
+- **Enabled 0.6.7 proof:** one collected pass, zero skips, with canonical
+  `msb 0.6.7` output and exact executable, state-home, and image evidence.
+- **Enabled 0.6.6 proof:** one collected pass in a fresh isolated state home,
+  zero skips, with canonical `msb 0.6.6` output. The complete full-duplex,
+  stderr, exit-status, and cancellation-to-guest-termination contract passed.
+- **Minimum decision:** the generic admitted minimum remains 0.5.3, whose
+  checksum-verified official executable has no `exec --stream` option.
+  Microsandbox 0.6.6 is therefore the proven hook-specific minimum; the
+  independent 0.6.7 pass does not raise that floor.
+- **Fail-closed inputs:** missing executable, state home, image, and invalid
+  executable cases failed rather than skipped when opt-in was enabled.
+- **Cleanup:** disposable state and exact-name sandbox inventories were clean
+  after the proof.
+- **Execution review:** **SHIP**, with no severity-tagged gaps. Focused
+  ordinary/invalid-input checks, exact diff inspection, AST parsing, and
+  `git diff --check` passed.
+
+### Group 1 quality fix loops and final review — 2026-07-29
+
+- **Quality review:** **FIX-FIRST** after the initial execution SHIP. The hard
+  gate could falsely accept reordered guest argv or the wrong observed PID,
+  and exceptional cleanup could skip exact sandbox removal.
+- **Fix loop 1:** `a4c772acc2e4d68b3938a6313ef5bfb00df3f99a`
+  (`test: tighten sync hook runtime proof`) added byte-exact ordered argv and
+  PID assertions, non-raising cleanup diagnostics, nested exact removal, and
+  deterministic regressions.
+- **Re-review:** **FIX-FIRST** because guest stdout and stderr were still
+  retained without a host-memory bound.
+- **Fix loop 2:** `18bd960042139b07e66f47591d032b0abaaa6006`
+  (`test: bound sync hook runtime output`) added concurrent bounded draining,
+  stream-specific limits, bounded termination/reaping, and stdout/stderr
+  overflow cleanup regressions.
+- **Strict runtime proof after both fixes:** 0.6.6 passed six tests with zero
+  skips in a fresh state home; 0.6.7 passed the same six tests with zero skips.
+  Exact sandbox inventories were empty and temporary state was absent after
+  cleanup.
+- **Final execution and quality review:** **SHIP**. All HIGH and MEDIUM gaps
+  were closed. One non-blocking portability observation remains: one Linux
+  regression fixture uses `/usr/bin/python3` instead of `sys.executable`.
+
 ---
 
 ## Files to Create/Modify
