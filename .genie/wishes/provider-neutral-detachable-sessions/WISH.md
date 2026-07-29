@@ -326,6 +326,23 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
+### Group 3 quality re-review — fix loop 2
+
+- **Verdict:** FIX-FIRST
+- **Reviewed commit:** `a94037533cfc2259f12bcb51379bceb25afc7e8c`
+- **Reviewer:** `/root/quality_pnds_group_3`
+- **Finding:** The combined managed-autostop callback could still stop the
+  sandbox before provider acknowledgement, even though local acknowledgement
+  requires a live `msb exec` transport. Required order is durable mark, final
+  proof, acknowledgement, runtime-consuming effect/autostop, then retirement.
+  Existing tests did not cover that callback/ack cross-product.
+- **Coverage gap:** Add a direct `ordinary_busy` admission regression; the
+  meaningful shared-lock concurrency test reached the LIVE branch first.
+- **Verified resolved:** LIVE concurrency, uncertain blocking, one shared
+  CLI/backend coordinator, `BaseException` restoration, bounded context scans,
+  typed sync-block reasons, and existing force/recovery/capacity/selector/
+  no-provider behavior remain sound. No scope creep was found.
+
 ### Group 3 quality review — fix loop 1
 
 - **Verdict:** FIX-FIRST
