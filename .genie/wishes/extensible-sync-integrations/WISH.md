@@ -23,6 +23,10 @@ This plan supersedes the staged-one-file plan recorded before commit
 `8e754d2f`; its unmerged Git transport candidate remains historical evidence
 and is not an implementation input.
 
+## Problem
+
+Trusted host tools cannot perform repeated full-duplex guest operations without embedding provider commands.
+
 ## Scope
 
 ### IN
@@ -110,10 +114,15 @@ and is not an implementation input.
 - [ ] The generated wrapper is mode 0700, contains safely quoted fixed provider
   values and final `"$@"`, uses no `eval`, and preserves arbitrary argv.
 - [ ] Enabled real-Microsandbox tests prove exact provider argv, simultaneous
-  stdin/stdout, stderr, exit status, and guest-command termination before a
-  cancelled helper returns.
+  stdin/stdout, stderr, exit status, and guest-command termination before
+  supervisor cleanup or lock release after helper cancellation.
 - [ ] Drivers without that synchronous cancellation proof are hook-unsupported
   and receive no unsafe automatic timeout or quarantine subsystem.
+- [ ] The real-runtime proof captures and asserts canonical Microsandbox
+  version output. Group 2 either confirms the existing admitted minimum or
+  establishes the exact hook-specific minimum from the proven stable runtime,
+  then enforces it through existing version-admission logic without new
+  capability state.
 - [ ] Config, hook executable, private directory, wrapper, and resolved parent
   chains are rejected before hook start when direct, parent, or symlink
   resolution enters an active guest-writable host exposure.
@@ -172,8 +181,13 @@ full-duplex and synchronous termination contract required before hooks ship.
 1. Add an opt-in real-Microsandbox test that creates a disposable managed
    sandbox and invokes an exact wrapper-shaped command.
 2. Prove arbitrary argv, simultaneous stdin/stdout, stderr, exact exit status,
-   and cancellation-to-guest-termination before helper return.
-3. Record a clear unsupported result and stop dependent work if cancellation
+   and cancellation-to-guest-termination before supervisor cleanup or
+   workload/lifecycle lock release.
+3. Capture and assert the canonical `msb --version` output and parsed version
+   from the same enabled runtime. First test the existing admitted minimum; if
+   it cannot satisfy the hook contract, record the proven stable runtime's
+   exact version as the hook-specific minimum.
+4. Record a clear unsupported result and stop dependent work if cancellation
    cannot be proven; do not add a broker, quarantine, or recovery state.
 
 **Acceptance Criteria:**
@@ -181,17 +195,35 @@ full-duplex and synchronous termination contract required before hooks ship.
 - [ ] The enabled test observes exact `exec --stream --quiet SANDBOX --` argv
   and bidirectional traffic without closing stdin prematurely.
 - [ ] After cancelling the helper, a second guest observation proves the
-  command is no longer running before the helper contract returns success.
-- [ ] The ordinary test suite skips the opt-in proof cleanly when explicit real
-  Microsandbox inputs are absent.
+  command is no longer running before supervisor cleanup or workload/lifecycle
+  lock release.
+- [ ] The ordinary suite may skip only when
+  `LIBRESBX_REAL_MSB_SYNC_HOOKS=1` is absent. With opt-in enabled, missing,
+  empty, or invalid `LIBRESBX_TEST_MSB`, `LIBRESBX_TEST_MSB_HOME`, or
+  `LIBRESBX_TEST_MSB_IMAGE` fails the test rather than skipping; the executable
+  path, state-home path, and image are validated before runtime setup.
+- [ ] A collected, non-skipped enabled test passes and records the three
+  runtime inputs, canonical version output, parsed version, and whether that
+  proves the existing minimum or establishes an exact hook-specific minimum.
 
 **Validation:**
 
 ```bash
-pytest -q tests/test_real_microsandbox_sync_hooks.py -k provider_contract
-LIBRESBX_REAL_MSB_SYNC_HOOKS=1 \
+PYTHONPATH="$PWD/src" \
+  pytest -q tests/test_real_microsandbox_sync_hooks.py -k provider_contract
+
+export LIBRESBX_REAL_MSB_SYNC_HOOKS=1
+: "${LIBRESBX_TEST_MSB:?set an absolute executable Microsandbox path}"
+: "${LIBRESBX_TEST_MSB_HOME:?set an absolute usable Microsandbox state home}"
+: "${LIBRESBX_TEST_MSB_IMAGE:?set a resolvable Microsandbox image}"
+PYTHONPATH="$PWD/src" \
   pytest -q tests/test_real_microsandbox_sync_hooks.py -k provider_contract
 ```
+
+**Hard gate:** Group 1 remains blocked and cannot satisfy Group 2's
+`depends-on` edge unless the enabled invocation collects the provider contract
+test, reports it passed with zero skips, and records the validated runtime
+inputs plus canonical/parsed Microsandbox version evidence.
 
 **depends-on:** none
 
@@ -209,6 +241,9 @@ without changing built-in Git.
    fresh path validation, and immutable ordered outcomes.
 3. Add the narrow driver wrapper materialization operation and Microsandbox
    mode-0700 safely quoted implementation.
+   Enforce the Group 1 proven minimum (existing admitted minimum when proven,
+   otherwise the recorded exact hook-specific minimum) through the existing
+   Microsandbox version-admission logic.
 4. Implement trusted host hook execution, reserved environment values,
    diagnostics, failure facts, exposure checks, cleanup, and no-hook fast path.
 5. Ship a small Python client whose run/popen/copy conveniences invoke only
@@ -221,13 +256,17 @@ without changing built-in Git.
   exposure rejection, cleanup, and outcomes have focused tests.
 - [ ] The wrapper and Python client expose no Microsandbox-specific detail to
   hook configuration or hook code.
+- [ ] Existing Microsandbox version admission rejects hook use below the
+  Group 1 proven minimum and admits the recorded proven version; no capability
+  database, feature state, or parallel admission path is added.
 - [ ] Existing Git transport/ref source and focused tests have no semantic
   change.
 
 **Validation:**
 
 ```bash
-pytest -q tests/unit/test_config.py tests/unit/test_synchronization.py \
+PYTHONPATH="$PWD/src" \
+  pytest -q tests/unit/test_config.py tests/unit/test_synchronization.py \
   tests/unit/test_microsandbox_backend.py tests/test_architecture.py
 python -m compileall -q src tests
 git diff --check
@@ -264,7 +303,8 @@ durability and exclusion guarantees, exposed as `sbx sync`.
 **Validation:**
 
 ```bash
-pytest -q tests/test_cli.py tests/test_cli_contract.py \
+PYTHONPATH="$PWD/src" \
+  pytest -q tests/test_cli.py tests/test_cli_contract.py \
   tests/unit/test_microsandbox_backend.py tests/contract/test_git_return_transport.py
 python -m compileall -q src tests
 git diff --check
@@ -286,7 +326,10 @@ surface without expanding the protocol.
 3. Update README, man page, CLI help, packaging smoke tests, and contributor
    guidance for configuration, environment, lifecycle, copying conventions,
    failure semantics, and v1 eligibility.
-4. Run focused, full, and explicitly enabled real-Microsandbox validation.
+4. Run focused and full validation, then repeat a fail-closed enabled
+   end-to-end real-Microsandbox proof through the production-generated wrapper
+   and a configured production hook, including cancellation-to-guest
+   termination.
 
 **Acceptance Criteria:**
 
@@ -297,16 +340,31 @@ surface without expanding the protocol.
   untrusted, copy/atomicity/retries are hook-owned, and background work is
   unsupported.
 - [ ] Package smoke tests exercise `sbx sync` and reject `sbx git-sync`.
-- [ ] No version, broker, socket, registry, or database semantics are added.
+- [ ] With `LIBRESBX_REAL_MSB_SYNC_HOOKS=1`, the collected end-to-end test uses
+  production wrapper generation and configured-hook routing, asserts the Group
+  1 canonical/proven Microsandbox version, and establishes guest-command
+  termination before supervisor cleanup or lock release after cancellation.
+  Missing, empty, or invalid required runtime variables fail rather than skip.
+- [ ] No project-version bump, broker, socket, capability registry, or database
+  semantics are added.
 
 **Validation:**
 
 ```bash
-pytest -q tests/test_docs.py tests/test_packaging.py \
+PYTHONPATH="$PWD/src" \
+  pytest -q tests/test_docs.py tests/test_packaging.py \
   tests/test_real_microsandbox_sync_hooks.py
-pytest -q
+PYTHONPATH="$PWD/src" pytest -q
 python -m compileall -q src tests
 git diff --check
+
+export LIBRESBX_REAL_MSB_SYNC_HOOKS=1
+: "${LIBRESBX_TEST_MSB:?set an absolute executable Microsandbox path}"
+: "${LIBRESBX_TEST_MSB_HOME:?set an absolute usable Microsandbox state home}"
+: "${LIBRESBX_TEST_MSB_IMAGE:?set a resolvable Microsandbox image}"
+PYTHONPATH="$PWD/src" \
+  pytest -q tests/test_real_microsandbox_sync_hooks.py \
+  -k production_hook_end_to_end
 ```
 
 **depends-on:** Group 3
@@ -323,6 +381,9 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   operations through the same wrapper.
 - [ ] Existing isolated Git explicit and automatic synchronization outcomes
   remain byte/ref compatible with main.
+- [ ] The enabled production-hook real-runtime test is collected, non-skipped,
+  records the validated runtime inputs/canonical version, and proves guest
+  termination before supervisor cleanup or lock release.
 - [ ] Hook failure and restoration uncertainty never report convergence or
   allow a blocked destructive mutation.
 - [ ] No-hook operation performs no new provider or host process work.
@@ -335,6 +396,8 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 | Risk | Severity | Mitigation |
 |------|----------|------------|
 | Real Microsandbox cancellation may not terminate the remote command synchronously. | High | Group 1 is a hard gate; leave hooks unsupported and return to design if the enabled proof fails. |
+| An opt-in real-runtime job skips because its inputs are absent or invalid. | High | Permit skips only without opt-in; preflight all three variables and require collected, zero-skip enabled passes in Groups 1 and 4. |
+| The proven hook contract needs a newer Microsandbox than current admission allows. | High | Record the canonical proven version and enforce the existing minimum if proven, otherwise the exact hook-specific minimum through current version admission. |
 | A trusted hook backgrounds work. | High | Document as unsupported and keep the owned process contract synchronous. |
 | Guest-writable exposure reaches a trusted launch artifact. | High | Resolve and reject config, executable, temp, wrapper, parent, and symlink intersections before hook start. |
 | A hook partially mutates host or guest state before failure. | High | Report partial/host-may-have-changed and leave idempotency/snapshot semantics to the hook. |
