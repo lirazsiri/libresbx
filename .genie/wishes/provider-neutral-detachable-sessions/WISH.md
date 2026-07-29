@@ -73,8 +73,10 @@ multi-session boundary through its native session API.
 ## Simplicity Case
 
 - **Simplest complete design:** One opt-in flag, two session commands, one
-  five-operation provider capability, private dtach sockets locally, and native
-  provider sessions remotely.
+  six-operation provider capability, private dtach sockets locally, and native
+  provider sessions remotely. The sixth operation acknowledges a terminal
+  record only after its host effects are durably reconciled, keeping the
+  bounded catalog reusable without a daemon.
 - **Added machinery:** Inventory is required to choose among multiple sessions;
   a fixed guest wrapper preserves exact argv/exit status; reconciliation is
   required because work may exit without a host client. Exact bounds pay for
@@ -323,6 +325,32 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 ---
 
 ## Review Results
+
+### Group 3 execution re-review — fix loop 2
+
+- **Verdict:** FIX-FIRST
+- **Reviewed commit:** `a05365d64c5913cbc32dc5611c55f876d4acecbf`
+- **Reviewer:** `/root/review_pnds_group_3`
+- **Findings:** Quiescence locks were released before actual sync/autostop and
+  before stop/rm reused cached inventory; provider acknowledgement preceded
+  durable autostop/context retirement without a way to enumerate orphan host
+  intents; and stopped/crashed recovery still used separate cycles for
+  reconciliation and several actual operations. Nonblocking admission also
+  misreported ordinary contention as capacity exhaustion.
+- **Required correction:** Hold one admission/quiescence transaction through
+  publication or lifecycle effect, retain/re-enumerate host intent until
+  autostop and retirement finish, scope recovery across reconciliation plus
+  the actual operation, and distinguish capacity from bounded lock contention.
+- **Contract alignment:** Terminal-record acknowledgement is an explicit sixth
+  provider operation. It remains narrow cleanup, occurs only after durable host
+  reconciliation, and replaces permanent catalog growth rather than adding a
+  daemon or recovery subsystem.
+- **Verified intact:** Acknowledgement is metadata-last and retry-idempotent;
+  sequential capacity, partial cleanup, bounds, selector scope, no replay, and
+  prior forced-rm ordering remain sound.
+- **Validation context:** Focused, broader, and unit suites passed 685, 914,
+  and 1141 tests apart from four process-reaping failures reproduced on main;
+  compileall and diff checking passed.
 
 ### Group 3 execution review — fix loop 1
 

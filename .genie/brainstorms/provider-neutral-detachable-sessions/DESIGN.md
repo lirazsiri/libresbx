@@ -139,13 +139,16 @@ Add a small session capability below CLI/application policy:
 - `attach_terminal(sandbox, session) -> SessionConnection`
 - `terminate_session(sandbox, session) -> terminal outcome`
 - `reconcile_sessions(sandbox) -> bounded reconciliation result`
+- `acknowledge_reconciled(sandbox, session) -> bounded acknowledgement result`
 
 `SessionConnection` carries session identity, raw terminal frames, resize,
 disconnect, and terminal exit. Providers own their session IDs and liveness
 evidence. The application owns selector rules, display, detach-key handling,
 post-workload synchronization, autostop, and stop/remove policy. This boundary
 does not require the full Cloudflare provider refactor and can ship first with
-one local implementation.
+one local implementation. The application acknowledges a provider terminal
+record only after its trusted host effects are durably reconciled; providers
+then retire that record idempotently so the bounded catalog remains reusable.
 
 Every workload continues to count toward the existing active workload count;
 detaching changes attachment state, not workload liveness. Several workloads
