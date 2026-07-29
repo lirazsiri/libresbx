@@ -326,6 +326,34 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
+### Group 3 execution review — fix-loop cap diagnosis
+
+- **Verdict:** BLOCKED at the ordinary three-fix-loop cap
+- **Reviewed commit:** `e1d0e10c75fd3b0be6b966239de417ac6d235640`
+- **Reviewer:** `/root/review_pnds_group_3`
+- **Remaining finding:** A pre-workload autostop consumes the command-wide
+  restoration flag. If the following ordinary managed/exec workload restarts
+  the originally stopped or crashed runtime, scope exit skips the new
+  restoration obligation and leaves the sandbox running.
+- **Required correction:** Track restoration consumption per runtime
+  transition/epoch, or re-arm the original stopped/crashed obligation whenever
+  a later workload restarts the runtime. Cover stopped/crashed ×
+  context/provider intent × managed/exec, with autostop enabled/disabled and
+  stop success/failure.
+- **Verified intact:** The final force/ordinary-busy distinction, exact-one
+  standalone autostop, production pre/post reconciliation, transactional
+  effects, host-intent crash ordering, acknowledgement/capacity, bounds,
+  selectors, and no-replay behavior are sound.
+- **Cap diagnosis:** `model-capacity`, escalation attempt `0/2`. Context and
+  specification are complete, the environment and focused tests work, and the
+  new read-only production trace isolates a compositional state-model defect
+  missed by the medium-effort fixer after three loops. Other causes are ruled
+  out: no missing context, ambiguous criterion, or environment/tool failure is
+  involved.
+- **Selected route:** One fresh higher-effort engineering escalation, limited
+  to the runtime-transition restoration invariant; task remains
+  `in_progress`.
+
 ### Group 3 execution re-review — fix loop 3
 
 - **Verdict:** FIX-FIRST
