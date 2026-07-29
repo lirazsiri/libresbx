@@ -507,6 +507,26 @@ bun run check
   physical-path/cleanup defect and its regression evidence; it does not reopen
   Group 3 scope.
 
+### Group 3 final execution review — 2026-07-29
+
+- **Integrated commit:** `46f67729a88bd9696e660f0aff2d1092a973e2d4`
+- **Functional review:** SHIP. Darwin-style symlink-aliased temporary paths are
+  canonicalized and identity-bound, every setup failure owns exact cleanup,
+  victim substitutions are preserved, and `N=0` remains private,
+  unpublished, undiscoverable, and later-unrecoverable.
+- **Quality review:** SHIP. Persistent roots retain strict no-symlink
+  traversal; descriptor-relative publication, recovery, cleanup, pruning,
+  bounded reads, errno-aware enumeration, durability ordering, and SQLite
+  handle cleanup remain intact.
+- **Integrated validation:** `bun install --frozen-lockfile` reported no
+  changes; snapshot tests passed 49/49 with 487 assertions; reconciliation
+  tests passed 74/74 with 325 assertions; `bun run typecheck` passed. The
+  candidate also passed Biome, Knip, complexity, diff-check, Darwin x64/arm64
+  cross-compilation, and Linux-musl cross-compilation.
+- **Scope:** Group 3 changed only the approved reconciliation/snapshot source
+  and tests; CLI, documentation, schema, version, and LibreSBX integration
+  remain untouched.
+
 ---
 
 ## Files to Create/Modify
