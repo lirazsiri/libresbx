@@ -568,6 +568,43 @@ through commit `0a2ad8d7`; they are superseded by reviewed design `7dadb868`.
   `git diff --check`, exact sandbox removal, wrapper/temp cleanup, and process
   cleanup passed.
 
+### Aggregate fix loop 2 implementation evidence — 2026-07-29
+
+- **Implementation commit:** `1e0f56302fb2fd9eb36cc4bfaa8d946739a017c7`
+  (`fix(sync): unify lifecycle failure reporting`).
+- **Failure classification:** structured lifecycle fact propagation/rendering
+  gap. Post-run, post-exec, and combined autostop paths collapsed hook and
+  restoration facts to generic messages, while destructive rendering omitted
+  successful-hook `host_may_have_changed` when later restoration failed.
+- **Correction:** one boundary-aware structured synchronization lifecycle
+  failure and renderer now spans explicit, post-run, post-exec, pre-stop,
+  pre-remove, and combined autostop paths. Workload and provider failure
+  precedence remains unchanged. Focused regressions cover every named boundary,
+  successful-hook plus restoration failure, failed-hook plus restoration
+  failure, and workload-failure precedence.
+- **Focused lifecycle/hook proof on the implementation tree:**
+  `PYTHONPATH="$PWD/src" .venv/bin/python -m pytest -q
+  tests/unit/test_microsandbox_backend.py tests/test_cli_contract.py
+  tests/unit/test_synchronization.py` passed 580 tests with zero skips.
+- **Full proof on the implementation tree:** `PYTHONPATH="$PWD/src"
+  .venv/bin/python -m pytest -q` passed 1,533 tests with 18 expected skips.
+- **Enabled Microsandbox 0.6.7 proof on the implementation tree:** the complete
+  `tests/test_real_microsandbox_sync_hooks.py` module passed 11 tests with zero
+  skips using `/home/z/.local/bin/msb`, `/home/z/.microsandbox`, and
+  `docker/sandbox-templates:codex`; canonical output was `msb 0.6.7`.
+- **Enabled Microsandbox 0.6.6 proof on the implementation tree:** the complete
+  module passed 11 tests with zero skips using
+  `/home/z/.local/opt/microsandbox/v0.6.6/bin/msb`, a fresh isolated
+  `/tmp/libresbx-msb-066-proof-BO38yU` state home, and
+  `docker/sandbox-templates:codex`; canonical output was `msb 0.6.6`, the final
+  isolated sandbox inventory was `[]`, and the temporary state home was moved
+  to trash after proof.
+- **Static gates:** `python -m compileall -q src tests` and `git diff --check`
+  passed. The test-only Microsandbox materialization pass-through and the
+  always-true bounded-run hard-kill Boolean were removed.
+- **Lifecycle:** wish status remains **IN_PROGRESS** pending independent final
+  review and merge.
+
 ---
 
 ## Files to Create/Modify
