@@ -210,7 +210,7 @@ host daemon.
 
 **Validation:**
 ```bash
-python3 -m pytest tests/unit/test_local_sessions.py tests/unit/test_host_paste.py -q
+PYTHONPATH=src python3 -m pytest tests/unit/test_local_sessions.py tests/unit/test_host_paste.py -q
 ```
 
 **depends-on:** group-1
@@ -323,6 +323,22 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 ---
 
 ## Review Results
+
+### Group 2 quality review — SHIP
+
+- **Verdict:** SHIP
+- **Reviewed commit:** `8b9b5c84be5f7c03a7b6bf13b5fdca2656623882`
+- **Reviewer:** `/root/quality_pnds_group_2`
+- **Evidence:** The atomic blocked-pending TSTP protocol closes the former
+  CONT race; nested cleanup restores terminal state and handlers before exact
+  terminating-signal handoff even when resize or disconnect fails. Tests cover
+  all terminating signals with production SIGINT behavior, normal and raced
+  suspend/resume, durable-master survival, real guest-shell claim concurrency,
+  helper cleanup, and typed terminal geometry. Focused and required suites
+  passed 9, 130, and 562 tests; compileall, all 11 shell syntax checks, and
+  diff checking passed.
+- **Scope:** No dependency, configuration, backend, daemon, installer, tmux,
+  screen, or lifecycle-policy change was introduced.
 
 ### Group 2 quality re-review — fix loop 3
 
