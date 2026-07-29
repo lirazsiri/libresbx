@@ -1004,7 +1004,13 @@ def test_lone_ctrl_p_flushes_byte_exactly_after_the_short_prefix_timeout():
     assert parser.feed(b"\x11") == local_sessions.DetachInputResult(b"\x11", False)
 
 
-def _spawn_relay_worker(tmp_path, host_slave, *, early_continue=False):
+def _spawn_relay_worker(
+    tmp_path,
+    host_slave,
+    *,
+    early_continue=False,
+    failure_mode=None,
+):
     local_sessions.fcntl.ioctl(
         host_slave,
         termios.TIOCSWINSZ,
@@ -1015,26 +1021,53 @@ def _spawn_relay_worker(tmp_path, host_slave, *, early_continue=False):
     master_pid = tmp_path / "master.pid"
     suspend_window = tmp_path / "suspend-window"
     suspend_release = tmp_path / "suspend-release"
+    failure_window = tmp_path / "failure-window"
+    failure_release = tmp_path / "failure-release"
     attachment = "import signal; signal.pause()"
     mask_setup = ""
     if early_continue:
         mask_setup = (
-            "real_pthread_sigmask=signal.pthread_sigmask\n"
-            "def synchronized_mask(how, signals):\n"
-            " result=real_pthread_sigmask(how, signals)\n"
-            " if how == signal.SIG_BLOCK and signal.SIGCONT in signals:\n"
-            f"  pathlib.Path({str(suspend_window)!r}).write_text('blocked')\n"
+            "real_sigpending=signal.sigpending\n"
+            "def synchronized_pending():\n"
+            " result=real_sigpending()\n"
+            f" if not pathlib.Path({str(suspend_window)!r}).exists():\n"
+            f"  pathlib.Path({str(suspend_window)!r}).write_text("
+            "'cont' if signal.SIGCONT in result else 'empty')\n"
             f"  release=pathlib.Path({str(suspend_release)!r})\n"
             "  while not release.exists(): time.sleep(0.005)\n"
             " return result\n"
-            "signal.pthread_sigmask=synchronized_mask\n"
+            "signal.sigpending=synchronized_pending\n"
+        )
+    resize_method = (
+        " def resize(self, terminal): self._endpoint.resize(terminal)\n"
+    )
+    disconnect_method = (
+        " def disconnect(self):\n"
+        "  self.reason='disconnect'; self._endpoint.detach(); "
+        "return TerminalConnectionOutcome.detached()\n"
+    )
+    if failure_mode == "resize":
+        resize_method = (
+            " def resize(self, terminal):\n"
+            f"  pathlib.Path({str(failure_window)!r}).write_text('resize')\n"
+            f"  release=pathlib.Path({str(failure_release)!r})\n"
+            "  while not release.exists(): time.sleep(0.005)\n"
+            "  raise OSError('injected resize failure')\n"
+        )
+    elif failure_mode == "disconnect":
+        disconnect_method = (
+            " def disconnect(self):\n"
+            "  self.reason='disconnect'; self._endpoint.detach()\n"
+            f"  pathlib.Path({str(failure_window)!r}).write_text('disconnect')\n"
+            f"  release=pathlib.Path({str(failure_release)!r})\n"
+            "  while not release.exists(): time.sleep(0.005)\n"
+            "  raise OSError('injected disconnect failure')\n"
         )
     worker = (
         "import os, pathlib, signal, subprocess, sys, time\n"
         "from libresbx.local_sessions import RawPtyProcess, relay_local_terminal\n"
         "from libresbx.sessions import TerminalConnectionOutcome, TerminalSpec\n"
         "fd=int(sys.argv[1])\n"
-        "signal.signal(signal.SIGINT, signal.SIG_DFL)\n"
         "master=subprocess.Popen((sys.executable, '-c', "
         "'import signal; signal.pause()'), stdin=subprocess.DEVNULL, "
         "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, "
@@ -1048,12 +1081,10 @@ def _spawn_relay_worker(tmp_path, host_slave, *, early_continue=False):
         f"{mask_setup}"
         "class Connection:\n"
         " def __init__(self): self._endpoint=endpoint; self.reason='running'\n"
-        " def resize(self, terminal): self._endpoint.resize(terminal)\n"
+        f"{resize_method}"
         " def write(self, data): self._endpoint.write(data)\n"
         " def read(self, maximum): return self._endpoint.read(maximum)\n"
-        " def disconnect(self):\n"
-        "  self.reason='disconnect'; self._endpoint.detach(); "
-        "return TerminalConnectionOutcome.detached()\n"
+        f"{disconnect_method}"
         " def _finished_outcome(self):\n"
         "  self.reason='finished'; self._endpoint.wait(); "
         "self._endpoint.close_after_exit(); "
@@ -1087,6 +1118,8 @@ def _spawn_relay_worker(tmp_path, host_slave, *, early_continue=False):
         master_pid,
         suspend_window,
         suspend_release,
+        failure_window,
+        failure_release,
     )
 
 
@@ -1150,6 +1183,8 @@ def test_relay_terminating_signal_detaches_only_client_and_restores_state(
         master_pid,
         _suspend_window,
         _suspend_release,
+        _failure_window,
+        _failure_release,
     ) = (
         _spawn_relay_worker(tmp_path, host_slave)
     )
@@ -1169,6 +1204,67 @@ def test_relay_terminating_signal_detaches_only_client_and_restores_state(
         os.close(host_slave)
 
 
+@pytest.mark.parametrize("failure_mode", ["resize", "disconnect"])
+def test_relay_terminating_signal_wins_over_cleanup_failure(
+    tmp_path,
+    failure_mode,
+):
+    host_master, host_slave = os.openpty()
+    original_mode = termios.tcgetattr(host_slave)
+    (
+        process,
+        ready,
+        attachment_pid_path,
+        master_pid_path,
+        _suspend_window,
+        _suspend_release,
+        failure_window,
+        failure_release,
+    ) = _spawn_relay_worker(
+        tmp_path,
+        host_slave,
+        failure_mode=failure_mode,
+    )
+    try:
+        _wait_for_relay_raw(process, ready, host_slave, original_mode)
+        if failure_mode == "resize":
+            deadline = time.monotonic() + 3
+            while not failure_window.exists():
+                assert process.poll() is None
+                if time.monotonic() >= deadline:
+                    pytest.fail("initial resize did not enter failure window")
+                time.sleep(0.005)
+            os.kill(process.pid, signal.SIGTERM)
+        else:
+            os.kill(process.pid, signal.SIGTERM)
+            deadline = time.monotonic() + 3
+            while not failure_window.exists():
+                assert process.poll() is None
+                if time.monotonic() >= deadline:
+                    pytest.fail("disconnect did not enter failure window")
+                time.sleep(0.005)
+        failure_release.write_text("raise injected failure")
+        stdout, stderr = process.communicate(timeout=5)
+        attachment_pid = int(attachment_pid_path.read_text())
+        master_pid = int(master_pid_path.read_text())
+
+        assert process.returncode == -signal.SIGTERM
+        assert stdout == ""
+        assert stderr == ""
+        assert termios.tcgetattr(host_slave) == original_mode
+        assert not _process_is_live(attachment_pid)
+        assert _process_is_live(master_pid)
+    finally:
+        _cleanup_relay_process(
+            process,
+            attachment_pid_path,
+            master_pid_path,
+        )
+        termios.tcsetattr(host_slave, termios.TCSANOW, original_mode)
+        os.close(host_master)
+        os.close(host_slave)
+
+
 def test_relay_coordinates_suspend_resume_without_stopping_master(tmp_path):
     host_master, host_slave = os.openpty()
     original_mode = termios.tcgetattr(host_slave)
@@ -1179,6 +1275,8 @@ def test_relay_coordinates_suspend_resume_without_stopping_master(tmp_path):
         master_pid_path,
         _suspend_window,
         _suspend_release,
+        _failure_window,
+        _failure_release,
     ) = (
         _spawn_relay_worker(tmp_path, host_slave)
     )
@@ -1245,6 +1343,8 @@ def test_relay_early_sigcont_cancels_suspend_without_lost_wakeup(tmp_path):
         master_pid_path,
         suspend_window,
         suspend_release,
+        _failure_window,
+        _failure_release,
     ) = _spawn_relay_worker(
         tmp_path,
         host_slave,
@@ -1267,6 +1367,7 @@ def test_relay_early_sigcont_cancels_suspend_without_lost_wakeup(tmp_path):
             if time.monotonic() >= deadline:
                 pytest.fail("relay did not enter the blocked-CONT window")
             time.sleep(0.005)
+        assert suspend_window.read_text() == "empty"
         os.kill(process.pid, signal.SIGCONT)
         suspend_release.write_text("continue pending")
 
@@ -1314,6 +1415,8 @@ def test_relay_fixture_reaps_separate_helpers_after_worker_crash(tmp_path):
         master_pid_path,
         _suspend_window,
         _suspend_release,
+        _failure_window,
+        _failure_release,
     ) = _spawn_relay_worker(tmp_path, host_slave)
     try:
         _wait_for_relay_raw(process, ready, host_slave, original_mode)

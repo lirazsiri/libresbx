@@ -633,13 +633,13 @@ def relay_local_terminal(
     suspend_pending = False
     continue_pending = False
     termination_pending: int | None = None
-    termination_received: int | None = None
     parser = DetachInput()
     selector: selectors.BaseSelector | None = None
 
     def request_termination(received: int, _frame: object) -> None:
         nonlocal termination_pending
-        termination_pending = received
+        if termination_pending is None:
+            termination_pending = received
 
     def request_resize(_received: int, _frame: object) -> None:
         nonlocal resize_pending
@@ -666,25 +666,28 @@ def relay_local_terminal(
         suspend_pending = False
         previous_mask = signal.pthread_sigmask(
             signal.SIG_BLOCK,
-            {signal.SIGCONT},
+            {signal.SIGTSTP},
         )
         try:
             termios.tcsetattr(host_input, termios.TCSANOW, original_mode)
             connection._endpoint.signal_client(signal.SIGSTOP)
             signal.signal(signal.SIGTSTP, signal.SIG_DFL)
+            os.kill(os.getpid(), signal.SIGTSTP)
+            signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGCONT})
             if (
                 continue_pending
                 or signal.SIGCONT in signal.sigpending()
             ):
+                if signal.SIGTSTP in signal.sigpending():
+                    signal.sigwait({signal.SIGTSTP})
                 signal.signal(signal.SIGTSTP, request_suspend)
                 resume_client()
                 return
-            try:
-                os.kill(os.getpid(), signal.SIGTSTP)
-            finally:
-                signal.signal(signal.SIGTSTP, request_suspend)
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTSTP})
+            signal.signal(signal.SIGTSTP, request_suspend)
             resume_client()
         finally:
+            signal.signal(signal.SIGTSTP, request_suspend)
             signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
 
     try:
@@ -709,9 +712,7 @@ def relay_local_terminal(
         selector.register(connection._endpoint.fileno(), selectors.EVENT_READ, "guest")
         while True:
             if termination_pending is not None:
-                termination_received = termination_pending
-                connection.disconnect()
-                break
+                return connection.disconnect()
             expired = parser.flush_expired()
             if expired:
                 connection.write(expired)
@@ -778,14 +779,16 @@ def relay_local_terminal(
                     if error.args[0] not in {errno.EIO, errno.ENOTTY}:
                         raise
             finally:
-                for received, handler in previous_handlers.items():
-                    signal.signal(received, handler)
-    if termination_received is not None:
-        os.kill(os.getpid(), termination_received)
-        raise LocalSessionError(
-            "Local terminal client received a terminating signal."
-        )
-    raise AssertionError("local terminal relay ended without an outcome")
+                try:
+                    for received, handler in previous_handlers.items():
+                        signal.signal(received, handler)
+                finally:
+                    if termination_pending is not None:
+                        signal.signal(termination_pending, signal.SIG_DFL)
+                        os.kill(os.getpid(), termination_pending)
+                        raise AssertionError(
+                            "terminating signal did not terminate local relay"
+                        )
 
 
 class LocalSessionConnection:
