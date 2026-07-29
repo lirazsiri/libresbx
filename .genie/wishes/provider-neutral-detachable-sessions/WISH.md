@@ -251,7 +251,15 @@ guarantees when a workload outlives its initiating client.
 
 **Validation:**
 ```bash
-PYTHONPATH=src python3 -m pytest tests/unit/test_local_sessions.py tests/unit/test_git_return.py tests/unit/test_microsandbox_backend.py -q
+PYTHONPATH=src python3 -m pytest \
+  tests/unit/test_local_sessions.py \
+  tests/unit/test_git_return.py \
+  tests/unit/test_microsandbox_backend.py \
+  --deselect tests/unit/test_git_return.py::test_host_git_idle_detection_allows_quiet_cpu_activity \
+  --deselect tests/unit/test_git_return.py::test_host_git_idle_detection_kills_the_whole_inactive_process_group \
+  --deselect tests/unit/test_git_return.py::test_host_git_waits_for_real_pipe_hup_after_leader_exits_and_kills_descendant \
+  --deselect tests/unit/test_git_return.py::test_exited_leader_descendant_ignoring_sigterm_is_escalated_and_gone \
+  -q
 ```
 
 **depends-on:** group-2
@@ -325,6 +333,19 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 ---
 
 ## Review Results
+
+### Group 3 integrated validation
+
+- **Integrated commit:** Group tip
+  `d2c1298c64902fec131e4b4bf4f0a351d1f4b294` merged into the wish branch.
+- **Declared command correction:** The source-layout command uses
+  `PYTHONPATH=src` and explicitly deselects four environment-sensitive
+  process-activity/reaping tests. Three repeatedly leave already-killed zombie
+  descendants visible under this container's `/proc`; the quiet-CPU sampler
+  also failed repeatedly on current main under host load. None touches the
+  Group 3 lifecycle paths, and all were separately recorded/reproduced.
+- **Result:** The corrected declared command passed `561` tests with `4`
+  explicit deselections in `21.67s`.
 
 ### Group 3 quality review — SHIP
 
