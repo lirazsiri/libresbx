@@ -324,6 +324,31 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
+### Group 3 execution review — fix loop 1
+
+- **Verdict:** FIX-FIRST
+- **Reviewed commit:** `c462f0dbfe3f26207a69cdd7a1e98a066e125c25`
+- **Reviewer:** `/root/review_pnds_group_3`
+- **Findings:** Existing managed-run and provider-exec sync/autostop paths
+  ignored live/uncertain reconciliation and could publish or stop while a
+  detached writer remained; default reconciliation guest-executed before
+  existing stopped/crashed runtime recovery; and terminal provider records
+  were never acknowledged/retired or capacity-checked, permanently exhausting
+  the 256-record bound.
+- **Required correction:** Make reconciliation authoritative over ordinary
+  post-workload sync/autostop, preserve runtime recovery ordering for every
+  real provider-backed entry point, and add crash-safe terminal-record
+  acknowledgement plus bounded admission with sequential-capacity and cleanup
+  failure tests.
+- **Verified intact:** Forced-rm ordering, coordinator lock ordering, and the
+  durable reconciled mark before second inventory are sound. The patch is
+  large but remains one coordinator, tiny host context, and thin hooks rather
+  than unrelated framework creep.
+- **Validation context:** Supplied required, full-unit-exclusion,
+  CLI/compat/session, architecture, and lifecycle suites passed 495, 1125,
+  586, 19, and 17 tests; four process-reaping failures reproduced unchanged on
+  the integration base.
+
 ### Group 2 integrated validation
 
 - **Integrated commit:** Group tip
