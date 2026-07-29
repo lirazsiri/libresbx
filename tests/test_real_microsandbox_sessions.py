@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -18,7 +19,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import NoReturn
+from typing import Callable, NoReturn
 
 import pytest
 
@@ -167,6 +168,206 @@ def test_governing_real_evidence_opt_in_selects_case_without_skip(
     assert result.returncode != 0, evidence
     assert MSB_EXECUTABLE in evidence
     assert "skipped" not in evidence.casefold(), evidence
+
+
+def _fake_msb_inventory_runner(
+    inventories: list[set[str]],
+) -> tuple[
+    list[tuple[str, ...]],
+    Callable[..., subprocess.CompletedProcess[str]],
+]:
+    calls: list[tuple[str, ...]] = []
+    remaining = iter(inventories)
+
+    def run(
+        argv: list[str] | tuple[str, ...],
+        **_kwargs: object,
+    ) -> subprocess.CompletedProcess[str]:
+        arguments = tuple(argv)
+        calls.append(arguments)
+        if arguments[1] == "list":
+            records = [{"name": name} for name in sorted(next(remaining))]
+            return subprocess.CompletedProcess(
+                arguments, 0, json.dumps(records), ""
+            )
+        return subprocess.CompletedProcess(arguments, 0, "", "")
+
+    return calls, run
+
+
+@pytest.mark.parametrize(
+    "failure",
+    ("set-option", "malformed-identity", "identity-timeout"),
+)
+def test_fake_tmux_setup_failures_leave_no_server_or_transport(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+) -> None:
+    """Arm exact-socket cleanup before every post-creation failure."""
+
+    tmux_tmp = tmp_path / "tmux"
+    tmux_tmp.mkdir()
+    terminal = _HostTmux(
+        Path("/fake/tmux"),
+        cwd=tmp_path,
+        environment={"TMUX_TMPDIR": str(tmux_tmp)},
+    )
+    identities = {
+        101: (1, 101, 1001),
+        102: (101, 102, 1002),
+        103: (102, 103, 1003),
+    }
+    calls: list[tuple[str, ...]] = []
+
+    def fake_identity(pid: int) -> tuple[int, int, int] | None:
+        return identities.get(pid)
+
+    def fake_tmux(
+        *arguments: str, timeout: float = 30
+    ) -> subprocess.CompletedProcess[str]:
+        del timeout
+        calls.append(arguments)
+        if arguments[0] == "new-session":
+            terminal.socket_path.parent.mkdir(parents=True)
+            terminal.socket_path.touch()
+            if failure == "identity-timeout":
+                raise subprocess.TimeoutExpired(arguments, 30)
+            stdout = (
+                "malformed\n"
+                if failure == "malformed-identity"
+                else f"101\t102\t{terminal.socket_path}\n"
+            )
+            return subprocess.CompletedProcess(arguments, 0, stdout, "")
+        if arguments[0] == "set-option":
+            return subprocess.CompletedProcess(
+                arguments, 9, "", "injected set-option failure"
+            )
+        assert arguments == ("kill-server",)
+        identities.clear()
+        terminal.socket_path.unlink(missing_ok=True)
+        return subprocess.CompletedProcess(arguments, 0, "", "")
+
+    transport_log = tmp_path / "transports"
+    transport_log.write_text("103\n")
+    baseline = {"existing"}
+    sandbox_prefix = "sbx-lbxreal-test-"
+    created_sandbox = sandbox_prefix + "0123456789ab-deadbeef"
+    msb_calls, fake_msb_run = _fake_msb_inventory_runner(
+        [baseline | {created_sandbox}, baseline, baseline]
+    )
+
+    def fake_run(
+        argv: list[str] | tuple[str, ...],
+        **kwargs: object,
+    ) -> subprocess.CompletedProcess[str]:
+        arguments = tuple(argv)
+        if arguments[0] == "/fake/tmux":
+            assert arguments[1:5] == (
+                "-f",
+                "/dev/null",
+                "-L",
+                terminal.socket,
+            )
+            return fake_tmux(
+                *arguments[5:],
+                timeout=float(kwargs.get("timeout", 30)),
+            )
+        return fake_msb_run(arguments, **kwargs)
+
+    monkeypatch.setattr(sys.modules[__name__], "_process_identity", fake_identity)
+    monkeypatch.setattr(sys.modules[__name__], "_run", fake_run)
+
+    with pytest.raises((AssertionError, subprocess.TimeoutExpired)):
+        terminal.start("setup-failure", ("true",), size=(24, 80))
+    cleanup = _cleanup_scenario(
+        terminal,
+        transport_log=transport_log,
+        msb=Path("/fake/msb"),
+        sandbox=None,
+        baseline=baseline,
+        sandbox_prefix=sandbox_prefix,
+        environment={},
+        project=tmp_path,
+    )
+
+    assert cleanup is None
+    assert [call[0] for call in calls][-1] == "kill-server"
+    assert not terminal.socket_path.exists()
+    assert 103 not in identities
+    assert [
+        call for call in msb_calls if call[1] == "rm"
+    ] == [
+        (
+            "/fake/msb",
+            "rm",
+            "--force",
+            "--quiet",
+            created_sandbox,
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("observed", "after", "expected_removal", "expected_error"),
+    (
+        (
+            {"existing", "sbx-lbxrealcase-0123456789ab-deadbeef"},
+            {"existing"},
+            "sbx-lbxrealcase-0123456789ab-deadbeef",
+            None,
+        ),
+        (
+            {
+                "existing",
+                "sbx-lbxrealcase-0123456789ab-deadbeef",
+                "sbx-concurrent-0123456789ab-cafebabe",
+            },
+            {"existing", "sbx-concurrent-0123456789ab-cafebabe"},
+            "sbx-lbxrealcase-0123456789ab-deadbeef",
+            "baseline was not restored",
+        ),
+        (
+            {
+                "existing",
+                "sbx-lbxrealcase-0123456789ab-11111111",
+                "sbx-lbxrealcase-0123456789ab-22222222",
+            },
+            None,
+            None,
+            "ambiguous",
+        ),
+    ),
+)
+def test_fake_msb_unassigned_cleanup_is_exact_and_fails_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    observed: set[str],
+    after: set[str] | None,
+    expected_removal: str | None,
+    expected_error: str | None,
+) -> None:
+    """Cover pre-assignment creation, concurrency, and attribution ambiguity."""
+
+    baseline = {"existing"}
+    prefix = "sbx-lbxrealcase-"
+    inventories = [observed] if after is None else [observed, after, after]
+    calls, fake_run = _fake_msb_inventory_runner(inventories)
+    monkeypatch.setattr(sys.modules[__name__], "_run", fake_run)
+    result = _restore_unassigned_sandbox_baseline(
+        Path("/fake/msb"),
+        baseline=baseline,
+        sandbox_prefix=prefix,
+        environment={},
+        project=tmp_path,
+    )
+
+    removals = [call[-1] for call in calls if call[1] == "rm"]
+    assert removals == ([] if expected_removal is None else [expected_removal])
+    if expected_error is None:
+        assert result is None
+    else:
+        assert result is not None and expected_error in result
 
 
 def _run(
@@ -318,6 +519,9 @@ class _HostTmux:
         self.cwd = cwd
         self.environment = environment
         self.socket = f"lbx-real-{os.getpid()}-{time.monotonic_ns()}"
+        socket_root = Path(environment.get("TMUX_TMPDIR", "/tmp"))
+        self.socket_path = socket_root / f"tmux-{os.getuid()}" / self.socket
+        self.cleanup_armed = False
         self.server: tuple[int, tuple[int, int, int]] | None = None
 
     def run(
@@ -345,9 +549,13 @@ class _HostTmux:
         size: tuple[int, int],
     ) -> int:
         rows, columns = size
+        self.cleanup_armed = True
         created = self.run(
             "new-session",
             "-d",
+            "-P",
+            "-F",
+            "#{pid}\t#{pane_pid}\t#{socket_path}",
             "-x",
             str(columns),
             "-y",
@@ -357,26 +565,32 @@ class _HostTmux:
             "exec " + shlex.join(argv),
         )
         _require_success(created, f"start host tmux terminal {name}")
+        try:
+            identity_line, = created.stdout.splitlines()
+            server_raw, pane_raw, socket_raw = identity_line.split("\t")
+            server_pid = int(server_raw)
+            pane_pid = int(pane_raw)
+        except (ValueError, TypeError) as error:
+            raise AssertionError(
+                f"host tmux returned malformed creation identity: "
+                f"{created.stdout!r}"
+            ) from error
+        assert Path(socket_raw) == self.socket_path, (
+            f"host tmux created unexpected socket {socket_raw!r}; "
+            f"expected {self.socket_path}"
+        )
+        server_identity = _process_identity(server_pid)
+        assert server_identity is not None, (
+            f"host tmux server {server_pid} disappeared after creation"
+        )
+        if self.server is None:
+            self.server = (server_pid, server_identity)
+        else:
+            assert self.server[0] == server_pid
         retained = self.run(
             "set-option", "-w", "-t", name, "remain-on-exit", "on"
         )
         _require_success(retained, f"retain host tmux terminal {name}")
-        pane = self.run(
-            "display-message", "-p", "-t", f"{name}:0.0", "#{pane_pid}"
-        )
-        _require_success(pane, f"inspect host tmux terminal {name}")
-        server = self.run("display-message", "-p", "-t", name, "#{pid}")
-        _require_success(server, "inspect isolated host tmux server")
-        pane_pid = int(pane.stdout.strip())
-        server_pid = int(server.stdout.strip())
-        if self.server is None:
-            server_identity = _process_identity(server_pid)
-            assert server_identity is not None, (
-                f"host tmux server {server_pid} disappeared after creation"
-            )
-            self.server = (server_pid, server_identity)
-        else:
-            assert self.server[0] == server_pid
         return pane_pid
 
     def capture(self, name: str) -> str:
@@ -464,17 +678,38 @@ class _HostTmux:
         assert self.wait_status(name) == 0, self.capture(name)
 
     def close(self) -> None:
-        if self.server is None:
+        if not self.cleanup_armed:
             return
-        server_pid, server_identity = self.server
-        killed = self.run("kill-server")
-        _require_success(killed, "stop isolated host tmux server")
-        _wait_process_gone(
-            server_pid,
-            server_identity,
-            operation="isolated host tmux cleanup",
+        killed: subprocess.CompletedProcess[str] | None = None
+        kill_error: BaseException | None = None
+        try:
+            killed = self.run("kill-server")
+        except BaseException as error:
+            kill_error = error
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            server_gone = (
+                self.server is None
+                or _process_identity(self.server[0]) != self.server[1]
+            )
+            socket_gone = not self.socket_path.exists()
+            if server_gone and socket_gone:
+                self.cleanup_armed = False
+                self.server = None
+                if kill_error is not None:
+                    raise AssertionError(
+                        "isolated host tmux cleanup command raised despite "
+                        f"verified removal: {kill_error!r}"
+                    ) from kill_error
+                return
+            time.sleep(0.05)
+        raise AssertionError(
+            "isolated host tmux cleanup did not remove its exact server/socket: "
+            f"kill_exit={None if killed is None else killed.returncode}, "
+            f"stderr={None if killed is None else killed.stderr!r}, "
+            f"error={kill_error!r}, "
+            f"server={self.server!r}, socket={self.socket_path}"
         )
-        self.server = None
 
 
 def _logged_transport_pids(path: Path) -> set[int]:
@@ -495,6 +730,19 @@ def _wait_for_transport_pid(path: Path, previous: set[int]) -> int:
         assert len(current) <= 1, f"ambiguous attachment transports: {current}"
         time.sleep(0.05)
     raise AssertionError(f"attachment transport was not recorded in {path}")
+
+
+def _wait_logged_transports_gone(path: Path) -> None:
+    """Boundedly verify only transports recorded by this isolated test home."""
+
+    for pid in _logged_transport_pids(path):
+        identity = _process_identity(pid)
+        if identity is not None:
+            _wait_process_gone(
+                pid,
+                identity,
+                operation="isolated host attachment cleanup",
+            )
 
 
 def _launch_and_disconnect(
@@ -558,6 +806,9 @@ def _preflight(
 ) -> set[str]:
     """Read-only checks only; this must run before any sandbox creation."""
 
+    assert msb.is_absolute(), msb
+    msb_home = environment.get("MSB_HOME")
+    assert msb_home is not None and Path(msb_home).is_absolute(), msb_home
     doctor = _run(
         (str(msb), "doctor"),
         cwd=project,
@@ -636,6 +887,108 @@ def _cleanup_exact_sandbox(
     return None
 
 
+def _restore_unassigned_sandbox_baseline(
+    msb: Path,
+    *,
+    baseline: set[str],
+    sandbox_prefix: str,
+    environment: dict[str, str],
+    project: Path,
+) -> str | None:
+    """Recover one exact test sandbox created before harness assignment."""
+
+    try:
+        observed = _sandbox_names(
+            msb,
+            environment=environment,
+            project=project,
+        )
+    except (AssertionError, OSError, ValueError, subprocess.SubprocessError) as error:
+        return f"could not inventory unassigned sandbox cleanup: {error!r}"
+    added = observed - baseline
+    sandbox_pattern = re.compile(
+        re.escape(sandbox_prefix) + r"[0-9a-f]{12}-[0-9a-f]{8}"
+    )
+    candidates = {
+        name for name in added if sandbox_pattern.fullmatch(name) is not None
+    }
+    if len(candidates) > 1:
+        return (
+            "ambiguous unassigned test sandboxes; refusing cleanup: "
+            f"{sorted(candidates)!r}"
+        )
+    if len(candidates) == 1:
+        candidate = next(iter(candidates))
+        cleanup_problem = _cleanup_exact_sandbox(
+            msb,
+            candidate,
+            environment=environment,
+            project=project,
+        )
+        if cleanup_problem is not None:
+            return cleanup_problem
+    try:
+        restored = _sandbox_names(
+            msb,
+            environment=environment,
+            project=project,
+        )
+    except (AssertionError, OSError, ValueError, subprocess.SubprocessError) as error:
+        return f"could not verify unassigned sandbox cleanup: {error!r}"
+    if restored != baseline:
+        return (
+            "sandbox inventory baseline was not restored; unrelated or "
+            f"ambiguous changes remain: baseline={sorted(baseline)!r}, "
+            f"observed={sorted(restored)!r}"
+        )
+    return None
+
+
+def _cleanup_scenario(
+    terminal: _HostTmux,
+    *,
+    transport_log: Path,
+    msb: Path,
+    sandbox: str | None,
+    baseline: set[str],
+    sandbox_prefix: str,
+    environment: dict[str, str],
+    project: Path,
+) -> str | None:
+    cleanup_problems: list[str] = []
+    try:
+        terminal.close()
+    except BaseException as error:
+        cleanup_problems.append(f"host tmux cleanup failed: {error!r}")
+    try:
+        _wait_logged_transports_gone(transport_log)
+    except BaseException as error:
+        cleanup_problems.append(
+            f"host attachment transport cleanup failed: {error!r}"
+        )
+    try:
+        if sandbox is None:
+            sandbox_cleanup_problem = _restore_unassigned_sandbox_baseline(
+                msb,
+                baseline=baseline,
+                sandbox_prefix=sandbox_prefix,
+                environment=environment,
+                project=project,
+            )
+        else:
+            sandbox_cleanup_problem = _cleanup_exact_sandbox(
+                msb,
+                sandbox,
+                environment=environment,
+                project=project,
+            )
+        if sandbox_cleanup_problem is not None:
+            cleanup_problems.append(sandbox_cleanup_problem)
+    except BaseException as error:
+        cleanup_problems.append(f"sandbox cleanup failed: {error!r}")
+    return "; ".join(cleanup_problems) or None
+
+
 def _worker_source() -> str:
     return r"""#!/bin/sh
 set -eu
@@ -702,7 +1055,10 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
     tmp_path: Path,
 ) -> None:
     msb, msb_home, image, tmux = _runtime_inputs()
-    project = tmp_path / "real-detachable-project"
+    test_identity = f"lbxreal{os.getpid():x}{time.monotonic_ns():x}"
+    assert len(test_identity) <= 32
+    project = tmp_path / test_identity
+    sandbox_prefix = f"sbx-{test_identity}-"
     home = tmp_path / "isolated-host-home"
     project.mkdir()
     (home / ".local" / "bin").mkdir(parents=True)
@@ -722,7 +1078,7 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
     worker = project / "session-worker.sh"
     worker.write_text(_worker_source())
     worker.chmod(0o700)
-    token = f"real-sessions-{os.getpid()}-{time.monotonic_ns()}"
+    token = test_identity
 
     environment = os.environ.copy()
     source_root = Path(__file__).resolve().parents[1] / "src"
@@ -802,8 +1158,16 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
             token=token,
             expected=1,
         )
-        sandbox = str(first_records[0]["sandbox"])
-        assert sandbox not in baseline
+        observed_sandbox = str(first_records[0]["sandbox"])
+        assert observed_sandbox not in baseline
+        sandbox_pattern = re.compile(
+            re.escape(sandbox_prefix) + r"[0-9a-f]{12}-[0-9a-f]{8}"
+        )
+        assert sandbox_pattern.fullmatch(observed_sandbox) is not None, (
+            f"created sandbox {observed_sandbox!r} does not match isolated "
+            f"test prefix {sandbox_prefix!r}"
+        )
+        sandbox = observed_sandbox
         first_id = str(first_records[0]["session"])
 
         nested_command = _checkout_command(
@@ -949,20 +1313,16 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
         primary = error
         primary_traceback = error.__traceback__
     finally:
-        cleanup_problems: list[str] = []
-        try:
-            terminal.close()
-        except BaseException as error:
-            cleanup_problems.append(f"host tmux cleanup failed: {error!r}")
-        sandbox_cleanup_problem = _cleanup_exact_sandbox(
-            msb,
-            sandbox,
+        cleanup_problem = _cleanup_scenario(
+            terminal,
+            transport_log=transport_log,
+            msb=msb,
+            sandbox=sandbox,
+            baseline=baseline,
+            sandbox_prefix=sandbox_prefix,
             environment=environment,
             project=project,
         )
-        if sandbox_cleanup_problem is not None:
-            cleanup_problems.append(sandbox_cleanup_problem)
-        cleanup_problem = "; ".join(cleanup_problems) or None
 
     if primary is not None:
         if cleanup_problem is not None:
