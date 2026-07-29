@@ -324,6 +324,17 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
+### Group 1 execution review — SHIP
+
+- **Verdict:** SHIP
+- **Reviewed commit:** `edddd2aa34f25f6b9bef95d617dd8cef1d6f0813`
+- **Reviewed at:** `2026-07-29T06:43:29Z`
+- **Reviewer:** `/root/review_pnds_group_1`
+- **Evidence:** All prior selector, mixed-state, sanitization, and diagnostic
+  gaps are resolved. Group contract tests passed 258 tests; backend tests
+  passed 292; focused CLI selector/session tests passed 157 with 161
+  deselected; AST/counterexample, compileall, and diff checks passed.
+
 ### Group 1 execution re-review — fix loop 2
 
 - **Verdict:** FIX-FIRST
