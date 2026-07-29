@@ -324,6 +324,26 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
+### Group 2 execution re-review — fix loop 2
+
+- **Verdict:** FIX-FIRST
+- **Reviewed commit:** `c37fdb7dad3150d9a854c9d081ba8e961083bd0a`
+- **Reviewer:** `/root/review_pnds_group_2`
+- **Findings:** Timed stale takeover remained unsafe: a paused old claimant
+  could resume inside replacement ownership, killing its shell PID did not
+  reliably kill the dtach child, and a tampered or reused guest PID could
+  target an unrelated process. The ten-second lease could also expire before
+  the equally bounded control call returned. The reviewer required removal of
+  PID-based forced recovery and timed takeover in favor of an atomic
+  claim-and-attach handshake or explicit uncertainty.
+- **Resolved findings:** Start and attach now wait for a live dtach socket;
+  correctly attributed immediate disconnect preserves the master; corrupt
+  namespaces fail distinctly while an absent namespace and dtach capability
+  errors retain their separate meanings.
+- **Validation evidence:** Focused counterexamples passed 31 tests; required
+  local-session/host-paste and session/backend/compatibility suites passed 112
+  and 562 tests; compileall and `git diff --check` passed.
+
 ### Group 2 execution review — fix loop 1
 
 - **Verdict:** FIX-FIRST
