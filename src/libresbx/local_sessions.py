@@ -131,7 +131,25 @@ rm -f "$socket"
 exit "$code"
 """.strip()
 
-_START_ATTACHMENT = r"""
+_ATTACHMENT_CLAIM_FUNCTIONS = r"""
+acquire_claim() {
+    mkdir "$claim" 2>/dev/null || return 73
+    chmod 700 "$claim" || return 72
+    set -C
+    printf '%s\n' "$owner" >"$claim/owner" || return 72
+    set +C
+    chmod 600 "$claim/owner" || return 72
+}
+release_claim() {
+    test -d "$claim" && test ! -L "$claim" || return
+    test -f "$claim/owner" && test ! -L "$claim/owner" || return
+    test "$(cat "$claim/owner" 2>/dev/null)" = "$owner" || return
+    rm -f "$claim/owner"
+    rmdir "$claim" 2>/dev/null || :
+}
+""".strip()
+
+_START_ATTACHMENT = rf"""
 state=$1
 session=$2
 owner=$3
@@ -141,28 +159,17 @@ metadata="$state/$session.json"
 claim="$state/$session.claim"
 socket="$state/$session.socket"
 status="$state/$session.exit"
-release_claim() {
-    test -d "$claim" && test ! -L "$claim" || return
-    test -f "$claim/owner" && test ! -L "$claim/owner" || return
-    test "$(cat "$claim/owner" 2>/dev/null)" = "$owner" || return
-    rm -f "$claim/owner"
-    rmdir "$claim" 2>/dev/null || :
-}
+{_ATTACHMENT_CLAIM_FUNCTIONS}
 trap release_claim EXIT
 trap 'exit 74' HUP INT TERM
 test -f "$metadata" || exit 70
 test ! -e "$socket" && test ! -f "$status" || exit 72
-mkdir "$claim" 2>/dev/null || exit 73
-chmod 700 "$claim" || exit 72
-set -C
-printf '%s\n' "$owner" >"$claim/owner" || exit 72
-set +C
-chmod 600 "$claim/owner" || exit 72
+acquire_claim || exit $?
 dtach -c "$socket" -E -z -r winch \
     /bin/sh -c "$workload_wrapper" libresbx-workload "$state" "$session" "$@"
 """.strip()
 
-_ATTACH_EXISTING = r"""
+_ATTACH_EXISTING = rf"""
 state=$1
 session=$2
 owner=$3
@@ -170,25 +177,14 @@ metadata="$state/$session.json"
 claim="$state/$session.claim"
 socket="$state/$session.socket"
 status="$state/$session.exit"
-release_claim() {
-    test -d "$claim" && test ! -L "$claim" || return
-    test -f "$claim/owner" && test ! -L "$claim/owner" || return
-    test "$(cat "$claim/owner" 2>/dev/null)" = "$owner" || return
-    rm -f "$claim/owner"
-    rmdir "$claim" 2>/dev/null || :
-}
+{_ATTACHMENT_CLAIM_FUNCTIONS}
 trap release_claim EXIT
 trap 'exit 74' HUP INT TERM
 test -f "$metadata" || exit 70
 test ! -f "$status" || exit 71
 test -S "$socket" || exit 72
 test ! -x "$socket" || exit 73
-mkdir "$claim" 2>/dev/null || exit 73
-chmod 700 "$claim" || exit 72
-set -C
-printf '%s\n' "$owner" >"$claim/owner" || exit 72
-set +C
-chmod 600 "$claim/owner" || exit 72
+acquire_claim || exit $?
 dtach -a "$socket" -E -z -r winch
 """.strip()
 
@@ -505,6 +501,15 @@ class RawPtyProcess:
             _terminal_size_payload(terminal),
         )
 
+    def signal_client(self, received: int) -> None:
+        """Signal only the host-side transport process, never the dtach master."""
+
+        if self._process.poll() is None:
+            try:
+                os.killpg(self._process.pid, received)
+            except ProcessLookupError:
+                pass
+
     def detach(self) -> None:
         """Hang up only the host-side attachment, never the dtach master."""
 
@@ -512,11 +517,7 @@ class RawPtyProcess:
             return
         os.close(self._master_fd)
         self._closed = True
-        if self._process.poll() is None:
-            try:
-                os.killpg(self._process.pid, signal.SIGHUP)
-            except ProcessLookupError:
-                pass
+        self.signal_client(signal.SIGHUP)
         try:
             self._process.wait(timeout=SESSION_ATTACH_WAIT_TIMEOUT)
         except subprocess.TimeoutExpired:
@@ -627,26 +628,84 @@ def relay_local_terminal(
     host_output = sys.stdout.fileno() if output_fd is None else output_fd
     terminal_environment = os.environ if environment is None else environment
     original_mode = termios.tcgetattr(host_input)
-    original_winch = signal.getsignal(signal.SIGWINCH)
+    previous_handlers: dict[int, signal.Handlers] = {}
     resize_pending = False
+    suspend_pending = False
+    continue_pending = False
+    termination_pending: int | None = None
     parser = DetachInput()
     selector: selectors.BaseSelector | None = None
+
+    def request_termination(received: int, _frame: object) -> None:
+        nonlocal termination_pending
+        termination_pending = received
 
     def request_resize(_received: int, _frame: object) -> None:
         nonlocal resize_pending
         resize_pending = True
 
-    try:
+    def request_suspend(_received: int, _frame: object) -> None:
+        nonlocal suspend_pending
+        suspend_pending = True
+
+    def request_continue(_received: int, _frame: object) -> None:
+        nonlocal continue_pending
+        continue_pending = True
+
+    def resume_client() -> None:
+        nonlocal continue_pending, resize_pending
         tty.setraw(host_input, termios.TCSANOW)
+        connection.resize(_current_terminal(host_input, terminal_environment))
+        resize_pending = False
+        continue_pending = False
+        connection._endpoint.signal_client(signal.SIGCONT)
+
+    def coordinate_suspend() -> None:
+        nonlocal suspend_pending
+        suspend_pending = False
+        termios.tcsetattr(host_input, termios.TCSANOW, original_mode)
+        connection._endpoint.signal_client(signal.SIGSTOP)
+        signal.signal(signal.SIGTSTP, signal.SIG_DFL)
+        if continue_pending:
+            signal.signal(signal.SIGTSTP, request_suspend)
+            resume_client()
+            return
+        try:
+            os.kill(os.getpid(), signal.SIGTSTP)
+        finally:
+            signal.signal(signal.SIGTSTP, request_suspend)
+        resume_client()
+
+    try:
+        for received in (
+            signal.SIGHUP,
+            signal.SIGINT,
+            signal.SIGQUIT,
+            signal.SIGTERM,
+        ):
+            previous_handlers[received] = signal.getsignal(received)
+            signal.signal(received, request_termination)
+        previous_handlers[signal.SIGWINCH] = signal.getsignal(signal.SIGWINCH)
         signal.signal(signal.SIGWINCH, request_resize)
+        previous_handlers[signal.SIGTSTP] = signal.getsignal(signal.SIGTSTP)
+        signal.signal(signal.SIGTSTP, request_suspend)
+        previous_handlers[signal.SIGCONT] = signal.getsignal(signal.SIGCONT)
+        signal.signal(signal.SIGCONT, request_continue)
+        tty.setraw(host_input, termios.TCSANOW)
         connection.resize(_current_terminal(host_input, terminal_environment))
         selector = selectors.DefaultSelector()
         selector.register(host_input, selectors.EVENT_READ, "host")
         selector.register(connection._endpoint.fileno(), selectors.EVENT_READ, "guest")
         while True:
+            if termination_pending is not None:
+                return connection.disconnect()
             expired = parser.flush_expired()
             if expired:
                 connection.write(expired)
+            if suspend_pending:
+                coordinate_suspend()
+            elif continue_pending:
+                resume_client()
             if resize_pending:
                 resize_pending = False
                 connection.resize(
@@ -700,9 +759,14 @@ def relay_local_terminal(
                 selector.close()
         finally:
             try:
-                termios.tcsetattr(host_input, termios.TCSANOW, original_mode)
+                try:
+                    termios.tcsetattr(host_input, termios.TCSANOW, original_mode)
+                except termios.error as error:
+                    if error.args[0] not in {errno.EIO, errno.ENOTTY}:
+                        raise
             finally:
-                signal.signal(signal.SIGWINCH, original_winch)
+                for received, handler in previous_handlers.items():
+                    signal.signal(received, handler)
 
 
 class LocalSessionConnection:
@@ -1003,18 +1067,12 @@ class LocalDtachSessionProvider:
                 sandbox, guest_command, terminal
             )
         except (OSError, ValueError, subprocess.SubprocessError) as error:
-            self._capture(
+            self._close_failed_attachment_attempt(
                 sandbox,
-                (
-                    "/bin/sh",
-                    "-c",
-                    _CLEAN_FAILED_START,
-                    "libresbx-session-clean",
-                    GUEST_SESSION_DIRECTORY,
-                    session_id.value,
-                    claim_owner,
-                ),
-                operation="clean failed detachable session",
+                session_id,
+                claim_owner,
+                None,
+                failed_start=True,
             )
             raise LocalSessionError(
                 "Could not start detachable terminal attachment."
@@ -1027,38 +1085,24 @@ class LocalDtachSessionProvider:
                 operation="start detachable terminal",
             )
         except LocalSessionError:
-            endpoint.detach()
-            self._capture(
+            self._close_failed_attachment_attempt(
                 sandbox,
-                (
-                    "/bin/sh",
-                    "-c",
-                    _CLEAN_FAILED_START,
-                    "libresbx-session-clean",
-                    GUEST_SESSION_DIRECTORY,
-                    session_id.value,
-                    claim_owner,
-                ),
-                operation="clean failed detachable session",
+                session_id,
+                claim_owner,
+                endpoint,
+                failed_start=True,
             )
             raise
         if (
             readiness_conflict is not None
             and readiness_conflict is not SessionAttachConflict.EXITED
         ):
-            endpoint.detach()
-            self._capture(
+            self._close_failed_attachment_attempt(
                 sandbox,
-                (
-                    "/bin/sh",
-                    "-c",
-                    _CLEAN_FAILED_START,
-                    "libresbx-session-clean",
-                    GUEST_SESSION_DIRECTORY,
-                    session_id.value,
-                    claim_owner,
-                ),
-                operation="clean failed detachable session",
+                session_id,
+                claim_owner,
+                endpoint,
+                failed_start=True,
             )
             raise LocalSessionError(
                 "Could not start detachable terminal; guest dtach attachment "
@@ -1278,6 +1322,42 @@ class LocalDtachSessionProvider:
             73: SessionAttachConflict.ATTACHED,
         }[completed.returncode]
 
+    def _close_failed_attachment_attempt(
+        self,
+        sandbox: str,
+        session_id: SessionId,
+        owner: str,
+        endpoint: RawPtyProcess | None,
+        *,
+        failed_start: bool,
+    ) -> None:
+        if endpoint is not None:
+            endpoint.detach()
+        script = _CLEAN_FAILED_START if failed_start else _RELEASE_ATTACHMENT
+        label = (
+            "libresbx-session-clean"
+            if failed_start
+            else "libresbx-session-release"
+        )
+        operation = (
+            "clean failed detachable session"
+            if failed_start
+            else "release detachable session attachment"
+        )
+        self._capture(
+            sandbox,
+            (
+                "/bin/sh",
+                "-c",
+                script,
+                label,
+                GUEST_SESSION_DIRECTORY,
+                session_id.value,
+                owner,
+            ),
+            operation=operation,
+        )
+
     def attach_terminal(
         self,
         sandbox: str,
@@ -1307,18 +1387,12 @@ class LocalDtachSessionProvider:
                 sandbox, guest_command, terminal
             )
         except (OSError, ValueError, subprocess.SubprocessError) as error:
-            self._capture(
+            self._close_failed_attachment_attempt(
                 sandbox,
-                (
-                    "/bin/sh",
-                    "-c",
-                    _RELEASE_ATTACHMENT,
-                    "libresbx-session-release",
-                    GUEST_SESSION_DIRECTORY,
-                    session_id.value,
-                    claim_owner,
-                ),
-                operation="release detachable session attachment",
+                session_id,
+                claim_owner,
+                None,
+                failed_start=False,
             )
             raise LocalSessionError(
                 "Could not open detachable terminal attachment."
@@ -1331,35 +1405,21 @@ class LocalDtachSessionProvider:
                 operation="attach detachable terminal",
             )
         except LocalSessionError:
-            endpoint.detach()
-            self._capture(
+            self._close_failed_attachment_attempt(
                 sandbox,
-                (
-                    "/bin/sh",
-                    "-c",
-                    _RELEASE_ATTACHMENT,
-                    "libresbx-session-release",
-                    GUEST_SESSION_DIRECTORY,
-                    session_id.value,
-                    claim_owner,
-                ),
-                operation="release detachable session attachment",
+                session_id,
+                claim_owner,
+                endpoint,
+                failed_start=False,
             )
             raise
         if readiness_conflict is not None:
-            endpoint.detach()
-            self._capture(
+            self._close_failed_attachment_attempt(
                 sandbox,
-                (
-                    "/bin/sh",
-                    "-c",
-                    _RELEASE_ATTACHMENT,
-                    "libresbx-session-release",
-                    GUEST_SESSION_DIRECTORY,
-                    session_id.value,
-                    claim_owner,
-                ),
-                operation="release detachable session attachment",
+                session_id,
+                claim_owner,
+                endpoint,
+                failed_start=False,
             )
             return SessionAttachResult.rejected(readiness_conflict)
         return SessionAttachResult.claimed(

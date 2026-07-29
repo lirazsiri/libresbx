@@ -385,8 +385,12 @@ class TerminalSpec:
             or not isinstance(self.columns, int)
             or isinstance(self.columns, bool)
             or self.columns <= 0
+            or self.rows > 65535
+            or self.columns > 65535
         ):
-            raise SessionContractError("terminal rows and columns must be positive")
+            raise SessionContractError(
+                "terminal rows and columns must be between 1 and 65535"
+            )
         object.__setattr__(
             self, "term", normalize_session_field(self.term, field="terminal type")
         )

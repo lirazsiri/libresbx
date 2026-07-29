@@ -758,5 +758,10 @@ def test_metadata_and_terminal_values_reject_invalid_boundary_inputs():
     }
     with pytest.raises(SessionContractError):
         TerminalSpec(0, 80, "xterm")
+    with pytest.raises(SessionContractError, match="between 1 and 65535"):
+        TerminalSpec(65536, 80, "xterm")
+    with pytest.raises(SessionContractError, match="between 1 and 65535"):
+        TerminalSpec(24, 65536, "xterm")
+    assert TerminalSpec(65535, 65535, "xterm").rows == 65535
     with pytest.raises(SessionContractError):
         SessionMetadata({"": "value"})

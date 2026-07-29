@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
+import termios
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -68,6 +70,7 @@ class _FakeEndpoint:
         self.entered_dtach = entered_dtach
         self.writes: list[bytes] = []
         self.resizes: list[TerminalSpec] = []
+        self.signals: list[int] = []
         self.closed = False
 
     def fileno(self) -> int:
@@ -87,6 +90,9 @@ class _FakeEndpoint:
 
     def resize(self, terminal):
         self.resizes.append(terminal)
+
+    def signal_client(self, received):
+        self.signals.append(received)
 
     def detach(self):
         self.closed = True
@@ -510,6 +516,81 @@ def test_terminal_wrapper_owns_claim_and_dtach_in_one_shell_lifetime():
         assert "pid" not in script.lower()
 
 
+def test_real_attach_script_admits_only_one_paused_claimant(tmp_path):
+    session_id = "s-" + "5" * 32
+    owner_one = "c-" + "1" * 32
+    owner_two = "c-" + "2" * 32
+    (tmp_path / f"{session_id}.json").write_text("{}")
+    socket_path = tmp_path / f"{session_id}.socket"
+    session_socket = socket.socket(socket.AF_UNIX)
+    session_socket.bind(str(socket_path))
+    socket_path.chmod(0o600)
+    executable_directory = tmp_path / "bin"
+    executable_directory.mkdir()
+    entered = tmp_path / "dtach-entered"
+    ready = tmp_path / "dtach-ready"
+    release = tmp_path / "dtach-release"
+    dtach = executable_directory / "dtach"
+    dtach.write_text(
+        "#!/bin/sh\n"
+        "printf 'entered\\n' >>\"$DTACH_ENTERED\"\n"
+        ": >\"$DTACH_READY\"\n"
+        "while test ! -e \"$DTACH_RELEASE\"; do sleep 0.01; done\n"
+    )
+    dtach.chmod(0o755)
+    environment = {
+        **os.environ,
+        "PATH": f"{executable_directory}:{os.environ.get('PATH', '')}",
+        "DTACH_ENTERED": str(entered),
+        "DTACH_READY": str(ready),
+        "DTACH_RELEASE": str(release),
+    }
+    argv = (
+        "/bin/sh",
+        "-c",
+        local_sessions._ATTACH_EXISTING,
+        "libresbx-session-attach",
+        str(tmp_path),
+        session_id,
+    )
+    first = subprocess.Popen(
+        (*argv, owner_one),
+        env=environment,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        deadline = time.monotonic() + 3
+        while not ready.exists():
+            assert first.poll() is None
+            if time.monotonic() >= deadline:
+                pytest.fail("first attachment did not reach stub dtach")
+            time.sleep(0.01)
+        claim_owner = tmp_path / f"{session_id}.claim" / "owner"
+        assert claim_owner.read_text().strip() == owner_one
+
+        second = subprocess.run(
+            (*argv, owner_two),
+            env=environment,
+            check=False,
+            capture_output=True,
+            timeout=3,
+        )
+
+        assert second.returncode == 73
+        assert claim_owner.read_text().strip() == owner_one
+        assert entered.read_text().splitlines() == ["entered"]
+        release.write_text("continue")
+        assert first.wait(timeout=3) == 0
+        assert not claim_owner.parent.exists()
+    finally:
+        session_socket.close()
+        release.touch()
+        if first.poll() is None:
+            first.kill()
+            first.wait()
+
+
 def test_start_probes_dtach_before_workload_and_gives_template_guidance():
     transport = _FakeTransport(dtach=False)
     provider = _provider(transport, "0" * 32)
@@ -921,6 +1002,191 @@ def test_lone_ctrl_p_flushes_byte_exactly_after_the_short_prefix_timeout():
     now[0] += local_sessions.DETACH_PREFIX_TIMEOUT
     assert parser.flush_expired() == b"\x10"
     assert parser.feed(b"\x11") == local_sessions.DetachInputResult(b"\x11", False)
+
+
+def _spawn_relay_worker(tmp_path, host_slave):
+    local_sessions.fcntl.ioctl(
+        host_slave,
+        termios.TIOCSWINSZ,
+        local_sessions._terminal_size_payload(TERMINAL),
+    )
+    ready = tmp_path / "relay-ready"
+    attachment_pid = tmp_path / "attachment.pid"
+    master_pid = tmp_path / "master.pid"
+    attachment = (
+        "import os, pathlib, signal; "
+        f"pathlib.Path({str(attachment_pid)!r}).write_text(str(os.getpid())); "
+        "signal.pause()"
+    )
+    worker = (
+        "import json, os, pathlib, signal, subprocess, sys, termios\n"
+        "from libresbx.local_sessions import RawPtyProcess, relay_local_terminal\n"
+        "from libresbx.sessions import TerminalConnectionOutcome, TerminalSpec\n"
+        "fd=int(sys.argv[1])\n"
+        "original=termios.tcgetattr(fd)\n"
+        "watched=(signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM, "
+        "signal.SIGWINCH, signal.SIGTSTP, signal.SIGCONT)\n"
+        "handlers={item: signal.getsignal(item) for item in watched}\n"
+        "master=subprocess.Popen((sys.executable, '-c', "
+        "'import signal; signal.pause()'), stdin=subprocess.DEVNULL, "
+        "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, "
+        "start_new_session=True)\n"
+        f"pathlib.Path({str(master_pid)!r}).write_text(str(master.pid))\n"
+        f"child={attachment!r}\n"
+        "endpoint=RawPtyProcess.start((sys.executable, '-c', child), "
+        "environment=dict(os.environ), terminal=TerminalSpec(24, 80, 'xterm'))\n"
+        "class Connection:\n"
+        " def __init__(self): self._endpoint=endpoint; self.reason='running'\n"
+        " def resize(self, terminal): self._endpoint.resize(terminal)\n"
+        " def write(self, data): self._endpoint.write(data)\n"
+        " def read(self, maximum): return self._endpoint.read(maximum)\n"
+        " def disconnect(self):\n"
+        "  self.reason='disconnect'; self._endpoint.detach(); "
+        "return TerminalConnectionOutcome.detached()\n"
+        " def _finished_outcome(self):\n"
+        "  self.reason='finished'; self._endpoint.wait(); "
+        "self._endpoint.close_after_exit(); "
+        "return TerminalConnectionOutcome.detached()\n"
+        " def _lost_outcome(self):\n"
+        "  self.reason='lost'; self._endpoint.detach(); "
+        "return TerminalConnectionOutcome.detached()\n"
+        f"pathlib.Path({str(ready)!r}).write_text('ready')\n"
+        "output=os.dup(2)\n"
+        "connection=Connection()\n"
+        "try:\n"
+        " outcome=relay_local_terminal(connection, input_fd=fd, output_fd=output)\n"
+        " result={'state': outcome.state.value, "
+        "'reason': connection.reason, "
+        "'termios': termios.tcgetattr(fd) == original, "
+        "'handlers': all(signal.getsignal(item) is handlers[item] "
+        "for item in watched), 'master_alive': master.poll() is None}\n"
+        " print(json.dumps(result), flush=True)\n"
+        "finally:\n"
+        " os.close(output)\n"
+        " if master.poll() is None: master.terminate()\n"
+        " master.wait()\n"
+    )
+    process = subprocess.Popen(
+        (sys.executable, "-c", worker, str(host_slave)),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        pass_fds=(host_slave,),
+        preexec_fn=os.setpgrp,
+        env={**os.environ, "PYTHONPATH": "src"},
+    )
+    return process, ready, attachment_pid, master_pid
+
+
+def _wait_for_relay_raw(process, ready, host_slave, original_mode):
+    deadline = time.monotonic() + 3
+    while not ready.exists() or termios.tcgetattr(host_slave) == original_mode:
+        if process.poll() is not None:
+            stdout, stderr = process.communicate()
+            pytest.fail(
+                f"local terminal relay exited early: {stdout=!r} {stderr=!r}"
+            )
+        if time.monotonic() >= deadline:
+            pytest.fail("local terminal relay did not enter raw mode")
+        time.sleep(0.01)
+
+
+@pytest.mark.parametrize(
+    "received",
+    [signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT],
+)
+def test_relay_terminating_signal_detaches_only_client_and_restores_state(
+    tmp_path,
+    received,
+):
+    host_master, host_slave = os.openpty()
+    original_mode = termios.tcgetattr(host_slave)
+    process, ready, _attachment_pid, _master_pid = (
+        _spawn_relay_worker(tmp_path, host_slave)
+    )
+    try:
+        _wait_for_relay_raw(process, ready, host_slave, original_mode)
+        os.kill(process.pid, received)
+        stdout, stderr = process.communicate(timeout=5)
+
+        assert process.returncode == 0
+        assert json.loads(stdout) == {
+            "state": "detached",
+            "reason": "disconnect",
+            "termios": True,
+            "handlers": True,
+            "master_alive": True,
+        }
+        assert stderr == ""
+        assert termios.tcgetattr(host_slave) == original_mode
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        os.close(host_master)
+        os.close(host_slave)
+
+
+def test_relay_coordinates_suspend_resume_without_stopping_master(tmp_path):
+    host_master, host_slave = os.openpty()
+    original_mode = termios.tcgetattr(host_slave)
+    process, ready, attachment_pid_path, master_pid_path = (
+        _spawn_relay_worker(tmp_path, host_slave)
+    )
+    try:
+        _wait_for_relay_raw(process, ready, host_slave, original_mode)
+        deadline = time.monotonic() + 3
+        while not attachment_pid_path.exists() or not master_pid_path.exists():
+            assert process.poll() is None
+            if time.monotonic() >= deadline:
+                pytest.fail("relay subprocesses did not become ready")
+            time.sleep(0.01)
+        attachment_pid = int(attachment_pid_path.read_text())
+        master_pid = int(master_pid_path.read_text())
+        os.kill(process.pid, signal.SIGTSTP)
+        stopped_status = 0
+        deadline = time.monotonic() + 3
+        while not os.WIFSTOPPED(stopped_status):
+            waited, stopped_status = os.waitpid(
+                process.pid, os.WNOHANG | os.WUNTRACED
+            )
+            if waited == 0:
+                if time.monotonic() >= deadline:
+                    pytest.fail("local terminal relay did not suspend")
+                time.sleep(0.01)
+
+        assert os.WSTOPSIG(stopped_status) == signal.SIGTSTP
+        assert termios.tcgetattr(host_slave) == original_mode
+        assert "\nState:\tT" in Path(f"/proc/{attachment_pid}/status").read_text()
+        assert "\nState:\tT" not in Path(f"/proc/{master_pid}/status").read_text()
+
+        os.kill(process.pid, signal.SIGCONT)
+        deadline = time.monotonic() + 3
+        while "\nState:\tT" in Path(f"/proc/{attachment_pid}/status").read_text():
+            assert process.poll() is None
+            if time.monotonic() >= deadline:
+                pytest.fail("attachment client did not resume")
+            time.sleep(0.01)
+        os.kill(process.pid, signal.SIGTERM)
+        stdout, stderr = process.communicate(timeout=5)
+
+        assert process.returncode == 0
+        assert json.loads(stdout) == {
+            "state": "detached",
+            "reason": "disconnect",
+            "termios": True,
+            "handlers": True,
+            "master_alive": True,
+        }
+        assert stderr == ""
+        assert termios.tcgetattr(host_slave) == original_mode
+    finally:
+        if process.poll() is None:
+            os.kill(process.pid, signal.SIGCONT)
+            process.kill()
+            process.wait()
+        os.close(host_master)
+        os.close(host_slave)
 
 
 def _read_pty_line(endpoint: RawPtyProcess, timeout: float = 3.0) -> bytes:
