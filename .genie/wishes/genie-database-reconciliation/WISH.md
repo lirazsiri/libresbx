@@ -2,14 +2,14 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | IN_PROGRESS |
+| **Status** | SHIPPED |
 | **Slug** | `genie-database-reconciliation` |
 | **Date** | 2026-07-28 |
 | **Author** | Codex + user |
 | **Appetite** | large |
 | **Implementation repository** | `https://github.com/automagik-dev/genie.git` |
 | **Base** | `614e472c43977c3c122f1ea0410b3338f2a8f063` (`main`, package `5.260727.12`) |
-| **Branch** | `feature/genie-database-reconciliation` in a dedicated external `git gtr` worktree |
+| **Branch** | integrated into local `main` at `a05837bc58dc8cfab3ede8ac928032485544aba3`; topic archived as `refs/archived/feature/genie-database-reconciliation` |
 | **Repos touched** | `automagik/genie` (implementation); `libresbx` (planning record only) |
 | **Design** | [DESIGN.md](../../brainstorms/genie-database-reconciliation/DESIGN.md) |
 
@@ -556,6 +556,24 @@ bun run check
   found no candidate-regression signal in those failures.
 - **Scope:** no schema, package-version, lockfile, docs submodule, LibreSBX
   integration, or external-system change entered the implementation.
+
+### Final execution gate and integration — 2026-07-29
+
+- **Final gate:** SHIP with no CRITICAL, HIGH, MEDIUM, or LOW findings for the
+  cumulative base-to-candidate diff.
+- **Final implementation commit:** `a05837bc58dc8cfab3ede8ac928032485544aba3`
+- **Repository integration:** local Genie `main` fast-forwarded from pinned base
+  `614e472c43977c3c122f1ea0410b3338f2a8f063` to the final reviewed commit.
+  The clean feature worktree was detached and removed, and its branch was
+  atomically archived at
+  `refs/archived/feature/genie-database-reconciliation`.
+- **Final validation:** the final gate independently reproduced 180 focused
+  passes, Biome, and diff-check. Orchestrator validation passed the 15 CLI
+  tests and every `check:fast` stage. Full tests passed 2,946 with 11 skips and
+  the same 9 documented host-environment failures; no reviewer found a
+  candidate-regression signal.
+- **Publication:** no remote branch, pull request, or push was created because
+  the user did not request external publication.
 
 ---
 
