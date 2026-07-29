@@ -181,7 +181,7 @@ to Microsandbox.
 
 **Validation:**
 ```bash
-python3 -m pytest tests/unit/test_sbx_compat.py tests/unit/test_sessions.py -q
+PYTHONPATH=src python3 -m pytest tests/unit/test_sbx_compat.py tests/unit/test_sessions.py -q
 ```
 
 **depends-on:** none
@@ -323,6 +323,16 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 ---
 
 ## Review Results
+
+### Group 1 integrated validation
+
+- **Integrated commit:** Group tip
+  `585cd38cbc227e59a00af71ed9aa14ae8faca1d9` merged into the wish branch.
+- **Declared command correction:** The source-layout checkout is not installed
+  into the ambient Python, so the validation command now explicitly sets
+  `PYTHONPATH=src`; the prior literal command failed collection with
+  `ModuleNotFoundError: libresbx`.
+- **Result:** Corrected declared command passed `268` tests in `0.42s`.
 
 ### Group 1 quality review — SHIP
 
