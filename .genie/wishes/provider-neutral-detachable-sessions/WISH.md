@@ -324,6 +324,24 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
+### Group 2 quality re-review — fix loop 3
+
+- **Verdict:** FIX-FIRST
+- **Reviewed commit:** `b968ac08fb551d265d45ef69b713e4541224a6b0`
+- **Reviewer:** `/root/quality_pnds_group_2`
+- **Findings:** Checking pending `SIGCONT` separately from self-`SIGTSTP`
+  retained a lost-wakeup window; the SIGINT test replaced Python's production
+  handler with `SIG_DFL`; and setup/disconnect exceptions could bypass final
+  terminating-signal redelivery.
+- **Resolved findings:** HUP/INT/QUIT/TERM now detach only the client, restore
+  the terminal and handlers, preserve the durable master, and normally retain
+  conventional signal status. Test-helper crash cleanup is bounded; every
+  earlier ownership, concurrency, duplication, and geometry correction remains
+  intact.
+- **Validation evidence:** Focused relay tests passed 7 tests; required suites
+  passed 128 and 562 tests; compileall, all 11 shell syntax checks, and diff
+  checking passed.
+
 ### Group 2 quality re-review — fix loop 2
 
 - **Verdict:** FIX-FIRST
