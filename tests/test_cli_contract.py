@@ -45,6 +45,15 @@ from libresbx.microsandbox_backend import (
     SyncRuntimeState,
 )
 from libresbx.models import CommandOutcome
+from libresbx.sessions import (
+    ReconciliationItem,
+    ReconciliationResult,
+    ReconciliationState,
+    SessionApplication,
+    SessionId,
+    SessionUncertainty,
+    SessionUncertaintyReason,
+)
 
 
 def _executable(path):
@@ -3535,7 +3544,7 @@ def test_managed_run_has_no_rotation_sync_suppression_and_obeys_exit_precedence(
         assert ("Isolated snapshot:" in captured.err) is verbose
 
 
-def test_managed_run_pending_removal_is_diagnostic_and_cleanup_stays_under_lease(
+def test_managed_run_pending_removal_releases_lease_before_final_sync(
     tmp_path, monkeypatch, capsys
 ):
     home = tmp_path / "home"
@@ -3587,7 +3596,7 @@ def test_managed_run_pending_removal_is_diagnostic_and_cleanup_stays_under_lease
         microsandbox_dependencies=_microsandbox_dependencies(subprocess.run),
     ) == 23
 
-    assert events == ["execute", "pending", "sync", "close"]
+    assert events == ["execute", "pending", "close", "sync"]
     assert capsys.readouterr().err.splitlines() == [
         "Sandbox 'box' workload ended while removal was pending; LibreSBX will "
         "not remove it without a successful final Git synchronization.",
@@ -3644,7 +3653,7 @@ def test_managed_run_autostops_only_when_enabled(
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(subprocess.run),
     ) == 0
-    assert events == ["execute", "stop", "close"]
+    assert events == ["execute", "close", "stop"]
     assert "# Microsandbox ID:" not in capsys.readouterr().err
 
 
@@ -3678,6 +3687,101 @@ def test_managed_run_keeps_running_by_default(tmp_path, monkeypatch, capsys):
     ) == 0
     assert events == ["close"]
     assert capsys.readouterr().err == "\n# Microsandbox ID: box\n"
+
+
+@pytest.mark.parametrize("state", ("live", "uncertain"))
+def test_managed_run_blocks_sync_and_autostop_on_detached_inventory(
+    tmp_path, monkeypatch, state
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    generation, _document, _prefix = _isolated_runtime(tmp_path)
+    policy = SimpleNamespace(isolated=True, masks=(), warning=None)
+    plan = SimpleNamespace(sandbox_name="box", identity="a" * 64, secrets=())
+    events = []
+    session_id = SessionId("s-blocking")
+    reconciliation = (
+        ReconciliationResult(
+            (ReconciliationItem(session_id, ReconciliationState.LIVE),)
+        )
+        if state == "live"
+        else ReconciliationResult(
+            (
+                ReconciliationItem(
+                    session_id,
+                    ReconciliationState.UNCERTAIN,
+                    uncertainty=SessionUncertainty(
+                        SessionUncertaintyReason.PROVIDER_UNAVAILABLE,
+                        "inventory unavailable",
+                    ),
+                ),
+            )
+        )
+    )
+
+    class Provider:
+        def reconcile_sessions(self, _name):
+            events.append("inventory")
+            return reconciliation
+
+    class Session:
+        notices = ()
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def execute(self):
+            events.append("execute")
+            return CommandOutcome(exit_code=0)
+
+        def close(self):
+            events.append("close")
+
+        def stop(self):
+            events.append("stop")
+
+    def hooks(_plan, _policy, _layout, *, active):
+        active.append(generation)
+        return None
+
+    def run(argv, **_kwargs):
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {"status": "Running", "active_config": {"labels": {}}}
+                ),
+                "",
+            )
+        raise AssertionError(argv)
+
+    monkeypatch.setattr("libresbx.cli.plan_workspace", lambda *a, **k: policy)
+    monkeypatch.setattr("libresbx.cli.MicrosandboxPlan.build", lambda *a, **k: plan)
+    monkeypatch.setattr(
+        "libresbx.cli.select_microsandbox_plan",
+        lambda value, **kwargs: (value, False),
+    )
+    monkeypatch.setattr("libresbx.cli.MicrosandboxSession", Session)
+    monkeypatch.setattr("libresbx.cli._isolated_workspace_hooks", hooks)
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation",
+        lambda *_args, **_kwargs: pytest.fail(
+            "managed run published while detached inventory blocked"
+        ),
+    )
+    monkeypatch.chdir(tmp_path)
+
+    outcome = main(
+        ["--autostop", "true"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+        session_application=SessionApplication(lambda: (), Provider()),
+    )
+
+    assert outcome == 0
+    assert events == ["execute", "close", "inventory"]
 
 
 @pytest.mark.parametrize("configured_at", ["global", "project"])
@@ -3781,7 +3885,7 @@ def test_autostop_runs_after_sync_with_deterministic_failure_precedence(
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(subprocess.run),
     ) == expected
-    assert events == ["execute", "sync", "stop", "close"]
+    assert events == ["execute", "close", "sync", "stop"]
     error = capsys.readouterr().err
     if stop_fails:
         assert "stop broke" in error

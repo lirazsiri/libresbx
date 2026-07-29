@@ -115,11 +115,15 @@ class _FakeTransport:
         namespace_status: int = 0,
         attachment_ready: bool = True,
         immediate_exit: int | None = None,
+        acknowledge_status: int = 0,
+        partial_acknowledge: bool = False,
     ) -> None:
         self.dtach = dtach
         self.namespace_status = namespace_status
         self.attachment_ready = attachment_ready
         self.immediate_exit = immediate_exit
+        self.acknowledge_status = acknowledge_status
+        self.partial_acknowledge = partial_acknowledge
         self.sessions: dict[tuple[str, str], _FakeSession] = {}
         self.captures: list[tuple[str, tuple[str, ...], int]] = []
         self.terminals: list[tuple[str, tuple[str, ...], _FakeEndpoint]] = []
@@ -150,6 +154,8 @@ class _FakeTransport:
             key = (sandbox, session_id)
             if key in self.sessions:
                 return self._completed(command, 75)
+            if sum(owner == sandbox for owner, _session in self.sessions) >= 256:
+                return self._completed(command, 77)
             self.sessions[key] = _FakeSession(document)
             return self._completed(command)
         if label == "libresbx-session-list":
@@ -213,6 +219,25 @@ class _FakeTransport:
             session.socket = False
             session.attached = False
             session.claimed = False
+            return self._completed(command)
+        if label == "libresbx-session-acknowledge":
+            key = (sandbox, command[5])
+            session = self.sessions.get(key)
+            if session is None and not self.acknowledge_status:
+                return self._completed(command)
+            if (
+                self.acknowledge_status
+                or session.exit_status is None
+                or session.socket
+                or session.claimed
+            ):
+                return self._completed(
+                    command, self.acknowledge_status or 72
+                )
+            session.exit_status = None
+            if self.partial_acknowledge:
+                return self._completed(command, 74)
+            self.sessions.pop(key)
             return self._completed(command)
         raise AssertionError(f"unexpected guest command label: {label}")
 
@@ -967,6 +992,95 @@ def test_terminate_and_reconcile_report_exact_recorded_exit():
     )
     assert "dtach -p" in terminate[2]
     assert "printf '\\003'" in terminate[2]
+
+
+def test_acknowledged_completed_sessions_do_not_exhaust_bounded_catalog():
+    transport = _FakeTransport(immediate_exit=0)
+    tokens = (f"{index:032x}" for index in range(257))
+    claims = (f"{index:032x}" for index in range(1, 258))
+    provider = LocalDtachSessionProvider(
+        transport,
+        token=lambda: next(tokens),
+        claim_token=lambda: next(claims),
+        now=lambda: NOW,
+        terminal_client=lambda connection: connection.disconnect(),
+    )
+
+    for _index in range(257):
+        connection = provider.start_terminal(
+            "box", ("true",), TERMINAL, SessionMetadata({})
+        )
+        provider.acknowledge_reconciled("box", connection.session_id)
+
+    assert provider.list_sessions("box").records == ()
+
+
+def test_completed_acknowledgement_is_idempotent():
+    transport = _FakeTransport(immediate_exit=0)
+    provider = _provider(transport, "a" * 32)
+    connection = provider.start_terminal(
+        "box", ("true",), TERMINAL, SessionMetadata({})
+    )
+
+    provider.acknowledge_reconciled("box", connection.session_id)
+    provider.acknowledge_reconciled("box", connection.session_id)
+
+    assert provider.list_sessions("box").records == ()
+
+
+def test_257th_live_or_pending_session_is_rejected_before_creation():
+    transport = _FakeTransport()
+    tokens = (f"{index:032x}" for index in range(257))
+    provider = LocalDtachSessionProvider(
+        transport,
+        token=lambda: next(tokens),
+        claim_token=lambda: "1" * 32,
+        now=lambda: NOW,
+        terminal_client=lambda connection: connection.disconnect(),
+    )
+    for _index in range(256):
+        provider.start_terminal(
+            "box", ("sleep", "1"), TERMINAL, SessionMetadata({})
+        )
+
+    with pytest.raises(LocalSessionError, match="256 live or pending"):
+        provider.start_terminal(
+            "box", ("sleep", "1"), TERMINAL, SessionMetadata({})
+        )
+
+    assert len(transport.sessions) == 256
+
+
+def test_partial_acknowledgement_leaves_metadata_as_uncertain_evidence():
+    transport = _FakeTransport(
+        immediate_exit=0, partial_acknowledge=True
+    )
+    provider = _provider(transport, "e" * 32)
+    connection = provider.start_terminal(
+        "box", ("true",), TERMINAL, SessionMetadata({})
+    )
+
+    with pytest.raises(LocalSessionError):
+        provider.acknowledge_reconciled("box", connection.session_id)
+
+    item = provider.reconcile_sessions("box").work_items[0]
+    assert item.state is ReconciliationState.UNCERTAIN
+    assert (item.uncertainty is not None)
+
+
+def test_hostile_terminal_record_refuses_acknowledgement_without_deletion():
+    transport = _FakeTransport(immediate_exit=0, acknowledge_status=72)
+    provider = _provider(transport, "f" * 32)
+    connection = provider.start_terminal(
+        "box", ("true",), TERMINAL, SessionMetadata({})
+    )
+
+    with pytest.raises(LocalSessionError):
+        provider.acknowledge_reconciled("box", connection.session_id)
+
+    assert connection.session_id in {
+        record.session_id for record in provider.list_sessions("box").records
+    }
 
 
 @pytest.mark.parametrize(

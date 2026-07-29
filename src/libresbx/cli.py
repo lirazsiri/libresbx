@@ -47,6 +47,7 @@ from .git_return import (
     acquire_workload_lease,
     count_active_workloads,
     create_generation,
+    discard_session_host_context,
     discard_session_host_contexts,
     discard_generation,
     encode_direct_sync_ref,
@@ -88,6 +89,8 @@ from .microsandbox_backend import (
     execute_provider_command,
     fresh_microsandbox_plan,
     format_dry_run as format_microsandbox_dry_run,
+    _reconcile_detachable_sessions_with_recovery,
+    _session_inventory_runtime,
     reconcile_detachable_sessions,
     resolve_host_git_identity,
     select_microsandbox_plan,
@@ -693,19 +696,6 @@ def _run_microsandbox(
             executable=executable,
             environment=msb_environment,
             dependencies=dependencies,
-            reconcile_session=(
-                (
-                    lambda sandbox_name: reconcile_detachable_sessions(
-                        sandbox_name,
-                        run=(dependencies or MicrosandboxDependencies()).run,
-                        executable=executable,
-                        environment=runtime_environment,
-                        hooks=lifecycle_hooks,
-                    )
-                )
-                if lifecycle_hooks.session_inventory is not None
-                else None
-            ),
         )
         selected_policy = getattr(plan, "workspace_policy", workspace_policy)
         if selected_policy is not workspace_policy:
@@ -754,6 +744,7 @@ def _run_microsandbox(
         fallback_workspace_hooks=fallback_hooks,
         lifecycle_hooks=lifecycle_hooks,
     )
+    session_closed = False
     if workspace_policy.warning:
         print(f"# {workspace_policy.warning}", file=sys.stderr, flush=True)
     if options.disable_credential_isolation:
@@ -799,6 +790,7 @@ def _run_microsandbox(
             # and trusted host context both exist; the initiating process lease
             # must not double-count an attached or detached workload.
             session.close()
+            session_closed = True
             connection_outcome = connection.wait()
             if connection_outcome.state is TerminalConnectionState.DETACHED:
                 print(
@@ -837,8 +829,29 @@ def _run_microsandbox(
                 "Git synchronization.",
                 file=sys.stderr,
             )
+        session.close()
+        session_closed = True
+        session_result = _reconcile_detachable_sessions_with_recovery(
+            plan.sandbox_name,
+            run=(dependencies or MicrosandboxDependencies()).run,
+            executable=executable,
+            environment=runtime_environment,
+            hooks=lifecycle_hooks,
+        )
+        safe_host_effects = not (
+            session_result.more_pending
+            or any(
+                item.state
+                in {
+                    ReconciliationState.LIVE,
+                    ReconciliationState.PENDING,
+                    ReconciliationState.UNCERTAIN,
+                }
+                for item in session_result.work_items
+            )
+        )
         sync_failure: InfrastructureFailure | None = None
-        if active_state:
+        if active_state and safe_host_effects:
             isolated = _IsolatedLifecycle(
                 active_state[0],
                 GuestGitTransport(
@@ -860,7 +873,7 @@ def _run_microsandbox(
                         f"{error.message}",
                         file=sys.stderr,
                     )
-        if _microsandbox_autostop(options, document):
+        if _microsandbox_autostop(options, document) and safe_host_effects:
             try:
                 session.stop()
             except InfrastructureFailure as error:
@@ -899,7 +912,8 @@ def _run_microsandbox(
         )
         return _emit_components(outcome=outcome, notices=notices)
     finally:
-        session.close()
+        if not session_closed:
+            session.close()
 
 
 def _isolated_workspace_hooks(
@@ -1429,6 +1443,26 @@ def _provider_lifecycle_hooks(
             sandbox_name,
         )
 
+    def acknowledge_session(sandbox_name: str, session_id: SessionId) -> None:
+        assert session_provider is not None
+        try:
+            session_provider.acknowledge_reconciled(sandbox_name, session_id)
+        except SessionContractError as error:
+            raise InfrastructureFailure(
+                f"Detachable session acknowledgement failed: {error}",
+                stream=OutputStream.STDERR,
+            ) from error
+
+    def retire_session_context(
+        sandbox_name: str, session_id: SessionId
+    ) -> None:
+        lock_operation(
+            lambda current_layout, current_name: discard_session_host_context(
+                current_layout, current_name, session_id.value
+            ),
+            sandbox_name,
+        )
+
     def report_session_pending(sandbox_name: str, detail: str) -> None:
         print(
             f"Detachable session reconciliation for '{sandbox_name}' is pending: "
@@ -1480,6 +1514,12 @@ def _provider_lifecycle_hooks(
         ),
         mark_session_autostopped=(
             session_autostopped if session_provider is not None else None
+        ),
+        acknowledge_session=(
+            acknowledge_session if session_provider is not None else None
+        ),
+        retire_session_context=(
+            retire_session_context if session_provider is not None else None
         ),
         report_session_pending=(
             report_session_pending if session_provider is not None else None
@@ -1547,7 +1587,26 @@ def _default_session_application(
     run = subprocess.run
 
     def reconcile(sandbox_name: str) -> ReconciliationResult:
+        return _reconcile_detachable_sessions_with_recovery(
+            sandbox_name,
+            run=run,
+            executable=executable,
+            environment=runtime_environment,
+            hooks=lifecycle_hooks,
+        )
+
+    def reconcile_scoped(sandbox_name: str) -> ReconciliationResult:
         return reconcile_detachable_sessions(
+            sandbox_name,
+            run=run,
+            executable=executable,
+            environment=runtime_environment,
+            hooks=lifecycle_hooks,
+            admission_held=True,
+        )
+
+    def session_scope(sandbox_name: str):
+        return _session_inventory_runtime(
             sandbox_name,
             run=run,
             executable=executable,
@@ -1594,6 +1653,8 @@ def _default_session_application(
             provider,
             reconcile_sandbox=reconcile,
             register_session=register,
+            session_scope=session_scope,
+            scoped_reconcile_sandbox=reconcile_scoped,
         ),
         lifecycle_hooks,
     )

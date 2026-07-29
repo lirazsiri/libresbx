@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import unicodedata
+from contextlib import AbstractContextManager, nullcontext
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -499,6 +500,12 @@ class SessionProvider(Protocol):
 
     def reconcile_sessions(self, sandbox: str) -> ReconciliationResult: ...
 
+    def acknowledge_reconciled(
+        self, sandbox: str, session_id: SessionId
+    ) -> None:
+        """Retire one terminal record after host effects are durably complete."""
+        ...
+
 
 @dataclass(frozen=True)
 class SandboxRecord:
@@ -820,6 +827,14 @@ class SessionApplication:
             [str, SessionId, SessionMetadata], None
         ]
         | None = None,
+        session_scope: Callable[
+            [str], AbstractContextManager[None]
+        ]
+        | None = None,
+        scoped_reconcile_sandbox: Callable[
+            [str], ReconciliationResult
+        ]
+        | None = None,
     ) -> None:
         self._sandbox_inventory = sandbox_inventory
         self._provider = provider
@@ -829,6 +844,16 @@ class SessionApplication:
             else reconcile_sandbox
         )
         self._register_session = register_session
+        self._session_scope = (
+            (lambda _sandbox: nullcontext())
+            if session_scope is None
+            else session_scope
+        )
+        self._scoped_reconcile_sandbox = (
+            self._reconcile_sandbox
+            if scoped_reconcile_sandbox is None
+            else scoped_reconcile_sandbox
+        )
 
     @property
     def provider(self) -> SessionProvider:
@@ -857,10 +882,15 @@ class SessionApplication:
             selector,
             current_directory=current_directory,
         )
-        self._reconcile_candidates(sandboxes)
         records: list[SessionRecord] = []
         for sandbox in sandboxes:
-            inventory = self._provider.list_sessions(sandbox.name)
+            with self._session_scope(sandbox.name):
+                result = self._scoped_reconcile_sandbox(sandbox.name)
+                if not isinstance(result, ReconciliationResult):
+                    raise SessionContractError(
+                        "session reconciliation returned an invalid result"
+                    )
+                inventory = self._provider.list_sessions(sandbox.name)
             if any(record.sandbox != sandbox.name for record in inventory.records):
                 raise SessionContractError(
                     "provider returned a session for the wrong sandbox"
@@ -928,16 +958,21 @@ class SessionApplication:
             sandbox_selector,
             current_directory=current_directory,
         )
-        self._reconcile_candidates((sandbox,))
-        inventory = self._provider.list_sessions(sandbox.name)
-        selected = resolve_attach_candidate(
-            inventory.records,
-            sandbox=sandbox.name,
-            selector=session_selector,
-        )
-        result = self._provider.attach_terminal(
-            sandbox.name, selected.session_id, terminal
-        )
+        with self._session_scope(sandbox.name):
+            reconciliation = self._scoped_reconcile_sandbox(sandbox.name)
+            if not isinstance(reconciliation, ReconciliationResult):
+                raise SessionContractError(
+                    "session reconciliation returned an invalid result"
+                )
+            inventory = self._provider.list_sessions(sandbox.name)
+            selected = resolve_attach_candidate(
+                inventory.records,
+                sandbox=sandbox.name,
+                selector=session_selector,
+            )
+            result = self._provider.attach_terminal(
+                sandbox.name, selected.session_id, terminal
+            )
         if not isinstance(result, SessionAttachResult):
             raise SessionContractError(
                 "provider returned an invalid session attach result"

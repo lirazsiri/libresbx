@@ -1953,6 +1953,8 @@ class MicrosandboxLifecycleHooks:
     ] | None = None
     mark_session_reconciled: Callable[[str, SessionId], None] | None = None
     mark_session_autostopped: Callable[[str, SessionId], None] | None = None
+    acknowledge_session: Callable[[str, SessionId], None] | None = None
+    retire_session_context: Callable[[str, SessionId], None] | None = None
     report_session_pending: Callable[[str, str], None] | None = None
     clear_session_contexts: Callable[[str], None] | None = None
 
@@ -2062,6 +2064,18 @@ def reconcile_detachable_sessions(
         ):
             return result
 
+        workload_exclusive = hooks.try_acquire_workload_exclusive(name)
+        if workload_exclusive is None:
+            _report_pending_session(
+                hooks,
+                name,
+                "session-sensitive host effects are deferred until every active "
+                "workload is terminal",
+            )
+            return ReconciliationResult(
+                result.work_items, more_pending=True
+            )
+
         terminal = tuple(
             item
             for item in result.work_items
@@ -2069,7 +2083,12 @@ def reconcile_detachable_sessions(
             in {ReconciliationState.PENDING, ReconciliationState.RECONCILED}
         )
         if not terminal:
-            return result
+            second = hooks.session_inventory(name)
+            if not isinstance(second, ReconciliationResult):
+                raise _failure(
+                    "session provider returned an invalid reconciliation result"
+                )
+            return second
         if hooks.load_session_context is None:
             _report_pending_session(
                 hooks,
@@ -2077,7 +2096,7 @@ def reconcile_detachable_sessions(
                 "ended detachable work has no trusted host context; "
                 "the sandbox remains running",
             )
-            return result
+            return ReconciliationResult(result.work_items, more_pending=True)
 
         contexts: dict[SessionId, SessionHostContext] = {}
         for item in terminal:
@@ -2090,7 +2109,7 @@ def reconcile_detachable_sessions(
                     "context; committed guest work remains pending in the running "
                     "sandbox",
                 )
-                return result
+                return ReconciliationResult(result.work_items, more_pending=True)
             contexts[item.session_id] = context
 
         pending = tuple(
@@ -2099,15 +2118,6 @@ def reconcile_detachable_sessions(
             if not contexts[item.session_id].reconciled
         )
         if pending:
-            workload_exclusive = hooks.try_acquire_workload_exclusive(name)
-            if workload_exclusive is None:
-                _report_pending_session(
-                    hooks,
-                    name,
-                    "ended-session synchronization is deferred until every active "
-                    "workload is terminal",
-                )
-                return result
             if any(contexts[item.session_id].sync_required for item in pending):
                 try:
                     inspected = _inspect_lifecycle_target(
@@ -2121,7 +2131,9 @@ def reconcile_detachable_sessions(
                             "ended-session Git synchronization has no matching host "
                             "generation; committed guest work remains pending",
                         )
-                        return result
+                        return ReconciliationResult(
+                            result.work_items, more_pending=True
+                        )
                     _synchronize_lifecycle_target(
                         inspected,
                         isolated,
@@ -2138,7 +2150,9 @@ def reconcile_detachable_sessions(
                         f"'sbx sessions {name}' or 'sbx git-sync {name}': "
                         f"{_safe_lifecycle_message(error)}",
                     )
-                    return result
+                    return ReconciliationResult(
+                        result.work_items, more_pending=True
+                    )
             if hooks.mark_session_reconciled is None:
                 raise _failure("session reconciliation has no host completion store")
             for item in pending:
@@ -2151,18 +2165,40 @@ def reconcile_detachable_sessions(
                     autostop_completed=context.autostop_completed,
                 )
 
+        if hooks.acknowledge_session is None:
+            raise _failure("session reconciliation has no provider acknowledgement")
+        for item in terminal:
+            context = contexts[item.session_id]
+            if not context.reconciled:
+                continue
+            try:
+                hooks.acknowledge_session(name, item.session_id)
+            except InfrastructureFailure as error:
+                _report_pending_session(
+                    hooks,
+                    name,
+                    "ended-session acknowledgement failed after durable Git "
+                    "completion; the sandbox remains running: "
+                    f"{_safe_lifecycle_message(error)}",
+                )
+                reconciled = _reconciled_session_result(result, contexts)
+                return ReconciliationResult(
+                    reconciled.work_items, more_pending=True
+                )
+            if not context.autostop and hooks.retire_session_context is not None:
+                hooks.retire_session_context(name, item.session_id)
+
         second = hooks.session_inventory(name)
         if not isinstance(second, ReconciliationResult):
             raise _failure("session provider returned an invalid reconciliation result")
         if (
             second.more_pending
-            or any(
-                item.state
-                in {ReconciliationState.LIVE, ReconciliationState.UNCERTAIN}
-                for item in second.work_items
-            )
+            or second.work_items
         ):
-            return _reconciled_session_result(result, contexts)
+            reconciled = _reconciled_session_result(result, contexts)
+            return ReconciliationResult(
+                reconciled.work_items, more_pending=True
+            )
 
         autostop = tuple(
             session_id
@@ -2191,12 +2227,123 @@ def reconcile_detachable_sessions(
                 raise _failure("session reconciliation has no autostop completion store")
             for session_id in autostop:
                 hooks.mark_session_autostopped(name, session_id)
+                if hooks.retire_session_context is not None:
+                    hooks.retire_session_context(name, session_id)
         return _reconciled_session_result(result, contexts)
     finally:
         if workload_exclusive is not None:
             hooks.release_lock(workload_exclusive)
         if admission is not None:
             hooks.release_lock(admission)
+
+
+@contextmanager
+def _session_inventory_runtime(
+    name: str,
+    *,
+    run,
+    executable: str,
+    environment: Mapping[str, str],
+    hooks: MicrosandboxLifecycleHooks,
+):
+    """Keep guest inventory reachable for one bounded provider operation."""
+
+    admission = hooks.acquire_removal_admission(name)
+    try:
+        inspected = _inspect_lifecycle_target(
+            run, executable, environment, name
+        )
+        recovery_verb = _LIFECYCLE_RECOVERY_VERBS.get(
+            inspected.status or ""
+        )
+        if recovery_verb is None:
+            if inspected.status != "Running":
+                raise _failure(
+                    f"Microsandbox {name!r} is {inspected.status!r}; "
+                    "detachable session state cannot be inspected safely"
+                )
+            yield
+            return
+        recovery_environment = _lifecycle_reconcile_secrets(
+            run, executable, name, environment, inspected
+        )
+        _run_provider_checked(
+            run,
+            (executable, recovery_verb, "--quiet", name),
+            recovery_environment,
+            f"temporarily {recovery_verb} sandbox for session reconciliation",
+        )
+        try:
+            yield
+        except Exception as primary:
+            try:
+                _run_provider_checked(
+                    run,
+                    (executable, "stop", "--quiet", name),
+                    environment,
+                    "restore stopped sandbox after failed session reconciliation",
+                )
+            except InfrastructureFailure as restoration:
+                if isinstance(primary, InfrastructureFailure):
+                    raise _LifecyclePreparationFailure(
+                        primary, runtime_restored=False
+                    ) from restoration
+                raise _failure(
+                    "Session operation failed and stopped-state restoration "
+                    "also failed."
+                ) from primary
+            raise
+        else:
+            _run_provider_checked(
+                run,
+                (executable, "stop", "--quiet", name),
+                environment,
+                "restore stopped sandbox after session reconciliation",
+            )
+    finally:
+        hooks.release_lock(admission)
+
+
+def _reconcile_detachable_sessions_with_recovery(
+    name: str,
+    *,
+    run,
+    executable: str,
+    environment: Mapping[str, str],
+    hooks: MicrosandboxLifecycleHooks,
+) -> ReconciliationResult:
+    """Make guest inventory reachable, reconcile, then restore stopped state."""
+
+    if hooks.session_inventory is None:
+        return ReconciliationResult(())
+    with _session_inventory_runtime(
+        name,
+        run=run,
+        executable=executable,
+        environment=environment,
+        hooks=hooks,
+    ):
+        return reconcile_detachable_sessions(
+            name,
+            run=run,
+            executable=executable,
+            environment=environment,
+            hooks=hooks,
+            admission_held=True,
+        )
+
+
+def _session_reconciliation_blocks_effects(
+    result: ReconciliationResult,
+) -> bool:
+    return result.more_pending or any(
+        item.state in {
+            ReconciliationState.LIVE,
+            ReconciliationState.PENDING,
+            ReconciliationState.UNCERTAIN,
+        }
+        for item in result.work_items
+    )
 
 
 def _reconciled_session_result(
@@ -2264,7 +2411,7 @@ def start_provider_detachable_session(
     if len(names) != 1:
         raise _failure("detachable exec requires exactly one resolved sandbox")
     name = names[0]
-    reconcile_detachable_sessions(
+    _reconcile_detachable_sessions_with_recovery(
         name,
         run=run,
         executable=executable,
@@ -2455,17 +2602,17 @@ def execute_provider_command(
                 )
             else:
                 operation = (*debug_prefix, *operation[len(debug_prefix) :], *names)
-    if (
-        lifecycle_hooks is not None
-        and command in {"exec", "git-sync", "stop", "rm"}
-    ):
+    reconciled_sessions: dict[str, ReconciliationResult] = {}
+    if lifecycle_hooks is not None and command in {"stop", "rm"}:
         for name in dict.fromkeys(selected_names):
-            reconcile_detachable_sessions(
-                name,
-                run=run,
-                executable=executable,
-                environment=runtime_environment,
-                hooks=lifecycle_hooks,
+            reconciled_sessions[name] = (
+                _reconcile_detachable_sessions_with_recovery(
+                    name,
+                    run=run,
+                    executable=executable,
+                    environment=runtime_environment,
+                    hooks=lifecycle_hooks,
+                )
             )
     if lifecycle_hooks is not None and command in {"stop", "rm"}:
         return _execute_lifecycle_operation(
@@ -2477,6 +2624,7 @@ def execute_provider_command(
             executable=executable,
             environment=runtime_environment,
             hooks=lifecycle_hooks,
+            reconciled_sessions=reconciled_sessions,
         )
     if lifecycle_hooks is not None and command == "exec":
         assert inspect_target is not None
@@ -2604,7 +2752,11 @@ def _execute_lifecycle_operation(
     executable: str,
     environment: Mapping[str, str],
     hooks: MicrosandboxLifecycleHooks,
+    reconciled_sessions: Mapping[str, ReconciliationResult] | None = None,
 ) -> CommandOutcome:
+    reconciled_sessions = (
+        {} if reconciled_sessions is None else reconciled_sessions
+    )
     if not names:
         raise _failure(f"{command} requires at least one resolved sandbox")
     if command != "rm":
@@ -2613,7 +2765,9 @@ def _execute_lifecycle_operation(
             for name in sorted(names):
                 admission_locks.append(hooks.acquire_removal_admission(name))
             for name in names:
-                _require_no_live_detachable_sessions(name, hooks)
+                _require_no_live_detachable_sessions(
+                    name, hooks, reconciled_sessions.get(name)
+                )
             return _execute_prepared_lifecycle_operation(
                 command,
                 operation,
@@ -2637,7 +2791,9 @@ def _execute_lifecycle_operation(
         already_stopped: set[str] = set()
         if force:
             for name in ordered_names:
-                _terminate_live_detachable_sessions(name, hooks)
+                _terminate_live_detachable_sessions(
+                    name, hooks, reconciled_sessions.get(name)
+                )
             probes: list[object] = []
             busy_names: list[str] = []
             try:
@@ -2674,7 +2830,9 @@ def _execute_lifecycle_operation(
                 workload_locks.append(hooks.acquire_workload_exclusive(name))
         else:
             for name in ordered_names:
-                _require_no_live_detachable_sessions(name, hooks)
+                _require_no_live_detachable_sessions(
+                    name, hooks, reconciled_sessions.get(name)
+                )
             busy_names = []
             for name in ordered_names:
                 workload = hooks.try_acquire_workload_exclusive(name)
@@ -2707,11 +2865,13 @@ def _execute_lifecycle_operation(
 
 
 def _require_no_live_detachable_sessions(
-    name: str, hooks: MicrosandboxLifecycleHooks
+    name: str,
+    hooks: MicrosandboxLifecycleHooks,
+    observed: ReconciliationResult | None = None,
 ) -> None:
     if hooks.session_inventory is None:
         return
-    result = hooks.session_inventory(name)
+    result = observed if observed is not None else hooks.session_inventory(name)
     if not isinstance(result, ReconciliationResult):
         raise _failure("session provider returned an invalid reconciliation result")
     live = tuple(
@@ -2735,11 +2895,13 @@ def _require_no_live_detachable_sessions(
 
 
 def _terminate_live_detachable_sessions(
-    name: str, hooks: MicrosandboxLifecycleHooks
+    name: str,
+    hooks: MicrosandboxLifecycleHooks,
+    observed: ReconciliationResult | None = None,
 ) -> None:
     if hooks.session_inventory is None:
         return
-    initial = hooks.session_inventory(name)
+    initial = observed if observed is not None else hooks.session_inventory(name)
     if not isinstance(initial, ReconciliationResult):
         raise _failure("session provider returned an invalid reconciliation result")
     if initial.more_pending or any(
@@ -2755,6 +2917,8 @@ def _terminate_live_detachable_sessions(
         for item in initial.work_items
         if item.state is ReconciliationState.LIVE
     )
+    if not live:
+        return
     if live and hooks.terminate_session is None:
         raise _failure("session provider cannot terminate detachable workloads")
     for session_id in live:
@@ -3124,6 +3288,17 @@ def _execute_lifecycle_exec(
                 "synchronization.",
                 file=sys.stderr,
             )
+        hooks.release_lock(workload)
+        workload = None
+        session_result = _reconcile_detachable_sessions_with_recovery(
+            name,
+            run=run,
+            executable=executable,
+            environment=environment,
+            hooks=hooks,
+        )
+        if _session_reconciliation_blocks_effects(session_result):
+            return outcome
         if isolated is None:
             return outcome
         current_isolated = isolated
@@ -3156,7 +3331,8 @@ def _execute_lifecycle_exec(
             raise
         return outcome
     finally:
-        hooks.release_lock(workload)
+        if workload is not None:
+            hooks.release_lock(workload)
 
 
 def _synchronize_lifecycle_target(
@@ -3319,6 +3495,23 @@ def _execute_lifecycle_sync(
     isolated = hooks.load_isolated(name, initial.labels)
     if isolated is None:
         raise _failure("git-sync requires a managed isolated Git sandbox")
+    session_result = _reconcile_detachable_sessions_with_recovery(
+        name,
+        run=run,
+        executable=executable,
+        environment=environment,
+        hooks=hooks,
+    )
+    if _session_reconciliation_blocks_effects(session_result):
+        return MicrosandboxSyncOutcome(
+            outbound=SyncDirectionState.SKIPPED,
+            inbound=SyncDirectionState.SKIPPED,
+            runtime=(
+                SyncRuntimeState.RESTORED_STOPPED
+                if initial.status in _LIFECYCLE_RECOVERY_VERBS
+                else SyncRuntimeState.RUNNING
+            ),
+        )
 
     outbound = SyncDirectionState.FAILED
     inbound = SyncDirectionState.SKIPPED

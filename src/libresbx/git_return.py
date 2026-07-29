@@ -463,6 +463,26 @@ def update_session_host_context(
     )
 
 
+def discard_session_host_context(
+    layout: StateLayout, sandbox_name: str, session_id: str
+) -> None:
+    """Discard one durably completed session context."""
+
+    path = _session_context_path(
+        layout, sandbox_name, session_id, create_parent=False
+    )
+    try:
+        os.unlink(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    directory = os.path.dirname(path)
+    try:
+        os.rmdir(directory)
+    except OSError as error:
+        if error.errno not in {errno.ENOTEMPTY, errno.ENOENT}:
+            raise
+
+
 def discard_session_host_contexts(
     layout: StateLayout, sandbox_name: str
 ) -> None:

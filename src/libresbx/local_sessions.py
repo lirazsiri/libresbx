@@ -103,6 +103,15 @@ else
     mkdir "$state" || exit 76
 fi
 chmod 700 "$state" || exit 76
+admission="$state/.admission"
+mkdir "$admission" 2>/dev/null || exit 77
+trap 'rmdir "$admission" 2>/dev/null || :' EXIT HUP INT TERM
+count=0
+for existing in "$state"/s-*.json; do
+    test -e "$existing" || test -L "$existing" || continue
+    count=$((count + 1))
+    test "$count" -lt 256 || exit 77
+done
 metadata="$state/$session.json"
 temporary="$state/$session.json.new"
 claim="$state/$session.claim"
@@ -305,6 +314,34 @@ while test "$count" -lt 50; do
     count=$((count + 1))
 done
 exit 79
+""".strip()
+
+_ACKNOWLEDGE_SESSION = r"""
+state=$1
+session=$2
+metadata="$state/$session.json"
+temporary="$state/$session.json.new"
+claim="$state/$session.claim"
+socket="$state/$session.socket"
+status="$state/$session.exit"
+test -d "$state" && test ! -L "$state" || exit 72
+admission="$state/.admission"
+mkdir "$admission" 2>/dev/null || exit 73
+trap 'rmdir "$admission" 2>/dev/null || :' EXIT HUP INT TERM
+if test ! -e "$metadata" && test ! -L "$metadata" \
+    && test ! -e "$status" && test ! -L "$status" \
+    && test ! -e "$temporary" && test ! -L "$temporary" \
+    && test ! -e "$claim" && test ! -L "$claim" \
+    && test ! -e "$socket" && test ! -L "$socket"; then
+    exit 0
+fi
+test -f "$metadata" && test ! -L "$metadata" || exit 72
+test -f "$status" && test ! -L "$status" || exit 72
+test ! -e "$temporary" && test ! -L "$temporary" || exit 72
+test ! -e "$claim" && test ! -L "$claim" || exit 72
+test ! -e "$socket" && test ! -L "$socket" || exit 72
+rm -f "$status" || exit 74
+rm -f "$metadata" || exit 74
 """.strip()
 
 
@@ -1082,7 +1119,7 @@ class LocalDtachSessionProvider:
         document = self._session_document(
             sandbox, session_id, tuple(command), metadata
         )
-        self._capture(
+        completed = self._capture(
             sandbox,
             (
                 "/bin/sh",
@@ -1094,7 +1131,13 @@ class LocalDtachSessionProvider:
                 document,
             ),
             operation="initialize detachable session",
+            allowed_statuses=frozenset({0, 77}),
         )
+        if completed.returncode == 77:
+            raise LocalSessionError(
+                f"Local session catalog already has {MAX_SESSION_RECORDS} "
+                "live or pending records; reconcile an ended session and retry."
+            )
         guest_command = (
             "/bin/sh",
             "-c",
@@ -1590,6 +1633,30 @@ class LocalDtachSessionProvider:
                     )
                 )
         return ReconciliationResult(tuple(work_items))
+
+    def acknowledge_reconciled(
+        self, sandbox: str, session_id: SessionId
+    ) -> None:
+        if (
+            not isinstance(session_id, SessionId)
+            or _SESSION_ID_RE.fullmatch(session_id.value) is None
+        ):
+            raise LocalSessionError(
+                "Could not retire reconciled session; session ID is invalid."
+            )
+        self._capture(
+            sandbox,
+            (
+                "/bin/sh",
+                "-c",
+                _ACKNOWLEDGE_SESSION,
+                "libresbx-session-acknowledge",
+                GUEST_SESSION_DIRECTORY,
+                session_id.value,
+            ),
+            operation="retire reconciled detachable session",
+            allowed_statuses=frozenset({0}),
+        )
 
 
 def local_socket_path(session_id: SessionId) -> str:
