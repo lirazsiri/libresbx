@@ -283,7 +283,8 @@ If sandbox discovery fails, run `sbx ls /`, then retry with an exact name.
 
 Synchronize managed isolated Git branches, then stop sandboxes launched from
 the current directory by default. SELECTOR may be an existing directory or a
-sandbox name fragment; use / to select all sandboxes.
+sandbox name fragment; use / to select all sandboxes. Stop refuses a sandbox
+with a live detachable session.
 """,
     "rm": """Usage: sbx rm [OPTIONS] SELECTOR
 
@@ -291,13 +292,14 @@ Synchronize managed isolated Git branches, then remove sandboxes selected by
 name or existing launch directory. Returned host remote-tracking refs remain
 available.
 Removal refuses isolated workspaces with uncommitted Git changes and sandboxes
-with active LibreSBX workloads. Use --force to allow multiple matches, discard
-uncommitted changes, stop active workloads, and wait for final cleanup.
+with active LibreSBX workloads, including live detachable sessions. Use
+--force to allow multiple matches, discard uncommitted changes, stop and wait
+for active workloads, and explicitly terminate live detachable sessions.
 
 Options:
   -f, --force     Allow removal when SELECTOR matches more than one sandbox or
                   discard uncommitted Git changes; stop and wait for active
-                  workloads
+                  workloads, explicitly terminating live detachable sessions
 """,
     "cp": """Usage: sbx cp SOURCE DESTINATION
 

@@ -183,6 +183,8 @@ class TestUsage:
         exec_help = " ".join(
             run_sandbox(["help", "exec"]).stdout.split()
         )
+        stop = " ".join(run_sandbox(["help", "stop"]).stdout.split())
+        rm = " ".join(run_sandbox(["help", "rm"]).stdout.split())
 
         assert "sbx sessions [OPTIONS] [SELECTOR]" in sessions
         assert (
@@ -201,6 +203,8 @@ class TestUsage:
         assert "guest dtach directly, not tmux or screen" in attach
         assert "--detachable" in run and "Ctrl-P Ctrl-Q" in run
         assert "--detachable" in exec_help and "Ctrl-P Ctrl-Q" in exec_help
+        assert "refuses a sandbox with a live detachable session" in stop
+        assert "terminate live detachable sessions" in rm
 
     def test_unknown_flag(self, sandbox_bin):
         r = run_sandbox(["--bogus"])

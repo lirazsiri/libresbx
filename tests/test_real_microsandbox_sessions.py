@@ -23,7 +23,7 @@ from typing import NoReturn
 import pytest
 
 
-REAL_MODE = "LIBRESBX_REAL_MSB_SESSIONS"
+REAL_MODE = "LIBRESBX_REAL_DETACHABLE_SESSIONS"
 MSB_EXECUTABLE = "LIBRESBX_TEST_MSB"
 MSB_HOME = "LIBRESBX_TEST_MSB_HOME"
 MSB_IMAGE = "LIBRESBX_TEST_MSB_IMAGE"
@@ -138,6 +138,37 @@ def test_real_session_prerequisites_fail_before_runtime_use(
         _runtime_inputs()
 
 
+def test_governing_real_evidence_opt_in_selects_case_without_skip(
+    tmp_path: Path,
+) -> None:
+    """Prove the documented opt-in runs, rather than skips, the real case."""
+
+    environment = os.environ.copy()
+    environment[REAL_MODE] = "1"
+    for variable in (MSB_EXECUTABLE, MSB_HOME, MSB_IMAGE):
+        environment.pop(variable, None)
+    result = subprocess.run(
+        (
+            sys.executable,
+            "-m",
+            "pytest",
+            f"{Path(__file__).resolve()}::"
+            "test_real_microsandbox_two_detachable_sessions_end_to_end",
+            "-q",
+        ),
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    evidence = result.stdout + result.stderr
+    assert result.returncode != 0, evidence
+    assert MSB_EXECUTABLE in evidence
+    assert "skipped" not in evidence.casefold(), evidence
+
+
 def _run(
     argv: list[str] | tuple[str, ...],
     *,
@@ -163,6 +194,63 @@ def _require_success(
     assert result.returncode == 0, (
         f"{operation} failed: exit={result.returncode}, "
         f"stdout={result.stdout!r}, stderr={result.stderr!r}"
+    )
+
+
+def _process_identity(pid: int) -> tuple[int, int, int] | None:
+    """Return one exact Linux process identity without scanning global /proc."""
+
+    try:
+        stat_line = Path(f"/proc/{pid}/stat").read_text()
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    except OSError as error:
+        raise AssertionError(f"could not inspect process {pid}: {error}") from error
+    try:
+        fields = stat_line.rsplit(")", 1)[1].split()
+        return (int(fields[1]), int(fields[2]), int(fields[19]))
+    except (IndexError, ValueError) as error:
+        raise AssertionError(
+            f"could not parse process identity for {pid}: {stat_line!r}"
+        ) from error
+
+
+def _wait_process_gone(
+    pid: int,
+    identity: tuple[int, int, int],
+    *,
+    operation: str,
+    timeout: float = 30,
+) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if _process_identity(pid) != identity:
+            return
+        time.sleep(0.05)
+    raise AssertionError(
+        f"{operation} did not terminate process {pid} within {timeout} seconds"
+    )
+
+
+def _assert_descendant(pid: int, ancestor: int) -> tuple[int, int, int]:
+    """Boundedly follow only the supplied process's parent chain."""
+
+    identity = _process_identity(pid)
+    assert identity is not None, f"attachment transport {pid} already exited"
+    observed: set[int] = set()
+    current = pid
+    for _hop in range(32):
+        if current == ancestor:
+            return identity
+        assert current not in observed, f"cycle in process ancestry at {current}"
+        observed.add(current)
+        current_identity = _process_identity(current)
+        assert current_identity is not None, (
+            f"process {current} exited while tracing attachment transport {pid}"
+        )
+        current = current_identity[0]
+    raise AssertionError(
+        f"attachment transport {pid} is not a bounded descendant of pane {ancestor}"
     )
 
 
@@ -230,6 +318,7 @@ class _HostTmux:
         self.cwd = cwd
         self.environment = environment
         self.socket = f"lbx-real-{os.getpid()}-{time.monotonic_ns()}"
+        self.server: tuple[int, tuple[int, int, int]] | None = None
 
     def run(
         self, *arguments: str, timeout: float = 30
@@ -254,7 +343,7 @@ class _HostTmux:
         argv: tuple[str, ...],
         *,
         size: tuple[int, int],
-    ) -> None:
+    ) -> int:
         rows, columns = size
         created = self.run(
             "new-session",
@@ -272,6 +361,23 @@ class _HostTmux:
             "set-option", "-w", "-t", name, "remain-on-exit", "on"
         )
         _require_success(retained, f"retain host tmux terminal {name}")
+        pane = self.run(
+            "display-message", "-p", "-t", f"{name}:0.0", "#{pane_pid}"
+        )
+        _require_success(pane, f"inspect host tmux terminal {name}")
+        server = self.run("display-message", "-p", "-t", name, "#{pid}")
+        _require_success(server, "inspect isolated host tmux server")
+        pane_pid = int(pane.stdout.strip())
+        server_pid = int(server.stdout.strip())
+        if self.server is None:
+            server_identity = _process_identity(server_pid)
+            assert server_identity is not None, (
+                f"host tmux server {server_pid} disappeared after creation"
+            )
+            self.server = (server_pid, server_identity)
+        else:
+            assert self.server[0] == server_pid
+        return pane_pid
 
     def capture(self, name: str) -> str:
         captured = self.run(
@@ -333,24 +439,62 @@ class _HostTmux:
             f"host tmux terminal {name} did not exit; status={observed!r}"
         )
 
-    def kill_client_abruptly(self, name: str) -> None:
-        pane = self.run(
-            "display-message",
-            "-p",
-            "-t",
-            f"{name}:0.0",
-            "#{pane_pid}",
+    def kill_client_abruptly(
+        self,
+        name: str,
+        *,
+        pane_pid: int,
+        transport_pid: int,
+    ) -> None:
+        transport_identity = _assert_descendant(transport_pid, pane_pid)
+        assert transport_identity[1] == transport_pid, (
+            "attachment transport did not own its isolated process group: "
+            f"pid={transport_pid}, pgid={transport_identity[1]}"
         )
-        _require_success(pane, f"inspect host tmux terminal {name}")
-        os.kill(int(pane.stdout.strip()), signal.SIGKILL)
+        os.kill(pane_pid, signal.SIGKILL)
         self.wait_status(name)
+        _wait_process_gone(
+            transport_pid,
+            transport_identity,
+            operation="abrupt host attachment disconnect",
+        )
 
     def detach(self, name: str) -> None:
         self.send(name, "C-p", "C-q")
         assert self.wait_status(name) == 0, self.capture(name)
 
     def close(self) -> None:
-        self.run("kill-server")
+        if self.server is None:
+            return
+        server_pid, server_identity = self.server
+        killed = self.run("kill-server")
+        _require_success(killed, "stop isolated host tmux server")
+        _wait_process_gone(
+            server_pid,
+            server_identity,
+            operation="isolated host tmux cleanup",
+        )
+        self.server = None
+
+
+def _logged_transport_pids(path: Path) -> set[int]:
+    if not path.exists():
+        return set()
+    try:
+        return {int(line) for line in path.read_text().splitlines() if line}
+    except ValueError as error:
+        raise AssertionError(f"invalid attachment transport log: {path}") from error
+
+
+def _wait_for_transport_pid(path: Path, previous: set[int]) -> int:
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        current = _logged_transport_pids(path) - previous
+        if len(current) == 1:
+            return current.pop()
+        assert len(current) <= 1, f"ambiguous attachment transports: {current}"
+        time.sleep(0.05)
+    raise AssertionError(f"attachment transport was not recorded in {path}")
 
 
 def _launch_and_disconnect(
@@ -361,15 +505,23 @@ def _launch_and_disconnect(
     token: str,
     label: str,
     abrupt: bool,
+    transport_log: Path,
 ) -> None:
-    terminal.start(name, argv, size=INITIAL_SIZE)
+    previous_transports = _logged_transport_pids(transport_log)
+    pane_pid = terminal.start(name, argv, size=INITIAL_SIZE)
     terminal.wait_for(name, f"READY {token} {label}")
     terminal.wait_for(
         name,
         f"HOSTENV {token} {label} TMUX=unset STY=unset INNER=none",
     )
     if abrupt:
-        terminal.kill_client_abruptly(name)
+        terminal.kill_client_abruptly(
+            name,
+            pane_pid=pane_pid,
+            transport_pid=_wait_for_transport_pid(
+                transport_log, previous_transports
+            ),
+        )
     else:
         terminal.detach(name)
 
@@ -413,6 +565,15 @@ def _preflight(
         timeout=120,
     )
     _require_success(doctor, "real Microsandbox doctor preflight")
+    return _sandbox_names(msb, environment=environment, project=project)
+
+
+def _sandbox_names(
+    msb: Path,
+    *,
+    environment: dict[str, str],
+    project: Path,
+) -> set[str]:
     listing = _run(
         (str(msb), "list", "--format", "json"),
         cwd=project,
@@ -459,6 +620,11 @@ def _cleanup_exact_sandbox(
             f"{listing.stderr!r}"
         )
     document = json.loads(listing.stdout)
+    if removal.returncode != 0:
+        return (
+            f"cleanup rm failed with exit={removal.returncode}: "
+            f"{removal.stderr!r}"
+        )
     if any(
         isinstance(item, dict) and item.get("name") == sandbox
         for item in document
@@ -541,7 +707,18 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
     project.mkdir()
     (home / ".local" / "bin").mkdir(parents=True)
     (home / ".config").mkdir()
-    (home / ".local" / "bin" / "msb").symlink_to(msb)
+    transport_log = home / "attachment-transports"
+    msb_wrapper = home / ".local" / "bin" / "msb"
+    msb_wrapper.write_text(
+        "#!/bin/sh\n"
+        "set -eu\n"
+        'if test "${1-}" = exec && test "${2-}" = --quiet '
+        '&& test "${3-}" = --tty; then\n'
+        '  printf "%s\\n" "$$" >> "$LIBRESBX_REAL_TRANSPORT_LOG"\n'
+        "fi\n"
+        f"exec {shlex.quote(str(msb))} \"$@\"\n"
+    )
+    msb_wrapper.chmod(0o700)
     worker = project / "session-worker.sh"
     worker.write_text(_worker_source())
     worker.chmod(0o700)
@@ -557,6 +734,7 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
             "PYTHONPATH": str(source_root),
             "SBX_DEFAULT_IMAGE": image,
             "TERM": "xterm-256color",
+            "LIBRESBX_REAL_TRANSPORT_LOG": str(transport_log),
         }
     )
     _require_success(
@@ -615,6 +793,7 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
             token=token,
             label="first",
             abrupt=False,
+            transport_log=transport_log,
         )
 
         first_records = _wait_for_session_records(
@@ -644,6 +823,7 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
             token=token,
             label="second",
             abrupt=True,
+            transport_log=transport_log,
         )
 
         records = _wait_for_session_records(
@@ -725,6 +905,11 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
             forced, "force-terminate, synchronize, and remove sandbox"
         )
         assert "Git refs synchronized" in forced.stdout, forced.stdout
+        assert sandbox not in _sandbox_names(
+            msb,
+            environment=environment,
+            project=project,
+        ), f"sandbox {sandbox!r} remains after sbx rm --force"
 
         remote_refs = _run(
             (
@@ -764,13 +949,20 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
         primary = error
         primary_traceback = error.__traceback__
     finally:
-        terminal.close()
-        cleanup_problem = _cleanup_exact_sandbox(
+        cleanup_problems: list[str] = []
+        try:
+            terminal.close()
+        except BaseException as error:
+            cleanup_problems.append(f"host tmux cleanup failed: {error!r}")
+        sandbox_cleanup_problem = _cleanup_exact_sandbox(
             msb,
             sandbox,
             environment=environment,
             project=project,
         )
+        if sandbox_cleanup_problem is not None:
+            cleanup_problems.append(sandbox_cleanup_problem)
+        cleanup_problem = "; ".join(cleanup_problems) or None
 
     if primary is not None:
         if cleanup_problem is not None:

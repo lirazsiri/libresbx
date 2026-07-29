@@ -74,14 +74,15 @@ Exchange committed branches in both directions with one managed isolated Git
 sandbox.
 .TP
 .B stop
-Stop one or more sandboxes.
+Stop one or more sandboxes. Refuses a sandbox with a live detachable session.
 .TP
 .B rm
-Remove one or more sandboxes. The
+Remove one or more sandboxes. Unforced removal refuses a sandbox with a live
+detachable session. The
 .BR \-f / \--force
-flag permits a selector that matches more than one sandbox, stops and waits
-for active LibreSBX workloads, and explicitly discards uncommitted changes in
-an isolated Git worktree.
+flag permits a selector that matches more than one sandbox, terminates live
+detachable sessions and other active LibreSBX workloads, waits for cleanup,
+and explicitly discards uncommitted changes in an isolated Git worktree.
 .TP
 .B cp
 Copy files or directories between the host and a sandbox. Exactly one endpoint
@@ -338,9 +339,14 @@ size changes. Reattachment requests an application redraw, but there is no
 historical scrollback; use the outer terminal or host tmux for history.
 .PP
 Detaching preserves the guest process only while its sandbox container also
-survives. It is not a container snapshot or a promise that a later stop,
-removal, runtime loss, or forced termination preserves the process. A live
-session keeps the sandbox active despite configured
+survives. It is not a container snapshot or a promise that runtime loss or
+forced termination preserves the process. Ordinary
+.B sbx stop
+and unforced
+.B sbx rm
+refuse while a detachable session is live;
+.B sbx rm \--force
+terminates live sessions. A live session keeps the sandbox active despite configured
 .BR autostop .
 Autostop is reconsidered only after the last live session exits and required
 Git synchronization and reconciliation finish.

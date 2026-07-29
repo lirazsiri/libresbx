@@ -297,10 +297,12 @@ host tmux scrollback if history matters.
 
 Detaching preserves the live guest process, not the sandbox independently of
 its container lifetime. The session remains available only while its process
-and sandbox survive; `stop`, removal, a runtime loss, or forced termination can
-end it. A live session keeps the sandbox active even when the configured policy
-is `autostop`. Autostop is reconsidered only after the last live session exits
-and required Git synchronization and reconciliation finish.
+and sandbox survive; runtime loss or forced termination can end it. Ordinary
+`sbx stop` and unforced `sbx rm` refuse while a detachable session is live.
+`sbx rm --force` terminates live sessions. A live session keeps the sandbox
+active even when the configured policy is `autostop`. Autostop is reconsidered
+only after the last live session exits and required Git synchronization and
+reconciliation finish.
 
 For an isolated Git workspace, explicit `git-sync` reports that synchronization
 is deferred while a detachable workload is live. Retry after it exits. If an
@@ -704,8 +706,8 @@ requiring Docker:
 | `sbx attach [SELECTOR [SESSION]]` | Reattach one live detachable terminal session |
 | `sbx exec ...` | Execute a command in a sandbox |
 | `sbx git-sync [SELECTOR]` | Exchange committed branches with one isolated Git sandbox; defaults to the current directory |
-| `sbx stop [SELECTOR]` | Stop sandboxes for the current directory by default |
-| `sbx rm [--force] SELECTOR` | Remove selected sandboxes; `--force` permits multiple matches or dirty isolated Git worktrees |
+| `sbx stop [SELECTOR]` | Stop sandboxes for the current directory by default; refuses live detachable sessions |
+| `sbx rm [--force] SELECTOR` | Remove selected sandboxes; unforced removal refuses live detachable sessions, while `--force` terminates them |
 | `sbx cp ...` | Copy between the host and a sandbox |
 | `sbx version` | Show version information |
 | `sbx diagnose` (alias: `sbx doctor`) | Check local prerequisites |
