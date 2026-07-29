@@ -516,6 +516,31 @@ through commit `0a2ad8d7`; they are superseded by reviewed design `7dadb868`.
   `git diff --check` passed. Git, CLI, lifecycle, documentation, packaging,
   and version surfaces were unchanged.
 
+### Group 3 execution and quality review — 2026-07-29
+
+- **Candidate:** `4136dbc28b74b7efeb0f5a2188ead2c692c67235`
+  (`feat(sync): wire hooks into lifecycle boundaries`)
+- **Initial review:** **FIX-FIRST** because successful removal could win the
+  post-workload lease gap while a delayed post-run/post-exec path still
+  attempted synchronization, and one explicit-busy test used non-interacting
+  fake locks.
+- **Fix loop 1:** `3dd4324f1907acc7a3604e46d8273dc2af172232`
+  (`fix(sync): revalidate delayed post-workload targets`) added revalidation
+  and corrected the explicit-busy test, but its removal race used a fake state
+  loader that did not match production generation deletion.
+- **Re-review:** **FIX-FIRST** because production missing-generation failure
+  still occurred before provider disappearance was checked.
+- **Fix loop 2:** `e8864dc06e9c71cd843bdbf462db7b45d74aef81`
+  (`fix(sync): distinguish removed generations during revalidation`) added a
+  narrow typed missing-generation condition, required exact provider
+  disappearance under admission/exclusive locks, propagated mismatches,
+  corruption, target-present, inspection/list, and unrelated failures, and
+  replaced fake races with real generation cleanup and interacting locks.
+- **Final execution and quality review:** **SHIP**, with no remaining gaps.
+- **Validation:** 659 Group 3 tests, 408 Group 2 tests, 207
+  compatibility/architecture tests, and 135 Git-state tests passed. Compileall
+  and `git diff --check` passed.
+
 ---
 
 ## Files to Create/Modify
