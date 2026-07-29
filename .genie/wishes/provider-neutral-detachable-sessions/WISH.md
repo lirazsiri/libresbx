@@ -324,6 +324,20 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
+### Group 1 execution review — fix loop 1
+
+- **Verdict:** FIX-FIRST
+- **Reviewed commit:** `d375a1c3f835ea820f7d4e88e0f25465cb3e2def`
+- **Reviewer:** `/root/review_pnds_group_1`
+- **Findings:** Adapter-owned selector prefiltering still bypassed the shared
+  normalized resolver; exited records could make one live session ambiguous;
+  untrusted session display fields were printed unsanitized; ambiguity
+  diagnostics omitted candidate names.
+- **Validation evidence:** `git diff --check` and provider-neutral import/AST
+  checks passed. The reviewer did not run pytest because of its read-only
+  worktree policy; the engineer recorded 251 focused and 624 expanded tests
+  passing with `PYTHONPATH=src`.
+
 ### Selector amendment review — 2026-07-29T03:56:37Z
 
 - **Verdict:** SHIP
