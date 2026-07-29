@@ -334,6 +334,24 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
+### Group 4 quality review — fix loop 1
+
+- **Verdict:** FIX-FIRST; real execution remains environment-blocked
+- **Reviewed commit:** `09ebdc12ac19bf962016145847effd14ab5ac757`
+- **Reviewer:** `/root/quality_pnds_group_4`
+- **Finding:** The real fixture isolated `HOME` but inherited ambient XDG
+  config/state/cache/data and Git configuration. A developer's saved template
+  or writable binds could enter the test sandbox, and test state could be
+  written into the live user state directory.
+- **Required correction:** Assign test-owned XDG config/state/cache/data,
+  `TMPDIR`, and `TMUX_TMPDIR`; disable system/global Git configuration; and
+  prove ambient sentinel config/state is neither read nor modified.
+- **Verified intact:** Fail-fast prerequisites, exact/bounded cleanup and
+  attribution, fake-runner integrity, docs consistency, untouched Cloudflare
+  artifacts, and absence of dependency/version changes are sound.
+- **External blocker:** Real runtime proof remains unavailable without
+  Microsandbox, tmux, isolated home, and a dtach-capable image.
+
 ### Group 4 execution review — code/docs SHIP, runtime ENV-BLOCKED
 
 - **Code/docs verdict:** SHIP
