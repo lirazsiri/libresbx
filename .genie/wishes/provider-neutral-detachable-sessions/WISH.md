@@ -324,6 +324,23 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
+### Group 2 quality re-review — fix loop 2
+
+- **Verdict:** FIX-FIRST
+- **Reviewed commit:** `7b884c0f1bd6f8d489bc972cc5f720191d7051f6`
+- **Reviewer:** `/root/quality_pnds_group_2`
+- **Findings:** The signal-safe relay detached and restored correctly but
+  discarded HUP/INT/QUIT/TERM and therefore converted client signal
+  termination into exit zero; the TSTP/CONT handshake retained a lost-wakeup
+  window; and failing relay tests could orphan their separately sessioned
+  helper processes.
+- **Resolved findings:** Real guest-shell claim concurrency, consolidated
+  ownership/cleanup paths, typed 16-bit geometry bounds, client-only signal
+  targeting, and terminal/handler restoration are present and focused.
+- **Validation evidence:** Exact-tree focused suites passed 112, 125, and 562
+  tests; compileall, all 11 embedded shell syntax checks, and diff checking
+  passed. Independent AST/shell/diff checks also passed.
+
 ### Group 2 quality review — fix loop 1
 
 - **Verdict:** FIX-FIRST
