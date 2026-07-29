@@ -334,6 +334,25 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
+### Group 4 quality re-review — fix loop 2
+
+- **Verdict:** FIX-FIRST; real execution remains environment-blocked
+- **Reviewed commit:** `96494989db50386ffbad57702dc9bcd4e9808e7e`
+- **Reviewer:** `/root/quality_pnds_group_4`
+- **Findings:** The new isolation regression passed an empty controlled
+  environment rather than the real `os.environ`, so it could not catch future
+  ambient XDG/config copying and incorrectly excluded allowlisted MSB inputs.
+  The harness also replaced caller PATH before resolving tmux, drifting from
+  the declared `command -v tmux` prerequisite.
+- **Required correction:** Exercise the real controlled environment, retain
+  only the four explicit runtime inputs while excluding all ambient sentinels,
+  and resolve tmux from the caller's trusted PATH before narrowing child
+  environment (or make an absolute tmux path explicit).
+- **Verified resolved:** Private directory creation/modes, production
+  allowlisting, Git isolation, exact cleanup safeguards, docs, dependencies,
+  version, and Cloudflare non-edits remain sound.
+- **External blocker:** No real Microsandbox/tmux/image proof is available.
+
 ### Group 4 quality review — fix loop 1
 
 - **Verdict:** FIX-FIRST; real execution remains environment-blocked
