@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -50,6 +51,8 @@ class _FakeSession:
     socket: bool = False
     attached: bool = False
     claimed: bool = True
+    claim_owner: str | None = None
+    claim_expired: bool = False
     exit_status: bytes | None = None
 
 
@@ -82,6 +85,7 @@ class _FakeEndpoint:
         self.closed = True
         self.session.attached = False
         self.session.claimed = False
+        self.session.claim_owner = None
 
     def close_after_exit(self):
         self.closed = True
@@ -90,8 +94,16 @@ class _FakeEndpoint:
 class _FakeTransport:
     """Execute the fixed transport protocol without a real ``msb`` binary."""
 
-    def __init__(self, *, dtach: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        dtach: bool = True,
+        namespace_status: int = 0,
+        attachment_ready: bool = True,
+    ) -> None:
         self.dtach = dtach
+        self.namespace_status = namespace_status
+        self.attachment_ready = attachment_ready
         self.sessions: dict[tuple[str, str], _FakeSession] = {}
         self.captures: list[tuple[str, tuple[str, ...], int]] = []
         self.terminals: list[tuple[str, tuple[str, ...], _FakeEndpoint]] = []
@@ -113,15 +125,20 @@ class _FakeTransport:
             return self.override
         label = command[3]
         if label == "libresbx-dtach-probe":
-            return self._completed(command, 0 if self.dtach else 69)
+            return self._completed(
+                command,
+                self.namespace_status or (0 if self.dtach else 69),
+            )
         if label == "libresbx-session-init":
-            session_id, document = command[5], command[6].encode()
+            session_id, document, owner = command[5], command[6].encode(), command[7]
             key = (sandbox, session_id)
             if key in self.sessions:
                 return self._completed(command, 75)
-            self.sessions[key] = _FakeSession(document)
+            self.sessions[key] = _FakeSession(document, claim_owner=owner)
             return self._completed(command)
         if label == "libresbx-session-list":
+            if self.namespace_status:
+                return self._completed(command, 74)
             framed = bytearray()
             for (owner, session_id), session in sorted(self.sessions.items()):
                 if owner != sandbox:
@@ -147,17 +164,36 @@ class _FakeTransport:
                 return self._completed(command, 71)
             if not session.socket:
                 return self._completed(command, 72)
-            if session.attached or session.claimed:
+            if session.attached or (session.claimed and not session.claim_expired):
                 return self._completed(command, 73)
             session.claimed = True
+            session.claim_owner = command[6]
+            session.claim_expired = False
             return self._completed(command)
+        if label == "libresbx-session-ready":
+            session = self.sessions[(sandbox, command[5])]
+            if (
+                self.attachment_ready
+                and session.socket
+                and session.attached
+                and session.claim_owner == command[6]
+            ):
+                return self._completed(command)
+            return self._completed(command, 72)
         if label == "libresbx-session-release":
             session = self.sessions.get((sandbox, command[5]))
-            if session is not None:
+            if session is not None and session.claim_owner == command[6]:
                 session.claimed = False
+                session.claim_owner = None
             return self._completed(command)
         if label == "libresbx-session-clean":
-            self.sessions.pop((sandbox, command[5]), None)
+            session = self.sessions.get((sandbox, command[5]))
+            if (
+                session is not None
+                and not session.socket
+                and session.claim_owner == command[6]
+            ):
+                self.sessions.pop((sandbox, command[5]), None)
             return self._completed(command)
         if label == "libresbx-session-terminate":
             session = self.sessions.get((sandbox, command[5]))
@@ -174,12 +210,14 @@ class _FakeTransport:
         command = tuple(command)
         label = command[3]
         session = self.sessions[(sandbox, command[5])]
+        owner = command[6]
+        assert session.claim_owner == owner
         if label == "libresbx-session-start":
             session.socket = True
         elif label != "libresbx-session-attach":
             raise AssertionError(f"unexpected terminal label: {label}")
         session.claimed = True
-        session.attached = True
+        session.attached = self.attachment_ready
         endpoint = _FakeEndpoint(session)
         endpoint.resize(terminal)
         self.terminals.append((sandbox, command, endpoint))
@@ -191,9 +229,11 @@ def _provider(
     *tokens: str,
 ) -> LocalDtachSessionProvider:
     iterator = iter(tokens)
+    claims = (f"{index:032x}" for index in range(1, 1000))
     return LocalDtachSessionProvider(
         transport,
         token=lambda: next(iterator),
+        claim_token=lambda: next(claims),
         now=lambda: NOW,
         terminal_client=lambda connection: connection.disconnect(),
     )
@@ -277,6 +317,78 @@ def test_guest_mkdir_claim_admits_only_one_concurrent_attachment():
     assert 'mkdir "$claim"' in claim_script
 
 
+def test_pending_attachment_claim_cannot_be_stolen_but_expired_claim_is_reclaimed():
+    transport = _FakeTransport()
+    provider = _provider(transport, "3" * 32)
+    started = provider.start_terminal(
+        "box",
+        ("agent",),
+        TERMINAL,
+        SessionMetadata({}),
+    )
+    started.disconnect()
+    session = transport.sessions[("box", started.session_id.value)]
+    session.claimed = True
+    session.claim_owner = "c-" + "a" * 32
+
+    pending = provider.attach_terminal("box", started.session_id, TERMINAL)
+
+    assert pending.conflict is SessionAttachConflict.ATTACHED
+    assert session.claim_owner == "c-" + "a" * 32
+
+    session.claim_expired = True
+    reclaimed = provider.attach_terminal("box", started.session_id, TERMINAL)
+
+    assert reclaimed.connection is not None
+    assert session.claim_owner != "c-" + "a" * 32
+    assert 'test "$now" -ge "$expires" || exit 73' in local_sessions._CLAIM_ATTACHMENT
+    assert 'test "$(cat "$claim/owner" 2>/dev/null)" = "$owner"' in (
+        local_sessions._ATTACH_EXISTING
+    )
+
+
+def test_expired_active_claimant_is_stopped_before_guest_claim_is_replaced(
+    tmp_path,
+):
+    session_id = "s-" + "3" * 32
+    (tmp_path / f"{session_id}.json").write_text("{}")
+    socket_path = tmp_path / f"{session_id}.socket"
+    session_socket = socket.socket(socket.AF_UNIX)
+    session_socket.bind(str(socket_path))
+    socket_path.chmod(0o600)
+    claim = tmp_path / f"{session_id}.claim"
+    claim.mkdir()
+    (claim / "owner").write_text("c-" + "a" * 32 + "\n")
+    (claim / "expires").write_text("0\n")
+    claimant = subprocess.Popen(
+        (sys.executable, "-c", "import time; time.sleep(30)")
+    )
+    (claim / "active").symlink_to(str(claimant.pid))
+    try:
+        completed = subprocess.run(
+            (
+                "/bin/sh",
+                "-c",
+                local_sessions._CLAIM_ATTACHMENT,
+                "libresbx-session-claim",
+                str(tmp_path),
+                session_id,
+                "c-" + "b" * 32,
+            ),
+            check=False,
+            capture_output=True,
+        )
+
+        assert completed.returncode == 0
+        assert claimant.wait(timeout=1) == -signal.SIGKILL
+        assert (claim / "owner").read_text().strip() == "c-" + "b" * 32
+    finally:
+        session_socket.close()
+        if claimant.poll() is None:
+            claimant.kill()
+            claimant.wait()
+
+
 def test_start_probes_dtach_before_workload_and_gives_template_guidance():
     transport = _FakeTransport(dtach=False)
     provider = _provider(transport, "0" * 32)
@@ -295,6 +407,131 @@ def test_start_probes_dtach_before_workload_and_gives_template_guidance():
         "libresbx-dtach-probe"
     ]
     assert transport.terminals == []
+
+
+@pytest.mark.parametrize(
+    "namespace_kind",
+    ["symlink", "file", "inaccessible"],
+)
+def test_corrupt_or_inaccessible_namespace_is_never_an_empty_inventory(
+    tmp_path,
+    namespace_kind,
+):
+    state = tmp_path / "sessions"
+    if namespace_kind == "symlink":
+        target = tmp_path / "target"
+        target.mkdir()
+        state.symlink_to(target, target_is_directory=True)
+    elif namespace_kind == "file":
+        state.write_text("not a directory")
+    else:
+        state.mkdir()
+        state.chmod(0)
+
+    completed = subprocess.run(
+        (
+            "/bin/sh",
+            "-c",
+            local_sessions._LIST_SESSIONS,
+            "libresbx-session-list",
+            str(state),
+        ),
+        check=False,
+        capture_output=True,
+    )
+    if namespace_kind == "inaccessible":
+        state.chmod(0o700)
+
+    assert completed.returncode == 74
+    assert completed.stdout == b""
+
+    transport = _FakeTransport(namespace_status=67)
+    provider = _provider(transport)
+
+    with pytest.raises(LocalSessionError) as corrupt:
+        provider.list_sessions("box")
+
+    assert "namespace is inaccessible or has an unexpected type" in str(
+        corrupt.value
+    )
+
+
+def test_absent_unused_namespace_is_empty_and_capability_errors_stay_distinct(
+    tmp_path,
+):
+    absent_script = subprocess.run(
+        (
+            "/bin/sh",
+            "-c",
+            local_sessions._LIST_SESSIONS,
+            "libresbx-session-list",
+            str(tmp_path / "absent"),
+        ),
+        check=False,
+        capture_output=True,
+    )
+    assert absent_script.returncode == 0
+    assert absent_script.stdout == b""
+
+    absent = _provider(_FakeTransport())
+    assert absent.list_sessions("box").records == ()
+
+    corrupt = _provider(_FakeTransport(namespace_status=67), "4" * 32)
+    with pytest.raises(LocalSessionError) as namespace_error:
+        corrupt.start_terminal(
+            "box", ("true",), TERMINAL, SessionMetadata({})
+        )
+    assert "namespace is inaccessible" in str(namespace_error.value)
+    assert "trusted LibreSBX template" not in str(namespace_error.value)
+
+    missing = _provider(_FakeTransport(dtach=False), "5" * 32)
+    with pytest.raises(LocalSessionError) as capability_error:
+        missing.start_terminal(
+            "box", ("true",), TERMINAL, SessionMetadata({})
+        )
+    assert "trusted LibreSBX template" in str(capability_error.value)
+
+
+def test_start_waits_for_dtach_readiness_and_preserves_started_master_on_failure():
+    transport = _FakeTransport(attachment_ready=False)
+    provider = _provider(transport, "6" * 32)
+
+    with pytest.raises(LocalSessionError) as not_ready:
+        provider.start_terminal(
+            "box",
+            ("durable-workload",),
+            TERMINAL,
+            SessionMetadata({}),
+        )
+
+    assert "did not become ready" in str(not_ready.value)
+    session = transport.sessions[("box", "s-" + "6" * 32)]
+    assert session.socket
+    assert transport.terminals[0][2].closed
+    assert [command[3] for _sandbox, command, _limit in transport.captures][-2:] == [
+        "libresbx-session-ready",
+        "libresbx-session-clean",
+    ]
+
+
+def test_ready_started_session_survives_deliberate_and_abrupt_client_disconnects():
+    transport = _FakeTransport()
+    provider = _provider(transport, "7" * 32, "8" * 32)
+
+    deliberate = provider.start_terminal(
+        "box", ("first",), TERMINAL, SessionMetadata({})
+    )
+    assert transport.captures[-1][1][3] == "libresbx-session-ready"
+    assert deliberate.disconnect() == TerminalConnectionOutcome.detached()
+    assert transport.sessions[("box", deliberate.session_id.value)].socket
+
+    abrupt = provider.start_terminal(
+        "box", ("second",), TERMINAL, SessionMetadata({})
+    )
+    outcome = abrupt._lost_outcome()
+    assert outcome.uncertainty is not None
+    assert outcome.uncertainty.reason is SessionUncertaintyReason.CONNECTION_LOST
+    assert transport.sessions[("box", abrupt.session_id.value)].socket
 
 
 def test_start_preserves_exact_workload_argv_and_disables_dtach_input_scanning():
@@ -316,9 +553,9 @@ def test_start_preserves_exact_workload_argv_and_disables_dtach_input_scanning()
     )
 
     _sandbox, guest_argv, _endpoint = transport.terminals[0]
-    assert guest_argv[7:] == command
+    assert guest_argv[8:] == command
     assert '"$@"' in guest_argv[2]
-    assert 'printf \'%s\\n\' "$code"' in guest_argv[6]
+    assert 'printf \'%s\\n\' "$code"' in guest_argv[7]
     assert "dtach -c" in guest_argv[2]
     assert "-E -z -r winch" in guest_argv[2]
     document = json.loads(transport.sessions[("box", connection.session_id.value)].document)
