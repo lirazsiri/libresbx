@@ -387,8 +387,8 @@ verify its content digest before running `wish`.
 <!-- genie-design-review:start -->
 ## Design Review Evidence
 
-- **Verdict:** PENDING
-- **Reviewed content SHA-256:** PENDING
-- **Reviewer:** PENDING
-- **Reviewed at:** PENDING
+- **Verdict:** SHIP
+- **Reviewed content SHA-256:** `7fac60d1bb99e7541307f3ac13dbbb5a4ff937294888cfa02a86c56f80478c0c`
+- **Reviewer:** staged_sync_design_review
+- **Reviewed at:** 2026-07-29T02:58:37.000Z
 <!-- genie-design-review:end -->
