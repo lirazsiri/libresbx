@@ -495,6 +495,27 @@ through commit `0a2ad8d7`; they are superseded by reviewed design `7dadb868`.
   were closed. One non-blocking portability observation remains: one Linux
   regression fixture uses `/usr/bin/python3` instead of `sys.executable`.
 
+### Group 2 execution and quality review — 2026-07-29
+
+- **Candidate:** `d3d407fe0a0b0016884041baf707eb883a8b2d04`
+  (`feat: add trusted synchronization hook core`)
+- **Initial review:** **FIX-FIRST**. Suppression provenance could bypass
+  exposure validation; lexical paths could symlink outward from an exposure;
+  Python callers could bypass `LIBRESBX_GUEST_EXEC`; expected materialization
+  failures escaped immutable outcomes; and string argv was split into
+  characters.
+- **Fix loop 1:** `886d206102396459c13098d7d669b6461c4e90d7`
+  (`fix: harden synchronization hook boundaries`) preserved and validated
+  suppression provenance before the no-hook fast path, rejected lexical and
+  resolved exposure-chain intersections, rejected Python shell/executable
+  bypasses and string/bytes argv, and retained materialization and cleanup
+  failures in immutable outcomes.
+- **Final execution and quality review:** **SHIP**, with no remaining gaps.
+- **Validation:** 388 focused configuration/runner/wrapper/client/architecture
+  tests and 162 Git transport/model regressions passed. Compileall and
+  `git diff --check` passed. Git, CLI, lifecycle, documentation, packaging,
+  and version surfaces were unchanged.
+
 ---
 
 ## Files to Create/Modify
