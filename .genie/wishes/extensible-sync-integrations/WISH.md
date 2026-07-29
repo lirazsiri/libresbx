@@ -541,6 +541,33 @@ through commit `0a2ad8d7`; they are superseded by reviewed design `7dadb868`.
   compatibility/architecture tests, and 135 Git-state tests passed. Compileall
   and `git diff --check` passed.
 
+### Group 4 execution and quality review — 2026-07-29
+
+- **Candidate:** `c16b9ab3e33a6b2e75c76a711dd8b9c8eeb4d24e`
+  (`docs(sync): add hook authoring and production proof`)
+- **Initial review:** **FIX-FIRST** because the production proof cancelled
+  inside the hook rather than through LibreSBX supervision, and the supervisor
+  could reap the hook leader before a provider helper completed its synchronous
+  guest-termination handshake.
+- **Fix loop 1:** `2c2dff4de5fda99ea463095462dc80429eab25ec`
+  (`fix(sync): await hook process group cancellation`) retained the process
+  group leader as the PGID anchor, waited for live descendants through bounded
+  TERM/KILL cleanup, and changed the production proof to supervisor-driven
+  cancellation.
+- **Re-review:** **FIX-FIRST** because SIGKILL escalation still lacked an
+  enabled proof that the guest command had terminated.
+- **Fix loop 2:** `8c31827299c214385b93568fef4a7ec88d2b083b`
+  (`fix(sync): admit proven hard-kill cancellation`) proved active guest PID
+  termination through fresh provider observation after helper SIGKILL on
+  Microsandbox 0.6.6 and 0.6.7, gated production hard-kill escalation on that
+  explicit driver property, rejected unproven drivers before resource
+  creation, and added forced grace/KILL/cleanup-uncertainty coverage.
+- **Final execution and quality review:** **SHIP**, with no remaining gaps.
+- **Validation:** the enabled production configured-hook proof passed with zero
+  skips; the full suite passed 1,524 tests with 18 expected skips. Compileall,
+  `git diff --check`, exact sandbox removal, wrapper/temp cleanup, and process
+  cleanup passed.
+
 ---
 
 ## Files to Create/Modify
