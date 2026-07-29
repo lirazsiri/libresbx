@@ -324,6 +324,19 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
+### Group 1 quality review — fix loop 1
+
+- **Verdict:** FIX-FIRST
+- **Reviewed commit:** `edddd2aa34f25f6b9bef95d617dd8cef1d6f0813`
+- **Reviewer:** `/root/quality_pnds_group_1`
+- **Findings:** Explicit name/fragment resolution amplified into inspection of
+  every sandbox; attachment exclusivity was a non-atomic list-then-attach
+  snapshot; nested exit/uncertainty result types were not enforced. A low
+  duplication in ASCII display sanitization was also identified.
+- **Verified intact:** Provider-neutral imports, safe IDs/structured argv,
+  bounded fields/work, sanitized diagnostics, and the absence of new
+  dependencies, secrets, daemons, or provider coupling.
+
 ### Group 1 execution review — SHIP
 
 - **Verdict:** SHIP
