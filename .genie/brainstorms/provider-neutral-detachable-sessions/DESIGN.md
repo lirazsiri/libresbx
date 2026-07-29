@@ -20,10 +20,11 @@ multi-workload contract.
 ### IN
 
 - Add a provider-neutral identity and lifecycle for detachable interactive
-  sessions without changing ordinary attached `run` and `exec` behavior.
+  sessions without changing ordinary attached `run` and `exec` behavior except
+  for the intentional shared singular-selector precedence defined below.
 - Add opt-in `--detachable` to managed runs and interactive `exec`.
 - Add `sbx sessions [SELECTOR]` and
-  `sbx attach SELECTOR [SESSION]`.
+  `sbx attach [SELECTOR [SESSION]]`.
 - Use one provider-neutral client detach sequence, `Ctrl-P Ctrl-Q`, intercepted
   before the bytes reach the guest.
 - Implement and test the first adapter on local Microsandbox using private
@@ -64,7 +65,7 @@ selected by the existing agent/shell auto-TTY rule. It cannot be saved.
 sbx [OPTIONS] --detachable [run] COMMAND...
 sbx exec --detachable [PTY OPTIONS] SELECTOR [--] COMMAND...
 sbx sessions [--json|-q|--quiet] [SELECTOR]
-sbx attach SELECTOR [SESSION]
+sbx attach [SELECTOR [SESSION]]
 ```
 
 Starting a detachable workload creates a provider-assigned, sandbox-local,
@@ -89,13 +90,40 @@ The JSON form uses bounded strings and exposes exact timestamps plus
 `sandbox`, `session`, `status`, `attached`, `command`, and `created`. Quiet
 form prints unambiguous `SANDBOX:SESSION` selectors.
 
-`attach` requires one sandbox match. SESSION may be omitted only when that
-sandbox has exactly one live detachable session. A session fragment must
-resolve uniquely within that sandbox. Attach rejects a missing, exited,
-non-detachable, uncertain, or already-attached session. It connects to the
-existing PTY, forwards raw bytes and resize events, and returns the workload
-exit status if it remains attached until exit; a successful deliberate detach
-returns zero because the workload has not exited.
+With no arguments, `attach` uses an empty sandbox selector. All singular
+sandbox name/fragment selection uses one shared resolution rule: apply
+exact-name preference and then fragment matching to sandboxes associated with
+the current launch directory; if that scope yields exactly one match, use it.
+Otherwise apply the same exact-name/fragment rule to the global provider
+inventory and require exactly one match. An empty selector therefore selects
+the only CWD sandbox, or the only global sandbox when the CWD has none.
+Ambiguity reports the relevant matching sandboxes without attaching or starting
+a workload.
+
+An explicit selector that resolves to an existing host directory retains its
+current distinct meaning: select sandboxes whose recorded launch directory is
+that canonical directory, then apply the calling command's cardinality rule.
+It is not reinterpreted as a sandbox-name fragment. Singular `exec`, `sync`,
+`attach`, and `cp` require exactly one directory-associated sandbox;
+multi-target commands retain their documented behavior.
+
+With SELECTOR but no SESSION, the selected sandbox must have exactly one live
+detachable session. A supplied session fragment must resolve uniquely within
+that sandbox. Session ambiguity likewise reports candidates without side
+effects. Attach rejects a missing, exited, non-detachable, uncertain, or
+already-attached session. It connects to the existing PTY, forwards raw bytes
+and resize events, and returns the workload exit status if it remains attached
+until exit; a successful deliberate detach returns zero because the workload
+has not exited.
+
+The provider-neutral application owns this selector resolver and
+reuses it for managed `--name`, `exec`, `sync`, `attach`, `cp`, and later
+singular operations. Provider adapters return inventory and do not implement
+their own precedence. Multi-target commands such as `ls`, `stop`, and forced
+`rm` reuse the same matching primitive but retain their explicit cardinality
+policy. Implementation must audit and consolidate the currently separate
+managed-run and provider-command selector paths rather than adding an
+attach-specific third version.
 
 Output produced while detached is replayed only to the bound supplied by the
 provider primitive. LibreSBX promises a resumed live terminal, not complete
@@ -240,7 +268,7 @@ next authenticated gateway operation rather than adding a scheduler.
 | 1 | Preserve multiple active workloads and sessions per sandbox. | This is an existing, heavily used LibreSBX contract. |
 | 2 | Make detachable execution opt-in with `--detachable`. | It adds capability without changing current PTY behavior or nesting users unexpectedly. |
 | 3 | Use `sessions` and `attach` as provider-neutral commands. | Users need discovery and reconnection independently of provider implementation. |
-| 4 | Use sandbox-local opaque IDs and sandbox-first attachment. | It avoids a global session namespace and keeps existing selector semantics. |
+| 4 | Use sandbox-local opaque IDs and one shared CWD-first, global-second singular sandbox resolver; a missing attach selector is empty. | It avoids a global session namespace, makes unambiguous local or sole-global cases zero-argument, and prevents command-specific selector drift. |
 | 5 | Intercept `Ctrl-P Ctrl-Q` in the host client. | One portable detach gesture must not depend on guest configuration or reach the application. |
 | 6 | Use one private dtach socket per local Microsandbox session with dtach input scanning disabled. | It is an off-the-shelf single-PTY carrier without tmux's window, prefix, screen, or nesting behavior. |
 | 7 | Do not install dtach implicitly into arbitrary images. | Image mutation is a trusted template decision and package managers are not universal. |
@@ -266,8 +294,9 @@ next authenticated gateway operation rather than adding a scheduler.
 ## Success Criteria
 
 - [ ] Existing ordinary local `run`, `exec`, concurrent-workload, PTY, signal,
-  host-paste, synchronization, and lifecycle tests remain unchanged when
-  `--detachable` is absent.
+  host-paste, synchronization, and lifecycle behavior remains unchanged when
+  `--detachable` is absent except for the intentional shared CWD-first/global-
+  second singular name/fragment precedence.
 - [ ] Two detachable commands run concurrently in one Microsandbox, appear as
   distinct live sessions, and can be detached and reattached independently.
 - [ ] `Ctrl-P Ctrl-Q` returns the client successfully without those bytes
@@ -281,6 +310,16 @@ next authenticated gateway operation rather than adding a scheduler.
 - [ ] Missing/ambiguous sandbox or session selectors, already-attached
   sessions, noninteractive use, missing dtach, exited sessions, and uncertain
   liveness produce actionable failures without starting another workload.
+- [ ] Bare `sbx attach` uses the shared empty-selector rule: prefer exactly one
+  CWD-associated sandbox, otherwise require exactly one global sandbox, then
+  require exactly one live detachable session; ambiguity reports candidates
+  without side effects.
+- [ ] Managed `--name`, `exec`, `sync`, `attach`, `cp`, and future singular
+  operations use one provider-neutral CWD-first/global-second resolver; local
+  and future remote adapters contain no alternate precedence implementation.
+- [ ] Existing-directory selectors remain canonical launch-directory
+  selectors, never name fragments, and singular commands require exactly one
+  associated sandbox while multi-target commands retain documented cardinality.
 - [ ] Plain stop/remove refuse any active detachable session; force terminates
   all sessions under closed admission before completing the existing cleanup
   contract.
@@ -314,7 +353,7 @@ Cloudflare provider wish before executing it.
 ## Design Review Evidence
 
 - **Verdict:** SHIP
-- **Reviewed content SHA-256:** `bd777df9d5a8bba61252d0b3b7a84303ed063732f264394b8f91a98641d88a0f`
-- **Reviewer:** /root/review_detachable_sessions_fast
-- **Reviewed at:** 2026-07-29T03:31:07.000Z
+- **Reviewed content SHA-256:** `a283b0be8b4ce13d2bb5be9b611cb3ddefbd273fa249762b8db463db11159e05`
+- **Reviewer:** /root/review_attach_selector_design
+- **Reviewed at:** 2026-07-29T03:54:12.000Z
 <!-- genie-design-review:end -->

@@ -15,9 +15,9 @@ _None._
 ## Poured
 
 - [Provider-neutral detachable sessions](wishes/provider-neutral-detachable-sessions/WISH.md)
-  — APPROVED local-msb-first plan for multiple independently detachable
-  sessions using a transparent dtach adapter, with a provider-neutral contract
-  for later Cloudflare native sessions.
+  — APPROVED local-msb-first plan for multiple detachable sessions and one
+  shared CWD-first/global-second sandbox selector resolver; bare `sbx attach`
+  works when sandbox and session selection are unambiguous.
 - [Genie database reconciliation](wishes/genie-database-reconciliation/WISH.md)
   — APPROVED source-grounded standalone Genie plan for conservative
   bidirectional and directional merge of the closed eight-table schema with

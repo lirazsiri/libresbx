@@ -37,6 +37,9 @@ multi-session boundary through its native session API.
   README, manual, and support guidance.
 - Revise the approved Cloudflare plan before its execution to replace one
   active lease with bounded per-session records and quiescent durability.
+- Consolidate singular selector resolution with intentional CWD-first/global-
+  second name/fragment precedence while preserving existing-directory
+  selectors and multi-target cardinality.
 
 ### OUT
 
@@ -58,7 +61,7 @@ multi-session boundary through its native session API.
 | 1 | Preserve multiple active sessions per sandbox. | Concurrent workloads are current public behavior and a demonstrated user requirement. |
 | 2 | Make detachable execution opt-in with `--detachable`. | Existing direct PTYs and users' host-tmux workflows remain unchanged. |
 | 3 | Add `sessions` and `attach` above a narrow provider session capability. | Discovery and reconnection remain stable across local and cloud implementations. |
-| 4 | Use sandbox-local opaque session IDs and `attach SELECTOR [SESSION]`. | This retains existing sandbox selector rules without a global session namespace. |
+| 4 | Use sandbox-local opaque session IDs and one shared CWD-first, global-second singular sandbox resolver; omitted attach input is an empty selector. | This avoids a global session namespace, makes the unambiguous CWD or sole-global case zero-argument, and prevents selector drift between commands/providers. |
 | 5 | Intercept `Ctrl-P Ctrl-Q` in the LibreSBX client. | The detach sequence is provider-neutral and no carrier-specific control byte reaches the workload. |
 | 6 | Use private dtach sockets locally with dtach detach-key scanning disabled. | dtach preserves one raw PTY without tmux windows, prefixes, status, screen emulation, or nesting behavior. |
 | 7 | Require an explicit dtach capability in the selected image. | LibreSBX must not infer a package manager or mutate a custom image without template authority. |
@@ -93,7 +96,8 @@ multi-session boundary through its native session API.
 ## Success Criteria
 
 - [ ] Without `--detachable`, current local CLI, PTY, signal, paste, concurrent
-  workload, synchronization, and lifecycle behavior remains unchanged.
+  workload, synchronization, and lifecycle behavior remains unchanged except
+  for the intentional shared singular name/fragment precedence.
 - [ ] Two detachable workloads run concurrently in one Microsandbox and can be
   listed, detached, and reattached independently.
 - [ ] Host tmux nesting shows no inner tmux process, prefix, status, window, or
@@ -107,6 +111,15 @@ multi-session boundary through its native session API.
   termination, final sync, and autostop.
 - [ ] Missing dtach and every missing/ambiguous/exited/attached/uncertain
   selector state fail actionably without starting or replaying a workload.
+- [ ] Bare `sbx attach` prefers exactly one CWD-associated sandbox, otherwise
+  requires exactly one global sandbox, then requires exactly one live
+  detachable session; ambiguity lists candidates without side effects.
+- [ ] Managed `--name`, `exec`, `sync`, `attach`, `cp`, and future singular
+  operations share one provider-neutral exact/fragment resolver; provider
+  adapters contain no independent precedence logic.
+- [ ] Existing host-directory selectors remain canonical launch-directory
+  selectors and retain each command's documented singular or multi-target
+  cardinality.
 - [ ] Documentation states the no-history floor and the stop/reboot/provider
   failure boundary.
 - [ ] The Cloudflare wish no longer serializes workloads behind one lease and
@@ -146,10 +159,22 @@ to Microsandbox.
 2. Exact 256-record, 1-MiB response, 4-KiB field, and 256-work bounds.
 3. `--detachable`, `sessions`, and `attach` parsing/help with a deterministic
    fake provider.
+4. One singular sandbox resolver that audits and replaces the separate
+   managed-run and provider-command selector paths without changing
+   multi-target command cardinality.
 
 **Acceptance Criteria:**
 - [ ] Parser and fake-provider tests cover successful multi-session flows and
   every invalid option, selector, state, and bound.
+- [ ] Parser/application tests pin empty-selector CWD-first/global-second
+  resolution, exact-name preference within each scope, one-session success,
+  and side-effect-free sandbox/session ambiguity.
+- [ ] Characterization tests cover managed `--name`, `exec`, `sync`, `attach`,
+  and `cp` through the same resolver, while `ls`, `stop`, and forced `rm`
+  preserve their documented multi-target cardinality.
+- [ ] Characterization tests prove an existing-directory selector is never
+  treated as a name fragment and singular commands require exactly one sandbox
+  associated with that canonical directory.
 - [ ] The contract does not import Microsandbox, dtach, Cloudflare, or CLI
   presentation details into provider-neutral types.
 - [ ] Ordinary request normalization remains byte-for-byte compatible.
@@ -298,6 +323,19 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 ---
 
 ## Review Results
+
+### Selector amendment review — 2026-07-29T03:56:37Z
+
+- **Verdict:** SHIP
+- **Reviewed WISH SHA-256:**
+  `3a6992c79a44776ec53502d4acf0a82cb29e1d4299fec1a9041eb63b29abbad6`
+- **Governing design reviewed-content SHA-256:**
+  `a283b0be8b4ce13d2bb5be9b611cb3ddefbd273fa249762b8db463db11159e05`
+- **Reviewer:** `/root/review_attach_selector_wish`
+- **Evidence:** The plan covers bare attach's empty selector, shared
+  CWD-first/global-second exact/fragment resolution, canonical directory
+  selectors, common singular-command reuse, preserved multi-target
+  cardinality, and prohibition of adapter or attach-specific resolver copies.
 
 ### Plan review — 2026-07-29T03:40:15Z
 
