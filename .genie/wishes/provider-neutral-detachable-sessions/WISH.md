@@ -251,7 +251,7 @@ guarantees when a workload outlives its initiating client.
 
 **Validation:**
 ```bash
-python3 -m pytest tests/unit/test_local_sessions.py tests/unit/test_git_return.py tests/unit/test_microsandbox_backend.py -q
+PYTHONPATH=src python3 -m pytest tests/unit/test_local_sessions.py tests/unit/test_git_return.py tests/unit/test_microsandbox_backend.py -q
 ```
 
 **depends-on:** group-2
@@ -325,6 +325,26 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 ---
 
 ## Review Results
+
+### Group 3 quality review — SHIP
+
+- **Verdict:** SHIP
+- **Reviewed commit:** `d2c1298c64902fec131e4b4bf4f0a351d1f4b294`
+- **Reviewer:** `/root/quality_pnds_group_3`
+- **Evidence:** Runtime-consuming effects now require successful live-transport
+  acknowledgement after durable marking and final proof; acknowledgement
+  failure suppresses stop, retains actionable host context, and retries without
+  replaying reconciliation. Direct managed and provider-exec tests admit
+  `ordinary_busy` while deferring effects. All prior concurrency,
+  `BaseException` restoration, force/recovery, acknowledgement/capacity,
+  bounds, selector, typed-sync-reason, and no-provider guarantees remain
+  intact.
+- **Validation:** Exact, aggregate, architecture, and focused suites passed 6,
+  693, 19, and 832 tests with documented baseline exclusions; compileall and
+  diff checks passed.
+- **Scope:** The final correction is limited to the coordinator and focused
+  tests, with no dependency, configuration, daemon, journal, version, or
+  unrelated process-idle change.
 
 ### Group 3 quality re-review — fix loop 2
 
