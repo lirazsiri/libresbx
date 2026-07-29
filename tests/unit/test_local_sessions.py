@@ -1004,7 +1004,7 @@ def test_lone_ctrl_p_flushes_byte_exactly_after_the_short_prefix_timeout():
     assert parser.feed(b"\x11") == local_sessions.DetachInputResult(b"\x11", False)
 
 
-def _spawn_relay_worker(tmp_path, host_slave):
+def _spawn_relay_worker(tmp_path, host_slave, *, early_continue=False):
     local_sessions.fcntl.ioctl(
         host_slave,
         termios.TIOCSWINSZ,
@@ -1013,20 +1013,28 @@ def _spawn_relay_worker(tmp_path, host_slave):
     ready = tmp_path / "relay-ready"
     attachment_pid = tmp_path / "attachment.pid"
     master_pid = tmp_path / "master.pid"
-    attachment = (
-        "import os, pathlib, signal; "
-        f"pathlib.Path({str(attachment_pid)!r}).write_text(str(os.getpid())); "
-        "signal.pause()"
-    )
+    suspend_window = tmp_path / "suspend-window"
+    suspend_release = tmp_path / "suspend-release"
+    attachment = "import signal; signal.pause()"
+    mask_setup = ""
+    if early_continue:
+        mask_setup = (
+            "real_pthread_sigmask=signal.pthread_sigmask\n"
+            "def synchronized_mask(how, signals):\n"
+            " result=real_pthread_sigmask(how, signals)\n"
+            " if how == signal.SIG_BLOCK and signal.SIGCONT in signals:\n"
+            f"  pathlib.Path({str(suspend_window)!r}).write_text('blocked')\n"
+            f"  release=pathlib.Path({str(suspend_release)!r})\n"
+            "  while not release.exists(): time.sleep(0.005)\n"
+            " return result\n"
+            "signal.pthread_sigmask=synchronized_mask\n"
+        )
     worker = (
-        "import json, os, pathlib, signal, subprocess, sys, termios\n"
+        "import os, pathlib, signal, subprocess, sys, time\n"
         "from libresbx.local_sessions import RawPtyProcess, relay_local_terminal\n"
         "from libresbx.sessions import TerminalConnectionOutcome, TerminalSpec\n"
         "fd=int(sys.argv[1])\n"
-        "original=termios.tcgetattr(fd)\n"
-        "watched=(signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM, "
-        "signal.SIGWINCH, signal.SIGTSTP, signal.SIGCONT)\n"
-        "handlers={item: signal.getsignal(item) for item in watched}\n"
+        "signal.signal(signal.SIGINT, signal.SIG_DFL)\n"
         "master=subprocess.Popen((sys.executable, '-c', "
         "'import signal; signal.pause()'), stdin=subprocess.DEVNULL, "
         "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, "
@@ -1035,6 +1043,9 @@ def _spawn_relay_worker(tmp_path, host_slave):
         f"child={attachment!r}\n"
         "endpoint=RawPtyProcess.start((sys.executable, '-c', child), "
         "environment=dict(os.environ), terminal=TerminalSpec(24, 80, 'xterm'))\n"
+        f"pathlib.Path({str(attachment_pid)!r}).write_text("
+        "str(endpoint._process.pid))\n"
+        f"{mask_setup}"
         "class Connection:\n"
         " def __init__(self): self._endpoint=endpoint; self.reason='running'\n"
         " def resize(self, terminal): self._endpoint.resize(terminal)\n"
@@ -1055,12 +1066,6 @@ def _spawn_relay_worker(tmp_path, host_slave):
         "connection=Connection()\n"
         "try:\n"
         " outcome=relay_local_terminal(connection, input_fd=fd, output_fd=output)\n"
-        " result={'state': outcome.state.value, "
-        "'reason': connection.reason, "
-        "'termios': termios.tcgetattr(fd) == original, "
-        "'handlers': all(signal.getsignal(item) is handlers[item] "
-        "for item in watched), 'master_alive': master.poll() is None}\n"
-        " print(json.dumps(result), flush=True)\n"
         "finally:\n"
         " os.close(output)\n"
         " if master.poll() is None: master.terminate()\n"
@@ -1075,7 +1080,44 @@ def _spawn_relay_worker(tmp_path, host_slave):
         preexec_fn=os.setpgrp,
         env={**os.environ, "PYTHONPATH": "src"},
     )
-    return process, ready, attachment_pid, master_pid
+    return (
+        process,
+        ready,
+        attachment_pid,
+        master_pid,
+        suspend_window,
+        suspend_release,
+    )
+
+
+def _process_is_live(pid):
+    try:
+        status = Path(f"/proc/{pid}/status").read_text()
+    except FileNotFoundError:
+        return False
+    return "\nState:\tZ" not in status
+
+
+def _cleanup_relay_process(process, *pid_paths):
+    if process.poll() is None:
+        os.kill(process.pid, signal.SIGCONT)
+        process.kill()
+        process.wait()
+    for pid_path in pid_paths:
+        if not pid_path.exists():
+            continue
+        pid = int(pid_path.read_text())
+        if _process_is_live(pid):
+            try:
+                os.kill(pid, signal.SIGCONT)
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        deadline = time.monotonic() + 3
+        while _process_is_live(pid):
+            if time.monotonic() >= deadline:
+                pytest.fail(f"relay helper {pid} was not reaped")
+            time.sleep(0.01)
 
 
 def _wait_for_relay_raw(process, ready, host_slave, original_mode):
@@ -1093,7 +1135,7 @@ def _wait_for_relay_raw(process, ready, host_slave, original_mode):
 
 @pytest.mark.parametrize(
     "received",
-    [signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT],
+    [signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGQUIT],
 )
 def test_relay_terminating_signal_detaches_only_client_and_restores_state(
     tmp_path,
@@ -1101,7 +1143,14 @@ def test_relay_terminating_signal_detaches_only_client_and_restores_state(
 ):
     host_master, host_slave = os.openpty()
     original_mode = termios.tcgetattr(host_slave)
-    process, ready, _attachment_pid, _master_pid = (
+    (
+        process,
+        ready,
+        attachment_pid,
+        master_pid,
+        _suspend_window,
+        _suspend_release,
+    ) = (
         _spawn_relay_worker(tmp_path, host_slave)
     )
     try:
@@ -1109,20 +1158,13 @@ def test_relay_terminating_signal_detaches_only_client_and_restores_state(
         os.kill(process.pid, received)
         stdout, stderr = process.communicate(timeout=5)
 
-        assert process.returncode == 0
-        assert json.loads(stdout) == {
-            "state": "detached",
-            "reason": "disconnect",
-            "termios": True,
-            "handlers": True,
-            "master_alive": True,
-        }
+        assert process.returncode == -received
+        assert stdout == ""
         assert stderr == ""
         assert termios.tcgetattr(host_slave) == original_mode
+        assert _process_is_live(int(master_pid.read_text()))
     finally:
-        if process.poll() is None:
-            process.kill()
-            process.wait()
+        _cleanup_relay_process(process, attachment_pid, master_pid)
         os.close(host_master)
         os.close(host_slave)
 
@@ -1130,7 +1172,14 @@ def test_relay_terminating_signal_detaches_only_client_and_restores_state(
 def test_relay_coordinates_suspend_resume_without_stopping_master(tmp_path):
     host_master, host_slave = os.openpty()
     original_mode = termios.tcgetattr(host_slave)
-    process, ready, attachment_pid_path, master_pid_path = (
+    (
+        process,
+        ready,
+        attachment_pid_path,
+        master_pid_path,
+        _suspend_window,
+        _suspend_release,
+    ) = (
         _spawn_relay_worker(tmp_path, host_slave)
     )
     try:
@@ -1170,21 +1219,125 @@ def test_relay_coordinates_suspend_resume_without_stopping_master(tmp_path):
         os.kill(process.pid, signal.SIGTERM)
         stdout, stderr = process.communicate(timeout=5)
 
-        assert process.returncode == 0
-        assert json.loads(stdout) == {
-            "state": "detached",
-            "reason": "disconnect",
-            "termios": True,
-            "handlers": True,
-            "master_alive": True,
-        }
+        assert process.returncode == -signal.SIGTERM
+        assert stdout == ""
+        assert stderr == ""
+        assert termios.tcgetattr(host_slave) == original_mode
+        assert _process_is_live(master_pid)
+    finally:
+        _cleanup_relay_process(
+            process,
+            attachment_pid_path,
+            master_pid_path,
+        )
+        termios.tcsetattr(host_slave, termios.TCSANOW, original_mode)
+        os.close(host_master)
+        os.close(host_slave)
+
+
+def test_relay_early_sigcont_cancels_suspend_without_lost_wakeup(tmp_path):
+    host_master, host_slave = os.openpty()
+    original_mode = termios.tcgetattr(host_slave)
+    (
+        process,
+        ready,
+        attachment_pid_path,
+        master_pid_path,
+        suspend_window,
+        suspend_release,
+    ) = _spawn_relay_worker(
+        tmp_path,
+        host_slave,
+        early_continue=True,
+    )
+    try:
+        _wait_for_relay_raw(process, ready, host_slave, original_mode)
+        deadline = time.monotonic() + 3
+        while not attachment_pid_path.exists() or not master_pid_path.exists():
+            assert process.poll() is None
+            if time.monotonic() >= deadline:
+                pytest.fail("relay subprocesses did not become ready")
+            time.sleep(0.01)
+        attachment_pid = int(attachment_pid_path.read_text())
+        master_pid = int(master_pid_path.read_text())
+
+        os.kill(process.pid, signal.SIGTSTP)
+        while not suspend_window.exists():
+            assert process.poll() is None
+            if time.monotonic() >= deadline:
+                pytest.fail("relay did not enter the blocked-CONT window")
+            time.sleep(0.005)
+        os.kill(process.pid, signal.SIGCONT)
+        suspend_release.write_text("continue pending")
+
+        deadline = time.monotonic() + 3
+        while (
+            termios.tcgetattr(host_slave) == original_mode
+            or "\nState:\tT"
+            in Path(f"/proc/{attachment_pid}/status").read_text()
+        ):
+            assert process.poll() is None
+            if time.monotonic() >= deadline:
+                pytest.fail("early SIGCONT did not cancel suspension")
+            time.sleep(0.01)
+        waited, _status = os.waitpid(
+            process.pid,
+            os.WNOHANG | os.WUNTRACED,
+        )
+        assert waited == 0
+        assert _process_is_live(master_pid)
+
+        os.kill(process.pid, signal.SIGTERM)
+        stdout, stderr = process.communicate(timeout=5)
+        assert process.returncode == -signal.SIGTERM
+        assert stdout == ""
         assert stderr == ""
         assert termios.tcgetattr(host_slave) == original_mode
     finally:
-        if process.poll() is None:
-            os.kill(process.pid, signal.SIGCONT)
-            process.kill()
-            process.wait()
+        _cleanup_relay_process(
+            process,
+            attachment_pid_path,
+            master_pid_path,
+        )
+        termios.tcsetattr(host_slave, termios.TCSANOW, original_mode)
+        os.close(host_master)
+        os.close(host_slave)
+
+
+def test_relay_fixture_reaps_separate_helpers_after_worker_crash(tmp_path):
+    host_master, host_slave = os.openpty()
+    original_mode = termios.tcgetattr(host_slave)
+    (
+        process,
+        ready,
+        attachment_pid_path,
+        master_pid_path,
+        _suspend_window,
+        _suspend_release,
+    ) = _spawn_relay_worker(tmp_path, host_slave)
+    try:
+        _wait_for_relay_raw(process, ready, host_slave, original_mode)
+        attachment_pid = int(attachment_pid_path.read_text())
+        master_pid = int(master_pid_path.read_text())
+        process.kill()
+        process.wait()
+        assert _process_is_live(master_pid)
+
+        _cleanup_relay_process(
+            process,
+            attachment_pid_path,
+            master_pid_path,
+        )
+
+        assert not _process_is_live(attachment_pid)
+        assert not _process_is_live(master_pid)
+    finally:
+        _cleanup_relay_process(
+            process,
+            attachment_pid_path,
+            master_pid_path,
+        )
+        termios.tcsetattr(host_slave, termios.TCSANOW, original_mode)
         os.close(host_master)
         os.close(host_slave)
 
