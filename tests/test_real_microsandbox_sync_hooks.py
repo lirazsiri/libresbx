@@ -23,6 +23,8 @@ MSB_EXECUTABLE = "LIBRESBX_TEST_MSB"
 MSB_HOME = "LIBRESBX_TEST_MSB_HOME"
 MSB_IMAGE = "LIBRESBX_TEST_MSB_IMAGE"
 CANONICAL_VERSION = re.compile(r"msb (\d+)\.(\d+)\.(\d+)\n\Z")
+EXISTING_ADMITTED_MINIMUM = (0, 5, 3)
+PROVEN_HOOK_SPECIFIC_MINIMUM = (0, 6, 6)
 COMMAND_TIMEOUT = 300.0
 CREATE_TIMEOUT = 10 * 60.0
 PUMP_LINES = 4096
@@ -42,11 +44,9 @@ def _required_resolved_path(variable: str, *, directory: bool) -> Path:
         _fail(f"{variable} must be an absolute path: {raw!r}")
     try:
         resolved = path.resolve(strict=True)
-        observed = path.stat()
+        observed = resolved.stat()
     except OSError as error:
         _fail(f"{variable} is unavailable: {raw!r}: {error}")
-    if resolved != path:
-        _fail(f"{variable} must already be resolved: {path} -> {resolved}")
     valid_kind = (
         stat.S_ISDIR(observed.st_mode)
         if directory
@@ -54,9 +54,12 @@ def _required_resolved_path(variable: str, *, directory: bool) -> Path:
     )
     if not valid_kind:
         kind = "directory" if directory else "regular file"
-        _fail(f"{variable} must name a {kind}: {path}")
-    if not directory and not os.access(path, os.X_OK):
-        _fail(f"{variable} must name an executable regular file: {path}")
+        _fail(f"{variable} must resolve to a {kind}: {path} -> {resolved}")
+    if not directory and not os.access(resolved, os.X_OK):
+        _fail(
+            f"{variable} must resolve to an executable regular file: "
+            f"{path} -> {resolved}"
+        )
     return path
 
 
@@ -124,7 +127,7 @@ def _preflight(
     *,
     environment: dict[str, str],
     sandbox_name: str,
-) -> str:
+) -> tuple[str, tuple[int, int, int]]:
     doctor = _run(
         (str(msb), "doctor"),
         environment=environment,
@@ -145,9 +148,17 @@ def _preflight(
         canonical = version.stdout.decode("ascii")
     except UnicodeDecodeError as error:
         pytest.fail(f"real Microsandbox --version was not ASCII: {error}")
-    assert CANONICAL_VERSION.fullmatch(canonical), (
+    match = CANONICAL_VERSION.fullmatch(canonical)
+    assert match is not None, (
         "real Microsandbox --version must be canonical "
         f"'msb MAJOR.MINOR.PATCH\\n', observed {canonical!r}"
+    )
+    parsed = tuple(int(part) for part in match.groups())
+    assert parsed >= PROVEN_HOOK_SPECIFIC_MINIMUM, (
+        "real Microsandbox sync-hook proof requires the proven hook-specific "
+        f"minimum {PROVEN_HOOK_SPECIFIC_MINIMUM}, observed {parsed}; the "
+        f"existing admitted minimum {EXISTING_ADMITTED_MINIMUM} lacks "
+        "'exec --stream'"
     )
     names = {
         record.get("name")
@@ -157,7 +168,7 @@ def _preflight(
         "refusing to reuse or remove a pre-existing real-test sandbox",
         sandbox_name,
     )
-    return canonical.rstrip("\n")
+    return canonical, parsed
 
 
 def _create_sandbox(
@@ -361,15 +372,20 @@ def test_real_microsandbox_provider_contract(
             "PATH": "/usr/bin:/bin",
         }
     )
-    version = _preflight(
+    version_output, parsed_version = _preflight(
         msb,
         environment=environment,
         sandbox_name=sandbox_name,
     )
     record_property("microsandbox_executable", str(msb))
+    record_property("microsandbox_executable_resolved", str(msb.resolve()))
     record_property("microsandbox_home", str(msb_home))
     record_property("microsandbox_image", image)
-    record_property("microsandbox_version", version)
+    record_property("microsandbox_version_output", version_output)
+    record_property(
+        "microsandbox_parsed_version",
+        ".".join(str(part) for part in parsed_version),
+    )
 
     primary_error: BaseException | None = None
     primary_traceback = None
@@ -489,6 +505,20 @@ def test_real_microsandbox_provider_contract(
             "workload-lock-released",
             "helper-returned",
         ]
+        rendered_version = ".".join(str(part) for part in parsed_version)
+        record_property(
+            "microsandbox_minimum_evidence",
+            (
+                "hook-specific minimum 0.6.6 proven; existing admitted "
+                "minimum 0.5.3 is insufficient"
+                if parsed_version == PROVEN_HOOK_SPECIFIC_MINIMUM
+                else (
+                    f"runtime {rendered_version} admits proven hook-specific "
+                    "minimum 0.6.6; existing admitted minimum 0.5.3 is "
+                    "insufficient"
+                )
+            ),
+        )
     except BaseException as error:
         primary_error = error
         primary_traceback = error.__traceback__
