@@ -38,8 +38,8 @@ that can satisfy that outcome without risking silent local execution.
 - Ship a pinned, user-deployed Worker gateway around Cloudflare's official
   Sandbox SDK and base image.
 - Maintain a single-tenant remote catalog with one current Restic snapshot,
-  workspace/durable revisions, concurrent active sessions, and one short
-  exclusive lifecycle gate per sandbox.
+  workspace/durable revisions, concurrent active sessions, serialized live
+  backup, and exclusive quiescent lifecycle modes per sandbox.
 - Run a provenance-pinned Restic client inside the container against
   `restic/v1/<sandbox-id>/` using a gateway-derived repository password and
   temporary prefix-scoped R2 credentials.
@@ -82,9 +82,9 @@ that can satisfy that outcome without risking silent local execution.
 | 3 | Use a user-deployed, single-tenant gateway on the official Sandbox SDK. | The SDK supplies runtime primitives; the gateway adds only authoritative LibreSBX metadata, auth, persistence ownership, and admission. |
 | 4 | The gateway is authoritative for remote inventory, active sessions, current Restic snapshot, and fixed compute class. | A host shadow database would drift and prevent another configured host from managing the same deployment. |
 | 5 | Wrangler `containers[].instance_type` is the sole compute-class source of truth. | Cloudflare resources are deployment configuration, not a per-sandbox option; any compiled/protocol manifest value is derived from and contract-tested against Wrangler, never an independent environment label. |
-| 6 | One current Restic snapshot lives in `restic/v1/<sandbox-id>/`; v1 explicitly forgets all non-catalog snapshots and runs `prune --max-unused unlimited`; an informational benchmark compares cold behavior with SDK SquashFS through 1,000 mutations. | Restic avoids repeated whole-workspace uploads while keeping an off-the-shelf encrypted format; measurement informs operators without postponing the architecture decision to the final group. |
-| 7 | Native concurrent SDK sessions implement the integrated provider-neutral detachable-session contract and its 256-record/1-MiB/4-KiB/256-reconciliation limits; admission is atomic against current gateway state, while lifecycle revision preconditions, CAS publication, and a short exclusive gate handle durability. | This preserves local-msb multi-terminal and detach/attach behavior without rejecting a second session merely because the first advanced the record or inventing a Cloudflare-only UX. |
-| 8 | Stop snapshots only when the current workspace revision is not durable, then destroys; remove immediately sweeps the exact R2 prefix, while the Coordinator's single earliest-deadline alarm finalizes bounded tombstone batches after credential expiry, multipart abort, and a one-hour guard. | These mappings avoid duplicate stop I/O and make ordinary deletion truthful without a separate cleanup service; deliberate external expiry-boundary writes remain an accepted guest-owned limitation. |
+| 6 | One current Restic snapshot lives in `restic/v1/<sandbox-id>/`; `restic backup --force` targets every five minutes while tracked writers remain, every successful publication forgets non-catalog snapshots, `prune --max-unused unlimited` runs only at quiescent/stop boundaries, and an informational benchmark compares cold behavior with SDK SquashFS through 1,000 mutations. | Long-lived coding TUIs need bounded-loss recovery without exiting. Restic keeps the format off-the-shelf and incremental while measurement records its actual cost. |
+| 7 | Native concurrent SDK sessions implement the integrated provider-neutral detachable-session contract and its exact bounds. One persistence-job slot serializes Restic; live backup does not acquire the lifecycle gate, while quiescent backup/restore/stop/remove close admission and supersede any live job. | This preserves local-msb multi-terminal and detach/attach behavior, protects active work, and still obtains cleaner lifecycle snapshots without a Cloudflare-only UX. |
+| 8 | A live snapshot records a recoverable non-atomic file-level capture while leaving the workspace dirty; stop skips backup only when the current revision is quiescently durable. Remove immediately sweeps the exact R2 prefix, while the Coordinator's single earliest-deadline alarm serves live-backup deadlines and finalizes bounded tombstones. | A live checkpoint must never suppress the cleaner stop backup, and the existing alarm avoids a second scheduler. |
 | 9 | Use one bounded tar/Git RPC stream and existing trusted-host Git validation. | RPC supports large streaming, so a chunk protocol, public remote, or new artifact format is unnecessary. |
 | 10 | Built-in-agent API-key interception is implemented; configuring either named Worker secret remains optional. | This keeps secrets outside guest/durable catalog state while making the supported capability complete; OAuth and dynamic credentials remain separate work. |
 | 11 | Unsupported options fail before DNS or gateway activity and Cloudflare never falls back to local. | Silent degradation would violate user intent and obscure the actual isolation/cost boundary. |
@@ -103,25 +103,26 @@ provider continues to use local Microsandbox authority.
 
 - **Simplest complete design:** One application boundary, the existing local
   runtime as an adapter, one Cloudflare adapter, and a thin SDK gateway with a
-  catalog, current Restic snapshot pointer, active-session map, and exclusive
-  lifecycle gate.
+  catalog, current Restic snapshot pointer, active-session map, one serialized
+  persistence-job slot, an optional admission-closing lifecycle gate, and one
+  next-live-backup deadline on each active dirty sandbox.
 - **Added machinery:** The gateway is required because the stock bridge lacks
   authoritative LibreSBX inventory and persistence ownership; R2 is required
   because container files are ephemeral after sleep; Restic is the
   off-the-shelf encrypted incremental filesystem backup client; deterministic
   key derivation and provider-native temporary prefix credentials avoid new
   secret state; the active map is required because PTYs can survive client
-  disconnect while concurrent sessions remain supported; deletion tombstones
-  plus the Coordinator's single
-  earliest-deadline alarm are required because guest-visible temporary write
-  credentials can outlive `rm`, with fixed batch limits rather than a separate
-  cleanup service.
+  disconnect while concurrent sessions remain supported; the Coordinator's
+  single earliest-deadline alarm is the smallest way to protect a detached or
+  long-lived TUI without host polling and also finalizes deletion tombstones
+  whose guest-visible credentials outlive `rm`. Fixed per-invocation bounds
+  avoid a second scheduler or cleanup service.
 - **Deferred until measured:** Multiple classes, OAuth, advanced networking,
   paste, tunnels, warm pools, user-visible history, multi-tenancy, automatic
   workload retries/replay, append-only recovery, and master-key rotation
   require a concrete follow-up need or measured limitation.
 - **Complexity removed:** No raw Containers controller, local shadow registry,
-  scheduler, dynamic/per-sandbox credential database, SigV4 proxy, chunk
+  second/general scheduler, dynamic/per-sandbox credential database, SigV4 proxy, chunk
   protocol, operation journal, replay engine, background reconciliation,
   general cleanup queue, or fallback path.
 
@@ -184,7 +185,7 @@ provider continues to use local Microsandbox authority.
   ownership and an already attached terminal is refused. A `launching` PTY without a recorded ready event stays
   uncertain/force-only and is not relaunched merely because its SDK session
   exists.
-- [ ] `starting` and `preparing` reservations block final-writer checkpoint
+- [ ] `starting` and `preparing` reservations block final-writer quiescent-checkpoint
   acquisition. Admission and the `preparing` to `launching` CAS both require no
   lifecycle gate; gate acquisition atomically requires no writer or launch
   reservation. Race tests prove no provider call or revision advance inside
@@ -204,19 +205,50 @@ provider continues to use local Microsandbox authority.
   admissions re-enable keepalive after gate release and before launch;
   failures remain visible and retryable.
 - [ ] A mutating session marks the workspace dirty. One ending while another
-  writer remains returns its process result without a durability claim; the
-  final writer transition closes admission briefly, captures the current workspace
-  revision as its gate-owned checkpoint target, and publishes a verified
-  Restic snapshot by CAS against that target rather than a session's admission
-  revision. Failure retains the previous snapshot and an uncertain response
-  never replays the workload.
-- [ ] Restic backup starts only after all recorded foreground processes and
-  SDK-tracked process groups are terminal; live descendants remain active,
-  force terminates all tracked groups and still attempts backup, and
-  untracked OS-detached writers are unsupported rather than grounds to skip it.
+  writer remains returns its process result without a quiescent durability
+  claim. While writers remain, the existing Coordinator alarm schedules one
+  serialized `restic backup --force` attempt on a fixed five-minute target
+  without closing exec, PTY input, or session admission.
+- [ ] A verified exit-0 live backup becomes the one current snapshot with
+  capture kind/time while leaving the workspace dirty and durable revision
+  unchanged. Exit `3`, fatal error, interruption, or verification failure
+  retains the previous snapshot and schedules retry; no TUI must exit.
+- [ ] The final writer transition closes admission briefly, captures the
+  current workspace revision, and publishes a quiescent snapshot by revision
+  CAS. Live descendants prevent only this cleaner capture; force terminates all
+  tracked groups and still attempts it.
+- [ ] Persistence-job generation and exact Restic process IDs prevent overlap,
+  publish only through the original `waitForExit()` handle, and prevent a
+  stale live result from replacing a later quiescent result. After alarm loss,
+  a matching running or absent process is killed/cleared and retried without
+  publication.
+- [ ] The alarm never holds `blockConcurrencyWhile` across `waitForExit()`;
+  normal command/PTY events interleave and lifecycle events may atomically
+  supersede the live job generation.
+- [ ] Live jobs expose a ten-minute provider-call timeout and request
+  continuation for minute eleven. The 15-minute alarm wall is the
+  original-handler cleanup handoff, not a process-death ceiling; recovery stays
+  earliest-due until the next delivered handler performs exact cleanup.
+  Final-writer, stop, restore, and
+  remove gates supersede a hung live job, restore denial, retain the previous
+  snapshot, and proceed without waiting indefinitely.
 - [ ] Sleep or stop followed by reuse restores the catalog's exact Restic
-  snapshot into a fresh workspace; stop performs no backup when the catalog
-  says the current workspace revision is already durable.
+  snapshot into a fresh workspace, including the latest live recovery point;
+  stop performs no backup only when the current revision is quiescently
+  durable.
+- [ ] Restoring a live capture after later mutation atomically increments the
+  container epoch and workspace revision, materializes the selected bytes as
+  the new durable revision while retaining live lineage, revokes attachments,
+  converts old work to provider-lost pending sync, rebases already-pending
+  results as recovery-uncertain with invalidated old Git expectations, and
+  rejects stale epoch/revision operations.
+- [ ] Quiescent backup, restore, stop, and remove persist an owning generation,
+  phase, deadline, exact provider IDs, and pre-operation revision. Reset tests
+  at every external phase prove exact cleanup or idempotent published-phase
+  completion, eventual gate release, and no guessed success. Restore
+  pre-publication crashes discard only the unpublished target; post-publication
+  crashes preserve the new epoch and finish cleanup without rollback. The
+  keepalive policy-restoration gate has equivalent reset/retry/release tests.
 - [ ] Each repository is limited to `restic/v1/<sandbox-id>/`; the gateway uses
   byte-exact KDF contract `1`, verifies the non-secret master-key ID, and gives
   Restic seven-day temporary `object-read-write` R2 credentials for only that
@@ -229,10 +261,10 @@ provider continues to use local Microsandbox authority.
   prefix mapping, HKDF salt/info/output encoding, and the design test vector
   are contract-tested with sibling-prefix and derivation-collision cases.
 - [ ] Retention explicitly preserves the catalog-selected snapshot ID and
-  forgets every other snapshot before prune, even if an unreferenced snapshot
-  has a later timestamp; it runs `prune --max-unused unlimited`, retries failed
-  maintenance at later durability boundaries, and applies no age-based
-  lifecycle deletion to a live Restic prefix.
+  forgets every other snapshot, even if an unreferenced snapshot has a later
+  timestamp; it runs `prune --max-unused unlimited` only after quiescent/stop
+  publication, retries failed maintenance at later quiescent boundaries, and
+  applies no age-based lifecycle deletion to a live Restic prefix.
 - [ ] Stop/remove reconcile first, refuse live/uncertain sessions, and require
   eligible pending host sync; unavailable context remains visibly pending.
   Force closes admission, terminates all tracked work, attempts Restic, then
@@ -242,35 +274,41 @@ provider continues to use local Microsandbox authority.
   visibly `deleting` through maximum credential expiry plus a one-hour guard,
   aborts incomplete multipart uploads, and requires a later empty confirmation
   before deleting the tombstone.
-- [ ] The Coordinator's one alarm slot preserves/schedules the earliest
-  deadline, processes at most 16 due tombstones plus one 1,000-object page and
-  one 1,000-multipart-upload page per tombstone, immediately reschedules
-  remaining due work, otherwise schedules the next future deadline, and
-  explicitly reschedules failure/restart cases.
+- [ ] The Coordinator's one alarm slot preserves/schedules the minimum
+  lifecycle-recovery, live-backup, or tombstone deadline through three indexed
+  `LIMIT 1` queries. Due lifecycle recovery advances or clears one gate job
+  first; otherwise a persisted turn bit alternates live versus deletion. Every
+  live attempt advances its deadline to completion plus five minutes, and each
+  ordinary invocation services at most one live backup or 16 due tombstones
+  plus bounded object/upload pages. Stale-handler, multi-sandbox, hung-job, and
+  tombstone tests prove recovery priority and ordinary-work starvation freedom.
 - [ ] Wrangler pins `limits.subrequests` to `50000`; the alarm's worst-case
   16,048 R2 subrequests remains below it, and manifest/preflight/static tests
   fail if either the limit or batch arithmetic drifts.
-- [ ] Before R2 I/O the alarm schedules a nine-minute continuation heartbeat,
-  applies a 15-second timeout per request, and starts no new work after eight
-  minutes. Progress persists only after successful idempotent operations; a
-  simulated hard termination retains tombstones/cursors and resumes from the
-  heartbeat without relying on finite automatic retries.
+- [ ] Live alarms persist an eleven-minute crash continuation and enforce a
+  ten-minute provider-call timeout. Handler-loss tests run the continuation at
+  minute eleven; still-hung serialized-handler tests reach the 15-minute
+  alarm-wall cleanup handoff, then deliver the continuation at varied later
+  times before it kills/clears a
+  matching running or absent process without publishing. Deletion alarms keep
+  the nine-minute heartbeat, 15-second R2 timeout, eight-minute start cutoff,
+  and success-only cursors.
 - [ ] Every shared-contract entry point reconciles gateway records against
-  Cloudflare first: live stays writer-active, terminal detachable work becomes
+  Cloudflare first: live stays writer-active, finished detachable work becomes
   pending-sync, unknown remains uncertain/force-only, deadline alone never
-  clears state, and the final writer transition acquires the checkpoint gate
-  once.
+  clears state, live backup remains due while writers persist, and the final
+  writer transition acquires the quiescent checkpoint gate once.
 - [ ] Wrangler's configured instance type is the only class authority;
   gateway preflight/inventory report the derived value; CPU/memory inputs fail
   before network activity.
-- [ ] `--no-net` denies public guest egress before untrusted execution; after
-  all-writer quiescence only the image-owned Restic process temporarily
-  receives exact R2 egress, and denial is restored before gate release or any
-  later untrusted process. Restore applies the same transition before first
-  workload.
-- [ ] Unsupported untracked OS-detached processes are documented as potentially sharing
-  only the temporary exact-R2/own-prefix window; they gain no sibling-prefix,
-  host, gateway-secret, or general Internet authority.
+- [ ] `--no-net` denies general public guest egress before untrusted execution.
+  Live and quiescent backup temporarily allow only exact R2 egress, and denial
+  is restored before the persistence job clears and before any lifecycle gate
+  releases. Restore applies the same transition before first workload.
+- [ ] Tracked live sessions and unsupported OS-detached processes are
+  documented as potentially sharing only the temporary exact-R2/own-prefix
+  window; they gain no sibling-prefix, host, gateway-secret, or general
+  Internet authority.
 - [ ] Optional OpenAI/Anthropic Worker secrets never enter guest state,
   Coordinator storage, R2, logs, diagnostics, or dry-run, and reach only exact
   approved HTTPS hosts/ports/headers during a matching active session.
@@ -427,8 +465,10 @@ minimal authoritative catalog without process or persistence implementation.
 3. Add sandbox identity/catalog records, revision preconditions, fixed-class
    reporting, a crash-safe session map with idempotency/admission, preallocated
    provider IDs, attachment generations, narrow ended-pending-sync results,
-   the exact 50,000 subrequest deployment limit, and an exclusive lifecycle
-   gate behind injected SDK/R2/crypto ports.
+   container epoch, the exact 50,000 subrequest deployment limit, capture
+   kind/time, next-live-backup deadline, persistence-job generation, persisted
+   alarm-turn bit, and an optional
+   admission-closing lifecycle gate behind injected SDK/R2/crypto ports.
 4. Add control, auth, manifest, binding, migration, minimal-state, hostile
    metadata, and fake-clock unit tests.
 
@@ -441,11 +481,14 @@ minimal authoritative catalog without process or persistence implementation.
   compiled manifest is mechanically derived/validated and no environment
   variable can relabel it.
 - [ ] Catalog state contains only identity, lifecycle, fixed class, current
-  Restic snapshot/workspace/durable revision/KDF contract version, bounded
+  Restic snapshot/capture kind/time, container epoch, workspace/durable
+  revisions with dirty derived only from their inequality, KDF contract
+  version, next-live-backup deadline, one optional persistence job carrying
+  its generation, bounded
   live/uncertain/narrow ended-pending-sync session records with attachment
-  claims, and an optional lifecycle gate; tests reject host-authoritative
+  claims, and an optional admission-closing lifecycle gate; tests reject host-authoritative
   liveness, general completed-session history, journal, candidate snapshot,
-  derived credential state, or queue.
+  derived credential state, or general queue.
 - [ ] Session inventory includes the provider-neutral bounded `command`,
   liveness, `attached`, exit, uncertainty, and pending-sync fields; attachment
   generation tokens are redacted capabilities, never display data or host
@@ -487,14 +530,15 @@ while making Cloudflare-side command state canonical across disconnects.
    force-all, provider-native `--no-net`, and timeout/disconnect behavior.
    Enforce the inherited bounds; serialize attachment with generation claims,
    heartbeats, old-proxy revocation, and both-direction frame ownership checks; retain narrow
-   ended-pending-sync results; and expose an exclusive writer-quiescent
-   transition that can allow one exact
-   persistence endpoint and must restore denial before gate release.
+   ended-pending-sync results; expose a live-backup mode that serializes
+   persistence without closing admission and an exclusive writer-quiescent
+   mode; and restore exact-R2 denial before the persistence job clears.
 3. Reconcile the gateway-side active map on later inspect/mutation by querying
    each recorded Cloudflare process, never by host state, deadline, or workload
    replay. Run this bounded pass before every shared-contract entry point; the
-   last writer transition acquires the lifecycle gate only when no launch
-   reservation exists. Record `starting`,
+   last writer transition acquires the quiescent lifecycle gate only when no
+   launch reservation exists. Live backup never requires zero writers or launch
+   reservations. Record `starting`,
    one-winner keepalive `preparing`, then `launching`; use custom SDK
    session/process IDs to adopt an exact launched process, leave an absent
    `launching` entry uncertain/force-only, and never replay it. A PTY becomes
@@ -506,14 +550,15 @@ while making Cloudflare-side command state canonical across disconnects.
    replacement and old-close ordering, attached-session refusal, fresh-host
    inventory, exact inherited bounds, every reconciliation entry point,
    ended-pending-sync, keepalive transitions, both admission/start crash
-   windows, idempotent retry, unknown, disconnect, descendant, force-all, and
-   hostile stream cases.
+   windows, policy-restoration-gate reset/retry/release, idempotent retry,
+   unknown, disconnect, descendant, force-all, and hostile stream cases.
 
 **Acceptance Criteria:**
 
 - [ ] Raw terminal bytes are never interpreted as control; enhanced image/file
   paste is absent but ordinary/native/bracketed paste bytes pass through.
-- [ ] Concurrent sessions are admitted while no lifecycle gate is held; each
+- [ ] Concurrent sessions are admitted while no admission-closing lifecycle
+  gate is held; an active `live-backup` persistence job is compatible. Each
   has independent shell state and shares the sandbox filesystem/process space.
   Gateway/Cloudflare state, not host state, controls bounded inventory and
   attach; any live session holds keepalive and prevents premature autostop.
@@ -533,15 +578,18 @@ while making Cloudflare-side command state canonical across disconnects.
   current generation, and an old close cannot clear a newer attach. Attach
   never allocates a session or dirties the workspace.
 - [ ] Every shared entry point reconciles before deciding. Live/unknown remain
-  active or force-only; terminal detachable work becomes
+  active or force-only; finished detachable work becomes
   `ended-pending-sync`; eligible sync clears it and unavailable host context
-  keeps it visible. When the last writer leaves, admission closes, captures
-  the current revision, and checkpoints exactly once only after
+  keeps it visible. While writers remain, live backup does not close admission.
+  When the last writer leaves, admission closes, captures the current revision,
+  and quiescently checkpoints exactly once only after
   `starting`/`preparing` reservations also reach zero, even if pending sync
   remains.
-- [ ] Starting/preparing versus final-writer race tests prove reservations
-  block the gate, gate ownership blocks admission and launch CAS, and neither
-  provider launch nor revision advance occurs during checkpoint.
+- [ ] Starting/preparing versus final-writer quiescent-gate race tests prove
+  reservations block the gate, admission-closing gate ownership blocks
+  admission and launch CAS, and neither provider launch nor revision advance
+  occurs during that checkpoint. The same tests prove `live-backup` permits
+  admission and launch.
 - [ ] Keepalive enable/restore ordering, preparing-crash cleanup,
   live/unknown/pending retention, post-checkpoint second reconciliation, and
   failure retry behavior pass deterministic tests.
@@ -552,13 +600,18 @@ while making Cloudflare-side command state canonical across disconnects.
   after its zero-state reconciliation and races a new admission. The lifecycle
   gate keeps that admission in `starting` until restore completes; it then
   enables keepalive before launch, leaving provider keepalive on while active.
-- [ ] Restic readiness requires every recorded process group to be terminal.
-  Live descendants remain active and force kills all tracked groups, then
-  still attempts a best-effort checkpoint; untracked OS-detached writers are
-  explicitly unsupported.
+- [ ] A reset during the admission-closing policy-restoration call recovers
+  from its persisted owning generation, phase, deadline, and provider identity;
+  the alarm retries or completes the exact operation and releases admission
+  without assuming an absent response means success.
+- [ ] Live Restic readiness does not require sessions or descendants to finish
+  and does not block PTY input, exec, or admission. Quiescent readiness does;
+  force kills all tracked groups and then still attempts the cleaner
+  checkpoint.
 - [ ] `--no-net` is active before untrusted execution; the trusted transition
-  cannot run before all-writer quiescence, failure to restore denial keeps
-  the lifecycle gate unavailable, and command/PTY/file bounds,
+  temporarily allows only exact R2 during live or quiescent backup, failure to
+  restore denial keeps the persistence job uncleared and any lifecycle gate
+  unavailable, and command/PTY/file bounds,
   exit mapping, and disconnect behavior pass deterministic hostile tests.
 
 **Validation:**
@@ -585,25 +638,53 @@ stop/remove durability truthful without a protected recovery subsystem.
    master-key ID verification, and use Cloudflare's documented local
    JWT-signing flow with pinned `jose` to mint provider-maximum seven-day
    temporary `object-read-write` credentials for only that exact prefix.
-2. Implement exclusive-gate stale-lock cleanup, backup, returned-snapshot
-   verification, revision-CAS publication, exact-snapshot restore into a fresh
-   workspace, and post-publication maintenance that forgets every snapshot
-   except the catalog-selected snapshot ID before
-   `prune --max-unused unlimited`.
-3. Implement already-durable stop skip, dirty stop snapshot/destroy,
+2. Implement serialized stale-lock cleanup and `restic backup --force` for
+   both live and quiescent modes, returned-snapshot/exit verification,
+   persistence-job-generation publication for live captures, revision-CAS
+   publication for quiescent captures, exact-snapshot restore into a fresh
+   workspace with atomic epoch/revision/session-lineage transition, and
+   post-publication maintenance that forgets every snapshot except the
+   catalog-selected ID. Run `prune --max-unused unlimited` only after
+   quiescent/stop publication.
+3. Use the Coordinator's existing earliest-deadline alarm to target one live
+   backup every five minutes while tracked writers remain dirty, recover alarm
+   interruption by killing/clearing the exact Restic process without
+   publication, enforce a ten-minute provider timeout, request continuation at
+   minute eleven, treat the 15-minute alarm wall as cleanup handoff rather than
+   process-death proof, and retry
+   failed/incomplete attempts without blocking workload admission. Allow quiescent
+   backup/restore/stop/remove to acquire the lifecycle gate while a live job
+   runs, close admission, supersede/kill that exact job, and prevent any new
+   live job before proceeding. Represent every admission-closing gate as a
+   persisted owning-generation lifecycle job with operation kind, phase,
+   deadline, exact provider IDs, pre-operation revision, and alarm
+   continuation. Recover resets by exact cleanup or idempotent completion from
+   the last published phase; never infer success from an absent process.
+   Make lifecycle recovery an indexed third deadline source with priority over
+   ordinary work; schedule the minimum across all three sources. Persist an
+   alternating turn for live versus deletion when no recovery is due. Implement
+   quiescently-durable stop skip,
+   dirty stop snapshot/destroy,
    `stop --force` terminate-all then best-effort checkpoint (retaining the
    container and previous durable snapshot if checkpoint fails), and immediate
    bounded prefix deletion for remove. Retain one minimal `deleting`
    tombstone through the seven-day credential-expiry boundary plus one-hour
-   guard. Use the Coordinator's single alarm as an earliest-deadline scheduler
-   for bounded tombstone/object/multipart pages through the pinned S3 client,
+   guard. The same single alarm schedules bounded
+   tombstone/object/multipart pages through the pinned S3 client,
    exact-prefix multipart abort, later zero-object/zero-upload confirmation,
    explicit failure rescheduling, and a pre-I/O continuation heartbeat with
    request/elapsed-time cutoffs below the provider alarm wall time.
 4. Add deterministic fake R2/Restic/SDK/clock tests across initialization,
    derivation/test-vector/key-ID checks, identifier collision, cross-prefix
-   denial, lock handling, snapshot/CAS, restore, response loss, retention
-   failure, guest tampering, multiple deletion deadlines, alarm replacement,
+   denial, lock handling, live mutation, five-minute targeting, live versus
+   quiescent publication, exact-process kill/fail alarm recovery, hung-job
+   lifecycle supersession, fair multi-sandbox/tombstone selection,
+   snapshot/CAS, live-lineage restore including a post-capture finished
+   pending-sync session whose commit is absent, response loss, retention
+   failure, guest tampering, reset at every gated external-call phase, restore
+   crashes immediately before and after catalog publication, mixed
+   lifecycle/live-backup/deletion deadlines, stale-handler/later-deadline alarm
+   replacement,
    object and multi-page multipart pagination, abort failure/restart, upload
    completion at the expiry boundary, sibling isolation, guard timing, and
    failure/restart.
@@ -614,18 +695,44 @@ stop/remove durability truthful without a protected recovery subsystem.
 
 **Acceptance Criteria:**
 
-- [ ] Restic runs only after Group 3's quiescence gate, uses the image-owned
-  checksum-pinned binary, receives secrets only in its process environment,
-  and under `--no-net` receives only exact R2 egress. Denial returns before
-  gate release or any later untrusted execution.
-- [ ] A returned Restic snapshot becomes current only after verification and
-  successful CAS; failure retains the prior catalog snapshot and response loss
-  never triggers workload replay.
-- [ ] The current catalog snapshot restores into a fresh workspace; `stop`
-  skips Restic when workspace and durable revisions match. `stop --force`
+- [ ] Live Restic runs with `--force` while sessions remain active, uses the
+  image-owned checksum-pinned binary, serializes only against other
+  persistence/lifecycle jobs, and leaves PTY input, exec, and admission open.
+  Quiescent Restic uses Group 3's admission-closing gate. Live jobs have a
+  ten-minute provider timeout and may publish only from the original
+  `waitForExit()` result; the wait is never wrapped in
+  `blockConcurrencyWhile`.
+- [ ] If the final writer, stop, restore, or remove arrives during a live job,
+  it atomically closes admission, kills/clears that exact Restic process and
+  failed generation, restores denial, then proceeds without overlap or
+  indefinite wait. No alarm starts a live job under a lifecycle gate, and a
+  final-writer race cannot reopen admission between captures.
+- [ ] Under `--no-net`, both modes receive only exact R2 egress. Tracked guests
+  may share that route and their own prefix authority during live backup;
+  denial returns before the job clears and before any lifecycle gate releases.
+- [ ] A returned exit-0 Restic snapshot becomes current only after verification
+  and successful owning-job CAS. A live result records capture kind/time while
+  leaving dirty/durable revision unchanged; a quiescent result clears dirty by
+  revision CAS. Exit `3` or failure retains the prior catalog snapshot and
+  response loss never triggers workload replay.
+- [ ] The current catalog snapshot, whether live or quiescent, restores into a
+  fresh workspace; `stop` skips Restic only when workspace and durable
+  revisions match after a quiescent capture. `stop --force`
   terminates all tracked groups and still attempts Restic; failure leaves the
   container available for retry, retains the previous snapshot, and never
   claims the latest state is durable.
+- [ ] Restore atomically increments container epoch and workspace revision,
+  sets durable revision to the newly materialized revision, retains original
+  capture kind/time/revision, revokes attachments, converts old-epoch
+  live/unknown sessions to provider-lost pending sync, rebases old pending-sync
+  sessions as recovery-uncertain without claiming their post-capture refs, and
+  rejects stale CAS, attach, or sync.
+- [ ] Restore writes only to an unpublished, non-admitting target and persists
+  its verified target identity before catalog publication. A pre-publication
+  crash destroys that exact target and leaves the old epoch current; a
+  post-publication crash preserves the new epoch and idempotently completes
+  old-target cleanup. Quiescent backup, stop, and remove have equivalent
+  persisted phase/deadline recovery, and no reset can strand admission closed.
 - [ ] The master secret is 32 CSPRNG bytes encoded as 64 lowercase hex
   characters; sandbox IDs match the design's ASCII grammar; KDF salt, info,
   output length/base64url encoding, key-ID formula, and test vector match the
@@ -643,9 +750,10 @@ stop/remove durability truthful without a protected recovery subsystem.
   or exceptions.
 - [ ] Retention passes the catalog-selected snapshot ID explicitly, forgets
   every other snapshot even when an unreferenced snapshot has a later
-  timestamp, then runs `prune --max-unused unlimited`; interrupted/stale locks
-  and failed maintenance retry only under catalog serialization. No age-based
-  lifecycle rule targets the live `restic/` prefix.
+  timestamp; live publication does not prune, while quiescent/stop publication
+  runs `prune --max-unused unlimited`. Interrupted/stale locks and failed
+  maintenance retry only under catalog serialization. No age-based lifecycle
+  rule targets the live `restic/` prefix.
 - [ ] Remove immediately sweeps without touching sibling prefixes, records
   credential expiry and `confirm_after = expiry + 1 hour`, stays `deleting`,
   uses the pinned S3 client with Worker parent credentials to list/abort at
@@ -653,19 +761,28 @@ stop/remove durability truthful without a protected recovery subsystem.
   only a later zero-object/zero-upload confirmation may delete the tombstone.
   A deliberate external
   expiry-boundary write remains an accepted guest-owned limitation.
-- [ ] Creating a later tombstone never replaces an earlier alarm; each
-  invocation handles at most 16 due tombstones, one 1,000-object page, and one
-  1,000-multipart-upload page each; it schedules immediate continuation for
-  due work, otherwise the earliest future deadline, and persists a new alarm
-  after every caught failure.
+- [ ] A later lifecycle, live-backup, or tombstone deadline never replaces an
+  earlier alarm. Three indexed `LIMIT 1` queries select each source; due
+  lifecycle recovery runs first and advances or clears one gate job, then a
+  persisted turn bit alternates live versus deletion when both are due. Every
+  attempted live deadline advances, and each ordinary invocation services at
+  most one live backup or 16 due tombstones with bounded pages. Tests prove a
+  stale handler cannot displace gate recovery and no sandbox or ordinary class
+  starves.
 - [ ] `wrangler.jsonc` configures exactly 50,000 subrequests; the bounded
   16-tombstone/1,000-upload arithmetic proves at most 16,048 R2 subrequests per
   invocation and has deployment-manifest, preflight, and drift tests.
-- [ ] Fake-clock/restart tests prove the nine-minute heartbeat precedes all
-  network I/O, each request aborts after 15 seconds, no new work starts after
-  eight minutes, cursor updates follow successful operations only, a hard
-  termination resumes safely, and normal completion replaces the heartbeat
-  with the immediate/earliest correct alarm.
+- [ ] Fake-clock/restart tests prove live jobs persist an eleven-minute
+  continuation, expose ten minutes as the provider-call timeout and 15 minutes
+  as the original-handler cleanup handoff, publish only from the original
+  process handle, keep recovery earliest-due through delayed delivery, and
+  kill/clear running or absent jobs after handler loss or hard alarm
+  termination. Every
+  admission-closing lifecycle operation is recovered from its persisted phase
+  and owning generation without guessing external success or indefinitely
+  retaining its gate.
+  Deletion retains its nine-minute heartbeat, 15-second request timeout,
+  eight-minute cutoff, and success-only cursor advancement.
 - [ ] Local benchmark artifacts cover the stated mutation counts and metrics
   for both formats; the same harness has a strict secret-gated real-R2 mode
   consumed by Group 7. The fixed v1 policy is
@@ -806,8 +923,9 @@ enforce both toolchains in CI, and record a real end-to-end Cloudflare proof.
    work later supplies a matching tag.
 2. Complete README, man/help, package description, support/error/output
    reference, guest-owned-persistence/retention/prune/master-key-loss/
-   reflection/cost explanation, and clarify that the Python wheel does not
-   contain the gateway.
+   reflection/cost explanation, document the five-minute target versus backlog,
+   ten-minute live-job timeout, live/non-atomic capture lineage, and clarify
+   that the Python wheel does not contain the gateway.
 3. Add a `check` target that runs
    `PYTHONPATH=src python3 -m pytest tests/ -q -ra`, `npm ci`, gateway tests,
    typecheck, and lint; use Node `22.22.3` through
@@ -837,7 +955,9 @@ enforce both toolchains in CI, and record a real end-to-end Cloudflare proof.
   test bucket/prefix configuration documented by the test; missing/partial
   values block Group 7 and never count as passing.
 - [ ] A recorded real run proves command/PTY, >32 MiB import, Git return,
-  destruction/Restic-on-R2 restore, offline denial, optional secret
+  a five-minute-target live checkpoint while a TUI remains open and can still
+  accept input, destruction/Restic-on-R2 restore from that live capture,
+  offline exact-R2 exception/denial restoration, optional secret
   non-disclosure, immediate remove sweep plus post-expiry final empty proof,
   and no fallback.
 - [ ] Real R2 proves the locally signed credential can list/get/put/delete its
@@ -894,8 +1014,10 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   failure, uncertain response, and gateway outage never trigger local
   acquisition or report false durable success.
 - [ ] Restic current-snapshot retention, stale-lock/forget/prune retry,
-  cross-prefix denial, already-durable stop skip, immediate sweep plus visible
-  expiry tombstone/one-hour guard/earliest-deadline alarm, multipart abort, and
+  five-minute-target live backup during an open TUI, nonblocking session input,
+  live/quiescent capture labeling, cross-prefix denial, quiescently-durable
+  stop skip, immediate sweep plus visible expiry
+  tombstone/one-hour guard/earliest-deadline alarm, multipart abort, and
   no-live-prefix-lifecycle guidance match deployed behavior.
 - [ ] Source, gateway key, and optional agent API keys are absent from guest
   state, Restic objects, CLI output, logs, dry-run, and diagnostics; derived
@@ -914,18 +1036,111 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 | Cloudflare, the user gateway, R2, and the authenticated path become trusted with source and optional API keys. | High | Require a user-owned HTTPS deployment, dedicated bucket/parent key, explicit trust documentation, and continued treatment of all guest output as untrusted. |
 | SDK/toolchain/base-image behavior changes. | High | Pin exact versions and digest with integrity lock; authenticate and compare capability manifest before upload or acquisition. |
 | A response is lost after a remote command or Restic snapshot publication. | High | Use inspected revisions and CAS, retain the prior catalog snapshot before publication, expose current revision, and never automatically replay a workload. |
-| Interrupted Restic/prune work, guest tampering, or prefix deletion retains data or makes the guest-owned repository unrestorable. | High | Serialize operations, clear only stale locks, restore the catalog snapshot, retry retention, prove cross-prefix scope, immediately sweep on remove, retain visible tombstones through expiry plus guard, and schedule bounded earliest-deadline alarm batches with multipart abort and explicit retry. |
+| Interrupted/live Restic work, concurrent file mutation, guest tampering, or prefix deletion retains data or makes the guest-owned repository unrestorable. | High | Serialize Restic jobs, publish only verified exit-0 snapshots, label live captures as non-atomic while leaving workspace/durable revisions unequal, retry on a five-minute target, restore only the catalog snapshot, and retain bounded deletion tombstones through confirmation. |
 | Losing or replacing `LIBRESBX_RESTIC_MASTER_KEY` makes existing repositories unrecoverable. | High | Store it as a Worker secret, verify its non-secret domain-separated ID before mutation, require a secure operator backup and preservation during upgrade, and defer rotation until a rekey design is explicitly approved. |
 | A substituted Restic binary compromises workspace data and repository credentials. | High | Commit the architecture-specific official-release digest, verify it during image build, forbid runtime download/self-update, and report the exact version/digest in authenticated preflight. |
 | API interception drifts or an allowed upstream reflects the secret. | High | Pin exact hosts/ports/headers, strip guest auth, validate redirects/active identity, keep secrets only in Worker storage, and document the accepted reflection limit. |
 | Restic cold restore or prune degrades after many R2 backups relative to SquashFS. | Medium | Run and publish the identical informational 1/10/100/1,000-mutation local and real-R2 matrix. V1 keeps `--max-unused unlimited`; evidence for a different architecture returns to design. |
-| An unsupported untracked OS-detached process survives into the `--no-net` persistence window. | Medium | Quiesce all tracked process groups, allow only the exact R2 endpoint, scope credentials to the same guest-owned prefix, restore denial before lifecycle-gate release, and document that this is not process-exclusive egress or a reason to skip best-effort `stop --force` backup. |
+| Tracked live or unsupported OS-detached processes share the `--no-net` persistence window. | Medium | Allow only the exact R2 endpoint, scope credentials to the same guest-owned prefix, restore denial before clearing the persistence job or releasing a lifecycle gate, and document that this is not process-exclusive egress but does not expand the guest's persistence authority. |
+| A long-lived TUI outlives the last quiescent snapshot and the container disappears. | High | Run `restic backup --force` on a fixed five-minute target while tracked writers remain, expose live capture kind/time, and retry without requiring session exit. |
+| A hung/orphaned live job blocks lifecycle work or starves another alarm class. | High | Enforce a ten-minute provider timeout, request continuation for minute eleven, treat the 15-minute alarm wall as cleanup handoff rather than process-death proof, keep recovery earliest-due until exact cleanup, publish only through the original handle, let lifecycle gates kill/supersede the exact job, alternate due classes, and advance every attempted live deadline. |
+| Restoring a live capture after later in-memory mutations accepts stale revisions or sessions. | High | Increment container epoch and workspace revision atomically, materialize the restored bytes as the new durable revision while retaining capture lineage, revoke attachments, convert old work to provider-lost pending sync, and reject stale epochs. |
+| A Coordinator reset during quiescent backup, restore, stop, or remove strands admission or exposes a partial restore. | High | Persist lifecycle owner/phase/deadline/provider IDs, continue through the single alarm, clean unpublished targets, and idempotently finish published transitions before releasing the gate. |
 | Remote transfer and Cloudflare/R2/Workers/egress/keepalive incur latency and cost. | Medium | Keep local default, expose deployed class/persistence, stream one artifact with progress, document costs, and omit pools/caches. |
 | Live host semantics cannot be equivalent remotely. | Medium | Restrict v1 to isolated Git and reject every unsupported directive before network activity with an exact alternative. |
 
 ---
 
 ## Review Results
+
+### Final live-checkpoint plan review — 2026-07-29T07:46:02Z
+
+- **Verdict:** SHIP
+- **Reviewed WISH SHA-256:**
+  `10c5e1f1f71d3614b6164efe3a13e23774ed1a82a6186de4b739e8b31afcaec4`
+- **Governing design reviewed-content SHA-256:**
+  `5d6762b5f7a8675d96ab8e77c891954cf5752a349caaab2b04c7a7afe3c4576c`
+- **Governing design evidence:** SHIP by
+  `/root/cloudflare_design_review` at `2026-07-29T07:39:43.000Z`
+- **Reviewer:** `/root/cloudflare_design_review`
+- **Evidence:** No severity gaps. All seven groups have bounded ownership,
+  acceptance, validation, and an acyclic dependency graph. The reviewed plan
+  covers active-TUI live checkpoints, recoverable lifecycle gates, truthful
+  delayed-alarm behavior, restore/session/Git lineage, and the repository's
+  threat-model, scope, worktree, and no-version-bump constraints.
+
+### Final live-checkpoint questioner advisory — 2026-07-29T07:50:24Z
+
+- **Verdict:** SHIP
+- **Reviewed WISH SHA-256:**
+  `10c5e1f1f71d3614b6164efe3a13e23774ed1a82a6186de4b739e8b31afcaec4`
+- **Governing design reviewed-content SHA-256:**
+  `5d6762b5f7a8675d96ab8e77c891954cf5752a349caaab2b04c7a7afe3c4576c`
+- **Reviewer:** `/root/cloudflare_questioner_lens`
+- **Evidence:** No CRITICAL, HIGH, or MEDIUM gaps on the exact revised
+  worktree. The advisory specifically challenged concurrent active TUIs,
+  original-handle-only Restic publication, delayed lifecycle recovery,
+  restore epoch/revision fencing, pending Git sync, R2 authority, alarm
+  fairness, and execution feasibility.
+
+### Live-checkpoint correction — 2026-07-29
+
+The prior approval incorrectly required all tracked writers to finish before
+any Restic backup. A long-lived coding TUI could therefore outlive every
+durable recovery point. This revision adds serialized five-minute-target live
+`restic backup --force` attempts that leave normal sessions open, retains the
+cleaner quiescent checkpoint when writers naturally finish or are force
+terminated, and requires fresh design and plan reviews.
+
+### Lifecycle recovery architecture review — 2026-07-29T07:24:46Z
+
+- **Verdict:** FIX-FIRST
+- **Reviewed design SHA-256:**
+  `6cfca260c13a778c37718f4a46caa6668e4b74839910fb39af931d7c0e1ba193`
+- **Reviewer:** `/root/cloudflare_dx_lens`
+- **HIGH:** An alarm reset during quiescent backup, restore, stop, or remove
+  could leave an admission-closing gate indefinitely held.
+- **Resolution:** Every such gate is now a persisted lifecycle job with an
+  owning generation, phase, deadline, exact provider identities, and
+  continuation. Restore uses an unpublished target and defines exact crash
+  behavior immediately before and after atomic catalog publication. The
+  ten-minute value is explicitly the provider-call timeout; continuation is
+  requested for minute eleven, while 15 minutes is only the original-handler
+  cleanup handoff. A follow-up architecture pass found that
+  these deadlines were not yet part of the single-alarm selection contract;
+  lifecycle recovery is now the indexed third deadline source, has priority
+  over ordinary live/deletion work, and cannot be displaced by a stale handler
+  or later deadline.
+
+### Alarm-ceiling design review — 2026-07-29T07:34:09Z
+
+- **Verdict:** FIX-FIRST
+- **Reviewed design SHA-256:**
+  `fa5156e1663ce0214583e7bf3cf38340e74298052d50fbd094ba1f504c16f0cb`
+- **Reviewer:** `/root/cloudflare_design_review`
+- **HIGH:** A minute-eleven continuation cannot run concurrently with a still
+  active Durable Object alarm handler, so eleven minutes was not a guaranteed
+  orphan ceiling.
+- **Resolution:** The contract now distinguishes the ten-minute provider-call
+  timeout, requested minute-eleven continuation, and 15-minute original-handler
+  cleanup handoff; no fixed process-death time is claimed under delayed alarm
+  delivery. Reset/retry/release coverage now explicitly includes the
+  keepalive policy-restoration gate.
+
+### Live-checkpoint design review — 2026-07-29T06:58:51Z
+
+- **Verdict:** FIX-FIRST
+- **Reviewed design SHA-256:**
+  `b9ac7702d48d58ca2fc62fb190a76b5a07ac095561bc6a450b92d7f1fbbfc9b2`
+- **Reviewer:** `/root/cloudflare_design_review`
+- **HIGH:** The SDK cannot recover a finished process result after losing the
+  original handle; a hung live job could block lifecycle work and starve the
+  single alarm; and restore from an older live capture lacked an epoch/revision
+  transition.
+- **Resolution:** The revision now publishes only through the original
+  `waitForExit()` result, kills/clears orphaned jobs without publication,
+  bounds live jobs at ten minutes, gives lifecycle work supersession priority,
+  alternates indexed due alarm classes, and defines atomic restore lineage.
 
 ### Resolved dependency correction — 2026-07-29
 
@@ -936,11 +1151,12 @@ that wish ships, revise this design and plan to use bounded per-session records,
 keepalive while any session is live, and quiescent backup publication, then
 obtain fresh design and plan reviews before execution.
 
-This revision makes that dependency explicit, consumes its bounded
-multi-session/attach contract, and replaces the single lease with
-Cloudflare-canonical per-session state plus quiescent Restic checkpointing.
+That dependency correction made the edge explicit, consumed the bounded
+multi-session/attach contract, and replaced the single lease with
+Cloudflare-canonical per-session state. The current correction adds live
+protection without removing cleaner quiescent checkpoints.
 
-### Final dependency-aware plan review — 2026-07-29T04:09:06Z
+### Superseded dependency-aware plan review — 2026-07-29T04:09:06Z
 
 - **Verdict:** SHIP
 - **Reviewed WISH SHA-256:**
@@ -955,7 +1171,7 @@ Cloudflare-canonical per-session state plus quiescent Restic checkpointing.
   reconciliation, launch/checkpoint exclusion, force ordering, and all seven
   groups remain aligned.
 
-### Final design review — 2026-07-29T04:09:04Z
+### Superseded design review — 2026-07-29T04:09:04Z
 
 - **Verdict:** SHIP
 - **Reviewed design SHA-256:**

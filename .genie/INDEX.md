@@ -15,9 +15,9 @@ _None._
 ## Poured
 
 - [Cloudflare remote sandbox provider](wishes/cloudflare-sandbox-backend/WISH.md)
-  — APPROVED provider using Cloudflare-canonical concurrent sessions and
-  attachment state, with quiescent Restic-on-R2 durability and best-effort
-  force-stop backup.
+  — APPROVED provider with Cloudflare-canonical concurrent sessions,
+  five-minute-target live Restic checkpoints, and cleaner
+  quiescent/force-stop durability.
 - [Provider-neutral detachable sessions](wishes/provider-neutral-detachable-sessions/WISH.md)
   — APPROVED local-msb-first plan for multiple detachable sessions and one
   shared CWD-first/global-second sandbox selector resolver; bare `sbx attach`
