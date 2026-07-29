@@ -1,333 +1,323 @@
-# Design: Staged synchronization integrations
+# Design: Host-controlled synchronization hooks
 
 | Field | Value |
 |-------|-------|
 | **Slug** | `extensible-sync-integrations` |
-| **Date** | 2026-07-28 |
+| **Date** | 2026-07-29 |
 | **WRS** | 100/100 |
 
 ## Problem
 
-LibreSBX's built-in Git synchronization can exchange committed state through
-Microsandbox, but a trusted host tool such as Genie cannot reconcile one
-private guest database without learning provider-specific commands. LibreSBX
-needs one sync lifecycle that preserves Git and stages one declared guest file
-for each external adapter through a driver-neutral boundary.
+LibreSBX has reliable built-in Git synchronization but no driver-neutral way
+for a trusted host hook to compose an arbitrary number of host and guest
+commands during the same synchronization boundary. Tool-specific state such as
+a Genie database therefore drifts between host and guest unless LibreSBX grows
+tool-specific merge logic or exposes Microsandbox commands.
 
 ## Scope
 
 ### IN
 
-- Replace the public `sbx git-sync` spelling with `sbx sync`.
-- Keep the current committed-Git exchange as the built-in first synchronizer
-  for isolated Git sandboxes.
-- Put runtime preparation/restoration, bounded guest execution/streaming, and
-  guest file copy/remove behind an internal driver session.
-- Configure ordered external host adapters through the existing global/project
-  host configuration, with one workspace-relative guest file per adapter.
-- Stage that guest file into a private host directory, run the adapter, validate
-  one output file, and copy it back to the same guest path.
-- Run the coordinator under explicit sync, post-run/post-exec, and
-  pre-stop/pre-remove boundaries.
-- Ship a standalone Genie-shaped fixture that invokes a command equivalent to
-  `genie-sync HOST_DB GUEST_DB MERGED_DB`.
+- Keep existing Git synchronization implementation, transport, ref semantics,
+  reporting, and tests unchanged as the built-in first synchronization step
+  where it is already applicable.
+- Add ordered trusted host sync hooks through the existing global/project
+  configuration hierarchy:
+
+  ```text
+  sync-hook NAME ABSOLUTE_EXECUTABLE
+  no-sync-hook NAME
+  ```
+
+- Give each hook a temporary driver-generated executable through
+  `LIBRESBX_GUEST_EXEC`. Invoking it with guest argv provides transparent
+  full-duplex stdin/stdout/stderr and the guest command's exit status.
+- Permit any number of sequential or pipelined guest-exec invocations inside
+  one hook; the hook owns its tool-specific protocol and host commands.
+- Export the synchronization reason, canonical host project, managed guest
+  workspace, private hook temporary directory, and guest-exec path while
+  inheriting the trusted host environment and overwriting reserved
+  `LIBRESBX_SYNC_*` values.
+- Provide a small Python client over the same helper executable for checked
+  run/spawn and copy conveniences; Python is a binding, not a separate plugin
+  ABI or transport.
+- Invoke the same coordinator at explicit sync, post-run/post-exec, and
+  pre-stop/pre-remove durability boundaries under existing admission/workload
+  exclusion and one runtime preparation/restoration envelope.
+- Publish shell and Python fixtures, including a multi-round Genie-shaped flow
+  and an interactive full-duplex proof.
 
 ### OUT
 
-- A live external helper, socket, RPC, inherited capability descriptor, or
-  external `exec-stream`.
-- Making Git an external plugin in v1.
-- Multiple files per adapter, aliases, dynamic requests, directories, optional
-  inputs, symlinks, devices, deletion, or absolute/out-of-workspace guest paths.
-- A built-in Genie dependency, SQLite merge logic, generic merge language,
-  registry, installer, daemon, retries, parallel adapters, phase filters, or
-  background synchronization.
-- Cross-filesystem atomicity or a LibreSBX-owned snapshot/history framework.
-- A `git-sync` compatibility alias or a version bump outside release work.
+- Refactoring or externalizing the existing Git transport, fetch, bundle, ref,
+  lifecycle, or reporting mechanics.
+- A socket, socketpair, named-pipe, callback broker, RPC service, inherited
+  descriptor protocol, context-file format, capability token, daemon, or
+  persistent helper.
+- A declarative pipeline/workflow language, hook registry/installer, package
+  manager, retries, filters, parallel hooks, background synchronization, or
+  detached hook/helper processes.
+- LibreSBX-owned file-copy semantics, merge algorithms, database validation,
+  conflict handling, snapshots, rollback, or cross-system transactions.
+- Treating the trusted host hook, host environment, or driver-generated
+  wrapper as adversarial. Active guest-writable host exposure remains the
+  boundary that can invalidate hook authority.
+- A compatibility alias for a removed command or a version bump outside
+  release work.
 
 ## Approach
 
-### Fixed coordinator
+### One coordinator, opaque Git, then hooks
 
-LibreSBX owns one fixed pipeline:
-
-```text
-resolve the durable managed target
-acquire exclusive workload admission and workload exclusion
-open one prepared driver session; inspect/recover current writable exposures
-load and validate fresh target-root configuration
-run built-in Git when applicable
-run configured file adapters in order
-close the session and attempt one restoration
-return ordered step and restoration facts
-```
-
-The driver session—not the coordinator or synchronizers—owns provider
-inspection, one preparation/restoration context, bounded guest execution,
-Git's bounded full-duplex byte transport, copy from guest, copy to guest, and
-temporary guest-file removal. Its Microsandbox implementation translates those
-capabilities to `msb`. Git and external staging receive no provider executable,
-provider state root, provider environment, or provider-specific argv. A future
-driver may implement the same internal capabilities.
-
-The durable managed target's canonical host `source_root` selects project
-configuration regardless of invocation CWD. The coordinator first resolves
-that durable target, then establishes workload exclusion, then opens the
-prepared driver session and inspects or recovers its current writable
-exposures. Only after that inspection does it load and validate global and
-target-project configuration fresh for this synchronization; launch-time
-adapter definitions are not cached.
-
-The coordinator holds exclusive workload admission, which blocks new workload
-leases, and an exclusive workload lock across the complete Git-plus-adapter
-pipeline. Lock ordering is always admission before workload. Explicit
-`sbx sync` acquires exclusive admission, tries the exclusive workload lock
-nonblocking, and refuses if any workload lease is active.
-
-No process blocks for exclusive admission while retaining a shared workload
-lease. At post-run/post-exec, the completed command releases its own shared
-workload lease before blocking for exclusive admission. After it acquires
-admission, the coordinator acquires the exclusive workload lock, waiting for
-any workload that entered during that gap to drain, and revalidates the durable
-target before synchronization. Two concurrent completions may therefore
-serialize two idempotent automatic synchronizations. If remove wins the gap and
-successfully performs its pre-sync and removal, the later post-workload
-revalidation treats that boundary as superseded; if the target remains, its
-post-sync proceeds.
-
-Pre-remove reuses its existing admission and workload exclusion. Pre-stop
-adopts the same ordering: acquire exclusive admission, wait for active shared
-workload leases to drain, acquire exclusive workload exclusion, then perform
-pre-stop sync and stop. Admission and exclusion remain held through the
-prepared session and restoration and are released in reverse order. A detached
-or background guest process outside LibreSBX's workload leases is the only
-accepted residual race.
-
-Both staged reads and copy-back writes resolve beneath the managed guest
-workspace and do not follow the final path component. Reads accept one bounded
-regular file. Writes replace one bounded regular file through a temporary
-sibling and a no-follow atomic rename where the driver/filesystem supports it.
-An uncertain replacement or a race with an accepted detached/background guest
-process is a partial outcome. These controls bound LibreSBX's guest effects;
-they do not claim containment from a sandbox-internal adversary. The trusted
-adapter must still validate all staged untrusted bytes.
-
-### One-file external adapter
-
-Configuration has exactly:
+The coordinator owns fixed ordering and outcomes:
 
 ```text
-sync-hook NAME ABSOLUTE_EXECUTABLE GUEST_RELATIVE_FILE
-no-sync-hook NAME
+resolve and revalidate durable target
+acquire admission and exclusive workload exclusion
+prepare target through the existing driver/lifecycle path
+inspect current writable host exposures
+load fresh target-root hook configuration
+run existing built-in Git synchronization where applicable
+run configured host hooks sequentially
+restore the target once
+return ordered Git/hook/restoration facts
 ```
 
-`NAME` matches `[a-z][a-z0-9-]{0,62}`. The executable is a nonempty absolute
-host path. `GUEST_RELATIVE_FILE` is a nonempty normalized POSIX path with no
-NUL, leading slash, empty/`.`/`..` component, or workspace escape. It identifies
-one required regular file below the managed guest workspace. External v1
-staged-file adapters are eligible only for LibreSBX-managed isolated Git
-workspaces. Explicit `sbx sync` preserves the current errors for live-Git,
-live-non-Git, and unmanaged targets. Automatic boundaries for those ineligible
-modes remain unchanged no-ops and run no external adapter in v1.
+Built-in Git is an opaque coordinator callback. No Git type accepts a new
+session, transport, wrapper, FIFO, or hook object. Existing isolated-Git
+outbound/inbound mechanics remain where they are. For managed modes where Git
+is not applicable, its step is explicitly not-applicable while configured
+hooks may still run; existing unmanaged-target errors remain local.
+
+Hooks run only after successful or not-applicable Git. First hook failure stops
+later hooks. Successful earlier effects are retained. With no configured hook,
+the coordinator creates no wrapper and starts no hook-specific process.
+
+### Driver-generated guest-exec wrapper
+
+The driver interface gains one narrow operation:
+
+```text
+materialize_guest_exec(prepared_target, private_directory) -> absolute_path
+```
+
+The returned path is an executable ordinary file in LibreSBX's mode-0700
+private hook directory. It has one purpose: execute the hook-supplied argv in
+the already-prepared guest while transparently relaying stdin, stdout, stderr,
+signals, and exit status.
+
+For Microsandbox, LibreSBX writes a mode-0700 shell wrapper with validated and
+shell-quoted fixed host arguments:
+
+```sh
+#!/bin/sh
+exec '/absolute/path/to/msb' \
+  exec --no-tty --quiet \
+  'validated-sandbox-name' -- "$@"
+```
+
+Required driver environment such as the effective state root is embedded or
+exported using safely quoted trusted values. The wrapper never uses `eval`,
+joins hook argv into a string, or invokes an implicit shell. The explicit
+`"$@"` preserves argument boundaries. If a hook wants guest shell syntax, it
+must explicitly invoke `/bin/sh -c ...`.
+
+No IPC returns to the parent. The parent already holds lifecycle and workload
+locks; each wrapper process independently invokes the driver's ordinary exec
+surface against that target. A future driver unable to supply such an
+executable is unsupported for external hooks until a concrete need justifies
+another binding.
+
+Wrapper deletion is cleanup, not a security claim. The trusted hook could copy
+the wrapper or its trusted arguments; v1 adds no token or revocation protocol.
+The guest never receives the host wrapper path or host configuration.
+
+### Hook contract
+
+LibreSBX invokes each configured absolute executable directly, without a shell:
+
+```text
+/absolute/hook sync
+```
+
+The hook CWD is the canonical host project. It inherits the trusted host
+environment after LibreSBX removes any caller-supplied reserved
+`LIBRESBX_SYNC_*` keys and sets:
+
+```text
+LIBRESBX_SYNC_REASON       explicit|post-run|post-exec|pre-stop|pre-remove
+LIBRESBX_SYNC_HOOK         configured hook name
+LIBRESBX_SYNC_HOST_PROJECT canonical absolute host project
+LIBRESBX_SYNC_GUEST_ROOT   managed absolute guest workspace
+LIBRESBX_SYNC_TMPDIR       private absolute host temporary directory
+LIBRESBX_GUEST_EXEC        driver-generated absolute executable
+```
+
+The hook may run any number of guest commands. Ordinary process stdio is the
+protocol:
+
+```text
+hook/helper stdin  -> guest command stdin
+hook/helper stdout <- guest command stdout
+hook/helper stderr <- guest command stderr
+helper exit status <- guest command status
+```
+
+This is full duplex: stdin and stdout remain simultaneously active. Linear
+shell pipes are only one composition style. Interactive tools such as Git may
+drive the helper directly through both streams.
+
+Copying is intentionally not a LibreSBX protocol primitive. Shell hooks may use
+`cat`, `tar`, database exporters, or their own safe temporary/rename scheme.
+The Python client wraps the same executable and provides checked `run`,
+`popen`, `copy_from`, and `copy_to` conveniences without promising generic
+atomicity or database semantics.
+
+Hook stdout and stderr are bounded diagnostics. Hooks that internally stream
+large data must consume it within their own pipelines rather than emit it as
+final diagnostic output. The parent supervises the hook and all non-detached
+host descendants as one owned process group with one wall deadline and bounded
+TERM/KILL cleanup. Detached/background execution is unsupported.
+
+### Configuration and authority
 
 Global definitions establish ordered slots. A project definition with the same
-name wholly replaces the executable and guest path in that slot. New project
-names append in project order. Project-only `no-sync-hook NAME` removes one
-existing global slot. Duplicate names within one document, suppression of an
-undefined global name, extra fields, and malformed paths are config errors.
-Each effective definition retains its config document path and line.
+name wholly replaces the executable in that slot. New project names append in
+project order. Project-only `no-sync-hook NAME` suppresses one global slot.
+Duplicate names within one document, suppression of an undefined global name,
+extra fields, malformed names, and non-absolute executables are configuration
+errors. Effective definitions retain config path and line provenance.
 
-The host source repository and host-controlled configuration are trusted.
-LibreSBX does not reject a project-local adapter merely because it is inside the
-trusted project. It rejects a config document or executable only when its
-complete resolution crosses an active guest-writable host exposure, because
-that explicit exposure would let the guest influence host execution. Accepted
-executables need only resolve to an ordinary executable regular file; the host
-OS owns executable/shebang semantics.
+The host project, host environment, global/project configuration, driver
+state, and generated wrapper are trusted. Project-local hook executables are
+allowed. After workload exclusion and current exposure inspection, LibreSBX
+rejects only config or executable resolution that crosses an active
+guest-writable host exposure. Guest labels, files, output, or argv never select
+the host hook executable.
 
-For each adapter, LibreSBX creates a private temporary directory:
+### Lifecycle and failure facts
 
-```text
-input     # staged copy of the declared guest file
-output    # path the adapter must create
-```
+Existing admission-before-workload ordering remains authoritative. No process
+blocks for admission while retaining a shared workload lease. Explicit sync
+refuses a busy target without hook activity. Post-run/post-exec releases its
+shared lease before admission, drains gap entrants under exclusive workload
+exclusion, and revalidates the target. Pre-remove reuses its existing
+exclusion; pre-stop adopts the same admission-first drain. Successful removal
+supersedes a later post-workload boundary.
 
-The input must exist and be a bounded regular file. LibreSBX invokes:
+The existing lifecycle code prepares/restores the sandbox; external hooks do
+not introduce a replacement `PreparedSyncSession`. Runtime transition
+uncertainty remains a lifecycle outcome and receives at most one conservative
+restoration attempt.
 
-```text
-/absolute/host/adapter sync
-```
+Failure before hook invocation records failed/host-unchanged. Once the hook
+starts, any nonzero/signal exit, timeout, diagnostic overflow, helper or owned
+process cleanup uncertainty, or later restoration failure records
+partial/host-may-have-changed because arbitrary host or guest commands may
+already have committed effects. Later hooks are skipped. Workload failure keeps
+precedence over post-workload sync failure; pre-stop/pre-remove failure blocks
+the requested destructive mutation.
 
-with the private staging directory as its CWD and an environment containing
-exactly `PATH=os.defpath`, `LANG=C`, `LC_ALL=C`, and:
+The hook owns semantic idempotency, retries, host locking, validation,
+snapshots, conflict handling, and safe replacement. LibreSBX never rolls back
+hook effects or claims cross-host/guest atomicity.
 
-```text
-LIBRESBX_SYNC_REASON
-LIBRESBX_HOST_PROJECT
-LIBRESBX_SYNC_INPUT
-LIBRESBX_SYNC_OUTPUT
-```
+### Alternatives rejected
 
-`LIBRESBX_SYNC_REASON` is exactly one of `explicit`, `post-run`, `post-exec`,
-`pre-stop`, or `pre-remove`. The three path values are absolute; the input and
-output live in the private staging directory, and `LIBRESBX_HOST_PROJECT` is
-the target's canonical host `source_root`. No caller environment variables are
-inherited. Because the configured adapter itself is absolute, a wrapper that
-needs `genie-sync` outside `os.defpath` resolves and invokes that command by an
-absolute path.
-
-For Genie, the adapter runs:
-
-```text
-/absolute/path/to/genie-sync \
-  "$LIBRESBX_HOST_PROJECT/.genie/genie.db" \
-  "$LIBRESBX_SYNC_INPUT" \
-  "$LIBRESBX_SYNC_OUTPUT"
-```
-
-The adapter owns database validation, host locking, conflict handling,
-snapshots, and atomic host replacement. On exit zero, LibreSBX requires
-`output` to be one bounded, newly created, non-symlink regular file and replaces
-the original guest relative path using the bounded, workspace-rooted copy-back
-operation above. Staging is always cleaned.
-
-### Total failure behavior
-
-- Git failure records Git failed/partial, skips every external adapter, attempts
-  restoration once, and makes explicit sync fail.
-- Configuration or input-staging failure before adapter invocation records that
-  adapter failed with host state unchanged, skips its process and all later
-  adapters, attempts restoration once, and makes the boundary fail.
-- Once adapter invocation begins, every timeout, signal/nonzero exit,
-  diagnostic overflow, exit-zero invalid or missing output, or copy-back
-  failure records the adapter partial because trusted host state may already
-  have changed. Invalid or unavailable output performs no guest write. The
-  coordinator skips later adapters, attempts restoration exactly once, and
-  makes the boundary fail.
-- An uncertain copy-back replacement, including an accepted
-  detached/background-process race, is partial even when the final guest file
-  cannot be determined. Retry is expected to converge through adapter-owned
-  idempotency; LibreSBX does not roll host state back.
-- Successful Git and adapter effects are retained when a later step fails.
-- Restoration failed/uncertain is recorded alongside step facts, makes explicit
-  sync fail, and prevents pending stop/remove mutation.
-- Post-run/post-exec preserves workload failure precedence; a successful
-  workload surfaces sync failure. Pre-stop/pre-remove sync or restoration
-  failure prevents the destructive mutation.
-
-Adapters run sequentially in configured order and stop on the first failure.
-Every target result preserves completed, failed/partial, and skipped step facts;
-the coordinator never claims cross-filesystem atomicity or convergence after a
-failure.
+- **One predeclared staged file:** simple for Genie but prevents multi-round and
+  interactive protocols and leaves the hook unable to access the live guest.
+- **Generic `PreparedSyncSession` exposed to all synchronizers:** keeps drivers
+  hidden but needlessly rewrites working Git transport and exports lifecycle,
+  execution, and file operations as a broad in-process interface.
+- **Private Unix-socket broker:** supports non-reconstructable in-process driver
+  state but adds framing, authentication/lifetime, multiplexing, cancellation,
+  and broker cleanup without a current driver that needs it.
+- **Inherited file descriptor/socketpair:** avoids a filesystem endpoint but
+  complicates repeated shell invocations and still requires a protocol.
+- **Named pipes or Bash `coproc`:** technically full duplex but make descriptor
+  ordering, portability, and cleanup part of the public hook contract.
+- **Declarative workflow plan:** avoids callbacks but creates a new DSL and
+  cannot naturally host arbitrary interactive protocols.
 
 ## Simplicity Case
 
-- **Simplest complete design:** Declare one guest file beside one trusted host
-  command, stage it, run `adapter sync`, validate one output, and copy it back.
-- **Added machinery:** One coordinator is required because current explicit and
-  lifecycle Git paths duplicate lock/runtime/failure policy. One internal
-  driver session is required to keep current Git streaming and the new file
-  staging independent of Microsandbox.
-- **Deferred until measured:** Multiple files, aliases, directories, optional
-  inputs, deletion, live helper/RPC, external streaming, retries, parallelism,
-  and filters require a real adapter that one staged file cannot support.
-- **Complexity removed:** No provider exposure to adapters, protocol JSON,
-  executable-format policy, plugin registry, package system, daemon, callback
-  server, workflow engine, merge DSL, or recovery framework.
+- **Simplest complete design:** Run a trusted host hook with one
+  driver-generated executable that transparently execs guest argv over ordinary
+  stdio; keep Git opaque and unchanged.
+- **Added machinery:** Ordered hook configuration is required for multiple
+  tools; one generated wrapper is required to hide the active driver from shell
+  hooks; existing locks/lifecycle supervision are reused; a thin Python client
+  is required only to provide the requested readable binding over the same
+  executable.
+- **Deferred until measured:** Another driver binding is considered only when a
+  real supported driver cannot generate a reconstructable exec helper.
+  Persistent brokers, retries, parallelism, installation, and workflow
+  machinery require concrete adoption evidence.
+- **Complexity removed:** No Git transport rewrite, prepared-session capability
+  bundle, staging artifact protocol, mapping schema, socket/RPC, token,
+  context-file format, daemon, registry, or rollback framework.
 
 ## Decisions
 
 | # | Decision | Rationale |
 |---|----------|-----------|
-| 1 | One public `sbx sync [SELECTOR]` replaces `git-sync`. | Users should not need one command per synchronized tool. |
-| 2 | Git remains built in and runs first. | Preserve its efficient streaming/ref semantics without a public broker. |
-| 3 | Each external v1 adapter owns exactly one required workspace-relative regular file. | This is the complete current Genie use case and removes speculative mapping machinery. |
-| 4 | A prepared internal driver session owns provider operations and restoration. | Coordinator and synchronizers remain independent of Microsandbox and future drivers. |
-| 5 | Target `source_root` selects fresh project configuration on every sync. | Named/lifecycle sync must not depend on invocation CWD or stale launch config. |
-| 6 | Trusted project-local adapters are allowed unless actively guest-writable. | This matches the repository threat model and keeps simple wrappers usable. |
-| 7 | Adapters own host transactions and semantics; LibreSBX owns guest staging and lifecycle facts. | Genie/SQLite policy stays outside LibreSBX. |
-| 8 | Stop on first failure and preserve truthful partial facts. | This is deterministic without a distributed transaction or rollback platform. |
-| 9 | External v1 adapters run only for managed isolated Git workspaces. | Explicit sync preserves current errors for ineligible targets, while their automatic boundaries remain unchanged no-ops. |
+| 1 | Existing Git sync remains an opaque built-in first step. | The feature needs lifecycle composition, not a rewrite of reliable Git plumbing. |
+| 2 | Guest execution over ordinary process stdio is the sole shell primitive. | It is naturally full duplex and composes with existing host tools. |
+| 3 | Each driver materializes a temporary executable wrapper. | It hides provider mechanics without IPC or a public driver command string. |
+| 4 | The Microsandbox wrapper uses fixed validated arguments and `"$@"`. | This preserves argv and avoids `eval`, word splitting, or implicit shell execution. |
+| 5 | Hooks inherit trusted host environment with reserved values overwritten. | General-purpose host tools should work without reconstructing their environment; host state is trusted. |
+| 6 | Copy is convention/client sugar, not a LibreSBX protocol. | `cat`, `tar`, and tool-specific exporters already compose over guest exec. |
+| 7 | The hook controls arbitrary rounds; LibreSBX controls lifecycle and total outcome. | Tool semantics stay outside LibreSBX while durability boundaries remain consistent. |
+| 8 | No cryptographic revocation protects the wrapper from the trusted hook. | It adds no protection at the actual guest/host trust boundary. |
+| 9 | Shell and Python are bindings over the same wrapper. | One execution model avoids divergent plugin protocols. |
 
 ## Risks & Assumptions
 
 | # | Risk | Severity | Mitigation |
 |---|------|----------|------------|
-| 1 | An explicit writable exposure lets the guest replace adapter authority. | High | After workload exclusion, inspect/recover current writable exposures in the prepared session, then reject fresh config/executable resolution through them before invocation. |
-| 2 | A guest database changes during staging or copy-back, or contains hostile bytes. | High | Hold exclusive admission and workload exclusion across the pipeline, use bounded workspace-rooted no-follow reads and sibling replacement, accept only detached/background-process races, classify uncertainty as partial, and require adapter validation. |
-| 3 | An invoked adapter changes trusted host state but later times out, fails, overflows diagnostics, emits invalid output, or cannot complete guest replacement. | High | Classify every post-start failure as partial/host-may-have-changed, suppress guest writes without valid output, stop later adapters, restore once, retain host snapshot/idempotency responsibility in the adapter, and fail the boundary without claiming rollback. |
-| 4 | A future driver lacks one required capability. | Medium | Fail session preparation before adapter invocation; do not expose provider fallbacks. |
-| 5 | A large database exhausts host resources. | Medium | Bound input, output, diagnostics, runtime, and staging cleanup. |
-| 6 | The coordinator grows into a workflow engine. | Medium | One fixed Git-then-adapters pipeline; defer dynamic operations, events, retries, filters, and background state. |
+| 1 | Hook backgrounds or detaches work that outlives supervision. | High | Unsupported; supervise one process group, bound cleanup, and classify uncertainty as partial. |
+| 2 | Provider exec cancellation does not prove the guest command stopped. | High | Driver/helper cleanup is bounded; uncertainty is partial and blocks destructive mutation. |
+| 3 | Hook or guest command changes host/guest state before later failure. | High | Every post-start failure is partial; hook owns idempotency/snapshots and retry safety. |
+| 4 | Active guest-writable exposure replaces hook authority. | High | Inspect current exposures before fresh config resolution and reject intersecting config/executable chains. |
+| 5 | Generated wrapper corrupts argv or enables shell injection. | High | Validate trusted fixed values, use a tested shell-quote encoder, direct `exec`, and final `"$@"`; never `eval`. |
+| 6 | Final hook stdout/stderr or runtime exhausts resources. | Medium | Bound diagnostics, wall time, process group, and cleanup; hook consumes internal data streams itself. |
+| 7 | A future driver cannot implement a standalone helper. | Medium | Mark external hooks unsupported for that driver until a concrete binding is designed. |
+| 8 | Shell copy convention follows guest symlinks or writes partially. | Medium | Treat copy semantics as hook-owned; document safer temp/rename patterns and provide explicit Python conveniences without a false generic-atomicity guarantee. |
 
 ## Success Criteria
 
-- [ ] Existing isolated Git synchronization retains its committed-object/ref
-  behavior, namespaces, locks, bounded streaming/reporting, and lifecycle
-  precedence behind the internal driver session.
-- [ ] No adapter, coordinator, or built-in synchronizer above the driver
-  session observes `msb`, `MSB_HOME`, or Microsandbox-specific argv; focused
-  tests substitute a fake session for staging and Git transport operations.
-- [ ] Global/project `sync-hook` and `no-sync-hook` implement the exact
-  whole-definition replacement/suppression algorithm, fresh target-root config
-  selection, grammar, and path/line provenance.
-- [ ] Trusted project-local adapters work unless their resolution crosses a
-  current guest-writable exposure; workspace or guest content cannot select or
-  replace adapter authority.
-- [ ] External v1 adapters run only for LibreSBX-managed isolated Git
-  workspaces; explicit sync retains current live-Git, live-non-Git, and
-  unmanaged-target errors, while automatic boundaries in those modes remain
-  unchanged no-ops and run no external adapter.
-- [ ] Explicit sync acquires exclusive admission then refuses a busy exclusive
-  workload lock. Post-run/post-exec releases the completed command's shared
-  lease before blocking for admission, then drains gap entrants under admission
-  and exclusive workload exclusion; pre-remove reuses existing exclusion;
-  pre-stop adopts admission and drains workloads before sync and stop. Every
-  path holds admission and exclusive workload exclusion through Git, adapters,
-  and restoration, with only detached/background guest processes as a residual
-  race.
-- [ ] Two overlapping workloads can complete without a shared-to-exclusive
-  lock-upgrade deadlock; their post-workload boundaries may serialize two
-  idempotent automatic synchronizations.
-- [ ] If remove wins the post-workload admission gap and successfully pre-syncs
-  and removes the target, later target revalidation marks the post-workload
-  boundary superseded; if the target remains, post-sync proceeds.
-- [ ] Pre-stop blocks new admissions, waits for every active shared workload
-  lease to drain, acquires exclusive workload exclusion, then performs pre-stop
-  sync and stop.
-- [ ] With no configured adapter, no external process or staging copy occurs;
-  Git behavior changes only through the public command rename.
-- [ ] Every adapter runs as `ABSOLUTE_EXECUTABLE sync` from the private staging
-  CWD with exactly `PATH=os.defpath`, `LANG=C`, `LC_ALL=C`,
-  `LIBRESBX_SYNC_REASON`, `LIBRESBX_HOST_PROJECT`, `LIBRESBX_SYNC_INPUT`, and
-  `LIBRESBX_SYNC_OUTPUT`; the reason is exactly one of `explicit`, `post-run`,
-  `post-exec`, `pre-stop`, or `pre-remove`, all path values are absolute, and
-  no caller environment variable is inherited.
-- [ ] A standalone Genie-shaped fixture receives one staged guest database,
-  invokes a three-path merge command, snapshots/replaces host state, and emits
-  one valid output without importing LibreSBX.
-- [ ] Both staged read and copy-back are bounded, rooted beneath the managed
-  guest workspace, and no-follow at the final component; copy-back uses a
-  temporary sibling and no-follow atomic replacement where supported, and any
-  uncertain/background race is partial without claiming sandbox-internal
-  adversary containment.
-- [ ] Adapter invalid or unavailable output changes no guest file; every
-  timeout, signal/nonzero exit, diagnostic overflow, exit-zero invalid/missing
-  output, copy-back failure, or uncertain replacement after invocation starts
-  is partial/host-may-have-changed, skips later adapters, restores once, and
-  fails the boundary. Pre-invocation config/staging failures remain failed with
-  host state unchanged.
-- [ ] Git, staging, adapter, guest-write, and restoration failures produce the
-  exact completed/failed-or-partial/skipped facts and precedence defined above.
-- [ ] Explicit, post-run, post-exec, pre-stop, and pre-remove paths use one
-  lock/prepared-session envelope; initially stopped targets receive exactly one
-  restoration attempt.
-- [ ] Pipeline order is durable target resolution, exclusive
-  admission/workload coordination, prepared-session exposure
-  inspection/recovery, fresh target-root config validation, Git/adapters, then
-  one restoration.
-- [ ] Help, README, man page, packaging, focused/full tests, and an enabled
-  real-Microsandbox Genie-shaped proof pass with no version bump.
+- [ ] Existing Git synchronization source and focused Git transport/ref tests
+  are unchanged; `sbx sync` delegates to that built-in step without new FIFO,
+  wrapper, session, or transport layers.
+- [ ] The Microsandbox driver produces a private executable wrapper whose
+  validated fixed argv/environment and final `"$@"` preserve arbitrary guest
+  argv without `eval`, implicit shell parsing, or provider details in hook
+  configuration.
+- [ ] A shell fixture proves simultaneous stdin/stdout full duplex through the
+  wrapper and at least three alternating guest/host pipeline stages.
+- [ ] A Genie-shaped shell fixture performs multiple plan/merge/apply rounds
+  through repeated helper invocations and converges idempotently without
+  LibreSBX imports or database semantics.
+- [ ] A Python fixture uses the shipped client over the same helper for checked
+  execution and copy conveniences; shell and Python observe equivalent status,
+  signal, timeout, and diagnostic behavior.
+- [ ] Global/project hook definitions, replacement/append/suppression,
+  provenance, fresh target-root loading, and active writable-exposure checks
+  are deterministic and tested.
+- [ ] Explicit, post-run, post-exec, pre-stop, and pre-remove paths use the same
+  Git-then-hooks order, admission/workload exclusion, target revalidation, and
+  one preparation/restoration envelope.
+- [ ] Git failure skips every hook; hook failure skips later hooks; every
+  post-start failure is partial/host-may-have-changed; restoration uncertainty
+  prevents convergence and destructive mutation.
+- [ ] Live/non-Git managed targets can run configured hooks with Git marked
+  not-applicable; unmanaged explicit requests retain local errors and automatic
+  boundaries do nothing.
+- [ ] With no configured hook, no wrapper, hook process, hook-specific provider
+  command, or hook temporary directory is created.
+- [ ] Help, README, man page, package smoke tests, focused/full tests, and an
+  enabled real-Microsandbox shell-hook proof agree with the contract; project
+  version is unchanged.
 
 ## Next Step
 
@@ -337,8 +327,8 @@ verify its content digest before running `wish`.
 <!-- genie-design-review:start -->
 ## Design Review Evidence
 
-- **Verdict:** SHIP
-- **Reviewed content SHA-256:** `49bdc310c8b498f1c520293f3aef72f7894a32ac67717ff0d86b98098f80e385`
-- **Reviewer:** /root/staged_sync_design_review
-- **Reviewed at:** 2026-07-28T11:42:46.000Z
+- **Verdict:** PENDING
+- **Reviewed content SHA-256:** PENDING
+- **Reviewer:** PENDING
+- **Reviewed at:** PENDING
 <!-- genie-design-review:end -->
