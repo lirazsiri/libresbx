@@ -25,6 +25,15 @@ msb doctor
 Earlier versions have a host-bind ownership bug that can make mounted project
 directories appear owned by root to non-root image users.
 
+Detachable terminal sessions additionally require `dtach` 0.9 in the selected
+guest image; a host installation does not satisfy this capability. LibreSBX
+probes the guest before starting a detachable workload and never installs
+packages into an image automatically. For a custom Debian-derived image, add
+`RUN apt-get update && apt-get install -y --no-install-recommends dtach` to a
+trusted LibreSBX template (with the cleanup appropriate for that image), or
+omit `--detachable`. Detachable sessions retain a live PTY but no historical
+output while disconnected.
+
 Install LibreSBX and its manual from this repository:
 
 ```bash

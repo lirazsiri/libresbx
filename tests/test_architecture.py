@@ -25,6 +25,7 @@ PLANNED_MODULES = {
     "git_return",
     "microsandbox_backend",
     "sessions",
+    "local_sessions",
     "sbx_compat",
     "cli",
 }
@@ -59,6 +60,8 @@ LEGAL_IMPORTS = {
     },
     # Detachable-session state and selection are provider-neutral.
     "sessions": {"models"},
+    # The local adapter owns dtach, PTY, and Microsandbox transport mechanics.
+    "local_sessions": {"host_paste", "models", "sessions"},
     # Compatibility owns only argv/help records and local workspace validation.
     # Provider processes and state inspection stay in microsandbox_backend.
     "sbx_compat": set(),

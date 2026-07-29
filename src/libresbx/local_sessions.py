@@ -1,0 +1,1322 @@
+"""Private dtach-backed terminal sessions for local Microsandbox sandboxes.
+
+The adapter has three deliberately narrow boundaries:
+
+* only provider-generated :class:`SessionId` values address guest artifacts;
+* the fixed guest directory is the only dtach namespace LibreSBX inspects;
+* all bytes returned by the guest are bounded and parsed as untrusted evidence.
+
+No guest field is ever used to construct a host path, executable, sandbox
+selector, or provider argv.  The guest is already allowed to alter its own
+filesystem and processes, so malformed state is reported as uncertainty rather
+than defended with a second in-guest policy system.
+"""
+
+from __future__ import annotations
+
+import errno
+import fcntl
+import json
+import os
+import posixpath
+import re
+import secrets
+import selectors
+import signal
+import subprocess
+import sys
+import termios
+import time
+import tty
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Protocol
+
+from .host_paste import _bounded_run
+from .models import CommandOutcome
+from .sessions import (
+    MAX_RECONCILIATION_WORK_ITEMS,
+    MAX_SESSION_FIELD_BYTES,
+    MAX_SESSION_RECORDS,
+    MAX_SESSION_RESPONSE_BYTES,
+    ReconciliationItem,
+    ReconciliationResult,
+    ReconciliationState,
+    SessionAttachConflict,
+    SessionAttachResult,
+    SessionAttachment,
+    SessionContractError,
+    SessionExit,
+    SessionId,
+    SessionInventory,
+    SessionLiveness,
+    SessionMetadata,
+    SessionRecord,
+    SessionUncertainty,
+    SessionUncertaintyReason,
+    TerminalConnectionOutcome,
+    TerminalSpec,
+    normalize_session_field,
+)
+
+
+GUEST_SESSION_DIRECTORY = "/tmp/.libresbx-dtach-v1"
+DTACH_CAPABILITY_TIMEOUT = 10.0
+SESSION_CONTROL_TIMEOUT = 10.0
+SESSION_ATTACH_WAIT_TIMEOUT = 2.0
+SESSION_ARTIFACT_LIMIT = 64 * 1024
+DETACH_SEQUENCE = b"\x10\x11"
+DETACH_PREFIX_TIMEOUT = 0.05
+_SESSION_ID_RE = re.compile(r"s-[0-9a-f]{32}\Z")
+_EXIT_STATUS_RE = re.compile(rb"(?:0|[1-9][0-9]{0,2})\n?\Z")
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+_CAPABILITY_PROBE = r"""
+state=$1
+command -v dtach >/dev/null 2>&1 || exit 69
+umask 077
+if test -e "$state"; then
+    test -d "$state" && test ! -L "$state" || exit 68
+else
+    mkdir "$state" || exit 68
+fi
+chmod 700 "$state" || exit 68
+socket="$state/.capability-$$.socket"
+remove_probe() {
+    rm -f "$socket"
+}
+trap remove_probe EXIT HUP INT TERM
+dtach -N "$socket" -E -z -r winch /bin/true >/dev/null 2>&1 || exit 68
+""".strip()
+
+_INITIALIZE_SESSION = r"""
+state=$1
+session=$2
+document=$3
+umask 077
+if test -e "$state"; then
+    test -d "$state" && test ! -L "$state" || exit 76
+else
+    mkdir "$state" || exit 76
+fi
+chmod 700 "$state" || exit 76
+metadata="$state/$session.json"
+temporary="$state/$session.json.new"
+claim="$state/$session.claim"
+test ! -e "$metadata" && test ! -e "$temporary" && test ! -e "$claim" || exit 75
+set -C
+printf '%s' "$document" >"$temporary" || exit 75
+set +C
+chmod 600 "$temporary" || exit 76
+mv "$temporary" "$metadata" || exit 76
+if ! mkdir "$claim"; then
+    rm -f "$metadata"
+    exit 75
+fi
+chmod 700 "$claim" || exit 76
+""".strip()
+
+_WORKLOAD_WRAPPER = r"""
+state=$1
+session=$2
+shift 2
+socket="$state/$session.socket"
+status="$state/$session.exit"
+temporary="$state/$session.exit.new"
+"$@"
+code=$?
+umask 077
+printf '%s\n' "$code" >"$temporary"
+chmod 600 "$temporary" 2>/dev/null || :
+mv -f "$temporary" "$status"
+rm -f "$socket"
+exit "$code"
+""".strip()
+
+_START_ATTACHMENT = r"""
+state=$1
+session=$2
+workload_wrapper=$3
+shift 3
+claim="$state/$session.claim"
+socket="$state/$session.socket"
+release_claim() {
+    rmdir "$claim" 2>/dev/null || :
+}
+trap release_claim EXIT HUP INT TERM
+dtach -c "$socket" -E -z -r winch \
+    /bin/sh -c "$workload_wrapper" libresbx-workload "$state" "$session" "$@"
+""".strip()
+
+_ATTACH_EXISTING = r"""
+state=$1
+session=$2
+claim="$state/$session.claim"
+socket="$state/$session.socket"
+release_claim() {
+    rmdir "$claim" 2>/dev/null || :
+}
+trap release_claim EXIT HUP INT TERM
+dtach -a "$socket" -E -z -r winch
+""".strip()
+
+_CLAIM_ATTACHMENT = r"""
+state=$1
+session=$2
+metadata="$state/$session.json"
+socket="$state/$session.socket"
+status="$state/$session.exit"
+claim="$state/$session.claim"
+test -f "$metadata" || exit 70
+test ! -f "$status" || exit 71
+test -S "$socket" || exit 72
+test ! -x "$socket" || exit 73
+if mkdir "$claim" 2>/dev/null; then
+    chmod 700 "$claim" || exit 72
+    exit 0
+fi
+# A killed host client can disappear before its guest shell removes the claim.
+# dtach's socket execute bit is its authoritative attached-client indicator.
+test ! -x "$socket" || exit 73
+rmdir "$claim" 2>/dev/null || exit 73
+mkdir "$claim" 2>/dev/null || exit 73
+chmod 700 "$claim" || exit 72
+""".strip()
+
+_RELEASE_ATTACHMENT = r"""
+state=$1
+session=$2
+rmdir "$state/$session.claim" 2>/dev/null || :
+""".strip()
+
+_CLEAN_FAILED_START = r"""
+state=$1
+session=$2
+rmdir "$state/$session.claim" 2>/dev/null || :
+rm -f "$state/$session.json.new" "$state/$session.json"
+""".strip()
+
+_LIST_SESSIONS = rf"""
+state=$1
+test -d "$state" && test ! -L "$state" || exit 0
+for metadata in "$state"/s-*.json; do
+    test -f "$metadata" || continue
+    name=${{metadata##*/}}
+    session=${{name%.json}}
+    printf '%s\0' "$session"
+    head -c {SESSION_ARTIFACT_LIMIT + 1} "$metadata" 2>/dev/null
+    printf '\0'
+    test -S "$state/$session.socket" && printf '1' || printf '0'
+    printf '\0'
+    test -x "$state/$session.socket" && printf '1' || printf '0'
+    printf '\0'
+    if test -f "$state/$session.exit"; then
+        printf '1\0'
+        head -c {SESSION_ARTIFACT_LIMIT + 1} "$state/$session.exit" 2>/dev/null
+    else
+        printf '0\0'
+    fi
+    printf '\0'
+done
+""".strip()
+
+_TERMINATE_SESSION = r"""
+state=$1
+session=$2
+socket="$state/$session.socket"
+status="$state/$session.exit"
+test ! -f "$status" || exit 0
+test -S "$socket" || exit 72
+printf '\003' | dtach -p "$socket" >/dev/null 2>&1 || exit 72
+count=0
+while test "$count" -lt 50; do
+    test -f "$status" && exit 0
+    sleep 0.01
+    count=$((count + 1))
+done
+exit 79
+""".strip()
+
+
+class LocalSessionError(SessionContractError):
+    """A safe host-authored local session adapter failure."""
+
+
+class BoundedRunner(Protocol):
+    def __call__(
+        self,
+        argv: Sequence[str],
+        *,
+        timeout: float | None,
+        output_limit: int,
+        environment: Mapping[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[bytes]: ...
+
+
+class GuestSessionTransport(Protocol):
+    """Exact guest-command transport, implemented by Microsandbox and fakes."""
+
+    def capture(
+        self,
+        sandbox: str,
+        command: Sequence[str],
+        *,
+        timeout: float,
+        output_limit: int,
+    ) -> subprocess.CompletedProcess[bytes]: ...
+
+    def open_terminal(
+        self,
+        sandbox: str,
+        command: Sequence[str],
+        terminal: TerminalSpec,
+    ) -> RawPtyProcess: ...
+
+
+@dataclass(frozen=True)
+class MicrosandboxSessionTransport:
+    """Run fixed guest argv through one trusted local ``msb`` executable."""
+
+    executable: str
+    environment: Mapping[str, str]
+    run_bounded: BoundedRunner = _bounded_run
+    popen: Callable[..., subprocess.Popen[bytes]] = subprocess.Popen
+
+    def __post_init__(self) -> None:
+        if not os.path.isabs(self.executable):
+            raise ValueError("Microsandbox executable must be an absolute path")
+        object.__setattr__(self, "environment", dict(self.environment))
+
+    def capture(
+        self,
+        sandbox: str,
+        command: Sequence[str],
+        *,
+        timeout: float,
+        output_limit: int,
+    ) -> subprocess.CompletedProcess[bytes]:
+        return self.run_bounded(
+            (
+                self.executable,
+                "exec",
+                "--no-tty",
+                "--quiet",
+                "--stream",
+                sandbox,
+                "--",
+                *command,
+            ),
+            timeout=timeout,
+            output_limit=output_limit,
+            environment=self.environment,
+        )
+
+    def open_terminal(
+        self,
+        sandbox: str,
+        command: Sequence[str],
+        terminal: TerminalSpec,
+    ) -> RawPtyProcess:
+        return RawPtyProcess.start(
+            (
+                self.executable,
+                "exec",
+                "--quiet",
+                "--tty",
+                "--env",
+                f"TERM={terminal.term}",
+                sandbox,
+                "--",
+                *command,
+            ),
+            environment=self.environment,
+            terminal=terminal,
+            popen=self.popen,
+        )
+
+
+def _make_controlling_terminal() -> None:
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+    os.tcsetpgrp(0, os.getpgrp())
+
+
+def _terminal_size_payload(terminal: TerminalSpec) -> bytes:
+    return (
+        terminal.rows.to_bytes(2, sys.byteorder)
+        + terminal.columns.to_bytes(2, sys.byteorder)
+        + b"\0" * 4
+    )
+
+
+class RawPtyProcess:
+    """One host PTY connected only to an ``msb exec --tty`` attachment."""
+
+    def __init__(
+        self,
+        process: subprocess.Popen[bytes],
+        master_fd: int,
+    ) -> None:
+        self._process = process
+        self._master_fd = master_fd
+        self._closed = False
+
+    @classmethod
+    def start(
+        cls,
+        argv: Sequence[str],
+        *,
+        environment: Mapping[str, str],
+        terminal: TerminalSpec,
+        popen: Callable[..., subprocess.Popen[bytes]] = subprocess.Popen,
+    ) -> RawPtyProcess:
+        master_fd, slave_fd = os.openpty()
+        try:
+            fcntl.ioctl(
+                slave_fd,
+                termios.TIOCSWINSZ,
+                _terminal_size_payload(terminal),
+            )
+            process = popen(
+                tuple(argv),
+                stdin=slave_fd,
+                stdout=slave_fd,
+                stderr=slave_fd,
+                env=dict(environment),
+                close_fds=True,
+                start_new_session=True,
+                preexec_fn=_make_controlling_terminal,
+            )
+        except BaseException:
+            os.close(master_fd)
+            os.close(slave_fd)
+            raise
+        os.close(slave_fd)
+        return cls(process, master_fd)
+
+    def fileno(self) -> int:
+        if self._closed:
+            return -1
+        return self._master_fd
+
+    def poll(self) -> int | None:
+        return self._process.poll()
+
+    def wait(self, timeout: float | None = None) -> int:
+        return self._process.wait(timeout=timeout)
+
+    def read(self, maximum_bytes: int) -> bytes:
+        if self._closed:
+            return b""
+        try:
+            return os.read(self._master_fd, maximum_bytes)
+        except OSError as error:
+            if error.errno in {errno.EBADF, errno.EIO}:
+                return b""
+            raise
+
+    def write(self, data: bytes) -> None:
+        if self._closed:
+            raise BrokenPipeError("terminal attachment is closed")
+        view = memoryview(data)
+        while view:
+            try:
+                written = os.write(self._master_fd, view)
+            except OSError as error:
+                if error.errno in {errno.EBADF, errno.EIO, errno.EPIPE}:
+                    raise BrokenPipeError(
+                        "terminal attachment is closed"
+                    ) from error
+                raise
+            view = view[written:]
+
+    def resize(self, terminal: TerminalSpec) -> None:
+        if self._closed:
+            raise BrokenPipeError("terminal attachment is closed")
+        fcntl.ioctl(
+            self._master_fd,
+            termios.TIOCSWINSZ,
+            _terminal_size_payload(terminal),
+        )
+
+    def detach(self) -> None:
+        """Hang up only the host-side attachment, never the dtach master."""
+
+        if self._closed:
+            return
+        os.close(self._master_fd)
+        self._closed = True
+        if self._process.poll() is None:
+            try:
+                os.killpg(self._process.pid, signal.SIGHUP)
+            except ProcessLookupError:
+                pass
+        try:
+            self._process.wait(timeout=SESSION_ATTACH_WAIT_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(self._process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            self._process.wait()
+
+    def close_after_exit(self) -> None:
+        if not self._closed:
+            os.close(self._master_fd)
+            self._closed = True
+
+
+@dataclass(frozen=True)
+class DetachInputResult:
+    """Bytes to forward and whether one complete client detach was consumed."""
+
+    data: bytes
+    detached: bool
+
+
+class DetachInput:
+    """Streaming recognizer for the sole LibreSBX client sequence."""
+
+    def __init__(
+        self,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._clock = clock
+        self._pending_prefix = False
+        self._deadline: float | None = None
+        self._detached = False
+
+    def feed(self, data: bytes) -> DetachInputResult:
+        if self._detached:
+            return DetachInputResult(b"", True)
+        forwarded = bytearray(self.flush_expired())
+        for byte in data:
+            if self._pending_prefix:
+                if byte == DETACH_SEQUENCE[1]:
+                    self._pending_prefix = False
+                    self._deadline = None
+                    self._detached = True
+                    return DetachInputResult(bytes(forwarded), True)
+                forwarded.append(DETACH_SEQUENCE[0])
+                self._pending_prefix = False
+                self._deadline = None
+            if byte == DETACH_SEQUENCE[0]:
+                self._pending_prefix = True
+                self._deadline = self._clock() + DETACH_PREFIX_TIMEOUT
+            else:
+                forwarded.append(byte)
+        return DetachInputResult(bytes(forwarded), False)
+
+    def wait_timeout(self) -> float | None:
+        if self._deadline is None:
+            return None
+        return max(0.0, self._deadline - self._clock())
+
+    def flush_expired(self) -> bytes:
+        if (
+            not self._pending_prefix
+            or self._deadline is None
+            or self._clock() < self._deadline
+        ):
+            return b""
+        self._pending_prefix = False
+        self._deadline = None
+        return DETACH_SEQUENCE[:1]
+
+    def finish(self) -> bytes:
+        if self._detached or not self._pending_prefix:
+            return b""
+        self._pending_prefix = False
+        self._deadline = None
+        return DETACH_SEQUENCE[:1]
+
+
+def _current_terminal(input_fd: int, environment: Mapping[str, str]) -> TerminalSpec:
+    size = os.get_terminal_size(input_fd)
+    return TerminalSpec(
+        size.lines,
+        size.columns,
+        environment.get("TERM") or "xterm-256color",
+    )
+
+
+def _write_all(descriptor: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        written = os.write(descriptor, view)
+        view = view[written:]
+
+
+def relay_local_terminal(
+    connection: LocalSessionConnection,
+    *,
+    input_fd: int | None = None,
+    output_fd: int | None = None,
+    environment: Mapping[str, str] | None = None,
+) -> TerminalConnectionOutcome:
+    """Relay one local attachment in raw mode until exit or Ctrl-P Ctrl-Q."""
+
+    host_input = sys.stdin.fileno() if input_fd is None else input_fd
+    host_output = sys.stdout.fileno() if output_fd is None else output_fd
+    terminal_environment = os.environ if environment is None else environment
+    original_mode = termios.tcgetattr(host_input)
+    original_winch = signal.getsignal(signal.SIGWINCH)
+    resize_pending = False
+    parser = DetachInput()
+    selector: selectors.BaseSelector | None = None
+
+    def request_resize(_received: int, _frame: object) -> None:
+        nonlocal resize_pending
+        resize_pending = True
+
+    try:
+        tty.setraw(host_input, termios.TCSANOW)
+        signal.signal(signal.SIGWINCH, request_resize)
+        connection.resize(_current_terminal(host_input, terminal_environment))
+        selector = selectors.DefaultSelector()
+        selector.register(host_input, selectors.EVENT_READ, "host")
+        selector.register(connection._endpoint.fileno(), selectors.EVENT_READ, "guest")
+        while True:
+            expired = parser.flush_expired()
+            if expired:
+                connection.write(expired)
+            if resize_pending:
+                resize_pending = False
+                connection.resize(
+                    _current_terminal(host_input, terminal_environment)
+                )
+            if connection._endpoint.poll() is not None:
+                while True:
+                    trailing = connection.read(64 * 1024)
+                    if not trailing:
+                        break
+                    _write_all(host_output, trailing)
+                return connection._finished_outcome()
+            try:
+                prefix_timeout = parser.wait_timeout()
+                events = selector.select(
+                    0.1
+                    if prefix_timeout is None
+                    else min(0.1, prefix_timeout)
+                )
+            except InterruptedError:
+                continue
+            for key, _events in events:
+                if key.data == "guest":
+                    output = connection.read(64 * 1024)
+                    if output:
+                        _write_all(host_output, output)
+                        continue
+                    return connection._finished_outcome()
+
+                try:
+                    incoming = os.read(host_input, 64 * 1024)
+                except OSError as error:
+                    if error.errno != errno.EIO:
+                        raise
+                    incoming = b""
+                if not incoming:
+                    pending = parser.finish()
+                    if pending:
+                        connection.write(pending)
+                    return connection.disconnect()
+                parsed = parser.feed(incoming)
+                if parsed.data:
+                    connection.write(parsed.data)
+                if parsed.detached:
+                    return connection.disconnect()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return connection._lost_outcome()
+    finally:
+        try:
+            if selector is not None:
+                selector.close()
+        finally:
+            try:
+                termios.tcsetattr(host_input, termios.TCSANOW, original_mode)
+            finally:
+                signal.signal(signal.SIGWINCH, original_winch)
+
+
+class LocalSessionConnection:
+    """Provider connection with raw frames and an optional host-terminal relay."""
+
+    def __init__(
+        self,
+        provider: LocalDtachSessionProvider,
+        sandbox: str,
+        session_id: SessionId,
+        endpoint: RawPtyProcess,
+        terminal_client: Callable[
+            [LocalSessionConnection], TerminalConnectionOutcome
+        ],
+    ) -> None:
+        self._provider = provider
+        self._sandbox = sandbox
+        self._session_id = session_id
+        self._endpoint = endpoint
+        self._terminal_client = terminal_client
+        self._outcome: TerminalConnectionOutcome | None = None
+
+    @property
+    def session_id(self) -> SessionId:
+        return self._session_id
+
+    def write(self, data: bytes) -> None:
+        if not isinstance(data, bytes):
+            raise TypeError("terminal data must be bytes")
+        self._endpoint.write(data)
+
+    def read(self, maximum_bytes: int) -> bytes:
+        if (
+            not isinstance(maximum_bytes, int)
+            or isinstance(maximum_bytes, bool)
+            or maximum_bytes <= 0
+            or maximum_bytes > MAX_SESSION_RESPONSE_BYTES
+        ):
+            raise ValueError("terminal read size is outside the supported bound")
+        return self._endpoint.read(maximum_bytes)
+
+    def resize(self, terminal: TerminalSpec) -> None:
+        if not isinstance(terminal, TerminalSpec):
+            raise TypeError("terminal resize requires a terminal specification")
+        self._endpoint.resize(terminal)
+
+    def disconnect(self) -> TerminalConnectionOutcome:
+        if self._outcome is not None:
+            return self._outcome
+        self._endpoint.detach()
+        self._outcome = self._provider._connection_outcome(
+            self._sandbox,
+            self._session_id,
+            disconnected=True,
+        )
+        return self._outcome
+
+    def _finished_outcome(self) -> TerminalConnectionOutcome:
+        if self._outcome is not None:
+            return self._outcome
+        self._endpoint.wait()
+        self._endpoint.close_after_exit()
+        self._outcome = self._provider._connection_outcome(
+            self._sandbox,
+            self._session_id,
+            disconnected=False,
+        )
+        return self._outcome
+
+    def _lost_outcome(self) -> TerminalConnectionOutcome:
+        if self._outcome is None:
+            self._endpoint.detach()
+            self._outcome = TerminalConnectionOutcome.uncertain(
+                SessionUncertainty(
+                    SessionUncertaintyReason.CONNECTION_LOST,
+                    "local terminal attachment was interrupted",
+                )
+            )
+        return self._outcome
+
+    def wait(self) -> TerminalConnectionOutcome:
+        if self._outcome is not None:
+            return self._outcome
+        return self._terminal_client(self)
+
+
+def _safe_command_display(command: Sequence[str]) -> str:
+    display = " ".join(command)
+    encoded = display.encode("utf-8")
+    if len(encoded) <= MAX_SESSION_FIELD_BYTES:
+        return display
+    shortened = encoded[: MAX_SESSION_FIELD_BYTES - 3]
+    while True:
+        try:
+            return shortened.decode("utf-8") + "..."
+        except UnicodeDecodeError:
+            shortened = shortened[:-1]
+
+
+def _parse_datetime(value: object) -> datetime:
+    if not isinstance(value, str):
+        raise ValueError("creation time is not text")
+    created = datetime.fromisoformat(value)
+    if created.tzinfo is None or created.utcoffset() is None:
+        raise ValueError("creation time has no timezone")
+    return created
+
+
+def _uncertain_record(
+    sandbox: str,
+    session_id: SessionId,
+    reason: SessionUncertaintyReason,
+    detail: str,
+    *,
+    command: str = "?",
+    created_at: datetime = _EPOCH,
+) -> SessionRecord:
+    return SessionRecord(
+        sandbox=sandbox,
+        session_id=session_id,
+        command=command,
+        created_at=created_at,
+        liveness=SessionLiveness.UNCERTAIN,
+        attachment=SessionAttachment.UNCERTAIN,
+        uncertainty=SessionUncertainty(reason, detail),
+    )
+
+
+class LocalDtachSessionProvider:
+    """Atomic five-operation session provider for local Microsandbox."""
+
+    def __init__(
+        self,
+        transport: GuestSessionTransport,
+        *,
+        token: Callable[[], str] = lambda: secrets.token_hex(16),
+        now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+        terminal_client: Callable[
+            [LocalSessionConnection], TerminalConnectionOutcome
+        ] = relay_local_terminal,
+    ) -> None:
+        self._transport = transport
+        self._token = token
+        self._now = now
+        self._terminal_client = terminal_client
+
+    def _capture(
+        self,
+        sandbox: str,
+        command: Sequence[str],
+        *,
+        operation: str,
+        timeout: float = SESSION_CONTROL_TIMEOUT,
+        output_limit: int = MAX_SESSION_RESPONSE_BYTES,
+        allowed_statuses: frozenset[int] = frozenset({0}),
+    ) -> subprocess.CompletedProcess[bytes]:
+        try:
+            completed = self._transport.capture(
+                sandbox,
+                tuple(command),
+                timeout=timeout,
+                output_limit=output_limit,
+            )
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise LocalSessionError(
+                f"Could not {operation}; local session transport failed."
+            ) from error
+        if len(completed.stdout) + len(completed.stderr) > output_limit:
+            raise LocalSessionError(
+                f"Could not {operation}; guest output exceeded the supported bound."
+            )
+        if completed.returncode not in allowed_statuses:
+            raise LocalSessionError(
+                f"Could not {operation}; guest session control failed."
+            )
+        return completed
+
+    def _require_dtach(self, sandbox: str) -> None:
+        completed = self._capture(
+            sandbox,
+            (
+                "/bin/sh",
+                "-c",
+                _CAPABILITY_PROBE,
+                "libresbx-dtach-probe",
+                GUEST_SESSION_DIRECTORY,
+            ),
+            operation="probe detachable-session capability",
+            timeout=DTACH_CAPABILITY_TIMEOUT,
+            output_limit=4096,
+            allowed_statuses=frozenset({0, 68, 69}),
+        )
+        if completed.returncode in {68, 69}:
+            raise LocalSessionError(
+                "Detachable sessions require compatible dtach in the selected image. "
+                "Add dtach through a trusted LibreSBX template, or omit "
+                "--detachable; LibreSBX does not install guest packages."
+            )
+
+    def _new_session_id(self) -> SessionId:
+        session_id = SessionId(f"s-{self._token()}")
+        if _SESSION_ID_RE.fullmatch(session_id.value) is None:
+            raise LocalSessionError(
+                "Local session ID generator returned an unsafe value."
+            )
+        return session_id
+
+    def _session_document(
+        self,
+        sandbox: str,
+        session_id: SessionId,
+        command: Sequence[str],
+        metadata: SessionMetadata,
+    ) -> str:
+        created_at = self._now()
+        if created_at.tzinfo is None or created_at.utcoffset() is None:
+            raise LocalSessionError("Local session clock returned a naive timestamp.")
+        document = json.dumps(
+            {
+                "version": 1,
+                "session_id": session_id.value,
+                "sandbox": sandbox,
+                "command": _safe_command_display(command),
+                "created_at": created_at.isoformat(),
+                "metadata": dict(metadata.values),
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+        if len(document.encode("utf-8")) > SESSION_ARTIFACT_LIMIT:
+            raise LocalSessionError("Local session metadata exceeds 65536 bytes.")
+        return document
+
+    def start_terminal(
+        self,
+        sandbox: str,
+        command: Sequence[str],
+        terminal: TerminalSpec,
+        metadata: SessionMetadata,
+    ) -> LocalSessionConnection:
+        if (
+            not command
+            or any(not isinstance(argument, str) for argument in command)
+            or not isinstance(terminal, TerminalSpec)
+            or not isinstance(metadata, SessionMetadata)
+        ):
+            raise SessionContractError(
+                "local detachable terminal requires command, terminal, and metadata"
+            )
+        self._require_dtach(sandbox)
+        session_id = self._new_session_id()
+        document = self._session_document(
+            sandbox, session_id, tuple(command), metadata
+        )
+        self._capture(
+            sandbox,
+            (
+                "/bin/sh",
+                "-c",
+                _INITIALIZE_SESSION,
+                "libresbx-session-init",
+                GUEST_SESSION_DIRECTORY,
+                session_id.value,
+                document,
+            ),
+            operation="initialize detachable session",
+        )
+        guest_command = (
+            "/bin/sh",
+            "-c",
+            _START_ATTACHMENT,
+            "libresbx-session-start",
+            GUEST_SESSION_DIRECTORY,
+            session_id.value,
+            _WORKLOAD_WRAPPER,
+            *tuple(command),
+        )
+        try:
+            endpoint = self._transport.open_terminal(
+                sandbox, guest_command, terminal
+            )
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            self._capture(
+                sandbox,
+                (
+                    "/bin/sh",
+                    "-c",
+                    _CLEAN_FAILED_START,
+                    "libresbx-session-clean",
+                    GUEST_SESSION_DIRECTORY,
+                    session_id.value,
+                ),
+                operation="clean failed detachable session",
+            )
+            raise LocalSessionError(
+                "Could not start detachable terminal attachment."
+            ) from error
+        return LocalSessionConnection(
+            self,
+            sandbox,
+            session_id,
+            endpoint,
+            self._terminal_client,
+        )
+
+    def _parse_record(
+        self,
+        sandbox: str,
+        fields: Sequence[bytes],
+    ) -> SessionRecord:
+        raw_id, raw_document, raw_socket, raw_attached, raw_exit, raw_status = fields
+        try:
+            session_id = SessionId(raw_id.decode("ascii"))
+        except (UnicodeError, SessionContractError) as error:
+            raise LocalSessionError(
+                "Guest session inventory contains an unsafe session ID."
+            ) from error
+        if _SESSION_ID_RE.fullmatch(session_id.value) is None:
+            raise LocalSessionError(
+                "Guest session inventory contains a non-provider session ID."
+            )
+        if len(raw_document) > SESSION_ARTIFACT_LIMIT:
+            return _uncertain_record(
+                sandbox,
+                session_id,
+                SessionUncertaintyReason.MALFORMED_STATE,
+                "session metadata exceeds the supported bound",
+            )
+        command = "?"
+        created_at = _EPOCH
+        malformed: str | None = None
+        try:
+            document = json.loads(raw_document.decode("utf-8"))
+            if (
+                not isinstance(document, dict)
+                or document.get("version") != 1
+                or document.get("session_id") != session_id.value
+                or document.get("sandbox") != sandbox
+                or not isinstance(document.get("command"), str)
+                or not isinstance(document.get("metadata"), dict)
+            ):
+                raise ValueError("metadata schema mismatch")
+            candidate_command = normalize_session_field(
+                document["command"],
+                field="session command",
+            )
+            candidate_created_at = _parse_datetime(document.get("created_at"))
+            SessionMetadata(document["metadata"])
+            command = candidate_command
+            created_at = candidate_created_at
+        except (UnicodeError, ValueError, TypeError, SessionContractError):
+            malformed = "session metadata is malformed"
+
+        flags = {raw_socket, raw_attached, raw_exit}
+        if not flags <= {b"0", b"1"}:
+            malformed = "session state flags are malformed"
+        socket_exists = raw_socket == b"1"
+        attached = raw_attached == b"1"
+        exit_exists = raw_exit == b"1"
+        if attached and not socket_exists:
+            malformed = "attached state has no session socket"
+        if exit_exists and socket_exists:
+            malformed = "exited state still has a session socket"
+
+        if malformed is not None:
+            return _uncertain_record(
+                sandbox,
+                session_id,
+                SessionUncertaintyReason.MALFORMED_STATE,
+                malformed,
+                command=command,
+                created_at=created_at,
+            )
+        if exit_exists:
+            if (
+                len(raw_status) > SESSION_ARTIFACT_LIMIT
+                or _EXIT_STATUS_RE.fullmatch(raw_status) is None
+            ):
+                return _uncertain_record(
+                    sandbox,
+                    session_id,
+                    SessionUncertaintyReason.MALFORMED_STATE,
+                    "session exit status is malformed",
+                    command=command,
+                    created_at=created_at,
+                )
+            exit_code = int(raw_status)
+            if exit_code > 255:
+                return _uncertain_record(
+                    sandbox,
+                    session_id,
+                    SessionUncertaintyReason.MALFORMED_STATE,
+                    "session exit status is outside the supported range",
+                    command=command,
+                    created_at=created_at,
+                )
+            return SessionRecord(
+                sandbox=sandbox,
+                session_id=session_id,
+                command=command,
+                created_at=created_at,
+                liveness=SessionLiveness.EXITED,
+                attachment=SessionAttachment.DETACHED,
+                exit=SessionExit(CommandOutcome(exit_code=exit_code)),
+            )
+        if not socket_exists:
+            return _uncertain_record(
+                sandbox,
+                session_id,
+                SessionUncertaintyReason.MALFORMED_STATE,
+                "live session socket is missing",
+                command=command,
+                created_at=created_at,
+            )
+        return SessionRecord(
+            sandbox=sandbox,
+            session_id=session_id,
+            command=command,
+            created_at=created_at,
+            liveness=SessionLiveness.LIVE,
+            attachment=(
+                SessionAttachment.ATTACHED
+                if attached
+                else SessionAttachment.DETACHED
+            ),
+        )
+
+    def list_sessions(self, sandbox: str) -> SessionInventory:
+        completed = self._capture(
+            sandbox,
+            (
+                "/bin/sh",
+                "-c",
+                _LIST_SESSIONS,
+                "libresbx-session-list",
+                GUEST_SESSION_DIRECTORY,
+            ),
+            operation="list detachable sessions",
+        )
+        response_bytes = len(completed.stdout) + len(completed.stderr)
+        if not completed.stdout:
+            return SessionInventory((), response_bytes)
+        pieces = completed.stdout.split(b"\0")
+        if pieces[-1] != b"":
+            raise LocalSessionError("Guest session inventory has an incomplete frame.")
+        pieces.pop()
+        if len(pieces) % 6:
+            raise LocalSessionError("Guest session inventory has malformed framing.")
+        if len(pieces) // 6 > MAX_SESSION_RECORDS:
+            raise LocalSessionError(
+                f"Guest session inventory exceeds {MAX_SESSION_RECORDS} records."
+            )
+        records = [
+            self._parse_record(sandbox, pieces[index : index + 6])
+            for index in range(0, len(pieces), 6)
+        ]
+        records.sort(key=lambda record: record.session_id.value)
+        return SessionInventory(tuple(records), response_bytes)
+
+    def _record(
+        self,
+        sandbox: str,
+        session_id: SessionId,
+    ) -> SessionRecord | None:
+        return next(
+            (
+                record
+                for record in self.list_sessions(sandbox).records
+                if record.session_id == session_id
+            ),
+            None,
+        )
+
+    def _claim(
+        self,
+        sandbox: str,
+        session_id: SessionId,
+    ) -> SessionAttachConflict | None:
+        completed = self._capture(
+            sandbox,
+            (
+                "/bin/sh",
+                "-c",
+                _CLAIM_ATTACHMENT,
+                "libresbx-session-claim",
+                GUEST_SESSION_DIRECTORY,
+                session_id.value,
+            ),
+            operation="claim detachable session attachment",
+            allowed_statuses=frozenset({0, 70, 71, 72, 73}),
+        )
+        return {
+            0: None,
+            70: SessionAttachConflict.MISSING,
+            71: SessionAttachConflict.EXITED,
+            72: SessionAttachConflict.UNCERTAIN,
+            73: SessionAttachConflict.ATTACHED,
+        }[completed.returncode]
+
+    def attach_terminal(
+        self,
+        sandbox: str,
+        session_id: SessionId,
+        terminal: TerminalSpec,
+    ) -> SessionAttachResult:
+        if not isinstance(session_id, SessionId) or not isinstance(
+            terminal, TerminalSpec
+        ):
+            raise SessionContractError(
+                "local session attachment requires normalized identity and terminal"
+            )
+        if _SESSION_ID_RE.fullmatch(session_id.value) is None:
+            return SessionAttachResult.rejected(SessionAttachConflict.MISSING)
+        conflict = self._claim(sandbox, session_id)
+        if conflict is not None:
+            return SessionAttachResult.rejected(conflict)
+        guest_command = (
+            "/bin/sh",
+            "-c",
+            _ATTACH_EXISTING,
+            "libresbx-session-attach",
+            GUEST_SESSION_DIRECTORY,
+            session_id.value,
+        )
+        try:
+            endpoint = self._transport.open_terminal(
+                sandbox, guest_command, terminal
+            )
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            self._capture(
+                sandbox,
+                (
+                    "/bin/sh",
+                    "-c",
+                    _RELEASE_ATTACHMENT,
+                    "libresbx-session-release",
+                    GUEST_SESSION_DIRECTORY,
+                    session_id.value,
+                ),
+                operation="release detachable session attachment",
+            )
+            raise LocalSessionError(
+                "Could not open detachable terminal attachment."
+            ) from error
+        return SessionAttachResult.claimed(
+            LocalSessionConnection(
+                self,
+                sandbox,
+                session_id,
+                endpoint,
+                self._terminal_client,
+            )
+        )
+
+    def _connection_outcome(
+        self,
+        sandbox: str,
+        session_id: SessionId,
+        *,
+        disconnected: bool,
+    ) -> TerminalConnectionOutcome:
+        try:
+            record = self._record(sandbox, session_id)
+        except LocalSessionError:
+            return TerminalConnectionOutcome.uncertain(
+                SessionUncertainty(
+                    SessionUncertaintyReason.PROVIDER_UNAVAILABLE,
+                    "local session state could not be inspected",
+                )
+            )
+        if record is None:
+            return TerminalConnectionOutcome.uncertain(
+                SessionUncertainty(
+                    SessionUncertaintyReason.MALFORMED_STATE,
+                    "local session state disappeared",
+                )
+            )
+        if record.exit is not None:
+            return TerminalConnectionOutcome.exited(record.exit)
+        if record.uncertainty is not None:
+            return TerminalConnectionOutcome.uncertain(record.uncertainty)
+        if disconnected:
+            return TerminalConnectionOutcome.detached()
+        return TerminalConnectionOutcome.uncertain(
+            SessionUncertainty(
+                SessionUncertaintyReason.CONNECTION_LOST,
+                "terminal attachment ended while the workload remained live",
+            )
+        )
+
+    def terminate_session(
+        self,
+        sandbox: str,
+        session_id: SessionId,
+    ) -> TerminalConnectionOutcome:
+        if (
+            not isinstance(session_id, SessionId)
+            or _SESSION_ID_RE.fullmatch(session_id.value) is None
+        ):
+            return TerminalConnectionOutcome.uncertain(
+                SessionUncertainty(
+                    SessionUncertaintyReason.MALFORMED_STATE,
+                    "local session ID is not provider-generated",
+                )
+            )
+        completed = self._capture(
+            sandbox,
+            (
+                "/bin/sh",
+                "-c",
+                _TERMINATE_SESSION,
+                "libresbx-session-terminate",
+                GUEST_SESSION_DIRECTORY,
+                session_id.value,
+            ),
+            operation="terminate detachable session",
+            allowed_statuses=frozenset({0, 72, 79}),
+        )
+        if completed.returncode == 72:
+            return TerminalConnectionOutcome.uncertain(
+                SessionUncertainty(
+                    SessionUncertaintyReason.MALFORMED_STATE,
+                    "live session socket is unavailable",
+                )
+            )
+        record = self._record(sandbox, session_id)
+        if record is not None and record.exit is not None:
+            return TerminalConnectionOutcome.exited(record.exit)
+        return TerminalConnectionOutcome.uncertain(
+            SessionUncertainty(
+                SessionUncertaintyReason.RECONCILIATION_INCOMPLETE,
+                "workload did not confirm exit after remote interrupt",
+            )
+        )
+
+    def reconcile_sessions(self, sandbox: str) -> ReconciliationResult:
+        records = self.list_sessions(sandbox).records
+        if len(records) > MAX_RECONCILIATION_WORK_ITEMS:
+            raise LocalSessionError(
+                "Local session reconciliation exceeds the supported work bound."
+            )
+        work_items: list[ReconciliationItem] = []
+        for record in records:
+            if record.liveness is SessionLiveness.LIVE:
+                work_items.append(
+                    ReconciliationItem(
+                        record.session_id,
+                        ReconciliationState.LIVE,
+                    )
+                )
+            elif record.exit is not None:
+                work_items.append(
+                    ReconciliationItem(
+                        record.session_id,
+                        ReconciliationState.PENDING,
+                        exit=record.exit,
+                    )
+                )
+            else:
+                assert record.uncertainty is not None
+                work_items.append(
+                    ReconciliationItem(
+                        record.session_id,
+                        ReconciliationState.UNCERTAIN,
+                        uncertainty=record.uncertainty,
+                    )
+                )
+        return ReconciliationResult(tuple(work_items))
+
+
+def local_socket_path(session_id: SessionId) -> str:
+    """Return the fixed guest socket path for one normalized provider ID."""
+
+    if (
+        not isinstance(session_id, SessionId)
+        or _SESSION_ID_RE.fullmatch(session_id.value) is None
+    ):
+        raise SessionContractError("local socket path requires a generated session ID")
+    return posixpath.join(
+        GUEST_SESSION_DIRECTORY,
+        f"{session_id.value}.socket",
+    )

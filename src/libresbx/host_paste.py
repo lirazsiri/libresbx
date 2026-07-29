@@ -40,6 +40,7 @@ def _bounded_run(
     *,
     timeout: float | None,
     output_limit: int,
+    environment: Mapping[str, str] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     """Run argv with bounded bytes and a deadline that includes pipe draining.
 
@@ -53,6 +54,7 @@ def _bounded_run(
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        env=None if environment is None else dict(environment),
         start_new_session=True,
     )
     assert process.stdout is not None and process.stderr is not None
