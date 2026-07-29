@@ -324,6 +324,15 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
+### Group 2 integrated validation
+
+- **Integrated commit:** Group tip
+  `8b9b5c84be5f7c03a7b6bf13b5fdca2656623882` merged into the wish branch.
+- **Declared command correction:** As in Group 1, the source-layout checkout is
+  not installed into ambient Python, so the validation command explicitly sets
+  `PYTHONPATH=src`.
+- **Result:** The declared Group 2 command passed `130` tests in `4.82s`.
+
 ### Group 2 quality review — SHIP
 
 - **Verdict:** SHIP
