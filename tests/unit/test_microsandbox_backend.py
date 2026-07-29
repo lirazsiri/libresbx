@@ -762,12 +762,13 @@ def test_selection_requires_exact_codex_credential_boundary(tmp_path, boundary):
     assert template is not None
     plan = _plan(
         tmp_path,
+        command=("codex", "resume"),
         agent="codex",
         template=template,
         host_environment={"OPENAI_API_KEY": "synthetic-api-key"},
     )
     assert plan.agent_compatibility is not None
-    name = "sbx-candidate"
+    name = "69"
     labels = {
         **_managed_labels(plan, identity="9" * 64),
         "sbx.agent-kind": plan.agent_compatibility[0],
@@ -799,7 +800,10 @@ def test_selection_requires_exact_codex_credential_boundary(tmp_path, boundary):
 
     assert existing is False
     assert selected is plan
-    with pytest.raises(InfrastructureFailure, match="credential boundary"):
+    with pytest.raises(
+        InfrastructureFailure,
+        match="credential boundary",
+    ) as caught:
         select_microsandbox_plan(
             plan,
             selector=name,
@@ -807,6 +811,10 @@ def test_selection_requires_exact_codex_credential_boundary(tmp_path, boundary):
             environment={},
             dependencies=dependencies,
         )
+    assert (
+        "run `sbx exec 69 -- codex resume` to execute the "
+        "requested command in that sandbox"
+    ) in str(caught.value)
 
 
 def test_selection_reuses_exact_codex_credential_boundary(tmp_path):
@@ -867,6 +875,7 @@ def test_selection_requires_exact_claude_credential_boundary(
     assert template is not None
     plan = _plan(
         tmp_path,
+        command=("claude", "--continue"),
         agent="claude",
         template=template,
         host_environment={"HOME": str(home)},
@@ -904,7 +913,10 @@ def test_selection_requires_exact_claude_credential_boundary(
 
     assert existing is False
     assert selected is plan
-    with pytest.raises(InfrastructureFailure, match="Claude credential boundary"):
+    with pytest.raises(
+        InfrastructureFailure,
+        match="Claude credential boundary",
+    ) as caught:
         select_microsandbox_plan(
             plan,
             selector=name,
@@ -912,6 +924,10 @@ def test_selection_requires_exact_claude_credential_boundary(
             environment={},
             dependencies=dependencies,
         )
+    assert (
+        "run `sbx exec sbx-candidate -- claude --continue` to execute the "
+        "requested command in that sandbox"
+    ) in str(caught.value)
 
 
 def test_selection_reuses_exact_claude_credential_boundary(tmp_path):
@@ -1017,7 +1033,7 @@ def test_selection_rejects_claude_direct_api_key_cross_reuse_before_mutation(
         with pytest.raises(
             InfrastructureFailure,
             match="different Claude direct credential mode",
-        ):
+        ) as caught:
             select_microsandbox_plan(
                 requested,
                 selector=selector,
@@ -1025,6 +1041,10 @@ def test_selection_rejects_claude_direct_api_key_cross_reuse_before_mutation(
                 environment={},
                 dependencies=dependencies,
             )
+        assert (
+            "run `sbx exec sbx-candidate -- claude` to execute the requested "
+            "command in that sandbox"
+        ) in str(caught.value)
 
 
 def test_exact_managed_selector_mismatch_precedes_compatible_fragment(tmp_path):
@@ -1047,7 +1067,10 @@ def test_exact_managed_selector_mismatch_precedes_compatible_fragment(tmp_path):
         "sbx.agent-payload": "different",
     }
 
-    with pytest.raises(InfrastructureFailure, match="different agent toolchain"):
+    with pytest.raises(
+        InfrastructureFailure,
+        match="different agent toolchain",
+    ) as caught:
         select_microsandbox_plan(
             plan,
             selector="foo",
@@ -1058,6 +1081,10 @@ def test_exact_managed_selector_mismatch_precedes_compatible_fragment(tmp_path):
                 {"foo": incompatible, "foo-old": compatible},
             ),
         )
+    assert (
+        "run `sbx exec foo -- codex prompt` to execute the requested command "
+        "in that sandbox"
+    ) in str(caught.value)
 
 
 def test_matching_custom_selection_remains_reusable(tmp_path):

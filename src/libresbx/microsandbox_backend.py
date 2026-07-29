@@ -1456,6 +1456,18 @@ def fresh_microsandbox_plan(
     )
 
 
+def _named_sandbox_exec_guidance(
+    plan: MicrosandboxPlan,
+    selector: str,
+) -> str:
+    """Keep an explicit sandbox selection while bypassing managed-run reuse."""
+
+    command = shlex.join(("sbx", "exec", selector, "--", *plan.command))
+    return (
+        f"run `{command}` to execute the requested command in that sandbox"
+    )
+
+
 def select_microsandbox_plan(
     plan: MicrosandboxPlan,
     *,
@@ -1511,7 +1523,8 @@ def select_microsandbox_plan(
     if selector is not None and selection_scope and not boundary_candidates:
         raise _failure(
             f"Sandbox selector {selector!r} matches a different Codex "
-            "credential boundary; retry without --name"
+            "credential boundary; "
+            f"{_named_sandbox_exec_guidance(plan, selector)}"
         )
     selection_scope = boundary_candidates
 
@@ -1529,7 +1542,8 @@ def select_microsandbox_plan(
     ):
         raise _failure(
             f"Sandbox selector {selector!r} matches a different Claude "
-            "credential boundary; retry without --name"
+            "credential boundary; "
+            f"{_named_sandbox_exec_guidance(plan, selector)}"
         )
     selection_scope = claude_boundary_candidates
 
@@ -1543,7 +1557,8 @@ def select_microsandbox_plan(
     if selector is not None and selection_scope and not claude_direct_candidates:
         raise _failure(
             f"Sandbox selector {selector!r} matches a different Claude direct "
-            "credential mode; retry without --name"
+            "credential mode; "
+            f"{_named_sandbox_exec_guidance(plan, selector)}"
         )
     selection_scope = claude_direct_candidates
 
@@ -1556,7 +1571,7 @@ def select_microsandbox_plan(
     if selector is not None and selection_scope and not agent_candidates:
         raise _failure(
             f"Sandbox selector {selector!r} matches a different agent toolchain; "
-            "retry without --name"
+            f"{_named_sandbox_exec_guidance(plan, selector)}"
         )
     candidates = agent_candidates
 
