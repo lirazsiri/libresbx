@@ -10,12 +10,13 @@ _None._
 
 ## Ready
 
-- [Host-controlled synchronization hooks](brainstorms/extensible-sync-integrations/DESIGN.md)
-  — replacement design for built-in Git plus general trusted host hooks using
-  a temporary driver-generated guest-exec wrapper; awaiting fresh review.
+_None._
 
 ## Poured
 
+- [Host-controlled synchronization hooks](wishes/extensible-sync-integrations/WISH.md)
+  — approved replacement plan preserving built-in Git and adding trusted host
+  hooks through a temporary driver-generated guest-exec wrapper.
 - [Codex host-mediated credentials](wishes/codex-oauth-boundary/WISH.md)
   — revised plan for invocation-preflight host refresh and destination-bound
   API-key/OAuth use through exact MSB 0.6.6, without interrupting existing

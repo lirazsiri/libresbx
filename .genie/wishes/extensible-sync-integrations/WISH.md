@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | DRAFT |
+| **Status** | APPROVED |
 | **Slug** | `extensible-sync-integrations` |
 | **Date** | 2026-07-29 |
 | **Author** | Codex + user |
@@ -412,6 +412,22 @@ timestamped block here after plan, execution, and integration reviews._
 
 The staged-one-file plan and its execution reviews are preserved in Git history
 through commit `0a2ad8d7`; they are superseded by reviewed design `7dadb868`.
+
+### Replacement plan review — 2026-07-29T03:11:51Z
+
+- **Context:** plan review
+- **Target:** `f779d1030504d8dcdbb58fb4c802f5fcc98321e5`
+- **Design digest:** `7fac60d1bb99e7541307f3ac13dbbb5a4ff937294888cfa02a86c56f80478c0c`
+- **Formal reviewer:** `staged_sync_design_review`
+- **Formal verdict:** **SHIP**
+- **Questioner lens:** `staged_sync_arch_review`
+- **Advisory verdict:** **SHIP**
+- **Validations:** exact commit/tree inspection, stamped-design verification,
+  `git diff --check HEAD^..HEAD`, current provider-version admission tracing,
+  and validation-command review all passed.
+- **Gaps:** none.
+- **Execution condition:** Group 1 must produce a collected, zero-skip,
+  fail-closed enabled real-Microsandbox proof before Group 2 may start.
 
 ---
 
