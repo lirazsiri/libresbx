@@ -65,7 +65,6 @@ GUEST_SESSION_DIRECTORY = "/tmp/.libresbx-dtach-v1"
 DTACH_CAPABILITY_TIMEOUT = 10.0
 SESSION_CONTROL_TIMEOUT = 10.0
 SESSION_ATTACH_WAIT_TIMEOUT = 2.0
-SESSION_CLAIM_LEASE_SECONDS = 10
 SESSION_ARTIFACT_LIMIT = 64 * 1024
 DETACH_SEQUENCE = b"\x10\x11"
 DETACH_PREFIX_TIMEOUT = 0.05
@@ -93,11 +92,10 @@ trap remove_probe EXIT HUP INT TERM
 dtach -N "$socket" -E -z -r winch /bin/true >/dev/null 2>&1 || exit 68
 """.strip()
 
-_INITIALIZE_SESSION = rf"""
+_INITIALIZE_SESSION = r"""
 state=$1
 session=$2
 document=$3
-owner=$4
 umask 077
 if test -e "$state"; then
     test -d "$state" && test ! -L "$state" || exit 76
@@ -114,14 +112,6 @@ printf '%s' "$document" >"$temporary" || exit 75
 set +C
 chmod 600 "$temporary" || exit 76
 mv "$temporary" "$metadata" || exit 76
-if ! mkdir "$claim"; then
-    rm -f "$metadata"
-    exit 75
-fi
-chmod 700 "$claim" || exit 76
-printf '%s\n' "$owner" >"$claim/owner" || exit 76
-now=$(date +%s) || exit 76
-printf '%s\n' "$((now + {SESSION_CLAIM_LEASE_SECONDS}))" >"$claim/expires" || exit 76
 """.strip()
 
 _WORKLOAD_WRAPPER = r"""
@@ -147,17 +137,27 @@ session=$2
 owner=$3
 workload_wrapper=$4
 shift 4
+metadata="$state/$session.json"
 claim="$state/$session.claim"
 socket="$state/$session.socket"
+status="$state/$session.exit"
 release_claim() {
+    test -d "$claim" && test ! -L "$claim" || return
+    test -f "$claim/owner" && test ! -L "$claim/owner" || return
     test "$(cat "$claim/owner" 2>/dev/null)" = "$owner" || return
-    rm -f "$claim/active" "$claim/owner" "$claim/expires"
+    rm -f "$claim/owner"
     rmdir "$claim" 2>/dev/null || :
 }
 trap release_claim EXIT
 trap 'exit 74' HUP INT TERM
-test "$(cat "$claim/owner" 2>/dev/null)" = "$owner" || exit 73
-ln -s "$$" "$claim/active" 2>/dev/null || exit 73
+test -f "$metadata" || exit 70
+test ! -e "$socket" && test ! -f "$status" || exit 72
+mkdir "$claim" 2>/dev/null || exit 73
+chmod 700 "$claim" || exit 72
+set -C
+printf '%s\n' "$owner" >"$claim/owner" || exit 72
+set +C
+chmod 600 "$claim/owner" || exit 72
 dtach -c "$socket" -E -z -r winch \
     /bin/sh -c "$workload_wrapper" libresbx-workload "$state" "$session" "$@"
 """.strip()
@@ -166,66 +166,30 @@ _ATTACH_EXISTING = r"""
 state=$1
 session=$2
 owner=$3
+metadata="$state/$session.json"
 claim="$state/$session.claim"
 socket="$state/$session.socket"
+status="$state/$session.exit"
 release_claim() {
+    test -d "$claim" && test ! -L "$claim" || return
+    test -f "$claim/owner" && test ! -L "$claim/owner" || return
     test "$(cat "$claim/owner" 2>/dev/null)" = "$owner" || return
-    rm -f "$claim/active" "$claim/owner" "$claim/expires"
+    rm -f "$claim/owner"
     rmdir "$claim" 2>/dev/null || :
 }
 trap release_claim EXIT
 trap 'exit 74' HUP INT TERM
-test "$(cat "$claim/owner" 2>/dev/null)" = "$owner" || exit 73
-ln -s "$$" "$claim/active" 2>/dev/null || exit 73
-dtach -a "$socket" -E -z -r winch
-""".strip()
-
-_CLAIM_ATTACHMENT = rf"""
-state=$1
-session=$2
-owner=$3
-metadata="$state/$session.json"
-socket="$state/$session.socket"
-status="$state/$session.exit"
-claim="$state/$session.claim"
 test -f "$metadata" || exit 70
 test ! -f "$status" || exit 71
 test -S "$socket" || exit 72
 test ! -x "$socket" || exit 73
-if mkdir "$claim" 2>/dev/null; then
-    chmod 700 "$claim" || exit 72
-    printf '%s\n' "$owner" >"$claim/owner" || exit 72
-    now=$(date +%s) || exit 72
-    printf '%s\n' "$((now + {SESSION_CLAIM_LEASE_SECONDS}))" >"$claim/expires" || exit 72
-    exit 0
-fi
-# A pending owner gets a bounded lease to reach dtach.  Only an expired,
-# well-formed lease may be reclaimed; malformed state remains uncertainty.
-test ! -x "$socket" || exit 73
-expires=$(cat "$claim/expires" 2>/dev/null) || exit 72
-case "$expires" in
-    ''|*[!0-9]*) exit 72 ;;
-esac
-now=$(date +%s) || exit 72
-test "$now" -ge "$expires" || exit 73
-if test -L "$claim/active"; then
-    active_pid=$(readlink "$claim/active" 2>/dev/null) || exit 72
-    case "$active_pid" in
-        ''|*[!0-9]*) exit 72 ;;
-    esac
-    # The lease has expired, so stop the pending client before replacing its
-    # ownership files.  SIGKILL guarantees it cannot resume and reach dtach.
-    kill -KILL "$active_pid" 2>/dev/null || :
-elif test -e "$claim/active"; then
-    exit 72
-fi
-rm -f "$claim/active" || exit 73
-rm -f "$claim/owner" "$claim/expires" || exit 73
-rmdir "$claim" 2>/dev/null || exit 73
 mkdir "$claim" 2>/dev/null || exit 73
 chmod 700 "$claim" || exit 72
+set -C
 printf '%s\n' "$owner" >"$claim/owner" || exit 72
-printf '%s\n' "$((now + {SESSION_CLAIM_LEASE_SECONDS}))" >"$claim/expires" || exit 72
+set +C
+chmod 600 "$claim/owner" || exit 72
+dtach -a "$socket" -E -z -r winch
 """.strip()
 
 _RELEASE_ATTACHMENT = r"""
@@ -233,8 +197,10 @@ state=$1
 session=$2
 owner=$3
 claim="$state/$session.claim"
+test -d "$claim" && test ! -L "$claim" || exit 0
+test -f "$claim/owner" && test ! -L "$claim/owner" || exit 0
 test "$(cat "$claim/owner" 2>/dev/null)" = "$owner" || exit 0
-rm -f "$claim/active" "$claim/owner" "$claim/expires"
+rm -f "$claim/owner"
 rmdir "$claim" 2>/dev/null || :
 """.strip()
 
@@ -246,9 +212,12 @@ claim="$state/$session.claim"
 socket="$state/$session.socket"
 status="$state/$session.exit"
 test ! -S "$socket" && test ! -f "$status" || exit 0
-if test "$(cat "$claim/owner" 2>/dev/null)" = "$owner"; then
-    rm -f "$claim/active" "$claim/owner" "$claim/expires"
-    rmdir "$claim" 2>/dev/null || :
+if test -e "$claim" || test -L "$claim"; then
+    test -d "$claim" && test ! -L "$claim" || exit 0
+    test -f "$claim/owner" && test ! -L "$claim/owner" || exit 0
+    test "$(cat "$claim/owner" 2>/dev/null)" = "$owner" || exit 0
+    rm -f "$claim/owner"
+    rmdir "$claim" 2>/dev/null || exit 0
 fi
 rm -f "$state/$session.json.new" "$state/$session.json"
 """.strip()
@@ -287,15 +256,30 @@ _WAIT_ATTACHMENT_READY = r"""
 state=$1
 session=$2
 owner=$3
+metadata="$state/$session.json"
 claim="$state/$session.claim"
 socket="$state/$session.socket"
 status="$state/$session.exit"
 count=0
 while test "$count" -lt 200; do
+    test -f "$metadata" || exit 70
     test ! -f "$status" || exit 71
-    if test -S "$socket" && test -x "$socket"; then
-        test "$(cat "$claim/owner" 2>/dev/null)" = "$owner" || exit 73
-        exit 0
+    if test -L "$claim"; then
+        exit 72
+    elif test -d "$claim"; then
+        if test -e "$claim/owner" || test -L "$claim/owner"; then
+            test -f "$claim/owner" && test ! -L "$claim/owner" || exit 72
+            observed=$(cat "$claim/owner" 2>/dev/null) || exit 72
+        else
+            observed=
+        fi
+        if test -n "$observed" && test "$observed" != "$owner"; then
+            exit 73
+        fi
+        if test "$observed" = "$owner" \
+            && test -S "$socket" && test -x "$socket"; then
+            exit 0
+        fi
     fi
     sleep 0.01
     count=$((count + 1))
@@ -1000,7 +984,6 @@ class LocalDtachSessionProvider:
                 GUEST_SESSION_DIRECTORY,
                 session_id.value,
                 document,
-                claim_owner,
             ),
             operation="initialize detachable session",
         )
@@ -1037,7 +1020,7 @@ class LocalDtachSessionProvider:
                 "Could not start detachable terminal attachment."
             ) from error
         try:
-            self._wait_until_ready(
+            readiness_conflict = self._wait_until_ready(
                 sandbox,
                 session_id,
                 claim_owner,
@@ -1059,6 +1042,25 @@ class LocalDtachSessionProvider:
                 operation="clean failed detachable session",
             )
             raise
+        if readiness_conflict is not None:
+            endpoint.detach()
+            self._capture(
+                sandbox,
+                (
+                    "/bin/sh",
+                    "-c",
+                    _CLEAN_FAILED_START,
+                    "libresbx-session-clean",
+                    GUEST_SESSION_DIRECTORY,
+                    session_id.value,
+                    claim_owner,
+                ),
+                operation="clean failed detachable session",
+            )
+            raise LocalSessionError(
+                "Could not start detachable terminal; guest dtach attachment "
+                "did not become ready."
+            )
         return LocalSessionConnection(
             self,
             sandbox,
@@ -1241,34 +1243,6 @@ class LocalDtachSessionProvider:
             None,
         )
 
-    def _claim(
-        self,
-        sandbox: str,
-        session_id: SessionId,
-        owner: str,
-    ) -> SessionAttachConflict | None:
-        completed = self._capture(
-            sandbox,
-            (
-                "/bin/sh",
-                "-c",
-                _CLAIM_ATTACHMENT,
-                "libresbx-session-claim",
-                GUEST_SESSION_DIRECTORY,
-                session_id.value,
-                owner,
-            ),
-            operation="claim detachable session attachment",
-            allowed_statuses=frozenset({0, 70, 71, 72, 73}),
-        )
-        return {
-            0: None,
-            70: SessionAttachConflict.MISSING,
-            71: SessionAttachConflict.EXITED,
-            72: SessionAttachConflict.UNCERTAIN,
-            73: SessionAttachConflict.ATTACHED,
-        }[completed.returncode]
-
     def _wait_until_ready(
         self,
         sandbox: str,
@@ -1276,7 +1250,7 @@ class LocalDtachSessionProvider:
         owner: str,
         *,
         operation: str,
-    ) -> None:
+    ) -> SessionAttachConflict | None:
         completed = self._capture(
             sandbox,
             (
@@ -1291,12 +1265,15 @@ class LocalDtachSessionProvider:
             operation=operation,
             timeout=SESSION_ATTACH_WAIT_TIMEOUT + 1.0,
             output_limit=4096,
-            allowed_statuses=frozenset({0, 71, 72, 73}),
+            allowed_statuses=frozenset({0, 70, 71, 72, 73}),
         )
-        if completed.returncode != 0:
-            raise LocalSessionError(
-                f"Could not {operation}; guest dtach attachment did not become ready."
-            )
+        return {
+            0: None,
+            70: SessionAttachConflict.MISSING,
+            71: SessionAttachConflict.EXITED,
+            72: SessionAttachConflict.UNCERTAIN,
+            73: SessionAttachConflict.ATTACHED,
+        }[completed.returncode]
 
     def attach_terminal(
         self,
@@ -1313,9 +1290,6 @@ class LocalDtachSessionProvider:
         if _SESSION_ID_RE.fullmatch(session_id.value) is None:
             return SessionAttachResult.rejected(SessionAttachConflict.MISSING)
         claim_owner = self._new_claim_owner()
-        conflict = self._claim(sandbox, session_id, claim_owner)
-        if conflict is not None:
-            return SessionAttachResult.rejected(conflict)
         guest_command = (
             "/bin/sh",
             "-c",
@@ -1347,7 +1321,7 @@ class LocalDtachSessionProvider:
                 "Could not open detachable terminal attachment."
             ) from error
         try:
-            self._wait_until_ready(
+            readiness_conflict = self._wait_until_ready(
                 sandbox,
                 session_id,
                 claim_owner,
@@ -1369,6 +1343,22 @@ class LocalDtachSessionProvider:
                 operation="release detachable session attachment",
             )
             raise
+        if readiness_conflict is not None:
+            endpoint.detach()
+            self._capture(
+                sandbox,
+                (
+                    "/bin/sh",
+                    "-c",
+                    _RELEASE_ATTACHMENT,
+                    "libresbx-session-release",
+                    GUEST_SESSION_DIRECTORY,
+                    session_id.value,
+                    claim_owner,
+                ),
+                operation="release detachable session attachment",
+            )
+            return SessionAttachResult.rejected(readiness_conflict)
         return SessionAttachResult.claimed(
             LocalSessionConnection(
                 self,
