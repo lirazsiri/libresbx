@@ -527,6 +527,36 @@ bun run check
   and tests; CLI, documentation, schema, version, and LibreSBX integration
   remain untouched.
 
+### Group 4 execution review — 2026-07-29
+
+- **Integrated commit:** `a05837bc58dc8cfab3ede8ac928032485544aba3`
+- **Dependency regression fix:** `3cf4f9a0cd9ef783d9fd27b594b75d49b75754a7`
+  makes an absent persistent root a zero-retention no-op while still pruning
+  existing retained generations and reporting genuine prune failures.
+- **Functional review:** SHIP. `genie db sync` is registered without workspace
+  prompts, validates all addressing/options before mutation, delegates to the
+  reviewed reconciliation APIs, exposes stable bounded JSON/human reports and
+  exits, and covers fresh, prior/current, reconciled, restored, stale, busy,
+  rollback, recovery, uncertain, and cleanup outcomes.
+- **Quality review:** SHIP after rejecting every repeated singleton option
+  before execution, correcting active-database documentation, and expanding
+  subprocess evidence for exits 1/4/5/6, same-database/human output, hostile
+  content bounds, and exact logical plus DB/WAL/SHM no-mutation behavior.
+- **Documentation adaptation:** the repository's tracked `docs` path is a
+  symlink into the separately owned `.docs-vendor` submodule. Per explicit
+  execution direction, complete operator documentation was published in the
+  repository-owned README without mutating the external documentation
+  repository; README, CLAUDE.md, and release-doc inventories consistently list
+  15 commands.
+- **Integrated validation:** focused CLI tests passed 15/15; lint, typecheck,
+  dead-code, and `check:fast` passed with two pre-existing doctor complexity
+  warnings and the unavailable Omni CLI check skipped. The full suite passed
+  2,946 tests with 11 expected skips and 9 host-environment failures caused by
+  absent `ss` and existing process-descendant reaping behavior; reviewers
+  found no candidate-regression signal in those failures.
+- **Scope:** no schema, package-version, lockfile, docs submodule, LibreSBX
+  integration, or external-system change entered the implementation.
+
 ---
 
 ## Files to Create/Modify
