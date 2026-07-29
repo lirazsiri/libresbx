@@ -814,18 +814,50 @@ class SessionApplication:
         self,
         sandbox_inventory: Callable[[], Sequence[SandboxRecord]],
         provider: SessionProvider,
+        *,
+        reconcile_sandbox: Callable[[str], ReconciliationResult] | None = None,
+        register_session: Callable[
+            [str, SessionId, SessionMetadata], None
+        ]
+        | None = None,
     ) -> None:
         self._sandbox_inventory = sandbox_inventory
         self._provider = provider
+        self._reconcile_sandbox = (
+            provider.reconcile_sessions
+            if reconcile_sandbox is None
+            else reconcile_sandbox
+        )
+        self._register_session = register_session
+
+    @property
+    def provider(self) -> SessionProvider:
+        return self._provider
+
+    def _reconcile_candidates(
+        self, sandboxes: Sequence[SandboxRecord]
+    ) -> None:
+        seen: set[str] = set()
+        for sandbox in sandboxes:
+            if sandbox.name in seen:
+                continue
+            seen.add(sandbox.name)
+            result = self._reconcile_sandbox(sandbox.name)
+            if not isinstance(result, ReconciliationResult):
+                raise SessionContractError(
+                    "session reconciliation returned an invalid result"
+                )
 
     def sessions(
         self, selector: str, *, current_directory: str
     ) -> tuple[SessionRecord, ...]:
+        candidates = tuple(self._sandbox_inventory())
         sandboxes = match_sandboxes(
-            self._sandbox_inventory(),
+            candidates,
             selector,
             current_directory=current_directory,
         )
+        self._reconcile_candidates(sandboxes)
         records: list[SessionRecord] = []
         for sandbox in sandboxes:
             inventory = self._provider.list_sessions(sandbox.name)
@@ -847,14 +879,40 @@ class SessionApplication:
     ) -> SessionConnection:
         if not command or any(not isinstance(argument, str) for argument in command):
             raise SessionContractError("terminal start requires a command")
+        candidates = tuple(self._sandbox_inventory())
         sandbox = resolve_singular_sandbox(
-            self._sandbox_inventory(),
+            candidates,
             sandbox_selector,
             current_directory=current_directory,
         )
-        return self._provider.start_terminal(
-            sandbox.name, tuple(command), terminal, metadata
+        self._reconcile_candidates((sandbox,))
+        return self.start_resolved(
+            sandbox.name,
+            command,
+            terminal,
+            metadata,
         )
+
+    def start_resolved(
+        self,
+        sandbox: str,
+        command: Sequence[str],
+        terminal: TerminalSpec,
+        metadata: SessionMetadata,
+    ) -> SessionConnection:
+        """Start in one host-resolved sandbox without repeating global inventory."""
+
+        sandbox = normalize_session_field(sandbox, field="sandbox name")
+        if not sandbox:
+            raise SessionContractError("sandbox name must not be empty")
+        if not command or any(not isinstance(argument, str) for argument in command):
+            raise SessionContractError("terminal start requires a command")
+        connection = self._provider.start_terminal(
+            sandbox, tuple(command), terminal, metadata
+        )
+        if self._register_session is not None:
+            self._register_session(sandbox, connection.session_id, metadata)
+        return connection
 
     def attach(
         self,
@@ -864,11 +922,13 @@ class SessionApplication:
         *,
         current_directory: str,
     ) -> SessionConnection:
+        candidates = tuple(self._sandbox_inventory())
         sandbox = resolve_singular_sandbox(
-            self._sandbox_inventory(),
+            candidates,
             sandbox_selector,
             current_directory=current_directory,
         )
+        self._reconcile_candidates((sandbox,))
         inventory = self._provider.list_sessions(sandbox.name)
         selected = resolve_attach_candidate(
             inventory.records,
@@ -894,12 +954,13 @@ class SessionApplication:
     def reconcile(
         self, sandbox_selector: str, *, current_directory: str
     ) -> ReconciliationResult:
+        candidates = tuple(self._sandbox_inventory())
         sandbox = resolve_singular_sandbox(
-            self._sandbox_inventory(),
+            candidates,
             sandbox_selector,
             current_directory=current_directory,
         )
-        return self._provider.reconcile_sessions(sandbox.name)
+        return self._reconcile_sandbox(sandbox.name)
 
     def terminate(
         self,
@@ -908,11 +969,13 @@ class SessionApplication:
         *,
         current_directory: str,
     ) -> TerminalConnectionOutcome:
+        candidates = tuple(self._sandbox_inventory())
         sandbox = resolve_singular_sandbox(
-            self._sandbox_inventory(),
+            candidates,
             sandbox_selector,
             current_directory=current_directory,
         )
+        self._reconcile_candidates((sandbox,))
         inventory = self._provider.list_sessions(sandbox.name)
         selected = resolve_session(
             inventory.records,

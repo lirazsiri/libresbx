@@ -131,6 +131,13 @@ rm -f "$socket"
 exit "$code"
 """.strip()
 
+_WORKLOAD_CWD_WRAPPER = r"""
+directory=$1
+shift
+cd -- "$directory" || exit 72
+exec "$@"
+""".strip()
+
 _ATTACHMENT_CLAIM_FUNCTIONS = r"""
 acquire_claim() {
     mkdir "$claim" 2>/dev/null || return 73
@@ -1055,6 +1062,21 @@ class LocalDtachSessionProvider:
                 "local detachable terminal requires command, terminal, and metadata"
             )
         self._require_dtach(sandbox)
+        workload_command = tuple(command)
+        working_directory = metadata.values.get("libresbx.cwd")
+        if working_directory is not None:
+            if not posixpath.isabs(working_directory):
+                raise SessionContractError(
+                    "detachable session working directory must be absolute"
+                )
+            workload_command = (
+                "/bin/sh",
+                "-c",
+                _WORKLOAD_CWD_WRAPPER,
+                "libresbx-session-cwd",
+                working_directory,
+                *workload_command,
+            )
         session_id = self._new_session_id()
         claim_owner = self._new_claim_owner()
         document = self._session_document(
@@ -1082,7 +1104,7 @@ class LocalDtachSessionProvider:
             session_id.value,
             claim_owner,
             _WORKLOAD_WRAPPER,
-            *tuple(command),
+            *workload_command,
         )
         try:
             endpoint = self._transport.open_terminal(

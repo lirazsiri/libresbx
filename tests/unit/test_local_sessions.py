@@ -301,9 +301,15 @@ def test_two_fake_local_dtach_sessions_attach_independently_without_msb():
         (first.session_id, SessionAttachment.ATTACHED),
         (second.session_id, SessionAttachment.ATTACHED),
     ]
+    assert [
+        item.state for item in provider.reconcile_sessions("box").work_items
+    ] == [ReconciliationState.LIVE, ReconciliationState.LIVE]
 
     assert first.disconnect() == TerminalConnectionOutcome.detached()
     assert second.disconnect() == TerminalConnectionOutcome.detached()
+    assert [
+        item.state for item in provider.reconcile_sessions("box").work_items
+    ] == [ReconciliationState.LIVE, ReconciliationState.LIVE]
     first_attach = provider.attach_terminal("box", first.session_id, TERMINAL)
     assert first_attach.connection is not None
     assert (

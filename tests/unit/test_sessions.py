@@ -667,8 +667,10 @@ def test_fake_provider_runs_two_independent_session_attach_flows(tmp_path):
     assert first.session_id == SessionId("first")
     assert second.session_id == SessionId("second")
     assert provider.events == [
+        ("reconcile", "box"),
         ("list", "box"),
         ("attach", "box", "first"),
+        ("reconcile", "box"),
         ("list", "box"),
         ("attach", "box", "second"),
     ]
@@ -717,8 +719,10 @@ def test_competing_attach_is_rejected_by_atomic_provider_claim(tmp_path):
     assert first.session_id == SessionId("only")
     assert caught.value.reason is SessionResolutionReason.ATTACHED
     assert provider.events == [
+        ("reconcile", "box"),
         ("list", "box"),
         ("attach", "box", "only"),
+        ("reconcile", "box"),
         ("list", "box"),
         ("attach", "box", "only"),
     ]
@@ -749,7 +753,7 @@ def test_sandbox_and_session_ambiguity_never_call_attach(tmp_path):
         one_sandbox.attach(
             "", None, TERMINAL, current_directory=str(tmp_path)
         )
-    assert provider.events == [("list", "one")]
+    assert provider.events == [("reconcile", "one"), ("list", "one")]
 
 
 def test_metadata_and_terminal_values_reject_invalid_boundary_inputs():

@@ -39,6 +39,7 @@ from libresbx.git_return import (
     InboundSyncResult,
     RemoteTrackingPrefix,
     StateLayout,
+    SessionHostContext,
     WorkspaceMode,
     plan_workspace,
 )
@@ -67,11 +68,28 @@ from libresbx.microsandbox_backend import (
     fresh_microsandbox_plan,
     resolve_host_git_identity,
     select_microsandbox_plan,
+    reconcile_detachable_sessions,
     _guest_sync_operations,
     _run_with_bounded_output,
 )
-from libresbx.models import ProjectionMode
+from libresbx.models import CommandOutcome, ProjectionMode
 from libresbx.sbx_compat import ListOutput
+from libresbx.sessions import (
+    ReconciliationItem,
+    ReconciliationResult,
+    ReconciliationState,
+    SandboxRecord,
+    SessionApplication,
+    SessionAttachResult,
+    SessionAttachment,
+    SessionExit,
+    SessionId,
+    SessionInventory,
+    SessionLiveness,
+    SessionRecord,
+    TerminalSpec,
+    TerminalConnectionOutcome,
+)
 
 
 def _empty_sync_result() -> DirectSyncResult:
@@ -2091,6 +2109,551 @@ def test_forced_rm_releases_prior_locks_when_mid_acquisition_raises():
         "release:admission:box-b",
         "release:admission:box-a",
     ]
+
+
+def _session_hooks(**overrides):
+    values = {
+        "load_isolated": lambda _name, _labels: None,
+        "worktree_is_clean": lambda _isolated: True,
+        "synchronization_lock": lambda _isolated: nullcontext(),
+        "same_generation": lambda left, right: left is right,
+        "synchronize_locked": lambda _isolated: _empty_sync_result(),
+        "synchronize_inbound_locked": lambda *_args: InboundSyncResult(),
+        "report_sync": lambda _name, _result: None,
+        "report_explicit_sync": lambda _name, _result: None,
+        "report_stale_snapshot": lambda _name, _isolated: None,
+        "removed": lambda _isolated, _result: None,
+        **_unused_workload_hooks(),
+    }
+    values.update(overrides)
+    return MicrosandboxLifecycleHooks(**values)
+
+
+@pytest.mark.parametrize(
+    "entrypoint",
+    ("sessions", "attach", "sync", "exec", "managed-run", "stop", "rm"),
+)
+def test_every_session_sensitive_entrypoint_reconciles_before_its_decision(
+    entrypoint, monkeypatch, tmp_path
+):
+    events = []
+
+    if entrypoint in {"sessions", "attach"}:
+        session_id = SessionId("s-one")
+        record = SessionRecord(
+            sandbox="box",
+            session_id=session_id,
+            command="bash",
+            created_at=datetime.now().astimezone(),
+            liveness=SessionLiveness.LIVE,
+            attachment=SessionAttachment.DETACHED,
+        )
+
+        class Provider:
+            def reconcile_sessions(self, name):
+                events.append(("reconcile", name))
+                return ReconciliationResult(())
+
+            def list_sessions(self, name):
+                events.append(("list", name))
+                return SessionInventory((record,), 1)
+
+            def attach_terminal(self, name, selected, _terminal):
+                events.append(("decision", "attach"))
+                return SessionAttachResult.claimed(
+                    SimpleNamespace(session_id=selected)
+                )
+
+        application = SessionApplication(
+            lambda: (SandboxRecord("box", str(tmp_path)),), Provider()
+        )
+        if entrypoint == "sessions":
+            application.sessions("box", current_directory=str(tmp_path))
+            events[-1] = ("decision", "sessions")
+        else:
+            application.attach(
+                "box",
+                "s-one",
+                TerminalSpec(24, 80, "xterm"),
+                current_directory=str(tmp_path),
+            )
+        assert events[0] == ("reconcile", "box")
+        assert events[-1] == ("decision", entrypoint)
+        return
+
+    if entrypoint == "managed-run":
+        plan = _plan(tmp_path)
+        records = [
+            {"name": "box-one", "created_at": "2026-07-18T10:00:00Z"},
+            {"name": "unrelated", "created_at": "2026-07-19T10:00:00Z"},
+        ]
+        labels = {
+            records[0]["name"]: _managed_labels(plan, identity="1" * 64),
+            records[1]["name"]: _managed_labels(
+                plan, identity="2" * 64, host_cwd="/unrelated"
+            ),
+        }
+        selected, existing = select_microsandbox_plan(
+            plan,
+            selector="box-one",
+            executable="/usr/bin/msb",
+            environment={},
+            dependencies=_selection_dependencies(records, labels),
+            reconcile_session=lambda name: (
+                events.append(("reconcile", name))
+                or ReconciliationResult(())
+            ),
+        )
+        events.append(("decision", "managed-run"))
+        assert existing is True
+        assert selected.sandbox_name == "box-one"
+        assert events == [
+            ("reconcile", "box-one"),
+            ("decision", "managed-run"),
+        ]
+        return
+
+    def run(argv, **_kwargs):
+        assert argv[1] == "list"
+        return subprocess.CompletedProcess(
+            argv, 0, json.dumps([{"name": "box"}]), ""
+        )
+
+    monkeypatch.setattr(
+        microsandbox_backend,
+        "reconcile_detachable_sessions",
+        lambda name, **_kwargs: (
+            events.append(("reconcile", name)) or ReconciliationResult(())
+        ),
+    )
+    monkeypatch.setattr(
+        microsandbox_backend,
+        "_execute_lifecycle_exec",
+        lambda *_args, **_kwargs: (
+            events.append(("decision", "exec")) or CommandOutcome(exit_code=0)
+        ),
+    )
+    monkeypatch.setattr(
+        microsandbox_backend,
+        "_execute_lifecycle_sync",
+        lambda *_args, **_kwargs: (
+            events.append(("decision", "sync"))
+            or MicrosandboxSyncOutcome(
+                SyncDirectionState.COMPLETED,
+                SyncDirectionState.COMPLETED,
+                SyncRuntimeState.RUNNING,
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        microsandbox_backend,
+        "_execute_lifecycle_operation",
+        lambda command, *_args, **_kwargs: (
+            events.append(("decision", command)) or CommandOutcome(exit_code=0)
+        ),
+    )
+    operations = {
+        "sync": (("git-sync",), {}),
+        "exec": (
+            ("exec", "--no-tty", "box", "--", "true"),
+            {"inspect_target": "box"},
+        ),
+        "stop": (("stop",), {}),
+        "rm": (("rm",), {}),
+    }
+    operation, options = operations[entrypoint]
+
+    execute_provider_command(
+        operation,
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+        lifecycle_hooks=_session_hooks(),
+        **options,
+    )
+
+    assert events == [
+        ("reconcile", "box"),
+        ("decision", entrypoint),
+    ]
+
+
+def test_final_detachable_session_syncs_once_then_rechecks_and_autostops(
+    monkeypatch
+):
+    session_id = SessionId("s-one")
+    exit = SessionExit(CommandOutcome(exit_code=0))
+    pending = ReconciliationResult(
+        (
+            ReconciliationItem(
+                session_id, ReconciliationState.PENDING, exit=exit
+            ),
+        )
+    )
+    inventories = iter((pending, pending))
+    events = []
+
+    def run(argv, **_kwargs):
+        events.append(("provider", argv[1]))
+        stdout = (
+            json.dumps(
+                {"status": "Running", "active_config": {"labels": {}}}
+            )
+            if argv[1] == "inspect"
+            else ""
+        )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.setattr(
+        microsandbox_backend,
+        "_synchronize_lifecycle_target",
+        lambda *_args, **_kwargs: events.append(("sync", "box")),
+    )
+    hooks = _session_hooks(
+        load_isolated=lambda _name, _labels: object(),
+        acquire_removal_admission=lambda name: (
+            events.append(("admission", name)) or "admission"
+        ),
+        try_acquire_workload_exclusive=lambda name: (
+            events.append(("exclusive", name)) or "exclusive"
+        ),
+        release_lock=lambda lock: events.append(("release", lock)),
+        session_inventory=lambda name: (
+            events.append(("inventory", name)) or next(inventories)
+        ),
+        load_session_context=lambda _name, _session: SessionHostContext(
+            sync_required=True, autostop=True
+        ),
+        mark_session_reconciled=lambda name, session: events.append(
+            ("reconciled", name, session.value)
+        ),
+        mark_session_autostopped=lambda name, session: events.append(
+            ("autostopped", name, session.value)
+        ),
+    )
+
+    result = reconcile_detachable_sessions(
+        "box",
+        run=run,
+        executable="/usr/bin/msb",
+        environment={},
+        hooks=hooks,
+    )
+
+    assert result.work_items[0].state is ReconciliationState.RECONCILED
+    assert events == [
+        ("admission", "box"),
+        ("inventory", "box"),
+        ("exclusive", "box"),
+        ("provider", "inspect"),
+        ("sync", "box"),
+        ("reconciled", "box", "s-one"),
+        ("inventory", "box"),
+        ("provider", "stop"),
+        ("autostopped", "box", "s-one"),
+        ("release", "exclusive"),
+        ("release", "admission"),
+    ]
+
+
+@pytest.mark.parametrize("failure", ("missing-context", "sync", "second-live"))
+def test_pending_reconciliation_never_autostops_or_replays_workload(
+    failure, monkeypatch
+):
+    session_id = SessionId("s-one")
+    exit = SessionExit(CommandOutcome(exit_code=0))
+    pending = ReconciliationResult(
+        (
+            ReconciliationItem(
+                session_id, ReconciliationState.PENDING, exit=exit
+            ),
+        )
+    )
+    live = ReconciliationResult(
+        (ReconciliationItem(SessionId("s-two"), ReconciliationState.LIVE),)
+    )
+    inventories = iter((pending, live if failure == "second-live" else pending))
+    events = []
+
+    def sync(*_args, **_kwargs):
+        events.append("sync")
+        if failure == "sync":
+            raise InfrastructureFailure("injected sync failure")
+
+    monkeypatch.setattr(
+        microsandbox_backend, "_synchronize_lifecycle_target", sync
+    )
+    hooks = _session_hooks(
+        acquire_removal_admission=lambda _name: "admission",
+        try_acquire_workload_exclusive=lambda _name: "exclusive",
+        release_lock=lambda _lock: None,
+        session_inventory=lambda _name: next(inventories),
+        load_session_context=lambda _name, _session: (
+            None
+            if failure == "missing-context"
+            else SessionHostContext(sync_required=True, autostop=True)
+        ),
+        load_isolated=lambda _name, _labels: object(),
+        mark_session_reconciled=lambda _name, _session: events.append(
+            "reconciled"
+        ),
+        mark_session_autostopped=lambda _name, _session: events.append(
+            "autostop"
+        ),
+        report_session_pending=lambda _name, detail: events.append(detail),
+    )
+
+    reconcile_detachable_sessions(
+        "box",
+        run=lambda argv, **_kwargs: subprocess.CompletedProcess(
+            argv,
+            0,
+            json.dumps(
+                {"status": "Running", "active_config": {"labels": {}}}
+            ),
+            "",
+        ),
+        executable="/usr/bin/msb",
+        environment={},
+        hooks=hooks,
+    )
+
+    assert "autostop" not in events
+    if failure == "missing-context":
+        assert "sync" not in events
+    elif failure == "sync":
+        assert "reconciled" not in events
+    else:
+        assert events.count("sync") == 1
+
+
+def test_reconciled_unattended_exit_is_not_synchronized_or_replayed_again():
+    session_id = SessionId("s-one")
+    pending = ReconciliationResult(
+        (
+            ReconciliationItem(
+                session_id,
+                ReconciliationState.PENDING,
+                exit=SessionExit(CommandOutcome(exit_code=0)),
+            ),
+        )
+    )
+    inventories = iter((pending, pending))
+    events = []
+    hooks = _session_hooks(
+        acquire_removal_admission=lambda _name: "admission",
+        release_lock=lambda _lock: None,
+        session_inventory=lambda _name: (
+            events.append("inventory") or next(inventories)
+        ),
+        load_session_context=lambda _name, _session: SessionHostContext(
+            sync_required=True,
+            autostop=False,
+            reconciled=True,
+        ),
+    )
+
+    result = reconcile_detachable_sessions(
+        "box",
+        run=lambda *_args, **_kwargs: pytest.fail(
+            "reconciled exit must not invoke the provider"
+        ),
+        executable="/usr/bin/msb",
+        environment={},
+        hooks=hooks,
+    )
+
+    assert result.work_items[0].state is ReconciliationState.RECONCILED
+    assert events == ["inventory", "inventory"]
+
+
+def test_forced_rm_quiesces_every_session_before_sync_and_provider_stop(
+    monkeypatch
+):
+    first = SessionId("s-first")
+    second = SessionId("s-second")
+    exit = SessionExit(CommandOutcome(signal=2))
+    initial = ReconciliationResult(
+        (
+            ReconciliationItem(first, ReconciliationState.LIVE),
+            ReconciliationItem(second, ReconciliationState.LIVE),
+        )
+    )
+    observed = ReconciliationResult(
+        (
+            ReconciliationItem(
+                first, ReconciliationState.PENDING, exit=exit
+            ),
+            ReconciliationItem(
+                second, ReconciliationState.PENDING, exit=exit
+            ),
+        )
+    )
+    inventories = iter((initial, observed))
+    events = []
+
+    monkeypatch.setattr(
+        microsandbox_backend,
+        "reconcile_detachable_sessions",
+        lambda name, **_kwargs: (
+            events.append(("entry-reconcile", name))
+            or ReconciliationResult(())
+        ),
+    )
+    monkeypatch.setattr(
+        microsandbox_backend,
+        "_execute_prepared_lifecycle_operation",
+        lambda *_args, **_kwargs: (
+            events.append(("sync-discard-stop-remove", "box"))
+            or CommandOutcome(exit_code=0)
+        ),
+    )
+
+    def acquire(kind, name):
+        events.append((kind, name))
+        return f"{kind}:{name}"
+
+    hooks = _session_hooks(
+        acquire_removal_admission=lambda name: acquire("admission", name),
+        try_acquire_workload_exclusive=lambda name: acquire("probe", name),
+        acquire_workload_exclusive=lambda name: acquire("exclusive", name),
+        release_lock=lambda lock: events.append(("release", lock)),
+        session_inventory=lambda name: (
+            events.append(("inventory", name)) or next(inventories)
+        ),
+        terminate_session=lambda name, session: (
+            events.append(("terminate", name, session.value))
+            or TerminalConnectionOutcome.exited(exit)
+        ),
+    )
+
+    outcome = execute_provider_command(
+        ("rm", "--force"),
+        executable="/usr/bin/msb",
+        selector="box",
+        selector_force=True,
+        dependencies=MicrosandboxDependencies(
+            run=lambda argv, **_kwargs: subprocess.CompletedProcess(
+                argv, 0, json.dumps([{"name": "box"}]), ""
+            )
+        ),
+        lifecycle_hooks=hooks,
+    )
+
+    assert outcome.exit_code == 0
+    assert events == [
+        ("entry-reconcile", "box"),
+        ("admission", "box"),
+        ("inventory", "box"),
+        ("terminate", "box", "s-first"),
+        ("terminate", "box", "s-second"),
+        ("inventory", "box"),
+        ("probe", "box"),
+        ("release", "probe:box"),
+        ("exclusive", "box"),
+        ("sync-discard-stop-remove", "box"),
+        ("release", "exclusive:box"),
+        ("release", "admission:box"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "failure", ("inventory", "terminate", "observe", "sync-discard")
+)
+def test_forced_rm_failure_transitions_never_reach_a_later_stage(
+    failure, monkeypatch
+):
+    session_id = SessionId("s-one")
+    live = ReconciliationResult(
+        (ReconciliationItem(session_id, ReconciliationState.LIVE),)
+    )
+    terminal = ReconciliationResult(
+        (
+            ReconciliationItem(
+                session_id,
+                ReconciliationState.PENDING,
+                exit=SessionExit(CommandOutcome(signal=2)),
+            ),
+        )
+    )
+    events = []
+    inventory_calls = 0
+
+    monkeypatch.setattr(
+        microsandbox_backend,
+        "reconcile_detachable_sessions",
+        lambda *_args, **_kwargs: ReconciliationResult(()),
+    )
+
+    def prepared(*_args, **_kwargs):
+        events.append("sync-discard")
+        if failure == "sync-discard":
+            raise InfrastructureFailure("injected sync/discard failure")
+        return CommandOutcome(exit_code=0)
+
+    monkeypatch.setattr(
+        microsandbox_backend,
+        "_execute_prepared_lifecycle_operation",
+        prepared,
+    )
+
+    def inventory(_name):
+        nonlocal inventory_calls
+        inventory_calls += 1
+        events.append(f"inventory-{inventory_calls}")
+        if failure == "inventory" and inventory_calls == 1:
+            raise InfrastructureFailure("injected inventory failure")
+        if failure == "observe" and inventory_calls == 2:
+            return live
+        return live if inventory_calls == 1 else terminal
+
+    def terminate(_name, _session):
+        events.append("terminate")
+        if failure == "terminate":
+            return TerminalConnectionOutcome.detached()
+        return TerminalConnectionOutcome.exited(
+            SessionExit(CommandOutcome(signal=2))
+        )
+
+    hooks = _session_hooks(
+        acquire_removal_admission=lambda _name: (
+            events.append("admission") or "admission"
+        ),
+        release_lock=lambda _lock: None,
+        session_inventory=inventory,
+        terminate_session=terminate,
+        try_acquire_workload_exclusive=lambda _name: "probe",
+        acquire_workload_exclusive=lambda _name: "exclusive",
+    )
+
+    with pytest.raises(InfrastructureFailure):
+        execute_provider_command(
+            ("rm", "--force"),
+            executable="/usr/bin/msb",
+            selector="box",
+            selector_force=True,
+            dependencies=MicrosandboxDependencies(
+                run=lambda argv, **_kwargs: subprocess.CompletedProcess(
+                    argv, 0, json.dumps([{"name": "box"}]), ""
+                )
+            ),
+            lifecycle_hooks=hooks,
+        )
+
+    if failure == "inventory":
+        assert events == ["admission", "inventory-1"]
+    elif failure == "terminate":
+        assert events == ["admission", "inventory-1", "terminate"]
+    elif failure == "observe":
+        assert events == [
+            "admission",
+            "inventory-1",
+            "terminate",
+            "inventory-2",
+        ]
+    else:
+        assert events[-1] == "sync-discard"
 
 
 def test_debug_provider_command_starts_stopped_target_before_exact_argv():
