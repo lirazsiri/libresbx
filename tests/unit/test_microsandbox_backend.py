@@ -5735,7 +5735,7 @@ class CredentialReuseRunner:
             return subprocess.CompletedProcess(
                 argv, self.modify_status, "", ""
             )
-        if operation == "start":
+        if operation in {"start", "restart"}:
             self.status = "Running"
             return subprocess.CompletedProcess(argv, 0, "", "")
         if operation == "exec":
@@ -6174,6 +6174,55 @@ def test_oauth_reuse_refreshes_and_modifies_before_start(tmp_path):
     assert _oauth_access_token(1_100) not in rendered
     assert "synthetic-refresh-sentinel" not in rendered
     assert str(auth) not in rendered
+
+
+@pytest.mark.parametrize(
+    ("status", "recovery_verb"),
+    (("Stopped", "start"), ("Crashed", "restart")),
+)
+def test_oauth_recovery_uses_secret_child_environment(
+    tmp_path, status, recovery_verb
+):
+    home = tmp_path / "home"
+    access_token = _oauth_access_token(10_000)
+    _write_oauth_auth(home, access_token=access_token)
+    template = builtin_template("codex")
+    assert template is not None
+    plan_environment = {"HOME": str(home)}
+    plan = _plan(
+        tmp_path,
+        command=("codex",),
+        agent="codex",
+        template=replace(template, runs=()),
+        host_environment=plan_environment,
+    )
+    host_environment = {
+        **plan_environment,
+        "CODEX_OAUTH_ACCESS_TOKEN": access_token,
+    }
+    runner = CredentialReuseRunner(plan, status=status)
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment=host_environment,
+        dependencies=MicrosandboxDependencies(
+            run=runner,
+            codex_credentials=CodexCredentialDependencies(
+                wall_clock=lambda: 1_000,
+            ),
+        ),
+    )
+
+    assert session.execute().exit_code == 0
+
+    recovery = next(
+        call for call in runner.calls if call[0][1] == recovery_verb
+    )
+    assert recovery[1]["env"]["CODEX_OAUTH_ACCESS_TOKEN"] == access_token
+    for argv, options in runner.calls:
+        if argv[1] not in {"modify", recovery_verb}:
+            assert "CODEX_OAUTH_ACCESS_TOKEN" not in options["env"]
+        assert access_token not in " ".join(argv)
 
 
 def test_running_oauth_reuse_modifies_for_future_connections_without_stop(tmp_path):

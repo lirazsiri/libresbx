@@ -3703,6 +3703,9 @@ class MicrosandboxSession:
                 self._checked(
                     (self.executable, recovery_verb, "--quiet", self.plan.sandbox_name),
                     f"{recovery_verb} sandbox",
+                    child_environment=self.plan.secret_child_environment(
+                        self._environment
+                    ),
                 )
                 started_for_readiness = True
             elif status != "Running":

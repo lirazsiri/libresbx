@@ -510,7 +510,7 @@ class TestUsage:
             assert sentinel not in argv
         assert sentinel not in capsys.readouterr().out
 
-    def test_codex_api_key_reaches_only_reuse_secret_modify_environment(
+    def test_codex_api_key_reaches_only_reuse_secret_child_environments(
         self, tmp_path, monkeypatch, capsys
     ):
         home = tmp_path / "home"
@@ -593,11 +593,11 @@ class TestUsage:
         assert operations.index("modify") < operations.index("start")
         assert operations.index("start") < operations.index("exec")
         for argv, options in calls:
-            if argv[1] == "modify":
+            if argv[1] in {"modify", "start"}:
                 assert options["env"]["OPENAI_API_KEY"] == sentinel
             else:
                 assert "OPENAI_API_KEY" not in options["env"]
-            assert sentinel not in argv
+            assert sentinel not in " ".join(argv)
         captured = capsys.readouterr()
         assert sentinel not in captured.out
         assert sentinel not in captured.err
