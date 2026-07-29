@@ -125,6 +125,7 @@ def isolated_real_root(
 
     root = tmp_path_factory.mktemp("lbx-real")
     root.chmod(0o700)
+    _isolated_directories(root)
     try:
         yield root
     finally:
@@ -132,11 +133,7 @@ def isolated_real_root(
         assert not root.exists()
 
 
-def _isolated_environment(
-    root: Path,
-    *,
-    controlled: Mapping[str, str],
-) -> dict[str, str]:
+def _isolated_directories(root: Path) -> dict[str, Path]:
     directories = {
         "HOME": root / "home",
         "XDG_CONFIG_HOME": root / "xdg-config",
@@ -149,6 +146,15 @@ def _isolated_environment(
     for path in directories.values():
         path.mkdir(parents=True, exist_ok=True)
         path.chmod(0o700)
+    return directories
+
+
+def _isolated_environment(
+    root: Path,
+    *,
+    controlled: Mapping[str, str],
+) -> dict[str, str]:
+    directories = _isolated_directories(root)
     environment = {
         name: controlled[name]
         for name in _CONTROLLED_RUNTIME_INPUTS
@@ -229,6 +235,73 @@ def test_real_session_prerequisites_fail_before_runtime_use(
         _runtime_inputs()
 
 
+def test_trusted_caller_path_resolves_absolute_tmux_for_invocation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    caller_bin = tmp_path / "caller-bin"
+    caller_bin.mkdir()
+    tmux = caller_bin / "tmux"
+    tmux.write_text("#!/bin/sh\nexit 0\n")
+    tmux.chmod(0o700)
+    msb = tmp_path / "msb"
+    msb.write_text("#!/bin/sh\nexit 0\n")
+    msb.chmod(0o700)
+    msb_home = tmp_path / "msb-home"
+    msb_home.mkdir()
+    caller_environment = {
+        REAL_MODE: "1",
+        MSB_EXECUTABLE: str(msb),
+        MSB_HOME: str(msb_home),
+        MSB_IMAGE: "fixture/image-with-dtach:1",
+        "PATH": str(caller_bin),
+    }
+
+    resolved_msb, resolved_home, image, resolved_tmux = _runtime_inputs(
+        caller_environment
+    )
+    assert (resolved_msb, resolved_home, image, resolved_tmux) == (
+        msb,
+        msb_home,
+        "fixture/image-with-dtach:1",
+        tmux,
+    )
+
+    isolated = _isolated_environment(
+        tmp_path / "isolated",
+        controlled=caller_environment,
+    )
+    calls: list[tuple[str, ...]] = []
+
+    def fake_run(
+        argv: list[str] | tuple[str, ...],
+        **_kwargs: object,
+    ) -> subprocess.CompletedProcess[str]:
+        arguments = tuple(argv)
+        calls.append(arguments)
+        return subprocess.CompletedProcess(arguments, 0, "", "")
+
+    monkeypatch.setattr(sys.modules[__name__], "_run", fake_run)
+    terminal = _HostTmux(
+        resolved_tmux,
+        cwd=tmp_path,
+        environment=isolated,
+    )
+    terminal.run("display-message")
+
+    assert calls == [
+        (
+            str(tmux),
+            "-f",
+            "/dev/null",
+            "-L",
+            terminal.socket,
+            "display-message",
+        )
+    ]
+    assert isolated["PATH"] == "/usr/bin:/bin"
+
+
 def test_governing_real_evidence_opt_in_selects_case_without_skip(
     tmp_path: Path,
 ) -> None:
@@ -300,13 +373,21 @@ def test_isolated_environment_ignores_ambient_config_and_state(
         "LIBRESBX_REAL_TRANSPORT_LOG": str(ambient / "transport-log"),
         "MSB_HOME": str(ambient / "msb-home"),
     }
+    controlled_inputs = {
+        REAL_MODE: "1",
+        MSB_EXECUTABLE: str(ambient / "controlled-msb"),
+        MSB_HOME: str(ambient / "controlled-msb-home"),
+        MSB_IMAGE: "controlled/image-with-dtach:1",
+    }
     for name, value in ambient_values.items():
+        monkeypatch.setenv(name, value)
+    for name, value in controlled_inputs.items():
         monkeypatch.setenv(name, value)
     before = _tree_snapshot(ambient)
 
     environment = _isolated_environment(
         isolated_real_root,
-        controlled={},
+        controlled=os.environ,
     )
     home = Path(environment["HOME"])
     fake_msb = home / ".local" / "bin" / "msb"
@@ -339,6 +420,10 @@ def test_isolated_environment_ignores_ambient_config_and_state(
         path = Path(observed[name])
         assert path.is_relative_to(isolated_real_root), (name, path)
         assert stat.S_IMODE(path.stat().st_mode) == 0o700
+        assert observed[name] != ambient_values[name]
+    assert {
+        name: observed.get(name) for name in _CONTROLLED_RUNTIME_INPUTS
+    } == controlled_inputs
     for name in (
         "SBX_DEFAULT_IMAGE",
         "SBX_TEMPLATE",
@@ -346,9 +431,9 @@ def test_isolated_environment_ignores_ambient_config_and_state(
         "LIBRESBX_CONFIG_HOME",
         "LIBRESBX_STATE_HOME",
         "LIBRESBX_REAL_TRANSPORT_LOG",
-        "MSB_HOME",
     ):
         assert name not in observed
+    assert observed.get("MSB_HOME") != ambient_values["MSB_HOME"]
     assert observed["GIT_CONFIG_NOSYSTEM"] == "1"
     assert observed["GIT_CONFIG_GLOBAL"] == "/dev/null"
     assert observed["GIT_CONFIG_COUNT"] == "0"
@@ -1255,11 +1340,11 @@ done
 def test_real_microsandbox_two_detachable_sessions_end_to_end(
     isolated_real_root: Path,
 ) -> None:
+    msb, msb_home, image, tmux = _runtime_inputs(os.environ)
     environment = _isolated_environment(
         isolated_real_root,
         controlled=os.environ,
     )
-    msb, msb_home, image, tmux = _runtime_inputs(environment)
     test_identity = f"lbxreal{os.getpid():x}{time.monotonic_ns():x}"
     assert len(test_identity) <= 32
     project = isolated_real_root / test_identity
