@@ -68,7 +68,8 @@ from libresbx.microsandbox_backend import (
     execute_provider_command,
     format_dry_run,
     fresh_microsandbox_plan,
-    materialize_microsandbox_guest_exec,
+    admit_microsandbox_sync_hook_driver,
+    render_microsandbox_sync_failure,
     resolve_host_git_identity,
     select_microsandbox_plan,
     _guest_sync_operations,
@@ -3147,12 +3148,18 @@ def test_destructive_hook_failure_blocks_provider_mutation(command):
         )
 
     assert captured.value.command == command
+    assert captured.value.reason == (
+        "pre-remove" if command == "rm" else "pre-stop"
+    )
     assert captured.value.hook_outcome == SyncHooksOutcome(
         failure="hook 'guard' exited with status 9",
         host_may_have_changed=True,
     )
     assert captured.value.runtime_restored is True
     assert captured.value.restoration_failure is None
+    rendered = render_microsandbox_sync_failure(captured.value)
+    assert "Synchronization hook failed" in rendered
+    assert f"Managed {command} failed before the requested operation" in rendered
     provider_operations = [call[1] for call in runner.calls]
     assert provider_operations.count(command) == 0
     assert events.index("outbound") < events.index("lock-exit")
@@ -3203,6 +3210,88 @@ def test_hook_failure_with_restoration_uncertainty_prevents_removal():
     assert operations.count("rm") == 0
     assert events.index(("hooks", "pre-remove")) < events.index("stop")
     assert events.index("stop") < events.index("lock-exit")
+    rendered = render_microsandbox_sync_failure(captured.value)
+    assert "Synchronization hook effects may have been retained." in rendered
+    assert "sandbox runtime restoration failed" in rendered
+
+
+def test_successful_hook_effects_survive_failed_restoration_in_explicit_outcome():
+    events = []
+    reported = []
+    runner = LifecycleSyncRunner(
+        status="Stopped",
+        stop_returncode=9,
+        events=events,
+    )
+    hooks = _sync_hooks(
+        events,
+        reported,
+        run_hooks=lambda *_args: SyncHooksOutcome(
+            host_may_have_changed=True
+        ),
+    )
+
+    outcome = execute_provider_command(
+        ("sync",),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        lifecycle_hooks=hooks,
+    )
+
+    assert outcome.exit_code == 1
+    explicit = reported[-1][1]
+    assert isinstance(explicit, MicrosandboxSyncOutcome)
+    assert explicit.lifecycle_failure is not None
+    assert explicit.lifecycle_failure.reason == "explicit"
+    assert explicit.lifecycle_failure.hook_outcome == SyncHooksOutcome(
+        host_may_have_changed=True
+    )
+    rendered = render_microsandbox_sync_failure(
+        explicit.lifecycle_failure
+    )
+    assert (
+        "Synchronization hooks completed, but their effects may have been "
+        "retained."
+    ) in rendered
+    assert "Sandbox runtime restoration failed" in rendered
+
+
+def test_successful_hook_effects_survive_failed_restoration_before_remove():
+    events = []
+    runner = LifecycleSyncRunner(
+        status="Stopped",
+        stop_returncode=9,
+        events=events,
+    )
+    hooks = _sync_hooks(
+        events,
+        [],
+        run_hooks=lambda *_args: SyncHooksOutcome(
+            host_may_have_changed=True
+        ),
+    )
+
+    with pytest.raises(MicrosandboxLifecycleSyncFailure) as captured:
+        execute_provider_command(
+            ("rm",),
+            executable="/usr/bin/msb",
+            selector="box",
+            environment={},
+            dependencies=MicrosandboxDependencies(run=runner),
+            lifecycle_hooks=hooks,
+        )
+
+    assert captured.value.reason == "pre-remove"
+    assert captured.value.runtime_restored is False
+    assert captured.value.restoration_failure is not None
+    rendered = render_microsandbox_sync_failure(captured.value)
+    assert (
+        "Synchronization hooks completed, but their effects may have been "
+        "retained."
+    ) in rendered
+    assert "sandbox runtime restoration failed" in rendered
 
 
 def test_pre_stop_admission_and_workload_exclusion_span_hooks_and_mutation():
@@ -4881,8 +4970,76 @@ def test_post_run_releases_shared_lease_before_admission_and_runs_hooks_drained(
     )
 
 
+def test_post_run_hook_failure_propagates_structured_lifecycle_facts(tmp_path):
+    events = []
+    hooks = _sync_hooks(
+        events,
+        [],
+        run_hooks=lambda *_args: SyncHooksOutcome(
+            failure="hook 'after' exited with status 4",
+            host_may_have_changed=True,
+        ),
+    )
+    session = MicrosandboxSession(
+        replace(_plan(tmp_path), sandbox_name="box"),
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(
+            run=LifecycleSyncRunner(events=events)
+        ),
+        lifecycle_hooks=hooks,
+    )
+    session._workload_lease = hooks.acquire_workload("box")
+
+    with pytest.raises(MicrosandboxLifecycleSyncFailure) as captured:
+        session.synchronize_after_workload()
+
+    assert captured.value.reason == "post-run"
+    assert captured.value.runtime_restored is True
+    assert captured.value.restoration_failure is None
+    assert captured.value.hook_outcome == SyncHooksOutcome(
+        failure="hook 'after' exited with status 4",
+        host_may_have_changed=True,
+    )
+    rendered = render_microsandbox_sync_failure(captured.value)
+    assert "Synchronization hook failed" in rendered
+    assert "Synchronization hook effects may have been retained." in rendered
+
+
 def test_post_run_real_removal_winning_after_probe_supersedes_sync(tmp_path):
     _run_real_post_boundary_removal_race(tmp_path, "post-run")
+
+
+def test_post_exec_hook_failure_propagates_structured_lifecycle_facts():
+    events = []
+    hooks = _sync_hooks(
+        events,
+        [],
+        run_hooks=lambda *_args: SyncHooksOutcome(
+            failure="hook 'after' exited with status 4",
+            host_may_have_changed=True,
+        ),
+    )
+
+    with pytest.raises(MicrosandboxLifecycleSyncFailure) as captured:
+        execute_provider_command(
+            ("exec", "box", "--", "true"),
+            executable="/usr/bin/msb",
+            inspect_target="box",
+            environment={},
+            dependencies=MicrosandboxDependencies(
+                run=LifecycleSyncRunner(events=events)
+            ),
+            lifecycle_hooks=hooks,
+        )
+
+    assert captured.value.reason == "post-exec"
+    assert captured.value.runtime_restored is True
+    assert captured.value.restoration_failure is None
+    assert captured.value.hook_outcome == SyncHooksOutcome(
+        failure="hook 'after' exited with status 4",
+        host_may_have_changed=True,
+    )
 
 
 def test_post_exec_hook_failure_keeps_workload_failure_precedence_and_lock_order(
@@ -4950,7 +5107,9 @@ def test_post_exec_hook_failure_keeps_workload_failure_precedence_and_lock_order
     assert events.index(("hooks", "post-exec")) < events.index(
         "release-exclusive"
     )
-    assert "Synchronization hook failed" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "Synchronization hook failed" in error
+    assert "Synchronization hook effects may have been retained." in error
 
 
 def test_post_exec_real_removal_winning_after_probe_supersedes_sync(tmp_path):
@@ -6404,13 +6563,13 @@ def test_sync_hook_wrapper_preserves_exact_provider_argv_and_fixed_state_home(
         probes.append((argv, kwargs))
         return subprocess.CompletedProcess(argv, 0, "msb 0.6.6\n", "")
 
-    wrapper = materialize_microsandbox_guest_exec(
+    binding = admit_microsandbox_sync_hook_driver(
         executable=str(provider),
         sandbox_name="sbx-safe_name.1",
-        private_directory=str(private),
         environment={"MSB_HOME": state_home},
         dependencies=MicrosandboxDependencies(run=run),
     )
+    wrapper = binding.materialize_guest_exec(str(private))
 
     arguments = ("literal space", "", "'; touch /tmp/not-run", "line\nbreak")
     completed = subprocess.run(
@@ -6462,23 +6621,22 @@ def test_sync_hook_wrapper_has_a_hook_specific_0_6_6_floor(
     )
 
     if accepted:
-        wrapper = materialize_microsandbox_guest_exec(
+        binding = admit_microsandbox_sync_hook_driver(
             executable=str(provider),
             sandbox_name="sandbox",
-            private_directory=str(private),
             environment={},
             dependencies=dependencies,
         )
+        wrapper = binding.materialize_guest_exec(str(private))
         assert Path(wrapper).is_file()
     else:
         with pytest.raises(
             InfrastructureFailure,
             match=r"Synchronization hooks.*0\.6\.6",
         ):
-            materialize_microsandbox_guest_exec(
+            admit_microsandbox_sync_hook_driver(
                 executable=str(provider),
                 sandbox_name="sandbox",
-                private_directory=str(private),
                 environment={},
                 dependencies=dependencies,
             )

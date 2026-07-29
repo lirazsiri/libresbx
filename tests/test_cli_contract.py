@@ -46,6 +46,7 @@ from libresbx.microsandbox_backend import (
     MicrosandboxSyncOutcome,
     SyncDirectionState,
     SyncRuntimeState,
+    render_microsandbox_sync_failure,
 )
 from libresbx.models import CommandOutcome, SyncHooksOutcome
 
@@ -201,8 +202,8 @@ def _pre_lifecycle_failure(command, category, *, restored=True):
         "Isolated state was preserved and the original sandbox runtime state "
         "was retained or restored; repair the failure and retry."
         if restored
-        else "Isolated state was preserved, but the sandbox runtime state could "
-        "not be restored; inspect the sandbox, repair the failure, and retry."
+        else "Isolated state was preserved, but sandbox runtime restoration "
+        "failed; inspect the sandbox, repair the failure, and retry."
     )
     return (
         f"Git synchronization failed ({category}).\n"
@@ -222,16 +223,16 @@ def test_cli_renders_ordered_structured_hook_and_restoration_facts():
         runtime_restored=False,
         restoration_failure=restoration_failure,
     )
-    failure = MicrosandboxLifecycleSyncFailure("rm", prepared)
+    failure = MicrosandboxLifecycleSyncFailure("pre-remove", prepared)
 
     assert failure.hook_outcome is hook_outcome
     assert failure.restoration_failure is restoration_failure
-    assert cli._render_lifecycle_sync_failure(failure).splitlines() == [
+    assert render_microsandbox_sync_failure(failure).splitlines() == [
         "Synchronization hook failed: hook 'publish' exited with status 9. "
         "Synchronization hook effects may have been retained.",
         "Managed rm failed before the requested operation was attempted. "
-        "Isolated state was preserved, but the sandbox runtime state could "
-        "not be restored; inspect the sandbox, repair the failure, and retry.",
+        "Isolated state was preserved, but sandbox runtime restoration failed; "
+        "inspect the sandbox, repair the failure, and retry.",
     ]
 
 
@@ -3888,6 +3889,82 @@ def test_autostop_runs_after_sync_with_deterministic_failure_precedence(
         assert f"status {workload_status}" in error
     else:
         assert f"status {workload_status}" not in error
+
+
+@pytest.mark.parametrize(
+    ("stop_fails", "expected"),
+    ((False, 17), (True, 1)),
+)
+def test_autostop_preserves_structured_sync_facts_and_failure_precedence(
+    tmp_path, monkeypatch, capsys, stop_fails, expected
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    state, _document, _prefix = _isolated_runtime(tmp_path)
+    policy = SimpleNamespace(isolated=True, masks=(), warning=None)
+    plan = SimpleNamespace(sandbox_name="box", identity="a" * 64, secrets=())
+    hook_outcome = SyncHooksOutcome(
+        failure="hook 'after' exited with status 4",
+        host_may_have_changed=True,
+    )
+    prepared = _LifecyclePreparationFailure(
+        _SyncHookFailure(hook_outcome),
+        runtime_restored=False,
+        restoration_failure=InfrastructureFailure("HOSTILE-RESTORE"),
+    )
+    sync_failure = MicrosandboxLifecycleSyncFailure("post-run", prepared)
+
+    class Session:
+        notices = ()
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def execute(self):
+            return CommandOutcome(exit_code=17)
+
+        def synchronize_after_workload(self):
+            raise sync_failure
+
+        def stop(self):
+            if stop_fails:
+                raise InfrastructureFailure("stop broke")
+
+        def close(self):
+            pass
+
+    def hooks(_plan, _policy, _layout, *, active):
+        active.append(state)
+        return None
+
+    monkeypatch.setattr("libresbx.cli.plan_workspace", lambda *a, **k: policy)
+    monkeypatch.setattr("libresbx.cli.MicrosandboxPlan.build", lambda *a, **k: plan)
+    monkeypatch.setattr(
+        "libresbx.cli.select_microsandbox_plan",
+        lambda value, **kwargs: (value, False),
+    )
+    monkeypatch.setattr("libresbx.cli.MicrosandboxSession", Session)
+    monkeypatch.setattr("libresbx.cli._isolated_workspace_hooks", hooks)
+    monkeypatch.chdir(tmp_path)
+
+    assert main(
+        ["--autostop", "true"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(subprocess.run),
+    ) == expected
+
+    error = capsys.readouterr().err
+    assert "Synchronization hook effects may have been retained." in error
+    assert "Sandbox runtime restoration failed" in error
+    assert "HOSTILE-RESTORE" not in error
+    if stop_fails:
+        assert error.index("stop broke") < error.rindex(
+            "Synchronization hook failed"
+        )
+        assert "Workload exited with status 17." in error
+    else:
+        assert "stop broke" not in error
 
 
 @pytest.mark.parametrize(

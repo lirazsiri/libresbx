@@ -215,7 +215,6 @@ def run_sync_hooks(
                         env=environment,
                         timeout=timeout,
                         output_limit=diagnostic_limit,
-                        hard_kill_guest_termination_proven=True,
                     )
                 except OSError as error:
                     failure = (
@@ -377,7 +376,6 @@ def _run_hook_bounded(
     env: Mapping[str, str],
     timeout: float,
     output_limit: int,
-    hard_kill_guest_termination_proven: bool,
 ) -> subprocess.CompletedProcess[bytes]:
     """Capture bounded diagnostics and reap one owned hook process group."""
 
@@ -509,7 +507,7 @@ def _run_hook_bounded(
         signal_problem = signal_group(signal.SIGTERM)
     if not group_finished:
         group_finished = wait_for_group(_PROCESS_CLEANUP_SECONDS)
-    if not group_finished and hard_kill_guest_termination_proven:
+    if not group_finished:
         kill_problem = signal_group(signal.SIGKILL)
         signal_problem = signal_problem or kill_problem
         group_finished = wait_for_group(_PROCESS_CLEANUP_SECONDS)

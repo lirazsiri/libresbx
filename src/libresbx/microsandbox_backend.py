@@ -1883,6 +1883,7 @@ class MicrosandboxSyncOutcome:
     guest_cleanup_failed: bool = False
     host_cleanup_failed: bool = False
     hook_outcome: SyncHooksOutcome = SyncHooksOutcome()
+    lifecycle_failure: MicrosandboxLifecycleSyncFailure | None = None
 
     @property
     def succeeded(self) -> bool:
@@ -1892,6 +1893,7 @@ class MicrosandboxSyncOutcome:
             and self.runtime is not SyncRuntimeState.UNCERTAIN
             and not self.host_cleanup_failed
             and self.hook_outcome.succeeded
+            and self.lifecycle_failure is None
         )
 
 
@@ -1965,23 +1967,110 @@ class _LifecyclePreparationFailure(InfrastructureFailure):
 
 
 class MicrosandboxLifecycleSyncFailure(InfrastructureFailure):
-    """Structured pre-stop/pre-remove synchronization and restoration facts."""
+    """Structured synchronization and restoration facts for one boundary."""
 
     def __init__(
         self,
-        command: str,
+        reason: str,
         failure: _LifecyclePreparationFailure,
     ) -> None:
+        if reason not in {
+            "explicit",
+            "post-run",
+            "post-exec",
+            "pre-stop",
+            "pre-remove",
+        }:
+            raise ValueError(f"unsupported synchronization reason: {reason!r}")
+        if failure.runtime_restored and failure.restoration_failure is not None:
+            raise ValueError(
+                "a restoration failure requires an unrestored runtime"
+            )
         super().__init__(
             "Managed lifecycle synchronization failed.",
             stream=OutputStream.STDERR,
         )
-        self.command = command
+        self.reason = reason
+        self.command = {
+            "pre-stop": "stop",
+            "pre-remove": "rm",
+        }.get(reason)
         self.primary = failure.primary
         self.primary_safe_message = failure.primary_safe_message
         self.hook_outcome = failure.hook_outcome
         self.runtime_restored = failure.runtime_restored
         self.restoration_failure = failure.restoration_failure
+
+
+def render_microsandbox_sync_failure(
+    failure: MicrosandboxLifecycleSyncFailure,
+) -> str:
+    """Render bounded synchronization lifecycle facts in deterministic order."""
+
+    context: list[str] = []
+    hook_outcome = failure.hook_outcome
+    if hook_outcome is not None and hook_outcome.failure is not None:
+        state = (
+            "Synchronization hook effects may have been retained."
+            if hook_outcome.host_may_have_changed
+            else "No synchronization hook was started."
+        )
+        if failure.reason == "explicit":
+            context.append(
+                f"Synchronization hooks failed: {hook_outcome.failure}. "
+                f"{state} Retry after repairing the hook."
+            )
+        else:
+            context.append(
+                f"Synchronization hook failed: {hook_outcome.failure}. {state}"
+            )
+    elif hook_outcome is not None and hook_outcome.host_may_have_changed:
+        context.append(
+            "Synchronization hooks completed, but their effects may have been "
+            "retained."
+        )
+    elif failure.primary_safe_message is not None:
+        context.append(failure.primary_safe_message)
+
+    if failure.reason in {"pre-stop", "pre-remove"}:
+        assert failure.command is not None
+        if failure.runtime_restored:
+            consequence = (
+                f"Managed {failure.command} failed before the requested operation "
+                "was attempted. Isolated state was preserved and the original "
+                "sandbox runtime state was retained or restored; repair the "
+                "failure and retry."
+            )
+        elif failure.restoration_failure is not None:
+            consequence = (
+                f"Managed {failure.command} failed before the requested operation "
+                "was attempted. Isolated state was preserved, but sandbox runtime "
+                "restoration failed; inspect the sandbox, repair the failure, and "
+                "retry."
+            )
+        else:
+            consequence = (
+                f"Managed {failure.command} failed before the requested operation "
+                "was attempted. Isolated state was preserved, but the sandbox "
+                "runtime state is uncertain; inspect the sandbox, repair the "
+                "failure, and retry."
+            )
+        context.append(consequence)
+    elif failure.restoration_failure is not None:
+        context.append(
+            "Sandbox runtime restoration failed and its runtime state is "
+            "uncertain; it may remain running. Inspect the sandbox, repair the "
+            "failure, and retry."
+        )
+    elif not failure.runtime_restored:
+        context.append(
+            "Sandbox runtime state is uncertain; inspect the sandbox, repair "
+            "the failure, and retry."
+        )
+
+    if not context:
+        context.append("Synchronization failed.")
+    return "\n".join(context)
 
 
 class _DirtyWorktreeFailure(InfrastructureFailure):
@@ -2472,13 +2561,16 @@ def _execute_prepared_lifecycle_operation(
                     hooks=hooks,
                     require_clean=command == "rm" and not force,
                 )
-            except _LifecyclePreparationFailure as error:
+            except MicrosandboxLifecycleSyncFailure as error:
                 raise _pre_lifecycle_failure(command, error) from error
             except InfrastructureFailure as error:
                 raise _pre_lifecycle_failure(
                     command,
-                    _LifecyclePreparationFailure(
-                        error, runtime_restored=False
+                    MicrosandboxLifecycleSyncFailure(
+                        "pre-remove" if command == "rm" else "pre-stop",
+                        _LifecyclePreparationFailure(
+                            error, runtime_restored=False
+                        ),
                     ),
                 ) from error
             synchronized.append((refreshed, current_isolated, result))
@@ -2827,9 +2919,14 @@ def _execute_lifecycle_exec(
         except InfrastructureFailure as error:
             hooks.report_stale_snapshot(name, isolated)
             if completed.returncode != 0:
+                message = (
+                    render_microsandbox_sync_failure(error)
+                    if isinstance(error, MicrosandboxLifecycleSyncFailure)
+                    else error.message
+                )
                 print(
-                    f"Git synchronization also failed after workload failure: "
-                    f"{error.message}",
+                    "Git synchronization also failed after workload failure: "
+                    f"{message}",
                     file=sys.stderr,
                 )
                 return outcome
@@ -2985,7 +3082,7 @@ def _synchronize_lifecycle_target_locked(
     except _LifecyclePreparationFailure as error:
         if coordinated is not None and coordinated.hook_outcome is not None:
             error.hook_outcome = coordinated.hook_outcome
-        raise
+        raise MicrosandboxLifecycleSyncFailure(reason, error) from error
 
 
 @contextmanager
@@ -3108,6 +3205,8 @@ def _execute_lifecycle_sync(
     guest_cleanup_failed = False
     host_cleanup_failed = False
     hook_outcome = SyncHooksOutcome()
+    lifecycle_failure: MicrosandboxLifecycleSyncFailure | None = None
+    coordinated: _CoordinatedSynchronization | None = None
     with hooks.synchronization_lock(isolated):
         try:
             with _coordinated_locked_runtime(
@@ -3204,7 +3303,14 @@ def _execute_lifecycle_sync(
                 )
                 if coordinated.hook_outcome is not None:
                     hook_outcome = coordinated.hook_outcome
-        except _LifecyclePreparationFailure:
+                    if not hook_outcome.succeeded:
+                        raise _SyncHookFailure(hook_outcome)
+        except _LifecyclePreparationFailure as error:
+            if coordinated is not None and coordinated.hook_outcome is not None:
+                error.hook_outcome = coordinated.hook_outcome
+            lifecycle_failure = MicrosandboxLifecycleSyncFailure(
+                "explicit", error
+            )
             runtime = SyncRuntimeState.UNCERTAIN
             if outbound_result is None and outbound is SyncDirectionState.FAILED:
                 outbound_category = outbound_category or "host-operation"
@@ -3220,6 +3326,7 @@ def _execute_lifecycle_sync(
         guest_cleanup_failed=guest_cleanup_failed,
         host_cleanup_failed=host_cleanup_failed,
         hook_outcome=hook_outcome,
+        lifecycle_failure=lifecycle_failure,
     )
 
 
@@ -3354,12 +3461,12 @@ def _safe_lifecycle_message(
 
 def _pre_lifecycle_failure(
     command: str,
-    failure: _LifecyclePreparationFailure,
+    failure: MicrosandboxLifecycleSyncFailure,
 ) -> InfrastructureFailure:
     if isinstance(failure.primary, _DirtyWorktreeFailure):
         return _failure(failure.primary.message)
 
-    return MicrosandboxLifecycleSyncFailure(command, failure)
+    return failure
 
 
 def _provider_lifecycle_failure(command: str) -> InfrastructureFailure:
@@ -5066,25 +5173,6 @@ def discover_microsandbox(
         "Microsandbox is required. Install the open-source 'msb' CLI "
         "from https://github.com/superradcompany/microsandbox and retry."
     )
-
-
-def materialize_microsandbox_guest_exec(
-    *,
-    executable: str,
-    sandbox_name: str,
-    private_directory: str,
-    environment: Mapping[str, str],
-    dependencies: MicrosandboxDependencies | None = None,
-) -> str:
-    """Write a private wrapper for exact synchronous ``msb exec --stream``."""
-
-    binding = admit_microsandbox_sync_hook_driver(
-        executable=executable,
-        sandbox_name=sandbox_name,
-        environment=environment,
-        dependencies=dependencies,
-    )
-    return binding.materialize_guest_exec(private_directory)
 
 
 def admit_microsandbox_sync_hook_driver(

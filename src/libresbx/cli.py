@@ -80,6 +80,7 @@ from .microsandbox_backend import (
     execute_provider_command,
     fresh_microsandbox_plan,
     format_dry_run as format_microsandbox_dry_run,
+    render_microsandbox_sync_failure,
     resolve_host_git_identity,
     select_microsandbox_plan,
 )
@@ -369,50 +370,14 @@ def _write_verbose_progress(message: str) -> None:
 
 def _write_failure(error: InfrastructureFailure) -> int:
     stream = sys.stderr if error.stream is OutputStream.STDERR else sys.stdout
-    message = (
-        _render_lifecycle_sync_failure(error)
-        if isinstance(error, MicrosandboxLifecycleSyncFailure)
-        else error.message
-    )
-    print(message, file=stream)
+    print(_render_failure(error), file=stream)
     return error.exit_code
 
 
-def _render_lifecycle_sync_failure(
-    failure: MicrosandboxLifecycleSyncFailure,
-) -> str:
-    """Render ordered hook/restoration facts only at the CLI boundary."""
-
-    context: list[str] = []
-    hook_outcome = failure.hook_outcome
-    if hook_outcome is not None and hook_outcome.failure is not None:
-        state = (
-            "Synchronization hook effects may have been retained."
-            if hook_outcome.host_may_have_changed
-            else "No synchronization hook was started."
-        )
-        context.append(
-            f"Synchronization hook failed: {hook_outcome.failure}. {state}"
-        )
-    else:
-        if failure.primary_safe_message is not None:
-            context.append(failure.primary_safe_message)
-
-    if failure.runtime_restored:
-        consequence = (
-            f"Managed {failure.command} failed before the requested operation "
-            "was attempted. Isolated state was preserved and the original "
-            "sandbox runtime state was retained or restored; repair the failure "
-            "and retry."
-        )
-    else:
-        consequence = (
-            f"Managed {failure.command} failed before the requested operation "
-            "was attempted. Isolated state was preserved, but the sandbox "
-            "runtime state could not be restored; inspect the sandbox, repair "
-            "the failure, and retry."
-        )
-    return "\n".join((*context, consequence))
+def _render_failure(error: InfrastructureFailure) -> str:
+    if isinstance(error, MicrosandboxLifecycleSyncFailure):
+        return render_microsandbox_sync_failure(error)
+    return error.message
 
 
 def _emit_components(
@@ -712,14 +677,14 @@ def _run_microsandbox(
                 if not _outcome_succeeded(outcome):
                     print(
                         f"Git synchronization also failed after workload failure: "
-                        f"{error.message}",
+                        f"{_render_failure(error)}",
                         file=sys.stderr,
                     )
         if _microsandbox_autostop(options, document):
             try:
                 session.stop()
             except InfrastructureFailure as error:
-                context = [error.message]
+                context = [_render_failure(error)]
                 if not _outcome_succeeded(outcome):
                     workload_status = (
                         f"signal {outcome.signal}"
@@ -729,7 +694,8 @@ def _run_microsandbox(
                     context.append(f"Workload exited with {workload_status}.")
                 if sync_failure is not None:
                     context.append(
-                        f"Git synchronization also failed: {sync_failure.message}"
+                        "Git synchronization also failed: "
+                        f"{_render_failure(sync_failure)}"
                     )
                 raise InfrastructureFailure(
                     "\n".join(context), stream=OutputStream.STDERR
@@ -1076,17 +1042,26 @@ def _report_explicit_sync(
             "Guest temporary-file cleanup was incomplete; synchronization results "
             "are retained."
         )
-    if not outcome.hook_outcome.succeeded:
+    if outcome.lifecycle_failure is not None:
+        lines.extend(
+            render_microsandbox_sync_failure(
+                outcome.lifecycle_failure
+            ).splitlines()
+        )
+    elif not outcome.hook_outcome.succeeded:
         state = (
             "Synchronization hook effects may have been retained."
             if outcome.hook_outcome.host_may_have_changed
             else "No synchronization hook was started."
         )
         lines.append(
-            f"Synchronization hooks failed: {outcome.hook_outcome.failure}. "
-            f"{state} Retry after repairing the hook."
+            f"Synchronization hook failed: {outcome.hook_outcome.failure}. "
+            f"{state}"
         )
-    if outcome.runtime is SyncRuntimeState.UNCERTAIN:
+    if (
+        outcome.runtime is SyncRuntimeState.UNCERTAIN
+        and outcome.lifecycle_failure is None
+    ):
         lines.append(
             "Sandbox runtime state is uncertain and it may remain running; inspect "
             "it before relying on its prior stopped state."
