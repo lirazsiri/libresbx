@@ -2518,9 +2518,43 @@ def test_explicit_hook_failure_preserves_completed_git_facts_and_skips_success()
     assert result.inbound is SyncDirectionState.COMPLETED
     assert result.hook_outcome.failure == "hook 'publish' exited with status 7"
     assert result.hook_outcome.host_may_have_changed is True
+    assert result.runtime is SyncRuntimeState.RUNNING
+    assert result.lifecycle_failure is not None
+    assert result.lifecycle_failure.runtime_restored is True
     assert events.index("outbound") < events.index("inbound")
     assert events.index("inbound") < events.index(("hooks", "explicit"))
     assert events.index(("hooks", "explicit")) < events.index("lock-exit")
+
+
+def test_explicit_hook_failure_restores_temporarily_started_runtime():
+    events = []
+    reported = []
+
+    outcome = execute_provider_command(
+        ("sync",),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=MicrosandboxDependencies(
+            run=LifecycleSyncRunner(status="Stopped", events=events)
+        ),
+        lifecycle_hooks=_sync_hooks(
+            events,
+            reported,
+            run_hooks=lambda *_args: SyncHooksOutcome(
+                failure="hook 'publish' exited with status 7",
+                host_may_have_changed=True,
+            ),
+        ),
+    )
+
+    assert outcome.exit_code == 1
+    result = reported[-1][1]
+    assert result.runtime is SyncRuntimeState.RESTORED_STOPPED
+    assert result.lifecycle_failure is not None
+    assert result.lifecycle_failure.runtime_restored is True
+    operations = [event for event in events if event in {"start", "stop"}]
+    assert operations == ["start", "stop"]
 
 
 def test_outbound_partial_failure_skips_inbound_and_retry_converges():
@@ -3243,8 +3277,10 @@ def test_successful_hook_effects_survive_failed_restoration_in_explicit_outcome(
     assert outcome.exit_code == 1
     explicit = reported[-1][1]
     assert isinstance(explicit, MicrosandboxSyncOutcome)
+    assert explicit.runtime is SyncRuntimeState.UNCERTAIN
     assert explicit.lifecycle_failure is not None
     assert explicit.lifecycle_failure.reason == "explicit"
+    assert explicit.lifecycle_failure.runtime_restored is False
     assert explicit.lifecycle_failure.hook_outcome == SyncHooksOutcome(
         host_may_have_changed=True
     )

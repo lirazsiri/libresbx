@@ -3311,7 +3311,8 @@ def _execute_lifecycle_sync(
             lifecycle_failure = MicrosandboxLifecycleSyncFailure(
                 "explicit", error
             )
-            runtime = SyncRuntimeState.UNCERTAIN
+            if not error.runtime_restored:
+                runtime = SyncRuntimeState.UNCERTAIN
             if outbound_result is None and outbound is SyncDirectionState.FAILED:
                 outbound_category = outbound_category or "host-operation"
 
