@@ -10,7 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from libresbx.models import ProjectionMode, SyncHook
+from libresbx.errors import InfrastructureFailure
+from libresbx.models import ProjectionMode, SyncHook, SyncHookSource
 from libresbx.sync_client import copy_from, copy_to, popen, run
 from libresbx.synchronization import (
     SyncHookDependencies,
@@ -72,6 +73,38 @@ def test_no_hook_fast_path_creates_no_temp_or_wrapper_or_process(tmp_path):
     assert outcome.succeeded
     assert outcome.hooks == ()
     assert not outcome.host_may_have_changed
+
+
+def test_no_hook_validates_suppression_source_without_starting_work(tmp_path):
+    exposed = tmp_path / "exposed"
+    exposed.mkdir()
+    config = exposed / "config"
+    config.write_text("no-sync-hook global\n")
+
+    def unexpected(*_args, **_kwargs):
+        raise AssertionError("no-hook path must not create or start work")
+
+    outcome = run_sync_hooks(
+        (),
+        reason="explicit",
+        host_project=str(tmp_path),
+        guest_root="/workspace",
+        host_environment={},
+        writable_exposures=(str(exposed),),
+        materialize_guest_exec=unexpected,
+        hook_config_sources=(SyncHookSource(str(config), 1),),
+        dependencies=SyncHookDependencies(
+            bounded_run=unexpected,
+            make_tempdir=unexpected,
+            remove_tree=unexpected,
+        ),
+    )
+
+    assert not outcome.succeeded
+    assert outcome.hooks == ()
+    assert not outcome.host_may_have_changed
+    assert f"{config}:1" in outcome.failure
+    assert "guest-writable" in outcome.failure
 
 
 def test_writable_exposure_selection_uses_only_read_write_host_sources():
@@ -315,6 +348,31 @@ def test_symlink_resolution_into_writable_exposure_is_rejected(tmp_path):
         reject_guest_writable_paths((hook.executable,), (str(exposed),))
 
 
+@pytest.mark.parametrize("chain_kind", ("lexical-symlink-out", "parent-chain"))
+def test_symlink_chains_cannot_enter_and_then_leave_writable_exposure(
+    tmp_path, chain_kind
+):
+    exposed = tmp_path / "exposed"
+    safe = tmp_path / "safe"
+    outside = tmp_path / "outside"
+    exposed.mkdir()
+    safe.mkdir()
+    outside.mkdir()
+    (safe / "hook").write_text("safe")
+    outward = exposed / "outward"
+    outward.symlink_to(safe, target_is_directory=True)
+    if chain_kind == "lexical-symlink-out":
+        candidate = outward / "hook"
+    else:
+        entering = outside / "entering"
+        entering.symlink_to(outward, target_is_directory=True)
+        candidate = entering / "hook"
+
+    assert candidate.resolve() == safe / "hook"
+    with pytest.raises(ValueError, match="guest-writable"):
+        reject_guest_writable_paths((str(candidate),), (str(exposed),))
+
+
 def test_default_supervisor_bounds_output_and_reaps_background_group(tmp_path):
     hook = _hook(
         tmp_path,
@@ -405,3 +463,53 @@ def test_sync_client_run_popen_and_copy_use_only_environment_helper(tmp_path):
         ["tee", "--", str(guest_copy)],
     ]
     assert "microsandbox" not in Path(helper).read_text().lower()
+
+
+@pytest.mark.parametrize("client", (run, popen))
+@pytest.mark.parametrize(
+    ("keyword", "value"),
+    (("executable", "/bin/true"), ("shell", True)),
+)
+def test_sync_client_rejects_subprocess_wrapper_bypass(client, keyword, value):
+    with pytest.raises(TypeError, match=keyword):
+        client(
+            ("ignored",),
+            env={"LIBRESBX_GUEST_EXEC": "/bin/false"},
+            **{keyword: value},
+        )
+
+
+@pytest.mark.parametrize("client", (run, popen))
+@pytest.mark.parametrize("argv", ("command", b"command"))
+def test_sync_client_rejects_string_and_bytes_argv(client, argv):
+    with pytest.raises(TypeError, match="sequence"):
+        client(argv, env={"LIBRESBX_GUEST_EXEC": "/bin/false"})
+
+
+def test_materialization_infrastructure_failure_is_pre_start_outcome(tmp_path):
+    hook = _hook(tmp_path, "version-gated")
+
+    def materialize(_private_directory):
+        raise InfrastructureFailure(
+            "Synchronization hooks require Microsandbox 0.6.6 or newer"
+        )
+
+    outcome = run_sync_hooks(
+        (hook,),
+        reason="explicit",
+        host_project=str(tmp_path),
+        guest_root="/workspace",
+        host_environment={},
+        writable_exposures=(),
+        materialize_guest_exec=materialize,
+        dependencies=_dependencies(
+            tmp_path, lambda *_args, **_kwargs: pytest.fail("must not run")
+        ),
+    )
+
+    assert not outcome.succeeded
+    assert outcome.hooks == ()
+    assert not outcome.host_may_have_changed
+    assert not outcome.cleanup_failed
+    assert "Microsandbox 0.6.6" in outcome.failure
+    assert not tuple(tmp_path.glob("libresbx-sync-*"))

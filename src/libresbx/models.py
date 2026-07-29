@@ -43,6 +43,20 @@ class CommandOutcome:
 
 
 @dataclass(frozen=True)
+class SyncHookSource:
+    """One hook-affecting configuration directive's provenance."""
+
+    config_path: str
+    config_line: int
+
+    def __post_init__(self) -> None:
+        if not self.config_path.startswith("/"):
+            raise ValueError("sync hook config path must be absolute")
+        if self.config_line <= 0:
+            raise ValueError("sync hook config line must be positive")
+
+
+@dataclass(frozen=True)
 class SyncHook:
     """One effective trusted host hook with configuration provenance."""
 

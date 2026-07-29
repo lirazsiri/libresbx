@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Iterable
 
 from .errors import InfrastructureFailure, OutputStream
-from .models import SyncHook
+from .models import SyncHook, SyncHookSource
 
 
 CONFIG_FILE = "config"
@@ -62,6 +62,7 @@ class ConfigDocument:
     autostop: bool | None = None
     git_seed_mode: str | None = None
     sync_hooks: tuple[SyncHook, ...] = ()
+    sync_hook_sources: tuple[SyncHookSource, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -184,6 +185,7 @@ class ConfigStore:
         autostop = None
         git_seed_mode: str | None = None
         sync_hooks: list[SyncHook] = []
+        sync_hook_sources: list[SyncHookSource] = []
         suppressed_hooks: list[tuple[str, int]] = []
         hook_names: set[str] = set()
         with open(path) as config_file:
@@ -226,6 +228,7 @@ class ConfigStore:
                         )
                     hook_names.add(name)
                     if directive == "no-sync-hook":
+                        sync_hook_sources.append(SyncHookSource(path, lineno))
                         suppressed_hooks.append((name, lineno))
                         continue
                     executable = fields[1]
@@ -243,6 +246,7 @@ class ConfigStore:
                             config_line=lineno,
                         )
                     )
+                    sync_hook_sources.append(SyncHookSource(path, lineno))
                     continue
                 if directive in BOOLEAN_DIRECTIVES:
                     if value is not None:
@@ -333,6 +337,7 @@ class ConfigStore:
                 autostop=autostop,
                 git_seed_mode=git_seed_mode,
                 sync_hooks=tuple(sync_hooks),
+                sync_hook_sources=tuple(sync_hook_sources),
             ),
             tuple(suppressed_hooks),
         )
@@ -477,6 +482,7 @@ def _merge_documents(
             else base.git_seed_mode
         ),
         sync_hooks=tuple(sync_hooks),
+        sync_hook_sources=(*base.sync_hook_sources, *override.sync_hook_sources),
     )
 
 

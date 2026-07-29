@@ -47,7 +47,7 @@ LEGAL_IMPORTS = {
     # Git return owns discovery/state policy and has no runtime-adapter dependency.
     "git_return": set(),
     # Hook execution owns only host process supervision and immutable outcomes.
-    "synchronization": {"models"},
+    "synchronization": {"errors", "models"},
     # The optional Python binding is process-only and driver-neutral.
     "sync_client": set(),
     # The optional microVM adapter consumes resolved templates as immutable plans.
@@ -182,6 +182,21 @@ NORMALIZATION_OWNERS = frozenset(
         (
             "synchronization",
             "reject_guest_writable_paths",
+            "os.path.normpath",
+        ),
+        (
+            "synchronization",
+            "reject_guest_writable_paths",
+            "os.path.realpath",
+        ),
+        (
+            "synchronization",
+            "_path_authority_chain",
+            "os.path.normpath",
+        ),
+        (
+            "synchronization",
+            "_path_authority_chain",
             "os.path.realpath",
         ),
         (

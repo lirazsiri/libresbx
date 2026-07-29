@@ -10,15 +10,18 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 
+from .errors import InfrastructureFailure
 from .models import (
     CommandOutcome,
     ProjectionMode,
     SyncHook,
     SyncHookOutcome,
     SyncHooksOutcome,
+    SyncHookSource,
 )
 
 
@@ -70,19 +73,24 @@ def reject_guest_writable_paths(
 ) -> tuple[str, ...]:
     """Resolve trusted paths and reject any path inside a guest-writable exposure."""
 
-    resolved_exposures: list[str] = []
+    exposure_roots: list[str] = []
     for exposure in writable_exposures:
         if not os.path.isabs(exposure):
             raise ValueError("guest-writable host exposures must be absolute")
-        resolved_exposures.append(os.path.realpath(exposure))
+        exposure_roots.extend(
+            (os.path.normpath(exposure), os.path.realpath(exposure))
+        )
 
     resolved_paths: list[str] = []
     for path in paths:
         if not os.path.isabs(path):
             raise ValueError("trusted synchronization paths must be absolute")
         resolved = os.path.realpath(path)
-        for exposure in resolved_exposures:
-            if _path_is_within(resolved, exposure):
+        for candidate in _path_authority_chain(path):
+            if any(
+                _path_is_within(candidate, exposure)
+                for exposure in exposure_roots
+            ):
                 raise ValueError(
                     f"trusted synchronization path enters guest-writable "
                     f"host exposure: {path}"
@@ -100,11 +108,26 @@ def run_sync_hooks(
     host_environment: Mapping[str, str],
     writable_exposures: Sequence[str],
     materialize_guest_exec: Callable[[str], str],
+    hook_config_sources: Sequence[SyncHookSource] = (),
     dependencies: SyncHookDependencies | None = None,
     timeout: float = HOOK_TIMEOUT_SECONDS,
     diagnostic_limit: int = HOOK_DIAGNOSTIC_LIMIT,
 ) -> SyncHooksOutcome:
     """Run effective hooks sequentially and return bounded, immutable facts."""
+
+    config_sources = list(hook_config_sources)
+    known_sources = {
+        (source.config_path, source.config_line) for source in config_sources
+    }
+    for hook in hooks:
+        key = (hook.config_path, hook.config_line)
+        if key not in known_sources:
+            config_sources.append(SyncHookSource(*key))
+            known_sources.add(key)
+    try:
+        _validate_hook_config_sources(config_sources, writable_exposures)
+    except (OSError, ValueError) as error:
+        return SyncHooksOutcome(failure=str(error))
 
     if not hooks:
         return SyncHooksOutcome()
@@ -120,19 +143,11 @@ def run_sync_hooks(
     deps = dependencies or SyncHookDependencies()
     canonical_project = os.path.realpath(host_project)
     try:
-        resolved = reject_guest_writable_paths(
-            tuple(
-                path
-                for hook in hooks
-                for path in (hook.config_path, hook.executable)
-            ),
+        executable_paths = reject_guest_writable_paths(
+            tuple(hook.executable for hook in hooks),
             writable_exposures,
         )
-        executable_paths = resolved[1::2]
-        for hook, config_path, executable in zip(
-            hooks, resolved[0::2], executable_paths, strict=True
-        ):
-            _require_regular_file(config_path, "sync hook configuration")
+        for hook, executable in zip(hooks, executable_paths, strict=True):
             _require_executable(executable, hook.name)
     except (OSError, ValueError) as error:
         return SyncHooksOutcome(failure=str(error))
@@ -163,7 +178,7 @@ def run_sync_hooks(
                     "sync directory"
                 )
             _require_executable(guest_exec, "driver guest-exec wrapper")
-        except (OSError, ValueError) as error:
+        except (InfrastructureFailure, OSError, ValueError) as error:
             failure = str(error)
         else:
             base_environment = {
@@ -284,6 +299,65 @@ def _path_is_within(path: str, root: str) -> bool:
         return os.path.commonpath((path, root)) == root
     except ValueError:
         return False
+
+
+def _path_authority_chain(path: str) -> tuple[str, ...]:
+    """Return lexical and each symlink-resolution path used by an authority."""
+
+    candidates = [os.path.normpath(path)]
+    pending = deque(path.split(os.sep))
+    resolved = os.sep
+    symlinks = 0
+    while pending:
+        component = pending.popleft()
+        if not component or component == ".":
+            continue
+        if component == "..":
+            resolved = os.path.dirname(resolved)
+            candidates.append(resolved)
+            continue
+        candidate = os.path.normpath(os.path.join(resolved, component))
+        candidates.append(candidate)
+        try:
+            observed = os.lstat(candidate)
+        except OSError:
+            resolved = candidate
+            continue
+        if not stat.S_ISLNK(observed.st_mode):
+            resolved = candidate
+            continue
+
+        symlinks += 1
+        if symlinks > 40:
+            raise ValueError(f"too many symbolic links in trusted path: {path}")
+        target = os.readlink(candidate)
+        target_path = os.path.normpath(
+            target
+            if os.path.isabs(target)
+            else os.path.join(os.path.dirname(candidate), target)
+        )
+        candidates.append(target_path)
+        resolved = os.sep if os.path.isabs(target) else os.path.dirname(candidate)
+        pending.extendleft(reversed(target.split(os.sep)))
+
+    candidates.append(os.path.realpath(path))
+    return tuple(dict.fromkeys(candidates))
+
+
+def _validate_hook_config_sources(
+    sources: Sequence[SyncHookSource],
+    writable_exposures: Sequence[str],
+) -> None:
+    for source in sources:
+        try:
+            resolved = reject_guest_writable_paths(
+                (source.config_path,), writable_exposures
+            )[0]
+            _require_regular_file(resolved, "sync hook configuration")
+        except (OSError, ValueError) as error:
+            raise ValueError(
+                f"{source.config_path}:{source.config_line}: {error}"
+            ) from error
 
 
 def _run_hook_bounded(

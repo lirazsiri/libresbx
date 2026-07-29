@@ -9,7 +9,7 @@ from libresbx.config import (
     encode_project_path,
 )
 from libresbx.errors import InfrastructureFailure, OutputStream
-from libresbx.models import SyncHook
+from libresbx.models import SyncHook, SyncHookSource
 
 
 def store_for(project: Path, tmp_path: Path) -> ConfigStore:
@@ -125,10 +125,20 @@ def test_sync_hooks_preserve_global_slots_and_project_replace_append_order(tmp_p
         "sync-hook delta /project/delta\n"
     )
 
-    assert store.load().sync_hooks == (
+    document = store.load()
+
+    assert document.sync_hooks == (
         SyncHook("alpha", "/global/alpha", store.global_path, 1),
         SyncHook("beta", "/project/beta", store.path, 1),
         SyncHook("delta", "/project/delta", store.path, 3),
+    )
+    assert document.sync_hook_sources == (
+        SyncHookSource(store.global_path, 1),
+        SyncHookSource(store.global_path, 2),
+        SyncHookSource(store.global_path, 3),
+        SyncHookSource(store.path, 1),
+        SyncHookSource(store.path, 2),
+        SyncHookSource(store.path, 3),
     )
 
 
