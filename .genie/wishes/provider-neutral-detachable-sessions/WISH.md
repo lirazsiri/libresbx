@@ -334,6 +334,23 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
+### Group 4 execution review — code/docs SHIP, runtime ENV-BLOCKED
+
+- **Code/docs verdict:** SHIP
+- **Reviewed commit:** `09ebdc12ac19bf962016145847effd14ab5ac757`
+- **Reviewer:** `/root/review_pnds_group_4`
+- **Evidence:** Cleanup is armed before tmux creation and uses exact atomic
+  server/pane/socket identity, bounded transport waits, and no global scans or
+  kills. Failure recovery compares raw Microsandbox inventory against a
+  baseline, removes only one exact test-prefixed new sandbox, refuses
+  ambiguity, preserves unrelated additions, and requires baseline restoration.
+  Opt-in/no-skip, scenario coverage, docs, and current Cloudflare alignment
+  remain intact. Harness, contracts, CLI, docs/CI, compile, groff, and diff
+  checks passed.
+- **Group status:** ENV-BLOCKED. The absolute Microsandbox executable,
+  isolated runtime home, dtach-capable image, and tmux are unavailable, so the
+  real E2E acceptance proof has not executed and no runtime success is claimed.
+
 ### Group 4 execution re-review — fix loop 2
 
 - **Verdict:** FIX-FIRST; real execution remains environment-blocked
