@@ -324,6 +324,19 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
+### Group 1 execution re-review — fix loop 2
+
+- **Verdict:** FIX-FIRST
+- **Reviewed commit:** `def7a721a318fd6e7516303161b432dfd04898a6`
+- **Reviewer:** `/root/review_pnds_group_1`
+- **Remaining findings:** Provider commands classified an existing-directory
+  selector before shared NFC normalization; bare attach excluded attached live
+  sessions before uniqueness instead of counting all live detachable sessions
+  and then validating the selected session's attachment state.
+- **Resolved findings:** Mixed live-detached/exited selection, control
+  sanitization, candidate-bearing ambiguity diagnostics, and name-fragment NFC
+  normalization.
+
 ### Group 1 execution review — fix loop 1
 
 - **Verdict:** FIX-FIRST
