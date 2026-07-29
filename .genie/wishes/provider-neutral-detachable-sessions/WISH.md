@@ -334,6 +334,28 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
+### Group 4 quality review — code/docs SHIP, runtime ENV-BLOCKED
+
+- **Code/docs verdict:** SHIP
+- **Reviewed commit:** `ae336aaa4bf7a9c5b202a54843704adf36095041`
+- **Reviewer:** `/root/quality_pnds_group_4`
+- **Evidence:** The real harness creates private HOME/XDG/TMP/tmux state before
+  resolution, filters ambient configuration while retaining exactly the four
+  governed inputs, isolates Git configuration, resolves tmux from trusted
+  caller PATH to an absolute executable, and keeps sockets/logs/state inside
+  the exact teardown root. Prior exact-process, sandbox-attribution, bounded
+  cleanup, docs, dependency, version, and Cloudflare safeguards remain intact.
+  Harness, contracts, CLI, docs/CI, missing-prerequisite, compile, groff, and
+  diff checks passed.
+- **Block diagnosis:** `env-tool-failure`. The specification and harness are
+  complete and reviewed, but this host has no `msb` or `tmux`; no isolated
+  Microsandbox home or dtach-capable image was supplied. The declared real E2E
+  command therefore cannot run.
+- **Selected route:** Leave task `t_ms5j67p3d4f35956` and the wish
+  `in_progress`, preserve the clean Group 4 lane/commit, and resume real
+  validation when those four prerequisites are available. Do not integrate or
+  claim runtime success meanwhile.
+
 ### Group 4 quality re-review — fix loop 2
 
 - **Verdict:** FIX-FIRST; real execution remains environment-blocked
