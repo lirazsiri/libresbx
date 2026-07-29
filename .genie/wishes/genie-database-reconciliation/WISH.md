@@ -501,6 +501,11 @@ bun run check
   newly created private directory, own cleanup before binding can fail, add a
   symlink-aliased-temp regression, and obtain native Darwin `N=0` lifecycle
   evidence. Group 3 stays `in_progress`; Group 4 remains dependency-blocked.
+- **Human resolution — 2026-07-29:** the user explicitly authorized one
+  additional surgical fix beyond the normal three-loop cap and directed
+  execution to finish. The extra attempt is limited to the Darwin `N=0`
+  physical-path/cleanup defect and its regression evidence; it does not reopen
+  Group 3 scope.
 
 ---
 
