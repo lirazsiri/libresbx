@@ -334,6 +334,29 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
+### Group 4 execution review — fix loop 1
+
+- **Verdict:** FIX-FIRST; real execution remains environment-blocked
+- **Reviewed commit:** `d0b4f1f79ccacf6a1574253c0a8b51bcbd6e70ce`
+- **Reviewer:** `/root/review_pnds_group_4`
+- **Findings:** The real test gated on a different environment variable than
+  the declared validation command, allowing a vacuous skip; forced-removal
+  cleanup did not independently prove the sandbox, outer tmux server, and
+  abrupt transport descendants were gone; and README incorrectly implied
+  ordinary `stop` terminates a live detachable session.
+- **Required correction:** Align the opt-in variable and require zero skips for
+  real evidence, add bounded independent inventory/process cleanup assertions,
+  and document that ordinary stop/unforced removal refuse live sessions while
+  forced removal terminates them.
+- **Verified intact:** Prerequisites otherwise fail before creation; the public
+  CLI scenario substantively covers the required session behavior; docs cover
+  selectors, multiple sessions, detach/redraw/no-history/persistence/sync/
+  capability semantics; and latest main already has reviewed Cloudflare
+  dependency/concurrency/keepalive/shutdown-first alignment.
+- **External blocker:** This host lacks Microsandbox, tmux, an isolated
+  Microsandbox home, and a dtach-capable image, so no real E2E success is
+  claimed.
+
 ### Group 3 integrated validation
 
 - **Integrated commit:** Group tip
