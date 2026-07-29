@@ -324,6 +324,26 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
+### Group 2 quality review — fix loop 1
+
+- **Verdict:** FIX-FIRST
+- **Reviewed commit:** `0ba8690c45342122eec0e67cfba0a455bbb025c8`
+- **Reviewer:** `/root/quality_pnds_group_2`
+- **Findings:** The raw-terminal relay owned only `SIGWINCH`, so terminating
+  signals could bypass client detach and terminal restoration; the atomic
+  claim race was proven only by a fake transport rather than the embedded
+  guest script; claim/release and cleanup logic was duplicated between start
+  and attach; and dimensions above 65535 raised an untyped local
+  `OverflowError`.
+- **Required correction:** Own terminating and suspend/resume signals like the
+  established PTY relay while preserving the dtach master, add real-shell
+  concurrency and PTY signal tests, consolidate shared ownership/cleanup
+  paths, and reject unsupported geometry through the typed session contract.
+- **Verified intact:** The implementation remains a bounded, narrow local
+  provider/raw-PTY adapter with no tmux, screen, daemon, installer, dependency,
+  or lifecycle-policy creep. Static Python parsing, all embedded `/bin/sh`
+  syntax checks, and `git diff --check` passed.
+
 ### Group 2 execution review — SHIP
 
 - **Verdict:** SHIP
