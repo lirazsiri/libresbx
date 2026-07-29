@@ -33,6 +33,10 @@ tool-specific merge logic or exposes Microsandbox commands.
   no-sync-hook NAME
   ```
 
+- Replace the public `sbx git-sync [SELECTOR]` command with
+  `sbx sync [SELECTOR]`. The renamed explicit operation routes through the
+  Git-then-hooks coordinator while preserving selector behavior. Remove
+  `git-sync`; the 0.x release gets no compatibility alias.
 - Give each hook a temporary driver-generated executable through
   `LIBRESBX_GUEST_EXEC`. Invoking it with guest argv provides transparent
   full-duplex stdin/stdout/stderr and the guest command's exit status.
@@ -68,8 +72,7 @@ tool-specific merge logic or exposes Microsandbox commands.
 - Treating the trusted host hook, host environment, or driver-generated
   wrapper as adversarial. Active guest-writable host exposure remains the
   boundary that can invalidate hook authority.
-- A compatibility alias for a removed command or a version bump outside
-  release work.
+- A `git-sync` compatibility alias or a version bump outside release work.
 - Hook eligibility for live-mounted, non-Git, or unmanaged workspaces. V1 does
   not invent target lifecycle or guest-root reconstruction for those modes.
 
@@ -358,6 +361,10 @@ hook effects or claims cross-host/guest atomicity.
   paths; hooks run afterward under admission/workload exclusion, target
   revalidation, and one preparation/restoration envelope without adding Git
   callback(s) to a boundary that does not have them today.
+- [ ] `sbx sync [SELECTOR]` is the sole public explicit synchronization
+  command, preserves existing selector behavior, and routes built-in Git plus
+  configured hooks through the coordinator. `sbx git-sync` is removed and
+  rejected; no alias or fallback remains.
 - [ ] Git failure skips every hook; hook failure skips later hooks; every
   post-start failure is partial/host-may-have-changed; restoration uncertainty
   prevents convergence and destructive mutation.
@@ -366,9 +373,9 @@ hook effects or claims cross-host/guest atomicity.
   and no lifecycle/root reconstruction is added for those modes.
 - [ ] With no configured hook, no wrapper, hook process, hook-specific provider
   command, or hook temporary directory is created.
-- [ ] Help, README, man page, package smoke tests, focused/full tests, and an
-  enabled real-Microsandbox shell-hook proof agree with the contract; project
-  version is unchanged.
+- [ ] Help, README, man page, and package smoke tests document and exercise
+  `sbx sync [SELECTOR]`, contain no `git-sync` command, and agree with focused,
+  full, and enabled real-Microsandbox hook proofs; project version is unchanged.
 - [ ] No socket, broker, protocol, persistent cleanup state, quarantine, or
   background recovery subsystem is added.
 

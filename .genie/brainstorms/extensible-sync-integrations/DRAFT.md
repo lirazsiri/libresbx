@@ -27,6 +27,11 @@ callback matrix, then invokes hooks. While each hook runs, the selected driver
 materializes a temporary executable wrapper and LibreSBX exports its path as
 `LIBRESBX_GUEST_EXEC`.
 
+The public explicit operation is `sbx sync [SELECTOR]`. It replaces
+`sbx git-sync [SELECTOR]`, preserves selector behavior, and routes built-in Git
+plus hooks through the coordinator. `git-sync` is removed with no compatibility
+alias.
+
 For Microsandbox the generated wrapper is the safely quoted equivalent of:
 
 ```sh
@@ -93,6 +98,9 @@ intersection with an active guest-writable host exposure.
   implementation/tests are removed; pre-staged Git behavior remains unchanged.
 - Characterization tests preserve the current boundary-specific Git callback
   matrix rather than adding the same Git callbacks everywhere.
+- `sbx sync [SELECTOR]` is the sole explicit synchronization command and routes
+  through the coordinator. Help, README, man page, and package smoke tests use
+  it; `sbx git-sync` is rejected and has no alias.
 - The wrapper uses exact `msb exec --stream --quiet SANDBOX -- ARGV` structure.
   Enabled-runtime tests prove exact argv, full-duplex stdio, exact exit status,
   and cancellation-to-guest-termination behavior.
