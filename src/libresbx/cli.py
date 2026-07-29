@@ -56,6 +56,7 @@ from .git_return import (
     load_generation,
     load_runtime_generation,
     load_session_host_context,
+    list_session_host_contexts,
     plan_workspace,
     probe_sandbox_dirty,
     recover_stale_generation,
@@ -83,6 +84,7 @@ from .microsandbox_backend import (
     MicrosandboxSession,
     MicrosandboxSyncOutcome,
     MicrosandboxWorkspaceHooks,
+    _CoordinatedEffect,
     SyncDirectionState,
     SyncRuntimeState,
     discover_microsandbox,
@@ -831,68 +833,63 @@ def _run_microsandbox(
             )
         session.close()
         session_closed = True
-        session_result = _reconcile_detachable_sessions_with_recovery(
+        sync_failure: InfrastructureFailure | None = None
+
+        def finalize_managed_run() -> None:
+            nonlocal sync_failure
+            if active_state:
+                isolated = _IsolatedLifecycle(
+                    active_state[0],
+                    GuestGitTransport(
+                        msb_executable=executable,
+                        sandbox_name=active_state[0].manifest.sandbox_name,
+                        guest_root=active_state[0].manifest.guest_root,
+                        home=home,
+                        msb_home=runtime_environment.get("MSB_HOME") or None,
+                    ),
+                )
+                try:
+                    sync_result = _synchronize_isolated(isolated)
+                    _report_sync(plan.sandbox_name, isolated, sync_result)
+                except InfrastructureFailure as error:
+                    sync_failure = error
+                    if not _outcome_succeeded(outcome):
+                        print(
+                            "Git synchronization also failed after workload "
+                            f"failure: {error.message}",
+                            file=sys.stderr,
+                        )
+            if _microsandbox_autostop(options, document):
+                try:
+                    session.stop()
+                except InfrastructureFailure as error:
+                    context = [error.message]
+                    if not _outcome_succeeded(outcome):
+                        workload_status = (
+                            f"signal {outcome.signal}"
+                            if outcome.signal is not None
+                            else f"status {outcome.exit_code}"
+                        )
+                        context.append(f"Workload exited with {workload_status}.")
+                    if sync_failure is not None:
+                        context.append(
+                            "Git synchronization also failed: "
+                            f"{sync_failure.message}"
+                        )
+                    raise InfrastructureFailure(
+                        "\n".join(context), stream=OutputStream.STDERR
+                    ) from error
+
+        effect = _CoordinatedEffect(finalize_managed_run)
+        _reconcile_detachable_sessions_with_recovery(
             plan.sandbox_name,
             run=(dependencies or MicrosandboxDependencies()).run,
             executable=executable,
             environment=runtime_environment,
             hooks=lifecycle_hooks,
+            coordinated_effect=effect,
         )
-        safe_host_effects = not (
-            session_result.more_pending
-            or any(
-                item.state
-                in {
-                    ReconciliationState.LIVE,
-                    ReconciliationState.PENDING,
-                    ReconciliationState.UNCERTAIN,
-                }
-                for item in session_result.work_items
-            )
-        )
-        sync_failure: InfrastructureFailure | None = None
-        if active_state and safe_host_effects:
-            isolated = _IsolatedLifecycle(
-                active_state[0],
-                GuestGitTransport(
-                    msb_executable=executable,
-                    sandbox_name=active_state[0].manifest.sandbox_name,
-                    guest_root=active_state[0].manifest.guest_root,
-                    home=home,
-                    msb_home=runtime_environment.get("MSB_HOME") or None,
-                ),
-            )
-            try:
-                sync_result = _synchronize_isolated(isolated)
-                _report_sync(plan.sandbox_name, isolated, sync_result)
-            except InfrastructureFailure as error:
-                sync_failure = error
-                if not _outcome_succeeded(outcome):
-                    print(
-                        f"Git synchronization also failed after workload failure: "
-                        f"{error.message}",
-                        file=sys.stderr,
-                    )
-        if _microsandbox_autostop(options, document) and safe_host_effects:
-            try:
-                session.stop()
-            except InfrastructureFailure as error:
-                context = [error.message]
-                if not _outcome_succeeded(outcome):
-                    workload_status = (
-                        f"signal {outcome.signal}"
-                        if outcome.signal is not None
-                        else f"status {outcome.exit_code}"
-                    )
-                    context.append(f"Workload exited with {workload_status}.")
-                if sync_failure is not None:
-                    context.append(
-                        f"Git synchronization also failed: {sync_failure.message}"
-                    )
-                raise InfrastructureFailure(
-                    "\n".join(context), stream=OutputStream.STDERR
-                ) from error
-        else:
+        if not effect.executed or not _microsandbox_autostop(options, document):
             print(
                 f"\n# Microsandbox ID: {plan.sandbox_name}",
                 file=sys.stderr,
@@ -1420,6 +1417,17 @@ def _provider_lifecycle_hooks(
             sandbox_name,
         )
 
+    def list_session_contexts(
+        sandbox_name: str,
+    ) -> tuple[tuple[SessionId, SessionHostContext], ...]:
+        values = lock_operation(
+            lambda current_layout, current_name: list_session_host_contexts(
+                current_layout, current_name
+            ),
+            sandbox_name,
+        )
+        return tuple((SessionId(session_id), context) for session_id, context in values)
+
     def session_reconciled(sandbox_name: str, session_id: SessionId) -> None:
         lock_operation(
             lambda current_layout, current_name: update_session_host_context(
@@ -1508,6 +1516,9 @@ def _provider_lifecycle_hooks(
         ),
         load_session_context=(
             load_session_context if session_provider is not None else None
+        ),
+        list_session_contexts=(
+            list_session_contexts if session_provider is not None else None
         ),
         mark_session_reconciled=(
             session_reconciled if session_provider is not None else None

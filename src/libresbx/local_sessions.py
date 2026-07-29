@@ -104,7 +104,7 @@ else
 fi
 chmod 700 "$state" || exit 76
 admission="$state/.admission"
-mkdir "$admission" 2>/dev/null || exit 77
+mkdir "$admission" 2>/dev/null || exit 78
 trap 'rmdir "$admission" 2>/dev/null || :' EXIT HUP INT TERM
 count=0
 for existing in "$state"/s-*.json; do
@@ -1119,24 +1119,34 @@ class LocalDtachSessionProvider:
         document = self._session_document(
             sandbox, session_id, tuple(command), metadata
         )
-        completed = self._capture(
-            sandbox,
-            (
-                "/bin/sh",
-                "-c",
-                _INITIALIZE_SESSION,
-                "libresbx-session-init",
-                GUEST_SESSION_DIRECTORY,
-                session_id.value,
-                document,
-            ),
-            operation="initialize detachable session",
-            allowed_statuses=frozenset({0, 77}),
+        initialize_command = (
+            "/bin/sh",
+            "-c",
+            _INITIALIZE_SESSION,
+            "libresbx-session-init",
+            GUEST_SESSION_DIRECTORY,
+            session_id.value,
+            document,
         )
+        for attempt in range(50):
+            completed = self._capture(
+                sandbox,
+                initialize_command,
+                operation="initialize detachable session",
+                allowed_statuses=frozenset({0, 77, 78}),
+            )
+            if completed.returncode != 78:
+                break
+            if attempt < 49:
+                time.sleep(0.01)
         if completed.returncode == 77:
             raise LocalSessionError(
                 f"Local session catalog already has {MAX_SESSION_RECORDS} "
                 "live or pending records; reconcile an ended session and retry."
+            )
+        if completed.returncode == 78:
+            raise LocalSessionError(
+                "Local session admission is busy; retry the detachable session."
             )
         guest_command = (
             "/bin/sh",

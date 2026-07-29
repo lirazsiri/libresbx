@@ -59,6 +59,7 @@ from libresbx.git_return import (
     load_generation,
     load_runtime_generation,
     load_session_host_context,
+    list_session_host_contexts,
     load_sync_baseline_digest,
     plan_workspace,
     recover_stale_generation,
@@ -1372,6 +1373,25 @@ def test_completed_session_context_is_retired_individually(tmp_path):
 
     assert load_session_host_context(layout, "box", "s-one") is None
     assert load_session_host_context(layout, "box", "s-two") == context
+
+
+def test_session_context_catalog_is_bounded_and_identity_checked(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    context = SessionHostContext(
+        sync_required=True,
+        autostop=False,
+        reconciled=True,
+    )
+    store_session_host_context(layout, "box", "s-one", context)
+
+    assert list_session_host_contexts(layout, "box") == (("s-one", context),)
+
+    path = next(Path(layout.session_contexts, "box").iterdir())
+    document = json.loads(path.read_text())
+    document["session_id"] = "s-tampered"
+    path.write_text(json.dumps(document))
+    with pytest.raises(GitWorkspaceError, match="invalid identity"):
+        list_session_host_contexts(layout, "box")
 
 
 def test_removed_sandbox_discards_only_its_session_contexts(tmp_path):

@@ -117,6 +117,7 @@ class _FakeTransport:
         immediate_exit: int | None = None,
         acknowledge_status: int = 0,
         partial_acknowledge: bool = False,
+        busy_initializations: int = 0,
     ) -> None:
         self.dtach = dtach
         self.namespace_status = namespace_status
@@ -124,6 +125,7 @@ class _FakeTransport:
         self.immediate_exit = immediate_exit
         self.acknowledge_status = acknowledge_status
         self.partial_acknowledge = partial_acknowledge
+        self.busy_initializations = busy_initializations
         self.sessions: dict[tuple[str, str], _FakeSession] = {}
         self.captures: list[tuple[str, tuple[str, ...], int]] = []
         self.terminals: list[tuple[str, tuple[str, ...], _FakeEndpoint]] = []
@@ -150,6 +152,9 @@ class _FakeTransport:
                 self.namespace_status or (0 if self.dtach else 69),
             )
         if label == "libresbx-session-init":
+            if self.busy_initializations:
+                self.busy_initializations -= 1
+                return self._completed(command, 78)
             session_id, document = command[5], command[6].encode()
             key = (sandbox, session_id)
             if key in self.sessions:
@@ -1049,6 +1054,25 @@ def test_257th_live_or_pending_session_is_rejected_before_creation():
         )
 
     assert len(transport.sessions) == 256
+
+
+def test_simultaneous_empty_catalog_starts_retry_busy_admission():
+    transport = _FakeTransport(busy_initializations=1)
+    first = _provider(transport, "1" * 32)
+    second = _provider(transport, "2" * 32)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        connections = tuple(
+            executor.map(
+                lambda provider: provider.start_terminal(
+                    "box", ("true",), TERMINAL, SessionMetadata({})
+                ),
+                (first, second),
+            )
+        )
+
+    assert len({connection.session_id for connection in connections}) == 2
+    assert len(transport.sessions) == 2
 
 
 def test_partial_acknowledgement_leaves_metadata_as_uncertain_evidence():

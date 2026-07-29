@@ -433,6 +433,55 @@ def load_session_host_context(
         raise GitWorkspaceError("session host context is inconsistent") from error
 
 
+def list_session_host_contexts(
+    layout: StateLayout, sandbox_name: str
+) -> tuple[tuple[str, SessionHostContext], ...]:
+    """Enumerate bounded trusted contexts independently of provider records."""
+
+    if not _SAFE_SANDBOX_NAME.fullmatch(sandbox_name):
+        raise GitWorkspaceError("Microsandbox name is unsafe for host state")
+    directory = os.path.join(layout.session_contexts, sandbox_name)
+    try:
+        entries = tuple(os.scandir(directory))
+    except (FileNotFoundError, NotADirectoryError):
+        return ()
+    if len(entries) > 256:
+        raise GitWorkspaceError("session host context catalog exceeds 256 records")
+    contexts: list[tuple[str, SessionHostContext]] = []
+    for entry in entries:
+        if (
+            not entry.name.endswith(".json")
+            or not entry.is_file(follow_symlinks=False)
+        ):
+            raise GitWorkspaceError("session host context directory is malformed")
+        try:
+            with open(entry.path, "rb") as stream:
+                payload = stream.read(16 * 1024 + 1)
+        except OSError as error:
+            raise GitWorkspaceError(
+                "session host context could not be read"
+            ) from error
+        if len(payload) > 16 * 1024:
+            raise GitWorkspaceError("session host context exceeds the supported bound")
+        try:
+            document = json.loads(payload)
+        except (UnicodeError, json.JSONDecodeError) as error:
+            raise GitWorkspaceError("session host context is malformed") from error
+        session_id = document.get("session_id") if isinstance(document, dict) else None
+        if not isinstance(session_id, str):
+            raise GitWorkspaceError("session host context has an invalid identity")
+        expected = _session_context_path(
+            layout, sandbox_name, session_id, create_parent=False
+        )
+        if os.path.basename(expected) != entry.name:
+            raise GitWorkspaceError("session host context has an invalid identity")
+        context = load_session_host_context(layout, sandbox_name, session_id)
+        if context is None:
+            raise GitWorkspaceError("session host context disappeared")
+        contexts.append((session_id, context))
+    return tuple(contexts)
+
+
 def update_session_host_context(
     layout: StateLayout,
     sandbox_name: str,

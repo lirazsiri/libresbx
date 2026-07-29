@@ -2259,7 +2259,7 @@ def test_every_session_sensitive_entrypoint_reconciles_before_its_decision(
         microsandbox_backend,
         "_execute_lifecycle_operation",
         lambda command, *_args, **_kwargs: (
-            events.append(("decision", command)) or CommandOutcome(exit_code=0)
+            reconcile_then_decide(command) or CommandOutcome(exit_code=0)
         ),
     )
     operations = {
@@ -2362,10 +2362,10 @@ def test_final_detachable_session_syncs_once_then_rechecks_and_autostops(
         ("provider", "inspect"),
         ("sync", "box"),
         ("reconciled", "box", "s-one"),
-        ("acknowledged", "box", "s-one"),
         ("inventory", "box"),
         ("provider", "stop"),
         ("autostopped", "box", "s-one"),
+        ("acknowledged", "box", "s-one"),
         ("release", "exclusive"),
         ("release", "admission"),
     ]
@@ -2477,8 +2477,9 @@ def test_acknowledgement_failure_never_autostops_or_loses_durable_mark():
 
     result = reconcile_detachable_sessions(
         "box",
-        run=lambda *_args, **_kwargs: pytest.fail(
-            "no Git sync or provider stop is safe after acknowledgement failure"
+        run=lambda argv, **_kwargs: (
+            events.append("stop")
+            or subprocess.CompletedProcess(argv, 0, "", "")
         ),
         executable="/usr/bin/msb",
         environment={},
@@ -2487,7 +2488,94 @@ def test_acknowledgement_failure_never_autostops_or_loses_durable_mark():
 
     assert result.more_pending is True
     assert result.work_items[0].state is ReconciliationState.RECONCILED
-    assert events == ["durable-mark", "ack", "pending"]
+    assert events == [
+        "durable-mark",
+        "stop",
+        "autostop",
+        "ack",
+        "pending",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("context", "expected"),
+    [
+        (
+            SessionHostContext(
+                sync_required=True,
+                autostop=False,
+                reconciled=True,
+            ),
+            ["inventory", "inventory", "ack", "retire"],
+        ),
+        (
+            SessionHostContext(
+                sync_required=True,
+                autostop=True,
+                reconciled=True,
+                autostop_completed=True,
+            ),
+            ["inventory", "inventory", "ack", "retire"],
+        ),
+    ],
+)
+def test_enumerated_context_finishes_cleanup_after_provider_evidence_is_gone(
+    context, expected
+):
+    session_id = SessionId("s-crash-recovery")
+    events = []
+    hooks = _session_hooks(
+        session_inventory=lambda _name: (
+            events.append("inventory") or ReconciliationResult(())
+        ),
+        list_session_contexts=lambda _name: ((session_id, context),),
+        acknowledge_session=lambda *_args: events.append("ack"),
+        retire_session_context=lambda *_args: events.append("retire"),
+    )
+
+    result = reconcile_detachable_sessions(
+        "box",
+        run=lambda *_args, **_kwargs: pytest.fail(
+            "completed context cleanup must not replay host effects"
+        ),
+        executable="/usr/bin/msb",
+        environment={},
+        hooks=hooks,
+    )
+
+    assert result.more_pending is False
+    assert events == expected
+
+
+def test_enumerated_autostop_failure_remains_visibly_pending():
+    session_id = SessionId("s-autostop-pending")
+    context = SessionHostContext(
+        sync_required=True,
+        autostop=True,
+        reconciled=True,
+    )
+    events = []
+    hooks = _session_hooks(
+        session_inventory=lambda _name: ReconciliationResult(()),
+        list_session_contexts=lambda _name: ((session_id, context),),
+        mark_session_autostopped=lambda *_args: events.append("mark"),
+        acknowledge_session=lambda *_args: events.append("ack"),
+        retire_session_context=lambda *_args: events.append("retire"),
+        report_session_pending=lambda *_args: events.append("pending"),
+    )
+
+    result = reconcile_detachable_sessions(
+        "box",
+        run=lambda argv, **_kwargs: subprocess.CompletedProcess(
+            argv, 9, "", "stop failed"
+        ),
+        executable="/usr/bin/msb",
+        environment={},
+        hooks=hooks,
+    )
+
+    assert result.more_pending is True
+    assert events == ["pending"]
 
 
 def test_reconciled_unattended_exit_is_not_synchronized_or_replayed_again():
@@ -2528,7 +2616,7 @@ def test_reconciled_unattended_exit_is_not_synchronized_or_replayed_again():
     )
 
     assert result.work_items[0].state is ReconciliationState.RECONCILED
-    assert events == ["inventory", "ack", "inventory"]
+    assert events == ["inventory", "inventory", "ack"]
 
 
 @pytest.mark.parametrize("state", ("live", "uncertain"))
@@ -2683,6 +2771,60 @@ def test_provider_exec_without_detachable_capability_keeps_existing_sync():
 
     assert outcome.exit_code == 0
     assert syncs == ["sync"]
+
+
+@pytest.mark.parametrize(
+    "effect_class",
+    ("managed-run", "provider-exec", "explicit-sync"),
+)
+def test_coordinated_effect_runs_before_admission_or_zero_lock_release(
+    effect_class,
+):
+    events = []
+    hooks = _session_hooks(
+        acquire_removal_admission=lambda _name: (
+            events.append("admission-acquire") or "admission"
+        ),
+        try_acquire_workload_exclusive=lambda _name: (
+            events.append("zero-acquire") or "zero"
+        ),
+        release_lock=lambda lock: events.append(f"release:{lock}"),
+        session_inventory=lambda _name: (
+            events.append("inventory") or ReconciliationResult(())
+        ),
+    )
+
+    effect = microsandbox_backend._CoordinatedEffect(
+        lambda: events.append(f"effect:{effect_class}")
+    )
+    result = (
+        microsandbox_backend._reconcile_detachable_sessions_with_recovery(
+            "box",
+            run=lambda argv, **_kwargs: subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {"status": "Running", "active_config": {"labels": {}}}
+                ),
+                "",
+            ),
+            executable="/usr/bin/msb",
+            environment={},
+            hooks=hooks,
+            coordinated_effect=effect,
+        )
+    )
+
+    assert result.more_pending is False
+    assert events == [
+        "admission-acquire",
+        "inventory",
+        "zero-acquire",
+        "inventory",
+        f"effect:{effect_class}",
+        "release:zero",
+        "release:admission",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -2880,19 +3022,6 @@ def test_forced_rm_quiesces_every_session_before_sync_and_provider_stop(
     inventories = iter((initial, observed))
     events = []
 
-    def entry_reconcile(name, **_kwargs):
-        events.append(("entry-reconcile", name))
-        admission = hooks.acquire_removal_admission(name)
-        try:
-            return hooks.session_inventory(name)
-        finally:
-            hooks.release_lock(admission)
-
-    monkeypatch.setattr(
-        microsandbox_backend,
-        "_reconcile_detachable_sessions_with_recovery",
-        entry_reconcile,
-    )
     monkeypatch.setattr(
         microsandbox_backend,
         "_execute_prepared_lifecycle_operation",
@@ -2927,7 +3056,19 @@ def test_forced_rm_quiesces_every_session_before_sync_and_provider_stop(
         selector_force=True,
         dependencies=MicrosandboxDependencies(
             run=lambda argv, **_kwargs: subprocess.CompletedProcess(
-                argv, 0, json.dumps([{"name": "box"}]), ""
+                argv,
+                0,
+                (
+                    json.dumps([{"name": "box"}])
+                    if argv[1] == "list"
+                    else json.dumps(
+                        {
+                            "status": "Running",
+                            "active_config": {"labels": {}},
+                        }
+                    )
+                ),
+                "",
             )
         ),
         lifecycle_hooks=hooks,
@@ -2935,11 +3076,8 @@ def test_forced_rm_quiesces_every_session_before_sync_and_provider_stop(
 
     assert outcome.exit_code == 0
     assert events == [
-        ("entry-reconcile", "box"),
         ("admission", "box"),
         ("inventory", "box"),
-        ("release", "admission:box"),
-        ("admission", "box"),
         ("terminate", "box", "s-first"),
         ("terminate", "box", "s-second"),
         ("inventory", "box"),
@@ -2973,19 +3111,6 @@ def test_forced_rm_failure_transitions_never_reach_a_later_stage(
     )
     events = []
     inventory_calls = 0
-
-    def entry_reconcile(name, **_kwargs):
-        admission = hooks.acquire_removal_admission(name)
-        try:
-            return hooks.session_inventory(name)
-        finally:
-            hooks.release_lock(admission)
-
-    monkeypatch.setattr(
-        microsandbox_backend,
-        "_reconcile_detachable_sessions_with_recovery",
-        entry_reconcile,
-    )
 
     def prepared(*_args, **_kwargs):
         events.append("sync-discard")
@@ -3034,10 +3159,22 @@ def test_forced_rm_failure_transitions_never_reach_a_later_stage(
             executable="/usr/bin/msb",
             selector="box",
             selector_force=True,
-            dependencies=MicrosandboxDependencies(
-                run=lambda argv, **_kwargs: subprocess.CompletedProcess(
-                    argv, 0, json.dumps([{"name": "box"}]), ""
-                )
+                dependencies=MicrosandboxDependencies(
+                    run=lambda argv, **_kwargs: subprocess.CompletedProcess(
+                        argv,
+                        0,
+                        (
+                            json.dumps([{"name": "box"}])
+                            if argv[1] == "list"
+                            else json.dumps(
+                                {
+                                    "status": "Running",
+                                    "active_config": {"labels": {}},
+                                }
+                            )
+                        ),
+                        "",
+                    )
             ),
             lifecycle_hooks=hooks,
         )
@@ -3048,14 +3185,12 @@ def test_forced_rm_failure_transitions_never_reach_a_later_stage(
         assert events == [
             "admission",
             "inventory-1",
-            "admission",
             "terminate",
         ]
     elif failure == "observe":
         assert events == [
             "admission",
             "inventory-1",
-            "admission",
             "terminate",
             "inventory-2",
         ]
