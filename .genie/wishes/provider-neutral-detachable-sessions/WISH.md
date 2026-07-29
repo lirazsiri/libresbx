@@ -326,6 +326,25 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
+### Group 3 execution escalation review — SHIP
+
+- **Verdict:** SHIP
+- **Reviewed commit:** `c6065d3d1206274a1fcb906b1fe06e6c6527bf77`
+- **Reviewer:** `/root/review_pnds_group_3`
+- **Escalation:** Higher-effort attempt `1/2` succeeded; no second escalation
+  is warranted.
+- **Evidence:** Restoration is re-armed only after a later successful runtime
+  restart, so stopped/crashed pre-autostop followed by managed or provider-exec
+  work restores the new transition exactly once. Failed starts, failed stops,
+  and no-later-restart paths do not add retries. The 36-case matrix passed
+  after reproducing 16 failures before the correction; focused and
+  architecture suites passed 815 and 19 tests. Independent production traces,
+  AST parsing, and diff checking passed.
+- **Prior invariants:** Force/ordinary-busy separation, provider uncertainty,
+  transactional effects, crash-intent ordering, acknowledgement/capacity,
+  selectors, bounds, no replay, zero-lock release during workloads, and
+  no-provider behavior remain intact.
+
 ### Group 3 execution review — fix-loop cap diagnosis
 
 - **Verdict:** BLOCKED at the ordinary three-fix-loop cap
