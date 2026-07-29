@@ -324,6 +324,25 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
+### Group 2 execution re-review — fix loop 3
+
+- **Verdict:** FIX-FIRST
+- **Reviewed commit:** `614e910be932b0a0acd6ee45354c5a08888bf79a`
+- **Reviewer:** `/root/review_pnds_group_2`
+- **Finding:** A fast workload could record its exit before readiness sampled
+  the dtach socket. The readiness probe then returned `EXITED`, but
+  `start_terminal()` converted that start-specific outcome to
+  `LocalSessionError` instead of returning the connection so `wait()` could
+  report the exact remote exit status. An independent exit-status-7
+  counterexample reproduced the fault.
+- **Resolved findings:** Timed leases, PID state, signaling, and takeover are
+  gone; atomic transport-owned claims exclude competitors and fail closed when
+  abandoned; exact-owner readiness/cleanup and corrupt namespace handling
+  remain sound.
+- **Validation evidence:** Adversarial counterexamples passed 9 tests;
+  required local-session/host-paste and session/backend/compatibility suites
+  passed 118 and 562 tests; compileall and diff checks passed.
+
 ### Group 2 execution re-review — fix loop 2
 
 - **Verdict:** FIX-FIRST
