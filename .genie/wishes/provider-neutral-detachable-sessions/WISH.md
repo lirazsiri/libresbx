@@ -326,6 +326,28 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
+### Group 3 quality review — fix loop 1
+
+- **Verdict:** FIX-FIRST
+- **Reviewed commit:** `c6065d3d1206274a1fcb906b1fe06e6c6527bf77`
+- **Reviewer:** `/root/quality_pnds_group_3`
+- **Findings:** Pre-workload reconciliation rejected known live detachable and
+  ordinary shared workloads instead of allowing concurrency and deferring
+  effects; `KeyboardInterrupt`/other `BaseException` could bypass temporary
+  runtime restoration; autostop preceded guest acknowledgement even though
+  acknowledgement needs the running transport; managed recovery duplicated
+  backend orchestration; host-context enumeration/removal materialized
+  unbounded directories; and explicit sync lost its actionable blocked reason.
+- **Required correction:** Preserve concurrent admissions while deferring
+  sync/autostop, restore across all interruption paths, acknowledge safely
+  before stopping while retaining host intent, consolidate the workload
+  sequence in the backend, bound enumeration to 257 plus bytes, and expose a
+  typed retryable sync result.
+- **Verified intact:** No dependency, daemon, journal, installer, or recovery
+  framework was introduced; provider/guest fields remain bounded and cannot
+  construct host paths or argv. Diff checking passed; supplied focused and
+  architecture suites passed 815 and 19 tests.
+
 ### Group 3 execution escalation review — SHIP
 
 - **Verdict:** SHIP
