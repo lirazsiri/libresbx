@@ -429,6 +429,27 @@ through commit `0a2ad8d7`; they are superseded by reviewed design `7dadb868`.
 - **Execution condition:** Group 1 must produce a collected, zero-skip,
   fail-closed enabled real-Microsandbox proof before Group 2 may start.
 
+### Group 1 execution blocked — 2026-07-29
+
+- **Task:** `t_ms5i13nl91f66f25` (`wrapper-proof`)
+- **Lane candidate:** `6b1c528103963a031b90f1b4a5d6fb00b9d2001d`
+  (`test: prove Microsandbox sync hook provider contract`)
+- **Ordinary proof command:** `.venv/bin/python -m pytest -q
+  tests/test_real_microsandbox_sync_hooks.py -k provider_contract`
+- **Ordinary outcome:** exit 0, one explicit opt-in skip.
+- **Enabled proof command:** the same command with
+  `LIBRESBX_REAL_MSB_SYNC_HOOKS=1`.
+- **Enabled outcome:** exit 1, zero skips; fail-closed rejection because
+  `LIBRESBX_TEST_MSB` is unset. `LIBRESBX_TEST_MSB_HOME` and
+  `LIBRESBX_TEST_MSB_IMAGE` are also unavailable and no `msb` executable is
+  discoverable.
+- **Cause:** `env-tool-failure` — the explicit real Microsandbox executable,
+  state directory, and image inputs required by the approved gate are absent.
+- **Corrective route:** provide or explicitly provision those three runtime
+  inputs, rerun the enabled proof, and keep Group 1/task/lane in progress until
+  a collected zero-skip pass is independently reviewed. Group 2 remains
+  unstarted.
+
 ---
 
 ## Files to Create/Modify
