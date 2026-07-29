@@ -9,6 +9,7 @@ from libresbx.config import (
     encode_project_path,
 )
 from libresbx.errors import InfrastructureFailure, OutputStream
+from libresbx.models import SyncHook
 
 
 def store_for(project: Path, tmp_path: Path) -> ConfigStore:
@@ -105,6 +106,92 @@ def test_load_merges_global_and_project_config(tmp_path):
     assert document.environment == (("GLOBAL", "yes"), ("PROJECT", "yes"))
     assert document.template == "project"
     assert document.binds == (str(project / "data"),)
+
+
+def test_sync_hooks_preserve_global_slots_and_project_replace_append_order(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    store = store_for(project, tmp_path)
+    Path(store.global_path).parent.mkdir(parents=True)
+    Path(store.global_path).write_text(
+        "sync-hook alpha /global/alpha\n"
+        "sync-hook beta /global/beta\n"
+        "sync-hook gamma /global/gamma\n"
+    )
+    Path(store.path).parent.mkdir(parents=True)
+    Path(store.path).write_text(
+        "sync-hook beta /project/beta\n"
+        "no-sync-hook gamma\n"
+        "sync-hook delta /project/delta\n"
+    )
+
+    assert store.load().sync_hooks == (
+        SyncHook("alpha", "/global/alpha", store.global_path, 1),
+        SyncHook("beta", "/project/beta", store.path, 1),
+        SyncHook("delta", "/project/delta", store.path, 3),
+    )
+
+
+def test_sync_hook_load_is_fresh_for_target_root(tmp_path):
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    first_store = store_for(first, tmp_path)
+    second_store = store_for(second, tmp_path)
+    Path(first_store.path).parent.mkdir(parents=True)
+    Path(first_store.path).write_text("sync-hook target /hooks/first\n")
+    Path(second_store.path).parent.mkdir(parents=True)
+    Path(second_store.path).write_text("sync-hook target /hooks/second\n")
+
+    assert first_store.load().sync_hooks[0].executable == "/hooks/first"
+    assert second_store.load().sync_hooks[0].executable == "/hooks/second"
+    Path(first_store.path).write_text("sync-hook target /hooks/fresh\n")
+    assert first_store.load().sync_hooks[0].executable == "/hooks/fresh"
+
+
+@pytest.mark.parametrize(
+    ("global_text", "project_text", "fragment", "line"),
+    (
+        ("no-sync-hook alpha\n", "", "allowed only in project", 1),
+        (
+            "sync-hook alpha /hooks/a\nsync-hook alpha /hooks/b\n",
+            "",
+            "appears more than once",
+            2,
+        ),
+        (
+            "sync-hook alpha /hooks/a\n",
+            "no-sync-hook alpha\nsync-hook alpha /hooks/b\n",
+            "appears more than once",
+            2,
+        ),
+        ("", "no-sync-hook missing\n", "undefined global hook", 1),
+        ("sync-hook bad/name /hooks/a\n", "", "invalid sync hook name", 1),
+        ("sync-hook alpha relative\n", "", "must be an absolute path", 1),
+        ("sync-hook alpha\n", "", "requires exactly", 1),
+        ("sync-hook alpha /hooks/a extra\n", "", "requires exactly", 1),
+        ("sync-hook alpha /hooks/a\n", "no-sync-hook\n", "requires exactly", 1),
+    ),
+)
+def test_sync_hook_configuration_errors_include_path_and_line(
+    tmp_path, global_text, project_text, fragment, line
+):
+    project = tmp_path / "project"
+    project.mkdir()
+    store = store_for(project, tmp_path)
+    Path(store.global_path).parent.mkdir(parents=True)
+    Path(store.global_path).write_text(global_text)
+    if project_text:
+        Path(store.path).parent.mkdir(parents=True)
+        Path(store.path).write_text(project_text)
+
+    with pytest.raises(InfrastructureFailure) as caught:
+        store.load()
+
+    expected_path = store.path if project_text else store.global_path
+    assert caught.value.message.startswith(f"{expected_path}:{line}:")
+    assert fragment in caught.value.message
 
 
 def test_project_keepalive_overrides_global_autostop(tmp_path):

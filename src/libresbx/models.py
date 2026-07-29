@@ -40,3 +40,61 @@ class CommandOutcome:
             return -self.signal
         assert self.exit_code is not None
         return self.exit_code
+
+
+@dataclass(frozen=True)
+class SyncHook:
+    """One effective trusted host hook with configuration provenance."""
+
+    name: str
+    executable: str
+    config_path: str
+    config_line: int
+
+    def __post_init__(self) -> None:
+        if not self.name:
+            raise ValueError("sync hook name must not be empty")
+        if not self.executable.startswith("/"):
+            raise ValueError("sync hook executable must be absolute")
+        if not self.config_path.startswith("/"):
+            raise ValueError("sync hook config path must be absolute")
+        if self.config_line <= 0:
+            raise ValueError("sync hook config line must be positive")
+
+
+@dataclass(frozen=True)
+class SyncHookOutcome:
+    """Bounded facts from one hook that was actually started."""
+
+    hook: SyncHook
+    command: CommandOutcome
+    stdout: bytes = b""
+    stderr: bytes = b""
+    diagnostic_overflow: bool = False
+
+    @property
+    def succeeded(self) -> bool:
+        return (
+            self.command.exit_code == 0
+            and not self.diagnostic_overflow
+        )
+
+
+@dataclass(frozen=True)
+class SyncHooksOutcome:
+    """Ordered hook facts, including pre-start and post-start failure state."""
+
+    hooks: tuple[SyncHookOutcome, ...] = ()
+    failure: str | None = None
+    host_may_have_changed: bool = False
+    cleanup_failed: bool = False
+
+    def __post_init__(self) -> None:
+        if self.hooks and not self.host_may_have_changed:
+            raise ValueError("started sync hooks may have changed host state")
+        if any(not hook.succeeded for hook in self.hooks) and self.failure is None:
+            raise ValueError("a failed sync hook requires a failure description")
+
+    @property
+    def succeeded(self) -> bool:
+        return self.failure is None and all(hook.succeeded for hook in self.hooks)

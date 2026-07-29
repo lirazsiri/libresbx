@@ -106,6 +106,7 @@ _MEMORY = re.compile(r"([1-9][0-9]*)([mMgG])\Z")
 _MAX_CPUS = 256
 _MAX_DEFAULT_MEMORY_MIB = 32 * 1024
 _MINIMUM_MICROSANDBOX_VERSION = (0, 5, 3)
+_SYNC_HOOK_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 6)
 _CODEX_API_KEY_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 6)
 _EXACT_HEADER_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 7)
 _CODEX_OPERATION_TIMEOUT_SECONDS = 15.0
@@ -3645,6 +3646,17 @@ class MicrosandboxSession:
         self._codex_preflight = self._build_codex_preflight()
         self._claude_preflight = self._build_claude_preflight()
 
+    def materialize_guest_exec(self, private_directory: str) -> str:
+        """Create the standalone synchronous guest-exec helper for this target."""
+
+        return materialize_microsandbox_guest_exec(
+            executable=self.executable,
+            sandbox_name=self.plan.sandbox_name,
+            private_directory=private_directory,
+            environment=self._environment,
+            dependencies=MicrosandboxDependencies(run=self._run),
+        )
+
     def execute(self) -> CommandOutcome:
         if self._workload_lease is None and self._lifecycle_hooks is not None:
             self._workload_lease = self._lifecycle_hooks.acquire_workload(
@@ -4758,6 +4770,81 @@ def discover_microsandbox(
     )
 
 
+def materialize_microsandbox_guest_exec(
+    *,
+    executable: str,
+    sandbox_name: str,
+    private_directory: str,
+    environment: Mapping[str, str],
+    dependencies: MicrosandboxDependencies | None = None,
+) -> str:
+    """Write a private wrapper for exact synchronous ``msb exec --stream``."""
+
+    if not os.path.isabs(executable):
+        raise ValueError("Microsandbox executable must be absolute")
+    resolved_executable = os.path.realpath(executable)
+    try:
+        executable_stat = os.stat(resolved_executable)
+    except OSError as error:
+        raise _failure(
+            "Microsandbox executable is unavailable for sync hooks."
+        ) from error
+    if not stat.S_ISREG(executable_stat.st_mode) or not os.access(
+        resolved_executable, os.X_OK
+    ):
+        raise _failure(
+            "Microsandbox executable is not an executable regular file for "
+            "sync hooks."
+        )
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", sandbox_name) is None:
+        raise ValueError("Microsandbox sandbox name is invalid")
+    if not os.path.isabs(private_directory):
+        raise ValueError("private sync directory must be absolute")
+    resolved_directory = os.path.realpath(private_directory)
+    if resolved_directory != private_directory:
+        raise ValueError("private sync directory must already be resolved")
+    directory_stat = os.stat(resolved_directory)
+    if (
+        not stat.S_ISDIR(directory_stat.st_mode)
+        or stat.S_IMODE(directory_stat.st_mode) != 0o700
+    ):
+        raise ValueError("private sync directory must be a mode-0700 directory")
+
+    _require_supported_microsandbox(
+        resolved_executable,
+        environment=environment,
+        dependencies=dependencies,
+        minimum_version=_SYNC_HOOK_MINIMUM_MICROSANDBOX_VERSION,
+        minimum_requirement="Synchronization hooks require",
+    )
+
+    lines = ["#!/bin/sh"]
+    if "MSB_HOME" in environment:
+        state_home = environment["MSB_HOME"]
+        if "\x00" in state_home:
+            raise ValueError("MSB_HOME contains a null byte")
+        lines.append(f"export MSB_HOME={shlex.quote(state_home)}")
+    lines.append(
+        "exec "
+        f"{shlex.quote(resolved_executable)} exec --stream --quiet "
+        f"{shlex.quote(sandbox_name)} -- \"$@\""
+    )
+    wrapper = os.path.join(resolved_directory, "guest-exec")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    try:
+        descriptor = os.open(wrapper, flags, 0o700)
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write("\n".join(lines) + "\n")
+        os.chmod(wrapper, 0o700)
+    except OSError as error:
+        raise _failure(
+            "Could not materialize the sync hook guest executable."
+        ) from error
+    return wrapper
+
+
 def _require_supported_microsandbox(
     executable: str,
     *,
@@ -4765,6 +4852,7 @@ def _require_supported_microsandbox(
     dependencies: MicrosandboxDependencies | None,
     safe_sync_provider: bool = False,
     minimum_version: tuple[int, int, int] | None = None,
+    minimum_requirement: str = "The credential boundary requires",
 ) -> None:
     run = (dependencies or MicrosandboxDependencies()).run
     try:
@@ -4801,7 +4889,7 @@ def _require_supported_microsandbox(
             raise _failure(
                 "Could not verify a supported Microsandbox version from canonical "
                 f"'msb --version' stdout: {stdout!r}; stderr: {stderr!r}. "
-                "The credential boundary requires Microsandbox "
+                f"{minimum_requirement} Microsandbox "
                 f"{required} or newer."
             )
         return

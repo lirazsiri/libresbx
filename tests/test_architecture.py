@@ -23,6 +23,8 @@ PLANNED_MODULES = {
     "environment_templates",
     "config",
     "git_return",
+    "synchronization",
+    "sync_client",
     "microsandbox_backend",
     "sbx_compat",
     "cli",
@@ -41,9 +43,13 @@ LEGAL_IMPORTS = {
     "claude_credentials": set(),
     # Flat template resolution is an independently usable planning boundary.
     "environment_templates": {"codex_credentials", "errors"},
-    "config": {"errors"},
+    "config": {"errors", "models"},
     # Git return owns discovery/state policy and has no runtime-adapter dependency.
     "git_return": set(),
+    # Hook execution owns only host process supervision and immutable outcomes.
+    "synchronization": {"models"},
+    # The optional Python binding is process-only and driver-neutral.
+    "sync_client": set(),
     # The optional microVM adapter consumes resolved templates as immutable plans.
     "microsandbox_backend": {
         "claude_credentials",
@@ -165,6 +171,26 @@ NORMALIZATION_OWNERS = frozenset(
         ),
         (
             "microsandbox_backend",
+            "_path_is_within",
+            "os.path.commonpath",
+        ),
+        (
+            "microsandbox_backend",
+            "materialize_microsandbox_guest_exec",
+            "os.path.realpath",
+        ),
+        (
+            "synchronization",
+            "reject_guest_writable_paths",
+            "os.path.realpath",
+        ),
+        (
+            "synchronization",
+            "run_sync_hooks",
+            "os.path.realpath",
+        ),
+        (
+            "synchronization",
             "_path_is_within",
             "os.path.commonpath",
         ),
@@ -458,6 +484,16 @@ def _normalization_sites(module, source, package=""):
 def test_every_source_module_is_predeclared():
     actual = set(source_modules())
     assert actual <= PLANNED_MODULES, f"unclassified source modules: {actual - PLANNED_MODULES}"
+
+
+def test_superseded_staged_sync_interfaces_are_not_reachable():
+    source = "\n".join(path.read_text() for path in source_modules().values())
+
+    assert "PreparedSyncSession" not in source
+    assert "GitByteTransport" not in source
+    sync_client = (PACKAGE / "sync_client.py").read_text().lower()
+    assert "microsandbox" not in sync_client
+    assert "provider" not in sync_client
     assert set(LEGAL_IMPORTS) == PLANNED_MODULES
 
 

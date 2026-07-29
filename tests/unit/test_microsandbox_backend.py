@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -14,6 +15,7 @@ import time
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -65,6 +67,7 @@ from libresbx.microsandbox_backend import (
     execute_provider_command,
     format_dry_run,
     fresh_microsandbox_plan,
+    materialize_microsandbox_guest_exec,
     resolve_host_git_identity,
     select_microsandbox_plan,
     _guest_sync_operations,
@@ -5557,6 +5560,111 @@ def test_discovery_checks_only_conventional_absolute_paths(tmp_path):
 
     assert result == expected
     assert observed == [expected]
+
+
+def test_sync_hook_wrapper_preserves_exact_provider_argv_and_fixed_state_home(
+    tmp_path,
+):
+    provider_dir = tmp_path / "provider's bin"
+    provider_dir.mkdir()
+    provider = provider_dir / "msb runtime"
+    record = tmp_path / "provider-call.json"
+    provider.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, pathlib, sys\n"
+        f"record = pathlib.Path({str(record)!r})\n"
+        "record.write_text(json.dumps("
+        "{'argv': sys.argv[1:], 'home': os.environ.get('MSB_HOME')}))\n"
+    )
+    provider.chmod(0o700)
+    private = tmp_path / "private wrapper"
+    private.mkdir(mode=0o700)
+    state_home = str(tmp_path / "state home's value")
+    probes = []
+
+    def run(argv, **kwargs):
+        probes.append((argv, kwargs))
+        return subprocess.CompletedProcess(argv, 0, "msb 0.6.6\n", "")
+
+    wrapper = materialize_microsandbox_guest_exec(
+        executable=str(provider),
+        sandbox_name="sbx-safe_name.1",
+        private_directory=str(private),
+        environment={"MSB_HOME": state_home},
+        dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    arguments = ("literal space", "", "'; touch /tmp/not-run", "line\nbreak")
+    completed = subprocess.run(
+        (wrapper, *arguments),
+        env={**os.environ, "MSB_HOME": "/caller/must-not-win"},
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert completed.returncode == 0
+    assert probes[0][0] == (str(provider.resolve()), "--version")
+    assert json.loads(record.read_text()) == {
+        "argv": [
+            "exec",
+            "--stream",
+            "--quiet",
+            "sbx-safe_name.1",
+            "--",
+            *arguments,
+        ],
+        "home": state_home,
+    }
+    wrapper_path = Path(wrapper)
+    assert stat.S_IMODE(wrapper_path.stat().st_mode) == 0o700
+    source = wrapper_path.read_text()
+    assert source.startswith("#!/bin/sh\n")
+    assert source.rstrip().endswith('-- "$@"')
+    assert "eval" not in source
+    assert "/bin/sh -c" not in source
+
+
+@pytest.mark.parametrize(
+    ("version", "accepted"),
+    (("msb 0.6.5\n", False), ("msb 0.6.6\n", True), ("msb 0.6.7\n", True)),
+)
+def test_sync_hook_wrapper_has_a_hook_specific_0_6_6_floor(
+    tmp_path, version, accepted
+):
+    provider = tmp_path / "msb"
+    provider.write_text("#!/bin/sh\nexit 0\n")
+    provider.chmod(0o700)
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    dependencies = MicrosandboxDependencies(
+        run=lambda argv, **kwargs: subprocess.CompletedProcess(
+            argv, 0, version, ""
+        )
+    )
+
+    if accepted:
+        wrapper = materialize_microsandbox_guest_exec(
+            executable=str(provider),
+            sandbox_name="sandbox",
+            private_directory=str(private),
+            environment={},
+            dependencies=dependencies,
+        )
+        assert Path(wrapper).is_file()
+    else:
+        with pytest.raises(
+            InfrastructureFailure,
+            match=r"Synchronization hooks.*0\.6\.6",
+        ):
+            materialize_microsandbox_guest_exec(
+                executable=str(provider),
+                sandbox_name="sandbox",
+                private_directory=str(private),
+                environment={},
+                dependencies=dependencies,
+            )
+        assert not (private / "guest-exec").exists()
 
 
 @pytest.mark.parametrize("version", ("0.5.3", "0.6.0", "1.0.0", "12.4.1"))

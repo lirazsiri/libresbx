@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
 from .errors import InfrastructureFailure, OutputStream
+from .models import SyncHook
 
 
 CONFIG_FILE = "config"
@@ -18,6 +20,7 @@ BOOLEAN_DIRECTIVES = frozenset({"no-net", "autostop", "keepalive"})
 PATH_DIRECTIVES = frozenset({"bind", "ro-bind"})
 SCALAR_DIRECTIVES = frozenset({"cpus", "memory", "git-seed-mode"})
 GIT_SEED_MODES = frozenset({"fast", "hardened"})
+_SYNC_HOOK_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 
 
 def validate_template_selector_text(value: str) -> str:
@@ -58,6 +61,7 @@ class ConfigDocument:
     template: str | None = None
     autostop: bool | None = None
     git_seed_mode: str | None = None
+    sync_hooks: tuple[SyncHook, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -143,13 +147,33 @@ class ConfigStore:
         return os.path.realpath(expanded)
 
     def load(self) -> ConfigDocument:
-        document = ConfigDocument()
-        for path in (self._global_path, self._path):
-            if os.path.isfile(path):
-                document = _merge_documents(document, self._load_one(path))
-        return document
+        global_document = (
+            self._load_one(self._global_path, project=False)
+            if os.path.isfile(self._global_path)
+            else _ConfigLayer(ConfigDocument())
+        )
+        if not os.path.isfile(self._path):
+            return global_document.document
+        project_document = self._load_one(self._path, project=True)
+        global_hook_names = {
+            hook.name for hook in global_document.document.sync_hooks
+        }
+        for name, lineno in project_document.suppressed_hooks:
+            if name not in global_hook_names:
+                raise self._invalid(
+                    lineno,
+                    f"'no-sync-hook' names undefined global hook {name!r}",
+                    path=self._path,
+                )
+        return _merge_documents(
+            global_document.document,
+            project_document.document,
+            suppressed_hooks=tuple(
+                name for name, _lineno in project_document.suppressed_hooks
+            ),
+        )
 
-    def _load_one(self, path: str) -> ConfigDocument:
+    def _load_one(self, path: str, *, project: bool) -> "_ConfigLayer":
         net = None
         binds: list[str] = []
         ro_binds: list[str] = []
@@ -159,10 +183,66 @@ class ConfigStore:
         template: str | None = None
         autostop = None
         git_seed_mode: str | None = None
+        sync_hooks: list[SyncHook] = []
+        suppressed_hooks: list[tuple[str, int]] = []
+        hook_names: set[str] = set()
         with open(path) as config_file:
             for lineno, line in enumerate(config_file, 1):
                 directive, value = _line_directive(line)
                 if directive is None:
+                    continue
+                if directive in {"sync-hook", "no-sync-hook"}:
+                    if directive == "no-sync-hook" and not project:
+                        raise self._invalid(
+                            lineno,
+                            "'no-sync-hook' is allowed only in project configuration",
+                            path=path,
+                        )
+                    fields = value.split() if value is not None else []
+                    expected = 2 if directive == "sync-hook" else 1
+                    if len(fields) != expected:
+                        grammar = (
+                            "NAME ABSOLUTE_EXECUTABLE"
+                            if directive == "sync-hook"
+                            else "NAME"
+                        )
+                        raise self._invalid(
+                            lineno,
+                            f"'{directive}' requires exactly {grammar}",
+                            path=path,
+                        )
+                    name = fields[0]
+                    if _SYNC_HOOK_NAME.fullmatch(name) is None:
+                        raise self._invalid(
+                            lineno,
+                            f"invalid sync hook name {name!r}",
+                            path=path,
+                        )
+                    if name in hook_names:
+                        raise self._invalid(
+                            lineno,
+                            f"sync hook name {name!r} appears more than once",
+                            path=path,
+                        )
+                    hook_names.add(name)
+                    if directive == "no-sync-hook":
+                        suppressed_hooks.append((name, lineno))
+                        continue
+                    executable = fields[1]
+                    if not os.path.isabs(executable):
+                        raise self._invalid(
+                            lineno,
+                            "'sync-hook' executable must be an absolute path",
+                            path=path,
+                        )
+                    sync_hooks.append(
+                        SyncHook(
+                            name=name,
+                            executable=executable,
+                            config_path=path,
+                            config_line=lineno,
+                        )
+                    )
                     continue
                 if directive in BOOLEAN_DIRECTIVES:
                     if value is not None:
@@ -241,16 +321,20 @@ class ConfigStore:
                     binds.append(identity)
                 else:
                     ro_binds.append(identity)
-        return ConfigDocument(
-            True if net is None else net,
-            tuple(binds),
-            tuple(ro_binds),
-            cpus,
-            memory,
-            tuple(environment),
-            template,
-            autostop,
-            git_seed_mode,
+        return _ConfigLayer(
+            ConfigDocument(
+                net=True if net is None else net,
+                binds=tuple(binds),
+                ro_binds=tuple(ro_binds),
+                cpus=cpus,
+                memory=memory,
+                environment=tuple(environment),
+                template=template,
+                autostop=autostop,
+                git_seed_mode=git_seed_mode,
+                sync_hooks=tuple(sync_hooks),
+            ),
+            tuple(suppressed_hooks),
         )
 
     def amend(self, amendment: ConfigAmendment) -> str:
@@ -346,7 +430,34 @@ def encode_project_path(path: str) -> str:
     return path.replace("/", "-").replace(".", "-")
 
 
-def _merge_documents(base: ConfigDocument, override: ConfigDocument) -> ConfigDocument:
+@dataclass(frozen=True)
+class _ConfigLayer:
+    document: ConfigDocument
+    suppressed_hooks: tuple[tuple[str, int], ...] = ()
+
+
+def _merge_documents(
+    base: ConfigDocument,
+    override: ConfigDocument,
+    *,
+    suppressed_hooks: tuple[str, ...] = (),
+) -> ConfigDocument:
+    global_names = {hook.name for hook in base.sync_hooks}
+    undefined = [name for name in suppressed_hooks if name not in global_names]
+    if undefined:
+        # The caller adds path/line provenance while parsing; this branch is a
+        # defensive invariant for programmatic uses of the private merge seam.
+        raise ValueError(f"undefined global sync hook: {undefined[0]}")
+    replacements = {hook.name: hook for hook in override.sync_hooks}
+    suppressed = set(suppressed_hooks)
+    sync_hooks = [
+        replacements.pop(hook.name, hook)
+        for hook in base.sync_hooks
+        if hook.name not in suppressed
+    ]
+    sync_hooks.extend(
+        hook for hook in override.sync_hooks if hook.name in replacements
+    )
     return ConfigDocument(
         net=override.net if override.net is not True else base.net,
         binds=(*base.binds, *override.binds),
@@ -365,6 +476,7 @@ def _merge_documents(base: ConfigDocument, override: ConfigDocument) -> ConfigDo
             if override.git_seed_mode is not None
             else base.git_seed_mode
         ),
+        sync_hooks=tuple(sync_hooks),
     )
 
 
