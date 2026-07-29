@@ -181,6 +181,14 @@ class SessionRecord:
             raise SessionContractError("invalid session attachment")
         if not isinstance(self.detachable, bool):
             raise SessionContractError("session detachable state must be boolean")
+        if self.exit is not None and not isinstance(self.exit, SessionExit):
+            raise SessionContractError("session record exit must be a session exit")
+        if self.uncertainty is not None and not isinstance(
+            self.uncertainty, SessionUncertainty
+        ):
+            raise SessionContractError(
+                "session record uncertainty must be session uncertainty"
+            )
 
         if self.liveness is SessionLiveness.LIVE:
             if self.attachment is SessionAttachment.UNCERTAIN:
@@ -256,6 +264,14 @@ class TerminalConnectionOutcome:
     def __post_init__(self) -> None:
         if not isinstance(self.state, TerminalConnectionState):
             raise SessionContractError("invalid terminal connection state")
+        if self.exit is not None and not isinstance(self.exit, SessionExit):
+            raise SessionContractError("terminal outcome exit must be a session exit")
+        if self.uncertainty is not None and not isinstance(
+            self.uncertainty, SessionUncertainty
+        ):
+            raise SessionContractError(
+                "terminal outcome uncertainty must be session uncertainty"
+            )
         if self.state is TerminalConnectionState.DETACHED:
             valid = self.exit is None and self.uncertainty is None
         elif self.state is TerminalConnectionState.EXITED:
@@ -307,6 +323,16 @@ class ReconciliationItem:
             )
         if not isinstance(self.state, ReconciliationState):
             raise SessionContractError("invalid reconciliation state")
+        if self.exit is not None and not isinstance(self.exit, SessionExit):
+            raise SessionContractError(
+                "reconciliation item exit must be a session exit"
+            )
+        if self.uncertainty is not None and not isinstance(
+            self.uncertainty, SessionUncertainty
+        ):
+            raise SessionContractError(
+                "reconciliation item uncertainty must be session uncertainty"
+            )
         if self.state is ReconciliationState.LIVE:
             valid = self.exit is None and self.uncertainty is None
         elif self.state in {
@@ -403,6 +429,44 @@ class SessionConnection(Protocol):
     def wait(self) -> TerminalConnectionOutcome: ...
 
 
+class SessionAttachConflict(str, Enum):
+    """Provider-authoritative reason an atomic attachment claim failed."""
+
+    MISSING = "missing"
+    EXITED = "exited"
+    ATTACHED = "attached"
+    UNCERTAIN = "uncertain"
+    NOT_DETACHABLE = "not-detachable"
+
+
+@dataclass(frozen=True)
+class SessionAttachResult:
+    """Exactly one successful connection or typed atomic claim conflict."""
+
+    connection: SessionConnection | None = None
+    conflict: SessionAttachConflict | None = None
+
+    def __post_init__(self) -> None:
+        if (self.connection is None) == (self.conflict is None):
+            raise SessionContractError(
+                "session attach result requires one connection or conflict"
+            )
+        if self.conflict is not None and not isinstance(
+            self.conflict, SessionAttachConflict
+        ):
+            raise SessionContractError("invalid session attachment conflict")
+
+    @classmethod
+    def claimed(cls, connection: SessionConnection) -> SessionAttachResult:
+        return cls(connection=connection)
+
+    @classmethod
+    def rejected(
+        cls, conflict: SessionAttachConflict
+    ) -> SessionAttachResult:
+        return cls(conflict=conflict)
+
+
 class SessionProvider(Protocol):
     """Narrow detachable-session capability implemented by each provider."""
 
@@ -421,7 +485,9 @@ class SessionProvider(Protocol):
         sandbox: str,
         session_id: SessionId,
         terminal: TerminalSpec,
-    ) -> SessionConnection: ...
+    ) -> SessionAttachResult:
+        """Atomically claim the one attachment or return a typed conflict."""
+        ...
 
     def terminate_session(
         self, sandbox: str, session_id: SessionId
@@ -692,6 +758,32 @@ def resolve_attachable_session(
 ) -> SessionRecord:
     """Select exactly one record, then validate its attach state."""
 
+    selected = resolve_attach_candidate(
+        records,
+        sandbox=sandbox,
+        selector=selector,
+    )
+    if not selected.detachable:
+        reason = SessionResolutionReason.NOT_DETACHABLE
+    elif selected.liveness is SessionLiveness.EXITED:
+        reason = SessionResolutionReason.EXITED
+    elif selected.liveness is SessionLiveness.UNCERTAIN:
+        reason = SessionResolutionReason.UNCERTAIN
+    elif selected.attachment is SessionAttachment.ATTACHED:
+        reason = SessionResolutionReason.ATTACHED
+    else:
+        return selected
+    raise SessionResolutionError(reason, selector, (selected.session_id,))
+
+
+def resolve_attach_candidate(
+    records: Sequence[SessionRecord],
+    *,
+    sandbox: str,
+    selector: str | None,
+) -> SessionRecord:
+    """Select one attachment candidate without trusting snapshot ownership."""
+
     selection_records = records
     if selector is None:
         attachable = tuple(
@@ -708,17 +800,7 @@ def resolve_attachable_session(
         sandbox=sandbox,
         selector=selector,
     )
-    if not selected.detachable:
-        reason = SessionResolutionReason.NOT_DETACHABLE
-    elif selected.liveness is SessionLiveness.EXITED:
-        reason = SessionResolutionReason.EXITED
-    elif selected.liveness is SessionLiveness.UNCERTAIN:
-        reason = SessionResolutionReason.UNCERTAIN
-    elif selected.attachment is SessionAttachment.ATTACHED:
-        reason = SessionResolutionReason.ATTACHED
-    else:
-        return selected
-    raise SessionResolutionError(reason, selector, (selected.session_id,))
+    return selected
 
 
 class SessionApplication:
@@ -784,13 +866,25 @@ class SessionApplication:
             current_directory=current_directory,
         )
         inventory = self._provider.list_sessions(sandbox.name)
-        selected = resolve_attachable_session(
+        selected = resolve_attach_candidate(
             inventory.records,
             sandbox=sandbox.name,
             selector=session_selector,
         )
-        return self._provider.attach_terminal(
+        result = self._provider.attach_terminal(
             sandbox.name, selected.session_id, terminal
+        )
+        if not isinstance(result, SessionAttachResult):
+            raise SessionContractError(
+                "provider returned an invalid session attach result"
+            )
+        if result.connection is not None:
+            return result.connection
+        assert result.conflict is not None
+        raise SessionResolutionError(
+            SessionResolutionReason(result.conflict.value),
+            session_selector,
+            (selected.session_id,),
         )
 
     def reconcile(

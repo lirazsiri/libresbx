@@ -1466,6 +1466,27 @@ def fresh_microsandbox_plan(
     )
 
 
+def _normalized_provider_names(
+    records: Sequence[Mapping[str, object]],
+    *,
+    name_fragment: str | None,
+) -> list[tuple[Mapping[str, object], SandboxRecord]]:
+    """Normalize provider names, then apply an optional neutral fragment."""
+
+    normalized = [
+        (item, SandboxRecord(name))
+        for item in records
+        if isinstance((name := item.get("name")), str)
+    ]
+    if name_fragment is None:
+        return normalized
+    return [
+        (item, record)
+        for item, record in normalized
+        if name_fragment in record.name
+    ]
+
+
 def select_microsandbox_plan(
     plan: MicrosandboxPlan,
     *,
@@ -1487,11 +1508,28 @@ def select_microsandbox_plan(
     if not isinstance(listed, list) or any(not isinstance(item, dict) for item in listed):
         raise _failure("Microsandbox list JSON is not an array of objects")
 
+    normalized_selector = (
+        normalize_sandbox_selector(
+            selector,
+            current_directory=plan.host_cwd,
+        )
+        if selector is not None
+        else None
+    )
+    name_fragment = (
+        normalized_selector.value
+        if normalized_selector is not None
+        and normalized_selector.kind is SandboxSelectorKind.NAME
+        and normalized_selector.value
+        else None
+    )
+    inspection_scope = _normalized_provider_names(
+        listed,
+        name_fragment=name_fragment,
+    )
     candidates: list[tuple[Mapping[str, object], Mapping[str, object]]] = []
-    for record in listed:
-        name = record.get("name")
-        if not isinstance(name, str):
-            continue
+    for record, _neutral_record in inspection_scope:
+        name = record["name"]
         inspected = _capture_json_command(
             run,
             (executable, "inspect", "--format", "json", name),
@@ -3188,7 +3226,7 @@ def _execute_inventory_list(
     ]
     if output == "quiet":
         for item in records:
-            sys.stdout.write(f"{_sanitize_ascii(item['name'])}\n")
+            sys.stdout.write(f"{sanitize_session_display(item['name'])}\n")
         return CommandOutcome(exit_code=0)
 
     inventory = tuple(
@@ -3298,13 +3336,6 @@ def _inventory_labels(
     return labels if isinstance(labels, dict) else None
 
 
-def _sanitize_ascii(value: str) -> str:
-    return "".join(
-        character if "\x20" <= character <= "\x7e" else "?"
-        for character in value
-    )
-
-
 def _format_inventory_created(value: object) -> str:
     if not isinstance(value, str):
         return "?"
@@ -3325,8 +3356,8 @@ def _render_inventory_table(
     headers = ["NAME", "IMAGE", "STATUS", "CREATED"]
     values = [
         [
-            _sanitize_ascii(record.name),
-            _sanitize_ascii(record.image),
+            sanitize_session_display(record.name),
+            sanitize_session_display(record.image),
             _inventory_display_status(record),
             record.created,
         ]
@@ -3361,7 +3392,7 @@ def _render_inventory_table(
 def _inventory_display_status(record: _InventoryRecord) -> str:
     """Compact activity and Git evidence into the provider status value."""
 
-    status = _sanitize_ascii(record.status)
+    status = sanitize_session_display(record.status)
     if record.status == "Running" and record.sessions:
         status = f"{status} {record.sessions}"
     if record.dirty is DirtyState.YES:
@@ -3391,8 +3422,8 @@ def _resolve_selector(
     if not isinstance(records, list) or any(not isinstance(item, dict) for item in records):
         raise _failure("Microsandbox list JSON is not an array of objects")
 
-    named = [item for item in records if isinstance(item.get("name"), str)]
     cwd = os.getcwd() if current_directory is None else current_directory
+    named = [item for item in records if isinstance(item.get("name"), str)]
     if selector == "/" and not singular:
         return records, [item["name"] for item in named]
     normalized_selector = normalize_sandbox_selector(
@@ -3402,14 +3433,24 @@ def _resolve_selector(
     directory_selector = (
         normalized_selector.kind is SandboxSelectorKind.DIRECTORY
     )
+    name_fragment = (
+        normalized_selector.value
+        if normalized_selector.kind is SandboxSelectorKind.NAME
+        and normalized_selector.value
+        else None
+    )
+    selection_scope = _normalized_provider_names(
+        named,
+        name_fragment=name_fragment,
+    )
     neutral: list[tuple[Mapping[str, object], SandboxRecord]] = []
-    for item in named:
+    for item, normalized_record in selection_scope:
         launch_directory = None
         needs_launch_directory = directory_selector or (
-            singular and len(named) > 1
+            singular and len(selection_scope) > 1
         )
         if not needs_launch_directory:
-            neutral.append((item, SandboxRecord(item["name"])))
+            neutral.append((item, normalized_record))
             continue
         inspected = _run_provider_captured(
             run,

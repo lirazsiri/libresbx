@@ -20,6 +20,8 @@ from libresbx.sessions import (
     SandboxResolutionError,
     SandboxResolutionReason,
     SessionApplication,
+    SessionAttachConflict,
+    SessionAttachResult,
     SessionAttachment,
     SessionContractError,
     SessionExit,
@@ -302,6 +304,68 @@ def test_invalid_reconciliation_states_are_rejected(item):
         item()
 
 
+@pytest.mark.parametrize(
+    "item",
+    [
+        lambda: SessionRecord(
+            "box",
+            SessionId("ended"),
+            "true",
+            NOW,
+            SessionLiveness.EXITED,
+            SessionAttachment.DETACHED,
+            exit=object(),
+        ),
+        lambda: SessionRecord(
+            "box",
+            SessionId("unknown"),
+            "true",
+            NOW,
+            SessionLiveness.UNCERTAIN,
+            SessionAttachment.UNCERTAIN,
+            uncertainty=object(),
+        ),
+        lambda: TerminalConnectionOutcome(
+            TerminalConnectionState.EXITED,
+            exit=object(),
+        ),
+        lambda: TerminalConnectionOutcome(
+            TerminalConnectionState.UNCERTAIN,
+            uncertainty=object(),
+        ),
+        lambda: ReconciliationItem(
+            SessionId("ended"),
+            ReconciliationState.RECONCILED,
+            exit=object(),
+        ),
+        lambda: ReconciliationItem(
+            SessionId("unknown"),
+            ReconciliationState.UNCERTAIN,
+            uncertainty=object(),
+        ),
+    ],
+)
+def test_nested_state_evidence_requires_explicit_contract_types(item):
+    with pytest.raises(SessionContractError):
+        item()
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        lambda: SessionAttachResult(),
+        lambda: SessionAttachResult(
+            connection=_FakeConnection(SessionId("claimed")),
+            conflict=SessionAttachConflict.ATTACHED,
+        ),
+        lambda: SessionAttachResult(conflict="attached"),
+    ],
+)
+def test_atomic_attach_results_require_exactly_one_typed_outcome(result):
+    with pytest.raises(SessionContractError):
+        result()
+
+
 def test_singular_resolution_prefers_one_cwd_fragment_over_a_global_exact(
     tmp_path,
 ):
@@ -573,7 +637,7 @@ class _FakeProvider:
 
     def attach_terminal(self, sandbox, session_id, terminal):
         self.events.append(("attach", sandbox, session_id.value))
-        return _FakeConnection(session_id)
+        return SessionAttachResult.claimed(_FakeConnection(session_id))
 
     def terminate_session(self, sandbox, session_id):
         self.events.append(("terminate", sandbox, session_id.value))
@@ -622,6 +686,42 @@ def test_fake_provider_one_session_zero_argument_attach_succeeds(tmp_path):
 
     assert connection.session_id == SessionId("only")
     assert provider.events[-1] == ("attach", "box", "only")
+
+
+def test_competing_attach_is_rejected_by_atomic_provider_claim(tmp_path):
+    class CompetingProvider(_FakeProvider):
+        claimed = False
+
+        def attach_terminal(self, sandbox, session_id, terminal):
+            self.events.append(("attach", sandbox, session_id.value))
+            if self.claimed:
+                return SessionAttachResult.rejected(
+                    SessionAttachConflict.ATTACHED
+                )
+            self.claimed = True
+            return SessionAttachResult.claimed(_FakeConnection(session_id))
+
+    provider = CompetingProvider((_live("box", "only"),))
+    application = SessionApplication(
+        lambda: (SandboxRecord("box", str(tmp_path)),), provider
+    )
+
+    first = application.attach(
+        "", None, TERMINAL, current_directory=str(tmp_path)
+    )
+    with pytest.raises(SessionResolutionError) as caught:
+        application.attach(
+            "", None, TERMINAL, current_directory=str(tmp_path)
+        )
+
+    assert first.session_id == SessionId("only")
+    assert caught.value.reason is SessionResolutionReason.ATTACHED
+    assert provider.events == [
+        ("list", "box"),
+        ("attach", "box", "only"),
+        ("list", "box"),
+        ("attach", "box", "only"),
+    ]
 
 
 def test_sandbox_and_session_ambiguity_never_call_attach(tmp_path):

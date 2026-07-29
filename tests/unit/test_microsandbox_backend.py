@@ -1260,6 +1260,56 @@ def test_named_selection_normalizes_selector_before_matching_provider_names(
     assert selected.sandbox_name == name
 
 
+def test_named_selection_does_not_inspect_unrelated_inventory(tmp_path):
+    plan = _plan(tmp_path)
+    target = "sbx-café"
+    records = [
+        {"name": target, "created_at": "2026-07-19T10:00:00Z"},
+        *(
+            {
+                "name": f"unrelated-{index}",
+                "created_at": "2026-07-18T10:00:00Z",
+            }
+            for index in range(255)
+        ),
+    ]
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        if argv[1] == "list":
+            output = json.dumps(records)
+        elif argv[-1] == target:
+            output = json.dumps(
+                {
+                    "status": "Running",
+                    "active_config": {
+                        "labels": _managed_labels(
+                            plan, identity="4" * 64
+                        )
+                    },
+                }
+            )
+        else:
+            raise AssertionError(f"unexpected unrelated inspection: {argv!r}")
+        return subprocess.CompletedProcess(argv, 0, output, "")
+
+    selected, existing = select_microsandbox_plan(
+        plan,
+        selector="sbx-cafe\u0301",
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    assert existing is True
+    assert selected.sandbox_name == target
+    assert calls == [
+        ("/usr/bin/msb", "list", "--format", "json"),
+        ("/usr/bin/msb", "inspect", "--format", "json", target),
+    ]
+
+
 def test_ambiguous_selector_is_disambiguated_by_current_workspace(tmp_path):
     plan = _plan(tmp_path)
     records = [
@@ -1470,6 +1520,42 @@ def test_provider_exec_normalizes_selector_before_matching_provider_names():
         ("/usr/bin/msb", "list", "--format", "json"),
         ("/usr/bin/msb", "inspect", "--format", "json", name),
         ("/usr/bin/msb", "exec", "--no-tty", name, "--", "true"),
+    ]
+
+
+def test_provider_unique_fragment_does_not_inspect_unrelated_inventory():
+    target = "sbx-target"
+    records = [
+        {"name": target},
+        *({"name": f"unrelated-{index}"} for index in range(255)),
+    ]
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        if argv[1] == "list":
+            output = json.dumps(records)
+        elif argv[1] == "inspect":
+            assert argv[-1] == target
+            output = '{"status":"Running"}'
+        else:
+            output = ""
+        return subprocess.CompletedProcess(argv, 0, output, "")
+
+    outcome = execute_provider_command(
+        ("exec", "--no-tty", "target", "--", "true"),
+        executable="/usr/bin/msb",
+        inspect_target="target",
+        selector="target",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    assert outcome.exit_code == 0
+    assert [
+        call for call in calls if call[1] == "inspect"
+    ] == [
+        ("/usr/bin/msb", "inspect", "--format", "json", target)
     ]
 
 
