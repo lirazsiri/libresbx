@@ -14,6 +14,10 @@ _None._
 
 ## Poured
 
+- [Cloudflare remote sandbox provider](wishes/cloudflare-sandbox-backend/WISH.md)
+  — APPROVED provider using Cloudflare-canonical concurrent sessions and
+  attachment state, with quiescent Restic-on-R2 durability and best-effort
+  force-stop backup.
 - [Provider-neutral detachable sessions](wishes/provider-neutral-detachable-sessions/WISH.md)
   — APPROVED local-msb-first plan for multiple detachable sessions and one
   shared CWD-first/global-second sandbox selector resolver; bare `sbx attach`
@@ -23,10 +27,6 @@ _None._
   bidirectional and directional merge of the closed eight-table schema with
   serialized snapshots and transactional rollback. It depends on nothing;
   future LibreSBX wiring remains a separate wish.
-- [Cloudflare remote sandbox provider](wishes/cloudflare-sandbox-backend/WISH.md)
-  — FIX-FIRST plan blocked on provider-neutral detachable sessions; its
-  single-workload lease must become bounded multi-session state and receive
-  fresh design/plan review before execution.
 - [Extensible synchronization integrations](wishes/extensible-sync-integrations/WISH.md)
   — APPROVED plan for one trusted host-controlled `sync` lifecycle: Git
   remains built in by default, while optional niche integrations are
