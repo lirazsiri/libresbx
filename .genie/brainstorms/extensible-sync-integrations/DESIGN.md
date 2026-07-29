@@ -1,547 +1,383 @@
-# Design: Extensible synchronization integrations
+# Design: Host-controlled synchronization hooks
 
 | Field | Value |
 |-------|-------|
 | **Slug** | `extensible-sync-integrations` |
-| **Date** | 2026-07-28 |
+| **Date** | 2026-07-29 |
 | **WRS** | 100/100 |
 
 ## Problem
 
-LibreSBX exposes committed Git exchange as a dedicated `git-sync` feature, but
-isolated sandboxes can accumulate other tool-specific state that users need to
-reconcile with trusted host state. Adding a bespoke command and implementation
-for every uncommon tool would grow LibreSBX around integrations that most users
-do not need.
+LibreSBX has reliable built-in Git synchronization but no driver-neutral way
+for a trusted host hook to compose an arbitrary number of host and guest
+commands during the same synchronization boundary. Tool-specific state such as
+a Genie database therefore drifts between host and guest unless LibreSBX grows
+tool-specific merge logic or exposes Microsandbox commands.
 
 ## Scope
 
 ### IN
 
+- Keep existing Git synchronization implementation, transport, ref semantics,
+  reporting, and tests unchanged as the built-in first synchronization step
+  where it is already applicable.
+- Remove the already-merged obsolete staged-file synchronization path and its
+  `PreparedSyncSession`/`GitByteTransport` abstractions and focused tests. This
+  restores the pre-staged built-in Git boundary; it does not replace or
+  externalize Git.
+- Add ordered trusted host sync hooks through the existing global/project
+  configuration hierarchy:
+
+  ```text
+  sync-hook NAME ABSOLUTE_EXECUTABLE
+  no-sync-hook NAME
+  ```
+
 - Replace the public `sbx git-sync [SELECTOR]` command with
-  `sbx sync [SELECTOR]`.
-- Preserve committed Git exchange as the built-in default synchronizer for
-  isolated Git sandboxes.
-- Add ordered external synchronization integrations configured only through
-  LibreSBX's existing trusted global and project configuration store.
-- Run configured integrations under explicit `sbx sync` and at every existing
-  automatic Git synchronization boundary.
-- Invoke external integrations as trusted host executables with fixed argv, no
-  shell, a minimal environment, bounded diagnostics, and a versioned context.
-- Preserve generation locking, selector safety, truthful partial-result
-  reporting, and existing workload/lifecycle failure precedence.
-- Prevent a guest-writable path from becoming a host executable hook.
+  `sbx sync [SELECTOR]`. The renamed explicit operation routes through the
+  Git-then-hooks coordinator while preserving selector behavior. Remove
+  `git-sync`; the 0.x release gets no compatibility alias.
+- Give each hook a temporary driver-generated executable through
+  `LIBRESBX_GUEST_EXEC`. Invoking it with guest argv provides transparent
+  full-duplex stdin/stdout/stderr and the guest command's exit status.
+- Permit any number of sequential or pipelined guest-exec invocations inside
+  one hook; the hook owns its tool-specific protocol and host commands.
+- Export the synchronization reason, canonical host project, managed guest
+  workspace, private hook temporary directory, and guest-exec path while
+  inheriting the trusted host environment and overwriting reserved
+  `LIBRESBX_SYNC_*` values.
+- Provide a small Python client over the same helper executable for checked
+  run/spawn and copy conveniences; Python is a binding, not a separate plugin
+  ABI or transport.
+- Support hooks in v1 only for LibreSBX-managed isolated workspaces. Invoke the
+  coordinator at explicit sync and applicable post-run/post-exec and
+  pre-stop/pre-remove durability boundaries under existing
+  admission/workload exclusion and one runtime preparation/restoration
+  envelope.
+- Publish shell and Python fixtures, including a multi-round Genie-shaped flow
+  and an interactive full-duplex proof.
 
 ### OUT
 
-- Executable hooks, plugin definitions, or configuration loaded from the
-  current working tree, guest repository, guest filesystem, or guest Git
-  objects.
-- A plugin marketplace, package manager, Python entry-point API, daemon, event
-  bus, retry service, or general workflow engine.
-- A generic file-merge language or a LibreSBX-owned Genie reconciliation
-  implementation.
-- Automatic semantic changes to integration-owned documents such as Genie
-  `WISH.md`.
-- Live shared writable mounts of tool state as a substitute for reconciliation.
-- A pre-1.0 `git-sync` compatibility alias.
+- Refactoring or externalizing the existing Git transport, fetch, bundle, ref,
+  lifecycle, or reporting mechanics.
+- A socket, socketpair, named-pipe, callback broker, RPC service, inherited
+  descriptor protocol, context-file format, capability token, daemon, or
+  persistent helper.
+- A declarative pipeline/workflow language, hook registry/installer, package
+  manager, retries, filters, parallel hooks, background synchronization, or
+  detached hook/helper processes.
+- LibreSBX-owned file-copy semantics, merge algorithms, database validation,
+  conflict handling, snapshots, rollback, or cross-system transactions.
+- Treating the trusted host hook, host environment, or driver-generated
+  wrapper as adversarial. Active guest-writable host exposure remains the
+  boundary that can invalidate hook authority.
+- A `git-sync` compatibility alias or a version bump outside release work.
+- Hook eligibility for live-mounted, non-Git, or unmanaged workspaces. V1 does
+  not invent target lifecycle or guest-root reconstruction for those modes.
 
 ## Approach
 
-Extract the current Git-specific orchestration into one synchronization
-coordinator. The coordinator resolves a `ManagedSyncTarget`, acquires its
-per-sandbox synchronization lock, runs the built-in Git synchronizer first
-when the target is an isolated Git workspace, then runs configured external
-integrations in deterministic order. The same coordinator serves explicit
-`sbx sync`, managed run/exec completion, and the existing pre-stop/pre-remove
-durability boundaries.
+### One coordinator, opaque Git, then hooks
 
-### Target and locking contract
-
-`ManagedSyncTarget` is an immutable host-side value recovered from a fresh
-provider inspection while the target's existing workload/lifecycle admission
-rules are in force. It contains:
-
-- exact sandbox name, provider (`"microsandbox"`), resolved provider
-  executable, validated canonical effective provider state root (`MSB_HOME`,
-  whether explicitly selected or resolved from the provider default), observed
-  runtime status, and validated workspace mode;
-- canonical host project root and absolute POSIX guest workspace path from the
-  managed identity labels;
-- the isolated generation identity when and only when the mode is
-  `isolated-git`; and
-- the canonical host sources of every effective read-write mount in the
-  inspected runtime.
-
-The invocation CWD is not part of this authority. At coordinator entry,
-LibreSBX resolves the effective `MSB_HOME` exactly once: an explicit value or
-the provider default is made absolute, canonicalized, and validated. That
-frozen value is stored in `ManagedSyncTarget`. Every provider invocation made
-by the coordinator or its Git operations—inspection, start, Git transport,
-copy/exec, stop, and confirmation inspection—receives a freshly constructed
-provider environment with `MSB_HOME` explicitly set to that exact value.
-Provider code must not re-resolve a default or inherit a competing ambient
-value later in the pipeline. The same exact string is exposed to hooks as
-`sandbox.provider_state_root`.
-
-The coordinator constructs
-the project `ConfigStore` from the target's validated canonical host project
-root, so synchronizing a target from another directory cannot select that
-directory's project hooks. Missing, malformed, or inconsistent managed labels,
-generation state, or active mount data fail target recovery before Git or any
-external executable runs.
-
-Every managed sandbox, including `live-git` and `live-non-git`, has one
-host-owned per-sandbox synchronization lock in LibreSBX's existing private
-state root. The safe exact sandbox name is the lock key. The lock covers the
-fresh inspection, target recovery, Git, all external integrations, and outcome
-construction. For `isolated-git`, the existing generation lock is acquired
-second and held inside the per-sandbox lock; all call sites use this order.
-This keeps Git's generation validation while preventing two non-Git hook runs
-from racing. Workload/removal admission remains outermost, as it is today.
-
-Provider inspection, not current CLI/config options, is authoritative after
-restart. LibreSBX reads the active Microsandbox mount table and collects the
-canonical `host` source for every effective writable `Bind` mount, including
-the live workspace and credential mounts. Read-only binds and private copies
-are excluded. An absent, duplicate, relative, syntactically invalid, or
-unclassifiable active mount entry fails closed. The canonical project tree is
-always an additional forbidden executable region even when it is a private
-copy. Thus an executable cannot become eligible merely because launch-time
-configuration is unavailable or has since changed.
-
-Explicit `sbx sync` retains the current exact-one-target selector contract.
-Lifecycle selectors may already cover several targets. Those targets are
-deduplicated in provider order; all required per-sandbox sync locks are
-acquired in sorted sandbox-name order to avoid deadlock, and synchronization
-then runs in provider order. The first failed target stops later targets and
-blocks the lifecycle mutation. The aggregate records earlier targets as
-completed, the failing target as failed or possibly partial, and remaining
-targets as skipped; it never reports the selected set as converged.
-
-Only after target recovery and writable-exposure discovery does LibreSBX locate
-the global and target-project config documents. Before reading either document,
-it rejects a document whose lexical path, canonical path, or any lexical or
-canonical component in its resolution chain equals or descends from the
-canonical project tree or a recovered guest-writable host exposure. Resolution
-validates both component chains, opens the canonical file
-`O_RDONLY|O_NOFOLLOW`, and confirms the opened object is the expected regular
-file with `fstat`; content is read through that stable descriptor with the
-existing size and decoding bounds. Its validated canonical document identity
-and line number are retained as provenance. Missing optional documents remain
-absent only after their existing parent chain passes the same exclusion check.
-This applies to both global and project config, preventing configuration
-itself—not only its executable value—from becoming a guest-written hook.
-
-External integrations are named in the existing host-owned `ConfigStore`.
-Definitions use a narrow line form:
+The coordinator owns fixed ordering and outcomes:
 
 ```text
-sync-hook NAME /absolute/host/executable
+resolve and revalidate durable target
+acquire admission and exclusive workload exclusion
+prepare target through the existing driver/lifecycle path
+inspect current writable host exposures
+load fresh target-root hook configuration
+run the existing boundary-specific built-in Git callback(s)
+run configured host hooks sequentially
+restore the target once
+return ordered Git/hook/restoration facts
 ```
 
-The grammar is exactly:
+Built-in Git remains opaque. The coordinator preserves the current callback
+matrix rather than homogenizing boundaries: each explicit, post-workload,
+pre-stop, and pre-remove path calls exactly the outbound/inbound Git callbacks
+it calls today, in today's order, and hooks start only after that boundary's
+applicable Git work succeeds. No Git type accepts a new session, transport,
+wrapper, FIFO, or hook object. Existing isolated-Git outbound/inbound mechanics
+remain where they are.
+
+Hooks run only after successful or not-applicable Git. First hook failure stops
+later hooks. Successful earlier effects are retained. With no configured hook,
+the coordinator creates no wrapper and starts no hook-specific process.
+
+### Driver-generated guest-exec wrapper
+
+For an eligible managed isolated target, the driver interface gains one narrow
+operation:
 
 ```text
-sync-hook NAME ABSOLUTE_PATH
-no-sync-hook NAME
+materialize_guest_exec(prepared_target, private_directory) -> absolute_path
 ```
 
-It uses the existing config line normalization: leading and trailing
-whitespace is ignored, a line whose first non-whitespace character is `#` is a
-comment, and a whitespace run separates fields. There is no quoting, escaping,
-inline-comment, tilde, or environment-variable expansion. `NAME` must match
-`[a-z][a-z0-9-]{0,62}`. `ABSOLUTE_PATH` is the normalized remainder after
-`NAME`; it may contain internal whitespace, but paths with leading or trailing
-whitespace are not representable. It must be a nonempty absolute host path.
-`no-sync-hook` takes exactly one name and is valid only in project config.
-Unknown fields, extra fields on suppression, duplicate names within one
-document (whether definition or suppression), and suppression of a name not
-defined globally are config errors.
+The returned path is an executable ordinary file in a newly created
+LibreSBX-owned mode-0700 private hook directory. The fully resolved private
+directory, wrapper, and every existing parent component must be outside every
+active guest-writable host exposure. Resolution follows symlinks before the
+hook starts; a direct match, exposed parent, or symlink into an exposure is a
+pre-hook rejection. It has one purpose: synchronously execute the hook-supplied
+argv in the already-prepared guest while relaying stdin, stdout, stderr, and
+the demonstrated exit status.
 
-Global definitions establish slots in their document order. A project
-definition with the same name replaces that slot without moving it; a project
-suppression removes that slot; and new project definitions append in project
-document order. Each effective entry retains immutable provenance:
-`(effective_config_path, line_number, name)`, plus the replaced global
-path/line when applicable. Validation and runtime failures report the
-effective provenance; ordering diagnostics may also identify the replaced
-origin. No hook value is merged from two lines.
+For Microsandbox, LibreSBX writes a mode-0700 shell wrapper with validated and
+shell-quoted fixed host arguments:
 
-Definitions remain ordinary trusted host configuration after the validation
-above: global at
-`$XDG_CONFIG_HOME/libresbx/config`, project-specific at
-`$XDG_CONFIG_HOME/libresbx/projects/<encoded-host-path>/config`. Nothing in the
-working tree is consulted. The effective XDG root is derived from the same
-explicit host environment used by the command, and project lookup uses the
-recovered target root described above.
+```sh
+#!/bin/sh
+exec '/absolute/path/to/msb' \
+  exec --stream --quiet \
+  'validated-sandbox-name' -- "$@"
+```
 
-### Executable identity
+Required driver environment such as the effective state root is embedded or
+exported using safely quoted trusted values. The wrapper never uses `eval`,
+joins hook argv into a string, or invokes an implicit shell. The explicit
+`"$@"` preserves argument boundaries. If a hook wants guest shell syntax, it
+must explicitly invoke `/bin/sh -c ...`.
 
-For each effective entry, LibreSBX validates both the configured lexical
-absolute path and its canonical path. Every lexical and canonical component in
-the complete resolution chain must be outside (neither equal to nor descended
-from) the canonical project tree and every recovered writable host exposure.
-The canonical target must be a regular file with at least one execute bit.
-LibreSBX then executes that canonical path through the normal path-based
-process API. There is no open-descriptor execution contract. Under the stated
-threat model the remaining host path and host operating system are trusted, so
-a bespoke stable-descriptor/`fexecve` subsystem is disproportionate once no
-guest-writable component participates in resolution.
+No IPC returns to the parent. The parent holds lifecycle and workload locks
+through every helper invocation, hook exit, and verified guest-command
+termination. Each wrapper process independently invokes the driver's ordinary
+exec surface against that target.
 
-An executable is either an exact ELF file (the first four bytes are
-`0x7f 45 4c 46`) or a script matching this exact byte grammar:
+Driver hook support requires a synchronous helper: it cannot return until the
+guest command's termination is established. Killing or timing out only the
+host wrapper is insufficient. Automatic hook timeout is enabled only when an
+enabled-runtime test proves that cancellation of the provider helper
+terminates the corresponding guest command before control returns. The
+Microsandbox v1 is gated on that proof for `msb exec --stream`; if the proof
+fails, Microsandbox hooks remain unsupported rather than adding a quarantine,
+broker, background cleanup state, or an unsafe timeout. No stronger claim is
+made about arbitrary POSIX signal forwarding.
+
+Wrapper deletion is cleanup, not a security claim. The trusted hook could copy
+the wrapper or its trusted arguments; v1 adds no token or revocation protocol.
+The guest never receives the host wrapper path or host configuration.
+
+### Hook contract
+
+LibreSBX invokes each configured absolute executable directly, without a shell:
 
 ```text
-first line: b"#!"+ INTERPRETER + b"\n"
-INTERPRETER: 1..125 bytes, beginning with b"/", containing no byte in
-             0x00..0x20 or 0x7f
+/absolute/hook sync
 ```
 
-The first line is therefore at most 127 bytes excluding its required LF.
-CRLF, a missing LF, whitespace, control bytes, and any shebang argument make
-the file invalid; LibreSBX does not emulate or broaden kernel shebang parsing.
-The interpreter bytes must decode to the configured host filesystem encoding
-as an absolute path. Its lexical and canonical basename must not be `env`, so
-environment-selected interpreter lookup is forbidden. The
-interpreter's lexical path, canonical path, and complete resolution chain are
-validated by the same regular-file, executable-bit, project-tree, and
-guest-writable-exposure rules before the script is invoked. Relative
-interpreters, environment-selected interpreters, malformed or overlong
-shebangs, shebang arguments, and all formats other than exact ELF or this
-script form fail configuration validation.
-
-LibreSBX invokes each executable directly with fixed argv:
+The hook CWD is the canonical host project. It inherits the trusted host
+environment after LibreSBX removes any caller-supplied reserved
+`LIBRESBX_SYNC_*` keys and sets:
 
 ```text
-/absolute/host/executable sync
+LIBRESBX_SYNC_REASON       explicit|post-run|post-exec|pre-stop|pre-remove
+LIBRESBX_SYNC_HOOK         configured hook name
+LIBRESBX_SYNC_HOST_PROJECT canonical absolute host project
+LIBRESBX_SYNC_GUEST_ROOT   managed absolute guest workspace
+LIBRESBX_SYNC_TMPDIR       private absolute host temporary directory
+LIBRESBX_GUEST_EXEC        driver-generated absolute executable
 ```
 
-`argv[0]` is the canonical resolved executable path and `argv[1]` is exactly
-`sync`; there are no further arguments.
+The hook may run any number of guest commands. Ordinary process stdio is the
+contract:
 
-### External protocol v1
-
-The executable receives one UTF-8 JSON object followed by `\n` on stdin. The
-serialized document must not exceed 65,536 bytes. Protocol v1 has exactly these
-fields; unknown future fields must be ignored by integrations:
-
-```json
-{
-  "protocol_version": 1,
-  "reason": "explicit",
-  "sandbox": {
-    "name": "sbx-example-0123456789ab",
-    "provider": "microsandbox",
-    "provider_executable": "/absolute/path/to/msb",
-    "provider_state_root": "/absolute/path/to/effective-msb-home",
-    "runtime_status": "Running",
-    "workspace_mode": "isolated-git",
-    "guest_workspace": "/workspace/project"
-  },
-  "host": {
-    "project_root": "/absolute/host/project"
-  },
-  "git": {
-    "state": "completed",
-    "failure_category": null,
-    "may_be_partial": false
-  }
-}
+```text
+hook/helper stdin  -> guest command stdin
+hook/helper stdout <- guest command stdout
+hook/helper stderr <- guest command stderr
+helper exit status <- guest command status
 ```
 
-`protocol_version` is integer `1`. All path, name, and provider fields,
-including `provider_state_root`, are
-nonempty strings. `runtime_status` is a nonempty string or JSON `null` if the
-provider supplied no status. `reason` is one of `explicit`, `post-run`, `post-exec`,
-`pre-stop`, or `pre-remove`; `workspace_mode` is one of `isolated-git`,
-`live-git`, or `live-non-git`. `git.state` is `completed`,
-`not-applicable`, or `failed`; `failure_category` is null unless state is
-`failed`, when it is one of `provider`, `host-operation`, `ref-transaction`,
-`runtime-recovery`, or `cleanup`; `may_be_partial` is boolean and may be true
-only for `failed`. Git `not-applicable` is the normative no-op for both live
-workspace modes. This compact object is derived solely from the target's
-lossless typed `GitSyncOutcome`; it is not the stored Git result. Its pure
-projection depends only on direction and cleanup fields that are final before
-hooks run. `completed` means outbound and inbound completed and required
-cleanup completed. `failed` preserves the first failed Git operation's
-category and sets `may_be_partial` if any direction, ref transaction, or
-cleanup fact says host or guest state may have changed. The outcome's
-runtime/restoration field is filled after the shared envelope restores the
-target and does not rewrite those direction facts. Since the pipeline stops on
-Git failure, a v1 integration is invoked only with `completed` or
-`not-applicable`; the failed summary remains available to aggregate
-diagnostics.
+This is full duplex: stdin and stdout remain simultaneously active. Linear
+shell pipes are only one composition style. Interactive tools such as Git may
+drive the helper directly through both streams.
 
-The child CWD is exactly `/`. Its environment is constructed from scratch:
-`PATH=/usr/bin:/bin`, `LANG=C.UTF-8`, `LC_ALL=C.UTF-8`, and synthetic
-`HOME=/`. `XDG_CONFIG_HOME`, `MSB_HOME`, Python variables, Git variables,
-dynamic-loader variables (`LD_*` and equivalents), interpreter startup/config
-variables, secrets, sandbox variables, provider variables, and all other
-ambient values are omitted. The integration uses the explicit canonical
-`provider_state_root` and `provider_executable` protocol fields when it needs
-to address the inspected runtime.
+Copying is intentionally not a LibreSBX protocol primitive. Shell hooks may use
+`cat`, `tar`, database exporters, or their own safe temporary/rename scheme.
+The Python client wraps the same executable and provides checked `run`,
+`popen`, `copy_from`, and `copy_to` conveniences without promising generic
+atomicity or database semantics.
 
-Each integration gets 30 seconds wall-clock time. LibreSBX creates a new
-process group, closes stdin after writing the context, and captures at most
-65,536 bytes from each of stdout and stderr. Reaching either output limit is a
-failure even if the child would exit zero. On timeout or output overflow,
-LibreSBX sends `SIGTERM` to the process group, waits at most 2 seconds, then
-sends `SIGKILL`, waits at most 2 additional seconds for members of that
-process group, and drains only within the existing byte bounds. A member still
-present after the post-`SIGKILL` wait produces
-`integration-process-group-cleanup`; LibreSBX returns the bounded failure
-instead of waiting indefinitely. Diagnostics are bytes rendered with the
-existing bounded ASCII/control escaping and are never parsed as JSON,
-commands, paths, or trusted structured state.
+Hook stdout and stderr are bounded diagnostics. Hooks that internally stream
+large data must consume it within their own pipelines rather than emit it as
+final diagnostic output. For a driver with proven synchronous cancellation,
+the parent may supervise the hook and all non-detached host descendants as one
+owned process group with one wall deadline. Without that proof, the driver is
+not hook-capable and LibreSBX does not start the hook. Detached/background
+execution is unsupported.
 
-On every leader termination path, including exit zero, LibreSBX checks only
-the process group it created, sends `SIGTERM` to remaining group members,
-waits at most 2 seconds, sends `SIGKILL` as needed, and performs the same
-bounded 2-second post-kill wait. Finding additional group members makes the
-step fail as `integration-descendants` even when cleanup succeeds and the
-leader exited zero; surviving group members instead produce
-`integration-process-group-cleanup`. The containment and cleanup guarantee is
-limited to members of that created process group. A trusted hook that detaches,
-changes session or process group, or daemonizes is unsupported behavior;
-LibreSBX does not claim to discover, contain, or terminate detached
-descendants.
+### Configuration and authority
 
-Exit zero means only that integration completed its own contract. Failures use
-one of these stable categories: `config`, `target-recovery`, `lock`,
-`git-provider`, `git-host-operation`, `git-ref-transaction`,
-`git-runtime-recovery`, `git-cleanup`, `integration-spawn`,
-`integration-timeout`, `integration-output-limit`, `integration-exit`,
-`integration-signal`, `integration-descendants`, or
-`integration-process-group-cleanup`. Nonzero normal exit maps to
-`integration-exit`; signal death maps to `integration-signal`. Reports include
-the hook provenance and a bounded numeric exit code or signal number, never raw
-child bytes.
+Global definitions establish ordered slots. A project definition with the same
+name wholly replaces the executable in that slot. New project names append in
+project order. Project-only `no-sync-hook NAME` suppresses one global slot.
+Duplicate names within one document, suppression of an undefined global name,
+extra fields, malformed names, and non-absolute executables are configuration
+errors. Effective definitions retain config path and line provenance.
 
-Git failure stops the pipeline before external hooks because integrations may
-depend on the committed project state being current. External hooks run in
-order and stop on the first failure. Reports name each completed, skipped, or
-failed integration without claiming overall convergence after a partial
-failure. For post-workload synchronization, the workload's existing exit
-precedence remains authoritative. For pre-stop and pre-remove synchronization,
-any configured integration failure blocks the destructive lifecycle action,
-matching current Git durability behavior.
+The host project, host environment, global/project configuration, driver
+state, and generated wrapper are trusted. Project-local hook executables are
+allowed. After workload exclusion and current exposure inspection, LibreSBX
+rejects config, hook executable, private temporary directory, wrapper, or any
+resolved parent chain that intersects an active guest-writable host exposure.
+Direct paths, exposed parents, and symlink resolution into an exposure are
+checked before hook invocation. Guest labels, files, output, or argv never
+select the host hook executable or wrapper location.
 
-The coordinator uses one runtime coordination envelope per target. Under the
-per-sandbox lock it performs target/config preparation, starts a target that
-was observed stopped when applicable Git or hook work needs it, runs Git, runs
-the ordered hooks until the first step failure while that temporarily started
-target remains running, and finally makes exactly one restoration attempt.
-This applies equally to stopped
-`isolated-git`, `live-git`, and `live-non-git` targets. It never restores
-between Git and hooks. A pipeline failure skips later steps but still reaches
-the single restoration path.
+### Lifecycle and failure facts
 
-Runtime preparation is a frozen typed `RuntimePreparationOutcome` with
-nullable `initial_status`, `state` (`not-required`, `ready`, `failed`, or
-`uncertain`), `start_dispatched`, `temporarily_started`, and a nullable typed
-failure category. Inspection, target/config recovery, or lock failure is
-`failed` with its specific category and may leave `initial_status` null.
-`ready` requires the start command to succeed and a
-pinned-environment confirmation inspection to report a running state. A start
-spawn, timeout, signal, or nonzero failure is `failed`; a missing, malformed,
-contradictory, or unavailable confirmation is `uncertain`. Once a start
-command is dispatched for an initially stopped target, restoration is required
-even if preparation cannot confirm whether the start succeeded.
+Existing admission-before-workload ordering remains authoritative. No process
+blocks for admission while retaining a shared workload lease. Explicit sync
+refuses a busy target without hook activity. Post-run/post-exec releases its
+shared lease before admission, drains gap entrants under exclusive workload
+exclusion, and revalidates the target. Pre-remove reuses its existing
+exclusion; pre-stop adopts the same admission-first drain. Successful removal
+supersedes a later post-workload boundary.
 
-Runtime restoration is a frozen typed `RuntimeRestorationOutcome` with
-`state` (`not-required`, `restored`, `failed`, or `uncertain`), `attempted`,
-`final_status`, and a nullable typed failure category. Exactly one stop command
-is dispatched when restoration is required—there is no retry. Spawn failure,
-timeout, signal, or nonzero exit is `failed`. After a zero exit, exactly one
-confirmation inspection is made: `restored` requires it to report the stopped
-state; unavailable or malformed inspection, or any other status, is
-`uncertain`. Both `failed` and `uncertain` are restoration failures for
-convergence and lifecycle policy, warn that the target may remain running, and
-block a pending stop/remove mutation. An initially running target has
-`not-required`; LibreSBX leaves it running.
+The existing lifecycle code prepares/restores the sandbox; external hooks do
+not introduce a replacement `PreparedSyncSession`. Runtime transition
+uncertainty remains a lifecycle outcome and receives at most one conservative
+restoration attempt.
 
-The coordinator's sole return boundary is a frozen `AggregateSyncOutcome`.
-It contains the reason and an ordered tuple of frozen per-target outcomes. Each
-per-target outcome always contains the minimal selected-target identity
-(provider-order position, provider name, and exact sandbox name), an optional
-fully recovered `ManagedSyncTarget`, its typed `RuntimePreparationOutcome`,
-the complete existing lossless typed `GitSyncOutcome`, an ordered tuple of
-frozen external steps, its typed `RuntimeRestorationOutcome`, and a
-`later_steps_skipped` boolean. `GitSyncOutcome` remains nested without
-flattening: it preserves outbound state and result, inbound state, both
-direction failure categories, guest- and host-cleanup facts, and its
-Git-owned direction/restoration facts. For live modes its typed value is
-`not-applicable`; for isolated Git it is the current lossless direction
-outcome. The shared envelope's final `RuntimeRestorationOutcome` supplies the
-existing Git outcome's runtime/restoration fact after hooks, without changing
-its already-frozen direction and cleanup fields. The protocol's compact `git`
-object uses the same pure projection over those direction and cleanup fields
-before invocation; it is never a replacement for the final nested outcome.
+Failure before hook invocation records failed/host-unchanged. Once the hook
+starts, any nonzero or demonstrated signal-derived exit, proven-cancellable
+timeout, diagnostic overflow, wrapper-file or owned host-process cleanup
+uncertainty, or later restoration failure records
+partial/host-may-have-changed because arbitrary host or guest commands may
+already have committed effects. The synchronous guest helper does not return a
+"guest termination uncertain" result. Later hooks are skipped. Workload
+failure keeps precedence over post-workload sync failure;
+pre-stop/pre-remove failure blocks the requested destructive mutation.
 
-Preparation includes lock acquisition, inspection, target recovery,
-writable-exposure recovery, config opening/reading, and runtime preparation.
-When recovery fails before a start is dispatched, `ManagedSyncTarget` is null,
-the typed failure is retained in `RuntimePreparationOutcome`, Git and every
-already identified external step are `skipped`, restoration is
-`not-required`, and `later_steps_skipped` records that any
-not-yet-discoverable remainder was also skipped. When failure occurs after a
-start dispatch, the same skipped facts are retained and the one required
-restoration attempt is recorded. A generic external step has `name`, `state`
-(`completed`, `failed`, or `skipped`), nullable typed `failure_category`, and
-nullable bounded exit/signal metadata; Git is not coerced into this smaller
-type. Only the coordinator constructs these values after bounded process-group
-handling and restoration; integrations receive JSON copies and cannot supply
-or mutate outcome fields. Presentation and lifecycle policy consume the
-completed aggregate and never reconstruct success from printed output or
-exceptions. Overall convergence is true only when runtime preparation
-succeeded or was not required, Git completed or was not applicable, every
-applicable hook completed, and restoration was restored or not required.
+The hook owns semantic idempotency, retries, host locking, validation,
+snapshots, conflict handling, and safe replacement. LibreSBX never rolls back
+hook effects or claims cross-host/guest atomicity.
 
-The configured executable is trusted host code and is not sandboxed by
-LibreSBX. Its implementation owns validation of all guest-derived data,
-snapshots, conflict handling, and any provider operations it performs. It also
-owns concurrency safety and idempotency for shared host state across different
-sandboxes, using its native transaction or lock mechanism. LibreSBX serializes
-one sandbox pipeline but deliberately adds no global or per-integration lock
-across targets. This is the extension boundary that permits a separately
-distributed Genie adapter without making Genie a LibreSBX dependency.
+### Alternatives rejected
 
-Python entry-point plugins were rejected because they couple extensions to
-LibreSBX's interpreter, dependency graph, internal types, and compatibility
-policy. Declarative path synchronization was rejected because it cannot express
-semantic SQLite reconciliation or conflict detection without growing into a
-bespoke synchronization language.
+- **One predeclared staged file:** simple for Genie but prevents multi-round and
+  interactive protocols and leaves the hook unable to access the live guest.
+- **Generic `PreparedSyncSession` exposed to all synchronizers:** keeps drivers
+  hidden but needlessly rewrites working Git transport and exports lifecycle,
+  execution, and file operations as a broad in-process interface.
+- **Private Unix-socket broker:** supports non-reconstructable in-process driver
+  state but adds framing, authentication/lifetime, multiplexing, cancellation,
+  and broker cleanup without a current driver that needs it.
+- **Inherited file descriptor/socketpair:** avoids a filesystem endpoint but
+  complicates repeated shell invocations and still requires a protocol.
+- **Named pipes or Bash `coproc`:** technically full duplex but make descriptor
+  ordering, portability, and cleanup part of the public hook contract.
+- **Declarative workflow plan:** avoids callbacks but creates a new DSL and
+  cannot naturally host arbitrary interactive protocols.
 
 ## Simplicity Case
 
-- **Simplest complete design:** One existing coordinator generalized from Git,
-  one built-in Git step, and an ordered list of configured host executables
-  receiving a small versioned context.
-- **Added machinery:** The external process protocol is paid for by the current
-  requirement to support uncommon semantic synchronizers without adding them
-  to LibreSBX. Named override/suppression is paid for by the existing
-  global-plus-project configuration hierarchy. Runtime/path bounds are paid for
-  by executing trusted host code after handling guest-controlled state.
-- **Deferred until measured:** Plugin discovery, negotiated capabilities,
-  parallel hooks, retries, per-hook lifecycle filters, richer result schemas,
-  package installation, and background synchronization require at least two
-  real integrations whose needs cannot be met by protocol v1.
-- **Complexity removed:** No compatibility alias, workspace hook discovery,
-  shell evaluation, in-process plugin ABI, plugin registry, file-merge DSL,
-  daemon, shared writable tool state, or automatic document-status inference.
+- **Simplest complete design:** Run a trusted host hook with one
+  driver-generated executable that transparently execs guest argv over ordinary
+  stdio; keep Git opaque and unchanged.
+- **Added machinery:** Ordered hook configuration is required for multiple
+  tools; one generated wrapper is required to hide the active driver from shell
+  hooks; existing locks/lifecycle supervision are reused; a thin Python client
+  is required only to provide the requested readable binding over the same
+  executable.
+- **Deferred until measured:** Another driver binding is considered only when a
+  real supported driver cannot generate a reconstructable exec helper.
+  Live-mounted/non-Git eligibility, persistent brokers, retries, parallelism,
+  installation, and workflow machinery require concrete adoption evidence.
+- **Complexity removed:** No Git transport rewrite, prepared-session capability
+  bundle, staging artifact protocol, mapping schema, socket/RPC, token,
+  context-file format, daemon, registry, or rollback framework.
 
 ## Decisions
 
 | # | Decision | Rationale |
 |---|----------|-----------|
-| 1 | Rename `git-sync` to `sync` without a compatibility alias. | LibreSBX is pre-1.0, and one general command avoids parallel sync surfaces. |
-| 2 | Keep Git built in and run it first. | Git is the universal existing behavior, and later integrations may rely on current committed documents. |
-| 3 | Use external host executables rather than Python plugins. | A subprocess contract isolates dependencies and avoids an in-process ABI or package system. |
-| 4 | Load definitions only from the existing XDG-backed global/project `ConfigStore`. | Those host configuration locations already provide the required precedence; validating each document's resolution chain accounts for any explicit guest-writable exposure without consulting the guest workspace. |
-| 5 | Execute a validated canonical host path with the normal path API; accept only exact ELF or the bounded argument-free shebang grammar, applying the same path rule to its direct absolute non-`env` interpreter. | A guest-modifiable executable, interpreter, or path component would turn an authorized workspace write into unintended host code execution; trusted host paths do not require descriptor execution. |
-| 6 | Use fixed argv, JSON stdin, minimal environment, and bounded diagnostic output. | This avoids shell injection and makes the protocol independently testable. |
-| 7 | Run configured integrations at all existing Git sync boundaries and under explicit `sbx sync`. | Configuration is explicit opt-in and eliminates periodic manual reconciliation. |
-| 8 | Run steps and selected targets sequentially, stopping on the first failure. | Ordering remains understandable and avoids running dependent reconciliation against known-stale state. |
-| 9 | Keep tool-specific merge semantics outside LibreSBX. | LibreSBX provides lifecycle and trust boundaries; an adapter owns its own data model and conflicts. |
-| 10 | Use one runtime envelope around preparation, Git, all hooks, and one restoration attempt. | A temporarily started stopped target must remain available to every step while preserving a single truthful restoration fact. |
-| 11 | Preserve the existing lossless `GitSyncOutcome` inside each target outcome and derive protocol JSON from it. | Compact extension context must not discard outbound, inbound, cleanup, or runtime-restoration evidence used by reporting and lifecycle policy. |
-| 12 | Resolve canonical effective `MSB_HOME` once and pin it in all provider calls and hook context. | Inspection, synchronization, restoration, and the hook must address one provider state identity. |
+| 1 | Existing Git sync remains opaque with its boundary-specific callback matrix. | The feature needs lifecycle composition, not a rewrite or homogenization of reliable Git plumbing. |
+| 2 | Guest execution over ordinary process stdio is the sole shell primitive. | It is naturally full duplex and composes with existing host tools. |
+| 3 | Each driver materializes a temporary executable wrapper. | It hides provider mechanics without IPC or a public driver command string. |
+| 4 | The Microsandbox wrapper uses exact validated `exec --stream --quiet SANDBOX -- "$@"` structure. | This preserves argv, uses the proven full-duplex mode, and avoids `eval`, word splitting, or implicit shell execution. |
+| 5 | Hooks inherit trusted host environment with reserved values overwritten. | General-purpose host tools should work without reconstructing their environment; host state is trusted. |
+| 6 | Copy is convention/client sugar, not a LibreSBX protocol. | `cat`, `tar`, and tool-specific exporters already compose over guest exec. |
+| 7 | The hook controls arbitrary rounds; LibreSBX controls lifecycle and total outcome. | Tool semantics stay outside LibreSBX while durability boundaries remain consistent. |
+| 8 | No cryptographic revocation protects the wrapper from the trusted hook. | It adds no protection at the actual guest/host trust boundary. |
+| 9 | Shell and Python are bindings over the same wrapper. | One execution model avoids divergent plugin protocols. |
+| 10 | V1 hook eligibility is limited to managed isolated workspaces. | This reuses an established target identity, lifecycle, and guest root without inventing live-target reconstruction. |
+| 11 | A driver is hook-capable only with a synchronous, cancellation-proven helper. | Locks cannot be released while an unverified guest command may still be running. |
+| 12 | Wrapper and private-directory resolved chains must avoid all active writable exposures. | Trusted wrapper authority must not be placed under guest-writable host state. |
 
 ## Risks & Assumptions
 
 | # | Risk | Severity | Mitigation |
 |---|------|----------|------------|
-| 1 | Guest replaces configuration, an executable, an interpreter, or a resolution component and gains host execution. | High | Recover effective writable sources from active mounts; reject lexical/canonical config and execution chains under those sources or the project; read config from a validated descriptor; permit only direct absolute validated shebang interpreters. |
-| 2 | Shell quoting or inherited environment expands the host authority surface. | High | Execute an absolute path with fixed argv and a minimal allowlisted environment; never invoke a shell. |
-| 3 | An integration mishandles untrusted guest data or races another target while updating shared host state. | High | State the adapter trust contract explicitly, bound transport/diagnostics, and require integration-owned validation, idempotency, conflict, and concurrent-invocation tests. |
-| 4 | Hook or restoration failure obscures Git or workload outcomes. | High | Preserve the nested lossless Git outcome, typed runtime preparation/restoration outcomes, ordered hook outcomes, and existing workload/lifecycle failure precedence. |
-| 5 | Automatic integrations add unexpected latency. | Medium | Hooks exist only after explicit configuration, run sequentially with a timeout, and report their identity; per-hook phase controls are deferred until measured. |
-| 6 | The hook API grows into a general event framework. | Medium | Protocol v1 supports synchronization reasons only and has no arbitrary events, callbacks, or background runner. |
-| 7 | A global hook is unwanted for one project. | Medium | Project configuration can replace or suppress a named global hook. |
-| 8 | A non-Git managed sandbox has no applicable work. | Low | Run configured hooks; if neither Git nor hooks apply, report that there is nothing to synchronize without provider mutation. |
+| 1 | Hook backgrounds or detaches work that outlives supervision. | High | Unsupported; keep lifecycle/workload locks through synchronous helper and hook exit. |
+| 2 | Provider exec cancellation does not prove the guest command stopped. | High | Gate driver support on an enabled-runtime cancellation proof; without it, do not run hooks or add an automatic timeout. |
+| 3 | Hook or guest command changes host/guest state before later failure. | High | Every post-start failure is partial; hook owns idempotency/snapshots and retry safety. |
+| 4 | Active guest-writable exposure replaces hook authority. | High | Before invocation, reject direct, parent, or symlink-resolved intersection for config, executable, private directory, and wrapper chains. |
+| 5 | Generated wrapper corrupts argv or enables shell injection. | High | Validate trusted fixed values, use a tested shell-quote encoder, exact `msb exec --stream --quiet` argv, direct `exec`, and final `"$@"`; never `eval`. |
+| 6 | Final hook stdout/stderr or runtime exhausts resources. | Medium | Bound diagnostics; enable a wall timeout only after cancellation is proven; hook consumes internal data streams itself. |
+| 7 | A future driver cannot implement a standalone helper. | Medium | Mark external hooks unsupported for that driver until a concrete binding is designed. |
+| 8 | Shell copy convention follows guest symlinks or writes partially. | Medium | Treat copy semantics as hook-owned; document safer temp/rename patterns and provide explicit Python conveniences without a false generic-atomicity guarantee. |
+| 9 | A uniform coordinator accidentally changes when inbound/outbound Git runs. | Medium | Characterize and preserve the current boundary-specific Git callback matrix; add hooks after, not inside, applicable Git callbacks. |
 
 ## Success Criteria
 
-- [ ] `sbx sync [SELECTOR]` preserves the current committed Git exchange,
-  selector behavior, bounded reporting, and generation locking for isolated Git
-  sandboxes.
-- [ ] `git-sync` is rejected as an unsupported command and is absent from help,
-  documentation, packaging claims, and tests.
-- [ ] With no configured hook, automatic lifecycle behavior launches no
-  external integration subprocess and differs only by the public command
-  rename; required provider inspection is explicitly permitted.
-- [ ] Global and project hook definitions load from the existing host config
-  paths with deterministic order, same-name project replacement, and project
-  suppression, retaining validated canonical path-and-line provenance.
-- [ ] Before either config is read, its lexical path, canonical path, and every
-  resolution component are proven outside the project and all recovered
-  guest-writable exposures; content is read from the validated stable
-  descriptor, and unsafe config placement fails before parsing.
-- [ ] Syncing from outside the target project loads project hooks for the
-  target's validated host project root, never for the invocation CWD.
-- [ ] Relative executable paths, unsafe lexical/canonical resolution
-  components, project-contained executables, executables under effective
-  writable guest exposures, missing files, non-regular files, and
-  non-executable files fail before invocation with the responsible config path
-  and line.
-- [ ] Effective writable exposure is recovered from active provider mount data
-  after restart or config change; incomplete mount data fails closed.
-- [ ] Native executables must begin with exact ELF magic and run by validated
-  canonical path through the normal path API; scripts match the exact
-  LF-terminated 127-byte-maximum, argument-free shebang grammar and use a
-  direct absolute non-`env` interpreter whose lexical/canonical resolution
-  chain passes the same guest-unwritable validation.
-- [ ] A hostile working tree, guest repository, guest filesystem, or guest Git
-  object cannot define, replace, reorder, or alter a hook executable or its
-  invocation context.
-- [ ] A configured test hook receives the exact protocol-v1 JSON context under
-  explicit, post-run, post-exec, pre-stop, and pre-remove synchronization.
-- [ ] The coordinator resolves canonical effective `MSB_HOME` once; inspection,
-  start, Git transport/copy/exec, stop, and confirmation inspection explicitly
-  receive that exact value, and `ManagedSyncTarget` and hook context expose the
-  same string without inheriting provider environment variables.
-- [ ] Hooks run after successful Git exchange, in configured order, and stop at
-  the first failure; reports distinguish completed, skipped, and failed steps
-  without claiming convergence.
-- [ ] Live Git and live non-Git managed targets use the same per-sandbox lock,
-  receive Git `not-applicable`, and run configured hooks without a Git
-  generation.
-- [ ] One typed runtime envelope spans preparation/start, Git, and all hooks;
-  an initially stopped isolated or live target remains running through the
-  final hook and receives exactly one stop attempt afterward, including when a
-  step or start confirmation fails.
-- [ ] Runtime preparation distinguishes ready, failed, and uncertain start
-  evidence; runtime restoration distinguishes restored, failed stop, and
-  uncertain confirmation, and every non-restored result blocks convergence and
-  pending stop/remove mutation.
-- [ ] Multi-target stop/remove acquires locks in sorted-name order, executes
-  targets in provider order, stops on first failure, and retains completed,
-  failed/partial, and skipped facts in one immutable aggregate.
-- [ ] A preparation failure retains minimal selected-target identity, its typed
-  runtime preparation fact, an absent `ManagedSyncTarget` when recovery did not
-  complete, skipped identified steps, the applicable one-attempt restoration
-  fact, and a true `later_steps_skipped` marker.
-- [ ] Every per-target outcome nests the existing lossless `GitSyncOutcome`,
-  preserving outbound result/state, inbound state, both direction categories,
-  guest/host cleanup, and Git runtime/restoration facts; the protocol's compact
-  Git state/category/partial fields are deterministically derived from it.
-- [ ] Hook timeout, oversized output, hostile diagnostic bytes, signal exit,
-  nonzero exit, extra process-group members, and members surviving the bounded
-  two-second post-`SIGKILL` wait produce bounded typed failures without leaking
-  raw output; detached descendants are explicitly unsupported and outside the
-  containment guarantee.
-- [ ] Post-workload and destructive lifecycle operations preserve the current
-  exit/failure precedence, with any pre-stop/pre-remove hook failure preventing
-  the lifecycle mutation.
-- [ ] A separately implemented fixture adapter can copy, validate, reconcile,
-  and return bounded state without importing LibreSBX or modifying its source.
-- [ ] The fixture adapter is invoked concurrently for two different managed
-  targets sharing host state and proves adapter-owned locking/transactions,
-  idempotent replay, and either deterministic convergence or a truthful
-  conflict; LibreSBX adds no global integration lock.
-- [ ] Focused unit, CLI contract, architecture, documentation, packaging, and
-  real-Microsandbox tests pass with no version bump.
+- [ ] The wish removes the already-merged obsolete staged-file implementation,
+  `PreparedSyncSession`, `GitByteTransport`, and their focused tests, while the
+  pre-staged built-in Git synchronization implementation, transport, ref
+  semantics, and focused tests remain opaque and unchanged.
+- [ ] The Microsandbox driver produces a mode-0700 private directory and
+  executable wrapper whose exact resolved argv is the safely quoted equivalent
+  of `MSB exec --stream --quiet SANDBOX -- "$@"`; fixed environment and
+  arbitrary argv are preserved without `eval`, implicit shell parsing, or
+  provider details in hook configuration.
+- [ ] Enabled real-Microsandbox tests assert the wrapper's exact provider argv,
+  simultaneous full-duplex stdin/stdout, stderr, exact demonstrated exit
+  status, and cancellation behavior. Cancellation passes only when terminating
+  the helper establishes guest-command termination before return; no broader
+  arbitrary-signal forwarding claim is required.
+- [ ] The helper is synchronous, and admission/workload/lifecycle locks remain
+  held through each helper invocation, hook exit, established guest-command
+  termination, and restoration. A driver without the enabled cancellation
+  proof is hook-unsupported and receives no automatic hook timeout.
+- [ ] Before any hook starts, fully resolved config/executable and private
+  directory/wrapper paths, including every existing parent, are checked against
+  every active guest-writable exposure. Focused tests reject direct placement,
+  an exposed parent, and a symlink resolving into an exposure.
+- [ ] A shell fixture proves simultaneous stdin/stdout full duplex through the
+  wrapper and at least three alternating guest/host pipeline stages.
+- [ ] A Genie-shaped shell fixture performs multiple plan/merge/apply rounds
+  through repeated helper invocations and converges idempotently without
+  LibreSBX imports or database semantics.
+- [ ] A Python fixture uses the shipped client over the same helper for checked
+  execution and copy conveniences; shell and Python observe the same proven
+  exit, cancellation, and diagnostic behavior.
+- [ ] Global/project hook definitions, replacement/append/suppression,
+  provenance, fresh target-root loading, and active writable-exposure checks
+  are deterministic and tested.
+- [ ] Characterization tests preserve the current boundary-specific Git
+  callback matrix for explicit, post-run, post-exec, pre-stop, and pre-remove
+  paths; hooks run afterward under admission/workload exclusion, target
+  revalidation, and one preparation/restoration envelope without adding Git
+  callback(s) to a boundary that does not have them today.
+- [ ] `sbx sync [SELECTOR]` is the sole public explicit synchronization
+  command, preserves existing selector behavior, and routes built-in Git plus
+  configured hooks through the coordinator. `sbx git-sync` is removed and
+  rejected; no alias or fallback remains.
+- [ ] Git failure skips every hook; hook failure skips later hooks; every
+  post-start failure is partial/host-may-have-changed; restoration uncertainty
+  prevents convergence and destructive mutation.
+- [ ] V1 hooks run only for LibreSBX-managed isolated workspaces.
+  Live-mounted, non-Git, and unmanaged hook eligibility is explicitly deferred
+  and no lifecycle/root reconstruction is added for those modes.
+- [ ] With no configured hook, no wrapper, hook process, hook-specific provider
+  command, or hook temporary directory is created.
+- [ ] Help, README, man page, and package smoke tests document and exercise
+  `sbx sync [SELECTOR]`, contain no `git-sync` command, and agree with focused,
+  full, and enabled real-Microsandbox hook proofs; project version is unchanged.
+- [ ] No socket, broker, protocol, persistent cleanup state, quarantine, or
+  background recovery subsystem is added.
 
 ## Next Step
 
@@ -552,7 +388,7 @@ verify its content digest before running `wish`.
 ## Design Review Evidence
 
 - **Verdict:** SHIP
-- **Reviewed content SHA-256:** `4fbb25f7a2cfa1ed2ca3cf0f9dd4522823623f24dbbd49f18cc6ad792cae70ed`
-- **Reviewer:** /root/sync_design_final_review
-- **Reviewed at:** 2026-07-28T08:27:38.000Z
+- **Reviewed content SHA-256:** `7fac60d1bb99e7541307f3ac13dbbb5a4ff937294888cfa02a86c56f80478c0c`
+- **Reviewer:** staged_sync_design_review
+- **Reviewed at:** 2026-07-29T02:58:37.000Z
 <!-- genie-design-review:end -->

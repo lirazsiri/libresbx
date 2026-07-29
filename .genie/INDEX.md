@@ -14,10 +14,9 @@ _None._
 
 ## Poured
 
-- [Extensible synchronization integrations](wishes/extensible-sync-integrations/WISH.md)
-  — APPROVED plan for one trusted host-controlled `sync` lifecycle: Git
-  remains built in by default, while optional niche integrations are
-  configured only from LibreSBX user/project configuration.
+- [Host-controlled synchronization hooks](wishes/extensible-sync-integrations/WISH.md)
+  — IN_PROGRESS replacement plan preserving built-in Git and adding trusted
+  host hooks through a temporary driver-generated guest-exec wrapper.
 - [Template includes](wishes/template-includes/WISH.md) — APPROVED
   single-level, project-first local fragments for sharing setup between Claude
   and Codex overlays.
