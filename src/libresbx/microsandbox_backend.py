@@ -2259,26 +2259,45 @@ def reconcile_detachable_sessions(
             reconciled = _reconciled_session_result(result, contexts)
             return ReconciliationResult(reconciled.work_items, more_pending=True)
 
+        if hooks.acknowledge_session is None:
+            raise _failure("session reconciliation has no provider acknowledgement")
+
+        def acknowledge_provider_records() -> ReconciliationResult | None:
+            for session_id in provider_ids:
+                try:
+                    hooks.acknowledge_session(name, session_id)
+                except InfrastructureFailure as error:
+                    _report_pending_session(
+                        hooks,
+                        name,
+                        "ended-session acknowledgement failed after durable "
+                        "lifecycle completion; cleanup remains pending: "
+                        f"{_safe_lifecycle_message(error)}",
+                    )
+                    reconciled = _reconciled_session_result(result, contexts)
+                    return ReconciliationResult(
+                        reconciled.work_items, more_pending=True
+                    )
+            return None
+
+        if (
+            coordinated_effect is None
+            or coordinated_effect.consumes_runtime
+        ):
+            acknowledgement_failure = acknowledge_provider_records()
+            if acknowledgement_failure is not None:
+                return acknowledgement_failure
+
         if coordinated_effect is not None:
             coordinated_effect.run(recovery)
 
-        if hooks.acknowledge_session is None:
-            raise _failure("session reconciliation has no provider acknowledgement")
-        for session_id in provider_ids:
-            try:
-                hooks.acknowledge_session(name, session_id)
-            except InfrastructureFailure as error:
-                _report_pending_session(
-                    hooks,
-                    name,
-                    "ended-session acknowledgement failed after durable lifecycle "
-                    "completion; cleanup remains pending: "
-                    f"{_safe_lifecycle_message(error)}",
-                )
-                reconciled = _reconciled_session_result(result, contexts)
-                return ReconciliationResult(
-                    reconciled.work_items, more_pending=True
-                )
+        if (
+            coordinated_effect is not None
+            and not coordinated_effect.consumes_runtime
+        ):
+            acknowledgement_failure = acknowledge_provider_records()
+            if acknowledgement_failure is not None:
+                return acknowledgement_failure
 
         autostop = tuple(
             session_id
@@ -2288,26 +2307,33 @@ def reconcile_detachable_sessions(
             and not context.autostop_completed
         )
         if autostop:
-            if recovery is not None:
-                recovery.consume_restoration()
-            try:
-                _run_provider_checked(
-                    run,
-                    (executable, "stop", "--quiet", name),
-                    environment,
-                    "autostop sandbox after final detachable session",
-                )
-            except InfrastructureFailure as error:
-                _report_pending_session(
-                    hooks,
-                    name,
-                    "final-session autostop failed after synchronization; "
-                    f"retry 'sbx stop {name}': {_safe_lifecycle_message(error)}",
-                )
-                reconciled = _reconciled_session_result(result, contexts)
-                return ReconciliationResult(
-                    reconciled.work_items, more_pending=True
-                )
+            runtime_consumed = bool(
+                coordinated_effect is not None
+                and coordinated_effect.consumes_runtime
+                and coordinated_effect.executed
+            )
+            if not runtime_consumed:
+                if recovery is not None:
+                    recovery.consume_restoration()
+                try:
+                    _run_provider_checked(
+                        run,
+                        (executable, "stop", "--quiet", name),
+                        environment,
+                        "autostop sandbox after final detachable session",
+                    )
+                except InfrastructureFailure as error:
+                    _report_pending_session(
+                        hooks,
+                        name,
+                        "final-session autostop failed after synchronization; "
+                        f"retry 'sbx stop {name}': "
+                        f"{_safe_lifecycle_message(error)}",
+                    )
+                    reconciled = _reconciled_session_result(result, contexts)
+                    return ReconciliationResult(
+                        reconciled.work_items, more_pending=True
+                    )
             if hooks.mark_session_autostopped is None:
                 raise _failure("session reconciliation has no autostop completion store")
             for session_id in autostop:

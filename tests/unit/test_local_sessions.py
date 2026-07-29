@@ -20,6 +20,7 @@ from threading import Event
 import pytest
 
 import libresbx.local_sessions as local_sessions
+from libresbx.errors import InfrastructureFailure
 from libresbx.git_return import SessionHostContext
 from libresbx.local_sessions import (
     DETACH_SEQUENCE,
@@ -31,7 +32,9 @@ from libresbx.local_sessions import (
     local_socket_path,
 )
 from libresbx.microsandbox_backend import (
+    _CoordinatedEffect,
     MicrosandboxLifecycleHooks,
+    coordinate_managed_workload,
     reconcile_detachable_sessions,
 )
 from libresbx.sessions import (
@@ -1104,6 +1107,160 @@ def test_reconciliation_acknowledges_over_running_transport_before_autostop():
         record.session_id for record in provider.list_sessions("box").records
     }
     assert events == ["reconciled", "stopped", "autostopped", "retired"]
+
+
+@pytest.mark.parametrize("acknowledge_fails", (False, True))
+def test_managed_autostop_acknowledges_live_transport_before_stop_and_retries(
+    acknowledge_fails,
+):
+    events = []
+
+    class RunningTransport(_FakeTransport):
+        running = True
+
+        def capture(self, sandbox, command, *, timeout, output_limit):
+            if command[3] == "libresbx-session-acknowledge":
+                events.append("ack")
+                assert self.running
+            return super().capture(
+                sandbox,
+                command,
+                timeout=timeout,
+                output_limit=output_limit,
+            )
+
+    transport = RunningTransport(
+        acknowledge_status=74 if acknowledge_fails else 0
+    )
+    provider = _provider(transport, "b" * 32)
+    connection = provider.start_terminal(
+        "box", ("sleep", "1"), TERMINAL, SessionMetadata({})
+    )
+    context = SessionHostContext(sync_required=False, autostop=True)
+
+    def load_context(*_args):
+        return context
+
+    def mark_reconciled(*_args):
+        nonlocal context
+        events.append("reconciled")
+        context = SessionHostContext(
+            sync_required=False, autostop=True, reconciled=True
+        )
+
+    def mark_autostopped(*_args):
+        nonlocal context
+        events.append("autostopped")
+        context = SessionHostContext(
+            sync_required=False,
+            autostop=True,
+            reconciled=True,
+            autostop_completed=True,
+        )
+
+    def acknowledge(*args):
+        try:
+            provider.acknowledge_reconciled(*args)
+        except LocalSessionError as error:
+            raise InfrastructureFailure("acknowledgement failed") from error
+
+    hooks = MicrosandboxLifecycleHooks(
+        load_isolated=lambda *_args: None,
+        worktree_is_clean=lambda *_args: True,
+        synchronization_lock=lambda *_args: nullcontext(),
+        same_generation=lambda left, right: left is right,
+        synchronize_locked=lambda *_args: None,
+        synchronize_inbound_locked=lambda *_args: None,
+        report_sync=lambda *_args: None,
+        report_explicit_sync=lambda *_args: None,
+        report_stale_snapshot=lambda *_args: None,
+        removed=lambda *_args: None,
+        acquire_workload=lambda *_args: object(),
+        acquire_removal_admission=lambda *_args: object(),
+        try_acquire_workload_exclusive=lambda *_args: object(),
+        acquire_workload_exclusive=lambda *_args: object(),
+        removal_is_pending=lambda *_args: False,
+        release_lock=lambda *_args: None,
+        session_inventory=provider.reconcile_sessions,
+        load_session_context=load_context,
+        list_session_contexts=lambda *_args: (
+            ((connection.session_id, context),)
+        ),
+        mark_session_reconciled=mark_reconciled,
+        mark_session_autostopped=mark_autostopped,
+        acknowledge_session=acknowledge,
+        retire_session_context=lambda *_args: events.append("retired"),
+        report_session_pending=lambda *_args: events.append("pending"),
+    )
+
+    def run(argv, **_kwargs):
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {"status": "Running", "active_config": {"labels": {}}}
+                ),
+                "",
+            )
+        raise AssertionError(argv)
+
+    def workload(_recovery):
+        provider.terminate_session("box", connection.session_id)
+        return 0
+
+    def stop():
+        events.append("stop")
+        transport.running = False
+
+    _value, result = coordinate_managed_workload(
+        "box",
+        run=run,
+        executable="/usr/bin/msb",
+        environment={},
+        hooks=hooks,
+        workload=workload,
+        coordinated_effect=_CoordinatedEffect(stop, consumes_runtime=True),
+    )
+
+    if acknowledge_fails:
+        assert result.more_pending is True
+        assert events == ["reconciled", "ack", "pending"]
+        assert context.reconciled and not context.autostop_completed
+        assert provider.reconcile_sessions("box").work_items[0].state is (
+            ReconciliationState.PENDING
+        )
+
+        transport.acknowledge_status = 0
+        retry = reconcile_detachable_sessions(
+            "box",
+            run=run,
+            executable="/usr/bin/msb",
+            environment={},
+            hooks=hooks,
+            coordinated_effect=_CoordinatedEffect(
+                stop, consumes_runtime=True
+            ),
+        )
+        assert retry.more_pending is False
+        assert events == [
+            "reconciled",
+            "ack",
+            "pending",
+            "ack",
+            "stop",
+            "autostopped",
+            "retired",
+        ]
+    else:
+        assert result.more_pending is False
+        assert events == [
+            "reconciled",
+            "ack",
+            "stop",
+            "autostopped",
+            "retired",
+        ]
 
 
 def test_257th_live_or_pending_session_is_rejected_before_creation():

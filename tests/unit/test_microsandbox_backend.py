@@ -2684,6 +2684,77 @@ def test_provider_exec_shares_live_session_but_blocks_uncertain_inventory(state)
         assert events == ["inspect", "inspect", "exec"]
 
 
+def test_provider_exec_admits_ordinary_busy_and_defers_sync():
+    events = []
+
+    def run(argv, **_kwargs):
+        events.append(argv[1])
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {"status": "Running", "active_config": {"labels": {}}}
+                ),
+                "",
+            )
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    hooks = _session_hooks(
+        load_isolated=lambda *_args: object(),
+        session_inventory=lambda _name: ReconciliationResult(()),
+        try_acquire_workload_exclusive=lambda _name: None,
+        synchronize_locked=lambda *_args: pytest.fail(
+            "ordinary-busy provider exec must defer synchronization"
+        ),
+    )
+
+    outcome = execute_provider_command(
+        ("exec", "--no-tty", "box", "--", "true"),
+        executable="/usr/bin/msb",
+        inspect_target="box",
+        dependencies=MicrosandboxDependencies(run=run),
+        lifecycle_hooks=hooks,
+    )
+
+    assert outcome.exit_code == 0
+    assert events.count("exec") == 1
+
+
+def test_managed_coordinator_admits_ordinary_busy_and_defers_effect():
+    events = []
+    hooks = _session_hooks(
+        session_inventory=lambda _name: ReconciliationResult(()),
+        try_acquire_workload_exclusive=lambda _name: None,
+    )
+
+    value, result = coordinate_managed_workload(
+        "box",
+        run=lambda argv, **_kwargs: subprocess.CompletedProcess(
+            argv,
+            0,
+            json.dumps(
+                {"status": "Running", "active_config": {"labels": {}}}
+            ),
+            "",
+        ),
+        executable="/usr/bin/msb",
+        environment={},
+        hooks=hooks,
+        workload=lambda _recovery: events.append("managed") or 7,
+        coordinated_effect=microsandbox_backend._CoordinatedEffect(
+            lambda: pytest.fail(
+                "ordinary-busy managed run must defer final effects"
+            ),
+            consumes_runtime=True,
+        ),
+    )
+
+    assert value == 7
+    assert result.ordinary_busy is True
+    assert events == ["managed"]
+
+
 def test_provider_exec_reconciles_before_and_after_workload_in_one_recovery():
     events = []
     current_status = "Stopped"
