@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | IN_PROGRESS |
+| **Status** | SHIPPED |
 | **Slug** | `extensible-sync-integrations` |
 | **Date** | 2026-07-29 |
 | **Author** | Codex + user |
@@ -604,6 +604,19 @@ through commit `0a2ad8d7`; they are superseded by reviewed design `7dadb868`.
   always-true bounded-run hard-kill Boolean were removed.
 - **Lifecycle:** wish status remains **IN_PROGRESS** pending independent final
   review and merge.
+
+### Aggregate final review and integration — 2026-07-29
+
+- **Final implementation:** `71e8742d589d0637ffb8c6407b7d1ebfa4f939c0`
+  (`fix(sync): preserve restored runtime state`).
+- **Independent execution and architecture reviews:** **SHIP**, with no
+  remaining severity-tagged gaps.
+- **Validation:** the full suite passed 1,534 tests with 18 expected skips;
+  the affected lifecycle and CLI suite passed 552 tests; compileall and
+  `git diff --check` passed. The provider interaction remained the exact
+  implementation proven above on canonical Microsandbox 0.6.6 and 0.6.7.
+- **Integration:** local `main` was fast-forwarded through the reviewed
+  implementation after required QA. The wish is **SHIPPED**.
 
 ---
 
