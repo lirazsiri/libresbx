@@ -373,15 +373,40 @@ def test_symlink_chains_cannot_enter_and_then_leave_writable_exposure(
         reject_guest_writable_paths((str(candidate),), (str(exposed),))
 
 
-def test_default_supervisor_bounds_output_and_reaps_background_group(tmp_path):
+@pytest.mark.parametrize("failure", ("overflow", "timeout"))
+def test_default_supervisor_gracefully_terminates_and_reaps_group(
+    tmp_path, failure
+):
+    child_stopped = tmp_path / "child-stopped"
+    child_ready = tmp_path / "child-ready"
+    child_source = (
+        "import pathlib, signal, time\n"
+        f"marker = pathlib.Path({str(child_stopped)!r})\n"
+        f"ready = pathlib.Path({str(child_ready)!r})\n"
+        "def stop(*_args):\n"
+        "    time.sleep(0.1)\n"
+        "    marker.write_text('stopped')\n"
+        "    raise SystemExit(0)\n"
+        "signal.signal(signal.SIGTERM, stop)\n"
+        "ready.write_text('ready')\n"
+        "time.sleep(60)\n"
+    )
     hook = _hook(
         tmp_path,
         "noisy",
         body=(
             f"#!{sys.executable}\n"
-            "import os, subprocess, sys\n"
-            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
-            "sys.stdout.buffer.write(b'x' * 4096)\n"
+            "import pathlib, signal, subprocess, sys, time\n"
+            f"subprocess.Popen([sys.executable, '-c', {child_source!r}])\n"
+            "signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))\n"
+            f"ready = pathlib.Path({str(child_ready)!r})\n"
+            "while not ready.exists(): time.sleep(0.01)\n"
+            + (
+                "sys.stdout.buffer.write(b'x' * 4096); sys.stdout.flush()\n"
+                if failure == "overflow"
+                else ""
+            )
+            + "time.sleep(60)\n"
         ),
     )
     started = time.monotonic()
@@ -398,13 +423,18 @@ def test_default_supervisor_bounds_output_and_reaps_background_group(tmp_path):
             make_tempdir=lambda **kwargs: tempfile.mkdtemp(dir=tmp_path, **kwargs)
         ),
         diagnostic_limit=128,
-        timeout=5,
+        timeout=0.2,
     )
 
     assert time.monotonic() - started < 5
     assert not outcome.succeeded
-    assert outcome.hooks[0].diagnostic_overflow
-    assert len(outcome.hooks[0].stdout) == 128
+    assert child_stopped.read_text() == "stopped"
+    if failure == "overflow":
+        assert outcome.hooks[0].diagnostic_overflow
+        assert len(outcome.hooks[0].stdout) == 128
+    else:
+        assert outcome.hooks == ()
+        assert "timed out" in outcome.failure
 
 
 def test_sync_client_run_popen_and_copy_use_only_environment_helper(tmp_path):

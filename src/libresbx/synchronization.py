@@ -13,6 +13,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 from .errors import InfrastructureFailure
 from .models import (
@@ -438,26 +439,70 @@ def _run_hook_bounded(
             time.sleep(min(_WAIT_INTERVAL, remaining))
         return True
 
+    def group_has_live_descendants() -> bool:
+        """Inspect the owned Linux process group without reaping its leader."""
+
+        try:
+            entries = os.scandir("/proc")
+        except OSError:
+            return True
+        with entries:
+            for entry in entries:
+                if not entry.name.isdecimal():
+                    continue
+                pid = int(entry.name)
+                if pid == process.pid:
+                    continue
+                try:
+                    stat_fields = (
+                        Path(entry.path, "stat")
+                        .read_text()
+                        .rsplit(")", 1)[1]
+                        .split()
+                    )
+                    state = stat_fields[0]
+                    process_group = int(stat_fields[2])
+                except (IndexError, OSError, ValueError):
+                    continue
+                if process_group == process.pid and state != "Z":
+                    return True
+        return False
+
+    def wait_for_group(duration: float) -> bool:
+        deadline = time.monotonic() + duration
+        while not leader_exited() or group_has_live_descendants():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(_WAIT_INTERVAL, remaining))
+        return True
+
     deadline = time.monotonic() + timeout
     timed_out = False
+    term_sent = False
     signal_problem: OSError | None = None
     while not leader_exited():
         if overflow.is_set():
+            term_sent = True
             signal_problem = signal_group(signal.SIGTERM)
-            wait_for_leader(_PROCESS_CLEANUP_SECONDS)
             break
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             timed_out = True
+            term_sent = True
             signal_problem = signal_group(signal.SIGTERM)
-            wait_for_leader(_PROCESS_CLEANUP_SECONDS)
             break
         time.sleep(min(_WAIT_INTERVAL, remaining))
 
-    # Keep the unreaped group leader as the numeric identity anchor while
-    # terminating unsupported background descendants.
-    kill_problem = signal_group(signal.SIGKILL)
-    signal_problem = signal_problem or kill_problem
+    group_finished = leader_exited() and not group_has_live_descendants()
+    if not group_finished and not term_sent:
+        signal_problem = signal_group(signal.SIGTERM)
+    if not group_finished:
+        group_finished = wait_for_group(_PROCESS_CLEANUP_SECONDS)
+    if not group_finished:
+        kill_problem = signal_group(signal.SIGKILL)
+        signal_problem = signal_problem or kill_problem
+        group_finished = wait_for_group(_PROCESS_CLEANUP_SECONDS)
     try:
         returncode = process.wait(timeout=_PROCESS_CLEANUP_SECONDS)
     except subprocess.TimeoutExpired as error:
@@ -474,6 +519,10 @@ def _run_hook_bounded(
     if not readers_finished:
         raise subprocess.SubprocessError(
             "sync hook diagnostic readers could not be cleaned up"
+        )
+    if not group_finished:
+        raise subprocess.SubprocessError(
+            "sync hook process group remained alive after terminate/kill"
         )
     if signal_problem is not None:
         raise subprocess.SubprocessError(

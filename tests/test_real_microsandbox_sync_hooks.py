@@ -1205,6 +1205,25 @@ def test_production_hook_end_to_end(
     )
     record_property("production_sandbox_name", sandbox_name)
 
+    hook_events = project / ".libresbx-hook-events"
+
+    def fixture_wrapper(name: str, fixture: Path) -> Path:
+        wrapper = tmp_path / f"{name}_wrapper.sh"
+        wrapper.write_text(
+            "#!/bin/sh\n"
+            "set -eu\n"
+            f"printf '{name}|%s\\n' \"$LIBRESBX_SYNC_TMPDIR\" "
+            f">>{shlex.quote(str(hook_events))}\n"
+            f"exec {shlex.quote(str(fixture))} \"$@\"\n"
+        )
+        wrapper.chmod(0o700)
+        return wrapper
+
+    shell_hook = fixture_wrapper("shell", SYNC_HOOK_FIXTURES / "shell_hook.sh")
+    python_hook = fixture_wrapper(
+        "python", SYNC_HOOK_FIXTURES / "python_hook.py"
+    )
+    cancellation_state = project / ".libresbx-cancellation-state"
     cancellation_hook = tmp_path / "cancellation_hook.py"
     cancellation_hook.write_text(
         """#!/usr/bin/env python3
@@ -1212,6 +1231,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from libresbx.sync_client import popen
 
@@ -1234,42 +1254,38 @@ match = re.fullmatch(r"TARGET-PID=([1-9][0-9]*)\\n", readiness)
 if match is None:
     raise RuntimeError(f"bad target readiness: {readiness!r}")
 target_pid = match.group(1)
-observer = popen(
-    (
-        "sh",
-        "-c",
-        "printf 'OBSERVER-READY\\\\n'; "
-        "while kill -0 \\\"$1\\\" 2>/dev/null; do sleep 0.05; done; "
-        "printf 'TARGET-STOPPED=%s\\\\n' \\\"$1\\\"",
-        "observer",
-        target_pid,
-    ),
-    stdout=subprocess.PIPE,
-    text=True,
-)
-assert observer.stdout is not None
-if observer.stdout.readline() != "OBSERVER-READY\\n":
-    raise RuntimeError("observer did not become ready")
-target.terminate()
-target.wait(timeout=60)
-stopped, _ = observer.communicate(timeout=60)
-if target.returncode == 0 or stopped != f"TARGET-STOPPED={target_pid}\\n":
-    raise RuntimeError(
-        f"guest cancellation failed: target={target.returncode}, "
-        f"observer={stopped!r}"
-    )
-event = Path(os.environ["LIBRESBX_SYNC_HOST_PROJECT"]) / ".libresbx-cancellation"
-with event.open("a") as stream:
+project = Path(os.environ["LIBRESBX_SYNC_HOST_PROJECT"])
+with (project / ".libresbx-hook-events").open("a") as stream:
     stream.write(
-        "guest-termination-observed|"
+        "cancellation|"
+        + os.environ["LIBRESBX_SYNC_TMPDIR"]
+        + "\\n"
+    )
+with (project / ".libresbx-cancellation-state").open("w") as stream:
+    stream.write(
+        target_pid
+        + "|"
         + os.environ["LIBRESBX_SYNC_TMPDIR"]
         + "|cwd="
         + os.getcwd()
         + "\\n"
     )
+sys.stdout.buffer.write(b"x" * (64 * 1024 + 1))
+sys.stdout.flush()
+while True:
+    time.sleep(1)
 """
     )
     cancellation_hook.chmod(0o700)
+    later_hook = tmp_path / "later_hook.sh"
+    later_hook.write_text(
+        "#!/bin/sh\n"
+        "set -eu\n"
+        f"printf 'later|%s\\n' \"$LIBRESBX_SYNC_TMPDIR\" "
+        f">>{shlex.quote(str(hook_events))}\n"
+        f": >{shlex.quote(str(project / '.libresbx-later-hook'))}\n"
+    )
+    later_hook.chmod(0o700)
     config_store = ConfigStore(
         str(project),
         home=environment["HOME"],
@@ -1291,47 +1307,119 @@ with event.open("a") as stream:
         config_path = Path(config_store.global_path)
         config_path.parent.mkdir(parents=True)
         config_path.write_text(
-            f"sync-hook shell {SYNC_HOOK_FIXTURES / 'shell_hook.sh'}\n"
-            f"sync-hook python {SYNC_HOOK_FIXTURES / 'python_hook.py'}\n"
+            f"sync-hook shell {shell_hook}\n"
+            f"sync-hook python {python_hook}\n"
             f"sync-hook cancellation {cancellation_hook}\n"
+            f"sync-hook later {later_hook}\n"
         )
 
-        for invocation in (1, 2):
-            synchronized = _production_cli(
-                project,
-                environment,
-                "sync",
-                sandbox_name,
-            )
-            _require_success(
-                synchronized,
-                f"production configured sync invocation {invocation}",
-            )
-            assert (project / ".libresbx-shell-sync").read_text() == (
-                "shell:explicit\n"
-            )
-            assert (project / ".libresbx-python-sync").read_text() == (
-                "python:explicit\n"
-            )
+        cancelled = _production_cli(
+            project,
+            environment,
+            "sync",
+            sandbox_name,
+        )
+        assert cancelled.returncode == 1, (
+            f"production cancellation sync unexpectedly returned "
+            f"{cancelled.returncode}: stdout={cancelled.stdout!r}, "
+            f"stderr={cancelled.stderr!r}"
+        )
+        expected_failure = (
+            "Synchronization hooks failed: sync hook 'cancellation' exceeded "
+            "the 65536-byte diagnostic limit. Synchronization hook effects "
+            "may have been retained. Retry after repairing the hook."
+        )
+        assert expected_failure.encode() in cancelled.stderr
+        assert (project / ".libresbx-shell-sync").read_text() == (
+            "shell:explicit\n"
+        )
+        assert (project / ".libresbx-python-sync").read_text() == (
+            "python:explicit\n"
+        )
+        assert not (project / ".libresbx-later-hook").exists()
 
-        cancellation_events = (
-            project / ".libresbx-cancellation"
-        ).read_text().splitlines()
-        assert len(cancellation_events) == 2
-        private_directories: list[Path] = []
-        for event in cancellation_events:
-            marker, private, cwd = event.split("|", 2)
-            assert marker == "guest-termination-observed"
-            assert cwd == f"cwd={project.resolve()}"
-            private_directories.append(Path(private))
-        assert len(set(private_directories)) == 2
-        assert all(not directory.exists() for directory in private_directories)
+        target_pid, first_private, cwd = (
+            cancellation_state.read_text().rstrip("\n").split("|", 2)
+        )
+        assert re.fullmatch(r"[1-9][0-9]*", target_pid)
+        assert cwd == f"cwd={project.resolve()}"
+        first_private_directory = Path(first_private)
+        assert not first_private_directory.exists()
+        assert not (first_private_directory / "guest-exec").exists()
+        assert hook_events.read_text().splitlines() == [
+            f"shell|{first_private}",
+            f"python|{first_private}",
+            f"cancellation|{first_private}",
+        ]
+
+        fresh_observation = _run(
+            _stream_command(
+                msb,
+                sandbox_name,
+                (
+                    "sh",
+                    "-c",
+                    "if kill -0 \"$1\" 2>/dev/null; then exit 91; fi; "
+                    "printf 'TARGET-STOPPED=%s\\n' \"$1\"",
+                    "fresh-observer",
+                    target_pid,
+                ),
+            ),
+            environment=environment,
+            timeout=COMMAND_TIMEOUT,
+        )
+        _require_success(
+            fresh_observation,
+            "fresh production guest cancellation observation",
+        )
+        assert fresh_observation.stdout == (
+            f"TARGET-STOPPED={target_pid}\n".encode("ascii")
+        )
+        assert fresh_observation.stderr == b""
+
+        config_path.write_text(
+            f"sync-hook shell {shell_hook}\n"
+            f"sync-hook python {python_hook}\n"
+        )
+        synchronized = _production_cli(
+            project,
+            environment,
+            "sync",
+            sandbox_name,
+        )
+        _require_success(
+            synchronized,
+            "production configured sync after cancellation",
+        )
+        all_events = hook_events.read_text().splitlines()
+        assert len(all_events) == 5
+        second_private = all_events[3].split("|", 1)[1]
+        assert all_events == [
+            f"shell|{first_private}",
+            f"python|{first_private}",
+            f"cancellation|{first_private}",
+            f"shell|{second_private}",
+            f"python|{second_private}",
+        ]
+        assert second_private != first_private
+        second_private_directory = Path(second_private)
+        assert not second_private_directory.exists()
+        assert not (second_private_directory / "guest-exec").exists()
+        assert (project / ".libresbx-shell-sync").read_text() == (
+            "shell:explicit\n"
+        )
+        assert (project / ".libresbx-python-sync").read_text() == (
+            "python:explicit\n"
+        )
+        assert not (project / ".libresbx-later-hook").exists()
         record_property(
             "termination_cleanup_lock_evidence",
             (
-                "guest termination observed inside each configured hook; "
-                "production private directories absent after return; "
-                "second sbx sync succeeded through the same generation lock"
+                "production overflow cancelled an active configured guest "
+                "helper; a fresh guest command observed its PID stopped "
+                "before a second sbx sync reacquired the generation lock; "
+                "exact hook order, later-hook skipping, partial reporting, "
+                "and private wrapper cleanup were verified"
             ),
         )
     except BaseException as error:
