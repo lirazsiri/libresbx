@@ -864,6 +864,12 @@ def _run_microsandbox(
             lifecycle_hooks.release_lock(command_admission)
             command_admission = None
 
+        if recovery is not None and recovery.restoration_consumed:
+            # Pre-reconciliation autostop consumed the initial restoration.
+            # Prepare separately so a successful workload restart re-arms it
+            # before execution can fail.
+            session.prepare()
+            recovery.rearm_restoration()
         outcome = session.execute()
         plan = getattr(session, "plan", plan)
         if getattr(session, "removal_is_pending", lambda: False)():

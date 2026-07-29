@@ -2024,7 +2024,7 @@ class _CoordinatedEffect:
 
     def run(self, recovery: _SessionRecoveryState | None = None) -> None:
         if self.consumes_runtime and recovery is not None:
-            recovery.restoration_consumed = True
+            recovery.consume_restoration()
         self.value = self.callback()
         self.executed = True
 
@@ -2035,6 +2035,18 @@ class _SessionRecoveryState:
 
     temporarily_started: bool = False
     restoration_consumed: bool = False
+
+    def consume_restoration(self) -> None:
+        """Record the one permitted stop attempt for the current start."""
+
+        if self.temporarily_started:
+            self.restoration_consumed = True
+
+    def rearm_restoration(self) -> None:
+        """Require restoration after a later successful ordinary start."""
+
+        if self.temporarily_started:
+            self.restoration_consumed = False
 
 
 class _LifecyclePreparationFailure(InfrastructureFailure):
@@ -2251,7 +2263,7 @@ def reconcile_detachable_sessions(
         )
         if autostop:
             if recovery is not None:
-                recovery.restoration_consumed = True
+                recovery.consume_restoration()
             try:
                 _run_provider_checked(
                     run,
@@ -3475,6 +3487,8 @@ def _execute_lifecycle_exec(
                 recovery_environment,
                 f"{recovery_verb} sandbox",
             )
+            if _recovery is not None:
+                _recovery.rearm_restoration()
         elif status != "Running":
             raise _failure(f"Microsandbox {name!r} is {status!r}, not runnable")
 

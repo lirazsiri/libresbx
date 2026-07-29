@@ -2742,6 +2742,140 @@ def test_provider_exec_reconciles_before_and_after_workload_in_one_recovery():
     assert current_status == "Stopped"
 
 
+@pytest.mark.parametrize(
+    ("status", "initial_recovery"),
+    (("Stopped", "start"), ("Crashed", "restart")),
+)
+@pytest.mark.parametrize("evidence", ("context-only", "provider-record"))
+@pytest.mark.parametrize(
+    ("stop_failure", "expected_execs", "expected_status"),
+    (
+        (None, 1, "Stopped"),
+        ("pre", 0, "Running"),
+        ("post", 1, "Running"),
+    ),
+)
+def test_provider_exec_rearms_recovery_after_pre_session_autostop(
+    status,
+    initial_recovery,
+    evidence,
+    stop_failure,
+    expected_execs,
+    expected_status,
+):
+    provider_events = []
+    current_status = status
+    stop_calls = 0
+    inventory_calls = 0
+    context_present = True
+    session_id = SessionId("s-autostop")
+    context = SessionHostContext(
+        sync_required=False,
+        autostop=True,
+        reconciled=evidence == "context-only",
+    )
+    pending = ReconciliationResult(
+        (
+            ReconciliationItem(
+                session_id,
+                ReconciliationState.PENDING,
+                exit=SessionExit(CommandOutcome(exit_code=0)),
+            ),
+        )
+    )
+
+    def run(argv, **_kwargs):
+        nonlocal current_status, stop_calls
+        operation = argv[1]
+        provider_events.append(operation)
+        if operation == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {
+                        "status": current_status,
+                        "config": {"labels": {}},
+                        "active_config": (
+                            {"labels": {}}
+                            if current_status == "Running"
+                            else None
+                        ),
+                    }
+                ),
+                "",
+            )
+        if operation in {"start", "restart"}:
+            current_status = "Running"
+        elif operation == "stop":
+            stop_calls += 1
+            failed = stop_failure == (
+                "pre" if stop_calls == 1 else "post"
+            )
+            if failed:
+                return subprocess.CompletedProcess(
+                    argv, 1, "", f"injected {stop_failure} stop failure"
+                )
+            current_status = "Stopped"
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    def inventory(_name):
+        nonlocal inventory_calls
+        inventory_calls += 1
+        if evidence == "provider-record" and inventory_calls == 1:
+            return pending
+        return ReconciliationResult(())
+
+    def retire_context(_name, _session):
+        nonlocal context_present
+        context_present = False
+
+    hooks = _session_hooks(
+        session_inventory=inventory,
+        list_session_contexts=lambda _name: (
+            ((session_id, context),)
+            if evidence == "context-only" and context_present
+            else ()
+        ),
+        load_session_context=lambda _name, _session: (
+            context if context_present else None
+        ),
+        mark_session_reconciled=lambda *_args: None,
+        mark_session_autostopped=lambda *_args: None,
+        acknowledge_session=lambda *_args: None,
+        retire_session_context=retire_context,
+    )
+
+    if stop_failure is None:
+        outcome = execute_provider_command(
+            ("exec", "--no-tty", "box", "--", "true"),
+            executable="/usr/bin/msb",
+            inspect_target="box",
+            dependencies=MicrosandboxDependencies(run=run),
+            lifecycle_hooks=hooks,
+        )
+        assert outcome.exit_code == 0
+    else:
+        with pytest.raises(InfrastructureFailure):
+            execute_provider_command(
+                ("exec", "--no-tty", "box", "--", "true"),
+                executable="/usr/bin/msb",
+                inspect_target="box",
+                dependencies=MicrosandboxDependencies(run=run),
+                lifecycle_hooks=hooks,
+            )
+
+    assert provider_events[1] == initial_recovery
+    assert provider_events.count("exec") == expected_execs
+    assert provider_events.count("stop") == (1 if stop_failure == "pre" else 2)
+    expected_transitions = 1 if stop_failure == "pre" else 2
+    assert (
+        provider_events.count("start") + provider_events.count("restart")
+        == expected_transitions
+    )
+    assert current_status == expected_status
+
+
 @pytest.mark.parametrize("state", ("live", "uncertain"))
 def test_explicit_sync_skips_both_directions_when_inventory_blocks(state):
     session_id = SessionId("s-blocking")

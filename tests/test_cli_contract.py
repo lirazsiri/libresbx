@@ -32,6 +32,7 @@ from libresbx.git_return import (
     MANAGED_LABEL,
     RemoteTrackingPrefix,
     StateLayout,
+    SessionHostContext,
     SyncLimits,
     WORKSPACE_MODE_LABEL,
     acquire_workload_lease,
@@ -40,6 +41,7 @@ from libresbx.git_return import (
 )
 from libresbx.microsandbox_backend import (
     MicrosandboxDependencies,
+    MicrosandboxLifecycleHooks,
     MicrosandboxSyncOutcome,
     SyncDirectionState,
     SyncRuntimeState,
@@ -50,6 +52,7 @@ from libresbx.sessions import (
     ReconciliationResult,
     ReconciliationState,
     SessionApplication,
+    SessionExit,
     SessionId,
     SessionUncertainty,
     SessionUncertaintyReason,
@@ -3777,6 +3780,211 @@ def test_managed_existing_run_reconciles_pre_and_post_in_one_recovery(
     assert events.count("recovery-stop") == 0
     assert events.index("inventory") < events.index("workload-admit")
     assert events.index("execute") < len(events) - 1 - events[::-1].index("inventory")
+
+
+@pytest.mark.parametrize(
+    ("status", "initial_recovery"),
+    (("Stopped", "start"), ("Crashed", "restart")),
+)
+@pytest.mark.parametrize("evidence", ("context-only", "provider-record"))
+@pytest.mark.parametrize("managed_autostop", (False, True))
+@pytest.mark.parametrize(
+    ("stop_failure", "expected_execs", "expected_status"),
+    (
+        (None, 1, "Stopped"),
+        ("pre", 0, "Running"),
+        ("post", 1, "Running"),
+    ),
+)
+def test_managed_existing_run_rearms_recovery_after_pre_session_autostop(
+    tmp_path,
+    monkeypatch,
+    status,
+    initial_recovery,
+    evidence,
+    managed_autostop,
+    stop_failure,
+    expected_execs,
+    expected_status,
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    policy = SimpleNamespace(isolated=False, masks=(), warning=None)
+    plan = SimpleNamespace(sandbox_name="box", identity="a" * 64, secrets=())
+    events = []
+    current_status = status
+    provider_stop_calls = 0
+    inventory_calls = 0
+    context_present = True
+    session_id = SessionId("s-autostop")
+    context = SessionHostContext(
+        sync_required=False,
+        autostop=True,
+        reconciled=evidence == "context-only",
+    )
+    pending = ReconciliationResult(
+        (
+            ReconciliationItem(
+                session_id,
+                ReconciliationState.PENDING,
+                exit=SessionExit(CommandOutcome(exit_code=0)),
+            ),
+        )
+    )
+
+    class Provider:
+        def reconcile_sessions(self, _name):
+            nonlocal inventory_calls
+            inventory_calls += 1
+            events.append("inventory")
+            if evidence == "provider-record" and inventory_calls == 1:
+                return pending
+            return ReconciliationResult(())
+
+    class Session:
+        notices = ()
+
+        def __init__(self, *args, **kwargs):
+            self.prepared = False
+
+        def prepare(self):
+            nonlocal current_status
+            if not self.prepared:
+                assert current_status == "Stopped"
+                events.append("workload-start")
+                current_status = "Running"
+                self.prepared = True
+            return "Reconnected to"
+
+        def execute(self):
+            self.prepare()
+            events.append("execute")
+            return CommandOutcome(exit_code=0)
+
+        def close(self):
+            events.append("close")
+
+        def stop(self):
+            nonlocal current_status
+            events.append("managed-stop")
+            if stop_failure == "post":
+                raise InfrastructureFailure("injected post stop failure")
+            current_status = "Stopped"
+
+    def run(argv, **_kwargs):
+        nonlocal current_status, provider_stop_calls
+        operation = argv[1]
+        if operation == "inspect":
+            events.append("inspect")
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {
+                        "status": current_status,
+                        "config": {"labels": {}},
+                        "active_config": (
+                            {"labels": {}}
+                            if current_status == "Running"
+                            else None
+                        ),
+                    }
+                ),
+                "",
+            )
+        if operation in {"start", "restart"}:
+            events.append(operation)
+            current_status = "Running"
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if operation == "stop":
+            provider_stop_calls += 1
+            phase = "pre" if provider_stop_calls == 1 else "post"
+            events.append(f"{phase}-recovery-stop")
+            if stop_failure == phase:
+                return subprocess.CompletedProcess(
+                    argv, 1, "", f"injected {phase} stop failure"
+                )
+            current_status = "Stopped"
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        raise AssertionError(argv)
+
+    def retire_context(_name, _session):
+        nonlocal context_present
+        context_present = False
+
+    lifecycle_hooks = MicrosandboxLifecycleHooks(
+        load_isolated=lambda _name, _labels: None,
+        worktree_is_clean=lambda _isolated: True,
+        synchronization_lock=lambda _isolated: nullcontext(),
+        same_generation=lambda left, right: left is right,
+        synchronize_locked=lambda _isolated: _unchanged_sync(),
+        synchronize_inbound_locked=lambda *_args: InboundSyncResult(),
+        report_sync=lambda *_args: None,
+        report_explicit_sync=lambda *_args: None,
+        report_stale_snapshot=lambda *_args: None,
+        removed=lambda *_args: None,
+        acquire_workload=lambda _name: "workload",
+        acquire_removal_admission=lambda _name: "admission",
+        try_acquire_workload_exclusive=lambda _name: "exclusive",
+        acquire_workload_exclusive=lambda _name: "exclusive",
+        removal_is_pending=lambda _name: False,
+        release_lock=lambda _lock: None,
+        session_inventory=Provider().reconcile_sessions,
+        load_session_context=lambda _name, _session: (
+            context if context_present else None
+        ),
+        list_session_contexts=lambda _name: (
+            ((session_id, context),)
+            if evidence == "context-only" and context_present
+            else ()
+        ),
+        mark_session_reconciled=lambda *_args: None,
+        mark_session_autostopped=lambda *_args: None,
+        acknowledge_session=lambda *_args: None,
+        retire_session_context=retire_context,
+    )
+
+    monkeypatch.setattr("libresbx.cli.plan_workspace", lambda *a, **k: policy)
+    monkeypatch.setattr("libresbx.cli.MicrosandboxPlan.build", lambda *a, **k: plan)
+    monkeypatch.setattr(
+        "libresbx.cli.select_microsandbox_plan",
+        lambda value, **kwargs: (value, True),
+    )
+    monkeypatch.setattr("libresbx.cli.MicrosandboxSession", Session)
+    monkeypatch.setattr(
+        "libresbx.cli._provider_lifecycle_hooks",
+        lambda *_args, **_kwargs: lifecycle_hooks,
+    )
+    monkeypatch.chdir(tmp_path)
+
+    argv = ["--autostop", "true"] if managed_autostop else ["true"]
+    outcome = main(
+        argv,
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+        session_application=SessionApplication(lambda: (), Provider()),
+    )
+
+    assert outcome == (1 if stop_failure is not None else 0)
+    assert events[1] == initial_recovery
+    assert events.count(initial_recovery) == 1
+    assert events.count("execute") == expected_execs
+    assert events.count("workload-start") == expected_execs
+    assert (
+        events.count("start")
+        + events.count("restart")
+        + events.count("workload-start")
+        == 1 + expected_execs
+    )
+    assert events.count("pre-recovery-stop") == 1
+    assert events.count("managed-stop") == (
+        1 if managed_autostop and stop_failure != "pre" else 0
+    )
+    assert events.count("post-recovery-stop") == (
+        1 if not managed_autostop and stop_failure != "pre" else 0
+    )
+    assert current_status == expected_status
 
 
 @pytest.mark.parametrize("state", ("live", "uncertain"))
