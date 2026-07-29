@@ -78,6 +78,13 @@ from .host_paste import (
     run_input_pty,
 )
 from .models import CommandOutcome, ProjectionMode
+from .sessions import (
+    SandboxRecord,
+    SandboxResolutionError,
+    SandboxResolutionReason,
+    match_sandboxes,
+    resolve_singular_sandbox,
+)
 
 
 _HARDWIRED_DEFAULT_IMAGE = "node:22-bookworm"
@@ -1477,12 +1484,26 @@ def select_microsandbox_plan(
     if not isinstance(listed, list) or any(not isinstance(item, dict) for item in listed):
         raise _failure("Microsandbox list JSON is not an array of objects")
 
+    selector_path = (
+        selector
+        if selector is not None and os.path.isabs(selector)
+        else os.path.join(plan.host_cwd, selector)
+        if selector is not None
+        else None
+    )
+    selector_is_directory = bool(
+        selector_path is not None and os.path.isdir(selector_path)
+    )
     candidates: list[tuple[Mapping[str, object], Mapping[str, object]]] = []
     for record in listed:
         name = record.get("name")
         if not isinstance(name, str):
             continue
-        if selector is not None and selector not in name:
+        if (
+            selector is not None
+            and not selector_is_directory
+            and selector not in name
+        ):
             continue
         inspected = _capture_json_command(
             run,
@@ -1495,12 +1516,46 @@ def select_microsandbox_plan(
         if isinstance(labels, dict) and labels.get(_MANAGED_LABEL) == "true":
             candidates.append((record, labels))
 
-    exact_managed = (
-        [item for item in candidates if item[0].get("name") == selector]
-        if selector is not None
-        else []
-    )
-    selection_scope = exact_managed if exact_managed else candidates
+    if selector is not None:
+        neutral_candidates = tuple(
+            SandboxRecord(
+                str(item[0]["name"]),
+                (
+                    str(item[1][_HOST_CWD_LABEL])
+                    if isinstance(item[1].get(_HOST_CWD_LABEL), str)
+                    and os.path.isabs(str(item[1][_HOST_CWD_LABEL]))
+                    else None
+                ),
+            )
+            for item in candidates
+        )
+        try:
+            resolved = resolve_singular_sandbox(
+                neutral_candidates,
+                selector,
+                current_directory=plan.host_cwd,
+            )
+        except SandboxResolutionError as error:
+            if error.reason is SandboxResolutionReason.MISSING:
+                raise _failure(
+                    f"No managed sandbox matches selector {selector!r}"
+                ) from error
+            names = ", ".join(error.candidates)
+            raise _failure(
+                f"Sandbox selector {selector!r} is ambiguous: {names}"
+            ) from error
+        selection_scope = [
+            item for item in candidates if item[0].get("name") == resolved.name
+        ]
+        if len(selection_scope) != 1:
+            names = ", ".join(
+                str(item[0].get("name")) for item in selection_scope
+            )
+            raise _failure(
+                f"Sandbox selector {selector!r} is ambiguous: {names}"
+            )
+    else:
+        selection_scope = candidates
 
     requested_boundary = plan.codex_credential_boundary
     boundary_candidates = [
@@ -1596,26 +1651,8 @@ def select_microsandbox_plan(
         if workspace:
             selected = max(workspace, key=lambda item: _sandbox_created_at(item[0]))
     else:
-        exact = [item for item in candidates if item[0].get("name") == selector]
-        if len(exact) == 1:
-            selected = exact[0]
-        elif len(candidates) == 1:
-            selected = candidates[0]
-        elif len(candidates) > 1:
-            workspace = [
-                item
-                for item in candidates
-                if item[1].get(_HOST_CWD_LABEL) == plan.host_cwd
-            ]
-            if len(workspace) == 1:
-                selected = workspace[0]
-            else:
-                names = ", ".join(str(item[0]["name"]) for item in candidates)
-                raise _failure(
-                    f"Sandbox selector {selector!r} is ambiguous: {names}"
-                )
-        else:
-            raise _failure(f"No managed sandbox matches selector {selector!r}")
+        assert len(candidates) == 1
+        selected = candidates[0]
 
     if selected is None:
         return plan, False
@@ -1893,6 +1930,7 @@ def execute_provider_command(
     inspect_target: str | None = None,
     selector: str | None = None,
     selector_force: bool = False,
+    sandbox_endpoint_index: int | None = None,
     environment: Mapping[str, str] | None = None,
     dependencies: MicrosandboxDependencies | None = None,
     lifecycle_hooks: MicrosandboxLifecycleHooks | None = None,
@@ -1939,12 +1977,35 @@ def execute_provider_command(
     if list_output is not None:
         raise ValueError("list output mode requires the list command")
     if selector is not None:
-        _records, names = _resolve_selector(
-            run,
-            prefix,
-            runtime_environment,
-            selector,
-        )
+        singular = command in {"exec", "git-sync", "copy"}
+        try:
+            _records, names = _resolve_selector(
+                run,
+                prefix,
+                runtime_environment,
+                selector,
+                singular=singular,
+                current_directory=os.getcwd(),
+            )
+        except SandboxResolutionError as error:
+            if error.reason is SandboxResolutionReason.MISSING:
+                guidance = (
+                    "; run 'sbx ls /', then retry with an exact name"
+                    if command == "git-sync"
+                    else ""
+                )
+                raise _failure(
+                    f"No sandboxes match selector {selector!r}{guidance}"
+                ) from error
+            joined = ", ".join(error.candidates)
+            if command == "git-sync":
+                raise _failure(
+                    f"Selector {selector!r} matches {len(error.candidates)} "
+                    "sandboxes; run 'sbx ls /', then retry with an exact name"
+                ) from error
+            raise _failure(
+                f"Sandbox selector {selector!r} is ambiguous: {joined}"
+            ) from error
         names = list(dict.fromkeys(names))
         if selector is not None and not names:
             guidance = (
@@ -1965,19 +2026,7 @@ def execute_provider_command(
                 f"Selector {selector!r} matches {len(names)} sandboxes; "
                 "use --force to remove all matches"
             )
-        if selector is not None and command == "exec" and len(names) > 1:
-            joined = ", ".join(names)
-            raise _failure(f"Sandbox selector {selector!r} is ambiguous: {joined}")
         if selector is not None:
-            if command == "git-sync" and len(names) > 1:
-                exact = [name for name in names if name == selector]
-                if exact:
-                    names = exact
-                else:
-                    raise _failure(
-                        f"Selector {selector!r} matches {len(names)} sandboxes; "
-                        "run 'sbx ls /', then retry with an exact name"
-                    )
             selected_names = tuple(names)
             if command == "exec":
                 assert inspect_target is not None
@@ -1989,6 +2038,17 @@ def execute_provider_command(
                     replacement=resolved_name,
                 )
                 inspect_target = resolved_name
+            elif command == "copy":
+                if sandbox_endpoint_index is None:
+                    raise ValueError(
+                        "copy sandbox endpoint index is required for selection"
+                    )
+                operation = _replace_copy_target(
+                    operation,
+                    endpoint_index=sandbox_endpoint_index,
+                    expected=selector,
+                    replacement=names[0],
+                )
             else:
                 operation = (*debug_prefix, *operation[len(debug_prefix) :], *names)
     if lifecycle_hooks is not None and command in {"stop", "rm"}:
@@ -2093,6 +2153,28 @@ def _replace_exec_target(
         *operation[:target_index],
         replacement,
         *operation[target_index + 1 :],
+    )
+
+
+def _replace_copy_target(
+    operation: tuple[str, ...],
+    *,
+    endpoint_index: int,
+    expected: str,
+    replacement: str,
+) -> tuple[str, ...]:
+    """Replace only the sandbox portion of one translated copy endpoint."""
+
+    if endpoint_index not in {1, 2} or endpoint_index >= len(operation):
+        raise ValueError("invalid translated Microsandbox copy endpoint")
+    endpoint = operation[endpoint_index]
+    prefix = f"{expected}:"
+    if not endpoint.startswith(prefix):
+        raise ValueError("invalid translated Microsandbox copy operation")
+    return (
+        *operation[:endpoint_index],
+        f"{replacement}:{endpoint[len(prefix):]}",
+        *operation[endpoint_index + 1 :],
     )
 
 
@@ -3286,7 +3368,15 @@ def _inventory_display_status(record: _InventoryRecord) -> str:
     return status
 
 
-def _resolve_selector(run, prefix, environment, selector):
+def _resolve_selector(
+    run,
+    prefix,
+    environment,
+    selector,
+    *,
+    singular: bool = False,
+    current_directory: str | None = None,
+):
     listed = _run_provider_captured(
         run,
         (*prefix, "list", "--format", "json"),
@@ -3301,14 +3391,27 @@ def _resolve_selector(run, prefix, environment, selector):
         raise _failure("Microsandbox list JSON is not an array of objects")
 
     named = [item for item in records if isinstance(item.get("name"), str)]
-    if selector == "/":
+    cwd = os.getcwd() if current_directory is None else current_directory
+    if selector == "/" and not singular:
         return records, [item["name"] for item in named]
-    if not os.path.isdir(selector):
-        return records, [item["name"] for item in named if selector in item["name"]]
-
-    directory = os.path.realpath(selector)
-    matches = []
-    for item in named:
+    selector_path = (
+        selector if os.path.isabs(selector) else os.path.join(cwd, selector)
+    )
+    directory_selector = bool(selector and os.path.isdir(selector_path))
+    provider_candidates = (
+        named
+        if directory_selector
+        else [item for item in named if selector in item["name"]]
+    )
+    neutral: list[SandboxRecord] = []
+    for item in provider_candidates:
+        launch_directory = None
+        needs_launch_directory = directory_selector or (
+            singular and len(provider_candidates) > 1
+        )
+        if not needs_launch_directory:
+            neutral.append(SandboxRecord(item["name"]))
+            continue
         inspected = _run_provider_captured(
             run,
             (*prefix, "inspect", "--format", "json", item["name"]),
@@ -3324,10 +3427,26 @@ def _resolve_selector(run, prefix, environment, selector):
         if (
             isinstance(labels, dict)
             and labels.get(_MANAGED_LABEL) == "true"
-            and labels.get(_HOST_CWD_LABEL) == directory
+            and isinstance(labels.get(_HOST_CWD_LABEL), str)
+            and os.path.isabs(labels[_HOST_CWD_LABEL])
         ):
-            matches.append(item["name"])
-    return records, matches
+            launch_directory = labels[_HOST_CWD_LABEL]
+        neutral.append(SandboxRecord(item["name"], launch_directory))
+
+    if singular:
+        selected = resolve_singular_sandbox(
+            neutral,
+            selector,
+            current_directory=cwd,
+        )
+        return records, [selected.name]
+    matches = match_sandboxes(
+        neutral,
+        selector,
+        current_directory=cwd,
+        exact_preference=False,
+    )
+    return records, [record.name for record in matches]
 
 
 def _safe_sync_provider_run(run):

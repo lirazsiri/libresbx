@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -91,6 +92,12 @@ from .sbx_compat import (
     help_text as compatibility_help_text,
     resolve_workspace,
 )
+from .sessions import (
+    SessionApplication,
+    SessionContractError,
+    SessionRecord,
+    TerminalSpec,
+)
 
 
 USAGE_TEXT = """\
@@ -118,6 +125,7 @@ Run options:
 
 Invocation-only options:
   --name SELECTOR                   Select a sandbox for this managed run
+  --detachable                      Keep an interactive terminal alive after detaching
   --force                           With --name, use its stored workspace mode
   --new                             Always create a distinct fresh sandbox
   --disable-git-isolation           Live-mount the host Git worktree instead of isolating it
@@ -128,11 +136,8 @@ Invocation-only options:
 
 Examples:
   sbx codex                       Run Codex in the current directory
-  sbx -t codex /bin/bash          Open an interactive shell in the Codex sandbox
   sbx path/to/project codex       Run Codex in path/to/project
   sbx path/to/project             Open a shell in path/to/project
-  sbx --no-net run codex          Put run options before an explicit 'run'
-  sbx --cpus 4 --save             Save a run option without starting a sandbox
 Lifecycle: CLI > project config > global config > default keepalive; global file ~/.config/libresbx/config.
 """
 
@@ -161,6 +166,7 @@ class ParsedOptions:
     cpus: str | None = None
     memory: str | None = None
     name: str | None = None
+    detachable: bool = False
     force: bool = False
     new: bool = False
     environment: tuple[tuple[str, str], ...] = ()
@@ -193,6 +199,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
     cpus: str | None = None
     memory: str | None = None
     name: str | None = None
+    detachable = False
     force = False
     new = False
     environment: list[tuple[str, str]] = []
@@ -252,6 +259,8 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             autostop = False
         elif argument == "--new":
             new = True
+        elif argument == "--detachable":
+            detachable = True
         elif argument == "--force":
             force = True
         elif argument.startswith("--name="):
@@ -304,6 +313,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             cpus=cpus,
             memory=memory,
             name=name,
+            detachable=detachable,
             force=force,
             new=new,
             environment=tuple(environment),
@@ -394,6 +404,58 @@ def _emit_components(
     return 128 + received  # pragma: no cover - os.kill terminates the process
 
 
+def _terminal_spec(environment: Mapping[str, str]) -> TerminalSpec:
+    columns, rows = shutil.get_terminal_size(fallback=(80, 24))
+    return TerminalSpec(rows, columns, environment.get("TERM", "xterm"))
+
+
+def _emit_session_records(
+    records: Sequence[SessionRecord],
+    *,
+    output: str,
+) -> None:
+    if output == "json":
+        import json
+
+        document = [
+            {
+                "sandbox": record.sandbox,
+                "session": record.session_id.value,
+                "status": record.liveness.value,
+                "attached": (
+                    True
+                    if record.attachment.value == "attached"
+                    else False
+                    if record.attachment.value == "detached"
+                    else None
+                ),
+                "command": record.command,
+                "created": record.created_at.isoformat(),
+            }
+            for record in records
+        ]
+        print(json.dumps(document))
+        return
+    if output == "quiet":
+        for record in records:
+            print(f"{record.sandbox}:{record.session_id.value}")
+        return
+    print("SANDBOX  SESSION  STATUS     ATTACHED  COMMAND  CREATED")
+    for record in records:
+        attached = (
+            "yes"
+            if record.attachment.value == "attached"
+            else "no"
+            if record.attachment.value == "detached"
+            else "unknown"
+        )
+        print(
+            f"{record.sandbox}  {record.session_id.value}  "
+            f"{record.liveness.value}  {attached}  {record.command}  "
+            f"{record.created_at.isoformat()}"
+        )
+
+
 def _automatic_template_selector(
     *,
     store: ConfigStore,
@@ -435,6 +497,11 @@ def _run_microsandbox(
     runtime_environment: Mapping[str, str],
     dependencies: MicrosandboxDependencies | None,
 ) -> int:
+    if options.detachable:
+        raise InfrastructureFailure(
+            "Detachable terminal execution requires a configured session provider.",
+            stream=OutputStream.STDERR,
+        )
     home = runtime_environment.get("HOME")
     if not home:
         purpose = (
@@ -1250,6 +1317,7 @@ def main(
     *,
     environment: Mapping[str, str] | None = None,
     microsandbox_dependencies: MicrosandboxDependencies | None = None,
+    session_application: SessionApplication | None = None,
 ) -> int:
     """Run the CLI; dependency injection is reserved for test fixtures."""
 
@@ -1278,17 +1346,65 @@ def main(
             print(help_output, end="")
             return 0
         if isinstance(route, ProviderRequest):
+            provider_command = (
+                route.argv[1]
+                if route.argv[:1] == ("--debug",)
+                else route.argv[0]
+            )
+            if provider_command in {"sessions", "attach"}:
+                if session_application is None:
+                    raise InfrastructureFailure(
+                        "Detachable session capability is unavailable.",
+                        stream=OutputStream.STDERR,
+                    )
+                try:
+                    if provider_command == "sessions":
+                        records = session_application.sessions(
+                            route.selector or ".",
+                            current_directory=os.getcwd(),
+                        )
+                        _emit_session_records(
+                            records,
+                            output=(
+                                route.list_output.value
+                                if route.list_output is not None
+                                else "table"
+                            ),
+                        )
+                        return 0
+                    connection = session_application.attach(
+                        route.selector or "",
+                        route.session_selector,
+                        _terminal_spec(runtime_environment),
+                        current_directory=os.getcwd(),
+                    )
+                    connection_outcome = connection.wait()
+                    if connection_outcome.exit is not None:
+                        return _emit_components(
+                            outcome=connection_outcome.exit.outcome
+                        )
+                    if connection_outcome.uncertainty is not None:
+                        raise InfrastructureFailure(
+                            "Terminal connection ended without a confirmed "
+                            "detach or workload exit.",
+                            stream=OutputStream.STDERR,
+                        )
+                    return 0
+                except SessionContractError as error:
+                    raise InfrastructureFailure(
+                        str(error), stream=OutputStream.STDERR
+                    ) from error
+            if route.detachable:
+                raise InfrastructureFailure(
+                    "Detachable terminal execution requires a configured session provider.",
+                    stream=OutputStream.STDERR,
+                )
             home = runtime_environment.get("HOME")
             if not home:
                 raise InfrastructureFailure(
                     "HOME is required to locate Microsandbox.",
                     stream=OutputStream.STDERR,
                 )
-            provider_command = (
-                route.argv[1]
-                if route.argv[:1] == ("--debug",)
-                else route.argv[0]
-            )
             safe_sync_provider = provider_command == "git-sync"
             executable = discover_microsandbox(
                 home=home,
@@ -1321,6 +1437,7 @@ def main(
                 inspect_target=route.inspect_target,
                 selector=route.selector,
                 selector_force=route.selector_force,
+                sandbox_endpoint_index=route.sandbox_endpoint_index,
                 environment=runtime_environment,
                 dependencies=microsandbox_dependencies,
                 lifecycle_hooks=lifecycle_hooks,
@@ -1372,8 +1489,14 @@ def main(
             options.template if options.template is not None else document.template
         )
         if options.save:
-            if options.name is not None or options.new:
-                option = "--name" if options.name is not None else "--new"
+            if options.name is not None or options.new or options.detachable:
+                option = (
+                    "--name"
+                    if options.name is not None
+                    else "--new"
+                    if options.new
+                    else "--detachable"
+                )
                 raise InfrastructureFailure(
                     f"{option} is invocation-only and cannot be combined with --save.",
                     stream=OutputStream.STDERR,

@@ -1318,7 +1318,7 @@ def test_provider_command_inspects_then_executes_with_inherited_io():
     assert outcome.exit_code == 23
 
 
-def test_provider_exec_resolves_unique_name_fragment_before_inspect_and_exec():
+def test_provider_exec_resolves_unique_name_fragment_after_cwd_inventory():
     calls = []
 
     def run(argv, **kwargs):
@@ -1375,7 +1375,7 @@ def test_provider_exec_resolves_unique_name_fragment_before_inspect_and_exec():
     ]
 
 
-def test_provider_exec_rejects_ambiguous_name_fragment_before_inspect():
+def test_provider_exec_rejects_ambiguous_name_fragment_after_read_only_cwd_inventory():
     calls = []
 
     def run(argv, **kwargs):
@@ -1403,7 +1403,23 @@ def test_provider_exec_rejects_ambiguous_name_fragment_before_inspect():
             dependencies=MicrosandboxDependencies(run=run),
         )
 
-    assert calls == [("/usr/bin/msb", "list", "--format", "json")]
+    assert calls == [
+        ("/usr/bin/msb", "list", "--format", "json"),
+        (
+            "/usr/bin/msb",
+            "inspect",
+            "--format",
+            "json",
+            "sbx-one-587a",
+        ),
+        (
+            "/usr/bin/msb",
+            "inspect",
+            "--format",
+            "json",
+            "sbx-two-587b",
+        ),
+    ]
 
 
 def test_inventory_json_filters_names_and_overwrites_typed_owned_fields(capsys):

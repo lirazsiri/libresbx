@@ -217,7 +217,6 @@ def test_explicit_sync_reports_both_fixed_namespaces_without_native_forwarding(
         if argv[1] == "list":
             stdout = json.dumps([{"name": "box"}, {"name": "box-extra"}])
         elif argv[1] == "inspect":
-            assert argv[-1] == "box"
             stdout = json.dumps(document)
         else:
             raise AssertionError(f"unexpected provider command: {argv!r}")
@@ -394,7 +393,7 @@ def test_explicit_sync_rejects_nonisolated_target_classes_with_host_guidance(
         (("box-one", "box-two"), "box", "matches 2 sandboxes"),
     ],
 )
-def test_explicit_sync_rejects_missing_and_ambiguous_selectors_before_inspect(
+def test_explicit_sync_rejects_missing_and_ambiguous_selectors_before_mutation(
     tmp_path, capsys, names, selector, message
 ):
     home = tmp_path / "home"
@@ -404,11 +403,15 @@ def test_explicit_sync_rejects_missing_and_ambiguous_selectors_before_inspect(
 
     def run(argv, **kwargs):
         calls.append(tuple(argv))
-        assert argv[1] == "list"
+        stdout = (
+            json.dumps([{"name": name} for name in names])
+            if argv[1] == "list"
+            else json.dumps({"status": "Running", "active_config": {"labels": {}}})
+        )
         return subprocess.CompletedProcess(
             argv,
             0,
-            json.dumps([{"name": name} for name in names]),
+            stdout,
             "hostile raw selector diagnostic",
         )
 
