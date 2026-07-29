@@ -36,6 +36,7 @@ from .git_return import (
     GuestGitTransport,
     GitWorkspaceError,
     GitSyncFailure,
+    MissingGenerationState,
     SyncLimits,
     InboundSyncResult,
     StateLayout,
@@ -1129,6 +1130,33 @@ def _provider_lifecycle_hooks(
             ),
         )
 
+    def revalidate_isolated(
+        sandbox_name: str, labels: Mapping[str, object]
+    ) -> _IsolatedLifecycle | None:
+        try:
+            state = load_runtime_generation(
+                layout, sandbox_name=sandbox_name, labels=labels
+            )
+        except MissingGenerationState:
+            return None
+        except (OSError, ValueError, GitWorkspaceError) as error:
+            raise InfrastructureFailure(
+                f"Isolated Git state validation failed: {error}",
+                stream=OutputStream.STDERR,
+            ) from error
+        if state is None:
+            return None
+        return _IsolatedLifecycle(
+            state,
+            GuestGitTransport(
+                msb_executable=executable,
+                sandbox_name=state.manifest.sandbox_name,
+                guest_root=state.manifest.guest_root,
+                home=runtime_environment["HOME"],
+                msb_home=runtime_environment.get("MSB_HOME") or None,
+            ),
+        )
+
     @contextmanager
     def synchronization_lock(isolated: object):
         assert isinstance(isolated, _IsolatedLifecycle)
@@ -1244,8 +1272,17 @@ def _provider_lifecycle_hooks(
             last_isolated[sandbox_name] = isolated
         return isolated
 
+    def tracked_revalidate(
+        sandbox_name: str, labels: Mapping[str, object]
+    ) -> _IsolatedLifecycle | None:
+        isolated = revalidate_isolated(sandbox_name, labels)
+        if isolated is not None:
+            last_isolated[sandbox_name] = isolated
+        return isolated
+
     return MicrosandboxLifecycleHooks(
         load_isolated=tracked_load,
+        revalidate_isolated=tracked_revalidate,
         worktree_is_clean=worktree_is_clean,
         synchronization_lock=synchronization_lock,
         same_generation=same_generation,

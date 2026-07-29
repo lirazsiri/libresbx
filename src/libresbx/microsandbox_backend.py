@@ -1809,6 +1809,7 @@ class MicrosandboxLifecycleHooks:
     """Opaque isolated-workspace callbacks at provider lifecycle boundaries."""
 
     load_isolated: Callable[[str, Mapping[str, object]], object | None]
+    revalidate_isolated: Callable[[str, Mapping[str, object]], object | None]
     worktree_is_clean: Callable[[object], bool]
     synchronization_lock: Callable[[object], AbstractContextManager[None]]
     same_generation: Callable[[object, object], bool]
@@ -2838,14 +2839,32 @@ def _revalidate_post_workload_target(
 ) -> object | None:
     """Revalidate a delayed post boundary after workload drain."""
 
-    current_isolated = hooks.load_isolated(inspected.name, inspected.labels)
+    current_isolated = hooks.revalidate_isolated(
+        inspected.name, inspected.labels
+    )
     if current_isolated is not None:
         if not hooks.same_generation(isolated, current_isolated):
             raise _failure(
                 "isolated Git generation changed before post-workload "
                 "synchronization"
             )
-        return current_isolated
+        refreshed = _inspect_lifecycle_target(
+            run, executable, environment, inspected.name
+        )
+        refreshed_isolated = hooks.load_isolated(
+            inspected.name, refreshed.labels
+        )
+        if refreshed_isolated is None:
+            raise _failure(
+                "isolated Git labels disappeared before post-workload "
+                "synchronization"
+            )
+        if not hooks.same_generation(isolated, refreshed_isolated):
+            raise _failure(
+                "isolated Git generation changed before post-workload "
+                "synchronization"
+            )
+        return refreshed_isolated
 
     records, _names = _resolve_selector(
         run,

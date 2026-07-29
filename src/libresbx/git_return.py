@@ -61,6 +61,10 @@ class GitWorkspaceError(ValueError):
     """A path is Git-shaped but cannot safely use isolated Git mode."""
 
 
+class MissingGenerationState(GitWorkspaceError):
+    """A previously validated isolated generation is no longer present."""
+
+
 class _GitResourceLimitError(GitWorkspaceError):
     """An internal, fixed-category host or proxy resource limit."""
 
@@ -781,7 +785,7 @@ def _load_generation_at(
     if legacy != directory and os.path.lexists(legacy):
         raise GitWorkspaceError("legacy isolated generation layout is unsupported")
     if not os.path.lexists(directory):
-        raise GitWorkspaceError("isolated sandbox has no host state")
+        raise MissingGenerationState("isolated sandbox has no host state")
     _validate_state_directory_chain(layout, directory)
     manifest_path = os.path.join(directory, "manifest.json")
     info = os.lstat(manifest_path)

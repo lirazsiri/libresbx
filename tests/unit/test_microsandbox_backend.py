@@ -1643,6 +1643,7 @@ def test_unforced_lifecycle_oauth_guidance_preserves_user_selector():
 
     hooks = MicrosandboxLifecycleHooks(
         load_isolated=lambda *_args: None,
+        revalidate_isolated=lambda *_args: None,
         worktree_is_clean=lambda _isolated: True,
         synchronization_lock=lambda _isolated: nullcontext(),
         same_generation=lambda left, right: left is right,
@@ -2036,6 +2037,7 @@ def test_forced_rm_acquires_reversed_selection_locks_in_sorted_order():
 
     hooks = MicrosandboxLifecycleHooks(
         load_isolated=lambda _name, _labels: None,
+        revalidate_isolated=lambda _name, _labels: None,
         worktree_is_clean=lambda _isolated: True,
         synchronization_lock=lambda _isolated: nullcontext(),
         same_generation=lambda left, right: left is right,
@@ -2101,6 +2103,7 @@ def test_forced_rm_releases_prior_locks_when_mid_acquisition_raises():
 
     hooks = MicrosandboxLifecycleHooks(
         load_isolated=lambda _name, _labels: None,
+        revalidate_isolated=lambda _name, _labels: None,
         worktree_is_clean=lambda _isolated: True,
         synchronization_lock=lambda _isolated: nullcontext(),
         same_generation=lambda left, right: left is right,
@@ -2308,13 +2311,17 @@ def _sync_hooks(
         events.append("inbound")
         return InboundSyncResult()
 
-    return MicrosandboxLifecycleHooks(
-        load_isolated=lambda name, labels: (
+    def load_isolated(name, labels):
+        return (
             isolated
             if name == "box"
             and labels.get("sbx.workspace-mode") == "isolated-git"
             else None
-        ),
+        )
+
+    return MicrosandboxLifecycleHooks(
+        load_isolated=load_isolated,
+        revalidate_isolated=load_isolated,
         worktree_is_clean=lambda _isolated: True,
         synchronization_lock=synchronization_lock,
         same_generation=lambda left, right: left is right,
@@ -3042,6 +3049,7 @@ def test_lifecycle_locks_are_canonical_but_sync_and_provider_order_are_preserved
 
     hooks = MicrosandboxLifecycleHooks(
         load_isolated=lambda name, _labels: isolated[name],
+        revalidate_isolated=lambda name, _labels: isolated[name],
         worktree_is_clean=lambda _isolated: True,
         synchronization_lock=lock,
         same_generation=lambda left, right: left is right,
@@ -3276,6 +3284,9 @@ def test_recreated_generation_is_rejected_before_sync_provider_or_cleanup():
         load_isolated=lambda _name, labels: (
             old if labels["generation"] == "old" else replacement
         ),
+        revalidate_isolated=lambda _name, labels: (
+            old if labels["generation"] == "old" else replacement
+        ),
         worktree_is_clean=lambda _isolated: True,
         synchronization_lock=lock,
         same_generation=lambda left, right: left is right,
@@ -3327,6 +3338,7 @@ def test_rm_cleanup_receives_the_under_lock_validated_generation():
     runner = LifecycleSyncRunner()
     hooks = MicrosandboxLifecycleHooks(
         load_isolated=lambda *_args: next(loads),
+        revalidate_isolated=lambda *_args: next(loads),
         worktree_is_clean=lambda _isolated: True,
         synchronization_lock=lock,
         same_generation=lambda left, right: (
@@ -3565,6 +3577,7 @@ def test_real_generation_lock_covers_provider_lifecycle_and_removed_callback(
 
     hooks = MicrosandboxLifecycleHooks(
         load_isolated=lambda *_args: state,
+        revalidate_isolated=lambda *_args: state,
         worktree_is_clean=lambda _isolated: True,
         synchronization_lock=generation_sync_lock,
         same_generation=lambda left, right: left is right,
@@ -3655,6 +3668,7 @@ def test_production_generation_lock_blocks_provider_stop_during_explicit_sync(
 
     hooks = MicrosandboxLifecycleHooks(
         load_isolated=lambda *_args: state,
+        revalidate_isolated=lambda *_args: state,
         worktree_is_clean=lambda _isolated: True,
         synchronization_lock=generation_sync_lock,
         same_generation=lambda left, right: (
@@ -4641,6 +4655,149 @@ def test_session_holds_actual_workload_lease_until_explicit_close(tmp_path):
     assert events.count("release:True") == 1
 
 
+def _production_lifecycle_state(tmp_path):
+    from libresbx.cli import _provider_lifecycle_hooks
+
+    root = tmp_path / "project"
+    root.mkdir()
+    subprocess.run(("git", "-C", str(root), "init", "-q"), check=True)
+    subprocess.run(
+        ("git", "-C", str(root), "config", "user.name", "Test User"),
+        check=True,
+    )
+    subprocess.run(
+        ("git", "-C", str(root), "config", "user.email", "test@example.invalid"),
+        check=True,
+    )
+    (root / "tracked").write_text("seed\n")
+    subprocess.run(("git", "-C", str(root), "add", "tracked"), check=True)
+    subprocess.run(
+        ("git", "-C", str(root), "commit", "-qm", "seed"), check=True
+    )
+    layout = StateLayout(str(tmp_path / "state"))
+    state = create_generation(
+        layout,
+        sandbox_name="box",
+        identity="9" * 64,
+        policy=plan_workspace(str(root)),
+        created_at="2026-07-29T00:00:00Z",
+    )
+    labels = {
+        "sbx.managed": "true",
+        "sbx.workspace-mode": "isolated-git",
+        "sbx.identity": state.manifest.identity,
+        "sbx.cwd": state.manifest.guest_root,
+        "sbx.host-cwd": state.manifest.source_root,
+        **dict(state.labels),
+    }
+    hooks = _provider_lifecycle_hooks(
+        layout, "/usr/bin/msb", {"HOME": str(tmp_path)}
+    )
+    return root, layout, state, labels, hooks
+
+
+def _run_real_post_boundary_removal_race(tmp_path, boundary):
+    _root, _layout, state, labels, base_hooks = _production_lifecycle_state(
+        tmp_path
+    )
+    isolated = base_hooks.load_isolated("box", labels)
+    assert isolated is not None
+    probe_finished = threading.Event()
+    admission_acquired = threading.Event()
+    provider_removed = threading.Event()
+    events = []
+    errors = []
+
+    class RemovalRaceRunner(LifecycleSyncRunner):
+        def __init__(self):
+            super().__init__(events=events)
+            self.labels = labels
+
+        def __call__(self, argv, **kwargs):
+            argv = tuple(argv)
+            if argv[1] == "list" and provider_removed.is_set():
+                events.append("verify-provider-absent")
+                return subprocess.CompletedProcess(argv, 0, "[]", "")
+            if argv[1] == "inspect" and provider_removed.is_set():
+                raise AssertionError("removed provider target was inspected")
+            return super().__call__(argv, **kwargs)
+
+    runner = RemovalRaceRunner()
+    production_pending = base_hooks.removal_is_pending
+
+    def pending_after_removal_starts(name):
+        assert production_pending(name) is False
+        events.append("probe-finished")
+        probe_finished.set()
+        assert admission_acquired.wait(timeout=5)
+        return False
+
+    hooks = replace(
+        base_hooks,
+        removal_is_pending=pending_after_removal_starts,
+        synchronize_locked=lambda _value: pytest.fail(
+            "removed generation was synchronized"
+        ),
+        run_sync_hooks_locked=lambda *_args: pytest.fail(
+            "removed generation ran synchronization hooks"
+        ),
+    )
+
+    def remove_after_probe():
+        try:
+            assert probe_finished.wait(timeout=5)
+            admission = hooks.acquire_removal_admission("box")
+            admission_acquired.set()
+            events.append("removal-admission")
+            exclusive = hooks.acquire_workload_exclusive("box")
+            events.append("removal-exclusive")
+            try:
+                provider_removed.set()
+                events.append("provider-removed")
+                hooks.removed(isolated, _empty_sync_result())
+                events.append("generation-removed")
+            finally:
+                hooks.release_lock(exclusive)
+                hooks.release_lock(admission)
+        except BaseException as error:
+            errors.append(error)
+            admission_acquired.set()
+
+    remover = threading.Thread(target=remove_after_probe)
+    remover.start()
+    if boundary == "post-run":
+        session = MicrosandboxSession(
+            replace(_plan(tmp_path), sandbox_name="box"),
+            executable="/usr/bin/msb",
+            host_environment={"HOME": str(tmp_path)},
+            dependencies=MicrosandboxDependencies(run=runner),
+            lifecycle_hooks=hooks,
+        )
+        session._workload_lease = hooks.acquire_workload("box")
+        result = session.synchronize_after_workload()
+        assert result is None
+    else:
+        outcome = execute_provider_command(
+            ("exec", "box", "--", "true"),
+            executable="/usr/bin/msb",
+            inspect_target="box",
+            environment={"HOME": str(tmp_path)},
+            dependencies=MicrosandboxDependencies(run=runner),
+            lifecycle_hooks=hooks,
+        )
+        assert outcome.exit_code == 0
+    remover.join(timeout=5)
+
+    assert not remover.is_alive()
+    assert errors == []
+    assert not os.path.lexists(state.directory)
+    assert events.index("probe-finished") < events.index("removal-admission")
+    assert events.index("removal-admission") < events.index("removal-exclusive")
+    assert events.index("generation-removed") < events.index(
+        "verify-provider-absent"
+    )
+
+
 def test_post_run_releases_shared_lease_before_admission_and_runs_hooks_drained(
     tmp_path,
 ):
@@ -4702,80 +4859,8 @@ def test_post_run_releases_shared_lease_before_admission_and_runs_hooks_drained(
     )
 
 
-def test_post_run_removal_winning_after_probe_supersedes_sync(tmp_path):
-    events = []
-    shared = object()
-    admission = object()
-    exclusive = object()
-    removed = False
-    isolated = object()
-
-    class RemovalRaceRunner(LifecycleSyncRunner):
-        def __call__(self, argv, **kwargs):
-            argv = tuple(argv)
-            if argv[1] == "list" and removed:
-                events.append("verify-removed")
-                return subprocess.CompletedProcess(argv, 0, "[]", "")
-            if argv[1] == "inspect" and removed:
-                raise AssertionError("stale removed target was inspected")
-            return super().__call__(argv, **kwargs)
-
-    def load_isolated(_name, _labels):
-        events.append("load-after-remove" if removed else "load-before-remove")
-        return None if removed else isolated
-
-    def release_lock(token):
-        nonlocal removed
-        if token is shared:
-            events.append("release-shared")
-            removed = True
-            events.append("removal-wins")
-        elif token is exclusive:
-            events.append("release-exclusive")
-        else:
-            assert token is admission
-            events.append("release-admission")
-
-    hooks = replace(
-        _sync_hooks(
-            events,
-            [],
-            synchronize=lambda _value: pytest.fail("removed target was synced"),
-            run_hooks=lambda *_args: pytest.fail("removed target ran hooks"),
-        ),
-        load_isolated=load_isolated,
-        synchronization_lock=lambda _value: nullcontext(),
-        acquire_removal_admission=lambda name: (
-            events.append(("acquire-admission", name)) or admission
-        ),
-        acquire_workload_exclusive=lambda name: (
-            events.append(("acquire-exclusive", name)) or exclusive
-        ),
-        removal_is_pending=lambda name: (
-            events.append(("probe-removal", name)) or False
-        ),
-        release_lock=release_lock,
-    )
-    session = MicrosandboxSession(
-        replace(_plan(tmp_path), sandbox_name="box"),
-        executable="/usr/bin/msb",
-        host_environment={},
-        dependencies=MicrosandboxDependencies(run=RemovalRaceRunner(events=events)),
-        lifecycle_hooks=hooks,
-    )
-    session._workload_lease = shared
-
-    assert session.synchronize_after_workload() is None
-    assert events.index(("probe-removal", "box")) < events.index(
-        "release-shared"
-    )
-    assert events.index("removal-wins") < events.index(
-        ("acquire-admission", "box")
-    )
-    assert events.index(("acquire-exclusive", "box")) < events.index(
-        "load-after-remove"
-    )
-    assert events.index("load-after-remove") < events.index("verify-removed")
+def test_post_run_real_removal_winning_after_probe_supersedes_sync(tmp_path):
+    _run_real_post_boundary_removal_race(tmp_path, "post-run")
 
 
 def test_post_exec_hook_failure_keeps_workload_failure_precedence_and_lock_order(
@@ -4846,84 +4931,104 @@ def test_post_exec_hook_failure_keeps_workload_failure_precedence_and_lock_order
     assert "Synchronization hook failed" in capsys.readouterr().err
 
 
-def test_post_exec_removal_winning_after_probe_supersedes_sync():
-    events = []
-    shared = object()
-    admission = object()
-    exclusive = object()
-    isolated = object()
-    removed = False
+def test_post_exec_real_removal_winning_after_probe_supersedes_sync(tmp_path):
+    _run_real_post_boundary_removal_race(tmp_path, "post-exec")
 
-    class RemovalRaceRunner(LifecycleSyncRunner):
-        def __call__(self, argv, **kwargs):
-            argv = tuple(argv)
-            if argv[1] == "list" and removed:
-                events.append("verify-removed")
-                return subprocess.CompletedProcess(argv, 0, "[]", "")
-            if argv[1] == "inspect" and removed:
-                raise AssertionError("stale removed target was inspected")
-            return super().__call__(argv, **kwargs)
 
-    def load_isolated(_name, _labels):
-        events.append("load-after-remove" if removed else "load-before-remove")
-        return None if removed else isolated
+def test_post_boundary_rejects_present_target_with_removed_generation(tmp_path):
+    _root, _layout, _state, labels, hooks = _production_lifecycle_state(
+        tmp_path
+    )
+    isolated = hooks.load_isolated("box", labels)
+    assert isolated is not None
+    hooks.removed(isolated, _empty_sync_result())
+    runner = LifecycleSyncRunner()
+    runner.labels = labels
 
-    def release_lock(token):
-        nonlocal removed
-        if token is shared:
-            events.append("release-shared")
-            removed = True
-            events.append("removal-wins")
-        elif token is exclusive:
-            events.append("release-exclusive")
-        else:
-            assert token is admission
-            events.append("release-admission")
+    with microsandbox_backend._drained_workload_exclusion(hooks, "box"):
+        with pytest.raises(
+            InfrastructureFailure,
+            match="state disappeared before post-workload synchronization",
+        ):
+            microsandbox_backend._revalidate_post_workload_target(
+                microsandbox_backend._InspectedSandbox(
+                    "box", "Running", labels
+                ),
+                isolated,
+                run=runner,
+                executable="/usr/bin/msb",
+                environment={"HOME": str(tmp_path)},
+                hooks=hooks,
+            )
 
-    hooks = replace(
-        _sync_hooks(
-            events,
-            [],
-            synchronize=lambda _value: pytest.fail("removed target was synced"),
-            run_hooks=lambda *_args: pytest.fail("removed target ran hooks"),
-        ),
-        load_isolated=load_isolated,
-        synchronization_lock=lambda _value: nullcontext(),
-        acquire_workload=lambda _name: shared,
-        acquire_removal_admission=lambda name: (
-            events.append(("acquire-admission", name)) or admission
-        ),
-        acquire_workload_exclusive=lambda name: (
-            events.append(("acquire-exclusive", name)) or exclusive
-        ),
-        removal_is_pending=lambda name: (
-            events.append(("probe-removal", name)) or False
-        ),
-        release_lock=release_lock,
+
+def test_post_boundary_propagates_recreated_generation_mismatch(tmp_path):
+    root, layout, state, labels, hooks = _production_lifecycle_state(tmp_path)
+    isolated = hooks.load_isolated("box", labels)
+    assert isolated is not None
+    hooks.removed(isolated, _empty_sync_result())
+    replacement = create_generation(
+        layout,
+        sandbox_name="box",
+        identity=state.manifest.identity,
+        policy=plan_workspace(str(root)),
+        created_at="2026-07-29T00:01:00Z",
     )
 
-    outcome = execute_provider_command(
-        ("exec", "box", "--", "true"),
-        executable="/usr/bin/msb",
-        inspect_target="box",
-        environment={},
-        dependencies=MicrosandboxDependencies(
-            run=RemovalRaceRunner(events=events)
-        ),
-        lifecycle_hooks=hooks,
-    )
+    with microsandbox_backend._drained_workload_exclusion(hooks, "box"):
+        with pytest.raises(
+            InfrastructureFailure,
+            match="generation manifest does not match its path",
+        ):
+            microsandbox_backend._revalidate_post_workload_target(
+                microsandbox_backend._InspectedSandbox(
+                    "box", "Running", labels
+                ),
+                isolated,
+                run=LifecycleSyncRunner(),
+                executable="/usr/bin/msb",
+                environment={"HOME": str(tmp_path)},
+                hooks=hooks,
+            )
 
-    assert outcome.exit_code == 0
-    assert events.index(("probe-removal", "box")) < events.index(
-        "release-shared"
+    assert replacement.manifest.generation != state.manifest.generation
+
+
+@pytest.mark.parametrize("operation", ["inspect", "list"])
+def test_post_boundary_propagates_provider_revalidation_failure(
+    tmp_path, operation
+):
+    _root, _layout, _state, labels, hooks = _production_lifecycle_state(
+        tmp_path
     )
-    assert events.index("removal-wins") < events.index(
-        ("acquire-admission", "box")
-    )
-    assert events.index(("acquire-exclusive", "box")) < events.index(
-        "load-after-remove"
-    )
-    assert events.index("load-after-remove") < events.index("verify-removed")
+    isolated = hooks.load_isolated("box", labels)
+    assert isolated is not None
+    if operation == "list":
+        hooks.removed(isolated, _empty_sync_result())
+
+    def run(argv, **_kwargs):
+        argv = tuple(argv)
+        if argv[1] == operation:
+            return subprocess.CompletedProcess(
+                argv, 7, "", f"{operation} failed"
+            )
+        raise AssertionError(argv)
+
+    with microsandbox_backend._drained_workload_exclusion(hooks, "box"):
+        with pytest.raises(
+            InfrastructureFailure,
+            match=f"Could not {operation} sandbox",
+        ):
+            microsandbox_backend._revalidate_post_workload_target(
+                microsandbox_backend._InspectedSandbox(
+                    "box", "Running", labels
+                ),
+                isolated,
+                run=run,
+                executable="/usr/bin/msb",
+                environment={"HOME": str(tmp_path)},
+                hooks=hooks,
+            )
 
 
 @pytest.mark.parametrize("workload_status", [0, 19, -15])
@@ -4950,6 +5055,7 @@ def test_compat_exec_pending_removal_diagnostic_preserves_sync_precedence(
 
     hooks = MicrosandboxLifecycleHooks(
         load_isolated=lambda _name, _labels: object(),
+        revalidate_isolated=lambda _name, _labels: object(),
         worktree_is_clean=lambda _isolated: True,
         synchronization_lock=lambda _isolated: nullcontext(),
         same_generation=lambda _left, _right: True,
