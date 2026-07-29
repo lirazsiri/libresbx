@@ -73,7 +73,7 @@ _UNSUPPORTED_COMMANDS = {
 _LIFECYCLE_COMMANDS = {
     "ls",
     "exec",
-    "git-sync",
+    "sync",
     "stop",
     "rm",
     "cp",
@@ -124,7 +124,7 @@ Commands:
   run       Run a template or command
   ls        List sandboxes
   exec      Run a command in a sandbox
-  git-sync  Exchange committed branches with one isolated Git sandbox
+  sync      Synchronize one managed isolated workspace
   stop      Stop one or more sandboxes
   rm        Remove selected sandboxes
   cp        Copy between the host and a sandbox
@@ -229,16 +229,17 @@ When stdin and stdout are terminals, claude and codex commands plus bare bash,
 fish, sh, and zsh commands automatically receive a terminal. Explicit -i, -t,
 or --no-tty options take precedence.
 """,
-    "git-sync": """Usage: sbx git-sync [SELECTOR]
+    "sync": """Usage: sbx sync [SELECTOR]
 
-Exchange committed branches for one managed isolated Git sandbox selected by
-exact name, unique name fragment, or existing launch directory. Guest branches
-publish first to the sandbox-owned host remote-tracking namespace; host
-branches then replace guest host/*. Neither phase checks out or merges
-branches. Run git branch -r and use the exact concrete prefix printed by
-synchronization; for example, use git log sbx/main or git merge sbx/main.
-Substitute a printed collision-free prefix such as sbx-<hex> when allocated.
-Merge host/<branch> in the guest when wanted.
+Synchronize one managed isolated workspace selected by exact name, unique name
+fragment, or existing launch directory. Built-in Git synchronization exchanges
+committed branches: guest branches publish first to the sandbox-owned host
+remote-tracking namespace, then host branches replace guest host/*. Configured
+synchronization hooks run afterward in configuration order. Neither phase
+checks out or merges branches. Run git branch -r and use the exact concrete
+prefix printed by synchronization; for example, use git log sbx/main or git
+merge sbx/main. Substitute a printed collision-free prefix such as sbx-<hex>
+when allocated. Merge host/<branch> in the guest when wanted.
 
 When SELECTOR is omitted, select the current launch directory. Exactly one
 sandbox must match.
@@ -318,11 +319,19 @@ def classify(
 
     command = _COMMAND_ALIASES.get(arguments[0], arguments[0])
     operands = arguments[1:]
+    if command == "git-sync":
+        raise CompatibilityError(
+            "'git-sync' was renamed to 'sync'; use 'sbx sync [SELECTOR]'"
+        )
 
     if command == "help":
         help_target = (
             _COMMAND_ALIASES.get(operands[0], operands[0]) if operands else None
         )
+        if help_target == "git-sync":
+            raise CompatibilityError(
+                "'git-sync' was renamed to 'sync'; use 'sbx help sync'"
+            )
         if debug and help_target == "diagnose":
             raise CompatibilityError(
                 "diagnose help is local-only; use 'sbx diagnose --help' without --debug"
@@ -356,7 +365,7 @@ def classify(
     parser = {
         "ls": _parse_ls,
         "exec": _parse_exec,
-        "git-sync": _parse_git_sync,
+        "sync": _parse_sync,
         "stop": _parse_stop,
         "rm": _parse_rm,
         "cp": _parse_cp,
@@ -661,21 +670,21 @@ def _parse_stop(operands: tuple[str, ...]) -> ProviderRequest:
     return ProviderRequest(("stop",), selector=selector)
 
 
-def _parse_git_sync(operands: tuple[str, ...]) -> ProviderRequest:
+def _parse_sync(operands: tuple[str, ...]) -> ProviderRequest:
     flag = next((token for token in operands if token.startswith("-")), None)
     if flag is not None:
-        raise _unsupported_option("git-sync", flag, "sbx git-sync [SELECTOR]")
+        raise _unsupported_option("sync", flag, "sbx sync [SELECTOR]")
     if len(operands) > 1:
-        raise CompatibilityError("git-sync accepts at most one SELECTOR")
+        raise CompatibilityError("sync accepts at most one SELECTOR")
     selector = operands[0] if operands else "."
     if not selector:
-        raise CompatibilityError("git-sync SELECTOR must not be empty")
+        raise CompatibilityError("sync SELECTOR must not be empty")
     if selector == "/":
         raise CompatibilityError(
-            "git-sync does not accept '/' because it requires exactly one sandbox; "
+            "sync does not accept '/' because it requires exactly one sandbox; "
             "run 'sbx ls /', then retry with an exact name"
         )
-    return ProviderRequest(("git-sync",), selector=selector)
+    return ProviderRequest(("sync",), selector=selector)
 
 
 def _parse_rm(operands: tuple[str, ...]) -> ProviderRequest:

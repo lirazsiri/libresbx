@@ -77,7 +77,7 @@ from .host_paste import (
     host_paste,
     run_input_pty,
 )
-from .models import CommandOutcome, ProjectionMode
+from .models import CommandOutcome, ProjectionMode, SyncHooksOutcome
 
 
 _HARDWIRED_DEFAULT_IMAGE = "node:22-bookworm"
@@ -1826,6 +1826,10 @@ class MicrosandboxLifecycleHooks:
     acquire_workload_exclusive: Callable[[str], object]
     removal_is_pending: Callable[[str], bool]
     release_lock: Callable[[object], None]
+    run_sync_hooks_locked: Callable[
+        [object, str, Sequence[str], Callable[[str], str]],
+        SyncHooksOutcome,
+    ] = lambda _isolated, _reason, _exposures, _materialize: SyncHooksOutcome()
 
 
 @dataclass(frozen=True)
@@ -1842,6 +1846,7 @@ class _InspectedSandbox:
     status: str | None
     labels: Mapping[str, object]
     declared_secrets: tuple[tuple[str, str], ...] = ()
+    writable_host_exposures: tuple[str, ...] = ()
 
 
 class SyncDirectionState(Enum):
@@ -1870,6 +1875,7 @@ class MicrosandboxSyncOutcome:
     inbound_failure_category: str | None = None
     guest_cleanup_failed: bool = False
     host_cleanup_failed: bool = False
+    hook_outcome: SyncHooksOutcome = SyncHooksOutcome()
 
     @property
     def succeeded(self) -> bool:
@@ -1878,7 +1884,53 @@ class MicrosandboxSyncOutcome:
             and self.inbound is SyncDirectionState.COMPLETED
             and self.runtime is not SyncRuntimeState.UNCERTAIN
             and not self.host_cleanup_failed
+            and self.hook_outcome.succeeded
         )
+
+
+@dataclass(frozen=True)
+class _CoordinatedSynchronization:
+    """One boundary's opaque Git result followed by immutable hook facts."""
+
+    git_result: object
+    hook_outcome: SyncHooksOutcome | None
+
+
+class _SyncHookFailure(InfrastructureFailure):
+    """A synchronization-hook failure that preserves its bounded facts."""
+
+    def __init__(self, outcome: SyncHooksOutcome) -> None:
+        if outcome.succeeded or outcome.failure is None:
+            raise ValueError("sync hook failure requires a failed outcome")
+        super().__init__(
+            f"Synchronization hook failed: {outcome.failure}",
+            stream=OutputStream.STDERR,
+        )
+        self.outcome = outcome
+
+
+def _coordinate_synchronization(
+    *,
+    reason: str,
+    isolated: object,
+    writable_host_exposures: Sequence[str],
+    materialize_guest_exec: Callable[[str], str],
+    git_sync: Callable[[], object],
+    git_succeeded: Callable[[object], bool] = lambda _result: True,
+    hooks: MicrosandboxLifecycleHooks,
+) -> _CoordinatedSynchronization:
+    """Preserve one boundary's Git callback(s), then run ordered hooks."""
+
+    git_result = git_sync()
+    if not git_succeeded(git_result):
+        return _CoordinatedSynchronization(git_result, None)
+    hook_outcome = hooks.run_sync_hooks_locked(
+        isolated,
+        reason,
+        writable_host_exposures,
+        materialize_guest_exec,
+    )
+    return _CoordinatedSynchronization(git_result, hook_outcome)
 
 
 class _LifecyclePreparationFailure(InfrastructureFailure):
@@ -1937,9 +1989,13 @@ def execute_provider_command(
     selected_names: tuple[str, ...] = ()
     command = operation[len(debug_prefix)]
     if command == "git-sync":
+        raise _failure(
+            "'git-sync' was renamed to 'sync'; use 'sbx sync [SELECTOR]'"
+        )
+    if command == "sync":
         if selector == "/":
             raise _failure(
-                "git-sync does not accept '/' because it requires exactly one sandbox; "
+                "sync does not accept '/' because it requires exactly one sandbox; "
                 "run 'sbx ls /', then retry with an exact name"
             )
         if safe_sync_provider:
@@ -2004,7 +2060,7 @@ def execute_provider_command(
                 )
             guidance = (
                 "; run 'sbx ls /', then retry with an exact name"
-                if command == "git-sync"
+                if command == "sync"
                 else ""
             )
             raise _failure(
@@ -2035,7 +2091,7 @@ def execute_provider_command(
             joined = ", ".join(names)
             raise _failure(f"Sandbox selector {selector!r} is ambiguous: {joined}")
         if selector is not None:
-            if command == "git-sync" and len(names) > 1:
+            if command == "sync" and len(names) > 1:
                 exact = [name for name in names if name == selector]
                 if exact:
                     names = exact
@@ -2080,21 +2136,35 @@ def execute_provider_command(
             force_incompatible_oauth=selector_force,
             guidance_selector=guidance_selector,
         )
-    if command == "git-sync" and lifecycle_hooks is None:
+    if command == "sync" and lifecycle_hooks is None:
         raise _failure(
-            "git-sync is available only for LibreSBX-managed isolated Git sandboxes"
+            "sync is available only for LibreSBX-managed isolated Git sandboxes"
         )
-    if lifecycle_hooks is not None and command == "git-sync":
+    if lifecycle_hooks is not None and command == "sync":
         if len(selected_names) != 1:
-            raise _failure("git-sync requires exactly one resolved sandbox")
-        outcome = _execute_lifecycle_sync(
-            selected_names[0],
-            run=run,
-            guest_sync_run=guest_sync_run,
-            executable=executable,
-            environment=runtime_environment,
-            hooks=lifecycle_hooks,
-        )
+            raise _failure("sync requires exactly one resolved sandbox")
+        name = selected_names[0]
+        admission = lifecycle_hooks.acquire_removal_admission(name)
+        workload: object | None = None
+        try:
+            workload = lifecycle_hooks.try_acquire_workload_exclusive(name)
+            if workload is None:
+                raise _failure(
+                    f"Sandbox '{name}' has an active LibreSBX workload; "
+                    "retry after it finishes."
+                )
+            outcome = _execute_lifecycle_sync(
+                name,
+                run=run,
+                guest_sync_run=guest_sync_run,
+                executable=executable,
+                environment=runtime_environment,
+                hooks=lifecycle_hooks,
+            )
+        finally:
+            if workload is not None:
+                lifecycle_hooks.release_lock(workload)
+            lifecycle_hooks.release_lock(admission)
         lifecycle_hooks.report_explicit_sync(selected_names[0], outcome)
         return CommandOutcome(exit_code=0 if outcome.succeeded else 1)
     if inspect_target is not None:
@@ -2220,17 +2290,29 @@ def _execute_lifecycle_operation(
 ) -> CommandOutcome:
     if not names:
         raise _failure(f"{command} requires at least one resolved sandbox")
-    if command != "rm":
-        return _execute_prepared_lifecycle_operation(
-            command,
-            operation,
-            names,
-            run=run,
-            executable=executable,
-            environment=environment,
-            hooks=hooks,
-            force=force,
-        )
+    if command == "stop":
+        admission_locks: list[object] = []
+        workload_locks: list[object] = []
+        try:
+            for name in sorted(names):
+                admission_locks.append(hooks.acquire_removal_admission(name))
+            for name in sorted(names):
+                workload_locks.append(hooks.acquire_workload_exclusive(name))
+            return _execute_prepared_lifecycle_operation(
+                command,
+                operation,
+                names,
+                run=run,
+                executable=executable,
+                environment=environment,
+                hooks=hooks,
+                force=force,
+            )
+        finally:
+            for workload in reversed(workload_locks):
+                hooks.release_lock(workload)
+            for admission in reversed(admission_locks):
+                hooks.release_lock(admission)
 
     admission_locks: list[object] = []
     workload_locks: list[object] = []
@@ -2348,7 +2430,11 @@ def _execute_prepared_lifecycle_operation(
                 ) = _synchronize_lifecycle_target_locked(
                     inspected,
                     isolated,
+                    reason=(
+                        "pre-remove" if command == "rm" else "pre-stop"
+                    ),
                     run=run,
+                    guest_sync_run=run,
                     executable=executable,
                     environment=environment,
                     hooks=hooks,
@@ -2633,7 +2719,7 @@ def _execute_lifecycle_exec(
     force_incompatible_oauth: bool = False,
     guidance_selector: str | None = None,
 ) -> CommandOutcome:
-    workload = hooks.acquire_workload(name)
+    workload: object | None = hooks.acquire_workload(name)
     try:
         inspected = _inspect_lifecycle_target(run, executable, environment, name)
         _require_lifecycle_oauth_admission(
@@ -2681,26 +2767,24 @@ def _execute_lifecycle_exec(
             )
         if isolated is None:
             return outcome
-        current_isolated = isolated
+        hooks.release_lock(workload)
+        workload = None
+        if pending_removal:
+            return outcome
         try:
-            refreshed = _inspect_lifecycle_target(
-                run, executable, environment, name
-            )
-            current_isolated = hooks.load_isolated(name, refreshed.labels)
-            if current_isolated is None:
-                raise _failure(
-                    "isolated Git labels disappeared after sandbox execution"
+            with _drained_workload_exclusion(hooks, name):
+                _synchronize_lifecycle_target(
+                    inspected,
+                    isolated,
+                    reason="post-exec",
+                    run=run,
+                    guest_sync_run=run,
+                    executable=executable,
+                    environment=environment,
+                    hooks=hooks,
                 )
-            _synchronize_lifecycle_target(
-                refreshed,
-                current_isolated,
-                run=run,
-                executable=executable,
-                environment=environment,
-                hooks=hooks,
-            )
         except InfrastructureFailure as error:
-            hooks.report_stale_snapshot(name, current_isolated)
+            hooks.report_stale_snapshot(name, isolated)
             if completed.returncode != 0:
                 print(
                     f"Git synchronization also failed after workload failure: "
@@ -2711,14 +2795,35 @@ def _execute_lifecycle_exec(
             raise
         return outcome
     finally:
-        hooks.release_lock(workload)
+        if workload is not None:
+            hooks.release_lock(workload)
+
+
+@contextmanager
+def _drained_workload_exclusion(
+    hooks: MicrosandboxLifecycleHooks,
+    sandbox_name: str,
+):
+    """Close admission, then drain every shared workload lease."""
+
+    admission = hooks.acquire_removal_admission(sandbox_name)
+    workload: object | None = None
+    try:
+        workload = hooks.acquire_workload_exclusive(sandbox_name)
+        yield
+    finally:
+        if workload is not None:
+            hooks.release_lock(workload)
+        hooks.release_lock(admission)
 
 
 def _synchronize_lifecycle_target(
     inspected: _InspectedSandbox,
     isolated: object,
     *,
+    reason: str,
     run,
+    guest_sync_run,
     executable: str,
     environment: Mapping[str, str],
     hooks: MicrosandboxLifecycleHooks,
@@ -2732,7 +2837,9 @@ def _synchronize_lifecycle_target(
         ) = _synchronize_lifecycle_target_locked(
             inspected,
             isolated,
+            reason=reason,
             run=run,
+            guest_sync_run=guest_sync_run,
             executable=executable,
             environment=environment,
             hooks=hooks,
@@ -2745,7 +2852,9 @@ def _synchronize_lifecycle_target_locked(
     inspected: _InspectedSandbox,
     isolated: object,
     *,
+    reason: str,
     run,
+    guest_sync_run,
     executable: str,
     environment: Mapping[str, str],
     hooks: MicrosandboxLifecycleHooks,
@@ -2764,8 +2873,31 @@ def _synchronize_lifecycle_target_locked(
                 f"Sandbox {inspected.name!r} has uncommitted Git changes; "
                 "commit them to a branch or retry removal with --force."
             )
-        result = hooks.synchronize_locked(current_isolated)
-        hooks.report_sync(inspected.name, result)
+        def synchronize_git() -> object:
+            result = hooks.synchronize_locked(current_isolated)
+            hooks.report_sync(inspected.name, result)
+            return result
+
+        coordinated = _coordinate_synchronization(
+            reason=reason,
+            isolated=current_isolated,
+            writable_host_exposures=refreshed.writable_host_exposures,
+            materialize_guest_exec=lambda private_directory: (
+                materialize_microsandbox_guest_exec(
+                    executable=executable,
+                    sandbox_name=inspected.name,
+                    private_directory=private_directory,
+                    environment=environment,
+                    dependencies=MicrosandboxDependencies(run=guest_sync_run),
+                )
+            ),
+            git_sync=synchronize_git,
+            hooks=hooks,
+        )
+        result = coordinated.git_result
+        assert coordinated.hook_outcome is not None
+        if not coordinated.hook_outcome.succeeded:
+            raise _SyncHookFailure(coordinated.hook_outcome)
         return refreshed, current_isolated, result
 
 
@@ -2856,24 +2988,24 @@ def _execute_lifecycle_sync(
     initial = _inspect_lifecycle_target(run, executable, environment, name)
     if initial.labels.get(_MANAGED_LABEL) != "true":
         raise _failure(
-            "git-sync requires a LibreSBX-managed sandbox; launch it with 'sbx run' first"
+            "sync requires a LibreSBX-managed sandbox; launch it with 'sbx run' first"
         )
     workspace_mode = initial.labels.get(WORKSPACE_MODE_LABEL)
     if workspace_mode == "live-git":
         raise _failure(
-            "git-sync is unavailable for a live-mounted Git sandbox because host and "
+            "sync is unavailable for a live-mounted Git sandbox because host and "
             "guest already share the worktree"
         )
     if workspace_mode == "live-non-git":
         raise _failure(
-            "git-sync requires a sandbox launched from a Git worktree with "
+            "sync requires a sandbox launched from a Git worktree with "
             "isolation enabled"
         )
     if workspace_mode != "isolated-git":
-        raise _failure("git-sync requires a managed isolated Git sandbox")
+        raise _failure("sync requires a managed isolated Git sandbox")
     isolated = hooks.load_isolated(name, initial.labels)
     if isolated is None:
-        raise _failure("git-sync requires a managed isolated Git sandbox")
+        raise _failure("sync requires a managed isolated Git sandbox")
 
     outbound = SyncDirectionState.FAILED
     inbound = SyncDirectionState.SKIPPED
@@ -2884,6 +3016,7 @@ def _execute_lifecycle_sync(
     inbound_category: str | None = None
     guest_cleanup_failed = False
     host_cleanup_failed = False
+    hook_outcome = SyncHooksOutcome()
     with hooks.synchronization_lock(isolated):
         try:
             with _coordinated_locked_runtime(
@@ -2899,53 +3032,98 @@ def _execute_lifecycle_sync(
                     if inspected.status in _LIFECYCLE_RECOVERY_VERBS
                     else SyncRuntimeState.RUNNING
                 )
-                try:
-                    outbound_result = hooks.synchronize_locked(current_isolated)
-                    outbound = SyncDirectionState.COMPLETED
-                except InfrastructureFailure as error:
-                    failure = _find_git_sync_failure(error)
-                    outbound = (
-                        SyncDirectionState.MAY_BE_PARTIAL
-                        if failure is not None and failure.refs_may_have_changed
-                        else SyncDirectionState.FAILED
-                    )
-                    outbound_category = (
-                        failure.category
-                        if failure is not None
-                        else "host-operation"
-                    )
-                if outbound is SyncDirectionState.COMPLETED:
+                def synchronize_git() -> object:
+                    nonlocal outbound
+                    nonlocal inbound
+                    nonlocal outbound_result
+                    nonlocal inbound_result
+                    nonlocal outbound_category
+                    nonlocal inbound_category
+                    nonlocal guest_cleanup_failed
+                    nonlocal host_cleanup_failed
                     try:
-                        inbound_result = hooks.synchronize_inbound_locked(
-                            current_isolated,
-                            _guest_sync_operations(
-                                guest_sync_run,
-                                executable,
-                                environment,
-                                name,
-                            ),
+                        outbound_result = hooks.synchronize_locked(
+                            current_isolated
                         )
-                        inbound = SyncDirectionState.COMPLETED
-                        guest_cleanup_failed = (
-                            inbound_result.guest_cleanup_failed
-                        )
+                        outbound = SyncDirectionState.COMPLETED
                     except InfrastructureFailure as error:
                         failure = _find_git_sync_failure(error)
-                        inbound = (
-                            SyncDirectionState.COMPLETED
+                        outbound = (
+                            SyncDirectionState.MAY_BE_PARTIAL
                             if failure is not None
-                            and failure.host_cleanup_failed
                             and failure.refs_may_have_changed
                             else SyncDirectionState.FAILED
                         )
-                        inbound_category = (
+                        outbound_category = (
                             failure.category
                             if failure is not None
                             else "host-operation"
                         )
-                        if failure is not None:
-                            guest_cleanup_failed = failure.guest_cleanup_failed
-                            host_cleanup_failed = failure.host_cleanup_failed
+                    if outbound is SyncDirectionState.COMPLETED:
+                        try:
+                            inbound_result = hooks.synchronize_inbound_locked(
+                                current_isolated,
+                                _guest_sync_operations(
+                                    guest_sync_run,
+                                    executable,
+                                    environment,
+                                    name,
+                                ),
+                            )
+                            inbound = SyncDirectionState.COMPLETED
+                            guest_cleanup_failed = (
+                                inbound_result.guest_cleanup_failed
+                            )
+                        except InfrastructureFailure as error:
+                            failure = _find_git_sync_failure(error)
+                            inbound = (
+                                SyncDirectionState.COMPLETED
+                                if failure is not None
+                                and failure.host_cleanup_failed
+                                and failure.refs_may_have_changed
+                                else SyncDirectionState.FAILED
+                            )
+                            inbound_category = (
+                                failure.category
+                                if failure is not None
+                                else "host-operation"
+                            )
+                            if failure is not None:
+                                guest_cleanup_failed = (
+                                    failure.guest_cleanup_failed
+                                )
+                                host_cleanup_failed = (
+                                    failure.host_cleanup_failed
+                                )
+                    return (outbound_result, inbound_result)
+
+                coordinated = _coordinate_synchronization(
+                    reason="explicit",
+                    isolated=current_isolated,
+                    writable_host_exposures=(
+                        inspected.writable_host_exposures
+                    ),
+                    materialize_guest_exec=lambda private_directory: (
+                        materialize_microsandbox_guest_exec(
+                            executable=executable,
+                            sandbox_name=name,
+                            private_directory=private_directory,
+                            environment=environment,
+                            dependencies=MicrosandboxDependencies(
+                                run=guest_sync_run
+                            ),
+                        )
+                    ),
+                    git_sync=synchronize_git,
+                    git_succeeded=lambda _result: (
+                        outbound is SyncDirectionState.COMPLETED
+                        and inbound is SyncDirectionState.COMPLETED
+                        and not host_cleanup_failed
+                    ),
+                    hooks=hooks,
+                )
+                if coordinated.hook_outcome is not None:
+                    hook_outcome = coordinated.hook_outcome
         except _LifecyclePreparationFailure:
             runtime = SyncRuntimeState.UNCERTAIN
             if outbound_result is None and outbound is SyncDirectionState.FAILED:
@@ -2961,6 +3139,7 @@ def _execute_lifecycle_sync(
         inbound_failure_category=inbound_category,
         guest_cleanup_failed=guest_cleanup_failed,
         host_cleanup_failed=host_cleanup_failed,
+        hook_outcome=hook_outcome,
     )
 
 
@@ -3088,7 +3267,7 @@ def _safe_git_sync_message(
 def _safe_lifecycle_message(
     failure: InfrastructureFailure | None,
 ) -> str | None:
-    if isinstance(failure, _DirtyWorktreeFailure):
+    if isinstance(failure, (_DirtyWorktreeFailure, _SyncHookFailure)):
         return failure.message
     return _safe_git_sync_message(failure)
 
@@ -3150,7 +3329,31 @@ def _inspect_lifecycle_target(run, executable, environment, name) -> _InspectedS
         status=document.get("status") if isinstance(document.get("status"), str) else None,
         labels=labels if isinstance(labels, dict) else {},
         declared_secrets=_inspection_declared_secrets(active),
+        writable_host_exposures=_inspection_writable_host_exposures(active),
     )
+
+
+def _inspection_writable_host_exposures(
+    active_config: Mapping[str, object] | None,
+) -> tuple[str, ...]:
+    """Return host paths in the target's active writable bind table."""
+
+    if not isinstance(active_config, dict):
+        return ()
+    mounts = active_config.get("mounts")
+    if not isinstance(mounts, list):
+        return ()
+    exposures: list[str] = []
+    for mount in mounts:
+        if not isinstance(mount, dict) or mount.get("type") != "Bind":
+            continue
+        options = mount.get("options")
+        if isinstance(options, dict) and options.get("readonly") is True:
+            continue
+        host = mount.get("host")
+        if isinstance(host, str):
+            exposures.append(host)
+    return tuple(exposures)
 
 
 def _inspection_declared_secrets(
@@ -3656,6 +3859,39 @@ class MicrosandboxSession:
             environment=self._environment,
             dependencies=MicrosandboxDependencies(run=self._run),
         )
+
+    def synchronize_after_workload(self) -> object | None:
+        """Run the post-run boundary after releasing this session's lease."""
+
+        hooks = self._lifecycle_hooks
+        if hooks is None or self._workload_lease is None:
+            return None
+        inspected = _inspect_lifecycle_target(
+            self._run,
+            self.executable,
+            self._environment,
+            self.plan.sandbox_name,
+        )
+        isolated = hooks.load_isolated(self.plan.sandbox_name, inspected.labels)
+        try:
+            pending_removal = hooks.removal_is_pending(self.plan.sandbox_name)
+        except InfrastructureFailure:
+            pending_removal = False
+
+        self._release_workload_lease()
+        if isolated is None or pending_removal:
+            return None
+        with _drained_workload_exclusion(hooks, self.plan.sandbox_name):
+            return _synchronize_lifecycle_target(
+                inspected,
+                isolated,
+                reason="post-run",
+                run=self._run,
+                guest_sync_run=self._run,
+                executable=self.executable,
+                environment=self._environment,
+                hooks=hooks,
+            )
 
     def execute(self) -> CommandOutcome:
         if self._workload_lease is None and self._lifecycle_hooks is not None:

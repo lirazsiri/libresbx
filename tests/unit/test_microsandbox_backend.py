@@ -73,7 +73,7 @@ from libresbx.microsandbox_backend import (
     _guest_sync_operations,
     _run_with_bounded_output,
 )
-from libresbx.models import ProjectionMode
+from libresbx.models import ProjectionMode, SyncHooksOutcome
 from libresbx.sbx_compat import ListOutput
 
 
@@ -2282,6 +2282,7 @@ def _sync_hooks(
     *,
     synchronize=None,
     inbound=None,
+    run_hooks=None,
     shared_lock=None,
 ):
     isolated = object()
@@ -2323,6 +2324,14 @@ def _sync_hooks(
         report_explicit_sync=lambda name, result: reported.append((name, result)),
         report_stale_snapshot=lambda *_args: None,
         removed=lambda *_args: None,
+        run_sync_hooks_locked=(
+            run_hooks
+            or (
+                lambda _isolated, _reason, _exposures, _materialize: (
+                    SyncHooksOutcome()
+                )
+            )
+        ),
         **_unused_workload_hooks(),
     )
 
@@ -2338,10 +2347,15 @@ def test_explicit_sync_running_continuity_and_lock_held_order():
     events = []
     reported = []
     runner = LifecycleSyncRunner(events=events)
-    hooks = _sync_hooks(events, reported)
+
+    def run_hooks(_isolated, reason, exposures, _materialize):
+        events.append(("hooks", reason, tuple(exposures)))
+        return SyncHooksOutcome()
+
+    hooks = _sync_hooks(events, reported, run_hooks=run_hooks)
 
     outcome = execute_provider_command(
-        ("git-sync",),
+        ("sync",),
         executable="/usr/bin/msb",
         selector="box",
         environment={},
@@ -2354,7 +2368,9 @@ def test_explicit_sync_running_continuity_and_lock_held_order():
     assert [call[1] for call in runner.calls].count("stop") == 0
     assert events.index("lock-enter") < events.index("outbound")
     assert events.index("outbound") < events.index("inbound")
-    assert events.index("inbound") < events.index("lock-exit")
+    hook_event = ("hooks", "explicit", ())
+    assert events.index("inbound") < events.index(hook_event)
+    assert events.index(hook_event) < events.index("lock-exit")
     result = reported[-1][1]
     assert result.outbound is SyncDirectionState.COMPLETED
     assert result.inbound is SyncDirectionState.COMPLETED
@@ -2367,7 +2383,7 @@ def test_explicit_sync_stopped_runtime_is_started_and_restored_once():
     runner = LifecycleSyncRunner(status="Stopped", events=events)
 
     outcome = execute_provider_command(
-        ("git-sync",),
+        ("sync",),
         executable="/usr/bin/msb",
         selector="box",
         environment={},
@@ -2390,7 +2406,7 @@ def test_explicit_sync_crashed_runtime_is_restarted_and_restored_once():
     runner = LifecycleSyncRunner(status="Crashed", events=events)
 
     outcome = execute_provider_command(
-        ("git-sync",),
+        ("sync",),
         executable="/usr/bin/msb",
         selector="box",
         environment={},
@@ -2407,12 +2423,104 @@ def test_explicit_sync_crashed_runtime_is_restarted_and_restored_once():
     assert reported[-1][1].runtime is SyncRuntimeState.RESTORED_STOPPED
 
 
+def test_explicit_sync_refuses_busy_target_before_inspect_git_or_hooks():
+    events = []
+    runner = LifecycleSyncRunner(events=events)
+    admission = object()
+    hooks = replace(
+        _sync_hooks(
+            events,
+            [],
+            run_hooks=lambda *_args: pytest.fail("busy target ran hooks"),
+        ),
+        acquire_removal_admission=lambda name: (
+            events.append(("admission", name)) or admission
+        ),
+        try_acquire_workload_exclusive=lambda name: (
+            events.append(("busy", name)) or None
+        ),
+        release_lock=lambda token: events.append(
+            ("release-admission", token is admission)
+        ),
+    )
+
+    with pytest.raises(InfrastructureFailure, match="active LibreSBX workload"):
+        execute_provider_command(
+            ("sync",),
+            executable="/usr/bin/msb",
+            selector="box",
+            environment={},
+            dependencies=MicrosandboxDependencies(run=runner),
+            lifecycle_hooks=hooks,
+        )
+
+    assert [call[1] for call in runner.calls] == ["list"]
+    assert events[1:] == [
+        ("admission", "box"),
+        ("busy", "box"),
+        ("release-admission", True),
+    ]
+
+
+def test_backend_rejects_retired_git_sync_without_provider_activity():
+    calls = []
+
+    with pytest.raises(InfrastructureFailure, match="renamed to 'sync'"):
+        execute_provider_command(
+            ("git-sync",),
+            executable="/usr/bin/msb",
+            dependencies=MicrosandboxDependencies(
+                run=lambda argv, **_kwargs: calls.append(tuple(argv))
+            ),
+        )
+
+    assert calls == []
+
+
+def test_explicit_hook_failure_preserves_completed_git_facts_and_skips_success():
+    events = []
+    reported = []
+
+    def run_hooks(_isolated, reason, _exposures, _materialize):
+        events.append(("hooks", reason))
+        return SyncHooksOutcome(
+            failure="hook 'publish' exited with status 7",
+            host_may_have_changed=True,
+        )
+
+    outcome = execute_provider_command(
+        ("sync",),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=MicrosandboxDependencies(
+            run=LifecycleSyncRunner(events=events)
+        ),
+        lifecycle_hooks=_sync_hooks(
+            events,
+            reported,
+            run_hooks=run_hooks,
+        ),
+    )
+
+    assert outcome.exit_code == 1
+    result = reported[-1][1]
+    assert result.outbound is SyncDirectionState.COMPLETED
+    assert result.inbound is SyncDirectionState.COMPLETED
+    assert result.hook_outcome.failure == "hook 'publish' exited with status 7"
+    assert result.hook_outcome.host_may_have_changed is True
+    assert events.index("outbound") < events.index("inbound")
+    assert events.index("inbound") < events.index(("hooks", "explicit"))
+    assert events.index(("hooks", "explicit")) < events.index("lock-exit")
+
+
 def test_outbound_partial_failure_skips_inbound_and_retry_converges():
     events = []
     reported = []
     runner = LifecycleSyncRunner(events=events)
     attempts = 0
     inbound_calls = 0
+    hook_calls = 0
 
     def synchronize(_isolated):
         nonlocal attempts
@@ -2431,16 +2539,22 @@ def test_outbound_partial_failure_skips_inbound_and_retry_converges():
         inbound_calls += 1
         return InboundSyncResult()
 
+    def run_hooks(*_args):
+        nonlocal hook_calls
+        hook_calls += 1
+        return SyncHooksOutcome()
+
     hooks = _sync_hooks(
         events,
         reported,
         synchronize=synchronize,
         inbound=inbound,
+        run_hooks=run_hooks,
     )
     dependencies = MicrosandboxDependencies(run=runner)
 
     first = execute_provider_command(
-        ("git-sync",),
+        ("sync",),
         executable="/usr/bin/msb",
         selector="box",
         environment={},
@@ -2448,7 +2562,7 @@ def test_outbound_partial_failure_skips_inbound_and_retry_converges():
         lifecycle_hooks=hooks,
     )
     second = execute_provider_command(
-        ("git-sync",),
+        ("sync",),
         executable="/usr/bin/msb",
         selector="box",
         environment={},
@@ -2461,6 +2575,7 @@ def test_outbound_partial_failure_skips_inbound_and_retry_converges():
     assert reported[0][1].inbound is SyncDirectionState.SKIPPED
     assert second.exit_code == 0
     assert inbound_calls == 1
+    assert hook_calls == 1
 
 
 def test_inbound_one_shot_failure_retries_without_losing_outbound_publication():
@@ -2504,7 +2619,7 @@ def test_inbound_one_shot_failure_retries_without_losing_outbound_publication():
     dependencies = MicrosandboxDependencies(run=runner)
 
     first = execute_provider_command(
-        ("git-sync",),
+        ("sync",),
         executable="/usr/bin/msb",
         selector="box",
         environment={},
@@ -2513,7 +2628,7 @@ def test_inbound_one_shot_failure_retries_without_losing_outbound_publication():
     )
     first_publication = explicit_reports[0][1].outbound_result
     second = execute_provider_command(
-        ("git-sync",),
+        ("sync",),
         executable="/usr/bin/msb",
         selector="box",
         environment={},
@@ -2663,7 +2778,7 @@ def test_real_git_inbound_retry_preserves_outbound_and_converges(tmp_path):
     dependencies = MicrosandboxDependencies(run=run)
 
     first = execute_provider_command(
-        ("git-sync",),
+        ("sync",),
         executable=str(fake_msb),
         selector="box",
         environment=environment,
@@ -2688,7 +2803,7 @@ def test_real_git_inbound_retry_preserves_outbound_and_converges(tmp_path):
     assert all(not os.path.exists(path) for path in copied_guest_bundles)
 
     second = execute_provider_command(
-        ("git-sync",),
+        ("sync",),
         executable=str(fake_msb),
         selector="box",
         environment=environment,
@@ -2731,7 +2846,7 @@ def test_inbound_and_restore_failures_preserve_all_outcome_facts():
         _raise_infrastructure_sync_failure(GitSyncFailure("transport"))
 
     outcome = execute_provider_command(
-        ("git-sync",),
+        ("sync",),
         executable="/usr/bin/msb",
         selector="box",
         environment={},
@@ -2761,7 +2876,7 @@ def test_cleanup_outcomes_distinguish_best_effort_guest_from_host_failure():
         return InboundSyncResult(guest_cleanup_failed=True)
 
     guest = execute_provider_command(
-        ("git-sync",),
+        ("sync",),
         executable="/usr/bin/msb",
         selector="box",
         environment={},
@@ -2790,7 +2905,7 @@ def test_cleanup_outcomes_distinguish_best_effort_guest_from_host_failure():
         )
 
     host = execute_provider_command(
-        ("git-sync",),
+        ("sync",),
         executable="/usr/bin/msb",
         selector="box",
         environment={},
@@ -2846,7 +2961,7 @@ def test_explicit_and_lifecycle_sync_critical_sections_serialize():
     def explicit():
         outcomes.append(
             execute_provider_command(
-                ("git-sync",),
+                ("sync",),
                 executable="/usr/bin/msb",
                 selector="box",
                 environment={},
@@ -2962,6 +3077,158 @@ def test_lifecycle_locks_are_canonical_but_sync_and_provider_order_are_preserved
         "stop",
         "zeta",
         "alpha",
+    )
+
+
+@pytest.mark.parametrize(
+    ("command", "reason"),
+    [("stop", "pre-stop"), ("rm", "pre-remove")],
+)
+def test_destructive_boundaries_keep_outbound_only_then_hooks_before_mutation(
+    command,
+    reason,
+):
+    events = []
+
+    def run_hooks(_isolated, observed_reason, _exposures, _materialize):
+        events.append(("hooks", observed_reason))
+        return SyncHooksOutcome()
+
+    runner = LifecycleSyncRunner(events=events)
+    outcome = execute_provider_command(
+        (command,),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        lifecycle_hooks=_sync_hooks(events, [], run_hooks=run_hooks),
+    )
+
+    assert outcome.exit_code == 0
+    assert events.count("outbound") == 1
+    assert "inbound" not in events
+    assert ("hooks", reason) in events, events
+    assert events.index("outbound") < events.index(("hooks", reason)), events
+    assert events.index(("hooks", reason)) < events.index(command)
+    assert events.index(command) < events.index("lock-exit")
+
+
+@pytest.mark.parametrize("command", ["stop", "rm"])
+def test_destructive_hook_failure_blocks_provider_mutation(command):
+    events = []
+
+    hooks = _sync_hooks(
+        events,
+        [],
+        run_hooks=lambda *_args: SyncHooksOutcome(
+            failure="hook 'guard' exited with status 9",
+            host_may_have_changed=True,
+        ),
+    )
+    runner = LifecycleSyncRunner(events=events)
+
+    with pytest.raises(
+        InfrastructureFailure,
+        match="Synchronization hook failed",
+    ):
+        execute_provider_command(
+            (command,),
+            executable="/usr/bin/msb",
+            selector="box",
+            environment={},
+            dependencies=MicrosandboxDependencies(run=runner),
+            lifecycle_hooks=hooks,
+        )
+
+    provider_operations = [call[1] for call in runner.calls]
+    assert provider_operations.count(command) == 0
+    assert events.index("outbound") < events.index("lock-exit")
+
+
+def test_hook_failure_with_restoration_uncertainty_prevents_removal():
+    events = []
+    runner = LifecycleSyncRunner(
+        status="Stopped",
+        stop_returncode=9,
+        events=events,
+    )
+    def run_hooks(_isolated, reason, _exposures, _materialize):
+        events.append(("hooks", reason))
+        return SyncHooksOutcome(
+            failure="hook 'guard' exited with status 9",
+            host_may_have_changed=True,
+        )
+
+    hooks = _sync_hooks(
+        events,
+        [],
+        run_hooks=run_hooks,
+    )
+
+    with pytest.raises(
+        InfrastructureFailure,
+        match="runtime state could not be restored",
+    ):
+        execute_provider_command(
+            ("rm",),
+            executable="/usr/bin/msb",
+            selector="box",
+            environment={},
+            dependencies=MicrosandboxDependencies(run=runner),
+            lifecycle_hooks=hooks,
+        )
+
+    operations = [call[1] for call in runner.calls]
+    assert operations.count("start") == 1
+    assert operations.count("stop") == 1
+    assert operations.count("rm") == 0
+    assert events.index(("hooks", "pre-remove")) < events.index("stop")
+    assert events.index("stop") < events.index("lock-exit")
+
+
+def test_pre_stop_admission_and_workload_exclusion_span_hooks_and_mutation():
+    events = []
+    admission = object()
+    workload = object()
+
+    def run_hooks(_isolated, reason, _exposures, _materialize):
+        events.append(("hooks", reason))
+        return SyncHooksOutcome()
+
+    hooks = replace(
+        _sync_hooks(events, [], run_hooks=run_hooks),
+        acquire_removal_admission=lambda name: (
+            events.append(("acquire-admission", name)) or admission
+        ),
+        acquire_workload_exclusive=lambda name: (
+            events.append(("acquire-exclusive", name)) or workload
+        ),
+        release_lock=lambda token: events.append(
+            (
+                "release-admission"
+                if token is admission
+                else "release-exclusive"
+            )
+        ),
+    )
+    runner = LifecycleSyncRunner(events=events)
+
+    execute_provider_command(
+        ("stop",),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        lifecycle_hooks=hooks,
+    )
+
+    assert events.index(("acquire-admission", "box")) < events.index(
+        ("acquire-exclusive", "box")
+    )
+    assert events.index(("hooks", "pre-stop")) < events.index("stop")
+    assert events.index("stop") < events.index("release-exclusive")
+    assert events.index("release-exclusive") < events.index(
+        "release-admission"
     )
 
 
@@ -3103,7 +3370,7 @@ def test_execute_provider_command_uses_distinct_sync_reporters():
     )
 
     sync = execute_provider_command(
-        ("git-sync",),
+        ("sync",),
         executable="/usr/bin/msb",
         selector="box",
         environment={},
@@ -3175,7 +3442,7 @@ def test_explicit_sync_can_run_while_exec_workload_is_active():
     def invoke_sync():
         try:
             execute_provider_command(
-                ("git-sync",),
+                ("sync",),
                 executable="/usr/bin/msb",
                 selector="box",
                 environment={},
@@ -3308,7 +3575,7 @@ def test_real_generation_lock_covers_provider_lifecycle_and_removed_callback(
     lifecycle = threading.Thread(target=invoke, args=(command,))
     explicit = threading.Thread(
         target=invoke,
-        args=("git-sync",),
+        args=("sync",),
         name="explicit-sync",
     )
     lifecycle.start()
@@ -3394,7 +3661,7 @@ def test_production_generation_lock_blocks_provider_stop_during_explicit_sync(
     explicit = threading.Thread(
         target=lambda: outcomes.append(
             execute_provider_command(
-                ("git-sync",),
+                ("sync",),
                 executable="/usr/bin/msb",
                 selector="box",
                 environment={},
@@ -3496,6 +3763,135 @@ def test_lifecycle_hooks_have_separate_explicit_sync_reporting_seam(tmp_path):
                 state.manifest.remote_tracking_prefix, (), (), "0" * 64
             ),
         ),
+    )
+
+
+def test_production_lifecycle_no_hook_fast_path_never_materializes_helper(
+    tmp_path,
+):
+    from libresbx.cli import _provider_lifecycle_hooks
+
+    root = tmp_path / "project"
+    root.mkdir()
+    subprocess.run(("git", "-C", str(root), "init", "-q"), check=True)
+    layout = StateLayout(str(tmp_path / "state"))
+    state = create_generation(
+        layout,
+        sandbox_name="box",
+        identity="b" * 64,
+        policy=plan_workspace(str(root)),
+        created_at="2026-07-26T00:00:00Z",
+    )
+    labels = {
+        "sbx.managed": "true",
+        "sbx.workspace-mode": "isolated-git",
+        "sbx.identity": state.manifest.identity,
+        "sbx.cwd": state.manifest.guest_root,
+        "sbx.host-cwd": state.manifest.source_root,
+        **dict(state.labels),
+    }
+    hooks = _provider_lifecycle_hooks(
+        layout, "/usr/bin/msb", {"HOME": str(tmp_path)}
+    )
+    isolated = hooks.load_isolated("box", labels)
+    assert isolated is not None
+
+    outcome = hooks.run_sync_hooks_locked(
+        isolated,
+        "explicit",
+        (),
+        lambda _directory: pytest.fail("zero hooks materialized a helper"),
+    )
+
+    assert outcome == SyncHooksOutcome()
+
+
+def test_production_lifecycle_loads_fresh_target_config_and_exposures(
+    tmp_path,
+    monkeypatch,
+):
+    import libresbx.cli as cli
+    from libresbx.cli import _provider_lifecycle_hooks
+    from libresbx.config import ConfigStore
+
+    root = tmp_path / "project"
+    root.mkdir()
+    subprocess.run(("git", "-C", str(root), "init", "-q"), check=True)
+    layout = StateLayout(str(tmp_path / "state"))
+    state = create_generation(
+        layout,
+        sandbox_name="box",
+        identity="b" * 64,
+        policy=plan_workspace(str(root)),
+        created_at="2026-07-26T00:00:00Z",
+    )
+    labels = {
+        "sbx.managed": "true",
+        "sbx.workspace-mode": "isolated-git",
+        "sbx.identity": state.manifest.identity,
+        "sbx.cwd": state.manifest.guest_root,
+        "sbx.host-cwd": state.manifest.source_root,
+        **dict(state.labels),
+    }
+    store = ConfigStore(str(root), home=str(tmp_path))
+    Path(store.path).parent.mkdir(parents=True)
+    Path(store.path).write_text("sync-hook publish /trusted/publish\n")
+    captured = {}
+
+    def run_hooks(configured, **kwargs):
+        captured["configured"] = configured
+        captured.update(kwargs)
+        return SyncHooksOutcome()
+
+    monkeypatch.setattr(cli, "run_sync_hooks", run_hooks)
+    hooks = _provider_lifecycle_hooks(
+        layout, "/usr/bin/msb", {"HOME": str(tmp_path)}
+    )
+    isolated = hooks.load_isolated("box", labels)
+    assert isolated is not None
+    materialize = lambda _directory: "/unused"
+
+    outcome = hooks.run_sync_hooks_locked(
+        isolated,
+        "pre-stop",
+        ("/writable",),
+        materialize,
+    )
+
+    assert outcome.succeeded
+    assert [hook.name for hook in captured["configured"]] == ["publish"]
+    assert captured["reason"] == "pre-stop"
+    assert captured["host_project"] == str(root)
+    assert captured["guest_root"] == state.manifest.guest_root
+    assert captured["writable_exposures"] == ("/writable",)
+    assert captured["materialize_guest_exec"] is materialize
+
+
+def test_lifecycle_inspection_selects_only_active_writable_bind_sources():
+    active = {
+        "mounts": [
+            {
+                "type": "Bind",
+                "host": "/writable-directory",
+                "guest": "/guest/write",
+                "options": {"readonly": False},
+            },
+            {
+                "type": "Bind",
+                "host": "/read-only-directory",
+                "guest": "/guest/read",
+                "options": {"readonly": True},
+            },
+            {
+                "type": "Tmpfs",
+                "host": "/not-a-host-bind",
+                "guest": "/guest/tmp",
+            },
+        ]
+    }
+
+    assert microsandbox_backend._inspection_writable_host_exposures(active) == (
+        "/writable-directory",
     )
 
 
@@ -4226,6 +4622,135 @@ def test_session_holds_actual_workload_lease_until_explicit_close(tmp_path):
     assert events.count("release:True") == 1
 
 
+def test_post_run_releases_shared_lease_before_admission_and_runs_hooks_drained(
+    tmp_path,
+):
+    events = []
+    shared = object()
+    admission = object()
+    exclusive = object()
+
+    def run_hooks(_isolated, reason, _exposures, _materialize):
+        events.append(("hooks", reason))
+        return SyncHooksOutcome()
+
+    hooks = replace(
+        _sync_hooks(events, [], run_hooks=run_hooks),
+        acquire_removal_admission=lambda name: (
+            events.append(("acquire-admission", name)) or admission
+        ),
+        acquire_workload_exclusive=lambda name: (
+            events.append(("acquire-exclusive", name)) or exclusive
+        ),
+        release_lock=lambda token: events.append(
+            (
+                "release-shared"
+                if token is shared
+                else (
+                    "release-admission"
+                    if token is admission
+                    else "release-exclusive"
+                )
+            )
+        ),
+    )
+    plan = replace(_plan(tmp_path), sandbox_name="box")
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(
+            run=LifecycleSyncRunner(events=events)
+        ),
+        lifecycle_hooks=hooks,
+    )
+    session._workload_lease = shared
+
+    session.synchronize_after_workload()
+
+    assert events.index("release-shared") < events.index(
+        ("acquire-admission", "box")
+    )
+    assert events.index(("acquire-admission", "box")) < events.index(
+        ("acquire-exclusive", "box")
+    )
+    assert events.index("outbound") < events.index(("hooks", "post-run"))
+    assert events.index(("hooks", "post-run")) < events.index(
+        "release-exclusive"
+    )
+    assert events.index("release-exclusive") < events.index(
+        "release-admission"
+    )
+
+
+def test_post_exec_hook_failure_keeps_workload_failure_precedence_and_lock_order(
+    capsys,
+):
+    events = []
+    shared = object()
+    admission = object()
+    exclusive = object()
+
+    class FailedWorkloadRunner(LifecycleSyncRunner):
+        def __call__(self, argv, **kwargs):
+            completed = super().__call__(argv, **kwargs)
+            if tuple(argv)[1] == "exec":
+                return subprocess.CompletedProcess(argv, 23, "", "")
+            return completed
+
+    def run_hooks(_isolated, reason, _exposures, _materialize):
+        events.append(("hooks", reason))
+        return SyncHooksOutcome(
+            failure="hook 'after' exited with status 4",
+            host_may_have_changed=True,
+        )
+
+    hooks = replace(
+        _sync_hooks(events, [], run_hooks=run_hooks),
+        acquire_workload=lambda name: (
+            events.append(("acquire-shared", name)) or shared
+        ),
+        acquire_removal_admission=lambda name: (
+            events.append(("acquire-admission", name)) or admission
+        ),
+        acquire_workload_exclusive=lambda name: (
+            events.append(("acquire-exclusive", name)) or exclusive
+        ),
+        release_lock=lambda token: events.append(
+            (
+                "release-shared"
+                if token is shared
+                else (
+                    "release-admission"
+                    if token is admission
+                    else "release-exclusive"
+                )
+            )
+        ),
+    )
+
+    outcome = execute_provider_command(
+        ("exec", "box", "--", "false"),
+        executable="/usr/bin/msb",
+        inspect_target="box",
+        environment={},
+        dependencies=MicrosandboxDependencies(
+            run=FailedWorkloadRunner(events=events)
+        ),
+        lifecycle_hooks=hooks,
+    )
+
+    assert outcome.exit_code == 23
+    assert events.index("release-shared") < events.index(
+        ("acquire-admission", "box")
+    )
+    assert events.index("outbound") < events.index(("hooks", "post-exec"))
+    assert events.index(("hooks", "post-exec")) < events.index(
+        "release-exclusive"
+    )
+    assert "Synchronization hook failed" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("workload_status", [0, 19, -15])
 def test_compat_exec_pending_removal_diagnostic_preserves_sync_precedence(
     capsys, workload_status
@@ -4269,27 +4794,17 @@ def test_compat_exec_pending_removal_diagnostic_preserves_sync_precedence(
         release_lock=lambda value: events.append(f"release:{value is lease}"),
     )
 
-    if workload_status:
-        outcome = execute_provider_command(
-            ("exec", "--no-tty", "box", "--", "true"),
-            executable="/usr/bin/msb",
-            dependencies=MicrosandboxDependencies(run=run),
-            lifecycle_hooks=hooks,
-            inspect_target="box",
-        )
-        if workload_status < 0:
-            assert outcome.signal == -workload_status
-        else:
-            assert outcome.exit_code == workload_status
+    outcome = execute_provider_command(
+        ("exec", "--no-tty", "box", "--", "true"),
+        executable="/usr/bin/msb",
+        dependencies=MicrosandboxDependencies(run=run),
+        lifecycle_hooks=hooks,
+        inspect_target="box",
+    )
+    if workload_status < 0:
+        assert outcome.signal == -workload_status
     else:
-        with pytest.raises(InfrastructureFailure, match="Git synchronization failed"):
-            execute_provider_command(
-                ("exec", "--no-tty", "box", "--", "true"),
-                executable="/usr/bin/msb",
-                dependencies=MicrosandboxDependencies(run=run),
-                lifecycle_hooks=hooks,
-                inspect_target="box",
-            )
+        assert outcome.exit_code == workload_status
 
     assert events[0] == "acquire:box"
     assert events[-1] == "release:True"
@@ -4298,8 +4813,8 @@ def test_compat_exec_pending_removal_diagnostic_preserves_sync_precedence(
         "Sandbox 'box' workload ended while removal was pending; LibreSBX will "
         "not remove it without a successful final Git synchronization."
     ) in error
-    if workload_status:
-        assert "Git synchronization also failed after workload failure" in error
+    assert "Git synchronization also failed after workload failure" not in error
+    assert "stale" not in events
 
 
 class IsolatedOwnershipRunner:

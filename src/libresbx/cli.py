@@ -7,7 +7,7 @@ import os
 import signal
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -56,14 +56,13 @@ from .git_return import (
     recover_stale_generation,
     generation_sync_lock,
     removal_is_pending,
-    synchronize_generation,
     synchronize_generation_locked,
     synchronize_host_heads_locked,
     try_acquire_workload_exclusive,
     validate_guest_repository_copy,
 )
 from .host_agents import resolve_host_agent
-from .models import CommandOutcome
+from .models import CommandOutcome, SyncHooksOutcome
 from .microsandbox_backend import (
     MicrosandboxDependencies,
     MicrosandboxInventoryHooks,
@@ -91,6 +90,7 @@ from .sbx_compat import (
     help_text as compatibility_help_text,
     resolve_workspace,
 )
+from .synchronization import run_sync_hooks
 
 
 USAGE_TEXT = """\
@@ -660,19 +660,8 @@ def _run_microsandbox(
             )
         sync_failure: InfrastructureFailure | None = None
         if active_state:
-            isolated = _IsolatedLifecycle(
-                active_state[0],
-                GuestGitTransport(
-                    msb_executable=executable,
-                    sandbox_name=active_state[0].manifest.sandbox_name,
-                    guest_root=active_state[0].manifest.guest_root,
-                    home=home,
-                    msb_home=runtime_environment.get("MSB_HOME") or None,
-                ),
-            )
             try:
-                sync_result = _synchronize_isolated(isolated)
-                _report_sync(plan.sandbox_name, isolated, sync_result)
+                session.synchronize_after_workload()
             except InfrastructureFailure as error:
                 sync_failure = error
                 if not _outcome_succeeded(outcome):
@@ -827,25 +816,11 @@ def _direct_auth_warning(agent: str | None) -> str:
 
 def _stale_snapshot_notice() -> str:
     return (
-        "Isolated snapshot: run 'sbx git-sync <exact-name>' to exchange committed "
+        "Isolated snapshot: run 'sbx sync <exact-name>' to exchange committed "
         "branches without recycling; remove and relaunch only to refresh "
         "uncommitted host files or other creation-snapshot content that sync "
         "does not transfer."
     )
-
-
-def _synchronize_isolated(isolated: _IsolatedLifecycle) -> DirectSyncResult:
-    try:
-        return synchronize_generation(isolated.state, isolated.transport)
-    except GitSyncFailure as error:
-        raise InfrastructureFailure(
-            str(error), stream=OutputStream.STDERR
-        ) from error
-    except (OSError, ValueError, GitWorkspaceError) as error:
-        raise InfrastructureFailure(
-            "Git synchronization failed (host operation).",
-            stream=OutputStream.STDERR,
-        ) from error
 
 
 def _isolated_worktree_is_clean(isolated: _IsolatedLifecycle) -> bool:
@@ -1056,6 +1031,16 @@ def _report_explicit_sync(
             "Guest temporary-file cleanup was incomplete; synchronization results "
             "are retained."
         )
+    if not outcome.hook_outcome.succeeded:
+        state = (
+            "Synchronization hook effects may have been retained."
+            if outcome.hook_outcome.host_may_have_changed
+            else "No synchronization hook was started."
+        )
+        lines.append(
+            f"Synchronization hooks failed: {outcome.hook_outcome.failure}. "
+            f"{state} Retry after repairing the hook."
+        )
     if outcome.runtime is SyncRuntimeState.UNCERTAIN:
         lines.append(
             "Sandbox runtime state is uncertain and it may remain running; inspect "
@@ -1186,6 +1171,43 @@ def _provider_lifecycle_hooks(
         assert isinstance(isolated, _IsolatedLifecycle)
         return _isolated_worktree_is_clean(isolated)
 
+    def run_hooks_locked(
+        isolated: object,
+        reason: str,
+        writable_exposures: Sequence[str],
+        materialize_guest_exec: Callable[[str], str],
+    ) -> SyncHooksOutcome:
+        assert isinstance(isolated, _IsolatedLifecycle)
+        manifest = isolated.state.manifest
+        host_project = (
+            manifest.source_root
+            if manifest.relative_cwd == "."
+            else os.path.join(
+                manifest.source_root,
+                *manifest.relative_cwd.split("/"),
+            )
+        )
+        try:
+            document = ConfigStore(
+                host_project,
+                home=runtime_environment.get("HOME"),
+                xdg_config_home=_host_config_home(runtime_environment),
+            ).load()
+            return run_sync_hooks(
+                document.sync_hooks,
+                reason=reason,
+                host_project=host_project,
+                guest_root=manifest.guest_root,
+                host_environment=runtime_environment,
+                writable_exposures=writable_exposures,
+                materialize_guest_exec=materialize_guest_exec,
+                hook_config_sources=document.sync_hook_sources,
+            )
+        except InfrastructureFailure as error:
+            return SyncHooksOutcome(failure=error.message)
+        except (OSError, ValueError) as error:
+            return SyncHooksOutcome(failure=str(error))
+
     def report(sandbox_name: str, value: object) -> None:
         isolated = last_isolated[sandbox_name]
         assert isinstance(value, DirectSyncResult)
@@ -1239,6 +1261,7 @@ def _provider_lifecycle_hooks(
         acquire_workload_exclusive=acquire_exclusive,
         removal_is_pending=pending,
         release_lock=release,
+        run_sync_hooks_locked=run_hooks_locked,
     )
 
 
@@ -1306,7 +1329,7 @@ def main(
                 if route.argv[:1] == ("--debug",)
                 else route.argv[0]
             )
-            safe_sync_provider = provider_command == "git-sync"
+            safe_sync_provider = provider_command == "sync"
             executable = discover_microsandbox(
                 home=home,
                 environment=runtime_environment,
@@ -1316,7 +1339,7 @@ def main(
             )
             lifecycle_hooks = None
             inventory_hooks = None
-            if provider_command in {"list", "exec", "git-sync", "stop", "rm"}:
+            if provider_command in {"list", "exec", "sync", "stop", "rm"}:
                 try:
                     state_layout = StateLayout.from_environment(runtime_environment)
                 except GitWorkspaceError as error:
@@ -1328,7 +1351,7 @@ def main(
                 inventory_hooks = _provider_inventory_hooks(
                     state_layout, executable, runtime_environment
                 )
-            if provider_command in {"exec", "git-sync", "stop", "rm"}:
+            if provider_command in {"exec", "sync", "stop", "rm"}:
                 lifecycle_hooks = _provider_lifecycle_hooks(
                     state_layout, executable, runtime_environment
                 )

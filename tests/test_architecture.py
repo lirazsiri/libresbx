@@ -692,8 +692,11 @@ def test_git_return_is_direct_to_host_refs_with_no_second_sync_object_database()
     assert "git_seed_mode" in git_return
     assert "sync.git" not in git_return
     assert "landings" not in git_return
-    assert "synchronize_generation(isolated.state, isolated.transport)" in cli
-    assert "provider_command in {\"exec\", \"git-sync\", \"stop\", \"rm\"}" in cli
+    assert "session.synchronize_after_workload()" in cli
+    assert "_coordinate_synchronization" in (
+        PACKAGE / "microsandbox_backend.py"
+    ).read_text()
+    assert "provider_command in {\"exec\", \"sync\", \"stop\", \"rm\"}" in cli
 
 
 def test_runtime_and_document_normalization_have_exact_alias_aware_owners():

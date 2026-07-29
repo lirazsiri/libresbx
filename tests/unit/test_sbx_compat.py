@@ -137,7 +137,7 @@ def test_run_new_is_translated_as_a_managed_global():
         (["ls"], ("list",)),
         (["ls", "--json"], ("list",)),
         (["ls", "-q"], ("list",)),
-        (["git-sync", "box"], ("git-sync",)),
+        (["sync", "box"], ("sync",)),
         (["stop", "box"], ("stop",)),
         (["rm", "box", "--force"], ("rm", "--force")),
         (["cp", "local", "box:/tmp/x"], ("copy", "local", "box:/tmp/x")),
@@ -215,7 +215,7 @@ def test_ls_recognized_output_aliases_still_share_duplicate_tracking(options):
         classify(("ls", *options, "box"))
 
 
-@pytest.mark.parametrize("command", ["ls", "git-sync", "stop"])
+@pytest.mark.parametrize("command", ["ls", "sync", "stop"])
 def test_contextual_lifecycle_commands_default_to_current_directory(command):
     request = classify([command])
     assert isinstance(request, ProviderRequest)
@@ -229,7 +229,7 @@ def test_contextual_lifecycle_commands_default_to_current_directory(command):
         (["stop", "./project"], "./project", False),
         (["ls", "/"], "/", False),
         (["stop", "/"], "/", False),
-        (["git-sync", "7486"], "7486", False),
+        (["sync", "7486"], "7486", False),
         (["rm", "project"], "project", False),
         (["rm", "--force", "project"], "project", True),
     ],
@@ -417,10 +417,10 @@ def test_exec_options_preserve_order_and_resolve_host_environment():
         ["ls", ""],
         ["exec", "--detach", "box", "cmd"],
         ["exec", "--env", "MISSING", "box", "cmd"],
-        ["git-sync", ""],
-        ["git-sync", "one", "two"],
-        ["git-sync", "--all"],
-        ["git-sync", "/"],
+        ["sync", ""],
+        ["sync", "one", "two"],
+        ["sync", "--all"],
+        ["sync", "/"],
         ["stop", "--all"],
         ["rm", "one", "two"],
         ["rm", "--all", "--force"],
@@ -575,9 +575,9 @@ def test_post_run_attached_resource_option_suggests_split_form(option):
     "argv",
     [
         ["help", "exec"],
-        ["help", "git-sync"],
+        ["help", "sync"],
         ["exec", "--help"],
-        ["git-sync", "--help"],
+        ["sync", "--help"],
         ["diagnose", "-h"],
         ["--debug", "exec", "--help"],
         ["doctor", "-h"],
@@ -595,10 +595,10 @@ def test_doctor_help_resolves_to_diagnose():
 
 
 def test_sync_help_owns_the_complete_exchange_contract():
-    expected = help_text("git-sync")
+    expected = help_text("sync")
     normalized = " ".join(expected.split())
-    assert classify(["git-sync", "--help"]) == HelpRequest("git-sync")
-    assert classify(["help", "git-sync"]) == HelpRequest("git-sync")
+    assert classify(["sync", "--help"]) == HelpRequest("sync")
+    assert classify(["help", "sync"]) == HelpRequest("sync")
     for fact in (
         "committed branches",
         "publish first",
@@ -617,6 +617,24 @@ def test_sync_help_owns_the_complete_exchange_contract():
         assert fact in normalized
 
 
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["git-sync"],
+        ["git-sync", "--help"],
+        ["help", "git-sync"],
+    ],
+)
+def test_retired_git_sync_spelling_is_rejected_with_migration_guidance(argv):
+    with pytest.raises(CompatibilityError) as caught:
+        classify(argv)
+
+    message = str(caught.value)
+    assert "'git-sync' was renamed to 'sync'" in message
+    assert "sbx" in message
+    assert "sync" in message
+
+
 def test_help_is_command_oriented_with_only_required_run_detail():
     top_level = help_text(None)
     assert top_level.startswith("Commands:\n")
@@ -631,7 +649,7 @@ def test_help_is_command_oriented_with_only_required_run_detail():
         "run",
         "ls",
         "exec",
-        "git-sync",
+        "sync",
         "stop",
         "rm",
         "cp",
