@@ -977,13 +977,17 @@ def _report_explicit_sync(
 ) -> None:
     prefix = isolated.state.manifest.remote_tracking_prefix.namespace
     host_destination = f"{prefix}/*"
-    lines = [f"Git synchronization for {sandbox_name}:"]
+    lines: list[str] = []
 
     if outcome.outbound is SyncDirectionState.COMPLETED:
-        lines.append(
-            f"Guest branches published to sandbox-owned host {host_destination}."
-        )
-        if outcome.outbound_result is not None:
+        if (
+            outcome.outbound_result is not None
+            and outcome.outbound_result.changed
+        ):
+            lines.append(
+                "Guest branches published to sandbox-owned host "
+                f"{host_destination}."
+            )
             expected = isolated.state.manifest.remote_tracking_prefix
             if outcome.outbound_result.prefix != expected:
                 raise InfrastructureFailure(
@@ -1020,22 +1024,31 @@ def _report_explicit_sync(
         )
 
     if outcome.inbound is SyncDirectionState.COMPLETED:
-        lines.append("Host branches imported into guest host/*.")
+        if (
+            outcome.inbound_result is not None
+            and outcome.inbound_result.changed
+        ):
+            lines.append("Host branches imported into guest host/*.")
     elif outcome.inbound is SyncDirectionState.SKIPPED:
         lines.append(
             "Host branch import into guest host/* was skipped because guest "
             "publication did not complete."
         )
     else:
+        retained = (
+            "Guest publication above is retained. "
+            if outcome.outbound_result is not None
+            and outcome.outbound_result.changed
+            else ""
+        )
         lines.append(
-            "Guest publication above is retained. Host branch import into guest "
-            f"host/* failed ({_sync_category(outcome.inbound_failure_category)}); "
-            "retry is safe."
+            f"{retained}Host branch import into guest host/* failed "
+            f"({_sync_category(outcome.inbound_failure_category)}); retry is safe."
         )
 
     if outcome.host_cleanup_failed:
         lines.append(
-            "Host temporary-file cleanup failed; both direction facts above are "
+            "Host temporary-file cleanup failed; synchronization results are "
             "retained and retry is safe."
         )
     if outcome.guest_cleanup_failed:
@@ -1048,6 +1061,10 @@ def _report_explicit_sync(
             "Sandbox runtime state is uncertain and it may remain running; inspect "
             "it before relying on its prior stopped state."
         )
+
+    if not lines:
+        return
+    lines.insert(0, f"Git synchronization for {sandbox_name}:")
 
     stream = sys.stdout if outcome.succeeded else sys.stderr
     print("\n".join(lines), file=stream)

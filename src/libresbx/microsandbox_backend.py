@@ -1864,6 +1864,7 @@ class MicrosandboxSyncOutcome:
     inbound: SyncDirectionState
     runtime: SyncRuntimeState
     outbound_result: DirectSyncResult | None = None
+    inbound_result: InboundSyncResult | None = None
     outbound_failure_category: str | None = None
     inbound_failure_category: str | None = None
     guest_cleanup_failed: bool = False
@@ -2877,6 +2878,7 @@ def _execute_lifecycle_sync(
     inbound = SyncDirectionState.SKIPPED
     runtime = SyncRuntimeState.RUNNING
     outbound_result: DirectSyncResult | None = None
+    inbound_result: InboundSyncResult | None = None
     outbound_category: str | None = None
     inbound_category: str | None = None
     guest_cleanup_failed = False
@@ -2953,6 +2955,7 @@ def _execute_lifecycle_sync(
         inbound=inbound,
         runtime=runtime,
         outbound_result=outbound_result,
+        inbound_result=inbound_result,
         outbound_failure_category=outbound_category,
         inbound_failure_category=inbound_category,
         guest_cleanup_failed=guest_cleanup_failed,
@@ -2975,7 +2978,7 @@ def _guest_sync_operations(
     environment: Mapping[str, str],
     sandbox_name: str,
 ) -> GuestSyncOperations:
-    def checked(argv: Sequence[str]) -> None:
+    def checked(argv: Sequence[str]):
         try:
             if run is subprocess.run:
                 limits = SyncLimits()
@@ -3007,6 +3010,7 @@ def _guest_sync_operations(
             raise GitSyncFailure("host-operation") from error
         if completed.returncode != 0:
             raise GitSyncFailure("transport")
+        return completed
 
     def copy_bundle(host_path: str, guest_path: str) -> None:
         checked(
@@ -3034,8 +3038,8 @@ def _guest_sync_operations(
             )
         )
 
-    def execute(guest_root: str, command: Sequence[str]) -> None:
-        checked(
+    def execute(guest_root: str, command: Sequence[str]) -> bool:
+        completed = checked(
             (
                 executable,
                 "exec",
@@ -3048,6 +3052,7 @@ def _guest_sync_operations(
                 *command,
             )
         )
+        return completed.stdout in ("changed\n", b"changed\n")
 
     def remove_temporary(guest_path: str) -> None:
         checked(

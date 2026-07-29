@@ -978,7 +978,7 @@ class GuestSyncOperations:
     """Fixed provider primitives used to refresh refs in an existing guest."""
 
     copy_bundle: Callable[[str, str], None]
-    execute: Callable[[str, Sequence[str]], None]
+    execute: Callable[[str, Sequence[str]], bool]
     remove_temporary: Callable[[str], None]
 
 
@@ -986,6 +986,7 @@ class GuestSyncOperations:
 class InboundSyncResult:
     """One completed host-head import and its best-effort guest cleanup fact."""
 
+    changed: bool = False
     guest_cleanup_failed: bool = False
 
 
@@ -1568,6 +1569,7 @@ def synchronize_host_heads_locked(
     host_cleanup_failed = False
     primary: GitSyncFailure | None = None
     completed = False
+    changed = False
     try:
         bundle_path = build_host_heads_bundle(
             state.manifest.source_root,
@@ -1580,7 +1582,7 @@ def synchronize_host_heads_locked(
                 f"libresbx-host-heads-{secrets.token_hex(16)}.bundle",
             )
             operations.copy_bundle(bundle_path, guest_path)
-        operations.execute(
+        changed = operations.execute(
             state.manifest.guest_root,
             (
                 "/bin/sh",
@@ -1606,28 +1608,37 @@ def synchronize_host_heads_locked(
                 "  git check-ref-format \"refs/remotes/host/$suffix\"\n"
                 "  printf '%s %s\\n' \"$suffix\" \"$oid\" >>\"$desired\"\n"
                 "done <\"$refs\"\n"
-                "git for-each-ref --format='%(refname)' "
+                "git for-each-ref "
+                "--format='%(refname) %(objectname) %(symref)' "
                 "refs/remotes/host >\"$existing\"\n"
+                "changed=0\n"
                 "{\n"
                 "  printf 'start\\n'\n"
-                "  while read -r ref; do\n"
+                "  while read -r ref oid symref extra; do\n"
                 "    [ -n \"$ref\" ] || continue\n"
                 "    suffix=${ref#refs/remotes/host/}\n"
                 "    if ! awk -v suffix=\"$suffix\" "
                 "'$1 == suffix { found=1 } END { exit !found }' "
                 "\"$desired\"; then\n"
                 "      printf 'delete %s\\n' \"$ref\"\n"
+                "      changed=1\n"
                 "    fi\n"
                 "  done <\"$existing\"\n"
                 "  while read -r suffix oid; do\n"
                 "    [ -n \"${suffix:-}\" ] || continue\n"
-                "    printf 'update refs/remotes/host/%s %s\\n' "
-                "\"$suffix\" \"$oid\"\n"
+                "    ref=refs/remotes/host/$suffix\n"
+                "    if ! awk -v ref=\"$ref\" -v oid=\"$oid\" "
+                "'$1 == ref && $2 == oid && NF == 2 "
+                "{ found=1 } END { exit !found }' \"$existing\"; then\n"
+                "      printf 'update %s %s\\n' \"$ref\" \"$oid\"\n"
+                "      changed=1\n"
+                "    fi\n"
                 "  done <\"$desired\"\n"
                 "  printf 'prepare\\ncommit\\n'\n"
                 "} >\"$transaction\"\n"
                 "git -c core.hooksPath=/dev/null update-ref "
-                "--no-deref --stdin <\"$transaction\"",
+                "--no-deref --stdin <\"$transaction\" >/dev/null\n"
+                "[ \"$changed\" -eq 0 ] || printf 'changed\\n'",
                 "libresbx-host-ref-replace",
                 guest_path or "",
             ),
@@ -1672,7 +1683,10 @@ def synchronize_host_heads_locked(
             guest_cleanup_failed=guest_cleanup_failed,
             host_cleanup_failed=True,
         )
-    return InboundSyncResult(guest_cleanup_failed=guest_cleanup_failed)
+    return InboundSyncResult(
+        changed=changed,
+        guest_cleanup_failed=guest_cleanup_failed,
+    )
 
 
 def build_host_heads_bundle(

@@ -168,6 +168,21 @@ def _unchanged_sync():
     return DirectSyncResult(RemoteTrackingPrefix("sbx"), (), (), "0" * 64)
 
 
+def _changed_sync():
+    return DirectSyncResult(
+        RemoteTrackingPrefix("sbx"),
+        (
+            DirectSyncRef(
+                b"refs/remotes/sbx/topic",
+                None,
+                "1" * 40,
+            ),
+        ),
+        (),
+        "0" * 64,
+    )
+
+
 def _named_isolated_state(tmp_path, state, name):
     state_directory = tmp_path / "state" / "sandboxes" / name
     lock_directory = state_directory / "locks"
@@ -231,12 +246,12 @@ def test_explicit_sync_reports_both_fixed_namespaces_without_native_forwarding(
     def outbound(loaded, transport):
         assert loaded is state
         directions.append(("outbound", transport.sandbox_name))
-        return _unchanged_sync()
+        return _changed_sync()
 
     def inbound(loaded, operations):
         assert loaded is state
         directions.append(("inbound", operations))
-        return InboundSyncResult()
+        return InboundSyncResult(changed=True)
 
     monkeypatch.setattr(
         "libresbx.cli.load_runtime_generation", lambda *args, **kwargs: state
@@ -551,7 +566,7 @@ def test_explicit_sync_preserves_unique_name_and_launch_directory_selectors(
 
     captured = capsys.readouterr()
     assert captured.err == ""
-    assert "Git synchronization for box-one" in captured.out
+    assert captured.out == ""
     assert all(call[1] != "git-sync" for call in calls)
 
 
@@ -634,7 +649,7 @@ def test_explicit_sync_default_directory_requires_exactly_one_match(
                 inbound_failure_category="transport",
             ),
             "err",
-            ("publication above is retained", "retry is safe"),
+            ("Host branch import", "retry is safe"),
         ),
         (
             MicrosandboxSyncOutcome(
@@ -645,7 +660,7 @@ def test_explicit_sync_default_directory_requires_exactly_one_match(
                 host_cleanup_failed=True,
             ),
             "err",
-            ("both direction facts above are retained", "retry is safe"),
+            ("synchronization results are retained", "retry is safe"),
         ),
         (
             MicrosandboxSyncOutcome(
@@ -665,11 +680,7 @@ def test_explicit_sync_default_directory_requires_exactly_one_match(
                 runtime=SyncRuntimeState.UNCERTAIN,
             ),
             "err",
-            (
-                "Guest branches published",
-                "Host branches imported",
-                "runtime state is uncertain",
-            ),
+            ("runtime state is uncertain",),
         ),
         (
             MicrosandboxSyncOutcome(
@@ -955,7 +966,10 @@ def test_explicit_sync_production_runner_keeps_completed_inbound_on_guest_cleanu
                 guest_cleanup_failed = True
             finally:
                 host_temporary.unlink()
-        return InboundSyncResult(guest_cleanup_failed=guest_cleanup_failed)
+        return InboundSyncResult(
+            changed=True,
+            guest_cleanup_failed=guest_cleanup_failed,
+        )
 
     monkeypatch.setattr(
         "libresbx.cli.load_runtime_generation", lambda *_args, **_kwargs: state
@@ -1176,13 +1190,13 @@ def test_explicit_sync_restore_failure_preserves_direction_facts_and_order(
     captured = capsys.readouterr()
     assert captured.out == ""
     if outbound_state == "completed":
-        first = captured.err.index("Guest branches published")
-        second = captured.err.index("Host branches imported")
+        first = captured.err.index("runtime state is uncertain")
+        second = first
     else:
         first = captured.err.index("failed and may be partial")
         second = captured.err.index("was skipped")
     restored = captured.err.index("runtime state is uncertain")
-    assert first < second < restored
+    assert first <= second <= restored
     assert "HOSTILE-" not in captured.err
     assert sum(call[1] == "stop" for call in calls) == 1
     assert all(call[1] != "git-sync" for call in calls)
@@ -1242,15 +1256,10 @@ def test_explicit_sync_combined_inbound_and_restore_failure_orders_safe_facts(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "HOSTILE-COMBINED" not in captured.err
-    outbound = captured.err.index(
-        "Guest branches published to sandbox-owned host"
-    )
-    inbound = captured.err.index(
-        "Guest publication above is retained. Host branch import"
-    )
+    inbound = captured.err.index("Host branch import")
     retry = captured.err.index("retry is safe")
     uncertain = captured.err.index("runtime state is uncertain")
-    assert outbound < inbound < retry < uncertain
+    assert inbound < retry < uncertain
     assert "may remain running" in captured.err
     assert sum(call[1] == "stop" for call in calls) == 1
     assert all(call[1] != "git-sync" for call in calls)

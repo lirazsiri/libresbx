@@ -479,6 +479,7 @@ def _inbound_state_and_guest(tmp_path):
         )
         if completed.returncode:
             raise GitSyncFailure("transport")
+        return completed.stdout == b"changed\n"
 
     def remove_temporary(path):
         os.unlink(path)
@@ -510,6 +511,7 @@ def test_inbound_host_heads_create_force_prune_and_preserve_checkout(tmp_path):
     assert first_main == _git(root, "rev-parse", "refs/heads/main")
     assert _git(guest, "rev-parse", "refs/remotes/host/topic") == first_main
     assert result.guest_cleanup_failed is False
+    assert result.changed is True
     assert copied and all(not os.path.exists(path) for path in copied)
 
     tree = _git(root, "rev-parse", "HEAD^{tree}")
@@ -535,8 +537,9 @@ def test_inbound_host_heads_create_force_prune_and_preserve_checkout(tmp_path):
     _git(guest, "update-ref", "refs/remotes/host/guest-created", original_head)
 
     with generation_sync_lock(state):
-        synchronize_host_heads_locked(state, operations)
+        result = synchronize_host_heads_locked(state, operations)
 
+    assert result.changed is True
     assert _git(guest, "rev-parse", "refs/remotes/host/main") == rewritten
     assert _git(
         guest,
@@ -549,6 +552,11 @@ def test_inbound_host_heads_create_force_prune_and_preserve_checkout(tmp_path):
     assert _git(guest, "rev-parse", "refs/remotes/other/kept") == original_head
     assert _git(guest, "status", "--short") == "M tracked\n?? untracked"
     assert (guest / ".git" / "config").read_bytes() == config_before
+
+    with generation_sync_lock(state):
+        result = synchronize_host_heads_locked(state, operations)
+
+    assert result.changed is False
 
 
 def test_zero_host_heads_skips_bundle_and_atomically_deletes_reserved_refs(
