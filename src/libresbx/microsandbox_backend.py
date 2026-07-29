@@ -1908,6 +1908,7 @@ def execute_provider_command(
     inspect_target: str | None = None,
     selector: str | None = None,
     selector_force: bool = False,
+    selector_optional: bool = False,
     current_directory: str | None = None,
     environment: Mapping[str, str] | None = None,
     dependencies: MicrosandboxDependencies | None = None,
@@ -1927,6 +1928,8 @@ def execute_provider_command(
     run = (dependencies or MicrosandboxDependencies()).run
     guest_sync_run = run
     runtime_environment = dict(os.environ if environment is None else environment)
+    if current_directory is not None:
+        current_directory = os.path.realpath(current_directory)
     debug_prefix = ("--debug",) if operation[0] == "--debug" else ()
     prefix = (executable, *debug_prefix)
     selected_names: tuple[str, ...] = ()
@@ -1954,6 +1957,11 @@ def execute_provider_command(
         )
     if list_output is not None:
         raise ValueError("list output mode requires the list command")
+    guidance_selector = selector
+    selector_was_omitted = command == "exec" and selector_optional and selector == "."
+    if selector_was_omitted:
+        selector = current_directory or os.path.realpath(os.getcwd())
+        guidance_selector = None
     if selector is not None:
         _records, names = _resolve_selector(
             run,
@@ -1963,7 +1971,35 @@ def execute_provider_command(
             current_directory=current_directory if command == "exec" else None,
         )
         names = list(dict.fromkeys(names))
+        if (
+            command == "exec"
+            and not names
+            and selector_optional
+            and not selector_was_omitted
+        ):
+            fallback_selector = current_directory or os.path.realpath(os.getcwd())
+            _records, names = _resolve_selector(
+                run,
+                prefix,
+                runtime_environment,
+                fallback_selector,
+            )
+            names = list(dict.fromkeys(names))
+            if names:
+                operation = _prepend_exec_selector_to_command(
+                    operation,
+                    command_index=len(debug_prefix),
+                    expected=inspect_target,
+                )
+                selector = fallback_selector
+                selector_was_omitted = True
+                guidance_selector = None
         if selector is not None and not names:
+            if command == "exec" and selector_was_omitted:
+                raise _failure(
+                    f"No sandboxes match current directory "
+                    f"{os.path.realpath(current_directory or os.getcwd())!r}"
+                )
             guidance = (
                 "; run 'sbx ls /', then retry with an exact name"
                 if command == "git-sync"
@@ -1981,6 +2017,17 @@ def execute_provider_command(
             raise _failure(
                 f"Selector {selector!r} matches {len(names)} sandboxes; "
                 "use --force to remove all matches"
+            )
+        if (
+            selector is not None
+            and command == "exec"
+            and len(names) > 1
+            and selector_was_omitted
+        ):
+            joined = ", ".join(names)
+            raise _failure(
+                f"Current directory matches multiple sandboxes: {joined}; "
+                "retry with a sandbox selector"
             )
         if selector is not None and command == "exec" and len(names) > 1:
             joined = ", ".join(names)
@@ -2029,6 +2076,7 @@ def execute_provider_command(
             environment=runtime_environment,
             hooks=lifecycle_hooks,
             force_incompatible_oauth=selector_force,
+            guidance_selector=guidance_selector,
         )
     if command == "git-sync" and lifecycle_hooks is None:
         raise _failure(
@@ -2112,6 +2160,49 @@ def _replace_exec_target(
         replacement,
         *operation[target_index + 1 :],
     )
+
+
+def _prepend_exec_selector_to_command(
+    operation: tuple[str, ...],
+    *,
+    command_index: int,
+    expected: str | None,
+) -> tuple[str, ...]:
+    """Reinterpret an unmatched selector candidate as the first command word."""
+
+    if expected is None:
+        raise ValueError("translated Microsandbox exec operation has no selector")
+    target_index = command_index + 2
+    while (
+        target_index < len(operation)
+        and operation[target_index] in {"--env", "--workdir", "--user"}
+    ):
+        target_index += 2
+    if (
+        target_index + 1 >= len(operation)
+        or operation[target_index] != expected
+        or operation[target_index + 1] != "--"
+    ):
+        raise ValueError("invalid translated Microsandbox exec operation")
+    command_index = target_index + 2
+    return (
+        *operation[:command_index],
+        expected,
+        *operation[command_index:],
+    )
+
+
+def _exec_command_arguments(
+    operation: tuple[str, ...],
+    *,
+    expected_target: str,
+) -> tuple[str, ...]:
+    """Return the command portion of one validated translated exec operation."""
+
+    for target_index, argument in enumerate(operation[:-1]):
+        if argument == expected_target and operation[target_index + 1] == "--":
+            return operation[target_index + 2 :]
+    raise ValueError("invalid translated Microsandbox exec operation")
 
 
 def _execute_lifecycle_operation(
@@ -2473,6 +2564,8 @@ def _require_lifecycle_oauth_admission(
     inspected: _InspectedSandbox,
     *,
     force_incompatible: bool = False,
+    guidance_selector: str | None = None,
+    guidance_command: Sequence[str] = (),
 ) -> None:
     """Admit only current exact-header OAuth sandboxes to direct execution."""
 
@@ -2499,9 +2592,16 @@ def _require_lifecycle_oauth_admission(
                 f"{provider} OAuth credential boundary."
             )
             if not force_incompatible:
+                retry = ["sbx", "exec", "--force"]
+                if guidance_selector is not None:
+                    retry.append(guidance_selector)
+                retry.append("--")
+                retry.extend(guidance_command)
+                rendered_retry = shlex.join(retry)
+                if not guidance_command:
+                    rendered_retry += " COMMAND [ARG...]"
                 raise _failure(
-                    f"{message} Retry with "
-                    f"'sbx exec --force {inspected.name!r} -- COMMAND [ARG...]' "
+                    f"{message} Retry with `{rendered_retry}` "
                     "to access it anyway."
                 )
             print(
@@ -2529,6 +2629,7 @@ def _execute_lifecycle_exec(
     environment: Mapping[str, str],
     hooks: MicrosandboxLifecycleHooks,
     force_incompatible_oauth: bool = False,
+    guidance_selector: str | None = None,
 ) -> CommandOutcome:
     workload = hooks.acquire_workload(name)
     try:
@@ -2539,6 +2640,11 @@ def _execute_lifecycle_exec(
             environment,
             inspected,
             force_incompatible=force_incompatible_oauth,
+            guidance_selector=guidance_selector,
+            guidance_command=_exec_command_arguments(
+                operation,
+                expected_target=name,
+            ),
         )
         isolated = hooks.load_isolated(name, inspected.labels)
         status = inspected.status

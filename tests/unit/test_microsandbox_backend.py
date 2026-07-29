@@ -1478,6 +1478,107 @@ def test_provider_exec_prefers_sole_current_directory_fragment_match():
     assert [call[1] for call in calls] == ["list", "list", "inspect", "exec"]
 
 
+def test_provider_exec_reinterprets_unmatched_selector_as_local_command(tmp_path):
+    calls = []
+    local_name = "sbx-turnkey2-b69450b5e8e1"
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        calls.append(argv)
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": local_name}])
+        elif argv[1] == "inspect":
+            stdout = json.dumps(
+                {
+                    "status": "Running",
+                    "active_config": {
+                        "labels": {
+                            "sbx.managed": "true",
+                            "sbx.host-cwd": str(tmp_path),
+                        }
+                    },
+                }
+            )
+        else:
+            assert argv == (
+                "/usr/bin/msb",
+                "exec",
+                "--no-tty",
+                local_name,
+                "--",
+                "/bin/bash",
+            )
+            stdout = ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    execute_provider_command(
+        ("exec", "--no-tty", ".", "--", "/bin/bash"),
+        executable="/usr/bin/msb",
+        inspect_target=".",
+        selector=".",
+        selector_optional=True,
+        current_directory=str(tmp_path),
+        environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    assert [call[1] for call in calls] == ["list", "inspect", "inspect", "exec"]
+
+
+def test_provider_exec_falls_back_to_local_command_with_arguments(tmp_path):
+    calls = []
+    local_name = "sbx-turnkey2-b69450b5e8e1"
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        calls.append(argv)
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": local_name}])
+        elif argv[1] == "inspect":
+            stdout = json.dumps(
+                {
+                    "status": "Running",
+                    "active_config": {
+                        "labels": {
+                            "sbx.managed": "true",
+                            "sbx.host-cwd": str(tmp_path),
+                        }
+                    },
+                }
+            )
+        else:
+            assert argv == (
+                "/usr/bin/msb",
+                "exec",
+                "--no-tty",
+                local_name,
+                "--",
+                "python3",
+                "-V",
+            )
+            stdout = ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    execute_provider_command(
+        ("exec", "--no-tty", "python3", "--", "-V"),
+        executable="/usr/bin/msb",
+        inspect_target="python3",
+        selector="python3",
+        selector_optional=True,
+        current_directory=str(tmp_path),
+        environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    assert [call[1] for call in calls] == [
+        "list",
+        "list",
+        "inspect",
+        "inspect",
+        "exec",
+    ]
+
+
 @pytest.mark.parametrize(
     ("provider", "labels"),
     [
@@ -1515,27 +1616,55 @@ def test_forced_lifecycle_oauth_schema_admission_warns_and_continues(
     assert "Continuing because --force was supplied" in warning
 
 
-def test_unforced_lifecycle_oauth_schema_admission_guides_exec_force():
-    inspected = microsandbox_backend._InspectedSandbox(
-        name="sbx-legacy",
-        status="Running",
-        labels={
-            "sbx.codex-auth-mode": "oauth",
-            "sbx.codex-boundary-schema": "1",
-        },
+def test_unforced_lifecycle_oauth_guidance_preserves_user_selector():
+    resolved = "sbx-libresbx-690afddee667"
+
+    def run(argv, **kwargs):
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": resolved}])
+        elif argv[1] == "inspect":
+            stdout = json.dumps(
+                {
+                    "status": "Running",
+                    "active_config": {
+                        "labels": {
+                            "sbx.codex-auth-mode": "oauth",
+                            "sbx.codex-boundary-schema": "1",
+                        }
+                    },
+                }
+            )
+        else:
+            raise AssertionError(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    hooks = MicrosandboxLifecycleHooks(
+        load_isolated=lambda *_args: None,
+        worktree_is_clean=lambda _isolated: True,
+        synchronization_lock=lambda _isolated: nullcontext(),
+        same_generation=lambda left, right: left is right,
+        synchronize_locked=lambda _isolated: _empty_sync_result(),
+        synchronize_inbound_locked=lambda *_args: InboundSyncResult(),
+        report_sync=lambda *_args: None,
+        report_explicit_sync=lambda *_args: None,
+        report_stale_snapshot=lambda *_args: None,
+        removed=lambda *_args: None,
+        **_unused_workload_hooks(),
     )
 
     with pytest.raises(InfrastructureFailure) as caught:
-        microsandbox_backend._require_lifecycle_oauth_admission(
-            lambda *_args, **_kwargs: None,
-            "/usr/bin/msb",
-            {},
-            inspected,
+        execute_provider_command(
+            ("exec", "--no-tty", "690", "--", "codex"),
+            executable="/usr/bin/msb",
+            inspect_target="690",
+            selector="690",
+            environment={},
+            dependencies=MicrosandboxDependencies(run=run),
+            lifecycle_hooks=hooks,
         )
 
-    assert (
-        "sbx exec --force 'sbx-legacy' -- COMMAND [ARG...]" in caught.value.message
-    )
+    assert "`sbx exec --force 690 -- codex`" in caught.value.message
+    assert f"sbx exec --force {resolved}" not in caught.value.message
     assert "msb rm" not in caught.value.message
 
 

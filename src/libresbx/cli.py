@@ -1321,8 +1321,9 @@ def main(
                 inspect_target=route.inspect_target,
                 selector=route.selector,
                 selector_force=route.selector_force,
+                selector_optional=route.selector_optional,
                 current_directory=(
-                    os.path.realpath(os.getcwd())
+                    os.getcwd()
                     if provider_command == "exec"
                     else None
                 ),

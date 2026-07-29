@@ -649,6 +649,7 @@ sbx ./project codex --model gpt-5
 sbx run -- python3 -m pytest -q
 sbx ls --json
 sbx ls /                       # List sandboxes from every directory
+sbx exec /bin/bash             # Use the sole sandbox for this directory
 sbx exec -e TERM -w /workspace devbox -- bash
 sbx git-sync devbox
 sbx stop devbox
@@ -656,10 +657,15 @@ sbx rm --force devbox
 sbx cp ./report.txt devbox:/workspace/report.txt
 ```
 
-`sbx exec` runs an arbitrary command inside an existing sandbox. Its selector
-may be the full sandbox name, a unique name fragment, or an existing launch
-directory matching exactly one sandbox. Ambiguous selectors are rejected with
-the matching names. When stdin and stdout are terminals, `claude` and `codex`
+`sbx exec` runs an arbitrary command inside an existing sandbox. When the
+current directory has exactly one sandbox, the selector may be omitted:
+`sbx exec /bin/bash`. Otherwise, a selector resolves the ambiguity and may be
+the full sandbox name, a unique name fragment, or an existing launch directory
+matching exactly one sandbox.
+Without `--`, the first operand is tried as a selector and becomes the first
+command word when it matches no sandbox; use `sbx exec -- COMMAND [ARG...]` to
+omit the selector explicitly. Ambiguous selectors are rejected with the
+matching names. When stdin and stdout are terminals, `claude` and `codex`
 commands automatically allocate an interactive terminal, as do bare `bash`,
 `fish`, `sh`, and `zsh` commands. Explicit `-i`, `-t`, or `--no-tty` options
 take precedence. Use `--no-tty` for scripted agent commands, or
@@ -668,7 +674,8 @@ take precedence. Use `--no-tty` for scripted agent commands, or
 For `exec`, `ls`, `stop`, and `rm`, a selector may be a sandbox name fragment or
 an existing directory. A directory selects sandboxes launched from that
 directory; `.` means the current directory, and `/` selects sandboxes from all
-directories. `exec` requires exactly one match. `ls` and `stop` default to `.`.
+directories. `exec` defaults to the current directory and requires exactly one
+match. `ls` and `stop` also default to `.`.
 Because removal is destructive, `rm` always requires an explicit selector and
 rejects multiple matches unless `--force` is supplied. It also rejects
 uncommitted Git changes in an isolated workspace unless `--force` explicitly

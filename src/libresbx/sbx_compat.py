@@ -107,6 +107,7 @@ class ProviderRequest:
     inspect_target: str | None = None
     selector: str | None = None
     selector_force: bool = False
+    selector_optional: bool = False
     list_output: ListOutput | None = None
 
 
@@ -205,11 +206,14 @@ Options:
 
 --json and --quiet are mutually exclusive.
 """,
-    "exec": """Usage: sbx exec [OPTIONS] SELECTOR [--] COMMAND [ARG...]
+    "exec": """Usage: sbx exec [OPTIONS] [SELECTOR] [--] COMMAND [ARG...]
 
 Execute a command in a sandbox. Managed isolated Git branches are synchronized
-to host remote-tracking refs after the command. SELECTOR is a sandbox name,
-unique name fragment, or existing launch directory matching one sandbox.
+to host remote-tracking refs after the command. When SELECTOR is omitted, the
+current directory must match exactly one sandbox. Without --, the first operand
+is tried as a selector and becomes part of COMMAND when it matches no sandbox.
+SELECTOR is a sandbox name, unique name fragment, or existing launch directory
+matching one sandbox.
 
 Options:
   -f, --force             Allow an incompatible legacy OAuth boundary
@@ -374,6 +378,7 @@ def classify(
         inspect_target=request.inspect_target,
         selector=request.selector,
         selector_force=request.selector_force,
+        selector_optional=request.selector_optional,
         list_output=request.list_output,
     )
 
@@ -519,10 +524,18 @@ def _parse_exec(
     transport_explicit = False
     translated: list[str] = []
     target: str | None = None
+    command: tuple[str, ...] | None = None
+    selector_optional = False
     while rest:
         token = rest.pop(0)
         if token == "--":
-            raise CompatibilityError("exec requires a sandbox SELECTOR before --")
+            if not rest:
+                raise CompatibilityError("exec requires a COMMAND")
+            target = "."
+            command = tuple(rest)
+            selector_optional = True
+            rest.clear()
+            break
         if not token.startswith("-") or token == "-":
             target = token
             break
@@ -571,28 +584,45 @@ def _parse_exec(
                 token,
                 "sbx exec [-f|--force] [-i|--interactive] [-t|--tty|--no-tty] "
                 "[-e ENV|--env ENV] [-w DIR|--workdir DIR] "
-                "[-u USER|--user USER] SELECTOR [--] COMMAND [ARG...]",
+                "[-u USER|--user USER] [SELECTOR] [--] COMMAND [ARG...]",
             )
     if target is None:
-        raise CompatibilityError("exec requires a sandbox SELECTOR")
+        raise CompatibilityError("exec requires a COMMAND")
     if not target:
         raise CompatibilityError("exec sandbox SELECTOR must not be empty")
-    if rest and rest[0] == "--":
-        rest.pop(0)
-    if not rest:
-        raise CompatibilityError("exec requires a COMMAND")
+    if command is None:
+        separator = bool(rest and rest[0] == "--")
+        if separator:
+            rest.pop(0)
+        if not rest:
+            if separator:
+                raise CompatibilityError("exec requires a COMMAND")
+            command = (target,)
+            target = "."
+            selector_optional = True
+        else:
+            command = tuple(rest)
+            selector_optional = not separator
     if (
         not transport_explicit
         and interactive_terminal
-        and _uses_implicit_tty(rest)
+        and (
+            _uses_implicit_tty(command)
+            or (
+                selector_optional
+                and target != "."
+                and _uses_implicit_tty((target, *command))
+            )
+        )
     ):
         tty = True
     mode = "--tty" if tty else "--stream" if interactive else "--no-tty"
     return ProviderRequest(
-        ("exec", mode, *translated, target, "--", *rest),
+        ("exec", mode, *translated, target, "--", *command),
         inspect_target=target,
         selector=target,
         selector_force=force,
+        selector_optional=selector_optional,
     )
 
 

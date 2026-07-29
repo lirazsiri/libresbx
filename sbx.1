@@ -180,7 +180,7 @@ sbx [OPTIONS] [DIRECTORY] [COMMAND [ARG...]]
 sbx [OPTIONS] run AGENT [ARG...]
 sbx [OPTIONS] run \-- COMMAND [ARG...]
 sbx ls [OPTIONS] [SELECTOR]
-sbx exec [OPTIONS] SELECTOR [\--] COMMAND [ARG...]
+sbx exec [OPTIONS] [SELECTOR] [\--] COMMAND [ARG...]
 sbx git-sync [SELECTOR]
 sbx stop [SELECTOR]
 sbx rm [OPTIONS] SELECTOR
@@ -202,6 +202,15 @@ selects sandboxes launched there;
 means the current directory, and
 .B /
 selects sandboxes from all directories.
+.B exec
+defaults to the current directory when it has exactly one matching sandbox.
+Without
+.BR \-- ,
+the first operand is tried as a selector and becomes the first command word
+when it matches no sandbox. Use
+.B sbx exec \-- COMMAND [ARG...]
+to omit the selector explicitly. A selector is required only to resolve
+multiple current-directory matches or to choose another sandbox.
 .B ls
 and
 .B stop
@@ -1179,6 +1188,7 @@ sbx \--verbose dev
 # Docker-style lifecycle commands
 sbx ./project codex \--model gpt-5
 sbx ls \--json
+sbx exec /bin/bash
 sbx exec \-it devbox \-- bash
 sbx stop devbox
 sbx rm \--force devbox

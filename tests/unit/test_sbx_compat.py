@@ -269,6 +269,35 @@ def test_exec_force_is_preserved_for_backend_admission(option):
     assert request.argv == ("exec", "--no-tty", "box", "--", "codex")
 
 
+def test_exec_bare_command_uses_the_current_directory_sandbox():
+    request = classify(
+        ["exec", "/bin/bash"],
+        interactive_terminal=True,
+    )
+
+    assert request.argv == ("exec", "--tty", ".", "--", "/bin/bash")
+    assert request.inspect_target == "."
+    assert request.selector == "."
+    assert request.selector_optional is True
+
+
+def test_exec_unseparated_first_operand_can_fall_back_from_selector_to_command():
+    request = classify(["exec", "python3", "-V"])
+
+    assert request.argv == ("exec", "--no-tty", "python3", "--", "-V")
+    assert request.inspect_target == "python3"
+    assert request.selector == "python3"
+    assert request.selector_optional is True
+
+
+def test_exec_leading_separator_explicitly_omits_selector():
+    request = classify(["exec", "--", "echo", "hello"])
+
+    assert request.argv == ("exec", "--no-tty", ".", "--", "echo", "hello")
+    assert request.selector == "."
+    assert request.selector_optional is True
+
+
 @pytest.mark.parametrize(
     "command",
     [
@@ -386,7 +415,6 @@ def test_exec_options_preserve_order_and_resolve_host_environment():
     [
         ["ls", "one", "two"],
         ["ls", ""],
-        ["exec", "box"],
         ["exec", "--detach", "box", "cmd"],
         ["exec", "--env", "MISSING", "box", "cmd"],
         ["git-sync", ""],
@@ -497,10 +525,10 @@ def test_known_docker_commands_are_actionably_unsupported(command):
             ["exec", "--detach", "box", "true"],
             "Docker exec option or operand '--detach' is outside LibreSBX's "
             "translation-only boundary; supported syntax: sbx exec "
-            "[-f|--force] [-i|--interactive] [-t|--tty|--no-tty] "
-            "[-e ENV|--env ENV] "
-            "[-w DIR|--workdir DIR] [-u USER|--user USER] SELECTOR [--] "
-            "COMMAND [ARG...]. This form is deferred; use the Microsandbox CLI "
+                "[-f|--force] [-i|--interactive] [-t|--tty|--no-tty] "
+                "[-e ENV|--env ENV] "
+                "[-w DIR|--workdir DIR] [-u USER|--user USER] [SELECTOR] [--] "
+                "COMMAND [ARG...]. This form is deferred; use the Microsandbox CLI "
             "directly if it provides the needed primitive.",
         ),
         (
