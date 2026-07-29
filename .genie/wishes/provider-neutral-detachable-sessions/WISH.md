@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | APPROVED |
+| **Status** | IN_PROGRESS |
 | **Slug** | `provider-neutral-detachable-sessions` |
 | **Date** | 2026-07-29 |
 | **Author** | Codex + user |
