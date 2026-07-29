@@ -2,6 +2,7 @@
 
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,7 @@ import pytest
 from setuptools.config.pyprojecttoml import load_file
 
 from libresbx.cli import HELP_TEXT
+from libresbx.sbx_compat import help_text as compatibility_help_text
 
 
 def test_template_overlay_and_entrypoint_identity_are_documented():
@@ -594,7 +596,12 @@ def test_sync_hook_examples_are_standalone_executable_and_convergent(tmp_path):
     for directory in (project, guest, private):
         directory.mkdir()
     wrapper = private / "guest-exec"
-    wrapper.write_text("#!/bin/sh\nexec \"$@\"\n")
+    helper_calls = private / "guest-exec-calls"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        f"printf 'call\\n' >>{shlex.quote(str(helper_calls))}\n"
+        "exec \"$@\"\n"
+    )
     wrapper.chmod(0o700)
     environment = os.environ.copy()
     environment.update(
@@ -635,8 +642,15 @@ def test_sync_hook_examples_are_standalone_executable_and_convergent(tmp_path):
                 completed.stdout,
                 completed.stderr,
             )
+        if example.name == "shell_hook.sh":
+            assert helper_calls.read_text().splitlines() == ["call", "call"]
 
-    assert (project / ".libresbx-shell-sync").read_text() == "shell:explicit\n"
+    shell_dialogue = (
+        "guest-three:host-three:guest-two:host-two:"
+        "guest-one:host-one:shell:explicit\n"
+    )
+    assert (project / ".libresbx-shell-sync").read_text() == shell_dialogue
+    assert (guest / ".libresbx-shell-sync").read_text() == shell_dialogue
     assert (project / ".libresbx-python-sync").read_text() == "python:explicit\n"
     assert (guest / ".genie-shaped-state").read_text() == "converged\n"
     assert (project / ".libresbx-genie-rounds").read_text().splitlines() == [
@@ -685,6 +699,51 @@ def test_sync_hook_contract_is_documented_on_public_and_contributor_surfaces():
         for phrase in phrases:
             assert phrase.casefold() in prose, phrase
         assert "git-sync" not in surface
+
+
+def test_sync_hook_operational_limits_and_project_workflow_are_documented():
+    root = Path(__file__).parents[1]
+    readme = " ".join((root / "README.md").read_text().split())
+    manual = " ".join(
+        (root / "sbx.1").read_text().replace("\\-", "-").split()
+    )
+    help_text = " ".join(compatibility_help_text("sync").split())
+
+    for surface in (readme, manual, help_text):
+        for phrase in (
+            "canonical Microsandbox 0.6.6 or newer",
+            "inherit",
+            "LIBRESBX_SYNC_*",
+            "300-second",
+            "65,536",
+        ):
+            assert phrase.casefold() in surface.casefold(), phrase
+
+    for surface in (readme, manual):
+        for phrase in (
+            "stored launch directory",
+            "sbx --save",
+            "printed path",
+            "caller values cannot override",
+            "stdout",
+            "stderr",
+            "skips later hooks",
+        ):
+            assert phrase.casefold() in surface.casefold(), phrase
+
+    contributing = (root / "CONTRIBUTING.md").read_text()
+    for phrase in (
+        "tests/test_docs.py",
+        "tests/test_packaging.py",
+        "tests/unit/test_synchronization.py",
+        "tests/unit/test_microsandbox_backend.py",
+        'PYTHONPATH="$PWD/src" .venv/bin/python -m pytest -q',
+        "LIBRESBX_REAL_MSB_SYNC_HOOKS=1",
+        "LIBRESBX_TEST_MSB=",
+        "LIBRESBX_TEST_MSB_HOME=",
+        "LIBRESBX_TEST_MSB_IMAGE=",
+    ):
+        assert phrase in contributing
 
 
 def test_readme_documents_the_bounded_codex_credential_contract():

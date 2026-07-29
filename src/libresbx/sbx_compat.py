@@ -253,7 +253,11 @@ EXECUTABLE sync from the canonical host project. They receive synchronization
 context plus LIBRESBX_GUEST_EXEC, the only supported interface for exact guest
 argv. Guest data and output are untrusted. Hooks own copy validation,
 atomicity, idempotency, and retries. A failure stops later hooks and can retain
-partial effects. Detached or surviving background work is unsupported.
+partial effects. Hook support requires canonical Microsandbox 0.6.6 or newer.
+Hooks inherit the host environment after caller LIBRESBX_SYNC_* values are
+scrubbed and reserved values are overwritten. Each hook has a 300-second wall
+limit and a 65,536-byte limit for each diagnostic stream; timeout or overflow
+fails the sequence. Detached or surviving background work is unsupported.
 
 If sandbox discovery fails, run `sbx ls /`, then retry with an exact name.
 """,
@@ -680,7 +684,9 @@ def _parse_stop(operands: tuple[str, ...]) -> ProviderRequest:
 def _parse_sync(operands: tuple[str, ...]) -> ProviderRequest:
     flag = next((token for token in operands if token.startswith("-")), None)
     if flag is not None:
-        raise _unsupported_option("sync", flag, "sbx sync [SELECTOR]")
+        raise CompatibilityError(
+            f"sync does not support option {flag!r}; use 'sbx help sync'"
+        )
     if len(operands) > 1:
         raise CompatibilityError("sync accepts at most one SELECTOR")
     selector = operands[0] if operands else "."

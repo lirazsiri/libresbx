@@ -77,7 +77,12 @@ from .host_paste import (
     host_paste,
     run_input_pty,
 )
-from .models import CommandOutcome, ProjectionMode, SyncHooksOutcome
+from .models import (
+    CommandOutcome,
+    ProjectionMode,
+    SyncHookDriverBinding,
+    SyncHooksOutcome,
+)
 
 
 _HARDWIRED_DEFAULT_IMAGE = "node:22-bookworm"
@@ -1829,9 +1834,9 @@ class MicrosandboxLifecycleHooks:
     removal_is_pending: Callable[[str], bool]
     release_lock: Callable[[object], None]
     run_sync_hooks_locked: Callable[
-        [object, str, Sequence[str], Callable[[str], str]],
+        [object, str, Sequence[str]],
         SyncHooksOutcome,
-    ] = lambda _isolated, _reason, _exposures, _materialize: SyncHooksOutcome()
+    ] = lambda _isolated, _reason, _exposures: SyncHooksOutcome()
 
 
 @dataclass(frozen=True)
@@ -1916,7 +1921,6 @@ def _coordinate_synchronization(
     reason: str,
     isolated: object,
     writable_host_exposures: Sequence[str],
-    materialize_guest_exec: Callable[[str], str],
     git_sync: Callable[[], object],
     git_succeeded: Callable[[object], bool] = lambda _result: True,
     hooks: MicrosandboxLifecycleHooks,
@@ -1930,7 +1934,6 @@ def _coordinate_synchronization(
         isolated,
         reason,
         writable_host_exposures,
-        materialize_guest_exec,
     )
     return _CoordinatedSynchronization(git_result, hook_outcome)
 
@@ -1943,6 +1946,7 @@ class _LifecyclePreparationFailure(InfrastructureFailure):
         primary: InfrastructureFailure | None,
         *,
         runtime_restored: bool,
+        restoration_failure: InfrastructureFailure | None = None,
     ) -> None:
         safe_message = _safe_lifecycle_message(primary)
         super().__init__(
@@ -1950,7 +1954,34 @@ class _LifecyclePreparationFailure(InfrastructureFailure):
             stream=OutputStream.STDERR,
         )
         self.primary = primary
+        self.primary_safe_message = safe_message
         self.runtime_restored = runtime_restored
+        self.restoration_failure = restoration_failure
+        self.hook_outcome = (
+            primary.outcome
+            if isinstance(primary, _SyncHookFailure)
+            else None
+        )
+
+
+class MicrosandboxLifecycleSyncFailure(InfrastructureFailure):
+    """Structured pre-stop/pre-remove synchronization and restoration facts."""
+
+    def __init__(
+        self,
+        command: str,
+        failure: _LifecyclePreparationFailure,
+    ) -> None:
+        super().__init__(
+            "Managed lifecycle synchronization failed.",
+            stream=OutputStream.STDERR,
+        )
+        self.command = command
+        self.primary = failure.primary
+        self.primary_safe_message = failure.primary_safe_message
+        self.hook_outcome = failure.hook_outcome
+        self.runtime_restored = failure.runtime_restored
+        self.restoration_failure = failure.restoration_failure
 
 
 class _DirtyWorktreeFailure(InfrastructureFailure):
@@ -2436,7 +2467,6 @@ def _execute_prepared_lifecycle_operation(
                         "pre-remove" if command == "rm" else "pre-stop"
                     ),
                     run=run,
-                    guest_sync_run=run,
                     executable=executable,
                     environment=environment,
                     hooks=hooks,
@@ -2790,7 +2820,6 @@ def _execute_lifecycle_exec(
                     current_isolated,
                     reason="post-exec",
                     run=run,
-                    guest_sync_run=run,
                     executable=executable,
                     environment=environment,
                     hooks=hooks,
@@ -2886,7 +2915,6 @@ def _synchronize_lifecycle_target(
     *,
     reason: str,
     run,
-    guest_sync_run,
     executable: str,
     environment: Mapping[str, str],
     hooks: MicrosandboxLifecycleHooks,
@@ -2902,7 +2930,6 @@ def _synchronize_lifecycle_target(
             isolated,
             reason=reason,
             run=run,
-            guest_sync_run=guest_sync_run,
             executable=executable,
             environment=environment,
             hooks=hooks,
@@ -2917,51 +2944,48 @@ def _synchronize_lifecycle_target_locked(
     *,
     reason: str,
     run,
-    guest_sync_run,
     executable: str,
     environment: Mapping[str, str],
     hooks: MicrosandboxLifecycleHooks,
     require_clean: bool = False,
 ) -> tuple[_InspectedSandbox, object, object]:
-    with _coordinated_locked_runtime(
-        inspected,
-        isolated,
-        run=run,
-        executable=executable,
-        environment=environment,
-        hooks=hooks,
-    ) as (refreshed, current_isolated):
-        if require_clean and not hooks.worktree_is_clean(current_isolated):
-            raise _DirtyWorktreeFailure(
-                f"Sandbox {inspected.name!r} has uncommitted Git changes; "
-                "commit them to a branch or retry removal with --force."
-            )
-        def synchronize_git() -> object:
-            result = hooks.synchronize_locked(current_isolated)
-            hooks.report_sync(inspected.name, result)
-            return result
-
-        coordinated = _coordinate_synchronization(
-            reason=reason,
-            isolated=current_isolated,
-            writable_host_exposures=refreshed.writable_host_exposures,
-            materialize_guest_exec=lambda private_directory: (
-                materialize_microsandbox_guest_exec(
-                    executable=executable,
-                    sandbox_name=inspected.name,
-                    private_directory=private_directory,
-                    environment=environment,
-                    dependencies=MicrosandboxDependencies(run=guest_sync_run),
-                )
-            ),
-            git_sync=synchronize_git,
+    coordinated: _CoordinatedSynchronization | None = None
+    try:
+        with _coordinated_locked_runtime(
+            inspected,
+            isolated,
+            run=run,
+            executable=executable,
+            environment=environment,
             hooks=hooks,
-        )
-        result = coordinated.git_result
-        assert coordinated.hook_outcome is not None
-        if not coordinated.hook_outcome.succeeded:
-            raise _SyncHookFailure(coordinated.hook_outcome)
-        return refreshed, current_isolated, result
+        ) as (refreshed, current_isolated):
+            if require_clean and not hooks.worktree_is_clean(current_isolated):
+                raise _DirtyWorktreeFailure(
+                    f"Sandbox {inspected.name!r} has uncommitted Git changes; "
+                    "commit them to a branch or retry removal with --force."
+                )
+
+            def synchronize_git() -> object:
+                result = hooks.synchronize_locked(current_isolated)
+                hooks.report_sync(inspected.name, result)
+                return result
+
+            coordinated = _coordinate_synchronization(
+                reason=reason,
+                isolated=current_isolated,
+                writable_host_exposures=refreshed.writable_host_exposures,
+                git_sync=synchronize_git,
+                hooks=hooks,
+            )
+            result = coordinated.git_result
+            assert coordinated.hook_outcome is not None
+            if not coordinated.hook_outcome.succeeded:
+                raise _SyncHookFailure(coordinated.hook_outcome)
+            return refreshed, current_isolated, result
+    except _LifecyclePreparationFailure as error:
+        if coordinated is not None and coordinated.hook_outcome is not None:
+            error.hook_outcome = coordinated.hook_outcome
+        raise
 
 
 @contextmanager
@@ -3019,7 +3043,9 @@ def _coordinated_locked_runtime(
                 )
             except InfrastructureFailure as cleanup:
                 raise _LifecyclePreparationFailure(
-                    primary, runtime_restored=False
+                    primary,
+                    runtime_restored=False,
+                    restoration_failure=cleanup,
                 ) from cleanup
         raise _LifecyclePreparationFailure(
             primary, runtime_restored=True
@@ -3035,7 +3061,9 @@ def _coordinated_locked_runtime(
                 )
             except InfrastructureFailure as primary:
                 raise _LifecyclePreparationFailure(
-                    None, runtime_restored=False
+                    None,
+                    runtime_restored=False,
+                    restoration_failure=primary,
                 ) from primary
 
 
@@ -3165,17 +3193,6 @@ def _execute_lifecycle_sync(
                     isolated=current_isolated,
                     writable_host_exposures=(
                         inspected.writable_host_exposures
-                    ),
-                    materialize_guest_exec=lambda private_directory: (
-                        materialize_microsandbox_guest_exec(
-                            executable=executable,
-                            sandbox_name=name,
-                            private_directory=private_directory,
-                            environment=environment,
-                            dependencies=MicrosandboxDependencies(
-                                run=guest_sync_run
-                            ),
-                        )
                     ),
                     git_sync=synchronize_git,
                     git_succeeded=lambda _result: (
@@ -3342,23 +3359,7 @@ def _pre_lifecycle_failure(
     if isinstance(failure.primary, _DirtyWorktreeFailure):
         return _failure(failure.primary.message)
 
-    context = []
-    safe_message = _safe_lifecycle_message(failure.primary)
-    if safe_message is not None:
-        context.append(safe_message)
-    if failure.runtime_restored:
-        consequence = (
-            f"Managed {command} failed before the requested operation was attempted. "
-            "Isolated state was preserved and the original sandbox runtime state "
-            "was retained or restored; repair the failure and retry."
-        )
-    else:
-        consequence = (
-            f"Managed {command} failed before the requested operation was attempted. "
-            "Isolated state was preserved, but the sandbox runtime state could not "
-            "be restored; inspect the sandbox, repair the failure, and retry."
-        )
-    return _failure("\n".join((*context, consequence)))
+    return MicrosandboxLifecycleSyncFailure(command, failure)
 
 
 def _provider_lifecycle_failure(command: str) -> InfrastructureFailure:
@@ -3912,17 +3913,6 @@ class MicrosandboxSession:
         self._codex_preflight = self._build_codex_preflight()
         self._claude_preflight = self._build_claude_preflight()
 
-    def materialize_guest_exec(self, private_directory: str) -> str:
-        """Create the standalone synchronous guest-exec helper for this target."""
-
-        return materialize_microsandbox_guest_exec(
-            executable=self.executable,
-            sandbox_name=self.plan.sandbox_name,
-            private_directory=private_directory,
-            environment=self._environment,
-            dependencies=MicrosandboxDependencies(run=self._run),
-        )
-
     def synchronize_after_workload(self) -> object | None:
         """Run the post-run boundary after releasing this session's lease."""
 
@@ -3960,7 +3950,6 @@ class MicrosandboxSession:
                 current_isolated,
                 reason="post-run",
                 run=self._run,
-                guest_sync_run=self._run,
                 executable=self.executable,
                 environment=self._environment,
                 hooks=hooks,
@@ -5089,6 +5078,24 @@ def materialize_microsandbox_guest_exec(
 ) -> str:
     """Write a private wrapper for exact synchronous ``msb exec --stream``."""
 
+    binding = admit_microsandbox_sync_hook_driver(
+        executable=executable,
+        sandbox_name=sandbox_name,
+        environment=environment,
+        dependencies=dependencies,
+    )
+    return binding.materialize_guest_exec(private_directory)
+
+
+def admit_microsandbox_sync_hook_driver(
+    *,
+    executable: str,
+    sandbox_name: str,
+    environment: Mapping[str, str],
+    dependencies: MicrosandboxDependencies | None = None,
+) -> SyncHookDriverBinding:
+    """Admit the proven provider before any hook temporary resource exists."""
+
     if not os.path.isabs(executable):
         raise ValueError("Microsandbox executable must be absolute")
     resolved_executable = os.path.realpath(executable)
@@ -5107,6 +5114,34 @@ def materialize_microsandbox_guest_exec(
         )
     if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", sandbox_name) is None:
         raise ValueError("Microsandbox sandbox name is invalid")
+
+    _require_supported_microsandbox(
+        resolved_executable,
+        environment=environment,
+        dependencies=dependencies,
+        minimum_version=_SYNC_HOOK_MINIMUM_MICROSANDBOX_VERSION,
+        minimum_requirement="Synchronization hooks require",
+    )
+
+    return SyncHookDriverBinding(
+        lambda private_directory: _write_microsandbox_guest_exec(
+            executable=resolved_executable,
+            sandbox_name=sandbox_name,
+            private_directory=private_directory,
+            environment=environment,
+        )
+    )
+
+
+def _write_microsandbox_guest_exec(
+    *,
+    executable: str,
+    sandbox_name: str,
+    private_directory: str,
+    environment: Mapping[str, str],
+) -> str:
+    """Materialize one already-admitted Microsandbox driver binding."""
+
     if not os.path.isabs(private_directory):
         raise ValueError("private sync directory must be absolute")
     resolved_directory = os.path.realpath(private_directory)
@@ -5119,14 +5154,6 @@ def materialize_microsandbox_guest_exec(
     ):
         raise ValueError("private sync directory must be a mode-0700 directory")
 
-    _require_supported_microsandbox(
-        resolved_executable,
-        environment=environment,
-        dependencies=dependencies,
-        minimum_version=_SYNC_HOOK_MINIMUM_MICROSANDBOX_VERSION,
-        minimum_requirement="Synchronization hooks require",
-    )
-
     lines = ["#!/bin/sh"]
     if "MSB_HOME" in environment:
         state_home = environment["MSB_HOME"]
@@ -5135,7 +5162,7 @@ def materialize_microsandbox_guest_exec(
         lines.append(f"export MSB_HOME={shlex.quote(state_home)}")
     lines.append(
         "exec "
-        f"{shlex.quote(resolved_executable)} exec --stream --quiet "
+        f"{shlex.quote(executable)} exec --stream --quiet "
         f"{shlex.quote(sandbox_name)} -- \"$@\""
     )
     wrapper = os.path.join(resolved_directory, "guest-exec")

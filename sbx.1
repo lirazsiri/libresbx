@@ -1050,6 +1050,11 @@ succeeds. Global hooks establish ordered slots; a same-named project hook
 replaces its slot,
 .B no-sync-hook
 removes a global slot, and new project hooks append in project order.
+Hook execution requires canonical Microsandbox 0.6.6 or newer:
+.B msb --version
+must print exactly
+.B msb MAJOR.MINOR.PATCH
+followed by one newline and no stderr.
 .PP
 LibreSBX invokes each hook as
 .I EXECUTABLE sync
@@ -1082,6 +1087,21 @@ and
 .B copy_from
 conveniences. Copying is ordinary stdin/stdout streaming.
 .PP
+The canonical host project is the stored launch directory: the real, absolute
+directory from which the managed sandbox was originally launched, including a
+launched subdirectory rather than only its Git worktree root. To configure it,
+return to that directory, run
+.B sbx --save
+to print and create the project configuration path, then edit the exact printed
+path.
+.PP
+Hooks inherit the trusted host environment. LibreSBX first removes every
+caller-provided
+.B LIBRESBX_SYNC_*
+variable and
+.BR LIBRESBX_GUEST_EXEC ,
+then writes the reserved values above; caller values cannot override them.
+.PP
 The host hook, generated wrapper, executable, and configuration are trusted host
 state. The guest runtime, guest files and processes, copied data, output, and
 diagnostics are untrusted guest data. Hooks must validate guest data and own
@@ -1092,8 +1112,10 @@ or timed-out hook stops later hooks and can leave partial earlier effects.
 Hooks own atomicity, idempotent convergence, and retry policy; write them so a
 repeated
 .B sbx sync
-converges. LibreSBX bounds runtime and diagnostics, terminates the hook process
-group and its active guest command on cancellation, and removes private scratch
+converges. Each hook has a 300-second wall timeout and may emit at most 65,536
+bytes on stdout and 65,536 bytes on stderr. Timeout or overflow fails that hook,
+skips later hooks, reports partial effects once execution started, terminates
+the owned process group and active guest command, and removes private scratch
 state. Detached or surviving background work is unsupported.
 .PP
 If LibreSBX cannot isolate a repository, it refuses to launch and explains why.

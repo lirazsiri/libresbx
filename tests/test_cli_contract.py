@@ -39,12 +39,15 @@ from libresbx.git_return import (
     plan_workspace as real_plan_workspace,
 )
 from libresbx.microsandbox_backend import (
+    _LifecyclePreparationFailure,
+    _SyncHookFailure,
     MicrosandboxDependencies,
+    MicrosandboxLifecycleSyncFailure,
     MicrosandboxSyncOutcome,
     SyncDirectionState,
     SyncRuntimeState,
 )
-from libresbx.models import CommandOutcome
+from libresbx.models import CommandOutcome, SyncHooksOutcome
 
 
 def _executable(path):
@@ -206,6 +209,30 @@ def _pre_lifecycle_failure(command, category, *, restored=True):
         f"Managed {command} failed before the requested operation was attempted. "
         f"{consequence}"
     )
+
+
+def test_cli_renders_ordered_structured_hook_and_restoration_facts():
+    hook_outcome = SyncHooksOutcome(
+        failure="hook 'publish' exited with status 9",
+        host_may_have_changed=True,
+    )
+    restoration_failure = InfrastructureFailure("provider detail")
+    prepared = _LifecyclePreparationFailure(
+        _SyncHookFailure(hook_outcome),
+        runtime_restored=False,
+        restoration_failure=restoration_failure,
+    )
+    failure = MicrosandboxLifecycleSyncFailure("rm", prepared)
+
+    assert failure.hook_outcome is hook_outcome
+    assert failure.restoration_failure is restoration_failure
+    assert cli._render_lifecycle_sync_failure(failure).splitlines() == [
+        "Synchronization hook failed: hook 'publish' exited with status 9. "
+        "Synchronization hook effects may have been retained.",
+        "Managed rm failed before the requested operation was attempted. "
+        "Isolated state was preserved, but the sandbox runtime state could "
+        "not be restored; inspect the sandbox, repair the failure, and retry.",
+    ]
 
 
 def _provider_lifecycle_failure(command):
@@ -491,9 +518,24 @@ def test_explicit_sync_help_routes_through_real_main(capsys, argv):
         "not atomic",
         "retrying is safe",
         "may remain running",
+        "canonical Microsandbox 0.6.6 or newer",
+        "inherit the host environment",
+        "LIBRESBX_SYNC_*",
+        "300-second",
+        "65,536-byte",
         "run `sbx ls /`, then retry with an exact name",
     ):
         assert fact in normalized
+
+
+def test_sync_unknown_option_points_to_command_help(capsys):
+    assert main(["sync", "--bogus"], environment={}) == 1
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.strip() == (
+        "sync does not support option '--bogus'; use 'sbx help sync'"
+    )
 
 
 @pytest.mark.parametrize(

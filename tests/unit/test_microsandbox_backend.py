@@ -56,6 +56,7 @@ from libresbx.microsandbox_backend import (
     MicrosandboxDependencies,
     MicrosandboxInventoryHooks,
     MicrosandboxLifecycleHooks,
+    MicrosandboxLifecycleSyncFailure,
     MicrosandboxPlan,
     MicrosandboxSession,
     MicrosandboxSyncOutcome,
@@ -2334,7 +2335,7 @@ def _sync_hooks(
         run_sync_hooks_locked=(
             run_hooks
             or (
-                lambda _isolated, _reason, _exposures, _materialize: (
+                lambda _isolated, _reason, _exposures: (
                     SyncHooksOutcome()
                 )
             )
@@ -2355,7 +2356,7 @@ def test_explicit_sync_running_continuity_and_lock_held_order():
     reported = []
     runner = LifecycleSyncRunner(events=events)
 
-    def run_hooks(_isolated, reason, exposures, _materialize):
+    def run_hooks(_isolated, reason, exposures):
         events.append(("hooks", reason, tuple(exposures)))
         return SyncHooksOutcome()
 
@@ -2488,7 +2489,7 @@ def test_explicit_hook_failure_preserves_completed_git_facts_and_skips_success()
     events = []
     reported = []
 
-    def run_hooks(_isolated, reason, _exposures, _materialize):
+    def run_hooks(_isolated, reason, _exposures):
         events.append(("hooks", reason))
         return SyncHooksOutcome(
             failure="hook 'publish' exited with status 7",
@@ -3098,7 +3099,7 @@ def test_destructive_boundaries_keep_outbound_only_then_hooks_before_mutation(
 ):
     events = []
 
-    def run_hooks(_isolated, observed_reason, _exposures, _materialize):
+    def run_hooks(_isolated, observed_reason, _exposures):
         events.append(("hooks", observed_reason))
         return SyncHooksOutcome()
 
@@ -3135,10 +3136,7 @@ def test_destructive_hook_failure_blocks_provider_mutation(command):
     )
     runner = LifecycleSyncRunner(events=events)
 
-    with pytest.raises(
-        InfrastructureFailure,
-        match="Synchronization hook failed",
-    ):
+    with pytest.raises(MicrosandboxLifecycleSyncFailure) as captured:
         execute_provider_command(
             (command,),
             executable="/usr/bin/msb",
@@ -3148,6 +3146,13 @@ def test_destructive_hook_failure_blocks_provider_mutation(command):
             lifecycle_hooks=hooks,
         )
 
+    assert captured.value.command == command
+    assert captured.value.hook_outcome == SyncHooksOutcome(
+        failure="hook 'guard' exited with status 9",
+        host_may_have_changed=True,
+    )
+    assert captured.value.runtime_restored is True
+    assert captured.value.restoration_failure is None
     provider_operations = [call[1] for call in runner.calls]
     assert provider_operations.count(command) == 0
     assert events.index("outbound") < events.index("lock-exit")
@@ -3160,7 +3165,7 @@ def test_hook_failure_with_restoration_uncertainty_prevents_removal():
         stop_returncode=9,
         events=events,
     )
-    def run_hooks(_isolated, reason, _exposures, _materialize):
+    def run_hooks(_isolated, reason, _exposures):
         events.append(("hooks", reason))
         return SyncHooksOutcome(
             failure="hook 'guard' exited with status 9",
@@ -3173,10 +3178,7 @@ def test_hook_failure_with_restoration_uncertainty_prevents_removal():
         run_hooks=run_hooks,
     )
 
-    with pytest.raises(
-        InfrastructureFailure,
-        match="runtime state could not be restored",
-    ):
+    with pytest.raises(MicrosandboxLifecycleSyncFailure) as captured:
         execute_provider_command(
             ("rm",),
             executable="/usr/bin/msb",
@@ -3186,6 +3188,15 @@ def test_hook_failure_with_restoration_uncertainty_prevents_removal():
             lifecycle_hooks=hooks,
         )
 
+    assert captured.value.hook_outcome == SyncHooksOutcome(
+        failure="hook 'guard' exited with status 9",
+        host_may_have_changed=True,
+    )
+    assert captured.value.runtime_restored is False
+    assert isinstance(
+        captured.value.restoration_failure,
+        InfrastructureFailure,
+    )
     operations = [call[1] for call in runner.calls]
     assert operations.count("start") == 1
     assert operations.count("stop") == 1
@@ -3199,7 +3210,7 @@ def test_pre_stop_admission_and_workload_exclusion_span_hooks_and_mutation():
     admission = object()
     workload = object()
 
-    def run_hooks(_isolated, reason, _exposures, _materialize):
+    def run_hooks(_isolated, reason, _exposures):
         events.append(("hooks", reason))
         return SyncHooksOutcome()
 
@@ -3833,7 +3844,6 @@ def test_production_lifecycle_no_hook_fast_path_never_materializes_helper(
         isolated,
         "explicit",
         (),
-        lambda _directory: pytest.fail("zero hooks materialized a helper"),
     )
 
     assert outcome == SyncHooksOutcome()
@@ -3870,25 +3880,36 @@ def test_production_lifecycle_loads_fresh_target_config_and_exposures(
     Path(store.path).parent.mkdir(parents=True)
     Path(store.path).write_text("sync-hook publish /trusted/publish\n")
     captured = {}
+    admission_events = []
 
     def run_hooks(configured, **kwargs):
+        admission_events.append("hook-runner")
         captured["configured"] = configured
         captured.update(kwargs)
         return SyncHooksOutcome()
 
     monkeypatch.setattr(cli, "run_sync_hooks", run_hooks)
+    provider = tmp_path / "msb"
+    provider.write_text("#!/bin/sh\nexit 0\n")
+    provider.chmod(0o700)
     hooks = _provider_lifecycle_hooks(
-        layout, "/usr/bin/msb", {"HOME": str(tmp_path)}
+        layout,
+        str(provider),
+        {"HOME": str(tmp_path)},
+        MicrosandboxDependencies(
+            run=lambda argv, **kwargs: (
+                admission_events.append("provider-admission")
+                or subprocess.CompletedProcess(argv, 0, "msb 0.6.6\n", "")
+            ),
+        ),
     )
     isolated = hooks.load_isolated("box", labels)
     assert isolated is not None
-    materialize = lambda _directory: "/unused"
 
     outcome = hooks.run_sync_hooks_locked(
         isolated,
         "pre-stop",
         ("/writable",),
-        materialize,
     )
 
     assert outcome.succeeded
@@ -3897,7 +3918,8 @@ def test_production_lifecycle_loads_fresh_target_config_and_exposures(
     assert captured["host_project"] == str(root)
     assert captured["guest_root"] == state.manifest.guest_root
     assert captured["writable_exposures"] == ("/writable",)
-    assert captured["materialize_guest_exec"] is materialize
+    assert captured["driver"] is not None
+    assert admission_events == ["provider-admission", "hook-runner"]
 
 
 def test_lifecycle_inspection_selects_only_active_writable_bind_sources():
@@ -4806,7 +4828,7 @@ def test_post_run_releases_shared_lease_before_admission_and_runs_hooks_drained(
     admission = object()
     exclusive = object()
 
-    def run_hooks(_isolated, reason, _exposures, _materialize):
+    def run_hooks(_isolated, reason, _exposures):
         events.append(("hooks", reason))
         return SyncHooksOutcome()
 
@@ -4878,7 +4900,7 @@ def test_post_exec_hook_failure_keeps_workload_failure_precedence_and_lock_order
                 return subprocess.CompletedProcess(argv, 23, "", "")
             return completed
 
-    def run_hooks(_isolated, reason, _exposures, _materialize):
+    def run_hooks(_isolated, reason, _exposures):
         events.append(("hooks", reason))
         return SyncHooksOutcome(
             failure="hook 'after' exited with status 4",

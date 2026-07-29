@@ -325,7 +325,9 @@ Trusted host integrations can extend `sbx sync` with executable hooks while
 keeping guest execution inside the existing sandbox. Hooks apply only to
 eligible managed isolated Git workspaces. They do not run for live
 `--disable-git-isolation` workspaces, non-Git workspaces, unmanaged sandboxes,
-or detached/background work.
+or detached/background work. Hook execution requires canonical Microsandbox
+0.6.6 or newer (`msb --version` must print exactly `msb MAJOR.MINOR.PATCH`
+followed by one newline, with no stderr).
 
 Configure hooks with absolute host paths:
 
@@ -341,6 +343,19 @@ slot, and new project names append in project order. Hook names are unique in
 each file. The hook is invoked as `EXECUTABLE sync`, with its CWD set to the
 canonical host project.
 
+The canonical host project is the stored launch directory: the real, absolute
+directory from which the managed sandbox was originally launched (including a
+launched subdirectory, rather than merely its Git worktree root). To add hooks
+to that project's configuration, return to that directory, ask LibreSBX to
+print and create the project configuration path, then edit exactly the printed
+path:
+
+```bash
+cd /the/stored/launch/directory
+sbx --save
+$EDITOR /the/path/printed/by/sbx
+```
+
 Each hook receives:
 
 | Environment | Meaning |
@@ -351,6 +366,11 @@ Each hook receives:
 | `LIBRESBX_SYNC_GUEST_ROOT` | Absolute corresponding guest workspace root |
 | `LIBRESBX_SYNC_TMPDIR` | Private host scratch directory for this hook sequence |
 | `LIBRESBX_GUEST_EXEC` | Absolute generated executable; run it followed by the exact guest argv |
+
+Hooks inherit the trusted host environment. Before launch, LibreSBX removes
+every caller-provided `LIBRESBX_SYNC_*` variable plus
+`LIBRESBX_GUEST_EXEC`, then writes the reserved values above; caller values
+cannot override them.
 
 Shell hooks call `"$LIBRESBX_GUEST_EXEC" COMMAND [ARG...]`. Python hooks can
 import the shipped `libresbx.sync_client` `run`, `popen`, `copy_to`, and
@@ -370,9 +390,11 @@ Built-in Git synchronization and hooks are not one global transaction. Hooks
 own atomicity, idempotent convergence, and retry policy. A failed or timed-out
 hook stops later hooks, reports that effects may be partial, and may retain
 changes already made by the built-in phase or earlier hooks. Retrying `sbx sync` is
-supported, so hooks should converge when invoked repeatedly. LibreSBX bounds
-hook runtime and diagnostics, terminates the hook process group and its active
-guest command on cancellation, and removes its private scratch directory.
+supported, so hooks should converge when invoked repeatedly. Each hook has a
+300-second wall timeout and may emit at most 65,536 bytes on stdout and 65,536
+bytes on stderr. Timeout or overflow fails that hook, skips later hooks,
+reports partial effects once execution started, terminates the owned process
+group and active guest command, and removes the private scratch directory.
 Detached or surviving background work is unsupported.
 
 If LibreSBX cannot isolate a repository, it refuses to launch and explains why.

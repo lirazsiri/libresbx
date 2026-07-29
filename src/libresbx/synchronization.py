@@ -20,6 +20,7 @@ from .models import (
     CommandOutcome,
     ProjectionMode,
     SyncHook,
+    SyncHookDriverBinding,
     SyncHookOutcome,
     SyncHooksOutcome,
     SyncHookSource,
@@ -108,8 +109,7 @@ def run_sync_hooks(
     guest_root: str,
     host_environment: Mapping[str, str],
     writable_exposures: Sequence[str],
-    materialize_guest_exec: Callable[[str], str],
-    hard_kill_guest_termination_proven: bool = False,
+    driver: SyncHookDriverBinding | None = None,
     hook_config_sources: Sequence[SyncHookSource] = (),
     dependencies: SyncHookDependencies | None = None,
     timeout: float = HOOK_TIMEOUT_SECONDS,
@@ -133,7 +133,7 @@ def run_sync_hooks(
 
     if not hooks:
         return SyncHooksOutcome()
-    if not hard_kill_guest_termination_proven:
+    if driver is None:
         return SyncHooksOutcome(
             failure=(
                 "synchronization hook driver has no proven hard-kill "
@@ -177,7 +177,7 @@ def run_sync_hooks(
                 (private_directory,), writable_exposures
             )[0]
             _require_private_directory(private_directory)
-            guest_exec = materialize_guest_exec(private_directory)
+            guest_exec = driver.materialize_guest_exec(private_directory)
             guest_exec = reject_guest_writable_paths(
                 (guest_exec,), writable_exposures
             )[0]
@@ -215,9 +215,7 @@ def run_sync_hooks(
                         env=environment,
                         timeout=timeout,
                         output_limit=diagnostic_limit,
-                        hard_kill_guest_termination_proven=(
-                            hard_kill_guest_termination_proven
-                        ),
+                        hard_kill_guest_termination_proven=True,
                     )
                 except OSError as error:
                     failure = (

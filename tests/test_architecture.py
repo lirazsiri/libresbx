@@ -176,7 +176,12 @@ NORMALIZATION_OWNERS = frozenset(
         ),
         (
             "microsandbox_backend",
-            "materialize_microsandbox_guest_exec",
+            "admit_microsandbox_sync_hook_driver",
+            "os.path.realpath",
+        ),
+        (
+            "microsandbox_backend",
+            "_write_microsandbox_guest_exec",
             "os.path.realpath",
         ),
         (

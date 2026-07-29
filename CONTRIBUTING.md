@@ -24,7 +24,30 @@ Preserve these contracts:
   partial, stops later hooks, and can retain earlier effects. Detached or
   surviving background work is unsupported.
 
-Run the focused documentation, packaging, and real synchronization-hook proof
-listed in the execution brief, then the complete test suite. The opt-in real
-proof must fail closed when enabled inputs are missing or invalid and must
-exercise a configured production hook through `sbx sync`.
+From the repository root, run the focused and complete checks independently:
+
+```bash
+PYTHONPATH="$PWD/src" .venv/bin/python -m pytest -q \
+  tests/test_docs.py tests/test_packaging.py \
+  tests/unit/test_synchronization.py tests/unit/test_microsandbox_backend.py
+PYTHONPATH="$PWD/src" .venv/bin/python -m pytest -q
+PYTHONPATH="$PWD/src" .venv/bin/python -m compileall -q src tests
+git diff --check
+```
+
+The real proof is opt-in and fail-closed. Supply an absolute executable,
+private state home, and resolvable image, then run both provider and production
+paths:
+
+```bash
+export LIBRESBX_REAL_MSB_SYNC_HOOKS=1
+export LIBRESBX_TEST_MSB=/absolute/path/to/msb
+export LIBRESBX_TEST_MSB_HOME=/absolute/path/to/private-msb-home
+export LIBRESBX_TEST_MSB_IMAGE=registry/image@sha256:digest
+PYTHONPATH="$PWD/src" .venv/bin/python -m pytest -q \
+  tests/test_real_microsandbox_sync_hooks.py \
+  -k 'provider_contract or production_hook_end_to_end'
+```
+
+Missing, empty, or invalid enabled inputs must fail rather than skip. The
+production case must exercise a configured hook through `sbx sync`.

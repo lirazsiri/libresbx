@@ -68,12 +68,14 @@ from .microsandbox_backend import (
     MicrosandboxDependencies,
     MicrosandboxInventoryHooks,
     MicrosandboxLifecycleHooks,
+    MicrosandboxLifecycleSyncFailure,
     MicrosandboxPlan,
     MicrosandboxSession,
     MicrosandboxSyncOutcome,
     MicrosandboxWorkspaceHooks,
     SyncDirectionState,
     SyncRuntimeState,
+    admit_microsandbox_sync_hook_driver,
     discover_microsandbox,
     execute_provider_command,
     fresh_microsandbox_plan,
@@ -367,8 +369,50 @@ def _write_verbose_progress(message: str) -> None:
 
 def _write_failure(error: InfrastructureFailure) -> int:
     stream = sys.stderr if error.stream is OutputStream.STDERR else sys.stdout
-    print(error.message, file=stream)
+    message = (
+        _render_lifecycle_sync_failure(error)
+        if isinstance(error, MicrosandboxLifecycleSyncFailure)
+        else error.message
+    )
+    print(message, file=stream)
     return error.exit_code
+
+
+def _render_lifecycle_sync_failure(
+    failure: MicrosandboxLifecycleSyncFailure,
+) -> str:
+    """Render ordered hook/restoration facts only at the CLI boundary."""
+
+    context: list[str] = []
+    hook_outcome = failure.hook_outcome
+    if hook_outcome is not None and hook_outcome.failure is not None:
+        state = (
+            "Synchronization hook effects may have been retained."
+            if hook_outcome.host_may_have_changed
+            else "No synchronization hook was started."
+        )
+        context.append(
+            f"Synchronization hook failed: {hook_outcome.failure}. {state}"
+        )
+    else:
+        if failure.primary_safe_message is not None:
+            context.append(failure.primary_safe_message)
+
+    if failure.runtime_restored:
+        consequence = (
+            f"Managed {failure.command} failed before the requested operation "
+            "was attempted. Isolated state was preserved and the original "
+            "sandbox runtime state was retained or restored; repair the failure "
+            "and retry."
+        )
+    else:
+        consequence = (
+            f"Managed {failure.command} failed before the requested operation "
+            "was attempted. Isolated state was preserved, but the sandbox "
+            "runtime state could not be restored; inspect the sandbox, repair "
+            "the failure, and retry."
+        )
+    return "\n".join((*context, consequence))
 
 
 def _emit_components(
@@ -1071,6 +1115,7 @@ def _provider_lifecycle_hooks(
     layout: StateLayout,
     executable: str,
     runtime_environment: Mapping[str, str],
+    dependencies: MicrosandboxDependencies | None = None,
 ) -> MicrosandboxLifecycleHooks:
     def lock_operation(callback, sandbox_name: str):
         try:
@@ -1203,7 +1248,6 @@ def _provider_lifecycle_hooks(
         isolated: object,
         reason: str,
         writable_exposures: Sequence[str],
-        materialize_guest_exec: Callable[[str], str],
     ) -> SyncHooksOutcome:
         assert isinstance(isolated, _IsolatedLifecycle)
         manifest = isolated.state.manifest
@@ -1221,6 +1265,16 @@ def _provider_lifecycle_hooks(
                 home=runtime_environment.get("HOME"),
                 xdg_config_home=_host_config_home(runtime_environment),
             ).load()
+            driver = (
+                admit_microsandbox_sync_hook_driver(
+                    executable=executable,
+                    sandbox_name=manifest.sandbox_name,
+                    environment=runtime_environment,
+                    dependencies=dependencies,
+                )
+                if document.sync_hooks
+                else None
+            )
             return run_sync_hooks(
                 document.sync_hooks,
                 reason=reason,
@@ -1228,10 +1282,7 @@ def _provider_lifecycle_hooks(
                 guest_root=manifest.guest_root,
                 host_environment=runtime_environment,
                 writable_exposures=writable_exposures,
-                materialize_guest_exec=materialize_guest_exec,
-                # The materializer enforces the hard-kill-proven 0.6.6 floor
-                # before the bounded hook process can start.
-                hard_kill_guest_termination_proven=True,
+                driver=driver,
                 hook_config_sources=document.sync_hook_sources,
             )
         except InfrastructureFailure as error:
@@ -1393,7 +1444,10 @@ def main(
                 )
             if provider_command in {"exec", "sync", "stop", "rm"}:
                 lifecycle_hooks = _provider_lifecycle_hooks(
-                    state_layout, executable, runtime_environment
+                    state_layout,
+                    executable,
+                    runtime_environment,
+                    microsandbox_dependencies,
                 )
             outcome = execute_provider_command(
                 route.argv,

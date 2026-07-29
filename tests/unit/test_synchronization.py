@@ -16,6 +16,7 @@ from libresbx.errors import InfrastructureFailure
 from libresbx.models import ProjectionMode, SyncHook, SyncHookSource
 from libresbx.sync_client import copy_from, copy_to, popen, run
 from libresbx.synchronization import (
+    SyncHookDriverBinding,
     SyncHookDependencies,
     reject_guest_writable_paths,
     run_sync_hooks,
@@ -64,7 +65,7 @@ def test_no_hook_fast_path_creates_no_temp_or_wrapper_or_process(tmp_path):
         guest_root="/workspace",
         host_environment={},
         writable_exposures=(),
-        materialize_guest_exec=unexpected,
+        driver=SyncHookDriverBinding(unexpected),
         dependencies=SyncHookDependencies(
             bounded_run=unexpected,
             make_tempdir=unexpected,
@@ -93,7 +94,7 @@ def test_no_hook_validates_suppression_source_without_starting_work(tmp_path):
         guest_root="/workspace",
         host_environment={},
         writable_exposures=(str(exposed),),
-        materialize_guest_exec=unexpected,
+        driver=SyncHookDriverBinding(unexpected),
         hook_config_sources=(SyncHookSource(str(config), 1),),
         dependencies=SyncHookDependencies(
             bounded_run=unexpected,
@@ -122,7 +123,6 @@ def test_unproven_hard_kill_driver_is_rejected_before_hook_start(tmp_path):
         guest_root="/workspace",
         host_environment={},
         writable_exposures=(),
-        materialize_guest_exec=unexpected,
         dependencies=SyncHookDependencies(
             bounded_run=unexpected,
             make_tempdir=unexpected,
@@ -172,8 +172,7 @@ def test_hooks_run_in_order_with_exact_argv_cwd_and_reserved_environment(tmp_pat
             "LIBRESBX_GUEST_EXEC": "/caller/wrapper",
         },
         writable_exposures=(),
-        materialize_guest_exec=_materialize,
-        hard_kill_guest_termination_proven=True,
+        driver=SyncHookDriverBinding(_materialize),
         dependencies=_dependencies(tmp_path, bounded_run),
     )
 
@@ -219,8 +218,7 @@ def test_first_nonzero_hook_stops_later_hooks_and_is_partial(tmp_path):
         guest_root="/workspace",
         host_environment={},
         writable_exposures=(),
-        materialize_guest_exec=_materialize,
-        hard_kill_guest_termination_proven=True,
+        driver=SyncHookDriverBinding(_materialize),
         dependencies=_dependencies(tmp_path, bounded_run),
     )
 
@@ -251,8 +249,7 @@ def test_post_start_limits_and_cleanup_failures_are_partial(tmp_path, kind):
         guest_root="/workspace",
         host_environment={},
         writable_exposures=(),
-        materialize_guest_exec=_materialize,
-        hard_kill_guest_termination_proven=True,
+        driver=SyncHookDriverBinding(_materialize),
         dependencies=_dependencies(tmp_path, bounded_run),
         diagnostic_limit=8,
     )
@@ -278,8 +275,9 @@ def test_pre_start_failure_reports_host_unchanged(tmp_path):
         guest_root="/workspace",
         host_environment={},
         writable_exposures=(),
-        materialize_guest_exec=lambda _path: pytest.fail("must not materialize"),
-        hard_kill_guest_termination_proven=True,
+        driver=SyncHookDriverBinding(
+            lambda _path: pytest.fail("must not materialize")
+        ),
     )
 
     assert not outcome.succeeded
@@ -297,8 +295,7 @@ def test_private_wrapper_cleanup_failure_after_hook_is_partial(tmp_path):
         guest_root="/workspace",
         host_environment={},
         writable_exposures=(),
-        materialize_guest_exec=_materialize,
-        hard_kill_guest_termination_proven=True,
+        driver=SyncHookDriverBinding(_materialize),
         dependencies=SyncHookDependencies(
             bounded_run=lambda argv, **_kwargs: subprocess.CompletedProcess(
                 argv, 0, b"", b""
@@ -333,8 +330,9 @@ def test_rejects_config_hook_temp_and_wrapper_inside_writable_exposure(tmp_path)
         guest_root="/workspace",
         host_environment={},
         writable_exposures=(str(exposed),),
-        materialize_guest_exec=lambda _path: pytest.fail("must not materialize"),
-        hard_kill_guest_termination_proven=True,
+        driver=SyncHookDriverBinding(
+            lambda _path: pytest.fail("must not materialize")
+        ),
     )
     assert "guest-writable" in config_outcome.failure
 
@@ -346,8 +344,9 @@ def test_rejects_config_hook_temp_and_wrapper_inside_writable_exposure(tmp_path)
         guest_root="/workspace",
         host_environment={},
         writable_exposures=(str(exposed),),
-        materialize_guest_exec=lambda _path: pytest.fail("must not materialize"),
-        hard_kill_guest_termination_proven=True,
+        driver=SyncHookDriverBinding(
+            lambda _path: pytest.fail("must not materialize")
+        ),
         dependencies=SyncHookDependencies(
             bounded_run=lambda *_a, **_k: pytest.fail("must not run"),
             make_tempdir=lambda **_kwargs: str(exposed),
@@ -363,8 +362,9 @@ def test_rejects_config_hook_temp_and_wrapper_inside_writable_exposure(tmp_path)
         guest_root="/workspace",
         host_environment={},
         writable_exposures=(str(exposed),),
-        materialize_guest_exec=lambda _path: _executable(exposed / "wrapper"),
-        hard_kill_guest_termination_proven=True,
+        driver=SyncHookDriverBinding(
+            lambda _path: _executable(exposed / "wrapper")
+        ),
         dependencies=_dependencies(
             tmp_path, lambda *_a, **_k: pytest.fail("must not run")
         ),
@@ -456,8 +456,7 @@ def test_default_supervisor_gracefully_terminates_and_reaps_group(
         guest_root="/workspace",
         host_environment=dict(os.environ),
         writable_exposures=(),
-        materialize_guest_exec=_materialize,
-        hard_kill_guest_termination_proven=True,
+        driver=SyncHookDriverBinding(_materialize),
         dependencies=SyncHookDependencies(
             make_tempdir=lambda **kwargs: tempfile.mkdtemp(dir=tmp_path, **kwargs)
         ),
@@ -526,8 +525,7 @@ def test_default_supervisor_kills_with_unreaped_group_leader_anchor(
         guest_root="/workspace",
         host_environment=dict(os.environ),
         writable_exposures=(),
-        materialize_guest_exec=_materialize,
-        hard_kill_guest_termination_proven=True,
+        driver=SyncHookDriverBinding(_materialize),
         dependencies=SyncHookDependencies(
             make_tempdir=lambda **kwargs: tempfile.mkdtemp(dir=tmp_path, **kwargs)
         ),
@@ -574,8 +572,7 @@ def test_default_supervisor_reports_uncertain_group_cleanup(
         guest_root="/workspace",
         host_environment=dict(os.environ),
         writable_exposures=(),
-        materialize_guest_exec=_materialize,
-        hard_kill_guest_termination_proven=True,
+        driver=SyncHookDriverBinding(_materialize),
         dependencies=SyncHookDependencies(
             make_tempdir=lambda **kwargs: tempfile.mkdtemp(dir=tmp_path, **kwargs)
         ),
@@ -685,8 +682,7 @@ def test_materialization_infrastructure_failure_is_pre_start_outcome(tmp_path):
         guest_root="/workspace",
         host_environment={},
         writable_exposures=(),
-        materialize_guest_exec=materialize,
-        hard_kill_guest_termination_proven=True,
+        driver=SyncHookDriverBinding(materialize),
         dependencies=_dependencies(
             tmp_path, lambda *_args, **_kwargs: pytest.fail("must not run")
         ),

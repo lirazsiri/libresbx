@@ -1346,6 +1346,9 @@ with (project / ".libresbx-cancellation-state").open("w") as stream:
         + os.getcwd()
         + "\\n"
     )
+release_gate = project / ".libresbx-cancellation-release"
+while not release_gate.exists():
+    time.sleep(0.01)
 sys.stdout.buffer.write(b"x" * (64 * 1024 + 1))
 sys.stdout.flush()
 while True:
@@ -1353,6 +1356,120 @@ while True:
 """
     )
     cancellation_hook.chmod(0o700)
+    release_probe = project / ".libresbx-release-probe"
+    contender_queued = project / ".libresbx-contender-queued"
+    contender_acquired = project / ".libresbx-contender-acquired"
+    release_gate = project / ".libresbx-cancellation-release"
+    release_launcher = tmp_path / "release_probe_cli.py"
+    release_launcher.write_text(
+        """#!/usr/bin/env python3
+import os
+import subprocess
+import sys
+from pathlib import Path
+from libresbx.git_return import SandboxLock
+
+original_release = SandboxLock.release
+
+def release_with_guest_probe(lock):
+    probe = Path(os.environ["LIBRESBX_TEST_RELEASE_PROBE"])
+    state = Path(os.environ["LIBRESBX_TEST_CANCELLATION_STATE"])
+    if (
+        lock.path.endswith("/workload.lock")
+        and state.exists()
+        and not probe.exists()
+    ):
+        target_pid = state.read_text().split("|", 1)[0]
+        completed = subprocess.run(
+            (
+                os.environ["LIBRESBX_TEST_MSB"],
+                "exec",
+                "--stream",
+                "--quiet",
+                os.environ["LIBRESBX_TEST_SANDBOX"],
+                "--",
+                "sh",
+                "-c",
+                "if kill -0 \\\"$1\\\" 2>/dev/null; then exit 91; fi; "
+                "printf 'TARGET-STOPPED=%s\\\\n' \\\"$1\\\"",
+                "release-observer",
+                target_pid,
+            ),
+            env=os.environ,
+            check=False,
+            capture_output=True,
+            timeout=30,
+        )
+        if completed.returncode != 0 or completed.stderr:
+            raise RuntimeError(
+                "guest PID remained active before production lock release: "
+                + repr((completed.returncode, completed.stdout, completed.stderr))
+            )
+        probe.write_bytes(
+            b"before-release|" + target_pid.encode() + b"|"
+            + completed.stdout
+        )
+    return original_release(lock)
+
+SandboxLock.release = release_with_guest_probe
+from libresbx.cli import main
+raise SystemExit(main(sys.argv[1:]))
+"""
+    )
+    contender = tmp_path / "production_lock_contender.py"
+    contender.write_text(
+        """#!/usr/bin/env python3
+import os
+import subprocess
+import sys
+from pathlib import Path
+from libresbx.git_return import (
+    StateLayout,
+    acquire_workload_exclusive,
+)
+
+queued = Path(os.environ["LIBRESBX_TEST_CONTENDER_QUEUED"])
+acquired = Path(os.environ["LIBRESBX_TEST_CONTENDER_ACQUIRED"])
+state = Path(os.environ["LIBRESBX_TEST_CANCELLATION_STATE"])
+target_pid = state.read_text().split("|", 1)[0]
+queued.write_text("queued|" + target_pid + "\\n")
+lock = acquire_workload_exclusive(
+    StateLayout.from_environment(os.environ),
+    os.environ["LIBRESBX_TEST_SANDBOX"],
+)
+try:
+    completed = subprocess.run(
+        (
+            os.environ["LIBRESBX_TEST_MSB"],
+            "exec",
+            "--stream",
+            "--quiet",
+            os.environ["LIBRESBX_TEST_SANDBOX"],
+            "--",
+            "sh",
+            "-c",
+            "if kill -0 \\\"$1\\\" 2>/dev/null; then exit 91; fi; "
+            "printf 'TARGET-STOPPED=%s\\\\n' \\\"$1\\\"",
+            "contender-observer",
+            target_pid,
+        ),
+        env=os.environ,
+        check=False,
+        capture_output=True,
+        timeout=30,
+    )
+    if completed.returncode != 0 or completed.stderr:
+        raise RuntimeError(
+            "guest PID remained active when production contender acquired: "
+            + repr((completed.returncode, completed.stdout, completed.stderr))
+        )
+    acquired.write_bytes(
+        b"acquired|" + target_pid.encode() + b"|" + completed.stdout
+    )
+finally:
+    lock.release()
+"""
+    )
     later_hook = tmp_path / "later_hook.sh"
     later_hook.write_text(
         "#!/bin/sh\n"
@@ -1371,6 +1488,8 @@ while True:
     primary_error: BaseException | None = None
     primary_traceback = None
     cleanup_problem: str | None = None
+    cancellation_process: subprocess.Popen[bytes] | None = None
+    contender_process: subprocess.Popen[bytes] | None = None
     try:
         created = _production_cli(
             project,
@@ -1389,12 +1508,105 @@ while True:
             f"sync-hook later {later_hook}\n"
         )
 
-        cancelled = _production_cli(
-            project,
-            environment,
-            "sync",
-            sandbox_name,
+        proof_environment = dict(environment)
+        proof_environment.update(
+            {
+                "LIBRESBX_TEST_RELEASE_PROBE": str(release_probe),
+                "LIBRESBX_TEST_CANCELLATION_STATE": str(cancellation_state),
+                "LIBRESBX_TEST_CONTENDER_QUEUED": str(contender_queued),
+                "LIBRESBX_TEST_CONTENDER_ACQUIRED": str(contender_acquired),
+                "LIBRESBX_TEST_SANDBOX": sandbox_name,
+                "LIBRESBX_TEST_MSB": str(msb),
+            }
         )
+        cancellation_process = subprocess.Popen(
+            (
+                sys.executable,
+                str(release_launcher),
+                "sync",
+                sandbox_name,
+            ),
+            cwd=project,
+            env=proof_environment,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        deadline = time.monotonic() + COMMAND_TIMEOUT
+        while not cancellation_state.exists():
+            if cancellation_process.poll() is not None:
+                stdout, stderr = _communicate_bounded(
+                    cancellation_process,
+                    timeout=COMMAND_TIMEOUT,
+                    stdout_limit=CONTROL_STDOUT_LIMIT,
+                    stderr_limit=CONTROL_STDERR_LIMIT,
+                )
+                raise AssertionError(
+                    "production sync exited before cancellation readiness: "
+                    f"status={cancellation_process.returncode}; "
+                    f"stdout={stdout!r}; stderr={stderr!r}"
+                )
+            if time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(
+                    cancellation_process.args,
+                    COMMAND_TIMEOUT,
+                )
+            time.sleep(0.01)
+
+        contender_process = subprocess.Popen(
+            (sys.executable, str(contender)),
+            cwd=project,
+            env=proof_environment,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        while not contender_queued.exists():
+            if contender_process.poll() is not None:
+                stdout, stderr = _communicate_bounded(
+                    contender_process,
+                    timeout=COMMAND_TIMEOUT,
+                    stdout_limit=CONTROL_STDOUT_LIMIT,
+                    stderr_limit=CONTROL_STDERR_LIMIT,
+                )
+                raise AssertionError(
+                    "production lock contender exited before queue evidence: "
+                    f"status={contender_process.returncode}; "
+                    f"stdout={stdout!r}; stderr={stderr!r}"
+                )
+            if time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(
+                    contender_process.args,
+                    COMMAND_TIMEOUT,
+                )
+            time.sleep(0.01)
+        release_gate.write_text("release\n")
+
+        cancelled_stdout, cancelled_stderr = _communicate_bounded(
+            cancellation_process,
+            timeout=CREATE_TIMEOUT,
+            stdout_limit=CONTROL_STDOUT_LIMIT,
+            stderr_limit=CONTROL_STDERR_LIMIT,
+        )
+        cancelled = subprocess.CompletedProcess(
+            cancellation_process.args,
+            cancellation_process.returncode,
+            cancelled_stdout,
+            cancelled_stderr,
+        )
+        cancellation_process = None
+        contender_stdout, contender_stderr = _communicate_bounded(
+            contender_process,
+            timeout=COMMAND_TIMEOUT,
+            stdout_limit=CONTROL_STDOUT_LIMIT,
+            stderr_limit=CONTROL_STDERR_LIMIT,
+        )
+        assert contender_process.returncode == 0, (
+            contender_process.returncode,
+            contender_stdout,
+            contender_stderr,
+        )
+        contender_process = None
         assert cancelled.returncode == 1, (
             f"production cancellation sync unexpectedly returned "
             f"{cancelled.returncode}: stdout={cancelled.stdout!r}, "
@@ -1406,9 +1618,11 @@ while True:
             "may have been retained. Retry after repairing the hook."
         )
         assert expected_failure.encode() in cancelled.stderr
-        assert (project / ".libresbx-shell-sync").read_text() == (
-            "shell:explicit\n"
+        shell_dialogue = (
+            "guest-three:host-three:guest-two:host-two:"
+            "guest-one:host-one:shell:explicit\n"
         )
+        assert (project / ".libresbx-shell-sync").read_text() == shell_dialogue
         assert (project / ".libresbx-python-sync").read_text() == (
             "python:explicit\n"
         )
@@ -1427,6 +1641,13 @@ while True:
             f"python|{first_private}",
             f"cancellation|{first_private}",
         ]
+        assert contender_queued.read_text() == f"queued|{target_pid}\n"
+        assert release_probe.read_text() == (
+            f"before-release|{target_pid}|TARGET-STOPPED={target_pid}\n"
+        )
+        assert contender_acquired.read_text() == (
+            f"acquired|{target_pid}|TARGET-STOPPED={target_pid}\n"
+        )
 
         fresh_observation = _run(
             _stream_command(
@@ -1481,9 +1702,7 @@ while True:
         second_private_directory = Path(second_private)
         assert not second_private_directory.exists()
         assert not (second_private_directory / "guest-exec").exists()
-        assert (project / ".libresbx-shell-sync").read_text() == (
-            "shell:explicit\n"
-        )
+        assert (project / ".libresbx-shell-sync").read_text() == shell_dialogue
         assert (project / ".libresbx-python-sync").read_text() == (
             "python:explicit\n"
         )
@@ -1492,8 +1711,10 @@ while True:
             "termination_cleanup_lock_evidence",
             (
                 "production overflow cancelled an active configured guest "
-                "helper; a fresh guest command observed its PID stopped "
-                "before a second sbx sync reacquired the generation lock; "
+                "helper; the actual production workload-lock release path "
+                "observed its PID stopped immediately before unlock, and a "
+                "contender queued before cancellation independently observed "
+                "the PID stopped at exact lock acquisition; "
                 "exact hook order, later-hook skipping, partial reporting, "
                 "and private wrapper cleanup were verified"
             ),
@@ -1502,11 +1723,21 @@ while True:
         primary_error = error
         primary_traceback = error.__traceback__
     finally:
-        cleanup_problem = _cleanup_exact_sandbox(
+        cleanup_problems = [
+            problem
+            for process in (contender_process, cancellation_process)
+            if process is not None
+            for problem in (_terminate_and_reap(process),)
+            if problem is not None
+        ]
+        sandbox_cleanup = _cleanup_exact_sandbox(
             msb,
             environment=environment,
             sandbox_name=sandbox_name,
         )
+        if sandbox_cleanup is not None:
+            cleanup_problems.append(sandbox_cleanup)
+        cleanup_problem = "; ".join(cleanup_problems) or None
 
     if primary_error is not None:
         if cleanup_problem is not None:

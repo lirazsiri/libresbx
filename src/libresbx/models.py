@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 
@@ -74,6 +75,13 @@ class SyncHook:
             raise ValueError("sync hook config path must be absolute")
         if self.config_line <= 0:
             raise ValueError("sync hook config line must be positive")
+
+
+@dataclass(frozen=True)
+class SyncHookDriverBinding:
+    """Pre-admitted synchronous guest-exec materializer for one target."""
+
+    materialize_guest_exec: Callable[[str], str]
 
 
 @dataclass(frozen=True)

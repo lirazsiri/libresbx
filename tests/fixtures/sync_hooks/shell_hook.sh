@@ -3,19 +3,41 @@
 set -eu
 
 test "${1-}" = sync
-host_source="$LIBRESBX_SYNC_TMPDIR/shell-source"
 host_result="$LIBRESBX_SYNC_HOST_PROJECT/.libresbx-shell-sync"
 guest_result="$LIBRESBX_SYNC_GUEST_ROOT/.libresbx-shell-sync"
+host_to_guest="$LIBRESBX_SYNC_TMPDIR/shell-host-to-guest"
+guest_to_host="$LIBRESBX_SYNC_TMPDIR/shell-guest-to-host"
 
-printf 'shell:%s\n' "$LIBRESBX_SYNC_REASON" >"$host_source"
+mkfifo "$host_to_guest" "$guest_to_host"
 "$LIBRESBX_GUEST_EXEC" sh -c '
     set -eu
     destination=$1
+    IFS= read -r first
+    printf "guest-one:%s\n" "$first"
+    IFS= read -r second
+    printf "guest-two:%s\n" "$second"
+    IFS= read -r third
+    final="guest-three:$third"
     temporary="${destination}.tmp.$$"
-    cat >"$temporary"
+    printf "%s\n" "$final" >"$temporary"
     mv -f -- "$temporary" "$destination"
-' hook "$guest_result" <"$host_source"
+    printf "%s\n" "$final"
+' hook "$guest_result" <"$host_to_guest" >"$guest_to_host" &
+helper_pid=$!
+trap 'kill "$helper_pid" 2>/dev/null || :; rm -f "$host_to_guest" "$guest_to_host"' EXIT
+
+exec 3>"$host_to_guest"
+exec 4<"$guest_to_host"
+printf 'host-one:shell:%s\n' "$LIBRESBX_SYNC_REASON" >&3
+IFS= read -r first_reply <&4
+printf 'host-two:%s\n' "$first_reply" >&3
+IFS= read -r second_reply <&4
+printf 'host-three:%s\n' "$second_reply" >&3
+IFS= read -r final_reply <&4
+exec 3>&-
+exec 4<&-
+wait "$helper_pid"
 
 host_temporary="${host_result}.tmp.$$"
-"$LIBRESBX_GUEST_EXEC" cat -- "$guest_result" >"$host_temporary"
+printf '%s\n' "$final_reply" >"$host_temporary"
 mv -f -- "$host_temporary" "$host_result"

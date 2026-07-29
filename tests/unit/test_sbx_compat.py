@@ -667,9 +667,11 @@ def test_help_is_command_oriented_with_only_required_run_detail():
             ".libresbx",
             "translation",
         ):
-            if command == "run" and implementation_detail == "msb":
-                continue
-            assert implementation_detail.casefold() not in local.casefold()
+                if command == "run" and implementation_detail == "msb":
+                    continue
+                if command == "sync" and implementation_detail == "Microsandbox":
+                    continue
+                assert implementation_detail.casefold() not in local.casefold()
 
     run_help = help_text("run")
     assert "'msb create --secret'" in run_help
