@@ -324,6 +324,26 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
+### Group 2 execution review — fix loop 1
+
+- **Verdict:** FIX-FIRST
+- **Reviewed commit:** `8586d037ede0b3714e43bc733468c2c1ddab8628`
+- **Reviewer:** `/root/review_pnds_group_2`
+- **Findings:** A second client could replace a valid pending attachment claim
+  before the first client opened its terminal; `start_terminal()` returned
+  before the guest dtach master/socket was proven ready, so an immediate
+  disconnect could lose the workload; and an invalid or inaccessible private
+  namespace was reported as an empty inventory instead of operational
+  uncertainty.
+- **Verified intact:** The adapter uses exact structured argv, safe IDs, a
+  private namespace, dtach `-E -z -r winch`, a bounded Ctrl-P Ctrl-Q parser,
+  resize forwarding, bounded hostile-state parsing, and capability guidance
+  without tmux, screen, installation, daemon, or lifecycle-policy creep.
+- **Validation context:** The candidate's focused suites passed. Four failures
+  in the full unit suite reproduced identically at the Group 2 base
+  `8578af228a2d3bcb230aeeef25c6507858d28cc6`, so they are recorded as
+  pre-existing rather than Group 2 regressions.
+
 ### Group 1 integrated validation
 
 - **Integrated commit:** Group tip
