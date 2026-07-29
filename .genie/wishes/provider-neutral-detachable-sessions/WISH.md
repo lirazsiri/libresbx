@@ -324,6 +324,19 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
+### Group 2 execution review — SHIP
+
+- **Verdict:** SHIP
+- **Reviewed commit:** `0ba8690c45342122eec0e67cfba0a455bbb025c8`
+- **Reviewer:** `/root/review_pnds_group_2`
+- **Evidence:** Start-specific fast exits return a connection whose `wait()`
+  reports exact zero or nonzero status, while all other start readiness errors
+  and every exited attach remain strict. Transport-owned atomic claims,
+  no-takeover behavior, exact-owner readiness/cleanup, abrupt-disconnect
+  persistence, tamper handling, and namespace distinctions remain intact.
+  Focused, local-session/host-paste, and session/backend/compatibility suites
+  passed 4, 120, and 562 tests; compileall and diff checks passed.
+
 ### Group 2 execution re-review — fix loop 3
 
 - **Verdict:** FIX-FIRST
