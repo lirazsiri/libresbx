@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | DRAFT |
+| **Status** | APPROVED |
 | **Slug** | `provider-neutral-git-sync` |
 | **Date** | 2026-07-30 |
 | **Author** | User |
@@ -578,6 +578,33 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   Microsandbox 0.6.6+, and performance acceptance is median throughput at
   least 95% of the shipped path with startup overhead no greater than the
   larger of 10% or 15ms. The plan was amended for re-review.
+
+### Final plan re-review — 2026-07-30
+
+- **Context:** final plan/wish review before execution.
+- **Reviewed commit:**
+  `eb19a7c754d5fed2d4c73a58339b51f9a060d607`.
+- **Reviewed content SHA-256:**
+  `88f5599a60de542c7ac28399a5c877c54753c6510c3e8e86ef7713df662e3509`.
+- **Base tree:** `80f6a9e0117d028f8a171c9ce6b78ba998f50048`.
+- **Aggregate verdict:** **SHIP**, with no severity findings.
+- **Architecture verdict:** **SHIP**, with no severity findings. The two-field
+  executable endpoint, separate lifecycle and hook helpers, unlocked inventory
+  behavior, version gates, and staged cutover preserve the intended dependency
+  direction without adding sessions, brokers, registries, or persistent state.
+- **Adversarial/questioner verdict:** **SHIP**, with no severity findings. The
+  final plan explicitly maps inventory Git-version rejection on Microsandbox
+  0.5.3 to `DirtyState.UNKNOWN` while `sbx list` succeeds, uses a
+  working-tree-aware unchanged-version gate, and narrowly defines prohibited
+  provider-transport leakage.
+- **Performance verdict:** **SHIP**, with no severity findings. The fail-closed
+  protocol times the complete changed path, uses fixed no-change and 32 MiB
+  streaming scenarios, at least 15 counterbalanced measured pairs after
+  warm-up, paired noise statistics, exact isolated Microsandbox 0.6.6 and
+  0.6.7 runs, and no historical-baseline substitution.
+- **Decision:** approved for execution. No implementation or benchmark was run
+  during this read-only plan review; the wish's execution and validation gates
+  remain mandatory.
 
 ---
 
