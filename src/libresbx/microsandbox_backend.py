@@ -4941,6 +4941,9 @@ def _render_inventory_table(
     *,
     color: bool,
 ) -> str:
+    if not records:
+        return ""
+
     headers = ["NAME", "IMAGE", "STATUS", "CREATED"]
     values = [
         [

@@ -4799,6 +4799,26 @@ def test_ls_directory_selector_uses_native_label_filter(tmp_path, capsys):
     assert "NAME" in capsys.readouterr().out
 
 
+def test_ls_empty_directory_inventory_prints_nothing(tmp_path, capsys):
+    project = tmp_path / "project"
+    project.mkdir()
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+
+    def run(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 0, "[]", "")
+
+    result = main(
+        ["ls", str(project)],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    )
+
+    assert result == 0
+    assert capsys.readouterr().out == ""
+
+
 def test_ls_without_selector_uses_current_directory_label(
     tmp_path, monkeypatch, capsys
 ):
