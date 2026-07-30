@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | BLOCKED |
+| **Status** | DRAFT |
 | **Slug** | `provider-neutral-git-sync` |
 | **Date** | 2026-07-30 |
 | **Author** | User |
@@ -20,12 +20,30 @@ will provide the same provider-neutral guest-execution capability already
 proven by generalized synchronization hooks, so a future cloud driver can
 support built-in Git without changing Git policy or introducing another relay.
 
+## Problem
+
+Built-in Git synchronization embeds Microsandbox executable paths, environment,
+target identity, and `msb exec` arguments inside `git_return.py`, so adding a
+second sandbox driver requires changing trusted Git policy code even though the
+driver-independent full-duplex guest-exec contract already exists.
+
+## Direct-wish rationale
+
+The reviewed and shipped
+[extensible synchronization design](../../brainstorms/extensible-sync-integrations/DESIGN.md)
+already proves the standalone executable contract, its full-duplex behavior,
+and the Microsandbox adapter. This wish intentionally supersedes only that
+design's decision to leave built-in Git transport opaque: Git/ref algorithms
+and hook semantics remain unchanged, while built-in Git transport and the
+currently MSB-shaped probes consume the proven capability. This bounded delta
+is concrete enough for a direct wish and does not require another brainstorm.
+
 ## Scope
 
 ### IN
 
-- Introduce one provider-neutral, pre-admitted guest-execution binding that can
-  materialize an absolute executable for a prepared target over ordinary
+- Introduce one provider-neutral guest-execution binding that can materialize
+  a short-lived absolute executable for a validated target over ordinary
   full-duplex process stdio.
 - Replace `GuestGitTransport` fields and proxy arguments that name
   Microsandbox, `msb`, `MSB_HOME`, and a sandbox with a provider-neutral
@@ -39,8 +57,9 @@ support built-in Git without changing Git policy or introducing another relay.
 - Preserve the existing built-in Git callback matrix, lifecycle locks,
   preparation/restoration behavior, failure facts, ref namespaces, object
   validation, resource limits, and terminal messages.
-- Preserve the generic Microsandbox 0.5.3 minimum for built-in Git while
-  retaining the separate 0.6.6 cancellation proof gate for external hooks.
+- Keep the general Microsandbox minimum at 0.5.3, add a truthful built-in
+  Git-specific minimum of 0.6.6, and retain the separately evaluated 0.6.6
+  cancellation proof gate for external hooks.
 - Add fake-driver contract coverage, exact Microsandbox runtime proof, and a
   paired benchmark showing no meaningful startup or streaming-throughput
   regression against direct Microsandbox execution.
@@ -70,16 +89,102 @@ support built-in Git without changing Git policy or introducing another relay.
 | 3 | The provider helper contract is ordinary full-duplex stdin/stdout/stderr plus exact exit status. | The current Git smart protocol and hook architecture already use and prove this operating-system primitive. |
 | 4 | The bounded Python `remote-ext` proxy remains in the Git module but receives only a helper path and guest root. | It owns Git service validation and resource accounting; the backend owns how a guest command is reached. |
 | 5 | Existing `GuestSyncOperations` remains the inbound boundary. | Drivers can keep efficient native copy/upload operations instead of being forced through a generic byte-copy convention. |
-| 6 | Git admission and hook admission remain distinct uses of one low-level capability. | Built-in Git must not inherit the hook-specific Microsandbox 0.6.6 cancellation gate or regress the documented 0.5.3 minimum. |
+| 6 | General, Git, and hook admission are distinct decisions over one low-level capability. | The user approved a Git-specific 0.6.6 floor; general operations remain at 0.5.3, while hook admission separately requires proven synchronous cancellation at 0.6.6. |
 | 7 | The Microsandbox helper must `exec` the provider client rather than relay bytes itself. | This adds no steady-state data copy and confines any overhead to bounded process startup. |
-| 8 | Performance is accepted by paired real-runtime measurement on the same host, runtime, image, repository, and alternating run order. | The user explicitly requires no performance hit; structural reasoning alone cannot establish that claim. |
+| 8 | Performance is accepted by paired end-to-end measurement of the pinned shipped path and candidate path on the same host/runtime/image with counterbalanced order. | The user approved median throughput of at least 95% and startup overhead no greater than the larger of 10% or 15ms; structural reasoning alone cannot establish that claim. |
+
+## Control Flow and Ownership
+
+The model layer exposes one deep binding:
+
+```text
+GuestExecDriverBinding.materialize(private_directory) -> absolute executable
+```
+
+The returned helper embeds every provider-required trusted value, including
+Microsandbox executable, target name, `HOME`, and `MSB_HOME`. Its consumer sees
+only the validated executable path and managed guest root. `git_return.py`
+supplies its own fixed sanitized Git environment; an arbitrary driver
+environment mapping is not part of the endpoint.
+
+Built-in Git and external hooks use separate short-lived helper instances.
+They do not share temporary directories or cleanup facts:
+
+1. For explicit and automatic/destructive lifecycle Git, the backend refreshes
+   and validates the target, inspects writable exposures, then enters a generic
+   materialization context before the existing Git callbacks.
+2. The context creates and validates a mode-0700 private directory, asks the
+   backend binding to materialize the helper, yields the endpoint through the
+   lifecycle callback, and removes the helper/directory before restoration and
+   before admission/workload/generation locks are released.
+3. Git helper creation, execution, and cleanup failure facts are mapped into
+   the existing Git/lifecycle outcome categories; no new persistent lifecycle
+   state is introduced.
+4. `run_sync_hooks` retains its current independent hook-only helper lifecycle.
+   A Git helper may exist with no configured hooks, but no hook-specific
+   helper, directory, process, or version probe exists when effective hooks are
+   empty.
+
+Inventory remains intentionally different. `sbx list` never starts, stops, or
+locks a target for display evidence. For an already-running isolated target,
+full inspect supplies current labels and writable exposures; an inventory-only
+context may materialize a helper, run the bounded cleanliness/ref probes, and
+clean locally. Target races, invalid exposures, materialization failure,
+execution failure, or cleanup uncertainty produce `DirtyState.UNKNOWN`.
+
+General Microsandbox discovery performs its existing 0.5.3 admission once.
+Entering a built-in Git path runs a Git-specific canonical 0.6.6 capability
+gate before helper materialization. Effective nonempty hooks independently run
+the existing 0.6.6 synchronous-cancellation gate. Materialization itself does
+not probe versions, and tests assert probe counts and each decision boundary.
+
+## Performance Protocol
+
+The permanent performance machinery is one opt-in, stdlib-only harness in the
+existing real Microsandbox Git-return test module. It creates no checked-in
+machine baseline. Each final proof compares the pinned shipped implementation
+at `80f6a9e0117d028f8a171c9ce6b78ba998f50048` with the exact candidate SHA in
+one alternating session using distinct but equivalent host repositories and
+targets.
+
+Timing begins immediately before the candidate's helper-directory
+materialization and at the equivalent point in the shipped control. It ends
+after fetch, ref/pruning/state work, helper cleanup, and command return. Sandbox
+boot, image acquisition, and fixture construction are excluded; the sandboxes
+are already running and prepared.
+
+Two scenarios are measured:
+
+1. **Startup/no-change:** the host already contains every advertised ref and
+   object, so the full operation transfers no new pack.
+2. **Streaming:** the guest advertises one additional commit containing a fixed
+   32 MiB deterministic high-entropy blob. Each arm receives a fresh seed-only
+   host repository; the harness verifies blob size/OID, destination ref, and
+   payload-object absence before timing. Effective throughput is
+   `33,554,432 / full-operation elapsed`.
+
+After two unmeasured warm-up pairs, the harness records at least 15 measured
+pairs per scenario in counterbalanced `AB, BA, AB, BA...` order without
+discarding outliers. It records `monotonic_ns` values, order, load average,
+direct/candidate elapsed values, paired ratios/deltas, median, MAD, and p10/p90.
+It fails as inconclusive when direct-arm MAD exceeds the larger of 5% of its
+median or 5ms, or when cleanup/retry/error activity occurs.
+
+For each streaming pair, `direct_elapsed / candidate_elapsed` is computed and
+its median must be at least 0.95. For startup, each pair computes
+`candidate_elapsed - direct_elapsed - max(0.10 * direct_elapsed, 0.015)` and
+the median must be at most zero. The complete proof runs against exact
+Microsandbox 0.6.6 and the current canonical supported version, presently
+0.6.7, using separate resolved binaries/state homes and a pinned image digest.
+When `LIBRESBX_REAL_GIT_PERF=1`, missing/wrong/symlinked inputs, wrong version or
+image, insufficient samples, any skip, or nonempty final inventory is failure.
 
 ## Simplicity Case
 
 - **Simplest complete design:** Rename/generalize the current hook-only driver
-  binding into one guest-exec materializer, make `git_return.py` consume only
-  its executable endpoint, and leave every Git algorithm and inbound operation
-  in place.
+  binding into one guest-exec materializer, add one short-lived generic
+  materialization context, make `git_return.py` consume only its executable
+  endpoint, and leave every Git algorithm and inbound operation in place.
 - **Added machinery:** One provider-neutral endpoint model and one opt-in paired
   benchmark are required respectively by the concrete cloud-driver boundary
   and the explicit performance criterion. No additional runtime service or
@@ -100,22 +205,24 @@ support built-in Git without changing Git policy or introducing another relay.
 
 ## Success Criteria
 
-- [ ] `git_return.py` contains no Microsandbox-specific type field, CLI
-  argument, environment key, command construction, error label, or help text.
+- [ ] `git_return.py` contains no Microsandbox-specific transport type field,
+  proxy argument, environment key, or provider command construction; unrelated
+  existing workspace-policy prose and stable diagnostics remain unchanged.
 - [ ] The `remote-ext` proxy accepts a validated absolute guest-exec endpoint,
   admits only `git-upload-pack`, and preserves simultaneous protocol
   stdin/stdout, bounded stderr, wall/idle/resource limits, process-group
   cleanup, and exact exit behavior.
-- [ ] Outbound synchronization, cleanliness checks, branch/worktree inventory,
-  and other guest Git probes use the provider-neutral endpoint.
+- [ ] Outbound synchronization, cleanliness checks, and isolated
+  branch/worktree inventory use the provider-neutral endpoint; already-generic
+  creation validation is not refactored.
 - [ ] Inbound host-head synchronization continues to use
   `GuestSyncOperations`, including provider-native bundle copy and best-effort
   guest cleanup.
 - [ ] Microsandbox-specific helper construction, target naming, `MSB_HOME`,
   and version checks exist only in the Microsandbox adapter/composition layer.
-- [ ] Built-in Git remains admitted at the generic Microsandbox minimum while
-  configured synchronization hooks still require their separately proven
-  cancellation-capable minimum.
+- [ ] General operations remain admitted at Microsandbox 0.5.3; built-in Git
+  fails early and clearly below its user-approved 0.6.6 minimum; configured
+  hooks independently require their cancellation-proven 0.6.6 minimum.
 - [ ] Existing explicit, post-run/post-exec, pre-stop, and pre-remove Git
   callback ordering and lifecycle restoration facts remain unchanged.
 - [ ] Existing raw-byte ref names, remote namespace allocation, atomic fetch,
@@ -127,15 +234,19 @@ support built-in Git without changing Git policy or introducing another relay.
 - [ ] The Microsandbox helper is mode 0700, outside guest-writable host
   exposures, safely preserves argv, embeds only trusted provider state, and
   is removed after every success and failure path.
+- [ ] Lifecycle Git helpers are created after target/exposure validation and
+  removed before restoration/lock release; hook helpers remain independent.
+- [ ] Inventory probes operate only on already-running isolated targets, never
+  acquire lifecycle locks or start/stop a target, and convert every race or
+  helper/cleanup uncertainty to `DirtyState.UNKNOWN`.
 - [ ] Enabled real-Microsandbox tests prove explicit and automatic Git
   synchronization, exact helper/provider argv, streaming, failure propagation,
   cancellation/cleanup, and zero leaked helper processes or temporary paths.
-- [ ] A paired alternating-order benchmark reports candidate median streaming
-  throughput no worse than 5% below direct Microsandbox execution and median
-  startup latency no worse by more than the greater of 10% or 15 milliseconds;
-  the helper is also structurally verified to `exec` rather than relay.
+- [ ] The exact fail-closed paired protocol above passes on Microsandbox 0.6.6
+  and 0.6.7, and the helper is structurally verified to `exec` rather than
+  relay.
 - [ ] The full repository suite, compileall, architecture checks, documentation
-  checks, and `git diff --check` pass with no version bump.
+  checks, `git diff --check`, and an explicit unchanged-version diff pass.
 
 ## Execution Strategy
 
@@ -143,19 +254,19 @@ support built-in Git without changing Git policy or introducing another relay.
 
 | Group | Agent | Complexity | Model | Description |
 |-------|-------|------------|-------|-------------|
-| 1 | engineer | 1 — opt-in performance proof has no deterministic default runtime (+1) | engineer-trivial / low | Freeze behavioral and paired-performance baselines before changing the transport boundary. |
+| 1 | engineer | 1 — opt-in performance proof has no deterministic default runtime (+1) | engineer-trivial / low | Freeze behavior and build the paired end-to-end benchmark harness before changing production transport. |
 
 ### Wave 2 (after Wave 1)
 
 | Group | Agent | Complexity | Model | Description |
 |-------|-------|------------|-------|-------------|
-| 2 | engineer | 3 — shared streaming transport is stateful (+2) and has prior sync rework (+1) | engineer-standard / high | Make Git transport and probes provider-neutral without changing Git algorithms. |
+| 2 | engineer | 3 — shared streaming transport is stateful (+2) and has prior sync rework (+1) | engineer-standard / high | Add and prove the generic transport seam while the shipped production path remains intact. |
 
 ### Wave 3 (after Wave 2)
 
 | Group | Agent | Complexity | Model | Description |
 |-------|-------|------------|-------|-------------|
-| 3 | engineer | 5 — lifecycle/composition orchestration (+2), stateful cleanup (+2), prior sync rework (+1) | engineer-complex / high | Wire the Microsandbox adapter and shared guest-exec capability through every Git lifecycle boundary. |
+| 3 | engineer | 5 — lifecycle/composition orchestration (+2), stateful cleanup (+2), prior sync rework (+1) | engineer-complex / high | Atomically cut production lifecycle and inventory callers over, then remove the old transport. |
 
 ### Wave 4 (after Wave 3)
 
@@ -169,29 +280,31 @@ security-sensitive helper cleanup.
 
 ## Execution Groups
 
-### Group 1: Transport characterization and performance baseline
+### Group 1: Transport characterization and benchmark harness
 
-**Goal:** Freeze the current Git/MSB behavior and provide a paired measurement
-that can disprove a costly abstraction before production code changes.
+**Goal:** Freeze current Git/MSB behavior and prove the paired end-to-end
+measurement can disprove a costly abstraction before production code changes.
 
 **Deliverables:**
 1. Extend unit and contract characterization for exact proxy argv, environment,
    service admission, byte streaming, limits, cancellation, cleanup, probes,
    inbound operations, and boundary-specific callback ordering.
-2. Add an opt-in real-runtime paired benchmark fixture that alternates direct
-   Microsandbox execution and a mode-0700 `exec` helper against the same
-   repository payload, reporting raw samples, medians, and ratios.
-3. Record the exact canonical Microsandbox version, image, repository payload,
-   iteration count, startup median, and throughput median used as the baseline.
+2. Add the opt-in stdlib-only harness defined by `Performance Protocol`,
+   including pinned base/candidate trees, equivalent repositories, both
+   scenarios, counterbalanced order, raw samples, noise checks, and cleanup.
+3. Run feasibility on exact Microsandbox 0.6.6 using the shipped direct path
+   and a test-only mode-0700 `exec` helper; Group 4 reruns the direct control in
+   the same session as the final production candidate and never compares
+   against a historical number.
 
 **Acceptance Criteria:**
 - [ ] Characterization fails on any changed Git/ref/lifecycle contract named in
   the wish.
-- [ ] The benchmark compares identical commands and payloads, alternates order,
-  includes at least five measured pairs after warm-up, fails closed when
-  runtime inputs are requested but unavailable, and cleans every sandbox/path.
-- [ ] The baseline demonstrates that the standalone `exec` helper can meet the
-  declared startup and throughput envelope before it becomes production input.
+- [ ] The harness implements every timing boundary, payload check, two-warm-up
+  plus 15-pair sample rule, order, statistic, threshold, noise rule, fail-closed
+  input, and cleanup requirement in `Performance Protocol`.
+- [ ] The 0.6.6 feasibility run demonstrates that a standalone `exec` helper
+  can meet the declared envelope before it becomes production input.
 
 **Validation:**
 ```bash
@@ -199,10 +312,12 @@ PYTHONPATH="$PWD/src" .venv/bin/python -m pytest -q \
   tests/unit/test_git_return.py \
   tests/contract/test_git_return_transport.py \
   tests/test_cli_contract.py -k 'git or sync or transport'
-: "${LIBRESBX_TEST_MSB:?set an absolute canonical Microsandbox executable}"
-: "${LIBRESBX_TEST_MSB_HOME:?set an absolute usable Microsandbox state home}"
-: "${LIBRESBX_TEST_MSB_IMAGE:?set the pinned LibreSBX test image}"
-PYTHONPATH="$PWD/src" .venv/bin/python -m pytest -q -rs \
+: "${LIBRESBX_TEST_MSB:?set the resolved Microsandbox 0.6.6 executable}"
+: "${LIBRESBX_TEST_MSB_HOME:?set a resolved isolated 0.6.6 state home}"
+: "${LIBRESBX_TEST_MSB_IMAGE:?set the pinned image@sha256 digest}"
+LIBRESBX_REAL_GIT_PERF=1 \
+LIBRESBX_TEST_MSB_EXPECTED_VERSION=0.6.6 \
+PYTHONPATH="$PWD/src" .venv/bin/python -m pytest -q -s \
   tests/test_real_microsandbox_git_return.py \
   -k 'guest_exec_performance_baseline'
 ```
@@ -213,80 +328,89 @@ by mocks.
 
 **depends-on:** none
 
-### Group 2: Provider-neutral Git transport core
+### Group 2: Additive provider-neutral Git transport core
 
-**Goal:** Remove provider knowledge from Git transport and probes while keeping
-the current bounded smart-protocol implementation intact.
+**Goal:** Add and prove the provider-neutral transport seam without switching
+production composition or breaking the shipped MSB path.
 
 **Deliverables:**
-1. Replace the MSB-shaped `GuestGitTransport` with a provider-neutral endpoint
-   model containing only a validated helper executable, guest root, and generic
-   child environment required by the Git proxy.
-2. Replace `--msb`, `--msb-home`, and `--sandbox` proxy inputs with the endpoint
-   path; execute `git-upload-pack` through that endpoint without a shell.
-3. Route cleanliness and inventory probes through the same endpoint and retain
-   `GuestSyncOperations` for inbound synchronization.
-4. Update unit, contract, architecture, and import-boundary tests so a fake
-   driver proves `git_return.py` has no Microsandbox dependency.
+1. Add the generic binding/materialization context and endpoint model containing
+   exactly a validated helper executable and guest root.
+2. Add a provider-neutral proxy entry and probe functions that invoke
+   `git-upload-pack`/Git through the endpoint without a shell and preserve every
+   bound characterized by Group 1.
+3. Retain the shipped MSB-shaped production construction unchanged for this
+   intermediate commit; the generic path is exercised only through fake-driver
+   contract tests until Group 3 atomically cuts over all callers.
+4. Update unit, contract, architecture, CLI, and lifecycle tests, then run the
+   full gate so this additive intermediate is independently shippable.
 
 **Acceptance Criteria:**
-- [ ] No case-insensitive `microsandbox`, `msb`, `MSB_HOME`, or MSB-shaped
-  sandbox invocation remains in `git_return.py` or its public/internal types.
-- [ ] Proxy streaming, resource bounds, service validation, process cleanup,
+- [ ] The new generic endpoint/proxy/probe types expose no provider path,
+  environment, target identity, argument prefix, or Microsandbox vocabulary.
+- [ ] Generic proxy streaming, resource bounds, service validation, cleanup,
   ref/object behavior, and diagnostics match Group 1 characterization.
 - [ ] Fake executable tests complete outbound sync and probes without importing
   `microsandbox_backend` or setting provider-specific environment.
-- [ ] No legacy `GuestGitTransport` alias or dual production path remains.
+- [ ] Existing production composition still uses the shipped path in this
+  intermediate; no public compatibility surface or runtime selection knob is
+  added, and the full suite passes.
 
 **Validation:**
 ```bash
 PYTHONPATH="$PWD/src" .venv/bin/python -m pytest -q \
   tests/unit/test_git_return.py \
   tests/contract/test_git_return_transport.py \
-  tests/test_architecture.py
-if rg -ni 'microsandbox|msb_executable|msb_home|MSB_HOME|--msb|--sandbox' \
-  src/libresbx/git_return.py; then
-  exit 1
-fi
-python -m compileall -q src tests
+  tests/test_architecture.py \
+  tests/test_cli_contract.py \
+  tests/unit/test_microsandbox_backend.py
+PYTHONPATH="$PWD/src" .venv/bin/python -m pytest -q
+.venv/bin/python -m compileall -q src tests
 git diff --check
 ```
 
-These checks directly exercise the refactored module and enforce the ownership
-boundary; broader lifecycle validation belongs to Group 3.
+The focused checks prove the additive boundary; the full suite makes the
+intermediate independently shippable before Group 3 removes the old path.
 
 **depends-on:** Group 1
 
 ### Group 3: Microsandbox adapter and lifecycle integration
 
-**Goal:** Make Microsandbox supply the generic endpoint across built-in Git and
-hooks without changing lifecycle, admission, or version behavior.
+**Goal:** Atomically cut production Git and probes over to the generic endpoint,
+make Microsandbox own the adapter, and remove the old transport path.
 
 **Deliverables:**
-1. Generalize the low-level hook-only binding/materializer name and contract,
-   while keeping feature-specific admission policy outside the generic model.
-2. Materialize and clean the endpoint inside the existing trusted lifecycle
-   envelope for explicit, automatic, destructive, cleanliness, and inventory
-   operations.
-3. Keep Microsandbox argv, state-home environment, sandbox identity, executable
-   validation, generic 0.5.3 admission, and hook-specific 0.6.6 admission in
-   `microsandbox_backend.py`.
+1. Cut every production upload-pack, cleanliness, and isolated inventory caller
+   over to the generic endpoint, then remove `GuestGitTransport` and the
+   MSB-shaped proxy/parser path without an alias or fallback.
+2. Implement the separate lifecycle and inventory control flows specified in
+   `Control Flow and Ownership`, including exposure validation, helper cleanup,
+   existing failure facts, and inventory race-to-`UNKNOWN`.
+3. Keep Microsandbox argv, trusted `HOME`/`MSB_HOME`, target identity,
+   executable validation, general 0.5.3 discovery, Git-specific 0.6.6
+   admission, and hook-specific 0.6.6 admission in
+   `microsandbox_backend.py`; materialization performs no version probe.
 4. Preserve optimized `msb copy`-backed inbound operations and all existing
    lock, revalidation, restoration, partial-effect, and reporting behavior.
 5. Add cleanup and exposure tests for success, Git failure, timeout,
    cancellation, restoration failure, target removal, and probe-only paths.
 
 **Acceptance Criteria:**
-- [ ] Every eligible Git boundary receives a valid generic endpoint only after
-  current target validation and releases it before current locks are released.
+- [ ] Every lifecycle Git boundary receives a valid generic endpoint only after
+  target/exposure validation and releases it before restoration and lock
+  release; helper cleanup uncertainty retains existing typed failure facts.
 - [ ] Endpoint files and parents are mode 0700, resolved outside active
   guest-writable exposures, and removed on every tested path.
-- [ ] Built-in Git works under the generic minimum without enabling external
-  hooks on an unproven runtime.
+- [ ] Inventory uses its unlocked, running-target-only context, never starts,
+  stops, or locks a target, and converts every race/helper/cleanup failure to
+  `DirtyState.UNKNOWN`.
+- [ ] General operations remain admitted at 0.5.3; built-in Git fails clearly
+  below 0.6.6; hook admission probes only for effective nonempty hooks; tests
+  assert exact probe counts and no materialization-time probe.
 - [ ] Callback order, workload/admission locks, generation revalidation,
   runtime restoration, result facts, and CLI output remain unchanged.
-- [ ] No provider registry, persistent helper, compatibility alias, or new
-  lifecycle state is introduced.
+- [ ] No old transport, provider registry, persistent/shared helper,
+  compatibility alias, runtime selector, or new lifecycle state remains.
 
 **Validation:**
 ```bash
@@ -298,7 +422,11 @@ PYTHONPATH="$PWD/src" .venv/bin/python -m pytest -q \
   tests/contract/test_git_return_transport.py \
   tests/test_architecture.py
 PYTHONPATH="$PWD/src" .venv/bin/python -m pytest -q
-python -m compileall -q src tests
+if rg -n 'msb_executable|msb_home|--msb(?:-home)?' \
+  src/libresbx/git_return.py; then
+  exit 1
+fi
+.venv/bin/python -m compileall -q src tests
 git diff --check
 ```
 
@@ -318,9 +446,8 @@ and performance, then document the supported driver contract.
    contents/permissions, exact provider argv, explicit and automatic sync,
    smart-protocol streaming, failure/cleanup behavior, and empty final
    sandbox/helper inventories.
-2. Run the paired alternating benchmark against direct Microsandbox execution
-   and the production generic endpoint, emitting raw samples and enforcing the
-   declared startup and throughput thresholds.
+2. Run the complete fail-closed `Performance Protocol` against the pinned
+   shipped tree and exact candidate tree on both 0.6.6 and 0.6.7.
 3. Update architecture, README/man-page, and contributor guidance to state
    that Git policy is provider-neutral, Microsandbox owns its adapter, cloud
    support is not yet implemented, and the performance proof is opt-in.
@@ -329,8 +456,9 @@ and performance, then document the supported driver contract.
 
 **Acceptance Criteria:**
 - [ ] Enabled real-runtime proof collects the intended tests with zero skips
-  and records the exact implementation SHA, runtime version, image, inputs, and
-  cleanup inventory.
+  and records base/candidate SHA, exact resolved versioned executable/state
+  home, image digest, host fingerprint, payload OID/digest, samples/statistics,
+  and final empty inventories.
 - [ ] Candidate median streaming throughput is at least 95% of the paired
   direct baseline and startup regression is within the greater of 10% or 15ms.
 - [ ] Process inspection confirms the helper uses `exec` and adds no persistent
@@ -341,17 +469,32 @@ and performance, then document the supported driver contract.
 
 **Validation:**
 ```bash
-: "${LIBRESBX_TEST_MSB:?set an absolute canonical Microsandbox executable}"
-: "${LIBRESBX_TEST_MSB_HOME:?set an absolute usable Microsandbox state home}"
-: "${LIBRESBX_TEST_MSB_IMAGE:?set the pinned LibreSBX test image}"
-PYTHONPATH="$PWD/src" .venv/bin/python -m pytest -q -rs \
+: "${LIBRESBX_TEST_MSB_066:?set the resolved Microsandbox 0.6.6 executable}"
+: "${LIBRESBX_TEST_MSB_HOME_066:?set a resolved isolated 0.6.6 state home}"
+: "${LIBRESBX_TEST_MSB_067:?set the resolved Microsandbox 0.6.7 executable}"
+: "${LIBRESBX_TEST_MSB_HOME_067:?set a resolved isolated 0.6.7 state home}"
+: "${LIBRESBX_TEST_MSB_IMAGE:?set the pinned image@sha256 digest}"
+LIBRESBX_REAL_GIT_PERF=1 \
+LIBRESBX_TEST_MSB="$LIBRESBX_TEST_MSB_066" \
+LIBRESBX_TEST_MSB_HOME="$LIBRESBX_TEST_MSB_HOME_066" \
+LIBRESBX_TEST_MSB_EXPECTED_VERSION=0.6.6 \
+PYTHONPATH="$PWD/src" .venv/bin/python -m pytest -q -s \
+  tests/test_real_microsandbox_git_return.py \
+  -k 'provider_neutral or guest_exec_performance'
+LIBRESBX_REAL_GIT_PERF=1 \
+LIBRESBX_TEST_MSB="$LIBRESBX_TEST_MSB_067" \
+LIBRESBX_TEST_MSB_HOME="$LIBRESBX_TEST_MSB_HOME_067" \
+LIBRESBX_TEST_MSB_EXPECTED_VERSION=0.6.7 \
+PYTHONPATH="$PWD/src" .venv/bin/python -m pytest -q -s \
   tests/test_real_microsandbox_git_return.py \
   -k 'provider_neutral or guest_exec_performance'
 PYTHONPATH="$PWD/src" .venv/bin/python -m pytest -q
 PYTHONPATH="$PWD/src" .venv/bin/python -m pytest -q \
   tests/test_docs.py tests/test_packaging.py tests/test_architecture.py
-python -m compileall -q src tests
+.venv/bin/python -m compileall -q src tests
 git diff --check
+git diff --exit-code \
+  80f6a9e0117d028f8a171c9ce6b78ba998f50048..HEAD -- pyproject.toml
 ```
 
 The enabled proof establishes provider correctness and the explicit performance
@@ -371,8 +514,8 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   baseline.
 - [ ] A fake provider endpoint completes outbound sync and probes with no
   Microsandbox executable, environment key, module import, or command string.
-- [ ] Microsandbox sync works at its generic supported minimum while hooks
-  remain separately gated by their proven cancellation minimum.
+- [ ] General Microsandbox operations remain available at 0.5.3; built-in Git
+  and external hooks each enforce their explicit 0.6.6 feature gates.
 - [ ] Real runtime leaves no sandbox, helper, temporary directory, bundle,
   process, or lock residue after success, failure, cancellation, and removal.
 - [ ] Paired benchmark thresholds pass on the same canonical runtime and host,
@@ -388,11 +531,11 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 |------|----------|------------|
 | Materializing a helper adds measurable startup latency. | High | Group 1 gates implementation on paired baseline feasibility; Group 4 enforces the production threshold. If it fails, redesign the endpoint rather than cache helpers. |
 | A shell helper accidentally becomes a byte relay or changes signal semantics. | High | Require fixed `exec` structure, process-topology assertions, existing proxy cleanup tests, and enabled cancellation/failure proof. |
-| Generalizing hook admission raises the Git minimum to 0.6.6. | High | Keep generic Git and cancellation-proven hook admission separate and test both version boundaries. |
+| Generalizing the binding accidentally raises the global minimum or conflates Git and hook admission. | High | Keep general 0.5.3 discovery, Git-specific 0.6.6, and hook-specific 0.6.6 as separate tested decisions with probe-count assertions. |
 | Provider details leak through proxy argv, environment, errors, or model names. | High | Architecture test and source scan enforce zero provider vocabulary in `git_return.py`; fake-provider tests run without MSB state. |
-| Inventory and cleanliness paths acquire helpers outside the existing lifecycle safety boundary. | High | Map and test each path before refactoring; materialize only after current target validation and clean up under current locks. |
+| Inventory accidentally gains lifecycle locks/start-stop behavior or reports stale certainty. | High | Use the explicit unlocked running-target-only context; inspect current exposures, clean locally, and map every race/helper/cleanup uncertainty to `UNKNOWN`. |
 | Refactoring changes reliable Git behavior while tests still pass at a coarse level. | High | Freeze raw-byte refs, namespace, pruning, atomicity, failure categories, cleanup, and callback ordering before implementation. |
-| Performance results are noisy or machine-specific. | Medium | Use paired alternating order, warm-up, at least five samples, raw output, medians, same host/runtime/image/payload, and conservative dual thresholds. |
+| Performance results are noisy or machine-specific. | Medium | Use the fail-closed protocol's two warm-up and 15 measured counterbalanced pairs, fixed payload/repositories, raw samples, median/MAD/p10/p90, and inconclusive noise gate. |
 | A future cloud driver cannot supply a standalone executable endpoint. | Medium | Keep that driver unsupported until concrete evidence justifies a richer binding; do not add a broker speculatively. |
 
 ---
@@ -426,6 +569,11 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   complete production operation, uses fixed repositories and payload, at least
   15 counterbalanced measured pairs after warm-up, records noise statistics,
   fails closed when enabled, and compares exact versioned runtimes.
+- **User resolution — 2026-07-30:** approved the recommended contract:
+  general LibreSBX remains at Microsandbox 0.5.3, built-in Git requires
+  Microsandbox 0.6.6+, and performance acceptance is median throughput at
+  least 95% of the shipped path with startup overhead no greater than the
+  larger of 10% or 15ms. The plan was amended for re-review.
 
 ---
 
