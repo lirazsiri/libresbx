@@ -376,34 +376,6 @@ def _git_seed_mode(value: str) -> str:
     return value
 
 
-def _microsandbox_network(
-    options: ParsedOptions, document: ConfigDocument
-) -> bool:
-    return document.net if options.net is None else options.net
-
-
-def _microsandbox_autostop(
-    options: ParsedOptions, document: ConfigDocument
-) -> bool:
-    if options.autostop is not None:
-        return options.autostop
-    return document.autostop if document.autostop is not None else False
-
-
-def _configured_git_seed_mode(
-    options: ParsedOptions, document: ConfigDocument
-) -> str:
-    return options.git_seed_mode or document.git_seed_mode or "fast"
-
-
-def _write_verbose_progress(message: str) -> None:
-    """Render backend progress as a comment, apart from command output."""
-
-    print(f"# {message.removeprefix('# ')}", file=sys.stderr, flush=True)
-    if message.startswith("Executing command in Microsandbox"):
-        print(file=sys.stderr, flush=True)
-
-
 def _write_failure(error: InfrastructureFailure) -> int:
     stream = sys.stderr if error.stream is OutputStream.STDERR else sys.stdout
     print(_render_failure(error), file=stream)
@@ -550,6 +522,24 @@ def _run_microsandbox(
             f"HOME is required to {purpose}.",
             stream=OutputStream.STDERR,
         )
+
+    network_enabled = document.net if options.net is None else options.net
+    autostop_enabled = (
+        options.autostop
+        if options.autostop is not None
+        else bool(document.autostop)
+    )
+    configured_git_seed_mode = (
+        options.git_seed_mode or document.git_seed_mode or "fast"
+    )
+
+    def write_verbose_progress(message: str) -> None:
+        """Render this run's backend progress apart from command output."""
+
+        print(f"# {message.removeprefix('# ')}", file=sys.stderr, flush=True)
+        if message.startswith("Executing command in Microsandbox"):
+            print(file=sys.stderr, flush=True)
+
     fallback_template: ResolvedTemplate | None = None
     agent_payload = None
     if (
@@ -582,7 +572,7 @@ def _run_microsandbox(
         workspace_policy = plan_workspace(
             cwd,
             no_git_isolation=options.no_git_isolation,
-            git_seed_mode=_configured_git_seed_mode(options, document),
+            git_seed_mode=configured_git_seed_mode,
             preview=options.dry_run,
         )
         state_layout = StateLayout.from_environment(runtime_environment)
@@ -607,7 +597,7 @@ def _run_microsandbox(
                 command,
                 binds=(*options.binds, *document.binds),
                 ro_binds=(*options.ro_binds, *document.ro_binds),
-                network=_microsandbox_network(options, document),
+                network=network_enabled,
                 cpus=options.cpus if options.cpus is not None else document.cpus,
                 memory=options.memory if options.memory is not None else document.memory,
                 environment=(
@@ -718,6 +708,13 @@ def _run_microsandbox(
             workspace_policy = selected_policy
             assert workspace_policy is not None
 
+    def print_resume_hint() -> None:
+        print(
+            f"\n# Microsandbox ID: {plan.sandbox_name}",
+            file=sys.stderr,
+            flush=True,
+        )
+
     if workspace_policy.masks:
         initialize_state_layout(state_layout)
     active_state: list[GenerationState] = []
@@ -751,7 +748,7 @@ def _run_microsandbox(
         plan,
         executable=executable,
         host_environment=msb_environment,
-        progress=_write_verbose_progress if options.verbose else None,
+        progress=write_verbose_progress if options.verbose else None,
         progress_interval=None if sys.stderr.isatty() else 10.0,
         verbose=options.verbose,
         dependencies=dependencies,
@@ -794,9 +791,7 @@ def _run_microsandbox(
                             "true" if workspace_policy.isolated else "false"
                         ),
                         _SESSION_AUTOSTOP_METADATA: (
-                            "true"
-                            if _microsandbox_autostop(options, document)
-                            else "false"
+                            "true" if autostop_enabled else "false"
                         ),
                         "libresbx.cwd": plan.cwd,
                     }
@@ -809,11 +804,7 @@ def _run_microsandbox(
             session_closed = True
             connection_outcome = connection.wait()
             if connection_outcome.state is TerminalConnectionState.DETACHED:
-                print(
-                    f"\n# Microsandbox ID: {plan.sandbox_name}",
-                    file=sys.stderr,
-                    flush=True,
-                )
+                print_resume_hint()
                 return 0
             if connection_outcome.exit is not None:
                 reconcile_detachable_sessions(
@@ -874,7 +865,7 @@ def _run_microsandbox(
                             f"failure: {_render_failure(error)}",
                             file=sys.stderr,
                         )
-            if _microsandbox_autostop(options, document):
+            if autostop_enabled:
                 try:
                     session.stop()
                 except InfrastructureFailure as error:
@@ -897,7 +888,7 @@ def _run_microsandbox(
 
         effect = _CoordinatedEffect(
             finalize_managed_run,
-            consumes_runtime=_microsandbox_autostop(options, document),
+            consumes_runtime=autostop_enabled,
         )
         if existing:
             coordinated_outcome, _sessions = coordinate_managed_workload(
@@ -918,12 +909,8 @@ def _run_microsandbox(
         else:
             outcome = execute_managed_run(None)
             effect.run()
-        if not effect.executed or not _microsandbox_autostop(options, document):
-            print(
-                f"\n# Microsandbox ID: {plan.sandbox_name}",
-                file=sys.stderr,
-                flush=True,
-            )
+        if not effect.executed or not autostop_enabled:
+            print_resume_hint()
         if sync_failure is not None and _outcome_succeeded(outcome):
             raise sync_failure
         policy_notices = (
