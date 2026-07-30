@@ -681,9 +681,8 @@ def test_genie_database_sync_example_is_executable_and_convergent(
         ""
         if guest_supports_database_sync
         else (
-            'if [ "$1" = genie ] && [ "${2-}" = --no-interactive ] '
-            '&& [ "${3-}" = db ] && [ "${4-}" = sync ] '
-            '&& [ "${5-}" = --help ]; then exit 1; fi\n'
+            'if [ "$1" = sh ] && [ "${4-}" = probe-guest-genie ] '
+            '&& [ "${5-}" = genie ]; then exit 1; fi\n'
         )
     )
     guest_execute.write_text(
@@ -702,6 +701,7 @@ def test_genie_database_sync_example_is_executable_and_convergent(
         "from pathlib import Path\n"
         "\n"
         "if sys.argv[1:] == ['--no-interactive', 'db', 'sync', '--help']:\n"
+        "    print('Usage: genie db sync [options] [database-a] [database-b]')\n"
         "    raise SystemExit(0)\n"
         "if sys.argv[1:] == ['--no-interactive', 'board']:\n"
         "    raise SystemExit(0)\n"

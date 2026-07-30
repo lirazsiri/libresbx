@@ -59,13 +59,17 @@ class GenieDatabaseSync:
             )
 
         def _supports_database_sync(self, executable: PathArgument) -> bool:
+            probe = (
+                '"$1" --no-interactive db sync --help 2>/dev/null '
+                "| grep -q '^Usage: genie db sync '"
+            )
             result = subprocess.run(
                 self._argv(
+                    "sh",
+                    "-c",
+                    probe,
+                    "probe-guest-genie",
                     executable,
-                    "--no-interactive",
-                    "db",
-                    "sync",
-                    "--help",
                 ),
                 check=False,
                 stdout=subprocess.DEVNULL,
@@ -331,10 +335,14 @@ class GenieDatabaseSync:
                 "--help",
             ),
             check=False,
-            stdout=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
+            text=True,
         )
-        if support.returncode != 0:
+        if (
+            support.returncode != 0
+            or not support.stdout.startswith("Usage: genie db sync ")
+        ):
             raise HookError("host Genie does not support database sync")
         self._host_genie = executable
         return executable
