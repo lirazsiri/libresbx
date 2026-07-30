@@ -4952,7 +4952,7 @@ def _render_inventory_table(
         for record in records
     ]
     widths = [
-        max(len(header), *(len(row[index]) for row in values))
+        max([len(header), *(len(row[index]) for row in values)])
         for index, header in enumerate(headers)
     ]
 
@@ -5630,6 +5630,7 @@ class MicrosandboxSession:
                 self._environment
             ),
             timeout=_CODEX_OPERATION_TIMEOUT_SECONDS,
+            quiet=True,
         )
 
     def _probe_agent(self) -> None:
@@ -6361,6 +6362,7 @@ class MicrosandboxSession:
         child_environment: Mapping[str, str] | None = None,
         waiting: str | None = None,
         timeout: float | None = None,
+        quiet: bool = False,
     ) -> None:
         stopped = threading.Event()
         reporter: threading.Thread | None = None
@@ -6385,6 +6387,7 @@ class MicrosandboxSession:
                         else child_environment
                     ),
                     check=False,
+                    **({"capture_output": True, "text": True} if quiet else {}),
                     **({} if timeout is None else {"timeout": timeout}),
                 )
             except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -6394,8 +6397,16 @@ class MicrosandboxSession:
             if reporter is not None:
                 reporter.join()
         if completed.returncode != 0:
-            raise _failure(f"Could not {operation}; Microsandbox exited with "
-                           f"status {completed.returncode}.")
+            detail = (
+                (completed.stderr or completed.stdout or "").strip()
+                if quiet
+                else ""
+            )
+            suffix = f": {detail}" if detail else "."
+            raise _failure(
+                f"Could not {operation}; Microsandbox exited with "
+                f"status {completed.returncode}{suffix}"
+            )
 
     def _report_while_waiting(self, stopped: threading.Event, message: str) -> None:
         assert self._progress_interval is not None
