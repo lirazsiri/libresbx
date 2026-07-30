@@ -334,6 +334,17 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
+### Integration decision — 2026-07-30
+
+- **Decision:** The user explicitly directed that all completed wish and Group
+  4 work be merged to `main`.
+- **Scope:** Merge the reviewed code, tests, and documentation despite the
+  unavailable real Microsandbox runtime proof.
+- **Evidence boundary:** This decision authorizes integration; it does not
+  convert the missing `msb`, tmux, isolated home, or dtach-capable image into a
+  passing result. The real E2E proof remains explicitly deferred and must not
+  be reported as executed.
+
 ### Group 4 quality review — code/docs SHIP, runtime ENV-BLOCKED
 
 - **Code/docs verdict:** SHIP
