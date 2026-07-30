@@ -1,6 +1,5 @@
 """Render-gated checks for the installed manual source."""
 
-import hashlib
 import os
 import re
 import shlex
@@ -704,6 +703,8 @@ def test_genie_database_sync_example_is_executable_and_convergent(
         "\n"
         "if sys.argv[1:] == ['--no-interactive', 'db', 'sync', '--help']:\n"
         "    raise SystemExit(0)\n"
+        "if sys.argv[1:] == ['--no-interactive', 'board']:\n"
+        "    raise SystemExit(0)\n"
         "arguments = sys.argv[4:]\n"
         "if '--source' in arguments:\n"
         "    source = Path(arguments[arguments.index('--source') + 1])\n"
@@ -777,13 +778,18 @@ def test_genie_database_sync_example_is_executable_and_convergent(
         assert cache_installs == ()
     else:
         assert len(cache_installs) == 1
-        project_id = hashlib.sha256(
-            b"libresbx-genie-db-sync-guest-cache-v1\0"
-            + os.fsencode(guest)
-        ).hexdigest()
-        shutil.rmtree(
-            Path("/tmp/libresbx-genie-db-sync-cache") / project_id
+        cached_genie = (
+            guest.parent
+            / ".libresbx-cache"
+            / "genie-db-sync"
         )
+        assert len(tuple(cached_genie.glob("*/genie"))) == 1
+        normalizations = tuple(
+            call
+            for call in guest_dialogue
+            if "--no-interactive board" in call
+        )
+        assert len(normalizations) == 5
 
     genie_source = example.read_text().casefold()
     assert "from libresbx" not in genie_source

@@ -442,9 +442,11 @@ repository also includes a complete
 [Genie database synchronization hook](examples/sync-hooks/genie_db_sync.py)
 that reconciles host and guest databases with `genie db sync` at every
 supported synchronization reason. It prefers the guest installation and
-caches the host executable in older guests that do not support database
-synchronization. Its database, snapshot, and reconciliation semantics belong
-to the hook, not to LibreSBX.
+caches the host executable persistently in older guests that do not support
+database synchronization, including supported schema normalization. Shared
+mutable rows use host authority while guest-only rows and history are
+retained. Its database, snapshot, and reconciliation semantics belong to the
+hook, not to LibreSBX.
 
 ## Configuration
 

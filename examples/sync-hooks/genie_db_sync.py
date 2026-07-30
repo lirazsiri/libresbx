@@ -19,7 +19,6 @@ SUPPORTED_REASONS = frozenset(
 )
 MAX_DATABASE_BYTES = 256 * 1024 * 1024
 CHUNK_BYTES = 1024 * 1024
-GUEST_CACHE_ROOT = PurePosixPath("/tmp/libresbx-genie-db-sync-cache")
 PathArgument = str | os.PathLike[str]
 
 
@@ -88,11 +87,12 @@ class GenieDatabaseSync:
                 digest = digest_builder.hexdigest()
                 input_file.seek(0)
 
-                project_id = hashlib.sha256(
-                    b"libresbx-genie-db-sync-guest-cache-v1\0"
-                    + os.fsencode(self._guest_root)
-                ).hexdigest()
-                directory = GUEST_CACHE_ROOT / project_id / digest
+                directory = (
+                    self._guest_root.parent
+                    / ".libresbx-cache"
+                    / "genie-db-sync"
+                    / digest
+                )
                 executable = directory / "genie"
                 verify = (
                     'test -f "$1" && test -x "$1" && '
@@ -138,6 +138,22 @@ class GenieDatabaseSync:
             if not self._supports_database_sync(executable):
                 raise HookError(
                     "cached host Genie cannot run database sync in the guest"
+                )
+            normalized = subprocess.run(
+                self._argv(
+                    "sh",
+                    "-c",
+                    'cd -- "$1" && exec "$2" --no-interactive board',
+                    "normalize-guest-genie-database",
+                    self._guest_root,
+                    executable,
+                ),
+                check=False,
+                stdout=subprocess.DEVNULL,
+            )
+            if normalized.returncode != 0:
+                raise HookError(
+                    "cached host Genie could not normalize the guest database"
                 )
             return os.fspath(executable)
 
@@ -433,11 +449,22 @@ class GenieDatabaseSync:
                 return "copied guest database to host"
 
             self._host_genie_sync(
+                "--source",
                 host_database,
+                "--destination",
                 mirror,
                 "--snapshot-root",
-                state / "snapshots",
-                purpose="database reconciliation",
+                state / "snapshots" / "guest",
+                purpose="guest database reconciliation",
+            )
+            self._host_genie_sync(
+                "--source",
+                mirror,
+                "--destination",
+                host_database,
+                "--snapshot-root",
+                state / "snapshots" / "host",
+                purpose="host database reconciliation",
             )
             image = self._temporary / "reconciled.sqlite"
             self._export_host_database(mirror, image)
