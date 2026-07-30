@@ -769,7 +769,7 @@ requiring Docker:
 | `sbx exec ...` | Execute a command in a sandbox |
 | `sbx sync [SELECTOR]` | Synchronize one managed isolated workspace; defaults to the current directory |
 | `sbx stop [SELECTOR]` | Stop sandboxes for the current directory by default; refuses live detachable sessions |
-| `sbx rm [--force] SELECTOR` | Remove selected sandboxes; unforced removal refuses live detachable sessions, while `--force` terminates them |
+| `sbx rm [--all] [--force] SELECTOR` | Remove selected sandboxes; `--all` accepts multiple matches, while `--force` terminates active workloads and discards uncommitted changes |
 | `sbx cp ...` | Copy between the host and a sandbox |
 | `sbx version` | Show version information |
 | `sbx diagnose` (alias: `sbx doctor`) | Check local prerequisites |
@@ -811,7 +811,7 @@ directory; `.` means the current directory, and `/` selects sandboxes from all
 directories. `exec` defaults to the current directory and requires exactly one
 match. `ls` and `stop` also default to `.`.
 Because removal is destructive, `rm` always requires an explicit selector and
-rejects multiple matches unless `--force` is supplied. It also rejects
+rejects multiple matches unless `--all` is supplied. It also rejects
 uncommitted Git changes in an isolated workspace unless `--force` explicitly
 permits discarding them.
 
@@ -847,10 +847,12 @@ sandbox at once. Plain `rm` refuses the entire selection if any selected
 sandbox has an active workload. A running keepalive sandbox with no active
 workload can be removed normally.
 
-`--force` allows multiple matches and cancels active workloads. LibreSBX blocks
-new workloads, stops active ones, waits for their Git synchronization and
-cleanup, then performs a final Git synchronization before deletion. The wait
-has no timeout and may be indefinite if a workload client does not exit.
+`--all` removes every sandbox matched by the selector. `--force` cancels active
+workloads: LibreSBX blocks new workloads, stops active ones, waits for their Git
+synchronization and cleanup, then performs a final Git synchronization before
+deletion. The wait has no timeout and may be indefinite if a workload client
+does not exit. Use both options when a multi-match selection also needs forced
+removal.
 
 Removal preserves commits returned to the host, but not uncommitted guest
 changes. Forced removal discards those changes. Running `msb stop` or `msb rm`

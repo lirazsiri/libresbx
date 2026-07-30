@@ -109,6 +109,7 @@ class ProviderRequest:
     argv: tuple[str, ...]
     inspect_target: str | None = None
     selector: str | None = None
+    selector_all: bool = False
     selector_force: bool = False
     selector_optional: bool = False
     list_output: ListOutput | None = None
@@ -310,13 +311,14 @@ Synchronize managed isolated Git branches, then remove sandboxes selected by
 name or existing launch directory. Returned host remote-tracking refs remain
 available.
 Removal refuses isolated workspaces with uncommitted Git changes and sandboxes
-with active LibreSBX workloads, including live detachable sessions. Use
---force to allow multiple matches, discard uncommitted changes, stop and wait
-for active workloads, and explicitly terminate live detachable sessions.
+with active LibreSBX workloads, including live detachable sessions. Use --all
+to remove every sandbox matched by SELECTOR. Use --force to discard uncommitted
+Git changes, stop and wait for active workloads, and explicitly terminate live
+detachable sessions.
 
 Options:
-  -f, --force     Allow removal when SELECTOR matches more than one sandbox or
-                  discard uncommitted Git changes; stop and wait for active
+      --all       Remove every sandbox matched by SELECTOR
+  -f, --force     Discard uncommitted Git changes; stop and wait for active
                   workloads, explicitly terminating live detachable sessions
 """,
     "cp": """Usage: sbx cp SOURCE DESTINATION
@@ -437,6 +439,7 @@ def classify(
         (*prefix, *request.argv),
         inspect_target=request.inspect_target,
         selector=request.selector,
+        selector_all=request.selector_all,
         selector_force=request.selector_force,
         selector_optional=request.selector_optional,
         list_output=request.list_output,
@@ -800,14 +803,17 @@ def _parse_sync(operands: tuple[str, ...]) -> ProviderRequest:
 
 
 def _parse_rm(operands: tuple[str, ...]) -> ProviderRequest:
+    all_matches = False
     force = False
     selectors: list[str] = []
     for token in operands:
-        if token in {"-f", "--force"}:
+        if token == "--all":
+            all_matches = True
+        elif token in {"-f", "--force"}:
             force = True
         elif token.startswith("-"):
             raise _unsupported_option(
-                "rm", token, "sbx rm [-f|--force] SELECTOR"
+                "rm", token, "sbx rm [--all] [-f|--force] SELECTOR"
             )
         else:
             if not token:
@@ -818,7 +824,12 @@ def _parse_rm(operands: tuple[str, ...]) -> ProviderRequest:
     if len(selectors) != 1:
         raise CompatibilityError("rm accepts exactly one SELECTOR")
     argv = ("rm", "--force") if force else ("rm",)
-    return ProviderRequest(argv, selector=selectors[0], selector_force=force)
+    return ProviderRequest(
+        argv,
+        selector=selectors[0],
+        selector_all=all_matches,
+        selector_force=force,
+    )
 
 
 def _parse_cp(operands: tuple[str, ...]) -> ProviderRequest:

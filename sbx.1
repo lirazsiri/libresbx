@@ -78,10 +78,12 @@ Stop one or more sandboxes. Refuses a sandbox with a live detachable session.
 .B rm
 Remove one or more sandboxes. Unforced removal refuses a sandbox with a live
 detachable session. The
+.B \--all
+flag permits a selector that matches more than one sandbox. The
 .BR \-f / \--force
-flag permits a selector that matches more than one sandbox, terminates live
-detachable sessions and other active LibreSBX workloads, waits for cleanup,
-and explicitly discards uncommitted changes in an isolated Git worktree.
+flag terminates live detachable sessions and other active LibreSBX workloads,
+waits for cleanup, and explicitly discards uncommitted changes in an isolated
+Git worktree.
 .TP
 .B cp
 Copy files or directories between the host and a sandbox. Exactly one endpoint
@@ -239,8 +241,10 @@ default to the current directory.
 .B rm
 requires a selector and refuses multiple matches or uncommitted Git changes
 unless
-.B \--force
-is supplied.
+.B \--all
+or
+.BR \--force ,
+respectively, is supplied.
 .PP
 For
 .BR sync ,
@@ -386,11 +390,14 @@ is a separate workload, so several may use the same sandbox at once.
 refuses the entire selection if any selected sandbox has an active workload.
 A running keepalive sandbox with no active workload can be removed normally.
 .PP
+.B \--all
+removes every sandbox matched by the selector.
 .B \--force
-allows multiple matches and cancels active workloads. LibreSBX blocks new
-workloads, stops active ones, waits for their Git synchronization and cleanup,
-then performs a final Git synchronization before deletion. The wait has no
-timeout and may be indefinite if a workload client does not exit.
+cancels active workloads. LibreSBX blocks new workloads, stops active ones,
+waits for their Git synchronization and cleanup, then performs a final Git
+synchronization before deletion. The wait has no timeout and may be indefinite
+if a workload client does not exit. Use both options when a multi-match
+selection also needs forced removal.
 .PP
 Removal preserves commits returned to the host, but not uncommitted guest
 changes. Forced removal discards those changes. Manual
@@ -1401,6 +1408,7 @@ sbx ls \--json
 sbx exec /bin/bash
 sbx exec \-it devbox \-- bash
 sbx stop devbox
+sbx rm \--all project
 sbx rm \--force devbox
 sbx cp ./report.txt devbox:/workspace/report.txt
 .fi

@@ -2984,6 +2984,7 @@ def execute_provider_command(
     executable: str,
     inspect_target: str | None = None,
     selector: str | None = None,
+    selector_all: bool = False,
     selector_force: bool = False,
     selector_optional: bool = False,
     current_directory: str | None = None,
@@ -3129,14 +3130,14 @@ def execute_provider_command(
             selector is not None
             and command == "rm"
             and len(names) > 1
-            and not selector_force
+            and not selector_all
         ):
             joined = ", ".join(
                 sanitize_session_display(name) for name in names
             )
             raise _failure(
                 f"Selector {selector!r} matches {len(names)} sandboxes: "
-                f"{joined}; use --force to remove all matches"
+                f"{joined}; use --all to remove all matches"
             )
         if (
             selector is not None

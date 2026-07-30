@@ -2642,7 +2642,7 @@ def test_forced_multi_target_cancellation_can_stop_earlier_target_then_fail(
     )
     try:
         assert main(
-            ["rm", "--force", "box"],
+            ["rm", "--all", "--force", "box"],
             environment={"HOME": str(home)},
             microsandbox_dependencies=_microsandbox_dependencies(run),
         ) == 1
@@ -2750,7 +2750,7 @@ def test_forced_multi_target_failure_leaves_affected_clients_to_cleanup(
         removal_active.set()
         try:
             assert main(
-                ["rm", "--force", "box"],
+                ["rm", "--all", "--force", "box"],
                 environment={"HOME": str(home)},
                 microsandbox_dependencies=_microsandbox_dependencies(run),
             ) == 1
@@ -3153,7 +3153,15 @@ def test_multi_target_provider_failure_reports_runtime_state_as_uncertain(
     )
 
     assert main(
-        [command, *(["--force"] if command == "rm" else []), "box"],
+        [
+            command,
+            *(
+                ["--all", "--force"]
+                if command == "rm"
+                else []
+            ),
+            "box",
+        ],
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(run),
     ) == 1
@@ -3200,7 +3208,15 @@ def test_multi_target_second_sync_failure_never_attempts_provider_operation(
     monkeypatch.setattr("libresbx.cli.synchronize_generation_locked", synchronize)
 
     assert main(
-        [command, *(["--force"] if command == "rm" else []), "box"],
+        [
+            command,
+            *(
+                ["--all", "--force"]
+                if command == "rm"
+                else []
+            ),
+            "box",
+        ],
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(run),
     ) == 1
@@ -5035,7 +5051,8 @@ def test_stop_without_selector_stops_current_directory_sandboxes(
     assert calls[-1] == (str(binary), "stop", "here")
 
 
-def test_rm_rejects_ambiguous_name_without_force(tmp_path, capsys):
+@pytest.mark.parametrize("options", [[], ["--force"]])
+def test_rm_rejects_ambiguous_name_without_all(tmp_path, capsys, options):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     _executable(home / ".local" / "bin" / "msb")
@@ -5047,17 +5064,17 @@ def test_rm_rejects_ambiguous_name_without_force(tmp_path, capsys):
         return subprocess.CompletedProcess(argv, 0, json.dumps(records), "")
 
     result = main(
-        ["rm", "dev"],
+        ["rm", *options, "dev"],
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(run),
     )
 
     assert result == 1
     assert all(call[1] != "rm" for call in calls)
-    assert "use --force" in capsys.readouterr().err
+    assert "use --all" in capsys.readouterr().err
 
 
-def test_rm_force_root_selector_removes_all_sandboxes(tmp_path):
+def test_rm_all_root_selector_removes_all_sandboxes(tmp_path):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     binary = _executable(home / ".local" / "bin" / "msb")
@@ -5077,13 +5094,13 @@ def test_rm_force_root_selector_removes_all_sandboxes(tmp_path):
         return subprocess.CompletedProcess(argv, 0, stdout, "")
 
     result = main(
-        ["rm", "--force", "/"],
+        ["rm", "--all", "/"],
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(run),
     )
 
     assert result == 0
-    assert calls[-1] == (str(binary), "rm", "--force", "one", "two")
+    assert calls[-1] == (str(binary), "rm", "one", "two")
 
 
 def test_compatibility_missing_rm_selector_never_discovers_or_calls_provider(
@@ -5118,7 +5135,7 @@ def test_compatibility_missing_rm_selector_never_discovers_or_calls_provider(
         ["exec", "--env-file", "vars.env", "box", "true"],
         ["exec", "-itx", "box", "true"],
         ["stop", "--all"],
-        ["rm", "--all", "--force"],
+        ["rm", "--unsupported", "--force"],
         ["cp", "--follow-link", "local", "box:/x"],
     ],
 )

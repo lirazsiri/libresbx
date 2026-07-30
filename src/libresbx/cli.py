@@ -2052,6 +2052,7 @@ def main(
                 executable=executable,
                 inspect_target=route.inspect_target,
                 selector=route.selector,
+                selector_all=route.selector_all,
                 selector_force=route.selector_force,
                 selector_optional=route.selector_optional,
                 current_directory=(

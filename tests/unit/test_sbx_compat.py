@@ -269,20 +269,22 @@ def test_contextual_lifecycle_commands_default_to_current_directory(command):
 
 
 @pytest.mark.parametrize(
-    ("argv", "selector", "force"),
+    ("argv", "selector", "all_matches", "force"),
     [
-        (["ls", "project"], "project", False),
-        (["stop", "./project"], "./project", False),
-        (["ls", "/"], "/", False),
-        (["stop", "/"], "/", False),
-        (["sync", "7486"], "7486", False),
-        (["rm", "project"], "project", False),
-        (["rm", "--force", "project"], "project", True),
+        (["ls", "project"], "project", False, False),
+        (["stop", "./project"], "./project", False, False),
+        (["ls", "/"], "/", False, False),
+        (["stop", "/"], "/", False, False),
+        (["sync", "7486"], "7486", False, False),
+        (["rm", "project"], "project", False, False),
+        (["rm", "--all", "project"], "project", True, False),
+        (["rm", "--all", "--force", "project"], "project", True, True),
     ],
 )
-def test_lifecycle_selectors_are_preserved(argv, selector, force):
+def test_lifecycle_selectors_are_preserved(argv, selector, all_matches, force):
     request = classify(argv)
     assert request.selector == selector
+    assert request.selector_all is all_matches
     assert request.selector_force is force
 
 
@@ -504,7 +506,7 @@ def test_exec_options_preserve_order_and_resolve_host_environment():
         ["sync", "/"],
         ["stop", "--all"],
         ["rm", "one", "two"],
-        ["rm", "--all", "--force"],
+        ["rm", "--unsupported", "--force"],
         ["cp", "one", "two"],
         ["cp", "a:/one", "b:/two"],
         ["cp", "box:relative", "local"],
@@ -620,9 +622,9 @@ def test_known_docker_commands_are_actionably_unsupported(command):
             "if it provides the needed primitive.",
         ),
         (
-            ["rm", "--all", "--force"],
-            "Docker rm option or operand '--all' is outside LibreSBX's "
-            "translation-only boundary; supported syntax: sbx rm [-f|--force] "
+            ["rm", "--unsupported", "--force"],
+            "Docker rm option or operand '--unsupported' is outside LibreSBX's "
+            "translation-only boundary; supported syntax: sbx rm [--all] [-f|--force] "
             "SELECTOR. This form is deferred; use the Microsandbox CLI "
             "directly if it provides the needed primitive.",
         ),

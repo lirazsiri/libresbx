@@ -367,7 +367,7 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
         "stop"
     )
     assert "Returned host remote-tracking refs remain available" in rm_help
-    assert "Allow removal when SELECTOR matches more than one sandbox" in rm_help
+    assert "Remove every sandbox matched by SELECTOR" in rm_help
     assert "discard uncommitted Git changes" in rm_help
     assert "stop and wait for active" in rm_help
     assert "Check local sandbox prerequisites" in diagnose_help
