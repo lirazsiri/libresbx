@@ -99,8 +99,11 @@ example owns those database, staging, snapshot, and reconciliation decisions;
 LibreSBX only supplies the synchronization boundary and guest-command
 interface.
 
-It requires the `genie` executable on both host and guest. Install the example
-at a stable trusted path, make it executable, and configure it as:
+The host must provide a `genie` executable with `db sync` support. The hook
+prefers a compatible guest installation. For older guests, it copies the host
+executable into a digest-addressed guest cache and uses that exact version for
+guest database export and apply. Install the example at a stable trusted path,
+make it executable, and configure it as:
 
 ```text
 sync-hook genie-db /absolute/path/to/genie_db_sync.py

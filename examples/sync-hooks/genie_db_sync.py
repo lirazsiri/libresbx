@@ -6,11 +6,12 @@ from __future__ import annotations
 import hashlib
 import os
 import secrets
+import shutil
 import subprocess
 import sys
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
-from typing import BinaryIO, Iterator, Mapping
+from typing import BinaryIO, Callable, Iterator, Mapping
 
 
 SUPPORTED_REASONS = frozenset(
@@ -18,6 +19,7 @@ SUPPORTED_REASONS = frozenset(
 )
 MAX_DATABASE_BYTES = 256 * 1024 * 1024
 CHUNK_BYTES = 1024 * 1024
+GUEST_CACHE_ROOT = PurePosixPath("/tmp/libresbx-genie-db-sync-cache")
 PathArgument = str | os.PathLike[str]
 
 
@@ -31,8 +33,16 @@ class GenieDatabaseSync:
     class _Guest:
         """Keep every operation crossing into the guest in one place."""
 
-        def __init__(self, execute: str) -> None:
+        def __init__(
+            self,
+            execute: str,
+            host_genie: Callable[[], Path],
+            guest_root: PurePosixPath,
+        ) -> None:
             self._execute = execute
+            self._host_genie = host_genie
+            self._guest_root = guest_root
+            self._genie: str | None = None
 
         def _argv(self, *arguments: PathArgument) -> tuple[str, ...]:
             return (
@@ -49,11 +59,102 @@ class GenieDatabaseSync:
                 stdin=stdin,
             )
 
+        def _supports_database_sync(self, executable: PathArgument) -> bool:
+            result = subprocess.run(
+                self._argv(
+                    executable,
+                    "--no-interactive",
+                    "db",
+                    "sync",
+                    "--help",
+                ),
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return result.returncode == 0
+
+        def _cached_host_genie(self) -> str:
+            source = self._host_genie()
+            with source.open("rb") as input_file:
+                size = os.fstat(input_file.fileno()).st_size
+                if size > MAX_DATABASE_BYTES:
+                    raise HookError(
+                        "host Genie executable is larger than 256 MiB"
+                    )
+                digest_builder = hashlib.sha256()
+                while chunk := input_file.read(CHUNK_BYTES):
+                    digest_builder.update(chunk)
+                digest = digest_builder.hexdigest()
+                input_file.seek(0)
+
+                project_id = hashlib.sha256(
+                    b"libresbx-genie-db-sync-guest-cache-v1\0"
+                    + os.fsencode(self._guest_root)
+                ).hexdigest()
+                directory = GUEST_CACHE_ROOT / project_id / digest
+                executable = directory / "genie"
+                verify = (
+                    'test -f "$1" && test -x "$1" && '
+                    'test "$(sha256sum -- "$1" | cut -d " " -f 1)" = "$2"'
+                )
+                cached = subprocess.run(
+                    self._argv(
+                        "sh",
+                        "-c",
+                        verify,
+                        "verify-cached-genie",
+                        executable,
+                        digest,
+                    ),
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                if cached.returncode != 0:
+                    staging = directory / (
+                        f".genie.new-{secrets.token_hex(16)}"
+                    )
+                    install = (
+                        "set -eu; umask 077; "
+                        'mkdir -p -- "$1"; chmod 700 -- "$1"; '
+                        'trap \'rm -f -- "$2"\' EXIT; '
+                        'cat >"$2"; chmod 700 -- "$2"; '
+                        'test "$(sha256sum -- "$2" | cut -d " " -f 1)" = "$4"; '
+                        'mv -f -- "$2" "$3"'
+                    )
+                    self._run(
+                        "sh",
+                        "-c",
+                        install,
+                        "cache-host-genie",
+                        directory,
+                        staging,
+                        executable,
+                        digest,
+                        stdin=input_file,
+                    )
+
+            if not self._supports_database_sync(executable):
+                raise HookError(
+                    "cached host Genie cannot run database sync in the guest"
+                )
+            return os.fspath(executable)
+
+        def _genie_executable(self) -> str:
+            if self._genie is None:
+                self._genie = (
+                    "genie"
+                    if self._supports_database_sync("genie")
+                    else self._cached_host_genie()
+                )
+            return self._genie
+
         def _genie_sync(
             self, *arguments: PathArgument, purpose: str
         ) -> None:
             command = self._argv(
-                "genie",
+                self._genie_executable(),
                 "--no-interactive",
                 "db",
                 "sync",
@@ -189,13 +290,44 @@ class GenieDatabaseSync:
         self._temporary = Path(
             environment["LIBRESBX_SYNC_TMPDIR"]
         ).resolve(strict=True)
-        self._guest = self._Guest(environment["LIBRESBX_GUEST_EXEC"])
+        self._host_genie: Path | None = None
+        self._guest = self._Guest(
+            environment["LIBRESBX_GUEST_EXEC"],
+            self._host_genie_executable,
+            self._guest_root,
+        )
+
+    def _host_genie_executable(self) -> Path:
+        if self._host_genie is not None:
+            return self._host_genie
+        discovered = shutil.which("genie")
+        if discovered is None:
+            raise HookError("host Genie executable was not found")
+        executable = Path(discovered).resolve(strict=True)
+        if not executable.is_file() or not os.access(executable, os.X_OK):
+            raise HookError("host Genie executable is not an executable file")
+        support = subprocess.run(
+            (
+                executable,
+                "--no-interactive",
+                "db",
+                "sync",
+                "--help",
+            ),
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if support.returncode != 0:
+            raise HookError("host Genie does not support database sync")
+        self._host_genie = executable
+        return executable
 
     def _host_genie_sync(
         self, *arguments: PathArgument, purpose: str
     ) -> None:
         command = (
-            "genie",
+            self._host_genie_executable(),
             "--no-interactive",
             "db",
             "sync",

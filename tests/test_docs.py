@@ -1,5 +1,6 @@
 """Render-gated checks for the installed manual source."""
 
+import hashlib
 import os
 import re
 import shlex
@@ -656,7 +657,10 @@ def test_sync_hook_fixture_examples_are_executable_and_convergent(tmp_path):
     assert (project / ".libresbx-python-sync").read_text() == "python:sync\n"
 
 
-def test_genie_database_sync_example_is_executable_and_convergent(tmp_path):
+@pytest.mark.parametrize("guest_supports_database_sync", (True, False))
+def test_genie_database_sync_example_is_executable_and_convergent(
+    tmp_path, guest_supports_database_sync
+):
     root = Path(__file__).parents[1]
     example = root / "examples" / "sync-hooks" / "genie_db_sync.py"
     project = tmp_path / "project"
@@ -673,7 +677,22 @@ def test_genie_database_sync_example_is_executable_and_convergent(tmp_path):
         directory.mkdir(parents=True)
 
     guest_execute = private / "guest-exec"
-    guest_execute.write_text("#!/bin/sh\nexec \"$@\"\n")
+    guest_calls = private / "guest-calls"
+    unsupported_probe = (
+        ""
+        if guest_supports_database_sync
+        else (
+            'if [ "$1" = genie ] && [ "${2-}" = --no-interactive ] '
+            '&& [ "${3-}" = db ] && [ "${4-}" = sync ] '
+            '&& [ "${5-}" = --help ]; then exit 1; fi\n'
+        )
+    )
+    guest_execute.write_text(
+        "#!/bin/sh\n"
+        f"printf '%s\\n' \"$*\" >>{shlex.quote(str(guest_calls))}\n"
+        f"{unsupported_probe}"
+        'exec "$@"\n'
+    )
     guest_execute.chmod(0o700)
 
     fake_genie = binaries / "genie"
@@ -683,6 +702,8 @@ def test_genie_database_sync_example_is_executable_and_convergent(tmp_path):
         "import sys\n"
         "from pathlib import Path\n"
         "\n"
+        "if sys.argv[1:] == ['--no-interactive', 'db', 'sync', '--help']:\n"
+        "    raise SystemExit(0)\n"
         "arguments = sys.argv[4:]\n"
         "if '--source' in arguments:\n"
         "    source = Path(arguments[arguments.index('--source') + 1])\n"
@@ -747,6 +768,22 @@ def test_genie_database_sync_example_is_executable_and_convergent(tmp_path):
     assert invalid.returncode == 64
     assert invalid.stdout == ""
     assert invalid.stderr == "usage: genie_db_sync.py REASON\n"
+
+    guest_dialogue = guest_calls.read_text().splitlines()
+    cache_installs = tuple(
+        call for call in guest_dialogue if "cache-host-genie" in call
+    )
+    if guest_supports_database_sync:
+        assert cache_installs == ()
+    else:
+        assert len(cache_installs) == 1
+        project_id = hashlib.sha256(
+            b"libresbx-genie-db-sync-guest-cache-v1\0"
+            + os.fsencode(guest)
+        ).hexdigest()
+        shutil.rmtree(
+            Path("/tmp/libresbx-genie-db-sync-cache") / project_id
+        )
 
     genie_source = example.read_text().casefold()
     assert "from libresbx" not in genie_source
