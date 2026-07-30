@@ -130,7 +130,9 @@ locks a target for display evidence. For an already-running isolated target,
 full inspect supplies current labels and writable exposures; an inventory-only
 context may materialize a helper, run the bounded cleanliness/ref probes, and
 clean locally. Target races, invalid exposures, materialization failure,
-execution failure, or cleanup uncertainty produce `DirtyState.UNKNOWN`.
+execution failure, cleanup uncertainty, or rejection by the Git-specific
+version gate produce `DirtyState.UNKNOWN`; `sbx list` itself still succeeds
+with general Microsandbox 0.5.3 admission.
 
 General Microsandbox discovery performs its existing 0.5.3 admission once.
 Entering a built-in Git path runs a Git-specific canonical 0.6.6 capability
@@ -238,7 +240,8 @@ image, insufficient samples, any skip, or nonempty final inventory is failure.
   removed before restoration/lock release; hook helpers remain independent.
 - [ ] Inventory probes operate only on already-running isolated targets, never
   acquire lifecycle locks or start/stop a target, and convert every race or
-  helper/cleanup uncertainty to `DirtyState.UNKNOWN`.
+  helper/cleanup uncertainty, including Git-specific version rejection on
+  Microsandbox 0.5.3, to `DirtyState.UNKNOWN` while `sbx list` succeeds.
 - [ ] Enabled real-Microsandbox tests prove explicit and automatic Git
   synchronization, exact helper/provider argv, streaming, failure propagation,
   cancellation/cleanup, and zero leaked helper processes or temporary paths.
@@ -403,7 +406,8 @@ make Microsandbox own the adapter, and remove the old transport path.
   guest-writable exposures, and removed on every tested path.
 - [ ] Inventory uses its unlocked, running-target-only context, never starts,
   stops, or locks a target, and converts every race/helper/cleanup failure to
-  `DirtyState.UNKNOWN`.
+  `DirtyState.UNKNOWN`; tests prove that Git-specific version rejection on
+  Microsandbox 0.5.3 does not fail `sbx list`.
 - [ ] General operations remain admitted at 0.5.3; built-in Git fails clearly
   below 0.6.6; hook admission probes only for effective nonempty hooks; tests
   assert exact probe counts and no materialization-time probe.
@@ -494,7 +498,7 @@ PYTHONPATH="$PWD/src" .venv/bin/python -m pytest -q \
 .venv/bin/python -m compileall -q src tests
 git diff --check
 git diff --exit-code \
-  80f6a9e0117d028f8a171c9ce6b78ba998f50048..HEAD -- pyproject.toml
+  80f6a9e0117d028f8a171c9ce6b78ba998f50048 -- pyproject.toml
 ```
 
 The enabled proof establishes provider correctness and the explicit performance
@@ -532,7 +536,7 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 | Materializing a helper adds measurable startup latency. | High | Group 1 gates implementation on paired baseline feasibility; Group 4 enforces the production threshold. If it fails, redesign the endpoint rather than cache helpers. |
 | A shell helper accidentally becomes a byte relay or changes signal semantics. | High | Require fixed `exec` structure, process-topology assertions, existing proxy cleanup tests, and enabled cancellation/failure proof. |
 | Generalizing the binding accidentally raises the global minimum or conflates Git and hook admission. | High | Keep general 0.5.3 discovery, Git-specific 0.6.6, and hook-specific 0.6.6 as separate tested decisions with probe-count assertions. |
-| Provider details leak through proxy argv, environment, errors, or model names. | High | Architecture test and source scan enforce zero provider vocabulary in `git_return.py`; fake-provider tests run without MSB state. |
+| Provider transport details leak through proxy argv, environment construction, errors, or model fields. | High | Architecture tests and a source scan reject provider-specific transport fields, argv, and environment construction in `git_return.py`; fake-provider tests run without MSB state. |
 | Inventory accidentally gains lifecycle locks/start-stop behavior or reports stale certainty. | High | Use the explicit unlocked running-target-only context; inspect current exposures, clean locally, and map every race/helper/cleanup uncertainty to `UNKNOWN`. |
 | Refactoring changes reliable Git behavior while tests still pass at a coarse level. | High | Freeze raw-byte refs, namespace, pruning, atomicity, failure categories, cleanup, and callback ordering before implementation. |
 | Performance results are noisy or machine-specific. | Medium | Use the fail-closed protocol's two warm-up and 15 measured counterbalanced pairs, fixed payload/repositories, raw samples, median/MAD/p10/p90, and inconclusive noise gate. |
