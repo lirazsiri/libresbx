@@ -230,7 +230,11 @@ sbx --name 7486 --force codex
 ```
 
 `--force` requires `--name`. It overrides only the workspace-mode check;
-Codex credential-boundary and agent-toolchain checks still apply.
+credential-boundary and agent-kind checks still apply. Automatic reuse requires
+an exact agent-toolchain match. When an explicit `--name` selects a sandbox for
+the same agent after its host installation changes, LibreSBX copies the current
+host payload to a root-owned guest path and launches it there without replacing
+the sandbox.
 
 This option still starts the requested managed workload; it is not a general
 way to run a command inside an existing sandbox. For that, use `sbx exec` with

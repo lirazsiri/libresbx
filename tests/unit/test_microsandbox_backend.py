@@ -696,7 +696,7 @@ def test_default_selection_reuses_newest_sandbox_for_current_workspace(tmp_path)
 @pytest.mark.parametrize("requested_local", [False, True])
 @pytest.mark.parametrize("candidate_agent", ["codex", "claude"])
 @pytest.mark.parametrize("candidate_mode", ["fallback", "local"])
-def test_selection_requires_exact_builtin_agent_mode_and_fingerprint(
+def test_selection_requires_exact_builtin_agent_toolchain(
     tmp_path,
     requested_agent,
     requested_local,
@@ -739,14 +739,44 @@ def test_selection_requires_exact_builtin_agent_mode_and_fingerprint(
     assert existing is matches
     assert selected.sandbox_name == (name if matches else plan.sandbox_name)
     if not matches:
-        with pytest.raises(InfrastructureFailure, match="different agent toolchain"):
-            select_microsandbox_plan(
+        if candidate_agent == requested_agent and requested_local:
+            selected, existing = select_microsandbox_plan(
                 plan,
                 selector=name,
                 executable="/usr/bin/msb",
                 environment={},
                 dependencies=_selection_dependencies(records, labels),
             )
+            assert existing is True
+            assert selected.sandbox_name == name
+            assert selected.refresh_agent_payload is True
+            assert selected.agent_payload is not None
+            assert selected.command[0] == selected.agent_payload.executable
+            assert selected.agent_payload.guest_source.startswith(
+                "/opt/libresbx/refreshed-host-agents/"
+            )
+        elif candidate_agent == requested_agent:
+            expected = (
+                f"different {requested_agent.capitalize()} toolchain snapshot"
+            )
+            with pytest.raises(InfrastructureFailure, match=expected):
+                select_microsandbox_plan(
+                    plan,
+                    selector=name,
+                    executable="/usr/bin/msb",
+                    environment={},
+                    dependencies=_selection_dependencies(records, labels),
+                )
+        else:
+            expected = "different agent toolchain"
+            with pytest.raises(InfrastructureFailure, match=expected):
+                select_microsandbox_plan(
+                    plan,
+                    selector=name,
+                    executable="/usr/bin/msb",
+                    environment={},
+                    dependencies=_selection_dependencies(records, labels),
+                )
 
 
 @pytest.mark.parametrize("version", [None, "", "0", "2"])
@@ -777,6 +807,18 @@ def test_selection_rejects_missing_or_unknown_compatibility_version(tmp_path, ve
 
     assert existing is False
     assert selected is plan
+
+    selected, existing = select_microsandbox_plan(
+        plan,
+        selector=name,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=dependencies,
+    )
+
+    assert existing is True
+    assert selected.sandbox_name == name
+    assert selected.refresh_agent_payload is True
 
 
 @pytest.mark.parametrize(
@@ -1078,7 +1120,7 @@ def test_selection_rejects_claude_direct_api_key_cross_reuse_before_mutation(
         ) in str(caught.value)
 
 
-def test_exact_managed_selector_mismatch_precedes_compatible_fragment(tmp_path):
+def test_exact_managed_selector_refreshes_same_agent_payload_mismatch(tmp_path):
     plan = _builtin_plan(tmp_path, "codex", local=True)
     assert plan.agent_compatibility is not None
     records = [
@@ -1098,24 +1140,112 @@ def test_exact_managed_selector_mismatch_precedes_compatible_fragment(tmp_path):
         "sbx.agent-payload": "different",
     }
 
-    with pytest.raises(
-        InfrastructureFailure,
-        match="different agent toolchain",
-    ) as caught:
-        select_microsandbox_plan(
-            plan,
-            selector="foo",
-            executable="/usr/bin/msb",
-            environment={},
-            dependencies=_selection_dependencies(
-                records,
-                {"foo": incompatible, "foo-old": compatible},
-            ),
-        )
-    assert (
-        "run `sbx exec foo -- codex prompt` to execute the requested command "
-        "in that sandbox"
-    ) in str(caught.value)
+    selected, existing = select_microsandbox_plan(
+        plan,
+        selector="foo",
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=_selection_dependencies(
+            records,
+            {"foo": incompatible, "foo-old": compatible},
+        ),
+    )
+
+    assert existing is True
+    assert selected.sandbox_name == "foo"
+    assert selected.identity == "9" * 64
+    assert selected.refresh_agent_payload is True
+    assert selected.agent_payload is not None
+    assert selected.command == (
+        selected.agent_payload.executable,
+        "prompt",
+    )
+
+
+def test_selected_payload_refresh_precedes_probe_and_workload(tmp_path):
+    plan = _builtin_plan(
+        tmp_path,
+        "codex",
+        local=True,
+        command=("codex", "--version"),
+    )
+    assert plan.agent_compatibility is not None
+    name = "sbx-candidate"
+    labels = {
+        **_managed_labels(plan, identity="9" * 64),
+        "sbx.agent-kind": "codex",
+        "sbx.agent-mode": "local",
+        "sbx.agent-payload": "different",
+        "sbx.agent-compatibility-version": "1",
+    }
+    selected, existing = select_microsandbox_plan(
+        plan,
+        selector=name,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=_selection_dependencies(
+            [{"name": name, "created_at": "2026-07-20T10:00:00Z"}],
+            {name: labels},
+        ),
+    )
+    assert existing is True
+    assert selected.agent_payload is not None
+    refresh = selected.agent_payload_refresh_argv("/usr/bin/msb")
+    probe = selected.agent_probe_argv("/usr/bin/msb")
+    workload = selected.exec_argv("/usr/bin/msb")
+    assert refresh is not None
+    assert probe is not None
+    calls = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        calls.append((argv, kwargs))
+        if argv[1] == "list":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps([{"name": name}]),
+                "",
+            )
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {
+                        "status": "Running",
+                        "active_config": {"labels": labels},
+                    }
+                ),
+                "",
+            )
+        if argv == refresh:
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+        if argv == probe:
+            return subprocess.CompletedProcess(
+                argv,
+                selected.agent_payload.version.status,
+                selected.agent_payload.version.stdout,
+                selected.agent_payload.version.stderr,
+            )
+        if argv == workload:
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        raise AssertionError(argv)
+
+    session = MicrosandboxSession(
+        selected,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    assert session.execute().exit_code == 0
+    commands = [argv for argv, _kwargs in calls]
+    assert commands.index(refresh) < commands.index(probe) < commands.index(workload)
+    refresh_options = dict(calls)[refresh]
+    assert refresh_options["stdin"] is subprocess.DEVNULL
+    assert refresh_options["stdout"] is subprocess.DEVNULL
+    assert refresh_options["stderr"] is subprocess.DEVNULL
 
 
 def test_matching_custom_selection_remains_reusable(tmp_path):

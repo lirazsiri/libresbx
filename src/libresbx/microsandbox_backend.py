@@ -149,6 +149,7 @@ _TERMINAL_ENVIRONMENT = (
 )
 _BUILTIN_AGENT_HOME = "/home/agent"
 _DEFAULT_AGENT_HOME = "/root"
+_REFRESHED_HOST_AGENT_ROOT = "/opt/libresbx/refreshed-host-agents"
 _AGENT_AUTH_RELATIVE = {
     "codex": ".codex/auth.json",
     "claude": ".claude/.credentials.json",
@@ -495,6 +496,7 @@ class MicrosandboxPlan:
     tty: bool
     template_selector: str | None
     template: ResolvedTemplate | None
+    refresh_agent_payload: bool = False
     exact_header_secrets: tuple[MicrosandboxExactHeaderSecret, ...] = ()
 
     @classmethod
@@ -1440,6 +1442,21 @@ class MicrosandboxPlan:
             "--version",
         )
 
+    def agent_payload_refresh_argv(
+        self, executable: str
+    ) -> tuple[str, ...] | None:
+        """Copy a changed host payload into an explicitly selected sandbox."""
+
+        if not self.refresh_agent_payload or self.agent_payload is None:
+            return None
+        return (
+            executable,
+            "copy",
+            "--quiet",
+            self.agent_payload.source,
+            f"{self.sandbox_name}:{self.agent_payload.guest_source}",
+        )
+
 
 @dataclass(frozen=True)
 class MicrosandboxDependencies:
@@ -1493,6 +1510,38 @@ def _named_sandbox_exec_guidance(
     command = shlex.join(("sbx", "exec", selector, "--", *plan.command))
     return (
         f"run `{command}` to execute the requested command in that sandbox"
+    )
+
+
+def _fresh_agent_sandbox_guidance(plan: MicrosandboxPlan) -> str:
+    """Explain how to use the current host agent without replacing the selection."""
+
+    command = shlex.join(("sbx", "--new", *plan.command))
+    return f"run `{command}` to create a sandbox with the current host toolchain"
+
+
+def _refreshed_host_agent_payload(
+    payload: HostAgentPayload,
+) -> HostAgentPayload:
+    """Relocate a host payload to a persistent, root-owned guest path."""
+
+    destination = (
+        f"{_REFRESHED_HOST_AGENT_ROOT}/"
+        f"{payload.agent}-{payload.fingerprint}"
+    )
+    if payload.directory:
+        relative_executable = posixpath.relpath(
+            payload.executable, payload.guest_source
+        )
+        if relative_executable == ".." or relative_executable.startswith("../"):
+            raise ValueError("host agent executable escapes its payload")
+        executable = posixpath.join(destination, relative_executable)
+    else:
+        executable = destination
+    return replace(
+        payload,
+        guest_source=destination,
+        executable=executable,
     )
 
 
@@ -1725,10 +1774,35 @@ def select_microsandbox_plan(
         if _agent_compatibility_labels(item[1]) == requested_agent
     ]
     if selector is not None and selection_scope and not agent_candidates:
-        raise _failure(
-            f"Sandbox selector {selector!r} matches a different agent toolchain; "
-            f"{_named_sandbox_exec_guidance(plan, selector)}"
-        )
+        candidate_kind = selection_scope[0][1].get(_AGENT_KIND_LABEL)
+        requested_kind = requested_agent[0] if requested_agent is not None else None
+        if candidate_kind == requested_kind and requested_kind is not None:
+            if (
+                plan.agent_payload is not None
+                and plan.command
+                and plan.command[0] == requested_kind
+            ):
+                refreshed_payload = _refreshed_host_agent_payload(
+                    plan.agent_payload
+                )
+                plan = replace(
+                    plan,
+                    command=(refreshed_payload.executable, *plan.command[1:]),
+                    agent_payload=refreshed_payload,
+                    refresh_agent_payload=True,
+                )
+                agent_candidates = selection_scope
+            else:
+                raise _failure(
+                    f"Sandbox selector {selector!r} has a different "
+                    f"{requested_kind.capitalize()} toolchain snapshot; "
+                    f"{_fresh_agent_sandbox_guidance(plan)}"
+                )
+        else:
+            raise _failure(
+                f"Sandbox selector {selector!r} matches a different agent "
+                f"toolchain; {_fresh_agent_sandbox_guidance(plan)}"
+            )
     candidates = agent_candidates
 
     requested_mode = (
@@ -5417,6 +5491,8 @@ class MicrosandboxSession:
         created = record is None
         if self.plan.agent_probe_argv(self.executable) is not None:
             try:
+                if not created:
+                    self._refresh_agent_payload()
                 self._probe_agent()
             except InfrastructureFailure as primary:
                 if not created:
@@ -5820,6 +5896,33 @@ class MicrosandboxSession:
             argv,
             "Could not copy private Claude account snapshot into Microsandbox.",
         )
+
+    def _refresh_agent_payload(self) -> None:
+        """Stage the current host agent in an explicitly selected sandbox."""
+
+        argv = self.plan.agent_payload_refresh_argv(self.executable)
+        if argv is None:
+            return
+        try:
+            completed = self._run(
+                argv,
+                env=self.plan.secret_child_environment(self._environment),
+                check=False,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=_POST_CREATE_COPY_TIMEOUT,
+            )
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise _failure(
+                f"Could not refresh the current host {self.plan.agent} "
+                "toolchain in the selected Microsandbox."
+            ) from error
+        if completed.returncode != 0:
+            raise _failure(
+                f"Could not refresh the current host {self.plan.agent} "
+                "toolchain in the selected Microsandbox."
+            )
 
     def _configure_git_identity(self) -> None:
         """Install only the allowlisted host Git identity in a fresh guest."""
