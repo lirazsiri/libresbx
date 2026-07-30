@@ -671,9 +671,10 @@ def test_sync_hook_examples_are_standalone_executable_and_convergent(tmp_path):
 def test_sync_hook_contract_is_documented_on_public_and_contributor_surfaces():
     root = Path(__file__).parents[1]
     raw_readme = (root / "README.md").read_text()
+    raw_reference = (root / "docs" / "sync-hooks.md").read_text()
     raw_manual = (root / "sbx.1").read_text()
     surfaces = (
-        raw_readme,
+        raw_reference,
         raw_manual.replace("\\-", "-"),
         (root / "CONTRIBUTING.md").read_text(),
     )
@@ -700,16 +701,33 @@ def test_sync_hook_contract_is_documented_on_public_and_contributor_surfaces():
             assert phrase.casefold() in prose, phrase
         assert "git-sync" not in surface
 
+    readme = " ".join(raw_readme.split()).casefold()
+    for phrase in (
+        "trusted host-side",
+        "built-in git synchronization runs first",
+        "configuration order",
+        "sync-hook",
+        "libresbx_guest_exec",
+        "safe to retry",
+        "docs/sync-hooks.md",
+    ):
+        assert phrase.casefold() in readme, phrase
+    assert len(raw_readme.split("### Synchronization hooks", 1)[1].split(
+        "## Configuration", 1
+    )[0].split()) < 220
+
 
 def test_sync_hook_operational_limits_and_project_workflow_are_documented():
     root = Path(__file__).parents[1]
-    readme = " ".join((root / "README.md").read_text().split())
+    reference = " ".join(
+        (root / "docs" / "sync-hooks.md").read_text().split()
+    )
     manual = " ".join(
         (root / "sbx.1").read_text().replace("\\-", "-").split()
     )
     help_text = " ".join(compatibility_help_text("sync").split())
 
-    for surface in (readme, manual, help_text):
+    for surface in (reference, manual, help_text):
         for phrase in (
             "canonical Microsandbox 0.6.6 or newer",
             "inherit",
@@ -719,7 +737,7 @@ def test_sync_hook_operational_limits_and_project_workflow_are_documented():
         ):
             assert phrase.casefold() in surface.casefold(), phrase
 
-    for surface in (readme, manual):
+    for surface in (reference, manual):
         for phrase in (
             "stored launch directory",
             "sbx --save",

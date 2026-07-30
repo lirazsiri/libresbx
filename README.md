@@ -387,15 +387,21 @@ cannot be confirmed, its runtime state is reported as uncertain and it may
 remain running. Synchronization exchanges committed branch tips only: it does
 not transfer tags or uncommitted files, index state, or worktree changes.
 
+If LibreSBX cannot isolate a repository, it refuses to launch and explains why.
+Use `--disable-git-isolation` only when you accept direct host writes: it
+live-mounts the host worktree, so sandbox changes affect it immediately. The
+option applies to one invocation and cannot be saved. Non-Git directories are
+also live mounted. In either live mode, treat the whole workspace as writable;
+any best-effort protection of known configuration files is not a security
+boundary.
+
 ### Synchronization hooks
 
-Trusted host integrations can extend `sbx sync` with executable hooks while
-keeping guest execution inside the existing sandbox. Hooks apply only to
-eligible managed isolated Git workspaces. They do not run for live
-`--disable-git-isolation` workspaces, non-Git workspaces, unmanaged sandboxes,
-or detached/background work. Hook execution requires canonical Microsandbox
-0.6.6 or newer (`msb --version` must print exactly `msb MAJOR.MINOR.PATCH`
-followed by one newline, with no stderr).
+Synchronization hooks let trusted host-side scripts do extra work whenever
+LibreSBX synchronizes an isolated Git workspace. For example, a hook can ask
+the existing guest to generate an artifact, then copy the result back to the
+host. Built-in Git synchronization runs first; configured hooks then run one at
+a time in configuration order.
 
 Configure hooks with absolute host paths:
 
@@ -404,73 +410,22 @@ sync-hook shell-example /absolute/path/to/shell_hook.sh
 sync-hook python-example /absolute/path/to/python_hook.py
 ```
 
-Hooks run sequentially in configuration order after built-in Git
-synchronization succeeds. Global hooks establish ordered slots. A project hook
-with the same name replaces that slot, `no-sync-hook NAME` removes a global
-slot, and new project names append in project order. Hook names are unique in
-each file. The hook is invoked as `EXECUTABLE sync`, with its CWD set to the
-canonical host project.
-
-The canonical host project is the stored launch directory: the real, absolute
-directory from which the managed sandbox was originally launched (including a
-launched subdirectory, rather than merely its Git worktree root). To add hooks
-to that project's configuration, return to that directory, ask LibreSBX to
-print and create the project configuration path, then edit exactly the printed
-path:
+To configure the current project, first ask LibreSBX where its configuration
+lives, then edit the printed file:
 
 ```bash
-cd /the/stored/launch/directory
 sbx --save
 $EDITOR /the/path/printed/by/sbx
 ```
 
-Each hook receives:
+LibreSBX invokes each executable with a `sync` argument. Hooks that need to run
+guest commands use the generated `LIBRESBX_GUEST_EXEC` helper; Python hooks may
+instead use the small `libresbx.sync_client` conveniences. Hooks should be safe
+to retry because a failure can leave earlier synchronization work in place.
 
-| Environment | Meaning |
-|---|---|
-| `LIBRESBX_SYNC_REASON` | `explicit`, `post-run`, `post-exec`, `pre-stop`, or `pre-remove` |
-| `LIBRESBX_SYNC_HOOK` | Current configured hook name |
-| `LIBRESBX_SYNC_HOST_PROJECT` | Canonical absolute host project path |
-| `LIBRESBX_SYNC_GUEST_ROOT` | Absolute corresponding guest workspace root |
-| `LIBRESBX_SYNC_TMPDIR` | Private host scratch directory for this hook sequence |
-| `LIBRESBX_GUEST_EXEC` | Absolute generated executable; run it followed by the exact guest argv |
-
-Hooks inherit the trusted host environment. Before launch, LibreSBX removes
-every caller-provided `LIBRESBX_SYNC_*` variable plus
-`LIBRESBX_GUEST_EXEC`, then writes the reserved values above; caller values
-cannot override them.
-
-Shell hooks call `"$LIBRESBX_GUEST_EXEC" COMMAND [ARG...]`. Python hooks can
-import the shipped `libresbx.sync_client` `run`, `popen`, `copy_to`, and
-`copy_from` conveniences. The standalone examples in
-[`tests/fixtures/sync_hooks`](tests/fixtures/sync_hooks) show both forms plus a
-multi-round, Genie-shaped plan/merge/apply integration. Hooks must not invoke a
-guest command through any other interface.
-
-The host hook, generated wrapper, hook executable, and hook configuration are
-trusted host-side code and state. The guest runtime, guest filesystem,
-processes, command output, and copied guest data are untrusted. Validate guest
-data before using it on the host. Copying is ordinary stdin/stdout streaming:
-use temporary files and rename at each destination when atomic publication is
-needed.
-
-Built-in Git synchronization and hooks are not one global transaction. Hooks
-own atomicity, idempotent convergence, and retry policy. A failed or timed-out
-hook stops later hooks, reports that effects may be partial, and may retain
-changes already made by the built-in phase or earlier hooks. Retrying `sbx sync` is
-supported, so hooks should converge when invoked repeatedly. Each hook has a
-300-second wall timeout and may emit at most 65,536 bytes on stdout and 65,536
-bytes on stderr. Timeout or overflow fails that hook, skips later hooks,
-reports partial effects once execution started, terminates the owned process
-group and active guest command, and removes the private scratch directory.
-Detached or surviving background work is unsupported.
-
-If LibreSBX cannot isolate a repository, it refuses to launch and explains why.
-Use `--disable-git-isolation` only when you accept direct host writes: it live-mounts
-the host worktree, so sandbox changes affect it immediately. The option applies
-to one invocation and cannot be saved. Non-Git directories are also live
-mounted. In either live mode, treat the whole workspace as writable; any
-best-effort protection of known configuration files is not a security boundary.
+See the [synchronization hooks reference](docs/sync-hooks.md) for eligibility,
+configuration layering, the complete environment schema, Python and shell
+interfaces, limits, failure behavior, and the host/guest trust boundary.
 
 ## Configuration
 
