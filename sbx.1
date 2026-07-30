@@ -1123,26 +1123,31 @@ running. Synchronization exchanges committed branch tips only. It does not
 transfer tags or uncommitted files, index state, or worktree changes.
 .SS Synchronization hooks
 Synchronization hooks are host-side scripts that run after LibreSBX
-synchronizes a managed isolated Git workspace. For example, this hook runs the
-guest's test suite:
+synchronizes a managed isolated Git workspace. This example creates a hook
+that runs the guest's test suite:
 .PP
 .nf
+cat > /absolute/path/to/after-sync <<'EOF'
 #!/bin/sh
 set -eu
 "$LIBRESBX_GUEST_EXEC" make test
+EOF
+chmod +x /absolute/path/to/after-sync
 .fi
 .PP
-Register its absolute host path in the global configuration or the project
-configuration printed by
-.BR sbx \-\-save :
+Add the hook to
+.B ~/.config/libresbx/config
+or a project configuration.
+.B "sbx \-\-save"
+prints the project configuration path:
 .PP
 .nf
 sync-hook test /absolute/path/to/after-sync
 .fi
 .PP
-On the next
-.BR sbx sync ,
-built-in Git synchronization runs first, followed by hooks one at a time in
+Run
+.BR "sbx sync" .
+Built-in Git synchronization runs first, followed by hooks one at a time in
 configuration order.
 .PP
 LibreSBX invokes each hook as

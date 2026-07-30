@@ -401,12 +401,16 @@ Synchronization hooks extend Git synchronization with trusted host-side
 automation that can run commands in the existing guest. For example:
 
 ```sh
+cat > /absolute/path/to/after-sync <<'EOF'
 #!/bin/sh
 set -eu
 "$LIBRESBX_GUEST_EXEC" make test
+EOF
+chmod +x /absolute/path/to/after-sync
 ```
 
-Register the executable by absolute path:
+Add the hook to `~/.config/libresbx/config` or the project configuration
+printed by `sbx --save`:
 
 ```text
 sync-hook test /absolute/path/to/after-sync

@@ -203,6 +203,10 @@ def test_man_page_renders_user_configuration_template_format_and_examples():
     assert "prints the file it updated" in prose
     assert "no-net bind PATH ro-bind PATH" in prose
     assert "TEMPLATES" in prose
+    assert "sbx --save" in prose
+    assert "sbx sync" in prose
+    assert "sbx--save" not in prose
+    assert "sbxsync" not in prose
     assert "named, Dockerfile-like recipe" in prose
     assert "~/.config/libresbx/templates/" in prose
     assert "Template names may contain a colon" in prose
@@ -727,11 +731,7 @@ def test_sync_hook_contract_is_documented_on_public_and_contributor_surfaces():
         ):
             assert implementation_detail not in surface.casefold()
 
-    for hand_holding in (
-        "make the script executable",
-        "chmod +x",
-        "$editor",
-    ):
+    for hand_holding in ("make the script executable", "$editor"):
         assert hand_holding not in raw_readme.casefold()
         assert hand_holding not in raw_reference.casefold()
 

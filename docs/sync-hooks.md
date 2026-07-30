@@ -5,12 +5,16 @@ automation. A hook can run commands in the existing guest and exchange files
 with it. This minimal hook runs the guest's test suite:
 
 ```sh
+cat > /absolute/path/to/after-sync <<'EOF'
 #!/bin/sh
 set -eu
 "$LIBRESBX_GUEST_EXEC" make test
+EOF
+chmod +x /absolute/path/to/after-sync
 ```
 
-Register the executable in a LibreSBX configuration:
+Add the hook to `~/.config/libresbx/config` or the project configuration
+printed by `sbx --save`:
 
 ```text
 sync-hook test /absolute/path/to/after-sync
