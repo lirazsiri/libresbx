@@ -114,6 +114,10 @@ class TestUsage:
         assert "--template SELECTOR" in r.stdout
         assert "--autostop" in r.stdout
         assert "--keepalive" in r.stdout
+        assert "--detachable" in r.stdout
+        assert "detach with Ctrl-P Ctrl-Q" in r.stdout
+        assert "sessions  List detachable terminal sessions" in r.stdout
+        assert "attach    Attach to a detachable terminal session" in r.stdout
         assert "--disable-git-isolation" in r.stdout
         assert (
             "  --disable-credential-isolation    "
@@ -169,6 +173,38 @@ class TestUsage:
         assert "future connections" in prose
         assert "existing connection keeps its prior snapshot" in prose
         assert "new LibreSBX Codex invocation and retry" in prose
+
+    def test_detachable_session_help_states_terminal_contract(self, sandbox_bin):
+        sessions = " ".join(
+            run_sandbox(["help", "sessions"]).stdout.split()
+        )
+        attach = " ".join(run_sandbox(["help", "attach"]).stdout.split())
+        run = " ".join(run_sandbox(["help", "run"]).stdout.split())
+        exec_help = " ".join(
+            run_sandbox(["help", "exec"]).stdout.split()
+        )
+        stop = " ".join(run_sandbox(["help", "stop"]).stdout.split())
+        rm = " ".join(run_sandbox(["help", "rm"]).stdout.split())
+
+        assert "sbx sessions [OPTIONS] [SELECTOR]" in sessions
+        assert (
+            "Several independent sessions may be live in one sandbox"
+            in sessions
+        )
+        assert "sbx attach [SELECTOR [SESSION]]" in attach
+        assert (
+            "prefer the only sandbox launched from the current directory"
+            in attach
+        )
+        assert "then the only global sandbox" in attach
+        assert "Ctrl-P Ctrl-Q" in attach
+        assert "live PTY and resize/redraw events" in attach
+        assert "do not provide historical scrollback" in attach
+        assert "guest dtach directly, not tmux or screen" in attach
+        assert "--detachable" in run and "Ctrl-P Ctrl-Q" in run
+        assert "--detachable" in exec_help and "Ctrl-P Ctrl-Q" in exec_help
+        assert "refuses a sandbox with a live detachable session" in stop
+        assert "terminate live detachable sessions" in rm
 
     def test_unknown_flag(self, sandbox_bin):
         r = run_sandbox(["--bogus"])

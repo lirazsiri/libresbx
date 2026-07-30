@@ -131,10 +131,21 @@ def test_run_new_is_translated_as_a_managed_global():
     )
 
 
+def test_detachable_managed_run_normalization_is_opt_in_and_position_stable():
+    assert classify(["--detachable", "codex"]) == ManagedRequest(
+        ("--detachable", "codex")
+    )
+    assert classify(["run", "--detachable", "codex"]) == ManagedRequest(
+        ("--detachable", "run", "codex")
+    )
+
+
 @pytest.mark.parametrize(
     ("argv", "provider"),
     [
         (["ls"], ("list",)),
+        (["sessions"], ("sessions",)),
+        (["attach"], ("attach",)),
         (["ls", "--json"], ("list",)),
         (["ls", "-q"], ("list",)),
         (["sync", "box"], ("sync",)),
@@ -154,6 +165,41 @@ def test_direct_provider_argv(argv, provider):
     request = classify(argv)
     assert isinstance(request, ProviderRequest)
     assert request.argv == provider
+
+
+@pytest.mark.parametrize(
+    ("argv", "selector", "session"),
+    [
+        (["attach"], "", None),
+        (["attach", "box"], "box", None),
+        (["attach", "box", "terminal"], "box", "terminal"),
+    ],
+)
+def test_attach_preserves_omitted_empty_selector_and_optional_session(
+    argv, selector, session
+):
+    request = classify(argv)
+
+    assert request.selector == selector
+    assert request.session_selector == session
+
+
+@pytest.mark.parametrize(
+    ("argv", "output", "selector"),
+    [
+        (["sessions"], ListOutput.TABLE, "."),
+        (["sessions", "--json", "/"], ListOutput.JSON, "/"),
+        (["sessions", "-q", "box"], ListOutput.QUIET, "box"),
+    ],
+)
+def test_sessions_output_and_selector_options_are_owned_locally(
+    argv, output, selector
+):
+    request = classify(argv)
+
+    assert request.argv == ("sessions",)
+    assert request.list_output is output
+    assert request.selector == selector
 
 
 @pytest.mark.parametrize(
@@ -298,6 +344,35 @@ def test_exec_leading_separator_explicitly_omits_selector():
     assert request.selector_optional is True
 
 
+def test_detachable_exec_requires_and_preserves_a_terminal_request():
+    request = classify(
+        ["exec", "--detachable", "-t", "box", "--", "bash"]
+    )
+
+    assert request.argv == ("exec", "--tty", "box", "--", "bash")
+    assert request.detachable is True
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["exec", "--detachable", "box", "true"],
+        ["exec", "--detachable", "--no-tty", "box", "bash"],
+        ["exec", "--detachable", "--detachable", "-t", "box", "bash"],
+    ],
+)
+def test_invalid_detachable_exec_states_fail_before_provider_activity(argv):
+    with pytest.raises(CompatibilityError):
+        classify(argv)
+
+
+def test_copy_exposes_its_sandbox_selector_for_shared_resolution():
+    request = classify(["cp", "local", "box:/tmp/item"])
+
+    assert request.selector == "box"
+    assert request.sandbox_endpoint_index == 2
+
+
 @pytest.mark.parametrize(
     "command",
     [
@@ -415,6 +490,12 @@ def test_exec_options_preserve_order_and_resolve_host_environment():
     [
         ["ls", "one", "two"],
         ["ls", ""],
+        ["sessions", "one", "two"],
+        ["sessions", ""],
+        ["attach", ""],
+        ["attach", "one", ""],
+        ["attach", "one", "two", "three"],
+        ["attach", "--force"],
         ["exec", "--detach", "box", "cmd"],
         ["exec", "--env", "MISSING", "box", "cmd"],
         ["sync", ""],
@@ -525,10 +606,10 @@ def test_known_docker_commands_are_actionably_unsupported(command):
             ["exec", "--detach", "box", "true"],
             "Docker exec option or operand '--detach' is outside LibreSBX's "
             "translation-only boundary; supported syntax: sbx exec "
-                "[-f|--force] [-i|--interactive] [-t|--tty|--no-tty] "
-                "[-e ENV|--env ENV] "
-                "[-w DIR|--workdir DIR] [-u USER|--user USER] [SELECTOR] [--] "
-                "COMMAND [ARG...]. This form is deferred; use the Microsandbox CLI "
+            "[-f|--force] [--detachable] [-i|--interactive] "
+            "[-t|--tty|--no-tty] [-e ENV|--env ENV] "
+            "[-w DIR|--workdir DIR] [-u USER|--user USER] [SELECTOR] [--] "
+            "COMMAND [ARG...]. This form is deferred; use the Microsandbox CLI "
             "directly if it provides the needed primitive.",
         ),
         (
@@ -648,6 +729,8 @@ def test_help_is_command_oriented_with_only_required_run_detail():
     for command in (
         "run",
         "ls",
+        "sessions",
+        "attach",
         "exec",
         "sync",
         "stop",

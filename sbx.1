@@ -35,6 +35,14 @@ Check the installation with
 .PP
 Earlier versions have a host-bind ownership bug that can make mounted project
 directories appear owned by root to non-root image users.
+.PP
+Detachable terminal sessions additionally require compatible
+.B dtach
+0.9 in the selected guest image. A host installation is insufficient.
+LibreSBX probes the guest and never installs packages. Add
+.B dtach
+through a trusted template, or omit
+.BR \--detachable .
 .SH COMMANDS
 .TP
 .B run
@@ -47,6 +55,16 @@ List sandboxes. Supports
 .BR \-q / \--quiet .
 These output modes are mutually exclusive.
 .TP
+.B sessions
+List detachable terminal sessions. Supports
+.BR \--json ,
+.BR \-q / \--quiet ,
+and an optional selector.
+.TP
+.B attach
+Attach to one live detachable terminal session. Accepts an optional sandbox
+selector and optional session selector.
+.TP
 .B exec
 Execute a command in a sandbox. See
 .BR "sbx help exec" .
@@ -55,14 +73,15 @@ Execute a command in a sandbox. See
 Synchronize one managed isolated workspace.
 .TP
 .B stop
-Stop one or more sandboxes.
+Stop one or more sandboxes. Refuses a sandbox with a live detachable session.
 .TP
 .B rm
-Remove one or more sandboxes. The
+Remove one or more sandboxes. Unforced removal refuses a sandbox with a live
+detachable session. The
 .BR \-f / \--force
-flag permits a selector that matches more than one sandbox, stops and waits
-for active LibreSBX workloads, and explicitly discards uncommitted changes in
-an isolated Git worktree.
+flag permits a selector that matches more than one sandbox, terminates live
+detachable sessions and other active LibreSBX workloads, waits for cleanup,
+and explicitly discards uncommitted changes in an isolated Git worktree.
 .TP
 .B cp
 Copy files or directories between the host and a sandbox. Exactly one endpoint
@@ -181,6 +200,8 @@ sbx [OPTIONS] run \-- COMMAND [ARG...]
 sbx ls [OPTIONS] [SELECTOR]
 sbx exec [OPTIONS] [SELECTOR] [\--] COMMAND [ARG...]
 sbx sync [SELECTOR]
+sbx sessions [OPTIONS] [SELECTOR]
+sbx attach [SELECTOR [SESSION]]
 sbx stop [SELECTOR]
 sbx rm [OPTIONS] SELECTOR
 sbx cp SOURCE DESTINATION
@@ -192,6 +213,7 @@ sbx help COMMAND
 For
 .BR exec ,
 .BR ls ,
+.BR sessions ,
 .BR stop ,
 and
 .BR rm ,
@@ -289,6 +311,67 @@ for scripted agent commands.
 For
 .BR cp ,
 exactly one endpoint must be inside a sandbox and its path must be absolute.
+.SH DETACHABLE TERMINAL SESSIONS
+Detachable terminals are opt-in. Use
+.B \--detachable
+on an interactive managed run, or
+.B "sbx exec \--detachable \-it SELECTOR \-- COMMAND" .
+Several independent detachable sessions may run concurrently in one sandbox.
+They share its filesystem and process space while keeping separate PTYs and
+shell state.
+.PP
+Press Ctrl-P Ctrl-Q to detach without terminating the workload. List and
+reattach sessions with:
+.PP
+.nf
+sbx sessions [SELECTOR]
+sbx attach [SELECTOR [SESSION]]
+.fi
+.PP
+.B sessions
+defaults to sandboxes launched from the current directory; use
+.B /
+to list all sandboxes. With no arguments,
+.B attach
+first prefers the only sandbox for the current directory, then the only
+sandbox globally. With a sandbox but no session selector, exactly one live
+detachable session must exist. Sandbox and session selectors accept exact names
+or unique fragments; ambiguity is reported.
+.PP
+The guest implementation is bare
+.BR dtach ,
+not tmux or screen. It adds no inner prefix key and remains transparent when
+.B sbx
+runs inside host tmux. Attachments relay the live PTY, raw bytes, and window
+size changes. Reattachment requests an application redraw, but there is no
+historical scrollback; use the outer terminal or host tmux for history.
+.PP
+Detaching preserves the guest process only while its sandbox container also
+survives. It is not a container snapshot or a promise that runtime loss or
+forced termination preserves the process. Ordinary
+.B sbx stop
+and unforced
+.B sbx rm
+refuse while a detachable session is live;
+.B sbx rm \--force
+terminates live sessions. A live session keeps the sandbox active despite configured
+.BR autostop .
+Autostop is reconsidered only after the last live session exits and required
+Git synchronization and reconciliation finish.
+.PP
+For an isolated Git workspace,
+.B sync
+reports a deferral while any detachable workload is live. Retry after it exits.
+If an ended session remains pending, run
+.B "sbx sessions SELECTOR"
+to reconcile it, then retry
+.BR "sbx sync SELECTOR" .
+Do not bypass coordination with raw
+.B msb
+lifecycle commands.
+.B "sbx rm \--force SELECTOR"
+explicitly terminates live sessions, waits for cleanup, performs final
+synchronization, and then removes the sandbox.
 .SS Workload-aware removal
 Each
 .B run

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -39,6 +40,7 @@ from .git_return import (
     MissingGenerationState,
     SyncLimits,
     InboundSyncResult,
+    SessionHostContext,
     StateLayout,
     WorkspacePolicy,
     acquire_removal_admission,
@@ -46,12 +48,16 @@ from .git_return import (
     acquire_workload_lease,
     count_active_workloads,
     create_generation,
+    discard_session_host_context,
+    discard_session_host_contexts,
     discard_generation,
     encode_direct_sync_ref,
     guest_worktree_is_clean,
     initialize_state_layout,
     load_generation,
     load_runtime_generation,
+    load_session_host_context,
+    list_session_host_contexts,
     plan_workspace,
     probe_sandbox_dirty,
     recover_stale_generation,
@@ -59,10 +65,16 @@ from .git_return import (
     removal_is_pending,
     synchronize_generation_locked,
     synchronize_host_heads_locked,
+    store_session_host_context,
     try_acquire_workload_exclusive,
+    update_session_host_context,
     validate_guest_repository_copy,
 )
 from .host_agents import resolve_host_agent
+from .local_sessions import (
+    LocalDtachSessionProvider,
+    MicrosandboxSessionTransport,
+)
 from .models import CommandOutcome, SyncHooksOutcome
 from .microsandbox_backend import (
     MicrosandboxDependencies,
@@ -73,16 +85,24 @@ from .microsandbox_backend import (
     MicrosandboxSession,
     MicrosandboxSyncOutcome,
     MicrosandboxWorkspaceHooks,
+    _CoordinatedEffect,
+    SyncBlockedReason,
     SyncDirectionState,
     SyncRuntimeState,
     admit_microsandbox_sync_hook_driver,
+    coordinate_managed_workload,
     discover_microsandbox,
     execute_provider_command,
     fresh_microsandbox_plan,
     format_dry_run as format_microsandbox_dry_run,
     render_microsandbox_sync_failure,
+    _reconcile_detachable_sessions_with_recovery,
+    _session_inventory_runtime,
+    reconcile_detachable_sessions,
     resolve_host_git_identity,
     select_microsandbox_plan,
+    session_sandbox_inventory,
+    start_provider_detachable_session,
 )
 from .sbx_compat import (
     CompatibilityError,
@@ -95,6 +115,19 @@ from .sbx_compat import (
     resolve_workspace,
 )
 from .synchronization import run_sync_hooks
+from .sessions import (
+    ReconciliationResult,
+    ReconciliationState,
+    SessionApplication,
+    SessionContractError,
+    SessionId,
+    SessionMetadata,
+    SessionProvider,
+    SessionRecord,
+    TerminalConnectionState,
+    TerminalSpec,
+    sanitize_session_display,
+)
 
 
 USAGE_TEXT = """\
@@ -122,6 +155,7 @@ Run options:
 
 Invocation-only options:
   --name SELECTOR                   Select a sandbox for this managed run
+  --detachable                      Keep a terminal alive; detach with Ctrl-P Ctrl-Q
   --force                           With --name, use its stored workspace mode
   --new                             Always create a distinct fresh sandbox
   --disable-git-isolation           Live-mount the host Git worktree instead of isolating it
@@ -132,11 +166,8 @@ Invocation-only options:
 
 Examples:
   sbx codex                       Run Codex in the current directory
-  sbx -t codex /bin/bash          Open an interactive shell in the Codex sandbox
-  sbx path/to/project codex       Run Codex in path/to/project
+  sbx -t codex /bin/bash          Run a shell in the Codex template
   sbx path/to/project             Open a shell in path/to/project
-  sbx --no-net run codex          Put run options before an explicit 'run'
-  sbx --cpus 4 --save             Save a run option without starting a sandbox
 Lifecycle: CLI > project config > global config > default keepalive; global file ~/.config/libresbx/config.
 """
 
@@ -165,6 +196,7 @@ class ParsedOptions:
     cpus: str | None = None
     memory: str | None = None
     name: str | None = None
+    detachable: bool = False
     force: bool = False
     new: bool = False
     environment: tuple[tuple[str, str], ...] = ()
@@ -197,6 +229,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
     cpus: str | None = None
     memory: str | None = None
     name: str | None = None
+    detachable = False
     force = False
     new = False
     environment: list[tuple[str, str]] = []
@@ -256,6 +289,8 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             autostop = False
         elif argument == "--new":
             new = True
+        elif argument == "--detachable":
+            detachable = True
         elif argument == "--force":
             force = True
         elif argument.startswith("--name="):
@@ -308,6 +343,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             cpus=cpus,
             memory=memory,
             name=name,
+            detachable=detachable,
             force=force,
             new=new,
             environment=tuple(environment),
@@ -404,6 +440,63 @@ def _emit_components(
     return 128 + received  # pragma: no cover - os.kill terminates the process
 
 
+def _terminal_spec(environment: Mapping[str, str]) -> TerminalSpec:
+    columns, rows = shutil.get_terminal_size(fallback=(80, 24))
+    return TerminalSpec(rows, columns, environment.get("TERM", "xterm"))
+
+
+def _emit_session_records(
+    records: Sequence[SessionRecord],
+    *,
+    output: str,
+) -> None:
+    if output == "json":
+        import json
+
+        document = [
+            {
+                "sandbox": record.sandbox,
+                "session": record.session_id.value,
+                "status": record.liveness.value,
+                "attached": (
+                    True
+                    if record.attachment.value == "attached"
+                    else False
+                    if record.attachment.value == "detached"
+                    else None
+                ),
+                "command": record.command,
+                "created": record.created_at.isoformat(),
+            }
+            for record in records
+        ]
+        print(json.dumps(document))
+        return
+    if output == "quiet":
+        for record in records:
+            print(
+                f"{sanitize_session_display(record.sandbox)}:"
+                f"{sanitize_session_display(record.session_id.value)}"
+            )
+        return
+    print("SANDBOX  SESSION  STATUS     ATTACHED  COMMAND  CREATED")
+    for record in records:
+        attached = (
+            "yes"
+            if record.attachment.value == "attached"
+            else "no"
+            if record.attachment.value == "detached"
+            else "unknown"
+        )
+        print(
+            f"{sanitize_session_display(record.sandbox)}  "
+            f"{sanitize_session_display(record.session_id.value)}  "
+            f"{record.liveness.value}  {attached}  "
+            f"{sanitize_session_display(record.command)}  "
+            f"{record.created_at.isoformat()}"
+        )
+
+
 def _automatic_template_selector(
     *,
     store: ConfigStore,
@@ -444,6 +537,7 @@ def _run_microsandbox(
     agent: str | None,
     runtime_environment: Mapping[str, str],
     dependencies: MicrosandboxDependencies | None,
+    injected_session_application: SessionApplication | None = None,
 ) -> int:
     home = runtime_environment.get("HOME")
     if not home:
@@ -575,6 +669,25 @@ def _run_microsandbox(
         dependencies=dependencies,
         probe_version=not options.dry_run,
     )
+    session_application = injected_session_application
+    if session_application is None and dependencies is None:
+        session_application, lifecycle_hooks = _default_session_application(
+            state_layout,
+            executable,
+            runtime_environment,
+        )
+    else:
+        lifecycle_hooks = _provider_lifecycle_hooks(
+            state_layout,
+            executable,
+            runtime_environment,
+            dependencies,
+            session_provider=(
+                session_application.provider
+                if session_application is not None
+                else None
+            ),
+        )
     if options.dry_run:
         preview_notices = []
         if workspace_policy.warning:
@@ -590,8 +703,9 @@ def _run_microsandbox(
             notices=tuple(preview_notices),
         )
 
+    existing = False
     if not options.new:
-        plan, _ = select_microsandbox_plan(
+        plan, existing = select_microsandbox_plan(
             plan,
             selector=options.name,
             force_workspace_mode=options.force,
@@ -633,10 +747,6 @@ def _run_microsandbox(
         if fallback_plan is not None
         else None
     )
-    lifecycle_hooks = _provider_lifecycle_hooks(
-        state_layout, executable, runtime_environment
-    )
-
     session = MicrosandboxSession(
         plan,
         executable=executable,
@@ -650,6 +760,7 @@ def _run_microsandbox(
         fallback_workspace_hooks=fallback_hooks,
         lifecycle_hooks=lifecycle_hooks,
     )
+    session_closed = False
     if workspace_policy.warning:
         print(f"# {workspace_policy.warning}", file=sys.stderr, flush=True)
     if options.disable_credential_isolation:
@@ -659,48 +770,155 @@ def _run_microsandbox(
             flush=True,
         )
     try:
-        outcome = session.execute()
-        plan = getattr(session, "plan", plan)
-        if getattr(session, "removal_is_pending", lambda: False)():
-            print(
-                f"Sandbox '{plan.sandbox_name}' workload ended while removal was "
-                "pending; LibreSBX will not remove it without a successful final "
-                "Git synchronization.",
-                file=sys.stderr,
-            )
-        sync_failure: InfrastructureFailure | None = None
-        if active_state:
-            try:
-                session.synchronize_after_workload()
-            except InfrastructureFailure as error:
-                sync_failure = error
-                if not _outcome_succeeded(outcome):
-                    print(
-                        f"Git synchronization also failed after workload failure: "
-                        f"{_render_failure(error)}",
-                        file=sys.stderr,
-                    )
-        if _microsandbox_autostop(options, document):
-            try:
-                session.stop()
-            except InfrastructureFailure as error:
-                context = [_render_failure(error)]
-                if not _outcome_succeeded(outcome):
-                    workload_status = (
-                        f"signal {outcome.signal}"
-                        if outcome.signal is not None
-                        else f"status {outcome.exit_code}"
-                    )
-                    context.append(f"Workload exited with {workload_status}.")
-                if sync_failure is not None:
-                    context.append(
-                        "Git synchronization also failed: "
-                        f"{_render_failure(sync_failure)}"
-                    )
+        if options.detachable:
+            if session_application is None:
                 raise InfrastructureFailure(
-                    "\n".join(context), stream=OutputStream.STDERR
-                ) from error
+                    "Detachable terminal execution requires a configured session "
+                    "provider.",
+                    stream=OutputStream.STDERR,
+                )
+            if not (sys.stdin.isatty() and sys.stdout.isatty()):
+                raise InfrastructureFailure(
+                    "Detachable managed execution requires a terminal.",
+                    stream=OutputStream.STDERR,
+                )
+            session.prepare()
+            plan = getattr(session, "plan", plan)
+            connection = session_application.start_resolved(
+                plan.sandbox_name,
+                plan.command,
+                _terminal_spec(runtime_environment),
+                SessionMetadata(
+                    {
+                        _SESSION_SYNC_METADATA: (
+                            "true" if workspace_policy.isolated else "false"
+                        ),
+                        _SESSION_AUTOSTOP_METADATA: (
+                            "true"
+                            if _microsandbox_autostop(options, document)
+                            else "false"
+                        ),
+                        "libresbx.cwd": plan.cwd,
+                    }
+                ),
+            )
+            # The provider inventory is authoritative once the durable session
+            # and trusted host context both exist; the initiating process lease
+            # must not double-count an attached or detached workload.
+            session.close()
+            session_closed = True
+            connection_outcome = connection.wait()
+            if connection_outcome.state is TerminalConnectionState.DETACHED:
+                print(
+                    f"\n# Microsandbox ID: {plan.sandbox_name}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                return 0
+            if connection_outcome.exit is not None:
+                reconcile_detachable_sessions(
+                    plan.sandbox_name,
+                    run=(dependencies or MicrosandboxDependencies()).run,
+                    executable=executable,
+                    environment=runtime_environment,
+                    hooks=lifecycle_hooks,
+                )
+                return _emit_components(
+                    outcome=connection_outcome.exit.outcome,
+                    notices=(
+                        tuple(f"\n# {notice}\n" for notice in session.notices)
+                        if options.verbose
+                        else ()
+                    ),
+                )
+            raise InfrastructureFailure(
+                "Terminal connection ended without a confirmed detach or workload "
+                "exit.",
+                stream=OutputStream.STDERR,
+            )
+        outcome: CommandOutcome | None = None
+        sync_failure: InfrastructureFailure | None = None
+
+        def execute_managed_run(recovery) -> CommandOutcome:
+            nonlocal outcome, plan, session_closed
+            if recovery is not None and recovery.restoration_consumed:
+                # A pre-workload autostop consumed the temporary start. Preparing
+                # again makes the ordinary workload's restart the restoration
+                # origin for the shared coordinator.
+                session.prepare()
+                recovery.rearm_restoration()
+            outcome = session.execute()
+            plan = getattr(session, "plan", plan)
+            if getattr(session, "removal_is_pending", lambda: False)():
+                print(
+                    f"Sandbox '{plan.sandbox_name}' workload ended while removal "
+                    "was pending; LibreSBX will not remove it without a successful "
+                    "final Git synchronization.",
+                    file=sys.stderr,
+                )
+            session.close()
+            session_closed = True
+            return outcome
+
+        def finalize_managed_run() -> None:
+            nonlocal sync_failure
+            assert outcome is not None
+            if active_state:
+                try:
+                    session.synchronize_after_workload()
+                except InfrastructureFailure as error:
+                    sync_failure = error
+                    if not _outcome_succeeded(outcome):
+                        print(
+                            "Git synchronization also failed after workload "
+                            f"failure: {_render_failure(error)}",
+                            file=sys.stderr,
+                        )
+            if _microsandbox_autostop(options, document):
+                try:
+                    session.stop()
+                except InfrastructureFailure as error:
+                    context = [_render_failure(error)]
+                    if not _outcome_succeeded(outcome):
+                        workload_status = (
+                            f"signal {outcome.signal}"
+                            if outcome.signal is not None
+                            else f"status {outcome.exit_code}"
+                        )
+                        context.append(f"Workload exited with {workload_status}.")
+                    if sync_failure is not None:
+                        context.append(
+                            "Git synchronization also failed: "
+                            f"{_render_failure(sync_failure)}"
+                        )
+                    raise InfrastructureFailure(
+                        "\n".join(context), stream=OutputStream.STDERR
+                    ) from error
+
+        effect = _CoordinatedEffect(
+            finalize_managed_run,
+            consumes_runtime=_microsandbox_autostop(options, document),
+        )
+        if existing:
+            coordinated_outcome, _sessions = coordinate_managed_workload(
+                plan.sandbox_name,
+                run=(dependencies or MicrosandboxDependencies()).run,
+                executable=executable,
+                environment=runtime_environment,
+                hooks=lifecycle_hooks,
+                workload=execute_managed_run,
+                coordinated_effect=effect,
+            )
+            if not isinstance(coordinated_outcome, CommandOutcome):
+                raise InfrastructureFailure(
+                    "Managed execution returned invalid coordinated state.",
+                    stream=OutputStream.STDERR,
+                )
+            outcome = coordinated_outcome
         else:
+            outcome = execute_managed_run(None)
+            effect.run()
+        if not effect.executed or not _microsandbox_autostop(options, document):
             print(
                 f"\n# Microsandbox ID: {plan.sandbox_name}",
                 file=sys.stderr,
@@ -720,7 +938,8 @@ def _run_microsandbox(
         )
         return _emit_components(outcome=outcome, notices=notices)
     finally:
-        session.close()
+        if not session_closed:
+            session.close()
 
 
 def _isolated_workspace_hooks(
@@ -965,7 +1184,26 @@ def _report_explicit_sync(
     host_destination = f"{prefix}/*"
     lines: list[str] = []
 
-    if outcome.outbound is SyncDirectionState.COMPLETED:
+    if outcome.blocked_reason is not None:
+        guidance = {
+            SyncBlockedReason.LIVE_SESSION: (
+                "a detachable workload is still live; retry after it exits"
+            ),
+            SyncBlockedReason.UNCERTAIN_SESSION: (
+                f"provider session state is uncertain; run 'sbx sessions "
+                f"{sandbox_name}' to inspect it, then retry"
+            ),
+            SyncBlockedReason.PENDING_RECONCILIATION: (
+                f"ended detachable work is pending reconciliation; run "
+                f"'sbx sessions {sandbox_name}', then retry"
+            ),
+            SyncBlockedReason.ACTIVE_WORKLOAD: (
+                "an ordinary workload is active; retry after it exits"
+            ),
+        }[outcome.blocked_reason]
+        lines.append(f"Synchronization was deferred because {guidance}.")
+        lines.append("No Git synchronization direction was attempted.")
+    elif outcome.outbound is SyncDirectionState.COMPLETED:
         if (
             outcome.outbound_result is not None
             and outcome.outbound_result.changed
@@ -1009,7 +1247,9 @@ def _report_explicit_sync(
             "safe and converges the owned namespaces."
         )
 
-    if outcome.inbound is SyncDirectionState.COMPLETED:
+    if outcome.blocked_reason is not None:
+        pass
+    elif outcome.inbound is SyncDirectionState.COMPLETED:
         if (
             outcome.inbound_result is not None
             and outcome.inbound_result.changed
@@ -1091,6 +1331,8 @@ def _provider_lifecycle_hooks(
     executable: str,
     runtime_environment: Mapping[str, str],
     dependencies: MicrosandboxDependencies | None = None,
+    *,
+    session_provider: SessionProvider | None = None,
 ) -> MicrosandboxLifecycleHooks:
     def lock_operation(callback, sandbox_name: str):
         try:
@@ -1291,6 +1533,100 @@ def _provider_lifecycle_hooks(
         assert isinstance(isolated, _IsolatedLifecycle)
         print(f"# {_stale_snapshot_notice()}", file=sys.stderr)
 
+    def session_inventory(sandbox_name: str) -> ReconciliationResult:
+        assert session_provider is not None
+        try:
+            return session_provider.reconcile_sessions(sandbox_name)
+        except SessionContractError as error:
+            raise InfrastructureFailure(
+                f"Detachable session reconciliation failed: {error}",
+                stream=OutputStream.STDERR,
+            ) from error
+
+    def terminate_session(sandbox_name: str, session_id: SessionId):
+        assert session_provider is not None
+        try:
+            return session_provider.terminate_session(sandbox_name, session_id)
+        except SessionContractError as error:
+            raise InfrastructureFailure(
+                f"Detachable session termination failed: {error}",
+                stream=OutputStream.STDERR,
+            ) from error
+
+    def load_session_context(
+        sandbox_name: str, session_id: SessionId
+    ) -> SessionHostContext | None:
+        return lock_operation(
+            lambda current_layout, current_name: load_session_host_context(
+                current_layout, current_name, session_id.value
+            ),
+            sandbox_name,
+        )
+
+    def list_session_contexts(
+        sandbox_name: str,
+    ) -> tuple[tuple[SessionId, SessionHostContext], ...]:
+        values = lock_operation(
+            lambda current_layout, current_name: list_session_host_contexts(
+                current_layout, current_name
+            ),
+            sandbox_name,
+        )
+        return tuple((SessionId(session_id), context) for session_id, context in values)
+
+    def session_reconciled(sandbox_name: str, session_id: SessionId) -> None:
+        lock_operation(
+            lambda current_layout, current_name: update_session_host_context(
+                current_layout,
+                current_name,
+                session_id.value,
+                reconciled=True,
+            ),
+            sandbox_name,
+        )
+
+    def session_autostopped(sandbox_name: str, session_id: SessionId) -> None:
+        lock_operation(
+            lambda current_layout, current_name: update_session_host_context(
+                current_layout,
+                current_name,
+                session_id.value,
+                reconciled=True,
+                autostop_completed=True,
+            ),
+            sandbox_name,
+        )
+
+    def acknowledge_session(sandbox_name: str, session_id: SessionId) -> None:
+        assert session_provider is not None
+        try:
+            session_provider.acknowledge_reconciled(sandbox_name, session_id)
+        except SessionContractError as error:
+            raise InfrastructureFailure(
+                f"Detachable session acknowledgement failed: {error}",
+                stream=OutputStream.STDERR,
+            ) from error
+
+    def retire_session_context(
+        sandbox_name: str, session_id: SessionId
+    ) -> None:
+        lock_operation(
+            lambda current_layout, current_name: discard_session_host_context(
+                current_layout, current_name, session_id.value
+            ),
+            sandbox_name,
+        )
+
+    def report_session_pending(sandbox_name: str, detail: str) -> None:
+        print(
+            f"Detachable session reconciliation for '{sandbox_name}' is pending: "
+            f"{detail}.",
+            file=sys.stderr,
+        )
+
+    def clear_session_contexts(sandbox_name: str) -> None:
+        lock_operation(discard_session_host_contexts, sandbox_name)
+
     last_isolated: dict[str, _IsolatedLifecycle] = {}
 
     def tracked_load(
@@ -1328,6 +1664,34 @@ def _provider_lifecycle_hooks(
         removal_is_pending=pending,
         release_lock=release,
         run_sync_hooks_locked=run_hooks_locked,
+        session_inventory=(
+            session_inventory if session_provider is not None else None
+        ),
+        terminate_session=(
+            terminate_session if session_provider is not None else None
+        ),
+        load_session_context=(
+            load_session_context if session_provider is not None else None
+        ),
+        list_session_contexts=(
+            list_session_contexts if session_provider is not None else None
+        ),
+        mark_session_reconciled=(
+            session_reconciled if session_provider is not None else None
+        ),
+        mark_session_autostopped=(
+            session_autostopped if session_provider is not None else None
+        ),
+        acknowledge_session=(
+            acknowledge_session if session_provider is not None else None
+        ),
+        retire_session_context=(
+            retire_session_context if session_provider is not None else None
+        ),
+        report_session_pending=(
+            report_session_pending if session_provider is not None else None
+        ),
+        clear_session_contexts=clear_session_contexts,
     )
 
 
@@ -1335,11 +1699,29 @@ def _provider_inventory_hooks(
     layout: StateLayout,
     executable: str,
     runtime_environment: Mapping[str, str],
+    *,
+    session_provider: SessionProvider | None = None,
 ) -> MicrosandboxInventoryHooks:
+    def sessions(sandbox_name: str) -> int | None:
+        leased = count_active_workloads(layout, sandbox_name)
+        if leased is None or session_provider is None:
+            return leased
+        try:
+            result = session_provider.reconcile_sessions(sandbox_name)
+        except SessionContractError:
+            return None
+        if result.more_pending or any(
+            item.state is ReconciliationState.UNCERTAIN
+            for item in result.work_items
+        ):
+            return None
+        return leased + sum(
+            item.state is ReconciliationState.LIVE
+            for item in result.work_items
+        )
+
     return MicrosandboxInventoryHooks(
-        sessions=lambda sandbox_name: count_active_workloads(
-            layout, sandbox_name
-        ),
+        sessions=sessions,
         dirty=lambda sandbox_name, status, labels: probe_sandbox_dirty(
             layout,
             sandbox_name=sandbox_name,
@@ -1351,11 +1733,106 @@ def _provider_inventory_hooks(
     )
 
 
+_SESSION_SYNC_METADATA = "libresbx.sync-required"
+_SESSION_AUTOSTOP_METADATA = "libresbx.autostop"
+
+
+def _default_session_application(
+    layout: StateLayout,
+    executable: str,
+    runtime_environment: Mapping[str, str],
+) -> tuple[SessionApplication, MicrosandboxLifecycleHooks]:
+    provider = LocalDtachSessionProvider(
+        MicrosandboxSessionTransport(executable, runtime_environment)
+    )
+    lifecycle_hooks = _provider_lifecycle_hooks(
+        layout,
+        executable,
+        runtime_environment,
+        session_provider=provider,
+    )
+    run = subprocess.run
+
+    def reconcile(sandbox_name: str) -> ReconciliationResult:
+        return _reconcile_detachable_sessions_with_recovery(
+            sandbox_name,
+            run=run,
+            executable=executable,
+            environment=runtime_environment,
+            hooks=lifecycle_hooks,
+        )
+
+    def reconcile_scoped(sandbox_name: str) -> ReconciliationResult:
+        return reconcile_detachable_sessions(
+            sandbox_name,
+            run=run,
+            executable=executable,
+            environment=runtime_environment,
+            hooks=lifecycle_hooks,
+            admission_held=True,
+        )
+
+    def session_scope(sandbox_name: str):
+        return _session_inventory_runtime(
+            sandbox_name,
+            run=run,
+            executable=executable,
+            environment=runtime_environment,
+            hooks=lifecycle_hooks,
+        )
+
+    def register(
+        sandbox_name: str,
+        session_id: SessionId,
+        metadata: SessionMetadata,
+    ) -> None:
+        sync_required = metadata.values.get(_SESSION_SYNC_METADATA)
+        autostop = metadata.values.get(_SESSION_AUTOSTOP_METADATA)
+        if sync_required not in {"true", "false"} or autostop not in {
+            "true",
+            "false",
+        }:
+            raise SessionContractError(
+                "detachable session is missing trusted lifecycle context"
+            )
+        try:
+            store_session_host_context(
+                layout,
+                sandbox_name,
+                session_id.value,
+                SessionHostContext(
+                    sync_required=sync_required == "true",
+                    autostop=autostop == "true",
+                ),
+            )
+        except (OSError, ValueError, GitWorkspaceError) as error:
+            raise SessionContractError(
+                f"could not retain detachable session host context: {error}"
+            ) from error
+
+    return (
+        SessionApplication(
+            lambda: session_sandbox_inventory(
+                executable=executable,
+                environment=runtime_environment,
+                dependencies=None,
+            ),
+            provider,
+            reconcile_sandbox=reconcile,
+            register_session=register,
+            session_scope=session_scope,
+            scoped_reconcile_sandbox=reconcile_scoped,
+        ),
+        lifecycle_hooks,
+    )
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
     environment: Mapping[str, str] | None = None,
     microsandbox_dependencies: MicrosandboxDependencies | None = None,
+    session_application: SessionApplication | None = None,
 ) -> int:
     """Run the CLI; dependency injection is reserved for test fixtures."""
 
@@ -1384,17 +1861,94 @@ def main(
             print(help_output, end="")
             return 0
         if isinstance(route, ProviderRequest):
+            provider_command = (
+                route.argv[1]
+                if route.argv[:1] == ("--debug",)
+                else route.argv[0]
+            )
+            if provider_command in {"sessions", "attach"}:
+                effective_session_application = session_application
+                if effective_session_application is None:
+                    if microsandbox_dependencies is not None:
+                        raise InfrastructureFailure(
+                            "Detachable session capability is unavailable.",
+                            stream=OutputStream.STDERR,
+                        )
+                    home = runtime_environment.get("HOME")
+                    if not home:
+                        raise InfrastructureFailure(
+                            "HOME is required to locate Microsandbox.",
+                            stream=OutputStream.STDERR,
+                        )
+                    executable = discover_microsandbox(
+                        home=home,
+                        environment=runtime_environment,
+                        dependencies=microsandbox_dependencies,
+                    )
+                    try:
+                        state_layout = StateLayout.from_environment(
+                            runtime_environment
+                        )
+                    except GitWorkspaceError as error:
+                        raise InfrastructureFailure(
+                            f"Invalid isolated state location: {error}",
+                            stream=OutputStream.STDERR,
+                        ) from error
+                    (
+                        effective_session_application,
+                        _session_lifecycle_hooks,
+                    ) = _default_session_application(
+                        state_layout,
+                        executable,
+                        runtime_environment,
+                    )
+                try:
+                    if provider_command == "sessions":
+                        records = effective_session_application.sessions(
+                            route.selector or ".",
+                            current_directory=os.getcwd(),
+                        )
+                        _emit_session_records(
+                            records,
+                            output=(
+                                route.list_output.value
+                                if route.list_output is not None
+                                else "table"
+                            ),
+                        )
+                        return 0
+                    connection = effective_session_application.attach(
+                        route.selector or "",
+                        route.session_selector,
+                        _terminal_spec(runtime_environment),
+                        current_directory=os.getcwd(),
+                    )
+                    connection_outcome = connection.wait()
+                    if connection_outcome.exit is not None:
+                        effective_session_application.reconcile(
+                            route.selector or "",
+                            current_directory=os.getcwd(),
+                        )
+                        return _emit_components(
+                            outcome=connection_outcome.exit.outcome
+                        )
+                    if connection_outcome.uncertainty is not None:
+                        raise InfrastructureFailure(
+                            "Terminal connection ended without a confirmed "
+                            "detach or workload exit.",
+                            stream=OutputStream.STDERR,
+                        )
+                    return 0
+                except SessionContractError as error:
+                    raise InfrastructureFailure(
+                        str(error), stream=OutputStream.STDERR
+                    ) from error
             home = runtime_environment.get("HOME")
             if not home:
                 raise InfrastructureFailure(
                     "HOME is required to locate Microsandbox.",
                     stream=OutputStream.STDERR,
                 )
-            provider_command = (
-                route.argv[1]
-                if route.argv[:1] == ("--debug",)
-                else route.argv[0]
-            )
             safe_sync_provider = provider_command == "sync"
             executable = discover_microsandbox(
                 home=home,
@@ -1405,6 +1959,7 @@ def main(
             )
             lifecycle_hooks = None
             inventory_hooks = None
+            effective_session_application = session_application
             if provider_command in {"list", "exec", "sync", "stop", "rm"}:
                 try:
                     state_layout = StateLayout.from_environment(runtime_environment)
@@ -1413,17 +1968,87 @@ def main(
                         f"Invalid isolated state location: {error}",
                         stream=OutputStream.STDERR,
                     ) from error
+                if (
+                    effective_session_application is None
+                    and microsandbox_dependencies is None
+                ):
+                    (
+                        effective_session_application,
+                        lifecycle_hooks,
+                    ) = _default_session_application(
+                        state_layout,
+                        executable,
+                        runtime_environment,
+                    )
+                else:
+                    lifecycle_hooks = _provider_lifecycle_hooks(
+                        state_layout,
+                        executable,
+                        runtime_environment,
+                        microsandbox_dependencies,
+                        session_provider=(
+                            effective_session_application.provider
+                            if effective_session_application is not None
+                            else None
+                        ),
+                    )
             if provider_command == "list":
                 inventory_hooks = _provider_inventory_hooks(
-                    state_layout, executable, runtime_environment
-                )
-            if provider_command in {"exec", "sync", "stop", "rm"}:
-                lifecycle_hooks = _provider_lifecycle_hooks(
                     state_layout,
                     executable,
                     runtime_environment,
-                    microsandbox_dependencies,
+                    session_provider=(
+                        effective_session_application.provider
+                        if effective_session_application is not None
+                        else None
+                    ),
                 )
+            if provider_command in {"exec", "sync", "stop", "rm"}:
+                assert lifecycle_hooks is not None
+            if route.detachable:
+                if (
+                    provider_command != "exec"
+                    or effective_session_application is None
+                    or lifecycle_hooks is None
+                    or route.selector is None
+                ):
+                    raise InfrastructureFailure(
+                        "Detachable terminal execution requires a configured "
+                        "session provider.",
+                        stream=OutputStream.STDERR,
+                    )
+                sandbox_name, connection = start_provider_detachable_session(
+                    route.argv,
+                    selector=route.selector,
+                    terminal=_terminal_spec(runtime_environment),
+                    application=effective_session_application,
+                    executable=executable,
+                    environment=runtime_environment,
+                    dependencies=microsandbox_dependencies,
+                    hooks=lifecycle_hooks,
+                )
+                connection_outcome = connection.wait()
+                if connection_outcome.exit is not None:
+                    reconcile_detachable_sessions(
+                        sandbox_name,
+                        run=(
+                            microsandbox_dependencies
+                            or MicrosandboxDependencies()
+                        ).run,
+                        executable=executable,
+                        environment=runtime_environment,
+                        hooks=lifecycle_hooks,
+                    )
+                    return _emit_components(
+                        outcome=connection_outcome.exit.outcome
+                    )
+                if connection_outcome.uncertainty is not None:
+                    raise InfrastructureFailure(
+                        "Terminal connection ended without a confirmed detach or "
+                        "workload exit.",
+                        stream=OutputStream.STDERR,
+                    )
+                return 0
             outcome = execute_provider_command(
                 route.argv,
                 executable=executable,
@@ -1436,6 +2061,7 @@ def main(
                     if provider_command == "exec"
                     else None
                 ),
+                sandbox_endpoint_index=route.sandbox_endpoint_index,
                 environment=runtime_environment,
                 dependencies=microsandbox_dependencies,
                 lifecycle_hooks=lifecycle_hooks,
@@ -1487,8 +2113,14 @@ def main(
             options.template if options.template is not None else document.template
         )
         if options.save:
-            if options.name is not None or options.new:
-                option = "--name" if options.name is not None else "--new"
+            if options.name is not None or options.new or options.detachable:
+                option = (
+                    "--name"
+                    if options.name is not None
+                    else "--new"
+                    if options.new
+                    else "--detachable"
+                )
                 raise InfrastructureFailure(
                     f"{option} is invocation-only and cannot be combined with --save.",
                     stream=OutputStream.STDERR,
@@ -1554,6 +2186,7 @@ def main(
             agent,
             runtime_environment,
             microsandbox_dependencies,
+            session_application,
         )
     except InfrastructureFailure as error:
         return _write_failure(error)

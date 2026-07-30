@@ -32,9 +32,9 @@ from enum import Enum
 from pathlib import Path
 from typing import BinaryIO, Callable, Iterator
 
-
 SCHEMA_VERSION = 2
 SYNC_STATE_SCHEMA_VERSION = 1
+SESSION_CONTEXT_SCHEMA_VERSION = 1
 LIVE_GUEST_PARENT = "/sandboxed"
 ISOLATED_GUEST_PARENT = "/sandboxed-git"
 GENERATION_LABEL = "sbx.generation"
@@ -45,6 +45,7 @@ CWD_LABEL = "sbx.cwd"
 HOST_CWD_LABEL = "sbx.host-cwd"
 _SAFE_REMOTE_COMMAND = re.compile(r"\A/[A-Za-z0-9_+./-]+\Z")
 _SAFE_SANDBOX_NAME = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,254}\Z")
+_SAFE_SESSION_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
 _PROC_LOCK_RECORD = re.compile(
     rb"\A([1-9][0-9]*):[ \t]+(?:(->)[ \t]+)?"
     rb"([A-Z]+)[ \t]+([A-Z]+)[ \t]+([A-Z]+)[ \t]+(-?[0-9]+)[ \t]+"
@@ -55,6 +56,9 @@ _PROC_LOCKS_BYTES = 4 * 1024 * 1024
 _INVENTORY_GUEST_OUTPUT_BYTES = 1024 * 1024
 _INVENTORY_GUEST_STDERR_BYTES = 64 * 1024
 _INVENTORY_GUEST_TIMEOUT_SECONDS = 5
+_SESSION_CONTEXT_RECORDS = 256
+_SESSION_CONTEXT_RECORD_BYTES = 16 * 1024
+_SESSION_CONTEXT_CATALOG_BYTES = 1024 * 1024
 
 
 class GitWorkspaceError(ValueError):
@@ -97,6 +101,32 @@ class GitSyncFailure(GitWorkspaceError):
         self.refs_may_have_changed = refs_may_have_changed
         self.guest_cleanup_failed = guest_cleanup_failed
         self.host_cleanup_failed = host_cleanup_failed
+
+
+@dataclass(frozen=True)
+class SessionHostContext:
+    """Small trusted host-side context needed after a client disconnects."""
+
+    sync_required: bool
+    autostop: bool
+    reconciled: bool = False
+    autostop_completed: bool = False
+
+    def __post_init__(self) -> None:
+        if any(
+            not isinstance(value, bool)
+            for value in (
+                self.sync_required,
+                self.autostop,
+                self.reconciled,
+                self.autostop_completed,
+            )
+        ):
+            raise GitWorkspaceError("session host context flags must be boolean")
+        if self.autostop_completed and not self.reconciled:
+            raise GitWorkspaceError(
+                "session autostop cannot complete before reconciliation"
+            )
 
 
 class WorkspaceMode(Enum):
@@ -233,6 +263,10 @@ class StateLayout:
     def sandbox_locks(self) -> str:
         return os.path.join(self.root, "locks", "sandboxes")
 
+    @property
+    def session_contexts(self) -> str:
+        return os.path.join(self.root, "sessions")
+
 
 @dataclass
 class SandboxLock:
@@ -337,6 +371,253 @@ def removal_is_pending(layout: StateLayout, sandbox_name: str) -> bool:
         return True
     lock.release()
     return False
+
+
+def store_session_host_context(
+    layout: StateLayout,
+    sandbox_name: str,
+    session_id: str,
+    context: SessionHostContext,
+) -> None:
+    """Persist only trusted lifecycle intent needed after client detachment."""
+
+    path = _session_context_path(
+        layout, sandbox_name, session_id, create_parent=True
+    )
+    _atomic_json(
+        path,
+        {
+            "version": SESSION_CONTEXT_SCHEMA_VERSION,
+            "sandbox": sandbox_name,
+            "session_id": session_id,
+            "sync_required": context.sync_required,
+            "autostop": context.autostop,
+            "reconciled": context.reconciled,
+            "autostop_completed": context.autostop_completed,
+        },
+    )
+
+
+def load_session_host_context(
+    layout: StateLayout,
+    sandbox_name: str,
+    session_id: str,
+) -> SessionHostContext | None:
+    """Load one bounded host-authored context, or report ordinary absence."""
+
+    path = _session_context_path(
+        layout, sandbox_name, session_id, create_parent=False
+    )
+    try:
+        with open(path, "rb") as stream:
+            payload = stream.read(16 * 1024 + 1)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    if len(payload) > 16 * 1024:
+        raise GitWorkspaceError("session host context exceeds the supported bound")
+    try:
+        document = json.loads(payload)
+    except (UnicodeError, json.JSONDecodeError) as error:
+        raise GitWorkspaceError("session host context is malformed") from error
+    if (
+        not isinstance(document, dict)
+        or document.get("version") != SESSION_CONTEXT_SCHEMA_VERSION
+        or document.get("sandbox") != sandbox_name
+        or document.get("session_id") != session_id
+    ):
+        raise GitWorkspaceError("session host context has an invalid identity")
+    flags = (
+        document.get("sync_required"),
+        document.get("autostop"),
+        document.get("reconciled"),
+        document.get("autostop_completed"),
+    )
+    if any(not isinstance(value, bool) for value in flags):
+        raise GitWorkspaceError("session host context has invalid lifecycle flags")
+    try:
+        return SessionHostContext(*flags)
+    except ValueError as error:
+        raise GitWorkspaceError("session host context is inconsistent") from error
+
+
+def list_session_host_contexts(
+    layout: StateLayout, sandbox_name: str
+) -> tuple[tuple[str, SessionHostContext], ...]:
+    """Enumerate bounded trusted contexts independently of provider records."""
+
+    if not _SAFE_SANDBOX_NAME.fullmatch(sandbox_name):
+        raise GitWorkspaceError("Microsandbox name is unsafe for host state")
+    directory = os.path.join(layout.session_contexts, sandbox_name)
+    try:
+        entries = os.scandir(directory)
+    except (FileNotFoundError, NotADirectoryError):
+        return ()
+    contexts: list[tuple[str, SessionHostContext]] = []
+    catalog_bytes = 0
+    with entries:
+        for count, entry in enumerate(entries, start=1):
+            if count > _SESSION_CONTEXT_RECORDS:
+                raise GitWorkspaceError(
+                    "session host context catalog exceeds 256 records"
+                )
+            if (
+                not entry.name.endswith(".json")
+                or not entry.is_file(follow_symlinks=False)
+            ):
+                raise GitWorkspaceError(
+                    "session host context directory is malformed"
+                )
+            try:
+                with open(entry.path, "rb") as stream:
+                    payload = stream.read(_SESSION_CONTEXT_RECORD_BYTES + 1)
+            except OSError as error:
+                raise GitWorkspaceError(
+                    "session host context could not be read"
+                ) from error
+            if len(payload) > _SESSION_CONTEXT_RECORD_BYTES:
+                raise GitWorkspaceError(
+                    "session host context exceeds the supported bound"
+                )
+            catalog_bytes += len(payload)
+            if catalog_bytes > _SESSION_CONTEXT_CATALOG_BYTES:
+                raise GitWorkspaceError(
+                    "session host context catalog exceeds the supported byte bound"
+                )
+            try:
+                document = json.loads(payload)
+            except (UnicodeError, json.JSONDecodeError) as error:
+                raise GitWorkspaceError(
+                    "session host context is malformed"
+                ) from error
+            session_id = (
+                document.get("session_id")
+                if isinstance(document, dict)
+                else None
+            )
+            if not isinstance(session_id, str):
+                raise GitWorkspaceError(
+                    "session host context has an invalid identity"
+                )
+            expected = _session_context_path(
+                layout, sandbox_name, session_id, create_parent=False
+            )
+            if os.path.basename(expected) != entry.name:
+                raise GitWorkspaceError(
+                    "session host context has an invalid identity"
+                )
+            context = load_session_host_context(
+                layout, sandbox_name, session_id
+            )
+            if context is None:
+                raise GitWorkspaceError("session host context disappeared")
+            contexts.append((session_id, context))
+    return tuple(contexts)
+
+
+def update_session_host_context(
+    layout: StateLayout,
+    sandbox_name: str,
+    session_id: str,
+    *,
+    reconciled: bool | None = None,
+    autostop_completed: bool | None = None,
+) -> None:
+    context = load_session_host_context(layout, sandbox_name, session_id)
+    if context is None:
+        raise GitWorkspaceError("session host context is missing")
+    store_session_host_context(
+        layout,
+        sandbox_name,
+        session_id,
+        SessionHostContext(
+            sync_required=context.sync_required,
+            autostop=context.autostop,
+            reconciled=(
+                context.reconciled if reconciled is None else reconciled
+            ),
+            autostop_completed=(
+                context.autostop_completed
+                if autostop_completed is None
+                else autostop_completed
+            ),
+        ),
+    )
+
+
+def discard_session_host_context(
+    layout: StateLayout, sandbox_name: str, session_id: str
+) -> None:
+    """Discard one durably completed session context."""
+
+    path = _session_context_path(
+        layout, sandbox_name, session_id, create_parent=False
+    )
+    try:
+        os.unlink(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    directory = os.path.dirname(path)
+    try:
+        os.rmdir(directory)
+    except OSError as error:
+        if error.errno not in {errno.ENOTEMPTY, errno.ENOENT}:
+            raise
+
+
+def discard_session_host_contexts(
+    layout: StateLayout, sandbox_name: str
+) -> None:
+    """Discard only one removed sandbox's bounded local session metadata."""
+
+    if not _SAFE_SANDBOX_NAME.fullmatch(sandbox_name):
+        raise GitWorkspaceError("Microsandbox name is unsafe for host state")
+    directory = os.path.join(layout.session_contexts, sandbox_name)
+    try:
+        iterator = os.scandir(directory)
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    entries: list[str] = []
+    with iterator:
+        for count, entry in enumerate(iterator, start=1):
+            if count > _SESSION_CONTEXT_RECORDS:
+                raise GitWorkspaceError(
+                    "session host context catalog exceeds 256 records"
+                )
+            if (
+                not entry.name.endswith(".json")
+                or not entry.is_file(follow_symlinks=False)
+            ):
+                raise GitWorkspaceError(
+                    "session host context directory is malformed"
+                )
+            entries.append(entry.path)
+    for path in entries:
+        os.unlink(path)
+    os.rmdir(directory)
+
+
+def _session_context_path(
+    layout: StateLayout,
+    sandbox_name: str,
+    session_id: str,
+    *,
+    create_parent: bool,
+) -> str:
+    if not _SAFE_SANDBOX_NAME.fullmatch(sandbox_name):
+        raise GitWorkspaceError("Microsandbox name is unsafe for host state")
+    if (
+        not isinstance(session_id, str)
+        or len(session_id.encode("utf-8")) > 4 * 1024
+        or not _SAFE_SESSION_ID.fullmatch(session_id)
+    ):
+        raise GitWorkspaceError("session host context has an invalid session ID")
+    directory = os.path.join(layout.session_contexts, sandbox_name)
+    if create_parent:
+        initialize_state_layout(layout)
+        _ensure_private_directory(layout.session_contexts)
+        _ensure_private_directory(directory)
+    digest = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
+    return os.path.join(directory, f"{digest}.json")
 
 
 def count_active_workloads(

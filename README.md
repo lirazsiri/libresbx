@@ -25,6 +25,15 @@ msb doctor
 Earlier versions have a host-bind ownership bug that can make mounted project
 directories appear owned by root to non-root image users.
 
+Detachable terminal sessions additionally require `dtach` 0.9 in the selected
+guest image; a host installation does not satisfy this capability. LibreSBX
+probes the guest before starting a detachable workload and never installs
+packages into an image automatically. For a custom Debian-derived image, add
+`RUN apt-get update && apt-get install -y --no-install-recommends dtach` to a
+trusted LibreSBX template (with the cleanup appropriate for that image), or
+omit `--detachable`. Detachable sessions retain a live PTY but no historical
+output while disconnected.
+
 Install LibreSBX and its manual from this repository:
 
 ```bash
@@ -137,8 +146,9 @@ reference.
 
 ## Command model
 
-LibreSBX has a small set of explicit commands: `run`, `ls`, `exec`, `sync`,
-`stop`, `rm`, `cp`, `version`, `diagnose` (alias: `doctor`), and `help`.
+LibreSBX has a small set of explicit commands: `run`, `ls`, `sessions`,
+`attach`, `exec`, `sync`, `stop`, `rm`, `cp`, `version`, `diagnose`
+(alias: `doctor`), and `help`.
 
 If the first word is not one of those commands, LibreSBX treats the whole line
 as a workload to run. These pairs are equivalent:
@@ -248,6 +258,64 @@ configuration, global configuration, then the default (`keepalive`). Save
 project to override a global `autostop`. On exit, a managed run that leaves its
 sandbox running prints `# Microsandbox ID: NAME` for later selection with
 `--name`.
+
+## Detachable terminal sessions
+
+Detachable terminals are opt-in for interactive managed runs and `exec`:
+
+```bash
+sbx --detachable codex
+sbx exec --detachable -it devbox -- bash
+```
+
+Press Ctrl-P Ctrl-Q to return to the host without terminating the workload.
+This sequence is interpreted only while LibreSBX owns the terminal attachment;
+ordinary input, Ctrl-C, and host job control keep their usual meanings. Several
+independent detachable sessions may run concurrently in one sandbox, sharing
+its filesystem and process space while retaining separate PTYs and shell state.
+
+List and reconnect to them with:
+
+```text
+sbx sessions [SELECTOR]
+sbx attach [SELECTOR [SESSION]]
+```
+
+`sessions` defaults to sandboxes launched from the current directory; use `/`
+to list every sandbox. With neither argument, `attach` first tries to select the
+only sandbox for the current directory, then the only sandbox globally. With a
+sandbox but no session, exactly one live detachable session must exist.
+Sandbox and session selectors accept exact names or unique fragments, and
+ambiguity is reported rather than guessed.
+
+LibreSBX runs bare `dtach` inside the guest. It does not start tmux or screen,
+does not add an inner prefix key, and works normally when `sbx` itself is run
+inside a host tmux session. The attachment relays the live PTY, raw terminal
+bytes, and window-size changes. `dtach` asks the application to redraw after
+reattach, but it supplies no historical scrollback; use the outer terminal or
+host tmux scrollback if history matters.
+
+Detaching preserves the live guest process, not the sandbox independently of
+its container lifetime. The session remains available only while its process
+and sandbox survive; runtime loss or forced termination can end it. Ordinary
+`sbx stop` and unforced `sbx rm` refuse while a detachable session is live.
+`sbx rm --force` terminates live sessions. A live session keeps the sandbox
+active even when the configured policy is `autostop`. Autostop is reconsidered
+only after the last live session exits and required Git synchronization and
+reconciliation finish.
+
+For an isolated Git workspace, explicit `sync` reports that synchronization
+is deferred while a detachable workload is live. Retry after it exits. If an
+ended session is shown as pending, run `sbx sessions SELECTOR` to reconcile it,
+then retry `sbx sync SELECTOR`; do not bypass coordination with raw `msb`
+lifecycle commands. `sbx rm --force SELECTOR` explicitly terminates live
+sessions, waits for their cleanup, performs final synchronization, and then
+removes the sandbox.
+
+The selected image must already provide compatible `dtach` 0.9. LibreSBX probes
+this capability before starting a detachable workload and never installs it.
+Add `dtach` in a trusted custom template as described under
+[Install](#install), or omit `--detachable`.
 
 ## Isolated Git workspace
 
@@ -714,10 +782,12 @@ requiring Docker:
 |---|---|
 | `sbx run ...` | Run a named template or arbitrary command |
 | `sbx ls [OPTIONS] [SELECTOR]` | List sandboxes for the current directory by default |
+| `sbx sessions [OPTIONS] [SELECTOR]` | List detachable sessions for the current directory by default |
+| `sbx attach [SELECTOR [SESSION]]` | Reattach one live detachable terminal session |
 | `sbx exec ...` | Execute a command in a sandbox |
 | `sbx sync [SELECTOR]` | Synchronize one managed isolated workspace; defaults to the current directory |
-| `sbx stop [SELECTOR]` | Stop sandboxes for the current directory by default |
-| `sbx rm [--force] SELECTOR` | Remove selected sandboxes; `--force` permits multiple matches or dirty isolated Git worktrees |
+| `sbx stop [SELECTOR]` | Stop sandboxes for the current directory by default; refuses live detachable sessions |
+| `sbx rm [--force] SELECTOR` | Remove selected sandboxes; unforced removal refuses live detachable sessions, while `--force` terminates them |
 | `sbx cp ...` | Copy between the host and a sandbox |
 | `sbx version` | Show version information |
 | `sbx diagnose` (alias: `sbx doctor`) | Check local prerequisites |
@@ -730,6 +800,8 @@ sbx run -- python3 -m pytest -q
 sbx ls --json
 sbx ls /                       # List sandboxes from every directory
 sbx exec /bin/bash             # Use the sole sandbox for this directory
+sbx sessions /
+sbx attach devbox
 sbx exec -e TERM -w /workspace devbox -- bash
 sbx sync devbox
 sbx stop devbox

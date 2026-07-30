@@ -21,6 +21,7 @@ _MANAGED_GLOBALS = {
     "--no-net",
     "--save",
     "--dry-run",
+    "--detachable",
     "--disable-git-isolation",
     "--disable-credential-isolation",
     "--force",
@@ -72,6 +73,8 @@ _UNSUPPORTED_COMMANDS = {
 }
 _LIFECYCLE_COMMANDS = {
     "ls",
+    "sessions",
+    "attach",
     "exec",
     "sync",
     "stop",
@@ -109,6 +112,9 @@ class ProviderRequest:
     selector_force: bool = False
     selector_optional: bool = False
     list_output: ListOutput | None = None
+    detachable: bool = False
+    session_selector: str | None = None
+    sandbox_endpoint_index: int | None = None
 
 
 @dataclass(frozen=True)
@@ -123,6 +129,8 @@ TOP_LEVEL_HELP = """\
 Commands:
   run       Run a template or command
   ls        List sandboxes
+  sessions  List detachable terminal sessions
+  attach    Attach to a detachable terminal session
   exec      Run a command in a sandbox
   sync      Synchronize one managed isolated workspace
   stop      Stop one or more sandboxes
@@ -181,6 +189,7 @@ Options that can be saved (put these before 'run'):
 
 Options for one run (put these before 'run'):
   --name SELECTOR            Select a sandbox for this managed run
+  --detachable               Keep a terminal alive; detach with Ctrl-P Ctrl-Q
   --force                    Use the named sandbox's stored workspace mode
   --new                      Always create a distinct fresh sandbox
   --disable-git-isolation    Live-mount the host Git worktree
@@ -189,8 +198,8 @@ Options for one run (put these before 'run'):
   -v, --verbose              Show template preparation progress
   -d, --dry-run              Preview without acquiring resources
 
-Docker-style position exception: --name, --force, --new, --cpus, and --memory may also
-appear immediately after 'run'.
+Docker-style position exception: --name, --force, --new, --cpus, --memory, and
+--detachable may also appear immediately after 'run'.
 
 Add --save to save explicitly supplied options for the current project and
 exit without starting a sandbox.
@@ -205,6 +214,31 @@ Options:
   -q, --quiet     Print sanitized names only
 
 --json and --quiet are mutually exclusive.
+""",
+    "sessions": """Usage: sbx sessions [OPTIONS] [SELECTOR]
+
+List detachable terminal sessions. Sandboxes launched from the current
+directory are selected by default. SELECTOR may be an existing directory or a
+sandbox name fragment; use / to list sessions from all sandboxes.
+Several independent sessions may be live in one sandbox.
+
+Options:
+  --json          Print JSON
+  -q, --quiet     Print SANDBOX:SESSION identifiers only
+
+--json and --quiet are mutually exclusive.
+""",
+    "attach": """Usage: sbx attach [SELECTOR [SESSION]]
+
+Attach to one live detachable terminal session. With no SELECTOR, prefer the
+only sandbox launched from the current directory, then the only global
+sandbox. With SELECTOR but no SESSION, exactly one live detachable session
+must exist. Supplied sandbox and session names accept exact names or unique
+fragments.
+
+Use Ctrl-P Ctrl-Q to detach without terminating the workload.
+Attachments relay the live PTY and resize/redraw events, but do not provide
+historical scrollback. LibreSBX uses guest dtach directly, not tmux or screen.
 """,
     "exec": """Usage: sbx exec [OPTIONS] [SELECTOR] [--] COMMAND [ARG...]
 
@@ -223,6 +257,7 @@ Options:
   -e, --env ENV           Set NAME=VALUE or copy NAME from the host
   -w, --workdir DIR       Set the working directory
   -u, --user USER         Run as a user
+  --detachable            Keep a terminal alive; detach with Ctrl-P Ctrl-Q
 
 Short flags -it and -ti may be combined.
 When stdin and stdout are terminals, claude and codex commands plus bare bash,
@@ -265,7 +300,8 @@ If sandbox discovery fails, run `sbx ls /`, then retry with an exact name.
 
 Synchronize managed isolated Git branches, then stop sandboxes launched from
 the current directory by default. SELECTOR may be an existing directory or a
-sandbox name fragment; use / to select all sandboxes.
+sandbox name fragment; use / to select all sandboxes. Stop refuses a sandbox
+with a live detachable session.
 """,
     "rm": """Usage: sbx rm [OPTIONS] SELECTOR
 
@@ -273,13 +309,14 @@ Synchronize managed isolated Git branches, then remove sandboxes selected by
 name or existing launch directory. Returned host remote-tracking refs remain
 available.
 Removal refuses isolated workspaces with uncommitted Git changes and sandboxes
-with active LibreSBX workloads. Use --force to allow multiple matches, discard
-uncommitted changes, stop active workloads, and wait for final cleanup.
+with active LibreSBX workloads, including live detachable sessions. Use
+--force to allow multiple matches, discard uncommitted changes, stop and wait
+for active workloads, and explicitly terminate live detachable sessions.
 
 Options:
   -f, --force     Allow removal when SELECTOR matches more than one sandbox or
                   discard uncommitted Git changes; stop and wait for active
-                  workloads
+                  workloads, explicitly terminating live detachable sessions
 """,
     "cp": """Usage: sbx cp SOURCE DESTINATION
 
@@ -375,6 +412,8 @@ def classify(
 
     parser = {
         "ls": _parse_ls,
+        "sessions": _parse_sessions,
+        "attach": _parse_attach,
         "exec": _parse_exec,
         "sync": _parse_sync,
         "stop": _parse_stop,
@@ -400,6 +439,9 @@ def classify(
         selector_force=request.selector_force,
         selector_optional=request.selector_optional,
         list_output=request.list_output,
+        detachable=request.detachable,
+        session_selector=request.session_selector,
+        sandbox_endpoint_index=request.sandbox_endpoint_index,
     )
 
 
@@ -431,7 +473,7 @@ def _parse_run(arguments: tuple[str, ...]) -> ManagedRequest:
     normalized_globals: list[str] = []
     used_new_option = False
     while operands:
-        if operands[0] in {"--force", "--new"}:
+        if operands[0] in {"--force", "--new", "--detachable"}:
             option = operands.pop(0)
             normalized_globals.append(option)
             used_new_option = True
@@ -495,6 +537,33 @@ def _parse_run(arguments: tuple[str, ...]) -> ManagedRequest:
 
 
 def _parse_ls(operands: tuple[str, ...]) -> ProviderRequest:
+    selector, output = _parse_inventory_arguments(
+        "ls", operands, default_selector="."
+    )
+    return ProviderRequest(
+        ("list",),
+        selector=selector,
+        list_output=output,
+    )
+
+
+def _parse_sessions(operands: tuple[str, ...]) -> ProviderRequest:
+    selector, output = _parse_inventory_arguments(
+        "sessions", operands, default_selector="."
+    )
+    return ProviderRequest(
+        ("sessions",),
+        selector=selector,
+        list_output=output,
+    )
+
+
+def _parse_inventory_arguments(
+    command: str,
+    operands: tuple[str, ...],
+    *,
+    default_selector: str,
+) -> tuple[str, ListOutput]:
     output = ListOutput.TABLE
     seen: set[str] = set()
     selector: str | None = None
@@ -507,27 +576,45 @@ def _parse_ls(operands: tuple[str, ...]) -> ProviderRequest:
             selected = ListOutput.QUIET
         elif not token.startswith("-") and selector is None:
             if not token:
-                raise CompatibilityError("ls SELECTOR must not be empty")
+                raise CompatibilityError(f"{command} SELECTOR must not be empty")
             selector = token
             continue
         else:
             raise _unsupported_option(
-                "ls",
+                command,
                 token,
-                "sbx ls [--json|-q|--quiet] [SELECTOR]",
+                f"sbx {command} [--json|-q|--quiet] [SELECTOR]",
             )
         if canonical in seen:
-            raise CompatibilityError(f"ls option specified more than once: {token}")
+            raise CompatibilityError(
+                f"{command} option specified more than once: {token}"
+            )
         seen.add(canonical)
         if output is not ListOutput.TABLE:
             raise CompatibilityError(
-                "ls --json and --quiet are mutually exclusive"
+                f"{command} --json and --quiet are mutually exclusive"
             )
         output = selected
+    return (
+        selector if selector is not None else default_selector,
+        output,
+    )
+
+
+def _parse_attach(operands: tuple[str, ...]) -> ProviderRequest:
+    flag = next((token for token in operands if token.startswith("-")), None)
+    if flag is not None:
+        raise _unsupported_option(
+            "attach", flag, "sbx attach [SELECTOR [SESSION]]"
+        )
+    if len(operands) > 2:
+        raise CompatibilityError("attach accepts at most SELECTOR and SESSION")
+    if any(not token for token in operands):
+        raise CompatibilityError("attach selectors must not be empty")
     return ProviderRequest(
-        ("list",),
-        selector=selector if selector is not None else ".",
-        list_output=output,
+        ("attach",),
+        selector=operands[0] if operands else "",
+        session_selector=operands[1] if len(operands) == 2 else None,
     )
 
 
@@ -546,6 +633,7 @@ def _parse_exec(
     target: str | None = None
     command: tuple[str, ...] | None = None
     selector_optional = False
+    detachable = False
     while rest:
         token = rest.pop(0)
         if token == "--":
@@ -575,6 +663,12 @@ def _parse_exec(
             interactive = False
             tty = False
             transport_explicit = True
+        elif token == "--detachable":
+            if detachable:
+                raise CompatibilityError(
+                    "exec --detachable may be specified only once"
+                )
+            detachable = True
         elif token in {"-e", "--env", "-w", "--workdir", "-u", "--user"}:
             if not rest:
                 raise CompatibilityError(f"exec {token} requires a value")
@@ -602,7 +696,8 @@ def _parse_exec(
             raise _unsupported_option(
                 "exec",
                 token,
-                "sbx exec [-f|--force] [-i|--interactive] [-t|--tty|--no-tty] "
+                "sbx exec [-f|--force] [--detachable] [-i|--interactive] "
+                "[-t|--tty|--no-tty] "
                 "[-e ENV|--env ENV] [-w DIR|--workdir DIR] "
                 "[-u USER|--user USER] [SELECTOR] [--] COMMAND [ARG...]",
             )
@@ -636,6 +731,8 @@ def _parse_exec(
         )
     ):
         tty = True
+    if detachable and not tty:
+        raise CompatibilityError("exec --detachable requires a terminal")
     mode = "--tty" if tty else "--stream" if interactive else "--no-tty"
     return ProviderRequest(
         ("exec", mode, *translated, target, "--", *command),
@@ -643,6 +740,7 @@ def _parse_exec(
         selector=target,
         selector_force=force,
         selector_optional=selector_optional,
+        detachable=detachable,
     )
 
 
@@ -731,7 +829,14 @@ def _parse_cp(operands: tuple[str, ...]) -> ProviderRequest:
     endpoints = [_sandbox_endpoint(token) for token in operands]
     if sum(endpoint is not None for endpoint in endpoints) != 1:
         raise CompatibilityError("cp requires exactly one sandbox endpoint")
-    return ProviderRequest(("copy", *operands))
+    endpoint_index = 0 if endpoints[0] is not None else 1
+    endpoint = endpoints[endpoint_index]
+    assert endpoint is not None
+    return ProviderRequest(
+        ("copy", *operands),
+        selector=endpoint[0],
+        sandbox_endpoint_index=endpoint_index + 1,
+    )
 
 
 def _sandbox_endpoint(token: str) -> tuple[str, str] | None:

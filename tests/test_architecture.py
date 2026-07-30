@@ -26,6 +26,8 @@ PLANNED_MODULES = {
     "synchronization",
     "sync_client",
     "microsandbox_backend",
+    "sessions",
+    "local_sessions",
     "sbx_compat",
     "cli",
 }
@@ -60,7 +62,12 @@ LEGAL_IMPORTS = {
         "host_agents",
         "host_paste",
         "models",
+        "sessions",
     },
+    # Detachable-session state and selection are provider-neutral.
+    "sessions": {"models"},
+    # The local adapter owns dtach, PTY, and Microsandbox transport mechanics.
+    "local_sessions": {"host_paste", "models", "sessions"},
     # Compatibility owns only argv/help records and local workspace validation.
     # Provider processes and state inspection stay in microsandbox_backend.
     "sbx_compat": set(),
@@ -164,11 +171,9 @@ NORMALIZATION_OWNERS = frozenset(
             "execute_provider_command",
             "os.path.realpath",
         ),
-        (
-            "microsandbox_backend",
-            "_resolve_selector",
-            "os.path.realpath",
-        ),
+        ("sessions", "SandboxRecord.__post_init__", "os.path.realpath"),
+        ("sessions", "normalize_sandbox_selector", "os.path.realpath"),
+        ("sessions", "resolve_singular_sandbox", "os.path.realpath"),
         (
             "microsandbox_backend",
             "_path_is_within",

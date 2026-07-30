@@ -37,6 +37,7 @@ from libresbx.git_return import (
     RemoteTrackingPrefix,
     SeedHead,
     StateLayout,
+    SessionHostContext,
     SyncLimits,
     SyncDependencies,
     WorkspaceMode,
@@ -49,12 +50,16 @@ from libresbx.git_return import (
     direct_sync_guest_heads,
     discover_remote_tracking_prefixes,
     discard_generation,
+    discard_session_host_context,
+    discard_session_host_contexts,
     discover_repository,
     guest_worktree_is_clean,
     initialize_state_layout,
     generation_sync_lock,
     load_generation,
     load_runtime_generation,
+    load_session_host_context,
+    list_session_host_contexts,
     load_sync_baseline_digest,
     plan_workspace,
     recover_stale_generation,
@@ -65,7 +70,9 @@ from libresbx.git_return import (
     probe_sandbox_dirty,
     synchronize_generation,
     synchronize_host_heads_locked,
+    store_session_host_context,
     try_acquire_workload_exclusive,
+    update_session_host_context,
     validate_guest_repository_copy,
 )
 
@@ -1317,6 +1324,134 @@ def test_sandbox_lock_names_and_files_are_validated(tmp_path):
 
     with pytest.raises(OSError):
         acquire_workload_exclusive(layout, "box")
+
+
+def test_session_host_context_round_trips_and_records_completion(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    initial = SessionHostContext(sync_required=True, autostop=True)
+
+    store_session_host_context(layout, "box", "s-one", initial)
+    assert load_session_host_context(layout, "box", "s-one") == initial
+
+    update_session_host_context(
+        layout, "box", "s-one", reconciled=True
+    )
+    assert load_session_host_context(
+        layout, "box", "s-one"
+    ) == SessionHostContext(
+        sync_required=True,
+        autostop=True,
+        reconciled=True,
+    )
+
+    update_session_host_context(
+        layout,
+        "box",
+        "s-one",
+        autostop_completed=True,
+    )
+    assert load_session_host_context(
+        layout, "box", "s-one"
+    ) == SessionHostContext(
+        sync_required=True,
+        autostop=True,
+        reconciled=True,
+        autostop_completed=True,
+    )
+
+
+def test_missing_session_host_context_is_ordinary_pending_state(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+
+    assert load_session_host_context(layout, "box", "s-missing") is None
+
+
+def test_completed_session_context_is_retired_individually(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    context = SessionHostContext(
+        sync_required=True,
+        autostop=False,
+        reconciled=True,
+    )
+    store_session_host_context(layout, "box", "s-one", context)
+    store_session_host_context(layout, "box", "s-two", context)
+
+    discard_session_host_context(layout, "box", "s-one")
+    discard_session_host_context(layout, "box", "s-one")
+
+    assert load_session_host_context(layout, "box", "s-one") is None
+    assert load_session_host_context(layout, "box", "s-two") == context
+
+
+def test_session_context_catalog_is_bounded_and_identity_checked(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    context = SessionHostContext(
+        sync_required=True,
+        autostop=False,
+        reconciled=True,
+    )
+    store_session_host_context(layout, "box", "s-one", context)
+
+    assert list_session_host_contexts(layout, "box") == (("s-one", context),)
+
+    path = next(Path(layout.session_contexts, "box").iterdir())
+    document = json.loads(path.read_text())
+    document["session_id"] = "s-tampered"
+    path.write_text(json.dumps(document))
+    with pytest.raises(GitWorkspaceError, match="invalid identity"):
+        list_session_host_contexts(layout, "box")
+
+
+def test_session_context_catalog_stops_at_257_entries(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    context = SessionHostContext(sync_required=False, autostop=False)
+    for index in range(257):
+        store_session_host_context(layout, "box", f"s-{index}", context)
+
+    with pytest.raises(GitWorkspaceError, match="exceeds 256 records"):
+        list_session_host_contexts(layout, "box")
+
+
+def test_session_context_catalog_enforces_cumulative_bytes(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    context = SessionHostContext(sync_required=False, autostop=False)
+    for index in range(256):
+        session_id = f"s-{index}"
+        store_session_host_context(layout, "box", session_id, context)
+        path = next(
+            path
+            for path in Path(layout.session_contexts, "box").iterdir()
+            if json.loads(path.read_text())["session_id"] == session_id
+        )
+        path.write_text(path.read_text() + (" " * 4096))
+
+    with pytest.raises(GitWorkspaceError, match="byte bound"):
+        list_session_host_contexts(layout, "box")
+
+
+def test_context_removal_fails_closed_above_bound(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    directory = Path(layout.session_contexts, "box")
+    directory.mkdir(parents=True)
+    for index in range(257):
+        (directory / f"decoy-{index}.json").write_text("{}")
+
+    with pytest.raises(GitWorkspaceError, match="exceeds 256 records"):
+        discard_session_host_contexts(layout, "box")
+
+    assert len(tuple(directory.iterdir())) == 257
+
+
+def test_removed_sandbox_discards_only_its_session_contexts(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    context = SessionHostContext(sync_required=False, autostop=False)
+    store_session_host_context(layout, "one", "s-one", context)
+    store_session_host_context(layout, "two", "s-two", context)
+
+    discard_session_host_contexts(layout, "one")
+
+    assert load_session_host_context(layout, "one", "s-one") is None
+    assert load_session_host_context(layout, "two", "s-two") == context
 
 
 @pytest.mark.parametrize(

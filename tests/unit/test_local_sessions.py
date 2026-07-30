@@ -1,0 +1,1961 @@
+"""Local dtach adapter, hostile guest state, and raw terminal boundaries."""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import termios
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from threading import Event
+
+import pytest
+
+import libresbx.local_sessions as local_sessions
+from libresbx.errors import InfrastructureFailure
+from libresbx.git_return import SessionHostContext
+from libresbx.local_sessions import (
+    DETACH_SEQUENCE,
+    DetachInput,
+    LocalDtachSessionProvider,
+    LocalSessionError,
+    MicrosandboxSessionTransport,
+    RawPtyProcess,
+    local_socket_path,
+)
+from libresbx.microsandbox_backend import (
+    _CoordinatedEffect,
+    MicrosandboxLifecycleHooks,
+    coordinate_managed_workload,
+    reconcile_detachable_sessions,
+)
+from libresbx.sessions import (
+    MAX_SESSION_RESPONSE_BYTES,
+    ReconciliationState,
+    SessionAttachConflict,
+    SessionAttachment,
+    SessionContractError,
+    SessionId,
+    SessionLiveness,
+    SessionMetadata,
+    SessionUncertaintyReason,
+    TerminalConnectionOutcome,
+    TerminalSpec,
+)
+
+
+NOW = datetime(2026, 7, 29, 12, 0, tzinfo=timezone.utc)
+TERMINAL = TerminalSpec(24, 80, "xterm-256color")
+
+
+@dataclass
+class _FakeSession:
+    document: bytes
+    socket: bool = False
+    attached: bool = False
+    claimed: bool = False
+    claim_owner: str | None = None
+    exit_status: bytes | None = None
+
+
+class _FakeEndpoint:
+    def __init__(
+        self,
+        session: _FakeSession,
+        owner: str,
+        *,
+        entered_dtach: bool,
+    ) -> None:
+        self.session = session
+        self.owner = owner
+        self.entered_dtach = entered_dtach
+        self.writes: list[bytes] = []
+        self.resizes: list[TerminalSpec] = []
+        self.signals: list[int] = []
+        self.closed = False
+
+    def fileno(self) -> int:
+        return -1
+
+    def poll(self):
+        return None
+
+    def wait(self, timeout=None):
+        return 0
+
+    def read(self, maximum_bytes):
+        return b""
+
+    def write(self, data):
+        self.writes.append(data)
+
+    def resize(self, terminal):
+        self.resizes.append(terminal)
+
+    def signal_client(self, received):
+        self.signals.append(received)
+
+    def detach(self):
+        self.closed = True
+        if self.session.claim_owner == self.owner:
+            self.session.attached = False
+            self.session.claimed = False
+            self.session.claim_owner = None
+
+    def close_after_exit(self):
+        self.closed = True
+
+
+class _FakeTransport:
+    """Execute the fixed transport protocol without a real ``msb`` binary."""
+
+    def __init__(
+        self,
+        *,
+        dtach: bool = True,
+        namespace_status: int = 0,
+        attachment_ready: bool = True,
+        immediate_exit: int | None = None,
+        acknowledge_status: int = 0,
+        partial_acknowledge: bool = False,
+        busy_initializations: int = 0,
+    ) -> None:
+        self.dtach = dtach
+        self.namespace_status = namespace_status
+        self.attachment_ready = attachment_ready
+        self.immediate_exit = immediate_exit
+        self.acknowledge_status = acknowledge_status
+        self.partial_acknowledge = partial_acknowledge
+        self.busy_initializations = busy_initializations
+        self.sessions: dict[tuple[str, str], _FakeSession] = {}
+        self.captures: list[tuple[str, tuple[str, ...], int]] = []
+        self.terminals: list[tuple[str, tuple[str, ...], _FakeEndpoint]] = []
+        self.override: subprocess.CompletedProcess[bytes] | None = None
+
+    def _completed(
+        self,
+        command,
+        status=0,
+        stdout=b"",
+        stderr=b"",
+    ):
+        return subprocess.CompletedProcess(tuple(command), status, stdout, stderr)
+
+    def capture(self, sandbox, command, *, timeout, output_limit):
+        command = tuple(command)
+        self.captures.append((sandbox, command, output_limit))
+        if self.override is not None:
+            return self.override
+        label = command[3]
+        if label == "libresbx-dtach-probe":
+            return self._completed(
+                command,
+                self.namespace_status or (0 if self.dtach else 69),
+            )
+        if label == "libresbx-session-init":
+            if self.busy_initializations:
+                self.busy_initializations -= 1
+                return self._completed(command, 78)
+            session_id, document = command[5], command[6].encode()
+            key = (sandbox, session_id)
+            if key in self.sessions:
+                return self._completed(command, 75)
+            if sum(owner == sandbox for owner, _session in self.sessions) >= 256:
+                return self._completed(command, 77)
+            self.sessions[key] = _FakeSession(document)
+            return self._completed(command)
+        if label == "libresbx-session-list":
+            if self.namespace_status:
+                return self._completed(command, 74)
+            framed = bytearray()
+            for (owner, session_id), session in sorted(self.sessions.items()):
+                if owner != sandbox:
+                    continue
+                fields = (
+                    session_id.encode(),
+                    session.document,
+                    b"1" if session.socket else b"0",
+                    b"1" if session.attached else b"0",
+                    b"1" if session.exit_status is not None else b"0",
+                    session.exit_status or b"",
+                )
+                for field in fields:
+                    framed.extend(field)
+                    framed.append(0)
+            return self._completed(command, stdout=bytes(framed))
+        if label == "libresbx-session-ready":
+            session = self.sessions.get((sandbox, command[5]))
+            if session is None:
+                return self._completed(command, 70)
+            if session.exit_status is not None:
+                return self._completed(command, 71)
+            if session.claimed and session.claim_owner != command[6]:
+                return self._completed(command, 73)
+            if (
+                self.attachment_ready
+                and session.socket
+                and session.attached
+                and session.claim_owner == command[6]
+            ):
+                return self._completed(command)
+            return self._completed(command, 72)
+        if label == "libresbx-session-release":
+            session = self.sessions.get((sandbox, command[5]))
+            if session is not None and session.claim_owner == command[6]:
+                session.claimed = False
+                session.claim_owner = None
+            return self._completed(command)
+        if label == "libresbx-session-clean":
+            session = self.sessions.get((sandbox, command[5]))
+            if (
+                session is not None
+                and not session.socket
+                and (
+                    not session.claimed
+                    or session.claim_owner == command[6]
+                )
+            ):
+                self.sessions.pop((sandbox, command[5]), None)
+            return self._completed(command)
+        if label == "libresbx-session-terminate":
+            session = self.sessions.get((sandbox, command[5]))
+            if session is None or not session.socket:
+                return self._completed(command, 72)
+            session.exit_status = b"130\n"
+            session.socket = False
+            session.attached = False
+            session.claimed = False
+            return self._completed(command)
+        if label == "libresbx-session-acknowledge":
+            key = (sandbox, command[5])
+            session = self.sessions.get(key)
+            if session is None and not self.acknowledge_status:
+                return self._completed(command)
+            if (
+                self.acknowledge_status
+                or session.exit_status is None
+                or session.socket
+                or session.claimed
+            ):
+                return self._completed(
+                    command, self.acknowledge_status or 72
+                )
+            session.exit_status = None
+            if self.partial_acknowledge:
+                return self._completed(command, 74)
+            self.sessions.pop(key)
+            return self._completed(command)
+        raise AssertionError(f"unexpected guest command label: {label}")
+
+    def open_terminal(self, sandbox, command, terminal):
+        command = tuple(command)
+        label = command[3]
+        session = self.sessions.get((sandbox, command[5]))
+        owner = command[6]
+        entered_dtach = False
+        if session is None:
+            session = _FakeSession(b"")
+        elif label == "libresbx-session-start":
+            if not session.claimed and not session.socket:
+                session.claimed = True
+                session.claim_owner = owner
+                session.socket = True
+                session.attached = self.attachment_ready
+                entered_dtach = True
+                if self.immediate_exit is not None:
+                    session.exit_status = f"{self.immediate_exit}\n".encode()
+                    session.socket = False
+                    session.attached = False
+                    session.claimed = False
+                    session.claim_owner = None
+        elif label == "libresbx-session-attach":
+            if (
+                session.socket
+                and not session.attached
+                and not session.claimed
+                and session.exit_status is None
+            ):
+                session.claimed = True
+                session.claim_owner = owner
+                session.attached = self.attachment_ready
+                entered_dtach = True
+        else:
+            raise AssertionError(f"unexpected terminal label: {label}")
+        endpoint = _FakeEndpoint(
+            session,
+            owner,
+            entered_dtach=entered_dtach,
+        )
+        endpoint.resize(terminal)
+        self.terminals.append((sandbox, command, endpoint))
+        return endpoint
+
+
+def _provider(
+    transport: _FakeTransport,
+    *tokens: str,
+) -> LocalDtachSessionProvider:
+    iterator = iter(tokens)
+    claims = (f"{index:032x}" for index in range(1, 1000))
+    return LocalDtachSessionProvider(
+        transport,
+        token=lambda: next(iterator),
+        claim_token=lambda: next(claims),
+        now=lambda: NOW,
+        terminal_client=lambda connection: connection.disconnect(),
+    )
+
+
+def test_two_fake_local_dtach_sessions_attach_independently_without_msb():
+    transport = _FakeTransport()
+    provider = _provider(
+        transport,
+        "0" * 32,
+        "1" * 32,
+    )
+
+    first = provider.start_terminal(
+        "box",
+        ("agent", "--one"),
+        TERMINAL,
+        SessionMetadata({"workspace": "/one"}),
+    )
+    second = provider.start_terminal(
+        "box",
+        ("agent", "--two"),
+        TERMINAL,
+        SessionMetadata({"workspace": "/two"}),
+    )
+    assert first.session_id != second.session_id
+    listed = provider.list_sessions("box").records
+    assert [(item.session_id, item.attachment) for item in listed] == [
+        (first.session_id, SessionAttachment.ATTACHED),
+        (second.session_id, SessionAttachment.ATTACHED),
+    ]
+    assert [
+        item.state for item in provider.reconcile_sessions("box").work_items
+    ] == [ReconciliationState.LIVE, ReconciliationState.LIVE]
+
+    assert first.disconnect() == TerminalConnectionOutcome.detached()
+    assert second.disconnect() == TerminalConnectionOutcome.detached()
+    assert [
+        item.state for item in provider.reconcile_sessions("box").work_items
+    ] == [ReconciliationState.LIVE, ReconciliationState.LIVE]
+    first_attach = provider.attach_terminal("box", first.session_id, TERMINAL)
+    assert first_attach.connection is not None
+    assert (
+        provider.attach_terminal("box", first.session_id, TERMINAL).conflict
+        is SessionAttachConflict.ATTACHED
+    )
+    first_attach.connection.write(b"first-only")
+    assert first_attach.connection._endpoint.writes == [b"first-only"]
+
+    second_attach = provider.attach_terminal("box", second.session_id, TERMINAL)
+    assert second_attach.connection is not None
+    second_attach.connection.write(b"second-only")
+    assert second_attach.connection._endpoint.writes == [b"second-only"]
+    assert first_attach.connection._endpoint.writes == [b"first-only"]
+
+
+def test_guest_mkdir_claim_admits_only_one_concurrent_attachment():
+    transport = _FakeTransport()
+    provider = _provider(transport, "2" * 32)
+    started = provider.start_terminal(
+        "box",
+        ("agent",),
+        TERMINAL,
+        SessionMetadata({}),
+    )
+    started.disconnect()
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = tuple(
+            executor.map(
+                lambda _index: provider.attach_terminal(
+                    "box", started.session_id, TERMINAL
+                ),
+                range(2),
+            )
+        )
+
+    assert sum(result.connection is not None for result in results) == 1
+    assert [result.conflict for result in results].count(
+        SessionAttachConflict.ATTACHED
+    ) == 1
+    attempted_endpoints = transport.terminals[-2:]
+    assert (
+        sum(
+            endpoint.entered_dtach
+            for _sandbox, _command, endpoint in attempted_endpoints
+        )
+        == 1
+    )
+    claim_script = next(
+        command[2]
+        for _sandbox, command, _endpoint in transport.terminals
+        if command[3] == "libresbx-session-attach"
+    )
+    assert 'mkdir "$claim"' in claim_script
+    assert claim_script.index('mkdir "$claim"') < claim_script.index("dtach -a")
+
+
+def test_paused_attachment_claim_cannot_be_stolen_or_satisfy_another_owner():
+    class PausingTransport(_FakeTransport):
+        def __init__(self):
+            super().__init__()
+            self.pause_next_attach = False
+            self.claim_acquired = Event()
+            self.resume = Event()
+
+        def open_terminal(self, sandbox, command, terminal):
+            endpoint = super().open_terminal(sandbox, command, terminal)
+            if (
+                self.pause_next_attach
+                and command[3] == "libresbx-session-attach"
+                and endpoint.entered_dtach
+            ):
+                self.pause_next_attach = False
+                endpoint.session.attached = False
+                self.claim_acquired.set()
+                assert self.resume.wait(timeout=3)
+                endpoint.session.attached = True
+            return endpoint
+
+    transport = PausingTransport()
+    provider = _provider(transport, "3" * 32)
+    started = provider.start_terminal(
+        "box",
+        ("agent",),
+        TERMINAL,
+        SessionMetadata({}),
+    )
+    started.disconnect()
+    session = transport.sessions[("box", started.session_id.value)]
+    transport.pause_next_attach = True
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        first_future = executor.submit(
+            provider.attach_terminal,
+            "box",
+            started.session_id,
+            TERMINAL,
+        )
+        assert transport.claim_acquired.wait(timeout=3)
+        first_owner = session.claim_owner
+
+        competing = provider.attach_terminal("box", started.session_id, TERMINAL)
+
+        assert competing.conflict is SessionAttachConflict.ATTACHED
+        assert session.claim_owner == first_owner
+        assert not session.attached
+        assert not transport.terminals[-1][2].entered_dtach
+        transport.resume.set()
+        first = first_future.result(timeout=3)
+
+    assert first.connection is not None
+    assert first.connection._endpoint.owner == first_owner
+    assert session.attached
+
+
+def test_abandoned_claim_longer_than_control_timeout_is_never_stolen():
+    transport = _FakeTransport()
+    provider = _provider(transport, "4" * 32)
+    started = provider.start_terminal(
+        "box", ("agent",), TERMINAL, SessionMetadata({})
+    )
+    started.disconnect()
+    session = transport.sessions[("box", started.session_id.value)]
+    session.claimed = True
+    session.claim_owner = "c-" + "d" * 32
+
+    for _elapsed_timeout in range(3):
+        rejected = provider.attach_terminal("box", started.session_id, TERMINAL)
+        assert rejected.conflict is SessionAttachConflict.ATTACHED
+        assert session.claim_owner == "c-" + "d" * 32
+
+    scripts = local_sessions._START_ATTACHMENT + local_sessions._ATTACH_EXISTING
+    assert "expires" not in scripts
+    assert "date +%s" not in scripts
+
+
+@pytest.mark.parametrize("forged_owner", ["0", "1", "424242", "reused-pid"])
+def test_forged_pid_like_claim_metadata_is_never_signalled(
+    tmp_path,
+    forged_owner,
+):
+    session_id = "s-" + "3" * 32
+    claim = tmp_path / f"{session_id}.claim"
+    claim.mkdir()
+    (claim / "owner").write_text(forged_owner + "\n")
+
+    completed = subprocess.run(
+        (
+            "/bin/sh",
+            "-c",
+            local_sessions._RELEASE_ATTACHMENT,
+            "libresbx-session-release",
+            str(tmp_path),
+            session_id,
+            "c-" + "b" * 32,
+        ),
+        check=False,
+        capture_output=True,
+    )
+
+    assert completed.returncode == 0
+    assert (claim / "owner").read_text().strip() == forged_owner
+    control_scripts = (
+        local_sessions._START_ATTACHMENT
+        + local_sessions._ATTACH_EXISTING
+        + local_sessions._RELEASE_ATTACHMENT
+        + local_sessions._CLEAN_FAILED_START
+    )
+    assert "kill " not in control_scripts
+    assert "killpg" not in control_scripts
+    assert "$$" not in control_scripts
+
+
+def test_tampered_owner_symlink_fails_closed_during_cleanup(tmp_path):
+    session_id = "s-" + "5" * 32
+    expected_owner = "c-" + "e" * 32
+    claim = tmp_path / f"{session_id}.claim"
+    claim.mkdir()
+    forged = tmp_path / "forged-owner"
+    forged.write_text(expected_owner + "\n")
+    (claim / "owner").symlink_to(forged)
+
+    completed = subprocess.run(
+        (
+            "/bin/sh",
+            "-c",
+            local_sessions._RELEASE_ATTACHMENT,
+            "libresbx-session-release",
+            str(tmp_path),
+            session_id,
+            expected_owner,
+        ),
+        check=False,
+        capture_output=True,
+    )
+
+    assert completed.returncode == 0
+    assert claim.is_dir()
+    assert (claim / "owner").is_symlink()
+
+
+def test_terminal_wrapper_owns_claim_and_dtach_in_one_shell_lifetime():
+    for script, dtach_mode in (
+        (local_sessions._START_ATTACHMENT, "dtach -c"),
+        (local_sessions._ATTACH_EXISTING, "dtach -a"),
+    ):
+        assert script.index('mkdir "$claim"') < script.index(dtach_mode)
+        assert "trap release_claim EXIT" in script
+        assert 'printf \'%s\\n\' "$owner" >"$claim/owner"' in script
+        assert "pid" not in script.lower()
+
+
+def test_real_attach_script_admits_only_one_paused_claimant(tmp_path):
+    session_id = "s-" + "5" * 32
+    owner_one = "c-" + "1" * 32
+    owner_two = "c-" + "2" * 32
+    (tmp_path / f"{session_id}.json").write_text("{}")
+    socket_path = tmp_path / f"{session_id}.socket"
+    session_socket = socket.socket(socket.AF_UNIX)
+    session_socket.bind(str(socket_path))
+    socket_path.chmod(0o600)
+    executable_directory = tmp_path / "bin"
+    executable_directory.mkdir()
+    entered = tmp_path / "dtach-entered"
+    ready = tmp_path / "dtach-ready"
+    release = tmp_path / "dtach-release"
+    dtach = executable_directory / "dtach"
+    dtach.write_text(
+        "#!/bin/sh\n"
+        "printf 'entered\\n' >>\"$DTACH_ENTERED\"\n"
+        ": >\"$DTACH_READY\"\n"
+        "while test ! -e \"$DTACH_RELEASE\"; do sleep 0.01; done\n"
+    )
+    dtach.chmod(0o755)
+    environment = {
+        **os.environ,
+        "PATH": f"{executable_directory}:{os.environ.get('PATH', '')}",
+        "DTACH_ENTERED": str(entered),
+        "DTACH_READY": str(ready),
+        "DTACH_RELEASE": str(release),
+    }
+    argv = (
+        "/bin/sh",
+        "-c",
+        local_sessions._ATTACH_EXISTING,
+        "libresbx-session-attach",
+        str(tmp_path),
+        session_id,
+    )
+    first = subprocess.Popen(
+        (*argv, owner_one),
+        env=environment,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        deadline = time.monotonic() + 3
+        while not ready.exists():
+            assert first.poll() is None
+            if time.monotonic() >= deadline:
+                pytest.fail("first attachment did not reach stub dtach")
+            time.sleep(0.01)
+        claim_owner = tmp_path / f"{session_id}.claim" / "owner"
+        assert claim_owner.read_text().strip() == owner_one
+
+        second = subprocess.run(
+            (*argv, owner_two),
+            env=environment,
+            check=False,
+            capture_output=True,
+            timeout=3,
+        )
+
+        assert second.returncode == 73
+        assert claim_owner.read_text().strip() == owner_one
+        assert entered.read_text().splitlines() == ["entered"]
+        release.write_text("continue")
+        assert first.wait(timeout=3) == 0
+        assert not claim_owner.parent.exists()
+    finally:
+        session_socket.close()
+        release.touch()
+        if first.poll() is None:
+            first.kill()
+            first.wait()
+
+
+def test_start_probes_dtach_before_workload_and_gives_template_guidance():
+    transport = _FakeTransport(dtach=False)
+    provider = _provider(transport, "0" * 32)
+
+    with pytest.raises(LocalSessionError) as missing:
+        provider.start_terminal(
+            "box",
+            ("should-not-run",),
+            TERMINAL,
+            SessionMetadata({}),
+        )
+
+    assert "trusted LibreSBX template" in str(missing.value)
+    assert "does not install guest packages" in str(missing.value)
+    assert [command[3] for _sandbox, command, _limit in transport.captures] == [
+        "libresbx-dtach-probe"
+    ]
+    assert transport.terminals == []
+
+
+@pytest.mark.parametrize(
+    "namespace_kind",
+    ["symlink", "file", "inaccessible"],
+)
+def test_corrupt_or_inaccessible_namespace_is_never_an_empty_inventory(
+    tmp_path,
+    namespace_kind,
+):
+    state = tmp_path / "sessions"
+    if namespace_kind == "symlink":
+        target = tmp_path / "target"
+        target.mkdir()
+        state.symlink_to(target, target_is_directory=True)
+    elif namespace_kind == "file":
+        state.write_text("not a directory")
+    else:
+        state.mkdir()
+        state.chmod(0)
+
+    completed = subprocess.run(
+        (
+            "/bin/sh",
+            "-c",
+            local_sessions._LIST_SESSIONS,
+            "libresbx-session-list",
+            str(state),
+        ),
+        check=False,
+        capture_output=True,
+    )
+    if namespace_kind == "inaccessible":
+        state.chmod(0o700)
+
+    assert completed.returncode == 74
+    assert completed.stdout == b""
+
+    transport = _FakeTransport(namespace_status=67)
+    provider = _provider(transport)
+
+    with pytest.raises(LocalSessionError) as corrupt:
+        provider.list_sessions("box")
+
+    assert "namespace is inaccessible or has an unexpected type" in str(
+        corrupt.value
+    )
+
+
+def test_absent_unused_namespace_is_empty_and_capability_errors_stay_distinct(
+    tmp_path,
+):
+    absent_script = subprocess.run(
+        (
+            "/bin/sh",
+            "-c",
+            local_sessions._LIST_SESSIONS,
+            "libresbx-session-list",
+            str(tmp_path / "absent"),
+        ),
+        check=False,
+        capture_output=True,
+    )
+    assert absent_script.returncode == 0
+    assert absent_script.stdout == b""
+
+    absent = _provider(_FakeTransport())
+    assert absent.list_sessions("box").records == ()
+
+    corrupt = _provider(_FakeTransport(namespace_status=67), "4" * 32)
+    with pytest.raises(LocalSessionError) as namespace_error:
+        corrupt.start_terminal(
+            "box", ("true",), TERMINAL, SessionMetadata({})
+        )
+    assert "namespace is inaccessible" in str(namespace_error.value)
+    assert "trusted LibreSBX template" not in str(namespace_error.value)
+
+    missing = _provider(_FakeTransport(dtach=False), "5" * 32)
+    with pytest.raises(LocalSessionError) as capability_error:
+        missing.start_terminal(
+            "box", ("true",), TERMINAL, SessionMetadata({})
+        )
+    assert "trusted LibreSBX template" in str(capability_error.value)
+
+
+def test_start_waits_for_dtach_readiness_and_preserves_started_master_on_failure():
+    transport = _FakeTransport(attachment_ready=False)
+    provider = _provider(transport, "6" * 32)
+
+    with pytest.raises(LocalSessionError) as not_ready:
+        provider.start_terminal(
+            "box",
+            ("durable-workload",),
+            TERMINAL,
+            SessionMetadata({}),
+        )
+
+    assert "did not become ready" in str(not_ready.value)
+    session = transport.sessions[("box", "s-" + "6" * 32)]
+    assert session.socket
+    assert transport.terminals[0][2].closed
+    assert [command[3] for _sandbox, command, _limit in transport.captures][-2:] == [
+        "libresbx-session-ready",
+        "libresbx-session-clean",
+    ]
+
+
+@pytest.mark.parametrize("exit_code", [7, 0])
+def test_start_fast_exit_returns_connection_with_exact_wait_outcome(exit_code):
+    transport = _FakeTransport(immediate_exit=exit_code)
+    provider = _provider(transport, "6" * 32)
+
+    connection = provider.start_terminal(
+        "box",
+        ("exit-immediately", str(exit_code)),
+        TERMINAL,
+        SessionMetadata({}),
+    )
+
+    session = transport.sessions[("box", connection.session_id.value)]
+    assert session.exit_status == f"{exit_code}\n".encode()
+    assert not session.socket
+    assert not session.claimed
+    assert session.claim_owner is None
+    assert "libresbx-session-clean" not in [
+        command[3] for _sandbox, command, _limit in transport.captures
+    ]
+
+    outcome = connection.wait()
+
+    assert outcome.exit is not None
+    assert outcome.exit.outcome.exit_code == exit_code
+    attach = provider.attach_terminal("box", connection.session_id, TERMINAL)
+    assert attach.conflict is SessionAttachConflict.EXITED
+    assert not transport.terminals[-1][2].entered_dtach
+
+
+def test_ready_started_session_survives_deliberate_and_abrupt_client_disconnects():
+    transport = _FakeTransport()
+    provider = _provider(transport, "7" * 32, "8" * 32)
+
+    deliberate = provider.start_terminal(
+        "box", ("first",), TERMINAL, SessionMetadata({})
+    )
+    deliberate_ready = transport.captures[-1][1]
+    assert deliberate_ready[3] == "libresbx-session-ready"
+    assert deliberate_ready[6] == deliberate._endpoint.owner
+    assert deliberate.disconnect() == TerminalConnectionOutcome.detached()
+    assert transport.sessions[("box", deliberate.session_id.value)].socket
+
+    abrupt = provider.start_terminal(
+        "box", ("second",), TERMINAL, SessionMetadata({})
+    )
+    abrupt_ready = transport.captures[-1][1]
+    assert abrupt_ready[3] == "libresbx-session-ready"
+    assert abrupt_ready[6] == abrupt._endpoint.owner
+    outcome = abrupt._lost_outcome()
+    assert outcome.uncertainty is not None
+    assert outcome.uncertainty.reason is SessionUncertaintyReason.CONNECTION_LOST
+    assert transport.sessions[("box", abrupt.session_id.value)].socket
+
+
+def test_start_preserves_exact_workload_argv_and_disables_dtach_input_scanning():
+    transport = _FakeTransport()
+    provider = _provider(transport, "a" * 32)
+    command = (
+        "/tool with spaces",
+        "$(touch /host/no)",
+        "../other-session.socket",
+        "line\nbreak",
+        "",
+    )
+
+    connection = provider.start_terminal(
+        "box",
+        command,
+        TERMINAL,
+        SessionMetadata({"host/path": "../../../../tmp/escape"}),
+    )
+
+    _sandbox, guest_argv, _endpoint = transport.terminals[0]
+    assert guest_argv[8:] == command
+    assert '"$@"' in guest_argv[2]
+    assert 'printf \'%s\\n\' "$code"' in guest_argv[7]
+    assert "dtach -c" in guest_argv[2]
+    assert "-E -z -r winch" in guest_argv[2]
+    document = json.loads(transport.sessions[("box", connection.session_id.value)].document)
+    assert document["metadata"] == {"host/path": "../../../../tmp/escape"}
+    assert document["command"].startswith("/tool with spaces")
+
+
+def test_guest_terminal_scripts_have_no_inner_model_or_ctrl_l_redraw():
+    scripts = (
+        local_sessions._START_ATTACHMENT,
+        local_sessions._ATTACH_EXISTING,
+        local_sessions._WORKLOAD_WRAPPER,
+    )
+
+    assert all("-E -z -r winch" in script for script in scripts[:2])
+    assert all("ctrl_l" not in script for script in scripts)
+    assert all("\x0c" not in script for script in scripts)
+    assert all("tmux" not in script and "screen" not in script for script in scripts)
+
+
+def test_safe_session_ids_are_the_only_guest_path_and_selection_input():
+    session_id = SessionId("s-" + "f" * 32)
+    assert local_socket_path(session_id) == (
+        f"{local_sessions.GUEST_SESSION_DIRECTORY}/{session_id}.socket"
+    )
+    for value in (
+        "other",
+        "s-" + "f" * 31 + "/",
+        "s-" + "f" * 31 + ".",
+    ):
+        with pytest.raises(SessionContractError):
+            local_socket_path(SessionId(value))
+
+    transport = _FakeTransport()
+    provider = _provider(transport, "b" * 32)
+    connection = provider.start_terminal(
+        "box-one",
+        ("true",),
+        TERMINAL,
+        SessionMetadata({}),
+    )
+    connection.disconnect()
+    assert (
+        provider.attach_terminal(
+            "box-two", connection.session_id, TERMINAL
+        ).conflict
+        is SessionAttachConflict.MISSING
+    )
+    assert all(
+        sandbox in {"box-one", "box-two"}
+        for sandbox, _command, _limit in transport.captures
+    )
+
+
+def test_hostile_metadata_is_uncertain_and_never_becomes_transport_argv():
+    transport = _FakeTransport()
+    provider = _provider(transport, "c" * 32)
+    connection = provider.start_terminal(
+        "box",
+        ("sleep", "1"),
+        TERMINAL,
+        SessionMetadata({}),
+    )
+    connection.disconnect()
+    session = transport.sessions[("box", connection.session_id.value)]
+    session.document = (
+        b'{"version":1,"session_id":"s-'
+        + b"d" * 32
+        + b'","sandbox":"other","command":"\\u001b[2J",'
+        b'"created_at":"no","metadata":{"x":"../../host"}}'
+    )
+
+    record = provider.list_sessions("box").records[0]
+
+    assert record.session_id == connection.session_id
+    assert record.liveness is SessionLiveness.UNCERTAIN
+    assert record.uncertainty is not None
+    assert record.uncertainty.reason is SessionUncertaintyReason.MALFORMED_STATE
+    assert all(
+        "../../host" not in argument
+        for _sandbox, command, _limit in transport.captures
+        for argument in command
+    )
+
+
+def test_oversized_guest_command_field_becomes_bounded_uncertainty():
+    transport = _FakeTransport()
+    provider = _provider(transport, "e" * 32)
+    connection = provider.start_terminal(
+        "box",
+        ("true",),
+        TERMINAL,
+        SessionMetadata({}),
+    )
+    connection.disconnect()
+    session = transport.sessions[("box", connection.session_id.value)]
+    document = json.loads(session.document)
+    document["command"] = "x" * 4097
+    session.document = json.dumps(document).encode()
+
+    record = provider.list_sessions("box").records[0]
+
+    assert record.liveness is SessionLiveness.UNCERTAIN
+    assert record.command == "?"
+    assert record.uncertainty is not None
+    assert record.uncertainty.reason is SessionUncertaintyReason.MALFORMED_STATE
+
+
+def test_hostile_guest_output_is_bounded_and_not_reflected_in_error():
+    transport = _FakeTransport()
+    provider = _provider(transport)
+    payload = b"\x1b[2Jsecret" + b"x" * MAX_SESSION_RESPONSE_BYTES
+    transport.override = subprocess.CompletedProcess(
+        ("fake",),
+        0,
+        payload,
+        b"",
+    )
+
+    with pytest.raises(LocalSessionError) as oversized:
+        provider.list_sessions("box")
+
+    assert "exceeded the supported bound" in str(oversized.value)
+    assert "secret" not in str(oversized.value)
+    assert transport.captures[0][2] == MAX_SESSION_RESPONSE_BYTES
+
+
+def test_malformed_inventory_framing_fails_closed_without_guest_diagnostics():
+    transport = _FakeTransport()
+    provider = _provider(transport)
+    transport.override = subprocess.CompletedProcess(
+        ("fake",),
+        0,
+        b"s-" + b"0" * 32 + b"\0malformed",
+        b"\x1b[31mguest detail",
+    )
+
+    with pytest.raises(LocalSessionError) as malformed:
+        provider.list_sessions("box")
+
+    assert str(malformed.value) == "Guest session inventory has an incomplete frame."
+
+
+def test_terminate_and_reconcile_report_exact_recorded_exit():
+    transport = _FakeTransport()
+    provider = _provider(transport, "d" * 32)
+    connection = provider.start_terminal(
+        "box",
+        ("long-running",),
+        TERMINAL,
+        SessionMetadata({}),
+    )
+
+    outcome = provider.terminate_session("box", connection.session_id)
+    reconciliation = provider.reconcile_sessions("box")
+
+    assert outcome.exit is not None
+    assert outcome.exit.outcome.exit_code == 130
+    assert len(reconciliation.work_items) == 1
+    assert reconciliation.work_items[0].state is ReconciliationState.PENDING
+    assert reconciliation.work_items[0].exit == outcome.exit
+    terminate = next(
+        command
+        for _sandbox, command, _limit in transport.captures
+        if command[3] == "libresbx-session-terminate"
+    )
+    assert "dtach -p" in terminate[2]
+    assert "printf '\\003'" in terminate[2]
+
+
+def test_acknowledged_completed_sessions_do_not_exhaust_bounded_catalog():
+    transport = _FakeTransport(immediate_exit=0)
+    tokens = (f"{index:032x}" for index in range(257))
+    claims = (f"{index:032x}" for index in range(1, 258))
+    provider = LocalDtachSessionProvider(
+        transport,
+        token=lambda: next(tokens),
+        claim_token=lambda: next(claims),
+        now=lambda: NOW,
+        terminal_client=lambda connection: connection.disconnect(),
+    )
+
+    for _index in range(257):
+        connection = provider.start_terminal(
+            "box", ("true",), TERMINAL, SessionMetadata({})
+        )
+        provider.acknowledge_reconciled("box", connection.session_id)
+
+    assert provider.list_sessions("box").records == ()
+
+
+def test_completed_acknowledgement_is_idempotent():
+    transport = _FakeTransport(immediate_exit=0)
+    provider = _provider(transport, "a" * 32)
+    connection = provider.start_terminal(
+        "box", ("true",), TERMINAL, SessionMetadata({})
+    )
+
+    provider.acknowledge_reconciled("box", connection.session_id)
+    provider.acknowledge_reconciled("box", connection.session_id)
+
+    assert provider.list_sessions("box").records == ()
+
+
+def test_reconciliation_acknowledges_over_running_transport_before_autostop():
+    class RunningTransport(_FakeTransport):
+        running = True
+
+        def capture(self, sandbox, command, *, timeout, output_limit):
+            if command[3] == "libresbx-session-acknowledge":
+                assert self.running
+            return super().capture(
+                sandbox,
+                command,
+                timeout=timeout,
+                output_limit=output_limit,
+            )
+
+    transport = RunningTransport(immediate_exit=0)
+    provider = _provider(transport, "a" * 32)
+    connection = provider.start_terminal(
+        "box", ("true",), TERMINAL, SessionMetadata({})
+    )
+    events = []
+    hooks = MicrosandboxLifecycleHooks(
+        load_isolated=lambda *_args: None,
+        worktree_is_clean=lambda *_args: True,
+        synchronization_lock=lambda *_args: nullcontext(),
+        same_generation=lambda left, right: left is right,
+        synchronize_locked=lambda *_args: None,
+        synchronize_inbound_locked=lambda *_args: None,
+        report_sync=lambda *_args: None,
+        report_explicit_sync=lambda *_args: None,
+        report_stale_snapshot=lambda *_args: None,
+        removed=lambda *_args: None,
+        acquire_workload=lambda *_args: object(),
+        acquire_removal_admission=lambda *_args: object(),
+        try_acquire_workload_exclusive=lambda *_args: object(),
+        acquire_workload_exclusive=lambda *_args: object(),
+        removal_is_pending=lambda *_args: False,
+        release_lock=lambda *_args: None,
+        session_inventory=provider.reconcile_sessions,
+        load_session_context=lambda *_args: SessionHostContext(
+            sync_required=False, autostop=True
+        ),
+        mark_session_reconciled=lambda *_args: events.append("reconciled"),
+        mark_session_autostopped=lambda *_args: events.append("autostopped"),
+        acknowledge_session=provider.acknowledge_reconciled,
+        retire_session_context=lambda *_args: events.append("retired"),
+    )
+
+    def run(argv, **_kwargs):
+        if argv[1] == "stop":
+            transport.running = False
+            events.append("stopped")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    reconcile_detachable_sessions(
+        "box",
+        run=run,
+        executable="/usr/bin/msb",
+        environment={},
+        hooks=hooks,
+    )
+
+    assert connection.session_id not in {
+        record.session_id for record in provider.list_sessions("box").records
+    }
+    assert events == ["reconciled", "stopped", "autostopped", "retired"]
+
+
+@pytest.mark.parametrize("acknowledge_fails", (False, True))
+def test_managed_autostop_acknowledges_live_transport_before_stop_and_retries(
+    acknowledge_fails,
+):
+    events = []
+
+    class RunningTransport(_FakeTransport):
+        running = True
+
+        def capture(self, sandbox, command, *, timeout, output_limit):
+            if command[3] == "libresbx-session-acknowledge":
+                events.append("ack")
+                assert self.running
+            return super().capture(
+                sandbox,
+                command,
+                timeout=timeout,
+                output_limit=output_limit,
+            )
+
+    transport = RunningTransport(
+        acknowledge_status=74 if acknowledge_fails else 0
+    )
+    provider = _provider(transport, "b" * 32)
+    connection = provider.start_terminal(
+        "box", ("sleep", "1"), TERMINAL, SessionMetadata({})
+    )
+    context = SessionHostContext(sync_required=False, autostop=True)
+
+    def load_context(*_args):
+        return context
+
+    def mark_reconciled(*_args):
+        nonlocal context
+        events.append("reconciled")
+        context = SessionHostContext(
+            sync_required=False, autostop=True, reconciled=True
+        )
+
+    def mark_autostopped(*_args):
+        nonlocal context
+        events.append("autostopped")
+        context = SessionHostContext(
+            sync_required=False,
+            autostop=True,
+            reconciled=True,
+            autostop_completed=True,
+        )
+
+    def acknowledge(*args):
+        try:
+            provider.acknowledge_reconciled(*args)
+        except LocalSessionError as error:
+            raise InfrastructureFailure("acknowledgement failed") from error
+
+    hooks = MicrosandboxLifecycleHooks(
+        load_isolated=lambda *_args: None,
+        worktree_is_clean=lambda *_args: True,
+        synchronization_lock=lambda *_args: nullcontext(),
+        same_generation=lambda left, right: left is right,
+        synchronize_locked=lambda *_args: None,
+        synchronize_inbound_locked=lambda *_args: None,
+        report_sync=lambda *_args: None,
+        report_explicit_sync=lambda *_args: None,
+        report_stale_snapshot=lambda *_args: None,
+        removed=lambda *_args: None,
+        acquire_workload=lambda *_args: object(),
+        acquire_removal_admission=lambda *_args: object(),
+        try_acquire_workload_exclusive=lambda *_args: object(),
+        acquire_workload_exclusive=lambda *_args: object(),
+        removal_is_pending=lambda *_args: False,
+        release_lock=lambda *_args: None,
+        session_inventory=provider.reconcile_sessions,
+        load_session_context=load_context,
+        list_session_contexts=lambda *_args: (
+            ((connection.session_id, context),)
+        ),
+        mark_session_reconciled=mark_reconciled,
+        mark_session_autostopped=mark_autostopped,
+        acknowledge_session=acknowledge,
+        retire_session_context=lambda *_args: events.append("retired"),
+        report_session_pending=lambda *_args: events.append("pending"),
+    )
+
+    def run(argv, **_kwargs):
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {"status": "Running", "active_config": {"labels": {}}}
+                ),
+                "",
+            )
+        raise AssertionError(argv)
+
+    def workload(_recovery):
+        provider.terminate_session("box", connection.session_id)
+        return 0
+
+    def stop():
+        events.append("stop")
+        transport.running = False
+
+    _value, result = coordinate_managed_workload(
+        "box",
+        run=run,
+        executable="/usr/bin/msb",
+        environment={},
+        hooks=hooks,
+        workload=workload,
+        coordinated_effect=_CoordinatedEffect(stop, consumes_runtime=True),
+    )
+
+    if acknowledge_fails:
+        assert result.more_pending is True
+        assert events == ["reconciled", "ack", "pending"]
+        assert context.reconciled and not context.autostop_completed
+        assert provider.reconcile_sessions("box").work_items[0].state is (
+            ReconciliationState.PENDING
+        )
+
+        transport.acknowledge_status = 0
+        retry = reconcile_detachable_sessions(
+            "box",
+            run=run,
+            executable="/usr/bin/msb",
+            environment={},
+            hooks=hooks,
+            coordinated_effect=_CoordinatedEffect(
+                stop, consumes_runtime=True
+            ),
+        )
+        assert retry.more_pending is False
+        assert events == [
+            "reconciled",
+            "ack",
+            "pending",
+            "ack",
+            "stop",
+            "autostopped",
+            "retired",
+        ]
+    else:
+        assert result.more_pending is False
+        assert events == [
+            "reconciled",
+            "ack",
+            "stop",
+            "autostopped",
+            "retired",
+        ]
+
+
+def test_257th_live_or_pending_session_is_rejected_before_creation():
+    transport = _FakeTransport()
+    tokens = (f"{index:032x}" for index in range(257))
+    provider = LocalDtachSessionProvider(
+        transport,
+        token=lambda: next(tokens),
+        claim_token=lambda: "1" * 32,
+        now=lambda: NOW,
+        terminal_client=lambda connection: connection.disconnect(),
+    )
+    for _index in range(256):
+        provider.start_terminal(
+            "box", ("sleep", "1"), TERMINAL, SessionMetadata({})
+        )
+
+    with pytest.raises(LocalSessionError, match="256 live or pending"):
+        provider.start_terminal(
+            "box", ("sleep", "1"), TERMINAL, SessionMetadata({})
+        )
+
+    assert len(transport.sessions) == 256
+
+
+def test_simultaneous_empty_catalog_starts_retry_busy_admission():
+    transport = _FakeTransport(busy_initializations=1)
+    first = _provider(transport, "1" * 32)
+    second = _provider(transport, "2" * 32)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        connections = tuple(
+            executor.map(
+                lambda provider: provider.start_terminal(
+                    "box", ("true",), TERMINAL, SessionMetadata({})
+                ),
+                (first, second),
+            )
+        )
+
+    assert len({connection.session_id for connection in connections}) == 2
+    assert len(transport.sessions) == 2
+
+
+def test_partial_acknowledgement_leaves_metadata_as_uncertain_evidence():
+    transport = _FakeTransport(
+        immediate_exit=0, partial_acknowledge=True
+    )
+    provider = _provider(transport, "e" * 32)
+    connection = provider.start_terminal(
+        "box", ("true",), TERMINAL, SessionMetadata({})
+    )
+
+    with pytest.raises(LocalSessionError):
+        provider.acknowledge_reconciled("box", connection.session_id)
+
+    item = provider.reconcile_sessions("box").work_items[0]
+    assert item.state is ReconciliationState.UNCERTAIN
+    assert (item.uncertainty is not None)
+
+
+def test_hostile_terminal_record_refuses_acknowledgement_without_deletion():
+    transport = _FakeTransport(immediate_exit=0, acknowledge_status=72)
+    provider = _provider(transport, "f" * 32)
+    connection = provider.start_terminal(
+        "box", ("true",), TERMINAL, SessionMetadata({})
+    )
+
+    with pytest.raises(LocalSessionError):
+        provider.acknowledge_reconciled("box", connection.session_id)
+
+    assert connection.session_id in {
+        record.session_id for record in provider.list_sessions("box").records
+    }
+
+
+@pytest.mark.parametrize(
+    ("chunks", "forwarded", "detached"),
+    [
+        ([b"ordinary"], b"ordinary", False),
+        ([b"\x03\x1a\x16\x1b[A"], b"\x03\x1a\x16\x1b[A", False),
+        ([b"\x10", b"x"], b"\x10x", False),
+        ([b"\x10"], b"\x10", False),
+        ([b"\x10", b"\x10", b"x"], b"\x10\x10x", False),
+        ([b"before\x10", b"\x11after"], b"before", True),
+        ([DETACH_SEQUENCE], b"", True),
+    ],
+)
+def test_detach_input_consumes_only_complete_ctrl_p_ctrl_q(
+    chunks,
+    forwarded,
+    detached,
+):
+    parser = DetachInput()
+    output = bytearray()
+    observed_detach = False
+    for chunk in chunks:
+        result = parser.feed(chunk)
+        output.extend(result.data)
+        observed_detach = observed_detach or result.detached
+    output.extend(parser.finish())
+
+    assert bytes(output) == forwarded
+    assert observed_detach is detached
+
+
+def test_lone_ctrl_p_flushes_byte_exactly_after_the_short_prefix_timeout():
+    now = [10.0]
+    parser = DetachInput(clock=lambda: now[0])
+
+    assert parser.feed(b"\x10") == local_sessions.DetachInputResult(b"", False)
+    assert parser.flush_expired() == b""
+    now[0] += local_sessions.DETACH_PREFIX_TIMEOUT
+    assert parser.flush_expired() == b"\x10"
+    assert parser.feed(b"\x11") == local_sessions.DetachInputResult(b"\x11", False)
+
+
+def _spawn_relay_worker(
+    tmp_path,
+    host_slave,
+    *,
+    early_continue=False,
+    failure_mode=None,
+):
+    local_sessions.fcntl.ioctl(
+        host_slave,
+        termios.TIOCSWINSZ,
+        local_sessions._terminal_size_payload(TERMINAL),
+    )
+    ready = tmp_path / "relay-ready"
+    attachment_pid = tmp_path / "attachment.pid"
+    master_pid = tmp_path / "master.pid"
+    suspend_window = tmp_path / "suspend-window"
+    suspend_release = tmp_path / "suspend-release"
+    failure_window = tmp_path / "failure-window"
+    failure_release = tmp_path / "failure-release"
+    attachment = "import signal; signal.pause()"
+    mask_setup = ""
+    if early_continue:
+        mask_setup = (
+            "real_sigpending=signal.sigpending\n"
+            "def synchronized_pending():\n"
+            " result=real_sigpending()\n"
+            f" if not pathlib.Path({str(suspend_window)!r}).exists():\n"
+            f"  pathlib.Path({str(suspend_window)!r}).write_text("
+            "'cont' if signal.SIGCONT in result else 'empty')\n"
+            f"  release=pathlib.Path({str(suspend_release)!r})\n"
+            "  while not release.exists(): time.sleep(0.005)\n"
+            " return result\n"
+            "signal.sigpending=synchronized_pending\n"
+        )
+    resize_method = (
+        " def resize(self, terminal): self._endpoint.resize(terminal)\n"
+    )
+    disconnect_method = (
+        " def disconnect(self):\n"
+        "  self.reason='disconnect'; self._endpoint.detach(); "
+        "return TerminalConnectionOutcome.detached()\n"
+    )
+    if failure_mode == "resize":
+        resize_method = (
+            " def resize(self, terminal):\n"
+            f"  pathlib.Path({str(failure_window)!r}).write_text('resize')\n"
+            f"  release=pathlib.Path({str(failure_release)!r})\n"
+            "  while not release.exists(): time.sleep(0.005)\n"
+            "  raise OSError('injected resize failure')\n"
+        )
+    elif failure_mode == "disconnect":
+        disconnect_method = (
+            " def disconnect(self):\n"
+            "  self.reason='disconnect'; self._endpoint.detach()\n"
+            f"  pathlib.Path({str(failure_window)!r}).write_text('disconnect')\n"
+            f"  release=pathlib.Path({str(failure_release)!r})\n"
+            "  while not release.exists(): time.sleep(0.005)\n"
+            "  raise OSError('injected disconnect failure')\n"
+        )
+    worker = (
+        "import os, pathlib, signal, subprocess, sys, time\n"
+        "from libresbx.local_sessions import RawPtyProcess, relay_local_terminal\n"
+        "from libresbx.sessions import TerminalConnectionOutcome, TerminalSpec\n"
+        "fd=int(sys.argv[1])\n"
+        "master=subprocess.Popen((sys.executable, '-c', "
+        "'import signal; signal.pause()'), stdin=subprocess.DEVNULL, "
+        "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, "
+        "start_new_session=True)\n"
+        f"pathlib.Path({str(master_pid)!r}).write_text(str(master.pid))\n"
+        f"child={attachment!r}\n"
+        "endpoint=RawPtyProcess.start((sys.executable, '-c', child), "
+        "environment=dict(os.environ), terminal=TerminalSpec(24, 80, 'xterm'))\n"
+        f"pathlib.Path({str(attachment_pid)!r}).write_text("
+        "str(endpoint._process.pid))\n"
+        f"{mask_setup}"
+        "class Connection:\n"
+        " def __init__(self): self._endpoint=endpoint; self.reason='running'\n"
+        f"{resize_method}"
+        " def write(self, data): self._endpoint.write(data)\n"
+        " def read(self, maximum): return self._endpoint.read(maximum)\n"
+        f"{disconnect_method}"
+        " def _finished_outcome(self):\n"
+        "  self.reason='finished'; self._endpoint.wait(); "
+        "self._endpoint.close_after_exit(); "
+        "return TerminalConnectionOutcome.detached()\n"
+        " def _lost_outcome(self):\n"
+        "  self.reason='lost'; self._endpoint.detach(); "
+        "return TerminalConnectionOutcome.detached()\n"
+        f"pathlib.Path({str(ready)!r}).write_text('ready')\n"
+        "output=os.dup(2)\n"
+        "connection=Connection()\n"
+        "try:\n"
+        " outcome=relay_local_terminal(connection, input_fd=fd, output_fd=output)\n"
+        "finally:\n"
+        " os.close(output)\n"
+        " if master.poll() is None: master.terminate()\n"
+        " master.wait()\n"
+    )
+    process = subprocess.Popen(
+        (sys.executable, "-c", worker, str(host_slave)),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        pass_fds=(host_slave,),
+        preexec_fn=os.setpgrp,
+        env={**os.environ, "PYTHONPATH": "src"},
+    )
+    return (
+        process,
+        ready,
+        attachment_pid,
+        master_pid,
+        suspend_window,
+        suspend_release,
+        failure_window,
+        failure_release,
+    )
+
+
+def _process_is_live(pid):
+    try:
+        status = Path(f"/proc/{pid}/status").read_text()
+    except FileNotFoundError:
+        return False
+    return "\nState:\tZ" not in status
+
+
+def _cleanup_relay_process(process, *pid_paths):
+    if process.poll() is None:
+        os.kill(process.pid, signal.SIGCONT)
+        process.kill()
+        process.wait()
+    for pid_path in pid_paths:
+        if not pid_path.exists():
+            continue
+        pid = int(pid_path.read_text())
+        if _process_is_live(pid):
+            try:
+                os.kill(pid, signal.SIGCONT)
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        deadline = time.monotonic() + 3
+        while _process_is_live(pid):
+            if time.monotonic() >= deadline:
+                pytest.fail(f"relay helper {pid} was not reaped")
+            time.sleep(0.01)
+
+
+def _wait_for_relay_raw(process, ready, host_slave, original_mode):
+    deadline = time.monotonic() + 3
+    while not ready.exists() or termios.tcgetattr(host_slave) == original_mode:
+        if process.poll() is not None:
+            stdout, stderr = process.communicate()
+            pytest.fail(
+                f"local terminal relay exited early: {stdout=!r} {stderr=!r}"
+            )
+        if time.monotonic() >= deadline:
+            pytest.fail("local terminal relay did not enter raw mode")
+        time.sleep(0.01)
+
+
+@pytest.mark.parametrize(
+    "received",
+    [signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGQUIT],
+)
+def test_relay_terminating_signal_detaches_only_client_and_restores_state(
+    tmp_path,
+    received,
+):
+    host_master, host_slave = os.openpty()
+    original_mode = termios.tcgetattr(host_slave)
+    (
+        process,
+        ready,
+        attachment_pid,
+        master_pid,
+        _suspend_window,
+        _suspend_release,
+        _failure_window,
+        _failure_release,
+    ) = (
+        _spawn_relay_worker(tmp_path, host_slave)
+    )
+    try:
+        _wait_for_relay_raw(process, ready, host_slave, original_mode)
+        os.kill(process.pid, received)
+        stdout, stderr = process.communicate(timeout=5)
+
+        assert process.returncode == -received
+        assert stdout == ""
+        assert stderr == ""
+        assert termios.tcgetattr(host_slave) == original_mode
+        assert _process_is_live(int(master_pid.read_text()))
+    finally:
+        _cleanup_relay_process(process, attachment_pid, master_pid)
+        os.close(host_master)
+        os.close(host_slave)
+
+
+@pytest.mark.parametrize("failure_mode", ["resize", "disconnect"])
+def test_relay_terminating_signal_wins_over_cleanup_failure(
+    tmp_path,
+    failure_mode,
+):
+    host_master, host_slave = os.openpty()
+    original_mode = termios.tcgetattr(host_slave)
+    (
+        process,
+        ready,
+        attachment_pid_path,
+        master_pid_path,
+        _suspend_window,
+        _suspend_release,
+        failure_window,
+        failure_release,
+    ) = _spawn_relay_worker(
+        tmp_path,
+        host_slave,
+        failure_mode=failure_mode,
+    )
+    try:
+        _wait_for_relay_raw(process, ready, host_slave, original_mode)
+        if failure_mode == "resize":
+            deadline = time.monotonic() + 3
+            while not failure_window.exists():
+                assert process.poll() is None
+                if time.monotonic() >= deadline:
+                    pytest.fail("initial resize did not enter failure window")
+                time.sleep(0.005)
+            os.kill(process.pid, signal.SIGTERM)
+        else:
+            os.kill(process.pid, signal.SIGTERM)
+            deadline = time.monotonic() + 3
+            while not failure_window.exists():
+                assert process.poll() is None
+                if time.monotonic() >= deadline:
+                    pytest.fail("disconnect did not enter failure window")
+                time.sleep(0.005)
+        failure_release.write_text("raise injected failure")
+        stdout, stderr = process.communicate(timeout=5)
+        attachment_pid = int(attachment_pid_path.read_text())
+        master_pid = int(master_pid_path.read_text())
+
+        assert process.returncode == -signal.SIGTERM
+        assert stdout == ""
+        assert stderr == ""
+        assert termios.tcgetattr(host_slave) == original_mode
+        assert not _process_is_live(attachment_pid)
+        assert _process_is_live(master_pid)
+    finally:
+        _cleanup_relay_process(
+            process,
+            attachment_pid_path,
+            master_pid_path,
+        )
+        termios.tcsetattr(host_slave, termios.TCSANOW, original_mode)
+        os.close(host_master)
+        os.close(host_slave)
+
+
+def test_relay_coordinates_suspend_resume_without_stopping_master(tmp_path):
+    host_master, host_slave = os.openpty()
+    original_mode = termios.tcgetattr(host_slave)
+    (
+        process,
+        ready,
+        attachment_pid_path,
+        master_pid_path,
+        _suspend_window,
+        _suspend_release,
+        _failure_window,
+        _failure_release,
+    ) = (
+        _spawn_relay_worker(tmp_path, host_slave)
+    )
+    try:
+        _wait_for_relay_raw(process, ready, host_slave, original_mode)
+        deadline = time.monotonic() + 3
+        while not attachment_pid_path.exists() or not master_pid_path.exists():
+            assert process.poll() is None
+            if time.monotonic() >= deadline:
+                pytest.fail("relay subprocesses did not become ready")
+            time.sleep(0.01)
+        attachment_pid = int(attachment_pid_path.read_text())
+        master_pid = int(master_pid_path.read_text())
+        os.kill(process.pid, signal.SIGTSTP)
+        stopped_status = 0
+        deadline = time.monotonic() + 3
+        while not os.WIFSTOPPED(stopped_status):
+            waited, stopped_status = os.waitpid(
+                process.pid, os.WNOHANG | os.WUNTRACED
+            )
+            if waited == 0:
+                if time.monotonic() >= deadline:
+                    pytest.fail("local terminal relay did not suspend")
+                time.sleep(0.01)
+
+        assert os.WSTOPSIG(stopped_status) == signal.SIGTSTP
+        assert termios.tcgetattr(host_slave) == original_mode
+        assert "\nState:\tT" in Path(f"/proc/{attachment_pid}/status").read_text()
+        assert "\nState:\tT" not in Path(f"/proc/{master_pid}/status").read_text()
+
+        os.kill(process.pid, signal.SIGCONT)
+        deadline = time.monotonic() + 3
+        while "\nState:\tT" in Path(f"/proc/{attachment_pid}/status").read_text():
+            assert process.poll() is None
+            if time.monotonic() >= deadline:
+                pytest.fail("attachment client did not resume")
+            time.sleep(0.01)
+        os.kill(process.pid, signal.SIGTERM)
+        stdout, stderr = process.communicate(timeout=5)
+
+        assert process.returncode == -signal.SIGTERM
+        assert stdout == ""
+        assert stderr == ""
+        assert termios.tcgetattr(host_slave) == original_mode
+        assert _process_is_live(master_pid)
+    finally:
+        _cleanup_relay_process(
+            process,
+            attachment_pid_path,
+            master_pid_path,
+        )
+        termios.tcsetattr(host_slave, termios.TCSANOW, original_mode)
+        os.close(host_master)
+        os.close(host_slave)
+
+
+def test_relay_early_sigcont_cancels_suspend_without_lost_wakeup(tmp_path):
+    host_master, host_slave = os.openpty()
+    original_mode = termios.tcgetattr(host_slave)
+    (
+        process,
+        ready,
+        attachment_pid_path,
+        master_pid_path,
+        suspend_window,
+        suspend_release,
+        _failure_window,
+        _failure_release,
+    ) = _spawn_relay_worker(
+        tmp_path,
+        host_slave,
+        early_continue=True,
+    )
+    try:
+        _wait_for_relay_raw(process, ready, host_slave, original_mode)
+        deadline = time.monotonic() + 3
+        while not attachment_pid_path.exists() or not master_pid_path.exists():
+            assert process.poll() is None
+            if time.monotonic() >= deadline:
+                pytest.fail("relay subprocesses did not become ready")
+            time.sleep(0.01)
+        attachment_pid = int(attachment_pid_path.read_text())
+        master_pid = int(master_pid_path.read_text())
+
+        os.kill(process.pid, signal.SIGTSTP)
+        while not suspend_window.exists():
+            assert process.poll() is None
+            if time.monotonic() >= deadline:
+                pytest.fail("relay did not enter the blocked-CONT window")
+            time.sleep(0.005)
+        assert suspend_window.read_text() == "empty"
+        os.kill(process.pid, signal.SIGCONT)
+        suspend_release.write_text("continue pending")
+
+        deadline = time.monotonic() + 3
+        while (
+            termios.tcgetattr(host_slave) == original_mode
+            or "\nState:\tT"
+            in Path(f"/proc/{attachment_pid}/status").read_text()
+        ):
+            assert process.poll() is None
+            if time.monotonic() >= deadline:
+                pytest.fail("early SIGCONT did not cancel suspension")
+            time.sleep(0.01)
+        waited, _status = os.waitpid(
+            process.pid,
+            os.WNOHANG | os.WUNTRACED,
+        )
+        assert waited == 0
+        assert _process_is_live(master_pid)
+
+        os.kill(process.pid, signal.SIGTERM)
+        stdout, stderr = process.communicate(timeout=5)
+        assert process.returncode == -signal.SIGTERM
+        assert stdout == ""
+        assert stderr == ""
+        assert termios.tcgetattr(host_slave) == original_mode
+    finally:
+        _cleanup_relay_process(
+            process,
+            attachment_pid_path,
+            master_pid_path,
+        )
+        termios.tcsetattr(host_slave, termios.TCSANOW, original_mode)
+        os.close(host_master)
+        os.close(host_slave)
+
+
+def test_relay_fixture_reaps_separate_helpers_after_worker_crash(tmp_path):
+    host_master, host_slave = os.openpty()
+    original_mode = termios.tcgetattr(host_slave)
+    (
+        process,
+        ready,
+        attachment_pid_path,
+        master_pid_path,
+        _suspend_window,
+        _suspend_release,
+        _failure_window,
+        _failure_release,
+    ) = _spawn_relay_worker(tmp_path, host_slave)
+    try:
+        _wait_for_relay_raw(process, ready, host_slave, original_mode)
+        attachment_pid = int(attachment_pid_path.read_text())
+        master_pid = int(master_pid_path.read_text())
+        process.kill()
+        process.wait()
+        assert _process_is_live(master_pid)
+
+        _cleanup_relay_process(
+            process,
+            attachment_pid_path,
+            master_pid_path,
+        )
+
+        assert not _process_is_live(attachment_pid)
+        assert not _process_is_live(master_pid)
+    finally:
+        _cleanup_relay_process(
+            process,
+            attachment_pid_path,
+            master_pid_path,
+        )
+        termios.tcsetattr(host_slave, termios.TCSANOW, original_mode)
+        os.close(host_master)
+        os.close(host_slave)
+
+
+def _read_pty_line(endpoint: RawPtyProcess, timeout: float = 3.0) -> bytes:
+    deadline = time.monotonic() + timeout
+    captured = bytearray()
+    while time.monotonic() < deadline:
+        chunk = endpoint.read(4096)
+        captured.extend(chunk)
+        if b"\n" in captured:
+            return bytes(captured)
+    pytest.fail("PTY child did not produce a complete line")
+
+
+def test_raw_pty_preserves_ctrl_c_as_data_and_forwards_resize_sigwinch():
+    child = (
+        "import json, os, signal, tty; "
+        "tty.setraw(0); "
+        "\ndef size():\n"
+        " value=os.get_terminal_size(0); return [value.lines, value.columns]\n"
+        "print(json.dumps(['ready', *size()]), flush=True); "
+        "\ndef resized(*_):\n"
+        " print(json.dumps(['resized', *size()]), flush=True)\n"
+        "signal.signal(signal.SIGWINCH, resized); "
+        "data=os.read(0, 3); "
+        "print(json.dumps(['data', data.hex()]), flush=True)"
+    )
+    endpoint = RawPtyProcess.start(
+        (sys.executable, "-c", child),
+        environment=dict(os.environ),
+        terminal=TerminalSpec(20, 60, "xterm"),
+    )
+    try:
+        ready = json.loads(_read_pty_line(endpoint).decode().strip())
+        assert ready == ["ready", 20, 60]
+        endpoint.resize(TerminalSpec(42, 120, "xterm"))
+        resized = json.loads(_read_pty_line(endpoint).decode().strip())
+        assert resized == ["resized", 42, 120]
+        endpoint.write(b"\x03pq")
+        data = json.loads(_read_pty_line(endpoint).decode().strip())
+        assert data == ["data", "037071"]
+        assert endpoint.wait(timeout=3) == 0
+    finally:
+        if endpoint.poll() is None:
+            endpoint.detach()
+        else:
+            endpoint.close_after_exit()
+
+
+def test_microsandbox_transport_uses_only_fixed_exact_host_argv(monkeypatch):
+    calls = []
+
+    def run_bounded(argv, *, timeout, output_limit, environment):
+        calls.append((tuple(argv), timeout, output_limit, environment))
+        return subprocess.CompletedProcess(tuple(argv), 0, b"", b"")
+
+    transport = MicrosandboxSessionTransport(
+        "/trusted/msb",
+        {"MSB_HOME": "/trusted/state"},
+        run_bounded=run_bounded,
+    )
+    guest = ("/bin/sh", "-c", "printf '%s' \"$1\"", "fixed", "guest-value")
+
+    transport.capture(
+        "sandbox-from-host-inventory",
+        guest,
+        timeout=2,
+        output_limit=123,
+    )
+
+    assert calls == [
+        (
+            (
+                "/trusted/msb",
+                "exec",
+                "--no-tty",
+                "--quiet",
+                "--stream",
+                "sandbox-from-host-inventory",
+                "--",
+                *guest,
+            ),
+            2,
+            123,
+            {"MSB_HOME": "/trusted/state"},
+        )
+    ]
+
+    class Endpoint:
+        pass
+
+    opened = []
+
+    def start(argv, *, environment, terminal, popen):
+        opened.append((tuple(argv), environment, terminal, popen))
+        return Endpoint()
+
+    monkeypatch.setattr(RawPtyProcess, "start", staticmethod(start))
+    assert transport.open_terminal(
+        "sandbox-from-host-inventory",
+        guest,
+        TerminalSpec(30, 90, "screen-256color"),
+    ).__class__ is Endpoint
+    assert opened[0][0] == (
+        "/trusted/msb",
+        "exec",
+        "--quiet",
+        "--tty",
+        "--env",
+        "TERM=screen-256color",
+        "sandbox-from-host-inventory",
+        "--",
+        *guest,
+    )
+
+
+def test_supported_image_guidance_requires_explicit_trusted_dtach_capability():
+    readme = " ".join(
+        (Path(__file__).parents[2] / "README.md").read_text().split()
+    )
+
+    assert "require `dtach` 0.9" in readme
+    assert "selected guest image" in readme
+    assert "never installs packages into an image automatically" in readme
+    assert "trusted LibreSBX template" in readme
+    assert "omit `--detachable`" in readme
+    assert "no historical output while disconnected" in readme
+
+
+def test_bounded_transport_runner_uses_the_selected_host_environment():
+    completed = local_sessions._bounded_run(
+        (
+            sys.executable,
+            "-c",
+            "import os; print(os.environ.get('LOCAL_SESSION_MARKER', 'missing'))",
+        ),
+        timeout=2,
+        output_limit=1024,
+        environment={"LOCAL_SESSION_MARKER": "selected"},
+    )
+
+    assert completed.returncode == 0
+    assert completed.stdout == b"selected\n"
