@@ -32,7 +32,7 @@ HOOK_TIMEOUT_SECONDS = 300.0
 _PROCESS_CLEANUP_SECONDS = 10.0
 _WAIT_INTERVAL = 0.01
 _SYNC_REASONS = frozenset(
-    {"explicit", "post-run", "post-exec", "pre-stop", "pre-remove"}
+    {"sync", "post-run", "post-exec", "pre-stop", "pre-remove"}
 )
 _RESERVED_ENVIRONMENT = frozenset(
     {

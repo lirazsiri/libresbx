@@ -4336,7 +4336,7 @@ def test_explicit_sync_running_continuity_and_lock_held_order():
     assert [call[1] for call in runner.calls].count("stop") == 0
     assert events.index("lock-enter") < events.index("outbound")
     assert events.index("outbound") < events.index("inbound")
-    hook_event = ("hooks", "explicit", ())
+    hook_event = ("hooks", "sync", ())
     assert events.index("inbound") < events.index(hook_event)
     assert events.index(hook_event) < events.index("lock-exit")
     result = reported[-1][1]
@@ -4481,8 +4481,8 @@ def test_explicit_hook_failure_preserves_completed_git_facts_and_skips_success()
     assert result.lifecycle_failure is not None
     assert result.lifecycle_failure.runtime_restored is True
     assert events.index("outbound") < events.index("inbound")
-    assert events.index("inbound") < events.index(("hooks", "explicit"))
-    assert events.index(("hooks", "explicit")) < events.index("lock-exit")
+    assert events.index("inbound") < events.index(("hooks", "sync"))
+    assert events.index(("hooks", "sync")) < events.index("lock-exit")
 
 
 def test_explicit_hook_failure_restores_temporarily_started_runtime():
@@ -5238,7 +5238,7 @@ def test_successful_hook_effects_survive_failed_restoration_in_explicit_outcome(
     assert isinstance(explicit, MicrosandboxSyncOutcome)
     assert explicit.runtime is SyncRuntimeState.UNCERTAIN
     assert explicit.lifecycle_failure is not None
-    assert explicit.lifecycle_failure.reason == "explicit"
+    assert explicit.lifecycle_failure.reason == "sync"
     assert explicit.lifecycle_failure.runtime_restored is False
     assert explicit.lifecycle_failure.hook_outcome == SyncHooksOutcome(
         host_may_have_changed=True
@@ -6071,7 +6071,7 @@ def test_production_lifecycle_no_hook_fast_path_never_materializes_helper(
 
     outcome = hooks.run_sync_hooks_locked(
         isolated,
-        "explicit",
+        "sync",
         (),
     )
 

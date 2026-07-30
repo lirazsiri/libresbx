@@ -1312,7 +1312,7 @@ from pathlib import Path
 from libresbx.sync_client import popen
 
 if len(sys.argv) != 2 or sys.argv[1] not in {
-    "explicit", "post-run", "post-exec", "pre-stop", "pre-remove"
+    "sync", "post-run", "post-exec", "pre-stop", "pre-remove"
 }:
     raise SystemExit(64)
 target = popen(
@@ -1622,11 +1622,11 @@ finally:
         assert expected_failure.encode() in cancelled.stderr
         shell_dialogue = (
             "guest-three:host-three:guest-two:host-two:"
-            "guest-one:host-one:shell:explicit\n"
+            "guest-one:host-one:shell:sync\n"
         )
         assert (project / ".libresbx-shell-sync").read_text() == shell_dialogue
         assert (project / ".libresbx-python-sync").read_text() == (
-            "python:explicit\n"
+            "python:sync\n"
         )
         assert not (project / ".libresbx-later-hook").exists()
 
@@ -1706,7 +1706,7 @@ finally:
         assert not (second_private_directory / "guest-exec").exists()
         assert (project / ".libresbx-shell-sync").read_text() == shell_dialogue
         assert (project / ".libresbx-python-sync").read_text() == (
-            "python:explicit\n"
+            "python:sync\n"
         )
         assert not (project / ".libresbx-later-hook").exists()
         record_property(

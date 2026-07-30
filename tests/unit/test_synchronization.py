@@ -60,7 +60,7 @@ def test_no_hook_fast_path_creates_no_temp_or_wrapper_or_process(tmp_path):
 
     outcome = run_sync_hooks(
         (),
-        reason="explicit",
+        reason="sync",
         host_project=str(tmp_path),
         guest_root="/workspace",
         host_environment={},
@@ -89,7 +89,7 @@ def test_no_hook_validates_suppression_source_without_starting_work(tmp_path):
 
     outcome = run_sync_hooks(
         (),
-        reason="explicit",
+        reason="sync",
         host_project=str(tmp_path),
         guest_root="/workspace",
         host_environment={},
@@ -118,7 +118,7 @@ def test_unproven_hard_kill_driver_is_rejected_before_hook_start(tmp_path):
 
     outcome = run_sync_hooks(
         (hook,),
-        reason="explicit",
+        reason="sync",
         host_project=str(tmp_path),
         guest_root="/workspace",
         host_environment={},
@@ -270,7 +270,7 @@ def test_pre_start_failure_reports_host_unchanged(tmp_path):
 
     outcome = run_sync_hooks(
         (hook,),
-        reason="explicit",
+        reason="sync",
         host_project=str(tmp_path),
         guest_root="/workspace",
         host_environment={},
@@ -290,7 +290,7 @@ def test_private_wrapper_cleanup_failure_after_hook_is_partial(tmp_path):
     hook = _hook(tmp_path, "cleanup")
     outcome = run_sync_hooks(
         (hook,),
-        reason="explicit",
+        reason="sync",
         host_project=str(tmp_path),
         guest_root="/workspace",
         host_environment={},
@@ -325,7 +325,7 @@ def test_rejects_config_hook_temp_and_wrapper_inside_writable_exposure(tmp_path)
     config_hook = _hook(exposed, "config")
     config_outcome = run_sync_hooks(
         (config_hook,),
-        reason="explicit",
+        reason="sync",
         host_project=str(tmp_path),
         guest_root="/workspace",
         host_environment={},
@@ -339,7 +339,7 @@ def test_rejects_config_hook_temp_and_wrapper_inside_writable_exposure(tmp_path)
     safe_hook = _hook(safe, "safe")
     temp_outcome = run_sync_hooks(
         (safe_hook,),
-        reason="explicit",
+        reason="sync",
         host_project=str(tmp_path),
         guest_root="/workspace",
         host_environment={},
@@ -357,7 +357,7 @@ def test_rejects_config_hook_temp_and_wrapper_inside_writable_exposure(tmp_path)
 
     wrapper_outcome = run_sync_hooks(
         (safe_hook,),
-        reason="explicit",
+        reason="sync",
         host_project=str(tmp_path),
         guest_root="/workspace",
         host_environment={},
@@ -520,7 +520,7 @@ def test_default_supervisor_kills_with_unreaped_group_leader_anchor(
 
     outcome = run_sync_hooks(
         (hook,),
-        reason="explicit",
+        reason="sync",
         host_project=str(tmp_path),
         guest_root="/workspace",
         host_environment=dict(os.environ),
@@ -567,7 +567,7 @@ def test_default_supervisor_reports_uncertain_group_cleanup(
 
     outcome = run_sync_hooks(
         (hook,),
-        reason="explicit",
+        reason="sync",
         host_project=str(tmp_path),
         guest_root="/workspace",
         host_environment=dict(os.environ),
@@ -677,7 +677,7 @@ def test_materialization_infrastructure_failure_is_pre_start_outcome(tmp_path):
 
     outcome = run_sync_hooks(
         (hook,),
-        reason="explicit",
+        reason="sync",
         host_project=str(tmp_path),
         guest_root="/workspace",
         host_environment={},

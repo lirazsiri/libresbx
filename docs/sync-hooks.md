@@ -2,12 +2,14 @@
 
 Synchronization hooks extend LibreSBX synchronization with trusted host-side
 automation. A hook can run commands in the existing guest and exchange files
-with it. This minimal hook runs the guest's test suite:
+with it. This minimal hook runs the guest's test suite only when triggered by
+an actual `sbx sync`:
 
 ```sh
 cat > /absolute/path/to/after-sync <<'EOF'
 #!/bin/sh
 set -eu
+[ "$#" -eq 1 ] && [ "$1" = sync ] || exit 0
 "$LIBRESBX_GUEST_EXEC" make test
 EOF
 chmod +x /absolute/path/to/after-sync
@@ -24,7 +26,7 @@ On a synchronization boundary, LibreSBX completes built-in Git synchronization
 and then invokes:
 
 ```text
-/absolute/path/to/after-sync explicit
+/absolute/path/to/after-sync sync
 ```
 
 ## Invocation and context
@@ -36,9 +38,9 @@ after built-in synchronization succeeds.
 
 LibreSBX runs hooks for managed, isolated Git workspaces at these boundaries:
 
-| Reason | Boundary |
+| Reason | Trigger |
 |---|---|
-| `explicit` | `sbx sync` |
+| `sync` | `sbx sync` |
 | `post-run` | After an attached `sbx run` finishes |
 | `post-exec` | After an attached `sbx exec` finishes |
 | `pre-stop` | Before `sbx stop` |

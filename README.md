@@ -398,12 +398,14 @@ boundary.
 ### Synchronization hooks
 
 Synchronization hooks extend Git synchronization with trusted host-side
-automation that can run commands in the existing guest. For example:
+automation that can run commands in the existing guest. This hook runs tests
+only for an actual `sbx sync`:
 
 ```sh
 cat > /absolute/path/to/after-sync <<'EOF'
 #!/bin/sh
 set -eu
+[ "$#" -eq 1 ] && [ "$1" = sync ] || exit 0
 "$LIBRESBX_GUEST_EXEC" make test
 EOF
 chmod +x /absolute/path/to/after-sync
@@ -417,10 +419,20 @@ sync-hook test /absolute/path/to/after-sync
 ```
 
 LibreSBX invokes it as `EXECUTABLE REASON`, from the host launch directory,
-after built-in synchronization succeeds. `REASON` identifies the boundary:
-`explicit`, `post-run`, `post-exec`, `pre-stop`, or `pre-remove`. Hooks run
-serially in configuration order. A failure stops later hooks without rolling
-back synchronization or earlier hooks, so hooks should be safe to retry.
+after built-in synchronization succeeds. `REASON` identifies what triggered
+the hook:
+
+| Reason | Trigger |
+|---|---|
+| `sync` | `sbx sync` |
+| `post-run` | After an attached `sbx run` finishes |
+| `post-exec` | After an attached `sbx exec` finishes |
+| `pre-stop` | Before `sbx stop` |
+| `pre-remove` | Before `sbx rm` |
+
+Hooks run serially in configuration order. A failure stops later hooks without
+rolling back synchronization or earlier hooks, so hooks should be safe to
+retry.
 
 `LIBRESBX_GUEST_EXEC` accepts a guest command and its arguments. Python hooks
 can use `libresbx.sync_client` for guest commands and file copies. See the

@@ -2170,7 +2170,7 @@ class MicrosandboxLifecycleSyncFailure(InfrastructureFailure):
         failure: _LifecyclePreparationFailure,
     ) -> None:
         if reason not in {
-            "explicit",
+            "sync",
             "post-run",
             "post-exec",
             "pre-stop",
@@ -2210,7 +2210,7 @@ def render_microsandbox_sync_failure(
             if hook_outcome.host_may_have_changed
             else "No synchronization hook was started."
         )
-        if failure.reason == "explicit":
+        if failure.reason == "sync":
             context.append(
                 f"Synchronization hooks failed: {hook_outcome.failure}. "
                 f"{state} Retry after repairing the hook."
@@ -4450,7 +4450,7 @@ def _execute_lifecycle_sync(
                     return (outbound_result, inbound_result)
 
                 coordinated = _coordinate_synchronization(
-                    reason="explicit",
+                    reason="sync",
                     isolated=current_isolated,
                     writable_host_exposures=(
                         inspected.writable_host_exposures
@@ -4471,7 +4471,7 @@ def _execute_lifecycle_sync(
             if coordinated is not None and coordinated.hook_outcome is not None:
                 error.hook_outcome = coordinated.hook_outcome
             lifecycle_failure = MicrosandboxLifecycleSyncFailure(
-                "explicit", error
+                "sync", error
             )
             if not error.runtime_restored:
                 runtime = SyncRuntimeState.UNCERTAIN

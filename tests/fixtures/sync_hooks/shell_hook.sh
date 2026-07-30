@@ -5,7 +5,7 @@ set -eu
 test "$#" -eq 1 || exit 64
 reason=$1
 case "$reason" in
-    explicit|post-run|post-exec|pre-stop|pre-remove) ;;
+    sync|post-run|post-exec|pre-stop|pre-remove) ;;
     *) exit 64 ;;
 esac
 host_result="$LIBRESBX_SYNC_HOST_PROJECT/.libresbx-shell-sync"

@@ -17,7 +17,7 @@ def main() -> int:
     except ValueError:
         return 64
     if reason not in {
-        "explicit",
+        "sync",
         "post-run",
         "post-exec",
         "pre-stop",

@@ -167,8 +167,10 @@ LibreSBX invokes each configured absolute executable directly, without a shell:
 /absolute/hook REASON
 ```
 
-`REASON` is exactly one of `explicit`, `post-run`, `post-exec`, `pre-stop`, or
-`pre-remove`. It is the hook's sole positional argument.
+`REASON` is the hook's sole positional argument. It identifies the trigger:
+`sync` for `sbx sync`, `post-run` after an attached `sbx run`, `post-exec`
+after an attached `sbx exec`, `pre-stop` before `sbx stop`, or `pre-remove`
+before `sbx rm`.
 
 The hook CWD is the canonical host project. It inherits the trusted host
 environment after LibreSBX removes any caller-supplied reserved
@@ -359,7 +361,7 @@ hook effects or claims cross-host/guest atomicity.
   provenance, fresh target-root loading, and active writable-exposure checks
   are deterministic and tested.
 - [ ] Characterization tests preserve the current boundary-specific Git
-  callback matrix for explicit, post-run, post-exec, pre-stop, and pre-remove
+  callback matrix for sync, post-run, post-exec, pre-stop, and pre-remove
   paths; hooks run afterward under admission/workload exclusion, target
   revalidation, and one preparation/restoration envelope without adding Git
   callback(s) to a boundary that does not have them today.

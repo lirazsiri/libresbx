@@ -628,9 +628,9 @@ def test_sync_hook_examples_are_standalone_executable_and_convergent(tmp_path):
     for example in examples:
         assert example.stat().st_mode & 0o111
         command = (
-            (str(example), "explicit")
+            (str(example), "sync")
             if example.suffix == ".sh"
-            else (sys.executable, str(example), "explicit")
+            else (sys.executable, str(example), "sync")
         )
         for _round in range(2):
             completed = subprocess.run(
@@ -651,11 +651,11 @@ def test_sync_hook_examples_are_standalone_executable_and_convergent(tmp_path):
 
     shell_dialogue = (
         "guest-three:host-three:guest-two:host-two:"
-        "guest-one:host-one:shell:explicit\n"
+        "guest-one:host-one:shell:sync\n"
     )
     assert (project / ".libresbx-shell-sync").read_text() == shell_dialogue
     assert (guest / ".libresbx-shell-sync").read_text() == shell_dialogue
-    assert (project / ".libresbx-python-sync").read_text() == "python:explicit\n"
+    assert (project / ".libresbx-python-sync").read_text() == "python:sync\n"
     assert (guest / ".genie-shaped-state").read_text() == "converged\n"
     assert (project / ".libresbx-genie-rounds").read_text().splitlines() == [
         "guest-plan-1",
@@ -682,7 +682,7 @@ def test_sync_hook_contract_is_documented_on_public_and_contributor_surfaces():
     )[0]
     reader_journey = (
         '"$LIBRESBX_GUEST_EXEC" make test',
-        "/absolute/path/to/after-sync explicit",
+        "/absolute/path/to/after-sync sync",
         "copy_from(",
         "no-sync-hook report",
         "300 seconds",
@@ -702,10 +702,21 @@ def test_sync_hook_contract_is_documented_on_public_and_contributor_surfaces():
         assert 'test "${1-}" = sync' not in surface
 
     assert "EXECUTABLE REASON" in readme_section
-    assert "/absolute/path/to/after-sync explicit" in raw_reference
+    assert "/absolute/path/to/after-sync sync" in raw_reference
     assert ".I EXECUTABLE REASON" in raw_manual
     for surface in (readme_section, raw_reference, raw_manual):
         assert "LIBRESBX_SYNC_REASON" not in surface
+        assert '[ "$#" -eq 1 ] && [ "$1" = sync ] || exit 0' in surface
+        normalized = " ".join(surface.replace("\\-", "-").split())
+        for reason, trigger in (
+            ("sync", "sbx sync"),
+            ("post-run", "sbx run"),
+            ("post-exec", "sbx exec"),
+            ("pre-stop", "sbx stop"),
+            ("pre-remove", "sbx rm"),
+        ):
+            assert reason in normalized
+            assert trigger in normalized
 
     assert readme_section.index("```sh") < readme_section.index("```text")
     assert readme_section.index("make test") < readme_section.index(
