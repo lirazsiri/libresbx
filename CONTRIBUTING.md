@@ -4,9 +4,10 @@
 
 Changes to `sbx sync` or `sync-hook` handling should keep the examples in
 `tests/fixtures/sync_hooks` executable and covered by focused tests. The shell
-and Python examples are standalone authoring references; the Genie-shaped
-fixture deliberately models generic repeated plan/merge/apply rounds without a
-LibreSBX import or integration-specific reconciliation state.
+and Python fixtures are standalone authoring references. The
+`examples/sync-hooks/genie_db_sync.py` example is the complete Genie database
+hook used in practice; keep it independent of LibreSBX imports and cover its
+reconciliation behavior with focused tests.
 
 Preserve these contracts:
 

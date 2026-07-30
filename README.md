@@ -437,7 +437,12 @@ retry.
 `LIBRESBX_GUEST_EXEC` accepts a guest command and its arguments. Python hooks
 can use `libresbx.sync_client` for guest commands and file copies. See the
 [synchronization hooks guide](docs/sync-hooks.md) for the invocation context,
-configuration composition, lifecycle boundaries, and operational limits.
+configuration composition, lifecycle boundaries, and operational limits. The
+repository also includes a complete
+[Genie database synchronization hook](examples/sync-hooks/genie_db_sync.py)
+that reconciles host and guest databases with `genie db sync` at every
+supported synchronization reason. Its database, snapshot, and reconciliation
+semantics belong to the hook, not to LibreSBX.
 
 ## Configuration
 

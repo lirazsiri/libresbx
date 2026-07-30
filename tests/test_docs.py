@@ -591,10 +591,9 @@ def test_public_docs_explain_the_isolated_git_user_contract():
         assert "sandbox identity" in document
 
 
-def test_sync_hook_examples_are_standalone_executable_and_convergent(tmp_path):
+def test_sync_hook_fixture_examples_are_executable_and_convergent(tmp_path):
     root = Path(__file__).parents[1]
     fixtures = root / "tests" / "fixtures" / "sync_hooks"
-    examples_root = root / "examples" / "sync-hooks"
     project = tmp_path / "project"
     guest = tmp_path / "guest"
     private = tmp_path / "private"
@@ -623,7 +622,6 @@ def test_sync_hook_examples_are_standalone_executable_and_convergent(tmp_path):
     examples = (
         fixtures / "shell_hook.sh",
         fixtures / "python_hook.py",
-        examples_root / "genie_rounds.py",
     )
     for example in examples:
         assert example.stat().st_mode & 0o111
@@ -656,18 +654,101 @@ def test_sync_hook_examples_are_standalone_executable_and_convergent(tmp_path):
     assert (project / ".libresbx-shell-sync").read_text() == shell_dialogue
     assert (guest / ".libresbx-shell-sync").read_text() == shell_dialogue
     assert (project / ".libresbx-python-sync").read_text() == "python:sync\n"
-    assert (guest / ".genie-shaped-state").read_text() == "converged\n"
-    assert (project / ".libresbx-genie-rounds").read_text().splitlines() == [
-        "guest-plan-1",
-        "host-merge-1",
-        "guest-apply-1",
-        "host-verify-1",
-        "guest-plan-2",
-        "host-merge-2",
-        "guest-apply-2",
-        "host-verify-2",
-    ]
-    genie_source = (examples_root / "genie_rounds.py").read_text().casefold()
+
+
+def test_genie_database_sync_example_is_executable_and_convergent(tmp_path):
+    root = Path(__file__).parents[1]
+    example = root / "examples" / "sync-hooks" / "genie_db_sync.py"
+    project = tmp_path / "project"
+    guest = tmp_path / "guest"
+    private = tmp_path / "private"
+    binaries = private / "bin"
+    state = private / "state"
+    for directory in (
+        project / ".genie",
+        guest,
+        binaries,
+        state,
+    ):
+        directory.mkdir(parents=True)
+
+    guest_execute = private / "guest-exec"
+    guest_execute.write_text("#!/bin/sh\nexec \"$@\"\n")
+    guest_execute.chmod(0o700)
+
+    fake_genie = binaries / "genie"
+    fake_genie.write_text(
+        "#!/usr/bin/env python3\n"
+        "import shutil\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        "\n"
+        "arguments = sys.argv[4:]\n"
+        "if '--source' in arguments:\n"
+        "    source = Path(arguments[arguments.index('--source') + 1])\n"
+        "    destination = Path(\n"
+        "        arguments[arguments.index('--destination') + 1]\n"
+        "    )\n"
+        "else:\n"
+        "    source, destination = map(Path, arguments[:2])\n"
+        "destination.parent.mkdir(parents=True, exist_ok=True)\n"
+        "shutil.copyfile(source, destination)\n"
+    )
+    fake_genie.chmod(0o700)
+
+    host_database = project / ".genie" / "genie.db"
+    guest_database = guest / ".genie" / "genie.db"
+    host_database.write_bytes(b"host database")
+    environment = os.environ.copy()
+    environment.update(
+        {
+            "PATH": f"{binaries}{os.pathsep}{environment['PATH']}",
+            "LIBRESBX_SYNC_HOST_PROJECT": str(project),
+            "LIBRESBX_SYNC_GUEST_ROOT": str(guest),
+            "LIBRESBX_SYNC_TMPDIR": str(private),
+            "LIBRESBX_GUEST_EXEC": str(guest_execute),
+            "XDG_STATE_HOME": str(state),
+        }
+    )
+
+    assert example.stat().st_mode & 0o111
+    for reason in (
+        "sync",
+        "post-run",
+        "post-exec",
+        "pre-stop",
+        "pre-remove",
+    ):
+        if guest_database.exists():
+            guest_database.write_bytes(f"guest change before {reason}".encode())
+        completed = subprocess.run(
+            (sys.executable, str(example), reason),
+            cwd=project,
+            env=environment,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        assert completed.returncode == 0, (
+            reason,
+            completed.stdout,
+            completed.stderr,
+        )
+        assert guest_database.read_bytes() == host_database.read_bytes()
+
+    invalid = subprocess.run(
+        (sys.executable, str(example), "unknown"),
+        cwd=project,
+        env=environment,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert invalid.returncode == 64
+    assert invalid.stdout == ""
+    assert invalid.stderr == "usage: genie_db_sync.py REASON\n"
+
+    genie_source = example.read_text().casefold()
     assert "from libresbx" not in genie_source
     assert "import libresbx" not in genie_source
 

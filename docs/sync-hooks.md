@@ -89,10 +89,24 @@ nonzero status. `popen()` exposes a `subprocess.Popen` interface for streaming
 or full-duplex protocols. `copy_from()` and `copy_to()` each transfer one file.
 
 The executable
-[iterative plan/merge/apply example](../examples/sync-hooks/genie_rounds.py)
-shows a multi-round workflow with its guest-only operations encapsulated in a
-local class. Use these interfaces rather than calling the sandbox provider
-directly.
+[Genie database synchronization example](../examples/sync-hooks/genie_db_sync.py)
+is a complete hook for reconciling a project's host and guest Genie databases
+with `genie db sync`. It handles a missing database on either side, uses
+Genie's export mode for WAL-safe copies, and reapplies the reconciled database
+to the guest. Unlike the test hook above, it reconciles at every supported
+reason: `sync`, `post-run`, `post-exec`, `pre-stop`, and `pre-remove`. The
+example owns those database, staging, snapshot, and reconciliation decisions;
+LibreSBX only supplies the synchronization boundary and guest-command
+interface.
+
+It requires the `genie` executable on both host and guest. Install the example
+at a stable trusted path, make it executable, and configure it as:
+
+```text
+sync-hook genie-db /absolute/path/to/genie_db_sync.py
+```
+
+Use these interfaces rather than calling the sandbox provider directly.
 
 ## Configuration and ordering
 

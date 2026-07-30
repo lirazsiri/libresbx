@@ -49,8 +49,9 @@ Trusted host tools cannot perform repeated full-duplex guest operations without 
 - Export the hook reason, name, canonical host project, guest root, private
   temporary directory, and wrapper path while inheriting trusted host state
   and overwriting reserved variables.
-- Ship a small Python client over the same wrapper plus shell, Python,
-  full-duplex, multi-round, and Genie-shaped fixtures.
+- Ship a small Python client over the same wrapper plus shell and full-duplex
+  fixtures and a complete Genie database reconciliation example using
+  `genie db sync`.
 - Prove real Microsandbox full-duplex, exit-status, and cancellation semantics
   before treating that driver as hook-capable.
 
@@ -132,8 +133,10 @@ Trusted host tools cannot perform repeated full-duplex guest operations without 
   status, cancellation, and diagnostic contract.
 - [ ] A shell fixture proves interactive full duplex and at least three
   alternating host/guest stages.
-- [ ] A Genie-shaped fixture performs repeated plan/merge/apply helper rounds
-  and converges idempotently without LibreSBX database semantics.
+- [ ] A complete Genie database synchronization example performs host/guest
+  export, transfer, reconciliation with `genie db sync`, and guest apply
+  through repeated helper invocations while keeping database validation,
+  staging, snapshots, and reconciliation hook-owned.
 - [ ] Explicit, post-run/post-exec, pre-stop, and pre-remove paths preserve
   their current Git callbacks, then run hooks under one existing lifecycle
   envelope and admission/workload exclusion.
@@ -321,8 +324,9 @@ surface without expanding the protocol.
 
 **Deliverables:**
 1. Add standalone shell and Python examples over `LIBRESBX_GUEST_EXEC`.
-2. Add a multi-round, idempotent Genie-shaped fixture with no LibreSBX import
-   or database-specific library behavior.
+2. Add a complete Genie database synchronization example that uses repeated
+   guest-helper invocations and `genie db sync` for host/guest export,
+   reconciliation, and apply without adding database semantics to LibreSBX.
 3. Update README, man page, CLI help, packaging smoke tests, and contributor
    guidance for configuration, environment, lifecycle, copying conventions,
    failure semantics, and v1 eligibility.
@@ -334,8 +338,8 @@ surface without expanding the protocol.
 **Acceptance Criteria:**
 
 - [ ] Fixtures demonstrate interactive full duplex, three alternating stages,
-  repeated helper invocation, Python copy conveniences, and idempotent
-  Genie-shaped convergence.
+  repeated helper invocation, Python copy conveniences, and complete
+  hook-owned Genie database reconciliation.
 - [ ] Docs explain that the hook and wrapper are trusted, guest data is
   untrusted, copy/atomicity/retries are hook-owned, and background work is
   unsupported.
@@ -375,8 +379,9 @@ PYTHONPATH="$PWD/src" \
 
 _What must be verified on dev after merge. The QA agent tests each criterion._
 
-- [ ] A configured shell hook performs a multi-round guest/host protocol
-  through the generated wrapper on a real managed isolated sandbox.
+- [ ] The Genie database synchronization example performs repeated guest/host
+  export, transfer, reconciliation, and apply operations through the generated
+  wrapper on a real managed isolated sandbox.
 - [ ] A configured Python hook performs equivalent checked execution and copy
   operations through the same wrapper.
 - [ ] Existing isolated Git explicit and automatic synchronization outcomes

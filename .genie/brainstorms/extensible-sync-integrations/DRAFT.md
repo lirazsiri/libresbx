@@ -112,8 +112,10 @@ intersection with an active guest-writable host exposure.
   truly interactive full-duplex exchange through ordinary helper stdio.
 - A Git-style host hook can theoretically use the wrapper as the command that
   reaches guest `git-upload-pack`, without making Git an external v1 plugin.
-- A Genie-shaped hook performs multiple plan/merge/apply rounds without
-  LibreSBX-owned database semantics.
+- A complete Genie database synchronization example performs host/guest
+  export, transfer, reconciliation with `genie db sync`, and guest apply.
+  Database validation, staging, snapshots, and reconciliation remain
+  hook-owned rather than LibreSBX semantics.
 - Each hook receives exactly one positional reason argument: `sync` for
   `sbx sync`, `post-run` after an attached `sbx run`, `post-exec` after an
   attached `sbx exec`, `pre-stop` before `sbx stop`, or `pre-remove` before

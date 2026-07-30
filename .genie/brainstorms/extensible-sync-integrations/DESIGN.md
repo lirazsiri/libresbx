@@ -54,8 +54,9 @@ tool-specific merge logic or exposes Microsandbox commands.
   pre-stop/pre-remove durability boundaries under existing
   admission/workload exclusion and one runtime preparation/restoration
   envelope.
-- Publish shell and Python fixtures, including a multi-round Genie-shaped flow
-  and an interactive full-duplex proof.
+- Publish shell and Python fixtures, including a complete Genie database
+  reconciliation hook using `genie db sync` and an interactive full-duplex
+  proof.
 
 ### OUT
 
@@ -261,8 +262,9 @@ hook effects or claims cross-host/guest atomicity.
 
 ### Alternatives rejected
 
-- **One predeclared staged file:** simple for Genie but prevents multi-round and
-  interactive protocols and leaves the hook unable to access the live guest.
+- **One predeclared staged file:** simple for Genie but prevents repeated
+  export/reconciliation/apply operations and interactive protocols, and leaves
+  the hook unable to access the live guest.
 - **Generic `PreparedSyncSession` exposed to all synchronizers:** keeps drivers
   hidden but needlessly rewrites working Git transport and exports lifecycle,
   execution, and file operations as a broad in-process interface.
@@ -351,9 +353,11 @@ hook effects or claims cross-host/guest atomicity.
   an exposed parent, and a symlink resolving into an exposure.
 - [ ] A shell fixture proves simultaneous stdin/stdout full duplex through the
   wrapper and at least three alternating guest/host pipeline stages.
-- [ ] A Genie-shaped shell fixture performs multiple plan/merge/apply rounds
-  through repeated helper invocations and converges idempotently without
-  LibreSBX imports or database semantics.
+- [ ] A complete Genie database synchronization example performs host/guest
+  export, transfer, reconciliation with `genie db sync`, and guest apply
+  through repeated helper invocations. Database validation, staging,
+  snapshots, and reconciliation remain hook-owned rather than LibreSBX
+  semantics.
 - [ ] A Python fixture uses the shipped client over the same helper for checked
   execution and copy conveniences; shell and Python observe the same proven
   exit, cancellation, and diagnostic behavior.
