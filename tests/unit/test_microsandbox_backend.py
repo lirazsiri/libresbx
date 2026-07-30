@@ -1685,6 +1685,25 @@ def test_inventory_table_tty_style_snapshot_is_applied_after_layout(
     )
 
 
+def test_inventory_table_renders_single_record():
+    record = _InventoryRecord(
+        provider={},
+        name="box",
+        status="Running",
+        image="ubuntu",
+        created="2026-07-30 12:00:00",
+        sessions=0,
+        dirty=DirtyState.NOT_APPLICABLE,
+    )
+
+    assert microsandbox_backend._render_inventory_table(
+        [record], color=False
+    ) == (
+        "NAME  IMAGE   STATUS   CREATED\n"
+        "box   ubuntu  Running  2026-07-30 12:00:00\n"
+    )
+
+
 @pytest.mark.parametrize(
     ("status", "sessions", "expected"),
     (

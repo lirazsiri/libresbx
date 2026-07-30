@@ -3250,7 +3250,7 @@ def _render_inventory_table(
         for record in records
     ]
     widths = [
-        max(len(header), *(len(row[index]) for row in values))
+        max([len(header), *(len(row[index]) for row in values)])
         for index, header in enumerate(headers)
     ]
 
