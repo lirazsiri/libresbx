@@ -678,10 +678,9 @@ def test_sync_hook_contract_is_documented_on_public_and_contributor_surfaces():
     )[0]
     reader_journey = (
         '"$LIBRESBX_GUEST_EXEC" make test',
+        "/absolute/path/to/after-sync sync",
         "copy_from(",
-        "| `LIBRESBX_SYNC_REASON` |",
         "no-sync-hook report",
-        "--disable-git-isolation",
         "300 seconds",
         "guest-derived data",
     )
@@ -693,10 +692,14 @@ def test_sync_hook_contract_is_documented_on_public_and_contributor_surfaces():
             "sync-hook test /absolute/path/to/after-sync",
             "libresbx_guest_exec",
             "make test",
-            "sbx sync",
         ):
             assert phrase in prose, phrase
         assert "git-sync" not in surface
+        assert 'test "${1-}" = sync' not in surface
+
+    assert "EXECUTABLE sync" in readme_section
+    assert "/absolute/path/to/after-sync sync" in raw_reference
+    assert ".I EXECUTABLE sync" in raw_manual
 
     assert readme_section.index("```sh") < readme_section.index("```text")
     assert readme_section.index("make test") < readme_section.index(
@@ -723,6 +726,14 @@ def test_sync_hook_contract_is_documented_on_public_and_contributor_surfaces():
         ):
             assert implementation_detail not in surface.casefold()
 
+    for hand_holding in (
+        "make the script executable",
+        "chmod +x",
+        "$editor",
+    ):
+        assert hand_holding not in raw_readme.casefold()
+        assert hand_holding not in raw_reference.casefold()
+
 
 def test_sync_hook_operational_limits_and_project_workflow_are_documented():
     root = Path(__file__).parents[1]
@@ -746,7 +757,6 @@ def test_sync_hook_operational_limits_and_project_workflow_are_documented():
 
     for surface in (reference, manual):
         for word in (
-            "launched",
             "sbx --save",
             "stdout",
             "stderr",

@@ -539,7 +539,7 @@ def test_explicit_sync_help_routes_through_real_main(capsys, argv):
         "LIBRESBX_GUEST_EXEC",
         "configuration order",
         "later hooks do not run",
-        "retrying may repeat earlier work",
+        "completed work is not rolled back",
         "run `sbx ls /`, then retry with an exact name",
     ):
         assert fact in normalized

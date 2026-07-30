@@ -1129,11 +1129,10 @@ guest's test suite:
 .nf
 #!/bin/sh
 set -eu
-test "${1-}" = sync
 "$LIBRESBX_GUEST_EXEC" make test
 .fi
 .PP
-Make the script executable and add its absolute host path to the project
+Register its absolute host path in the global configuration or the project
 configuration printed by
 .BR sbx \-\-save :
 .PP
@@ -1148,7 +1147,7 @@ configuration order.
 .PP
 LibreSBX invokes each hook as
 .I EXECUTABLE sync
-from the host directory where the sandbox was launched. Use
+from the host launch directory. Use
 .B LIBRESBX_GUEST_EXEC
 followed by the exact guest command and arguments to run a command in the
 existing sandbox. Python hooks may instead use

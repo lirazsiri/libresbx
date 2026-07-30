@@ -397,36 +397,30 @@ boundary.
 
 ### Synchronization hooks
 
-Synchronization hooks let you run a host-side script after LibreSBX
-synchronizes an isolated Git workspace. The script can use the existing
-sandbox, so a minimal hook that runs the guest's test suite looks like this:
+Synchronization hooks extend Git synchronization with trusted host-side
+automation that can run commands in the existing guest. For example:
 
 ```sh
 #!/bin/sh
 set -eu
-test "${1-}" = sync
 "$LIBRESBX_GUEST_EXEC" make test
 ```
 
-Make the script executable, then add it to the current project's configuration:
+Register the executable by absolute path:
 
 ```text
 sync-hook test /absolute/path/to/after-sync
 ```
 
-Run `sbx --save` from the project's launch directory to print and create that
-configuration file. The hook will run on the next `sbx sync`:
+LibreSBX invokes it as `EXECUTABLE sync`, from the host launch directory, after
+built-in synchronization succeeds. Hooks run serially in configuration order.
+A failure stops later hooks without rolling back synchronization or earlier
+hooks, so hooks should be safe to retry.
 
-```bash
-sbx --save
-$EDITOR /the/path/printed/by/sbx
-sbx sync
-```
-
-Hooks run in configuration order after built-in Git synchronization. Write
-them so that retrying is safe. The [synchronization hooks guide](docs/sync-hooks.md)
-builds from this example to copying files, using Python, sharing hooks across
-projects, and handling failures.
+`LIBRESBX_GUEST_EXEC` accepts a guest command and its arguments. Python hooks
+can use `libresbx.sync_client` for guest commands and file copies. See the
+[synchronization hooks guide](docs/sync-hooks.md) for the invocation context,
+configuration composition, lifecycle boundaries, and operational limits.
 
 ## Configuration
 
