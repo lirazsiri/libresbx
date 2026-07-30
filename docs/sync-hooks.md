@@ -84,9 +84,10 @@ nonzero status. `popen()` exposes a `subprocess.Popen` interface for streaming
 or full-duplex protocols. `copy_from()` and `copy_to()` each transfer one file.
 
 The executable
-[shell, Python, and multi-round examples](../tests/fixtures/sync_hooks) show
-multi-step protocols. Use these interfaces rather than calling the sandbox
-provider directly.
+[iterative plan/merge/apply example](../examples/sync-hooks/genie_rounds.py)
+shows a multi-round workflow with its guest-only operations encapsulated in a
+local class. Use these interfaces rather than calling the sandbox provider
+directly.
 
 ## Configuration and ordering
 

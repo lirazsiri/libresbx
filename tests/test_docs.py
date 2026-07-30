@@ -590,6 +590,7 @@ def test_public_docs_explain_the_isolated_git_user_contract():
 def test_sync_hook_examples_are_standalone_executable_and_convergent(tmp_path):
     root = Path(__file__).parents[1]
     fixtures = root / "tests" / "fixtures" / "sync_hooks"
+    examples_root = root / "examples" / "sync-hooks"
     project = tmp_path / "project"
     guest = tmp_path / "guest"
     private = tmp_path / "private"
@@ -619,7 +620,7 @@ def test_sync_hook_examples_are_standalone_executable_and_convergent(tmp_path):
     examples = (
         fixtures / "shell_hook.sh",
         fixtures / "python_hook.py",
-        fixtures / "genie_rounds.py",
+        examples_root / "genie_rounds.py",
     )
     for example in examples:
         assert example.stat().st_mode & 0o111
@@ -663,7 +664,7 @@ def test_sync_hook_examples_are_standalone_executable_and_convergent(tmp_path):
         "guest-apply-2",
         "host-verify-2",
     ]
-    genie_source = (fixtures / "genie_rounds.py").read_text().casefold()
+    genie_source = (examples_root / "genie_rounds.py").read_text().casefold()
     assert "from libresbx" not in genie_source
     assert "import libresbx" not in genie_source
 
