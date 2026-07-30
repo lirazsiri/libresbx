@@ -362,10 +362,11 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   complete and reviewed, but this host has no `msb` or `tmux`; no isolated
   Microsandbox home or dtach-capable image was supplied. The declared real E2E
   command therefore cannot run.
-- **Selected route:** Leave task `t_ms5j67p3d4f35956` and the wish
-  `in_progress`, preserve the clean Group 4 lane/commit, and resume real
-  validation when those four prerequisites are available. Do not integrate or
-  claim runtime success meanwhile.
+- **Selected route:** The user subsequently directed integration to `main` on
+  2026-07-30. The reviewed code/docs were merged and their topic refs archived;
+  task `t_ms5j67p3d4f35956` and the wish remain `in_progress` solely for the
+  deferred real-runtime proof. Do not claim runtime success until those four
+  prerequisites are available and the declared E2E command passes.
 
 ### Group 4 quality re-review — fix loop 2
 
