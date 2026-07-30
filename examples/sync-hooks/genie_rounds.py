@@ -10,7 +10,17 @@ from pathlib import Path
 
 
 def main() -> int:
-    if sys.argv[1:] != ["sync"]:
+    try:
+        (reason,) = sys.argv[1:]
+    except ValueError:
+        return 64
+    if reason not in {
+        "explicit",
+        "post-run",
+        "post-exec",
+        "pre-stop",
+        "pre-remove",
+    }:
         return 64
 
     host_project = Path(os.environ["LIBRESBX_SYNC_HOST_PROJECT"])

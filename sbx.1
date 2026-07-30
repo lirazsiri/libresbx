@@ -1151,7 +1151,7 @@ Built-in Git synchronization runs first, followed by hooks one at a time in
 configuration order.
 .PP
 LibreSBX invokes each hook as
-.I EXECUTABLE sync
+.I EXECUTABLE REASON
 from the host launch directory. Use
 .B LIBRESBX_GUEST_EXEC
 followed by the exact guest command and arguments to run a command in the
@@ -1166,7 +1166,6 @@ and
 LibreSBX supplies these synchronization context variables:
 .PP
 .nf
-LIBRESBX_SYNC_REASON
 LIBRESBX_SYNC_HOOK
 LIBRESBX_SYNC_HOST_PROJECT
 LIBRESBX_SYNC_GUEST_ROOT
@@ -1174,7 +1173,9 @@ LIBRESBX_SYNC_TMPDIR
 LIBRESBX_GUEST_EXEC
 .fi
 .PP
-The reason is
+The
+.I REASON
+argument is
 .BR explicit ,
 .BR post-run ,
 .BR post-exec ,

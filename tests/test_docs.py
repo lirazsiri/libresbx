@@ -612,7 +612,6 @@ def test_sync_hook_examples_are_standalone_executable_and_convergent(tmp_path):
     environment.update(
         {
             "PYTHONPATH": str(root / "src"),
-            "LIBRESBX_SYNC_REASON": "explicit",
             "LIBRESBX_SYNC_HOOK": "fixture",
             "LIBRESBX_SYNC_HOST_PROJECT": str(project),
             "LIBRESBX_SYNC_GUEST_ROOT": str(guest),
@@ -629,9 +628,9 @@ def test_sync_hook_examples_are_standalone_executable_and_convergent(tmp_path):
     for example in examples:
         assert example.stat().st_mode & 0o111
         command = (
-            (str(example), "sync")
+            (str(example), "explicit")
             if example.suffix == ".sh"
-            else (sys.executable, str(example), "sync")
+            else (sys.executable, str(example), "explicit")
         )
         for _round in range(2):
             completed = subprocess.run(
@@ -683,7 +682,7 @@ def test_sync_hook_contract_is_documented_on_public_and_contributor_surfaces():
     )[0]
     reader_journey = (
         '"$LIBRESBX_GUEST_EXEC" make test',
-        "/absolute/path/to/after-sync sync",
+        "/absolute/path/to/after-sync explicit",
         "copy_from(",
         "no-sync-hook report",
         "300 seconds",
@@ -702,9 +701,11 @@ def test_sync_hook_contract_is_documented_on_public_and_contributor_surfaces():
         assert "git-sync" not in surface
         assert 'test "${1-}" = sync' not in surface
 
-    assert "EXECUTABLE sync" in readme_section
-    assert "/absolute/path/to/after-sync sync" in raw_reference
-    assert ".I EXECUTABLE sync" in raw_manual
+    assert "EXECUTABLE REASON" in readme_section
+    assert "/absolute/path/to/after-sync explicit" in raw_reference
+    assert ".I EXECUTABLE REASON" in raw_manual
+    for surface in (readme_section, raw_reference, raw_manual):
+        assert "LIBRESBX_SYNC_REASON" not in surface
 
     assert readme_section.index("```sh") < readme_section.index("```text")
     assert readme_section.index("make test") < readme_section.index(

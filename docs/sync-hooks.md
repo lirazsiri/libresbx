@@ -24,15 +24,15 @@ On a synchronization boundary, LibreSBX completes built-in Git synchronization
 and then invokes:
 
 ```text
-/absolute/path/to/after-sync sync
+/absolute/path/to/after-sync explicit
 ```
 
 ## Invocation and context
 
-Hooks are host executables. Each receives the single argument `sync` and runs
-with the host launch directory as its working directory. Hooks run one at a
-time in effective configuration order, and only after built-in synchronization
-succeeds.
+Hooks are host executables. Each receives the synchronization reason as its
+single argument and runs with the host launch directory as its working
+directory. Hooks run one at a time in effective configuration order, and only
+after built-in synchronization succeeds.
 
 LibreSBX runs hooks for managed, isolated Git workspaces at these boundaries:
 
@@ -53,7 +53,6 @@ LibreSBX:
 | Variable | Value |
 |---|---|
 | `LIBRESBX_GUEST_EXEC` | Executable for running a command in the existing guest |
-| `LIBRESBX_SYNC_REASON` | One of the boundary reasons above |
 | `LIBRESBX_SYNC_HOOK` | Configured name of the current hook |
 | `LIBRESBX_SYNC_HOST_PROJECT` | Absolute host launch directory |
 | `LIBRESBX_SYNC_GUEST_ROOT` | Absolute path of the corresponding guest workspace |

@@ -284,10 +284,11 @@ and converges both owned namespaces. A stopped sandbox is temporarily started;
 if restoration cannot be confirmed, it may remain running.
 
 Synchronization hooks are host-side scripts that run after built-in Git
-synchronization. Each is invoked as EXECUTABLE sync from the host launch
+synchronization. Each is invoked as EXECUTABLE REASON from the host launch
 directory and can use LIBRESBX_GUEST_EXEC to run commands in the existing
-guest. Hooks run in configuration order; if one fails, later hooks do not run
-and completed work is not rolled back.
+guest. REASON identifies the synchronization boundary. Hooks run in
+configuration order; if one fails, later hooks do not run and completed work
+is not rolled back.
 
 If sandbox discovery fails, run `sbx ls /`, then retry with an exact name.
 """,

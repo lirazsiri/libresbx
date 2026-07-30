@@ -416,10 +416,11 @@ printed by `sbx --save`:
 sync-hook test /absolute/path/to/after-sync
 ```
 
-LibreSBX invokes it as `EXECUTABLE sync`, from the host launch directory, after
-built-in synchronization succeeds. Hooks run serially in configuration order.
-A failure stops later hooks without rolling back synchronization or earlier
-hooks, so hooks should be safe to retry.
+LibreSBX invokes it as `EXECUTABLE REASON`, from the host launch directory,
+after built-in synchronization succeeds. `REASON` identifies the boundary:
+`explicit`, `post-run`, `post-exec`, `pre-stop`, or `pre-remove`. Hooks run
+serially in configuration order. A failure stops later hooks without rolling
+back synchronization or earlier hooks, so hooks should be safe to retry.
 
 `LIBRESBX_GUEST_EXEC` accepts a guest command and its arguments. Python hooks
 can use `libresbx.sync_client` for guest commands and file copies. See the

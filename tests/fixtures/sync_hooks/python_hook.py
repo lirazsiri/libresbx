@@ -12,14 +12,24 @@ from libresbx.sync_client import copy_from, copy_to, popen, run
 
 
 def main() -> int:
-    if sys.argv[1:] != ["sync"]:
+    try:
+        (reason,) = sys.argv[1:]
+    except ValueError:
+        return 64
+    if reason not in {
+        "explicit",
+        "post-run",
+        "post-exec",
+        "pre-stop",
+        "pre-remove",
+    }:
         return 64
 
     host_project = Path(os.environ["LIBRESBX_SYNC_HOST_PROJECT"])
     guest_root = Path(os.environ["LIBRESBX_SYNC_GUEST_ROOT"])
     temporary = Path(os.environ["LIBRESBX_SYNC_TMPDIR"])
     host_source = temporary / "python-source"
-    host_source.write_text(f"python:{os.environ['LIBRESBX_SYNC_REASON']}\n")
+    host_source.write_text(f"python:{reason}\n")
     guest_temporary = guest_root / ".libresbx-python-sync.tmp"
     guest_result = guest_root / ".libresbx-python-sync"
 

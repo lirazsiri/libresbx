@@ -1311,7 +1311,9 @@ import time
 from pathlib import Path
 from libresbx.sync_client import popen
 
-if sys.argv[1:] != ["sync"]:
+if len(sys.argv) != 2 or sys.argv[1] not in {
+    "explicit", "post-run", "post-exec", "pre-stop", "pre-remove"
+}:
     raise SystemExit(64)
 target = popen(
     (

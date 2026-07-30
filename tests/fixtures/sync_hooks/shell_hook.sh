@@ -2,7 +2,12 @@
 # Standalone host hook: the generated wrapper is the only guest interface.
 set -eu
 
-test "${1-}" = sync
+test "$#" -eq 1 || exit 64
+reason=$1
+case "$reason" in
+    explicit|post-run|post-exec|pre-stop|pre-remove) ;;
+    *) exit 64 ;;
+esac
 host_result="$LIBRESBX_SYNC_HOST_PROJECT/.libresbx-shell-sync"
 guest_result="$LIBRESBX_SYNC_GUEST_ROOT/.libresbx-shell-sync"
 host_to_guest="$LIBRESBX_SYNC_TMPDIR/shell-host-to-guest"
@@ -28,7 +33,7 @@ trap 'kill "$helper_pid" 2>/dev/null || :; rm -f "$host_to_guest" "$guest_to_hos
 
 exec 3>"$host_to_guest"
 exec 4<"$guest_to_host"
-printf 'host-one:shell:%s\n' "$LIBRESBX_SYNC_REASON" >&3
+printf 'host-one:shell:%s\n' "$reason" >&3
 IFS= read -r first_reply <&4
 printf 'host-two:%s\n' "$first_reply" >&3
 IFS= read -r second_reply <&4

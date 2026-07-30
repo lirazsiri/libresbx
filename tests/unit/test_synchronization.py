@@ -181,14 +181,14 @@ def test_hooks_run_in_order_with_exact_argv_cwd_and_reserved_environment(tmp_pat
     assert [item.stdout for item in outcome.hooks] == [b"first-out", b"second-out"]
     assert outcome.host_may_have_changed
     assert [call[0] for call in calls] == [
-        (hooks[0].executable, "sync"),
-        (hooks[1].executable, "sync"),
+        (hooks[0].executable, "post-exec"),
+        (hooks[1].executable, "post-exec"),
     ]
     for index, (_argv, options) in enumerate(calls):
         environment = options["env"]
         assert options["cwd"] == str(tmp_path.resolve())
         assert environment["CUSTOM"] == "kept"
-        assert environment["LIBRESBX_SYNC_REASON"] == "post-exec"
+        assert "LIBRESBX_SYNC_REASON" not in environment
         assert environment["LIBRESBX_SYNC_HOOK"] == hooks[index].name
         assert environment["LIBRESBX_SYNC_HOST_PROJECT"] == str(tmp_path.resolve())
         assert environment["LIBRESBX_SYNC_GUEST_ROOT"] == "/managed/workspace"

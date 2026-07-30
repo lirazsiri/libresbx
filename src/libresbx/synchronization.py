@@ -36,7 +36,6 @@ _SYNC_REASONS = frozenset(
 )
 _RESERVED_ENVIRONMENT = frozenset(
     {
-        "LIBRESBX_SYNC_REASON",
         "LIBRESBX_SYNC_HOOK",
         "LIBRESBX_SYNC_HOST_PROJECT",
         "LIBRESBX_SYNC_GUEST_ROOT",
@@ -198,7 +197,6 @@ def run_sync_hooks(
             }
             base_environment.update(
                 {
-                    "LIBRESBX_SYNC_REASON": reason,
                     "LIBRESBX_SYNC_HOST_PROJECT": canonical_project,
                     "LIBRESBX_SYNC_GUEST_ROOT": guest_root,
                     "LIBRESBX_SYNC_TMPDIR": private_directory,
@@ -210,7 +208,7 @@ def run_sync_hooks(
                 environment["LIBRESBX_SYNC_HOOK"] = hook.name
                 try:
                     completed = deps.bounded_run(
-                        (hook.executable, "sync"),
+                        (hook.executable, reason),
                         cwd=canonical_project,
                         env=environment,
                         timeout=timeout,
