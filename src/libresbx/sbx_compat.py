@@ -283,16 +283,10 @@ The phases are not atomic. A partial result is retained, and retrying is safe
 and converges both owned namespaces. A stopped sandbox is temporarily started;
 if restoration cannot be confirmed, it may remain running.
 
-Hooks apply only to managed isolated Git workspaces. Trusted host hooks run as
-EXECUTABLE sync from the canonical host project. They receive synchronization
-context plus LIBRESBX_GUEST_EXEC, the only supported interface for exact guest
-argv. Guest data and output are untrusted. Hooks own copy validation,
-atomicity, idempotency, and retries. A failure stops later hooks and can retain
-partial effects. Hook support requires canonical Microsandbox 0.6.6 or newer.
-Hooks inherit the host environment after caller LIBRESBX_SYNC_* values are
-scrubbed and reserved values are overwritten. Each hook has a 300-second wall
-limit and a 65,536-byte limit for each diagnostic stream; timeout or overflow
-fails the sequence. Detached or surviving background work is unsupported.
+Synchronization hooks are host-side scripts that run after built-in Git
+synchronization. They can use LIBRESBX_GUEST_EXEC to run commands in the
+existing guest. Hooks run in configuration order; if one fails, later hooks do
+not run, and retrying may repeat earlier work.
 
 If sandbox discovery fails, run `sbx ls /`, then retry with an exact name.
 """,

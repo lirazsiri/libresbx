@@ -673,48 +673,55 @@ def test_sync_hook_contract_is_documented_on_public_and_contributor_surfaces():
     raw_readme = (root / "README.md").read_text()
     raw_reference = (root / "docs" / "sync-hooks.md").read_text()
     raw_manual = (root / "sbx.1").read_text()
-    surfaces = (
-        raw_reference,
-        raw_manual.replace("\\-", "-"),
-        (root / "CONTRIBUTING.md").read_text(),
+    readme_section = raw_readme.split("### Synchronization hooks", 1)[1].split(
+        "## Configuration", 1
+    )[0]
+    reader_journey = (
+        '"$LIBRESBX_GUEST_EXEC" make test',
+        "copy_from(",
+        "| `LIBRESBX_SYNC_REASON` |",
+        "no-sync-hook report",
+        "--disable-git-isolation",
+        "300 seconds",
+        "guest-derived data",
     )
-    phrases = (
-        "sbx sync",
-        "sync-hook",
-        "configuration order",
-        "canonical host project",
-        "LIBRESBX_GUEST_EXEC",
-        "managed isolated Git",
-        "trusted host",
-        "untrusted guest",
-        "copy",
-        "atomic",
-        "idempotent",
-        "retry",
-        "partial",
-        "background",
-        "unsupported",
-    )
-    for surface in surfaces:
-        prose = " ".join(surface.split()).casefold()
-        for phrase in phrases:
-            assert phrase.casefold() in prose, phrase
+    positions = tuple(raw_reference.index(item) for item in reader_journey)
+    assert positions == tuple(sorted(positions))
+    for surface in (readme_section, raw_reference, raw_manual):
+        prose = " ".join(surface.replace("\\-", "-").split()).casefold()
+        for phrase in (
+            "sync-hook test /absolute/path/to/after-sync",
+            "libresbx_guest_exec",
+            "make test",
+            "sbx sync",
+        ):
+            assert phrase in prose, phrase
         assert "git-sync" not in surface
 
-    readme = " ".join(raw_readme.split()).casefold()
-    for phrase in (
-        "trusted host-side",
-        "built-in git synchronization runs first",
-        "configuration order",
-        "sync-hook",
-        "libresbx_guest_exec",
-        "safe to retry",
-        "docs/sync-hooks.md",
+    assert readme_section.index("```sh") < readme_section.index("```text")
+    assert readme_section.index("make test") < readme_section.index(
+        "configuration order"
+    )
+    assert "docs/sync-hooks.md" in readme_section
+
+    contributor = (root / "CONTRIBUTING.md").read_text().casefold()
+    for phrase in ("trusted host", "untrusted guest", "configuration order"):
+        assert phrase in contributor, phrase
+
+    for implementation_detail in (
+        "must print exactly",
+        "caller-provided",
+        "process group",
+        "private scratch state",
+        "scrubbed",
     ):
-        assert phrase.casefold() in readme, phrase
-    assert len(raw_readme.split("### Synchronization hooks", 1)[1].split(
-        "## Configuration", 1
-    )[0].split()) < 220
+        for surface in (
+            raw_readme,
+            raw_reference,
+            raw_manual,
+            compatibility_help_text("sync"),
+        ):
+            assert implementation_detail not in surface.casefold()
 
 
 def test_sync_hook_operational_limits_and_project_workflow_are_documented():
@@ -727,27 +734,34 @@ def test_sync_hook_operational_limits_and_project_workflow_are_documented():
     )
     help_text = " ".join(compatibility_help_text("sync").split())
 
-    for surface in (reference, manual, help_text):
+    for surface in (reference, manual):
         for phrase in (
-            "canonical Microsandbox 0.6.6 or newer",
+            "Microsandbox 0.6.6 or newer",
             "inherit",
-            "LIBRESBX_SYNC_*",
-            "300-second",
             "65,536",
         ):
             assert phrase.casefold() in surface.casefold(), phrase
+        for word in ("300", "second"):
+            assert word in surface.casefold(), word
 
     for surface in (reference, manual):
-        for phrase in (
-            "stored launch directory",
+        for word in (
+            "launched",
             "sbx --save",
-            "printed path",
-            "caller values cannot override",
             "stdout",
             "stderr",
-            "skips later hooks",
         ):
-            assert phrase.casefold() in surface.casefold(), phrase
+            assert word.casefold() in surface.casefold(), word
+        normalized = surface.casefold()
+        assert "next hook" in normalized or "later hooks" in normalized
+
+    for phrase in (
+        "host-side scripts",
+        "LIBRESBX_GUEST_EXEC",
+        "configuration order",
+        "later hooks do not run",
+    ):
+        assert phrase.casefold() in help_text.casefold(), phrase
 
     contributing = (root / "CONTRIBUTING.md").read_text()
     for phrase in (

@@ -397,35 +397,36 @@ boundary.
 
 ### Synchronization hooks
 
-Synchronization hooks let trusted host-side scripts do extra work whenever
-LibreSBX synchronizes an isolated Git workspace. For example, a hook can ask
-the existing guest to generate an artifact, then copy the result back to the
-host. Built-in Git synchronization runs first; configured hooks then run one at
-a time in configuration order.
+Synchronization hooks let you run a host-side script after LibreSBX
+synchronizes an isolated Git workspace. The script can use the existing
+sandbox, so a minimal hook that runs the guest's test suite looks like this:
 
-Configure hooks with absolute host paths:
-
-```text
-sync-hook shell-example /absolute/path/to/shell_hook.sh
-sync-hook python-example /absolute/path/to/python_hook.py
+```sh
+#!/bin/sh
+set -eu
+test "${1-}" = sync
+"$LIBRESBX_GUEST_EXEC" make test
 ```
 
-To configure the current project, first ask LibreSBX where its configuration
-lives, then edit the printed file:
+Make the script executable, then add it to the current project's configuration:
+
+```text
+sync-hook test /absolute/path/to/after-sync
+```
+
+Run `sbx --save` from the project's launch directory to print and create that
+configuration file. The hook will run on the next `sbx sync`:
 
 ```bash
 sbx --save
 $EDITOR /the/path/printed/by/sbx
+sbx sync
 ```
 
-LibreSBX invokes each executable with a `sync` argument. Hooks that need to run
-guest commands use the generated `LIBRESBX_GUEST_EXEC` helper; Python hooks may
-instead use the small `libresbx.sync_client` conveniences. Hooks should be safe
-to retry because a failure can leave earlier synchronization work in place.
-
-See the [synchronization hooks reference](docs/sync-hooks.md) for eligibility,
-configuration layering, the complete environment schema, Python and shell
-interfaces, limits, failure behavior, and the host/guest trust boundary.
+Hooks run in configuration order after built-in Git synchronization. Write
+them so that retrying is safe. The [synchronization hooks guide](docs/sync-hooks.md)
+builds from this example to copying files, using Python, sharing hooks across
+projects, and handling failures.
 
 ## Configuration
 

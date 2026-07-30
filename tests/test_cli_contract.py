@@ -535,11 +535,11 @@ def test_explicit_sync_help_routes_through_real_main(capsys, argv):
         "not atomic",
         "retrying is safe",
         "may remain running",
-        "canonical Microsandbox 0.6.6 or newer",
-        "inherit the host environment",
-        "LIBRESBX_SYNC_*",
-        "300-second",
-        "65,536-byte",
+        "Synchronization hooks are host-side scripts",
+        "LIBRESBX_GUEST_EXEC",
+        "configuration order",
+        "later hooks do not run",
+        "retrying may repeat earlier work",
         "run `sbx ls /`, then retry with an exact name",
     ):
         assert fact in normalized
