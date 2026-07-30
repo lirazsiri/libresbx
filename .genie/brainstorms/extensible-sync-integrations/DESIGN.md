@@ -42,10 +42,10 @@ tool-specific merge logic or exposes Microsandbox commands.
   full-duplex stdin/stdout/stderr and the guest command's exit status.
 - Permit any number of sequential or pipelined guest-exec invocations inside
   one hook; the hook owns its tool-specific protocol and host commands.
-- Export the synchronization reason, canonical host project, managed guest
-  workspace, private hook temporary directory, and guest-exec path while
-  inheriting the trusted host environment and overwriting reserved
-  `LIBRESBX_SYNC_*` values.
+- Pass the synchronization reason as the hook's sole positional argument.
+  Export the canonical host project, managed guest workspace, private hook
+  temporary directory, and guest-exec path while inheriting the trusted host
+  environment and overwriting reserved `LIBRESBX_SYNC_*` values.
 - Provide a small Python client over the same helper executable for checked
   run/spawn and copy conveniences; Python is a binding, not a separate plugin
   ABI or transport.
@@ -164,15 +164,17 @@ The guest never receives the host wrapper path or host configuration.
 LibreSBX invokes each configured absolute executable directly, without a shell:
 
 ```text
-/absolute/hook sync
+/absolute/hook REASON
 ```
+
+`REASON` is exactly one of `explicit`, `post-run`, `post-exec`, `pre-stop`, or
+`pre-remove`. It is the hook's sole positional argument.
 
 The hook CWD is the canonical host project. It inherits the trusted host
 environment after LibreSBX removes any caller-supplied reserved
 `LIBRESBX_SYNC_*` keys and sets:
 
 ```text
-LIBRESBX_SYNC_REASON       explicit|post-run|post-exec|pre-stop|pre-remove
 LIBRESBX_SYNC_HOOK         configured hook name
 LIBRESBX_SYNC_HOST_PROJECT canonical absolute host project
 LIBRESBX_SYNC_GUEST_ROOT   managed absolute guest workspace

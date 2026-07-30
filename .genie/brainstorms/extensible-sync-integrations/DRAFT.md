@@ -114,9 +114,10 @@ intersection with an active guest-writable host exposure.
   reaches guest `git-upload-pack`, without making Git an external v1 plugin.
 - A Genie-shaped hook performs multiple plan/merge/apply rounds without
   LibreSBX-owned database semantics.
-- Hook argv is fixed, host environment is inherited with reserved variables
-  overwritten, and relevant host project, guest workspace, reason, temporary
-  directory, and wrapper paths are exported.
+- Each hook receives exactly one positional reason argument: `explicit`,
+  `post-run`, `post-exec`, `pre-stop`, or `pre-remove`. The host environment is
+  inherited with reserved variables overwritten, and relevant host project,
+  guest workspace, temporary directory, and wrapper paths are exported.
 - Nonzero or demonstrated signal-derived exit, proven-cancellable timeout,
   output overflow, wrapper cleanup uncertainty, or restoration failure returns
   truthful failed/partial/skipped facts and never claims convergence.
