@@ -3224,38 +3224,14 @@ def execute_provider_command(
         if len(selected_names) != 1:
             raise _failure("sync requires exactly one resolved sandbox")
         name = selected_names[0]
-        if lifecycle_hooks.session_inventory is None:
-            admission = lifecycle_hooks.acquire_removal_admission(name)
-            workload: object | None = None
-            try:
-                workload = lifecycle_hooks.try_acquire_workload_exclusive(name)
-                if workload is None:
-                    raise _failure(
-                        f"Sandbox '{name}' has an active LibreSBX workload; "
-                        "retry after it finishes."
-                    )
-                outcome = _execute_lifecycle_sync(
-                    name,
-                    run=run,
-                    guest_sync_run=guest_sync_run,
-                    executable=executable,
-                    environment=runtime_environment,
-                    hooks=lifecycle_hooks,
-                    _coordinated=True,
-                )
-            finally:
-                if workload is not None:
-                    lifecycle_hooks.release_lock(workload)
-                lifecycle_hooks.release_lock(admission)
-        else:
-            outcome = _execute_lifecycle_sync(
-                name,
-                run=run,
-                guest_sync_run=guest_sync_run,
-                executable=executable,
-                environment=runtime_environment,
-                hooks=lifecycle_hooks,
-            )
+        outcome = _execute_lifecycle_sync(
+            name,
+            run=run,
+            guest_sync_run=guest_sync_run,
+            executable=executable,
+            environment=runtime_environment,
+            hooks=lifecycle_hooks,
+        )
         lifecycle_hooks.report_explicit_sync(selected_names[0], outcome)
         return CommandOutcome(exit_code=0 if outcome.succeeded else 1)
     if inspect_target is not None:
@@ -4383,6 +4359,46 @@ def _execute_lifecycle_sync(
     if isolated is None:
         raise _failure("sync requires a managed isolated Git sandbox")
     if not _coordinated:
+        if initial.status == "Running":
+            session_result = (
+                None
+                if hooks.session_inventory is None
+                else hooks.session_inventory(name)
+            )
+            if session_result is not None and not isinstance(
+                session_result, ReconciliationResult
+            ):
+                raise _failure(
+                    "session provider returned an invalid reconciliation result"
+                )
+            inventory_uncertain = (
+                session_result is not None
+                and (
+                    session_result.more_pending
+                    or any(
+                        item.state is ReconciliationState.UNCERTAIN
+                        for item in session_result.work_items
+                    )
+                )
+            )
+            if not inventory_uncertain:
+                exclusive = hooks.try_acquire_workload_exclusive(name)
+                if exclusive is None:
+                    workload = hooks.acquire_workload(name)
+                    try:
+                        return _execute_lifecycle_sync(
+                            name,
+                            run=run,
+                            guest_sync_run=guest_sync_run,
+                            executable=executable,
+                            environment=environment,
+                            hooks=hooks,
+                            _coordinated=True,
+                        )
+                    finally:
+                        hooks.release_lock(workload)
+                hooks.release_lock(exclusive)
+
         effect = _CoordinatedEffect(
             lambda: _execute_lifecycle_sync(
                 name,
@@ -4402,11 +4418,21 @@ def _execute_lifecycle_sync(
             hooks=hooks,
             coordinated_effect=effect,
         )
-        if session_result.ordinary_busy and hooks.session_inventory is None:
-            raise _failure(
-                f"Sandbox '{name}' has an active LibreSBX workload; "
-                "retry after it finishes."
-            )
+        if session_result.ordinary_busy:
+            workload = hooks.acquire_workload(name)
+            try:
+                if not effect.executed:
+                    return _execute_lifecycle_sync(
+                        name,
+                        run=run,
+                        guest_sync_run=guest_sync_run,
+                        executable=executable,
+                        environment=environment,
+                        hooks=hooks,
+                        _coordinated=True,
+                    )
+            finally:
+                hooks.release_lock(workload)
         if _session_reconciliation_blocks_effects(session_result):
             return MicrosandboxSyncOutcome(
                 outbound=SyncDirectionState.SKIPPED,

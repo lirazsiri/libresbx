@@ -282,6 +282,10 @@ sandbox must match.
 The phases are not atomic. A partial result is retained, and retrying is safe
 and converges both owned namespaces. A stopped sandbox is temporarily started;
 if restoration cannot be confirmed, it may remain running.
+An explicit sync can run beside ordinary and detachable workloads. It captures
+the currently committed guest branch tips, refreshes guest host/* refs, and
+runs configured hooks without ending those workloads. Later commits are
+returned by the next sync.
 
 Synchronization hooks are host-side scripts that run after built-in Git
 synchronization. Each is invoked as EXECUTABLE REASON from the host launch

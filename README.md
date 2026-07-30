@@ -308,13 +308,15 @@ active even when the configured policy is `autostop`. Autostop is reconsidered
 only after the last live session exits and required Git synchronization and
 reconciliation finish.
 
-For an isolated Git workspace, explicit `sync` reports that synchronization
-is deferred while a detachable workload is live. Retry after it exits. If an
-ended session is shown as pending, run `sbx sessions SELECTOR` to reconcile it,
-then retry `sbx sync SELECTOR`; do not bypass coordination with raw `msb`
-lifecycle commands. `sbx rm --force SELECTOR` explicitly terminates live
-sessions, waits for their cleanup, performs final synchronization, and then
-removes the sandbox.
+For an isolated Git workspace, explicit `sync` can run beside ordinary and
+detachable workloads. It publishes the currently committed guest branch tips,
+refreshes the reserved guest `host/*` refs, and runs configured hooks without
+ending the workload. Later commits are returned by the next sync. If an ended
+session is shown as pending, run `sbx sessions SELECTOR` to reconcile it, then
+retry `sbx sync SELECTOR`; do not bypass coordination with raw `msb` lifecycle
+commands. `sbx rm --force SELECTOR` explicitly terminates live sessions, waits
+for their cleanup, performs final synchronization, and then removes the
+sandbox.
 
 The selected image must already provide compatible `dtach` 0.9. LibreSBX probes
 this capability before starting a detachable workload and never installs it.

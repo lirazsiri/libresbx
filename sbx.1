@@ -361,7 +361,11 @@ Git synchronization and reconciliation finish.
 .PP
 For an isolated Git workspace,
 .B sync
-reports a deferral while any detachable workload is live. Retry after it exits.
+can run beside ordinary and detachable workloads. It publishes the currently
+committed guest branch tips, refreshes the reserved guest
+.B host/*
+refs, and runs configured hooks without ending the workload. Later commits are
+returned by the next sync.
 If an ended session remains pending, run
 .B "sbx sessions SELECTOR"
 to reconcile it, then retry

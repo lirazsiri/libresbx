@@ -3498,25 +3498,18 @@ def test_restoration_cleanup_failure_preserves_interruption(phase):
     assert isinstance(raised.value.__cause__, InfrastructureFailure)
 
 
-@pytest.mark.parametrize("state", ("live", "uncertain"))
-def test_explicit_sync_skips_both_directions_when_inventory_blocks(state):
+def test_explicit_sync_skips_both_directions_when_inventory_is_uncertain():
     session_id = SessionId("s-blocking")
-    result = (
-        ReconciliationResult(
-            (ReconciliationItem(session_id, ReconciliationState.LIVE),)
-        )
-        if state == "live"
-        else ReconciliationResult(
-            (
-                ReconciliationItem(
-                    session_id,
-                    ReconciliationState.UNCERTAIN,
-                    uncertainty=SessionUncertainty(
-                        SessionUncertaintyReason.MALFORMED_STATE,
-                        "tampered record",
-                    ),
+    result = ReconciliationResult(
+        (
+            ReconciliationItem(
+                session_id,
+                ReconciliationState.UNCERTAIN,
+                uncertainty=SessionUncertainty(
+                    SessionUncertaintyReason.MALFORMED_STATE,
+                    "tampered record",
                 ),
-            )
+            ),
         )
     )
 
@@ -3561,11 +3554,74 @@ def test_explicit_sync_skips_both_directions_when_inventory_blocks(state):
 
     assert outcome.outbound is SyncDirectionState.SKIPPED
     assert outcome.inbound is SyncDirectionState.SKIPPED
-    assert outcome.blocked_reason is (
-        SyncBlockedReason.LIVE_SESSION
-        if state == "live"
-        else SyncBlockedReason.UNCERTAIN_SESSION
+    assert outcome.blocked_reason is SyncBlockedReason.UNCERTAIN_SESSION
+
+
+def test_explicit_sync_runs_both_directions_beside_live_session():
+    session_id = SessionId("s-live")
+    isolated = object()
+    events = []
+
+    def run(argv, **_kwargs):
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {
+                        "status": "Running",
+                        "active_config": {
+                            "labels": {
+                                "sbx.managed": "true",
+                                "sbx.workspace-mode": "isolated-git",
+                            }
+                        },
+                    }
+                ),
+                "",
+            )
+        raise AssertionError(argv)
+
+    hooks = _session_hooks(
+        load_isolated=lambda _name, _labels: isolated,
+        session_inventory=lambda _name: ReconciliationResult(
+            (ReconciliationItem(session_id, ReconciliationState.LIVE),)
+        ),
+        try_acquire_workload_exclusive=lambda _name: (
+            events.append("probe-workload") or None
+        ),
+        acquire_workload=lambda _name: (
+            events.append("acquire-workload") or "workload"
+        ),
+        release_lock=lambda lock: events.append(f"release-{lock}"),
+        synchronize_locked=lambda _isolated: (
+            events.append("outbound") or _empty_sync_result()
+        ),
+        synchronize_inbound_locked=lambda *_args: (
+            events.append("inbound") or InboundSyncResult()
+        ),
+        run_sync_hooks_locked=lambda *_args: (
+            events.append("hooks") or SyncHooksOutcome()
+        ),
     )
+    outcome = microsandbox_backend._execute_lifecycle_sync(
+        "box",
+        run=run,
+        guest_sync_run=run,
+        executable="/usr/bin/msb",
+        environment={},
+        hooks=hooks,
+    )
+
+    assert outcome.succeeded
+    assert events == [
+        "probe-workload",
+        "acquire-workload",
+        "outbound",
+        "inbound",
+        "hooks",
+        "release-workload",
+    ]
 
 
 def test_provider_exec_without_detachable_capability_keeps_existing_sync():
@@ -4521,43 +4577,44 @@ def test_explicit_sync_crashed_runtime_is_restarted_and_restored_once():
     assert reported[-1][1].runtime is SyncRuntimeState.RESTORED_STOPPED
 
 
-def test_explicit_sync_refuses_busy_target_before_inspect_git_or_hooks():
+def test_explicit_sync_busy_target_runs_git_and_hooks_under_shared_lease():
     events = []
+    reported = []
     runner = LifecycleSyncRunner(events=events)
-    admission = object()
+    workload = object()
     hooks = replace(
         _sync_hooks(
             events,
-            [],
-            run_hooks=lambda *_args: pytest.fail("busy target ran hooks"),
+            reported,
+            run_hooks=lambda *_args: (
+                events.append("hooks") or SyncHooksOutcome()
+            ),
         ),
-        acquire_removal_admission=lambda name: (
-            events.append(("admission", name)) or admission
+        acquire_workload=lambda name: (
+            events.append(("workload", name)) or workload
         ),
         try_acquire_workload_exclusive=lambda name: (
             events.append(("busy", name)) or None
         ),
-        release_lock=lambda token: events.append(
-            ("release-admission", token is admission)
-        ),
+        release_lock=lambda token: events.append(("release", token is workload)),
     )
 
-    with pytest.raises(InfrastructureFailure, match="active LibreSBX workload"):
-        execute_provider_command(
-            ("sync",),
-            executable="/usr/bin/msb",
-            selector="box",
-            environment={},
-            dependencies=MicrosandboxDependencies(run=runner),
-            lifecycle_hooks=hooks,
-        )
+    outcome = execute_provider_command(
+        ("sync",),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        lifecycle_hooks=hooks,
+    )
 
-    assert [call[1] for call in runner.calls] == ["list"]
-    assert events[1:] == [
-        ("admission", "box"),
-        ("busy", "box"),
-        ("release-admission", True),
-    ]
+    assert outcome.exit_code == 0
+    assert ("busy", "box") in events
+    assert ("workload", "box") in events
+    assert "outbound" in events
+    assert "inbound" in events
+    assert "hooks" in events
+    assert events[-1] == ("release", True)
 
 
 def test_backend_rejects_retired_git_sync_without_provider_activity():
@@ -5636,7 +5693,7 @@ def test_execute_provider_command_uses_distinct_sync_reporters():
     assert explicit_reports == []
 
 
-def test_explicit_sync_refuses_while_exec_workload_is_active(tmp_path):
+def test_explicit_sync_runs_while_exec_workload_is_active(tmp_path):
     import libresbx.git_return as git_return
 
     workload_entered = threading.Event()
@@ -5648,7 +5705,7 @@ def test_explicit_sync_refuses_while_exec_workload_is_active(tmp_path):
     class ActiveWorkloadRunner(LifecycleSyncRunner):
         def __call__(self, argv, **kwargs):
             argv = tuple(argv)
-            if argv[1] == "exec":
+            if argv[1] == "exec" and "sleep" in argv:
                 workload_entered.set()
                 assert release_workload.wait(timeout=5)
             return super().__call__(argv, **kwargs)
@@ -5703,19 +5760,17 @@ def test_explicit_sync_refuses_while_exec_workload_is_active(tmp_path):
     assert workload_entered.wait(timeout=5)
 
     try:
-        with pytest.raises(
-            InfrastructureFailure, match="active LibreSBX workload"
-        ):
-            execute_provider_command(
-                ("sync",),
-                executable="/usr/bin/msb",
-                selector="box",
-                environment={},
-                dependencies=dependencies,
-                lifecycle_hooks=hooks,
-            )
-        assert git_activity == []
-        assert hook_activity == []
+        outcome = execute_provider_command(
+            ("sync",),
+            executable="/usr/bin/msb",
+            selector="box",
+            environment={},
+            dependencies=dependencies,
+            lifecycle_hooks=hooks,
+        )
+        assert outcome.exit_code == 0
+        assert len(git_activity) == 1
+        assert hook_activity == ["hook"]
     finally:
         release_workload.set()
         workload.join(timeout=5)
