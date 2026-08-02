@@ -1,15 +1,18 @@
 """Offline wheel and console-script smoke coverage."""
 
 import os
+import posixpath
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
 import venv
 import zipfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 from conftest import REPO_ROOT
@@ -31,10 +34,42 @@ SDIST_GUIDES = (
     "docs/credential-isolation.md",
     "docs/sync-hooks.md",
 )
+SDIST_SYNC_HOOK_EXAMPLE = "examples/sync-hooks/genie_db_sync.py"
 
 
 def _run(command, **kwargs):
     return subprocess.run(command, capture_output=True, text=True, check=True, **kwargs)
+
+
+def _assert_local_markdown_links_resolve(archive, root):
+    members = {
+        name.removeprefix(f"{root}/"): member
+        for member in archive.getmembers()
+        if (name := member.name).startswith(f"{root}/")
+    }
+    pending = {
+        name
+        for name in members
+        if name == "README.md" or (name.startswith("docs/") and name.endswith(".md"))
+    }
+    checked = set()
+
+    while pending:
+        document_name = pending.pop()
+        checked.add(document_name)
+        document = archive.extractfile(members[document_name])
+        assert document is not None
+        for target in re.findall(rb"\[[^]]*\]\(([^)]+)\)", document.read()):
+            link = urlsplit(target.decode())
+            if link.scheme or link.netloc or not link.path or link.path.startswith("/"):
+                continue
+            resolved = posixpath.normpath(
+                posixpath.join(posixpath.dirname(document_name), link.path)
+            )
+            assert resolved != ".." and not resolved.startswith("../")
+            assert resolved in members
+            if resolved.endswith(".md") and resolved not in checked:
+                pending.add(resolved)
 
 
 def test_declared_minimum_setuptools_supports_selected_wheel_command():
@@ -185,19 +220,16 @@ print(build_sdist(str(pathlib.Path(sys.argv[1]).resolve())))
             member = archive.extractfile(f"{root}/{guide}")
             assert member is not None
             assert member.read() == (REPO_ROOT / guide).read_bytes()
-        packaged_readme = archive.extractfile(f"{root}/README.md")
-        assert packaged_readme is not None
-        relative_links = {
-            target
-            for target in re.findall(
-                rb"\[[^]]*\]\(([^)]+)\)", packaged_readme.read()
-            )
-            if b"://" not in target and not target.startswith(b"#")
-        }
-        assert relative_links == {guide.encode() for guide in SDIST_GUIDES}
-        assert {
-            f"{root}/{target.decode()}" for target in relative_links
-        } <= set(names)
+        example_name = f"{root}/{SDIST_SYNC_HOOK_EXAMPLE}"
+        example_member = archive.getmember(example_name)
+        example = archive.extractfile(example_member)
+        assert example is not None
+        example_source = REPO_ROOT / SDIST_SYNC_HOOK_EXAMPLE
+        assert example.read() == example_source.read_bytes()
+        expected_mode = stat.S_IMODE(example_source.stat().st_mode)
+        assert expected_mode & 0o111
+        assert example_member.mode == expected_mode
+        _assert_local_markdown_links_resolve(archive, root)
         archive.extractall(unpacked, filter="data")
 
     wheel_script = """
