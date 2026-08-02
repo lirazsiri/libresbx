@@ -1018,3 +1018,4 @@ To test a separately installed executable:
 ```bash
 SANDBOX_BIN=/absolute/path/to/sbx python3 -m pytest tests/ -v
 ```
+
