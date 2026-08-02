@@ -16,7 +16,7 @@ import sys
 import tempfile
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum
@@ -2727,6 +2727,8 @@ def _reconcile_detachable_sessions_with_recovery(
     """Make guest inventory reachable, reconcile, then restore stopped state."""
 
     if hooks.session_inventory is None:
+        if coordinated_effect is None:
+            return ReconciliationResult(())
         admission: object | None = hooks.acquire_removal_admission(name)
         workload = None
         try:
@@ -2768,14 +2770,11 @@ def coordinate_managed_workload(
     hooks: MicrosandboxLifecycleHooks,
     workload: Callable[[_SessionRecoveryState | None], object],
     coordinated_effect: _CoordinatedEffect | None = None,
-    skip_coordinated_effect: Callable[[], bool] = lambda: False,
 ) -> tuple[object, ReconciliationResult]:
     """Admit one shared workload and defer terminal effects until quiescence."""
 
     if hooks.session_inventory is None:
         value = workload(None)
-        if skip_coordinated_effect():
-            return value, ReconciliationResult(())
         result = _reconcile_detachable_sessions_with_recovery(
             name,
             run=run,
@@ -4066,7 +4065,9 @@ def _execute_lifecycle_exec(
                     "synchronization.",
                     file=sys.stderr,
                 )
-            return CommandOutcome.from_returncode(completed.returncode)
+            outcome = CommandOutcome.from_returncode(completed.returncode)
+            synchronize_after_exec()
+            return outcome
         finally:
             hooks.release_lock(workload)
 
@@ -4122,33 +4123,10 @@ def _execute_lifecycle_exec(
         environment=environment,
         hooks=hooks,
         workload=execute,
-        coordinated_effect=_CoordinatedEffect(
-            synchronize_after_exec,
-            requires_workload_exclusive=True,
-        ),
-        skip_coordinated_effect=lambda: pending_removal,
     )
     if not isinstance(value, CommandOutcome):
         raise _failure("coordinated Microsandbox execution returned invalid state")
     return value
-
-
-@contextmanager
-def _drained_workload_exclusion(
-    hooks: MicrosandboxLifecycleHooks,
-    sandbox_name: str,
-):
-    """Close admission, then drain every shared workload lease."""
-
-    admission = hooks.acquire_removal_admission(sandbox_name)
-    workload: object | None = None
-    try:
-        workload = hooks.acquire_workload_exclusive(sandbox_name)
-        yield
-    finally:
-        if workload is not None:
-            hooks.release_lock(workload)
-        hooks.release_lock(admission)
 
 
 def _revalidate_post_workload_target(
@@ -4160,7 +4138,7 @@ def _revalidate_post_workload_target(
     environment: Mapping[str, str],
     hooks: MicrosandboxLifecycleHooks,
 ) -> object | None:
-    """Revalidate a delayed post boundary after workload drain."""
+    """Revalidate a post boundary while shared workload protection is held."""
 
     revalidate = hooks.revalidate_isolated or hooks.load_isolated
     current_isolated = revalidate(inspected.name, inspected.labels)
@@ -5409,33 +5387,33 @@ class MicrosandboxSession:
         self._claude_preflight = self._build_claude_preflight()
 
     def synchronize_after_workload(self) -> object | None:
-        """Run the post-run boundary after releasing this session's lease."""
+        """Run the post-run boundary under a shared workload lease."""
 
         hooks = self._lifecycle_hooks
         if hooks is None:
             return None
-        inspected = _inspect_lifecycle_target(
-            self._run,
-            self.executable,
-            self._environment,
-            self.plan.sandbox_name,
-        )
-        isolated = hooks.load_isolated(self.plan.sandbox_name, inspected.labels)
+        if self._workload_lease is None:
+            self._workload_lease = hooks.acquire_workload(
+                self.plan.sandbox_name
+            )
         try:
-            pending_removal = hooks.removal_is_pending(self.plan.sandbox_name)
-        except InfrastructureFailure:
-            pending_removal = False
-
-        coordinated = self._workload_lease is None
-        self._release_workload_lease()
-        if isolated is None or pending_removal:
-            return None
-        scope = (
-            nullcontext()
-            if coordinated
-            else _drained_workload_exclusion(hooks, self.plan.sandbox_name)
-        )
-        with scope:
+            inspected = _inspect_lifecycle_target(
+                self._run,
+                self.executable,
+                self._environment,
+                self.plan.sandbox_name,
+            )
+            isolated = hooks.load_isolated(
+                self.plan.sandbox_name, inspected.labels
+            )
+            try:
+                pending_removal = hooks.removal_is_pending(
+                    self.plan.sandbox_name
+                )
+            except InfrastructureFailure:
+                pending_removal = False
+            if isolated is None or pending_removal:
+                return None
             current_isolated = _revalidate_post_workload_target(
                 inspected,
                 isolated,
@@ -5455,6 +5433,8 @@ class MicrosandboxSession:
                 environment=self._environment,
                 hooks=hooks,
             )
+        finally:
+            self._release_workload_lease()
 
     def prepare(self) -> str:
         """Create or reconnect the VM without starting the requested workload."""

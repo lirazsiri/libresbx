@@ -3809,7 +3809,7 @@ def test_managed_run_has_no_rotation_sync_suppression_and_obeys_exit_precedence(
         assert ("Isolated snapshot:" in captured.err) is verbose
 
 
-def test_managed_run_pending_removal_releases_lease_before_final_sync(
+def test_managed_run_pending_removal_syncs_before_closing_session(
     tmp_path, monkeypatch, capsys
 ):
     home = tmp_path / "home"
@@ -3866,7 +3866,7 @@ def test_managed_run_pending_removal_releases_lease_before_final_sync(
         microsandbox_dependencies=_microsandbox_dependencies(subprocess.run),
     ) == 23
 
-    assert events == ["execute", "pending", "close", "sync"]
+    assert events == ["execute", "pending", "sync", "close"]
     assert capsys.readouterr().err.splitlines() == [
         "Sandbox 'box' workload ended while removal was pending; LibreSBX will "
         "not remove it without a successful final Git synchronization.",
@@ -3933,13 +3933,13 @@ def test_managed_run_autostops_only_when_enabled(
 
 
 @pytest.mark.parametrize("peer_busy", (False, True))
-def test_brand_new_run_finalizes_only_with_post_creation_exclusivity(
+def test_brand_new_run_syncs_before_exclusive_autostop_finalization(
     tmp_path, monkeypatch, capsys, peer_busy
 ):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     _executable(home / ".local" / "bin" / "msb")
-    policy = SimpleNamespace(isolated=False, masks=(), warning=None)
+    policy = SimpleNamespace(isolated=True, masks=(), warning=None)
     plan = SimpleNamespace(sandbox_name="box", identity="a" * 64, secrets=())
     events = []
 
@@ -3955,6 +3955,9 @@ def test_brand_new_run_finalizes_only_with_post_creation_exclusivity(
 
         def close(self):
             events.append("close")
+
+        def synchronize_after_workload(self):
+            events.append("sync")
 
         def stop(self):
             events.append("stop")
@@ -3989,7 +3992,7 @@ def test_brand_new_run_finalizes_only_with_post_creation_exclusivity(
         microsandbox_dependencies=_microsandbox_dependencies(subprocess.run),
     ) == 0
 
-    expected = ["execute", "close", "admission", "exclusive"]
+    expected = ["execute", "sync", "close", "admission", "exclusive"]
     if not peer_busy:
         expected.extend(("stop", "release:exclusive"))
     expected.append("release:admission")
@@ -4373,6 +4376,9 @@ def test_managed_reuse_shares_live_session_but_blocks_uncertain_inventory(
         def close(self):
             events.append("close")
 
+        def synchronize_after_workload(self):
+            events.append("sync")
+
         def stop(self):
             events.append("stop")
 
@@ -4411,7 +4417,7 @@ def test_managed_reuse_shares_live_session_but_blocks_uncertain_inventory(
 
     if state == "live":
         assert outcome == 0
-        assert events == ["inventory", "execute", "close", "inventory"]
+        assert events == ["inventory", "execute", "sync", "close", "inventory"]
     else:
         assert outcome == 1
         assert events == ["inventory", "close"]
@@ -4522,7 +4528,7 @@ def test_autostop_runs_after_sync_with_deterministic_failure_precedence(
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(subprocess.run),
     ) == expected
-    assert events == ["execute", "close", "sync", "stop"]
+    assert events == ["execute", "sync", "close", "stop"]
     error = capsys.readouterr().err
     if stop_fails:
         assert "stop broke" in error

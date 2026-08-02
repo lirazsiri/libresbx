@@ -3043,8 +3043,11 @@ def test_reconciled_unattended_exit_is_not_synchronized_or_replayed_again():
 
 
 @pytest.mark.parametrize("state", ("live", "uncertain"))
-def test_provider_exec_shares_live_session_but_blocks_uncertain_inventory(state):
+def test_provider_exec_syncs_with_live_session_but_blocks_uncertain_inventory(
+    state,
+):
     events = []
+    isolated = object()
     session_id = SessionId("s-blocking")
     result = (
         ReconciliationResult(
@@ -3079,10 +3082,10 @@ def test_provider_exec_shares_live_session_but_blocks_uncertain_inventory(state)
         return subprocess.CompletedProcess(argv, 0, "", "")
 
     hooks = _session_hooks(
-        load_isolated=lambda _name, _labels: object(),
+        load_isolated=lambda _name, _labels: isolated,
         session_inventory=lambda _name: result,
-        synchronize_locked=lambda _isolated: pytest.fail(
-            "blocked provider exec published Git state"
+        synchronize_locked=lambda _isolated: (
+            events.append("sync") or _empty_sync_result()
         ),
     )
     if state == "uncertain":
@@ -3104,10 +3107,11 @@ def test_provider_exec_shares_live_session_but_blocks_uncertain_inventory(state)
             lifecycle_hooks=hooks,
         )
         assert outcome.exit_code == 0
-        assert events == ["inspect", "inspect", "exec"]
+        assert events.count("exec") == 1
+        assert events.count("sync") == 1
 
 
-def test_provider_exec_defers_finalization_beside_an_active_workload():
+def test_provider_exec_syncs_beside_an_active_workload():
     events = []
     isolated = object()
 
@@ -3127,10 +3131,11 @@ def test_provider_exec_defers_finalization_beside_an_active_workload():
     hooks = _session_hooks(
         load_isolated=lambda *_args: isolated,
         session_inventory=lambda _name: ReconciliationResult(()),
-        try_acquire_workload_exclusive=lambda _name: None,
-        synchronize_locked=lambda *_args: pytest.fail(
-            "post-exec finalization must wait for peer workloads"
+        try_acquire_workload_exclusive=lambda _name: pytest.fail(
+            "post-exec synchronization must not require workload exclusivity"
         ),
+        synchronize_locked=lambda *_args: events.append("sync")
+        or _empty_sync_result(),
     )
 
     outcome = execute_provider_command(
@@ -3143,7 +3148,7 @@ def test_provider_exec_defers_finalization_beside_an_active_workload():
 
     assert outcome.exit_code == 0
     assert events.count("exec") == 1
-    assert "outbound" not in events
+    assert events.count("sync") == 1
 
 
 @pytest.mark.parametrize(
@@ -7422,15 +7427,18 @@ def _run_real_post_boundary_removal_race(tmp_path, boundary):
         assert admission_acquired.wait(timeout=5)
         return False
 
+    def synchronize_locked(_value):
+        events.append(f"{boundary}-sync")
+        return _empty_sync_result()
+
+    def run_sync_hooks_locked(*_args):
+        return SyncHooksOutcome()
+
     hooks = replace(
         base_hooks,
         removal_is_pending=pending_after_removal_starts,
-        synchronize_locked=lambda _value: pytest.fail(
-            "removed generation was synchronized"
-        ),
-        run_sync_hooks_locked=lambda *_args: pytest.fail(
-            "removed generation ran synchronization hooks"
-        ),
+        synchronize_locked=synchronize_locked,
+        run_sync_hooks_locked=run_sync_hooks_locked,
     )
 
     def remove_after_probe():
@@ -7465,7 +7473,7 @@ def _run_real_post_boundary_removal_race(tmp_path, boundary):
         )
         session._workload_lease = hooks.acquire_workload("box")
         result = session.synchronize_after_workload()
-        assert result is None
+        assert result is not None
     else:
         outcome = execute_provider_command(
             ("exec", "box", "--", "true"),
@@ -7483,18 +7491,15 @@ def _run_real_post_boundary_removal_race(tmp_path, boundary):
     assert not os.path.lexists(state.directory)
     assert events.index("probe-finished") < events.index("removal-admission")
     assert events.index("removal-admission") < events.index("removal-exclusive")
-    assert events.index("generation-removed") < events.index(
-        "verify-provider-absent"
-    )
+    assert events.index(f"{boundary}-sync") < events.index("provider-removed")
+    assert "verify-provider-absent" not in events
 
 
-def test_post_run_releases_shared_lease_before_admission_and_runs_hooks_drained(
+def test_post_run_preserves_session_lease_through_sync(
     tmp_path,
 ):
     events = []
     shared = object()
-    admission = object()
-    exclusive = object()
 
     def run_hooks(_isolated, reason, _exposures):
         events.append(("hooks", reason))
@@ -7502,23 +7507,10 @@ def test_post_run_releases_shared_lease_before_admission_and_runs_hooks_drained(
 
     hooks = replace(
         _sync_hooks(events, [], run_hooks=run_hooks),
-        acquire_removal_admission=lambda name: (
-            events.append(("acquire-admission", name)) or admission
+        acquire_workload=lambda name: pytest.fail(
+            f"post-run sync replaced the existing lease for {name}"
         ),
-        acquire_workload_exclusive=lambda name: (
-            events.append(("acquire-exclusive", name)) or exclusive
-        ),
-        release_lock=lambda token: events.append(
-            (
-                "release-shared"
-                if token is shared
-                else (
-                    "release-admission"
-                    if token is admission
-                    else "release-exclusive"
-                )
-            )
-        ),
+        release_lock=lambda token: events.append("release-session-lease"),
     )
     plan = replace(_plan(tmp_path), sandbox_name="box")
     session = MicrosandboxSession(
@@ -7534,30 +7526,57 @@ def test_post_run_releases_shared_lease_before_admission_and_runs_hooks_drained(
 
     session.synchronize_after_workload()
 
-    assert events.index("release-shared") < events.index(
-        ("acquire-admission", "box")
-    )
-    assert events.index(("acquire-admission", "box")) < events.index(
-        ("acquire-exclusive", "box")
-    )
     assert events.index("outbound") < events.index(("hooks", "post-run"))
     assert events.index(("hooks", "post-run")) < events.index(
-        "release-exclusive"
+        "release-session-lease"
     )
-    assert events.index("release-exclusive") < events.index(
-        "release-admission"
+
+
+def test_post_run_without_session_lease_acquires_before_initial_probe(tmp_path):
+    events = []
+    lease = object()
+
+    class ProbeRunner(LifecycleSyncRunner):
+        def __call__(self, argv, **kwargs):
+            if tuple(argv)[1] == "inspect":
+                events.append("inspect")
+            return super().__call__(argv, **kwargs)
+
+    hooks = replace(
+        _sync_hooks(events, []),
+        acquire_workload=lambda name: (
+            events.append(("acquire-shared", name)) or lease
+        ),
+        release_lock=lambda token: events.append("release-shared"),
     )
+    session = MicrosandboxSession(
+        replace(_plan(tmp_path), sandbox_name="box"),
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=ProbeRunner(events=events)),
+        lifecycle_hooks=hooks,
+    )
+
+    session.synchronize_after_workload()
+
+    assert events.index(("acquire-shared", "box")) < events.index("inspect")
+    assert events.index("outbound") < events.index("release-shared")
 
 
 def test_post_run_hook_failure_propagates_structured_lifecycle_facts(tmp_path):
     events = []
-    hooks = _sync_hooks(
-        events,
-        [],
-        run_hooks=lambda *_args: SyncHooksOutcome(
-            failure="hook 'after' exited with status 4",
-            host_may_have_changed=True,
+    lease = object()
+    hooks = replace(
+        _sync_hooks(
+            events,
+            [],
+            run_hooks=lambda *_args: SyncHooksOutcome(
+                failure="hook 'after' exited with status 4",
+                host_may_have_changed=True,
+            ),
         ),
+        acquire_workload=lambda _name: lease,
+        release_lock=lambda token: events.append(("release", token)),
     )
     session = MicrosandboxSession(
         replace(_plan(tmp_path), sandbox_name="box"),
@@ -7583,9 +7602,10 @@ def test_post_run_hook_failure_propagates_structured_lifecycle_facts(tmp_path):
     rendered = render_microsandbox_sync_failure(captured.value)
     assert "Synchronization hook failed" in rendered
     assert "Synchronization hook effects may have been retained." in rendered
+    assert events[-1] == ("release", lease)
 
 
-def test_post_run_real_removal_winning_after_probe_supersedes_sync(tmp_path):
+def test_post_run_shared_sync_lease_precedes_removal_after_probe(tmp_path):
     _run_real_post_boundary_removal_race(tmp_path, "post-run")
 
 
@@ -7626,8 +7646,6 @@ def test_post_exec_hook_failure_keeps_workload_failure_precedence_and_lock_order
 ):
     events = []
     shared = object()
-    admission = object()
-    exclusive = object()
 
     class FailedWorkloadRunner(LifecycleSyncRunner):
         def __call__(self, argv, **kwargs):
@@ -7648,22 +7666,8 @@ def test_post_exec_hook_failure_keeps_workload_failure_precedence_and_lock_order
         acquire_workload=lambda name: (
             events.append(("acquire-shared", name)) or shared
         ),
-        acquire_removal_admission=lambda name: (
-            events.append(("acquire-admission", name)) or admission
-        ),
-        acquire_workload_exclusive=lambda name: (
-            events.append(("acquire-exclusive", name)) or exclusive
-        ),
         release_lock=lambda token: events.append(
-            (
-                "release-shared"
-                if token is shared
-                else (
-                    "release-admission"
-                    if token is admission
-                    else "release-exclusive"
-                )
-            )
+            "release-shared" if token is shared else "release-other"
         ),
     )
 
@@ -7679,19 +7683,16 @@ def test_post_exec_hook_failure_keeps_workload_failure_precedence_and_lock_order
     )
 
     assert outcome.exit_code == 23
-    assert events.index("release-shared") < events.index(
-        ("acquire-admission", "box")
-    )
     assert events.index("outbound") < events.index(("hooks", "post-exec"))
     assert events.index(("hooks", "post-exec")) < events.index(
-        "release-exclusive"
+        "release-shared"
     )
     error = capsys.readouterr().err
     assert "Synchronization hook failed" in error
     assert "Synchronization hook effects may have been retained." in error
 
 
-def test_post_exec_real_removal_winning_after_probe_supersedes_sync(tmp_path):
+def test_post_exec_shared_sync_lease_precedes_removal_after_probe(tmp_path):
     _run_real_post_boundary_removal_race(tmp_path, "post-exec")
 
 
@@ -7705,21 +7706,18 @@ def test_post_boundary_rejects_present_target_with_removed_generation(tmp_path):
     runner = LifecycleSyncRunner()
     runner.labels = labels
 
-    with microsandbox_backend._drained_workload_exclusion(hooks, "box"):
-        with pytest.raises(
-            InfrastructureFailure,
-            match="state disappeared before post-workload synchronization",
-        ):
-            microsandbox_backend._revalidate_post_workload_target(
-                microsandbox_backend._InspectedSandbox(
-                    "box", "Running", labels
-                ),
-                isolated,
-                run=runner,
-                executable="/usr/bin/msb",
-                environment={"HOME": str(tmp_path)},
-                hooks=hooks,
-            )
+    with pytest.raises(
+        InfrastructureFailure,
+        match="state disappeared before post-workload synchronization",
+    ):
+        microsandbox_backend._revalidate_post_workload_target(
+            microsandbox_backend._InspectedSandbox("box", "Running", labels),
+            isolated,
+            run=runner,
+            executable="/usr/bin/msb",
+            environment={"HOME": str(tmp_path)},
+            hooks=hooks,
+        )
 
 
 def test_post_boundary_propagates_recreated_generation_mismatch(tmp_path):
@@ -7735,21 +7733,18 @@ def test_post_boundary_propagates_recreated_generation_mismatch(tmp_path):
         created_at="2026-07-29T00:01:00Z",
     )
 
-    with microsandbox_backend._drained_workload_exclusion(hooks, "box"):
-        with pytest.raises(
-            InfrastructureFailure,
-            match="generation manifest does not match its path",
-        ):
-            microsandbox_backend._revalidate_post_workload_target(
-                microsandbox_backend._InspectedSandbox(
-                    "box", "Running", labels
-                ),
-                isolated,
-                run=LifecycleSyncRunner(),
-                executable="/usr/bin/msb",
-                environment={"HOME": str(tmp_path)},
-                hooks=hooks,
-            )
+    with pytest.raises(
+        InfrastructureFailure,
+        match="generation manifest does not match its path",
+    ):
+        microsandbox_backend._revalidate_post_workload_target(
+            microsandbox_backend._InspectedSandbox("box", "Running", labels),
+            isolated,
+            run=LifecycleSyncRunner(),
+            executable="/usr/bin/msb",
+            environment={"HOME": str(tmp_path)},
+            hooks=hooks,
+        )
 
     assert replacement.manifest.generation != state.manifest.generation
 
@@ -7774,21 +7769,18 @@ def test_post_boundary_propagates_provider_revalidation_failure(
             )
         raise AssertionError(argv)
 
-    with microsandbox_backend._drained_workload_exclusion(hooks, "box"):
-        with pytest.raises(
-            InfrastructureFailure,
-            match=f"Could not {operation} sandbox",
-        ):
-            microsandbox_backend._revalidate_post_workload_target(
-                microsandbox_backend._InspectedSandbox(
-                    "box", "Running", labels
-                ),
-                isolated,
-                run=run,
-                executable="/usr/bin/msb",
-                environment={"HOME": str(tmp_path)},
-                hooks=hooks,
-            )
+    with pytest.raises(
+        InfrastructureFailure,
+        match=f"Could not {operation} sandbox",
+    ):
+        microsandbox_backend._revalidate_post_workload_target(
+            microsandbox_backend._InspectedSandbox("box", "Running", labels),
+            isolated,
+            run=run,
+            executable="/usr/bin/msb",
+            environment={"HOME": str(tmp_path)},
+            hooks=hooks,
+        )
 
 
 @pytest.mark.parametrize("workload_status", [0, 19, -15])

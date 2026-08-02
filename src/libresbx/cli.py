@@ -840,7 +840,7 @@ def _run_microsandbox(
         sync_failure: InfrastructureFailure | None = None
 
         def execute_managed_run(recovery) -> CommandOutcome:
-            nonlocal outcome, plan, session_closed
+            nonlocal outcome, plan, session_closed, sync_failure
             if recovery is not None and recovery.restoration_consumed:
                 # A pre-workload autostop consumed the temporary start. Preparing
                 # again makes the ordinary workload's restart the restoration
@@ -856,14 +856,7 @@ def _run_microsandbox(
                     "final Git synchronization.",
                     file=sys.stderr,
                 )
-            session.close()
-            session_closed = True
-            return outcome
-
-        def finalize_managed_run() -> None:
-            nonlocal sync_failure
-            assert outcome is not None
-            if active_state:
+            if workspace_policy.isolated:
                 try:
                     session.synchronize_after_workload()
                 except InfrastructureFailure as error:
@@ -874,31 +867,41 @@ def _run_microsandbox(
                             f"failure: {_render_failure(error)}",
                             file=sys.stderr,
                         )
-            if _microsandbox_autostop(options, document):
-                try:
-                    session.stop()
-                except InfrastructureFailure as error:
-                    context = [_render_failure(error)]
-                    if not _outcome_succeeded(outcome):
-                        workload_status = (
-                            f"signal {outcome.signal}"
-                            if outcome.signal is not None
-                            else f"status {outcome.exit_code}"
-                        )
-                        context.append(f"Workload exited with {workload_status}.")
-                    if sync_failure is not None:
-                        context.append(
-                            "Git synchronization also failed: "
-                            f"{_render_failure(sync_failure)}"
-                        )
-                    raise InfrastructureFailure(
-                        "\n".join(context), stream=OutputStream.STDERR
-                    ) from error
+            session.close()
+            session_closed = True
+            return outcome
 
-        effect = _CoordinatedEffect(
-            finalize_managed_run,
-            consumes_runtime=_microsandbox_autostop(options, document),
-            requires_workload_exclusive=True,
+        def finalize_managed_autostop() -> None:
+            assert outcome is not None
+            try:
+                session.stop()
+            except InfrastructureFailure as error:
+                context = [_render_failure(error)]
+                if not _outcome_succeeded(outcome):
+                    workload_status = (
+                        f"signal {outcome.signal}"
+                        if outcome.signal is not None
+                        else f"status {outcome.exit_code}"
+                    )
+                    context.append(f"Workload exited with {workload_status}.")
+                if sync_failure is not None:
+                    context.append(
+                        "Git synchronization also failed: "
+                        f"{_render_failure(sync_failure)}"
+                    )
+                raise InfrastructureFailure(
+                    "\n".join(context), stream=OutputStream.STDERR
+                ) from error
+
+        autostop = _microsandbox_autostop(options, document)
+        autostop_effect = (
+            _CoordinatedEffect(
+                finalize_managed_autostop,
+                consumes_runtime=True,
+                requires_workload_exclusive=True,
+            )
+            if autostop
+            else None
         )
         if existing:
             coordinated_outcome, _sessions = coordinate_managed_workload(
@@ -908,7 +911,7 @@ def _run_microsandbox(
                 environment=runtime_environment,
                 hooks=lifecycle_hooks,
                 workload=execute_managed_run,
-                coordinated_effect=effect,
+                coordinated_effect=autostop_effect,
             )
             if not isinstance(coordinated_outcome, CommandOutcome):
                 raise InfrastructureFailure(
@@ -924,9 +927,9 @@ def _run_microsandbox(
                 executable=executable,
                 environment=runtime_environment,
                 hooks=lifecycle_hooks,
-                coordinated_effect=effect,
+                coordinated_effect=autostop_effect,
             )
-        if not effect.executed or not _microsandbox_autostop(options, document):
+        if autostop_effect is None or not autostop_effect.executed:
             print(
                 f"\n# Microsandbox ID: {plan.sandbox_name}",
                 file=sys.stderr,
