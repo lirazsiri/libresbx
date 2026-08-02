@@ -33,6 +33,7 @@ from libresbx.git_return import (
     GuestStatusDependencies,
     GuestSyncOperations,
     GuestGitTransport,
+    InboundSyncRef,
     MaskKind,
     RemoteTrackingPrefix,
     SeedHead,
@@ -519,7 +520,10 @@ def test_inbound_host_heads_create_force_prune_and_preserve_checkout(tmp_path):
     assert _git(guest, "rev-parse", "refs/remotes/host/topic") == first_main
     assert result.guest_cleanup_failed is False
     assert result.changed is True
-    assert result.updated == ("main", "topic")
+    assert result.updated == (
+        InboundSyncRef("main", None, first_main),
+        InboundSyncRef("topic", None, first_main),
+    )
     assert result.removed == ()
     assert copied and all(not os.path.exists(path) for path in copied)
 
@@ -549,8 +553,11 @@ def test_inbound_host_heads_create_force_prune_and_preserve_checkout(tmp_path):
         result = synchronize_host_heads_locked(state, operations)
 
     assert result.changed is True
-    assert result.updated == ("main",)
-    assert result.removed == ("guest-created", "topic")
+    assert result.updated == (InboundSyncRef("main", first_main, rewritten),)
+    assert result.removed == (
+        InboundSyncRef("guest-created", original_head, None),
+        InboundSyncRef("topic", first_main, None),
+    )
     assert _git(guest, "rev-parse", "refs/remotes/host/main") == rewritten
     assert _git(
         guest,

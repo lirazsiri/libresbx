@@ -28,6 +28,7 @@ from libresbx.git_return import (
     GitWorkspaceError,
     HOST_CWD_LABEL,
     IDENTITY_LABEL,
+    InboundSyncRef,
     InboundSyncResult,
     MANAGED_LABEL,
     RemoteTrackingPrefix,
@@ -291,7 +292,14 @@ def test_explicit_sync_reports_both_fixed_namespaces_without_native_forwarding(
     def inbound(loaded, operations):
         assert loaded is state
         directions.append(("inbound", operations))
-        return InboundSyncResult(changed=True, updated=("main",))
+        return InboundSyncResult(
+            changed=True,
+            updated=(
+                InboundSyncRef("main", "2" * 40, "3" * 40),
+                InboundSyncRef("topic", None, "4" * 40),
+            ),
+            removed=(InboundSyncRef("stale", "5" * 40, None),),
+        )
 
     monkeypatch.setattr(
         "libresbx.cli.load_runtime_generation", lambda *args, **kwargs: state
@@ -306,8 +314,13 @@ def test_explicit_sync_reports_both_fixed_namespaces_without_native_forwarding(
     ) == 0
 
     captured = capsys.readouterr()
-    assert "sandbox-owned host refs/remotes/sbx/*" in captured.out
-    assert "updated host/main" in captured.out
+    assert "sandbox-owned host refs/remotes/sbx/*" not in captured.out
+    assert "created refs/remotes/sbx/topic 111111111111" in captured.out
+    assert (
+        "updated host/main 222222222222 -> 333333333333" in captured.out
+    )
+    assert "created host/topic 444444444444" in captured.out
+    assert "removed host/stale 555555555555" in captured.out
     assert captured.err == ""
     assert [direction for direction, _value in directions] == [
         "outbound",
@@ -1109,7 +1122,7 @@ def test_explicit_sync_production_runner_keeps_completed_inbound_on_guest_cleanu
         return InboundSyncResult(
             changed=True,
             guest_cleanup_failed=guest_cleanup_failed,
-            updated=("main",),
+            updated=(InboundSyncRef("main", "2" * 40, "3" * 40),),
         )
 
     monkeypatch.setattr(
@@ -1125,7 +1138,7 @@ def test_explicit_sync_production_runner_keeps_completed_inbound_on_guest_cleanu
 
     captured = capsys.readouterr()
     assert captured.err == ""
-    assert "updated host/main" in captured.out
+    assert "updated host/main 222222222222 -> 333333333333" in captured.out
     assert "Guest temporary-file cleanup was incomplete" in captured.out
     assert not host_temporary.exists()
 
