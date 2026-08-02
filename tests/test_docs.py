@@ -12,7 +12,12 @@ import pytest
 from setuptools.config.pyprojecttoml import load_file
 
 from libresbx.cli import HELP_TEXT
-from libresbx.config import ConfigStore
+from libresbx.config import (
+    BOOLEAN_DIRECTIVES,
+    PATH_DIRECTIVES,
+    SCALAR_DIRECTIVES,
+    ConfigStore,
+)
 from libresbx.sbx_compat import help_text as compatibility_help_text
 
 
@@ -272,6 +277,135 @@ def test_manual_command_reference_is_local_and_single_sources_shared_rules():
     assert raw.index(".SH HOST CLIPBOARD PASTE\n") < raw.index(
         ".SH RUN AND CONFIGURATION OPTIONS\n"
     )
+
+
+def test_documentation_heading_order_surface_roles_and_local_links_are_stable():
+    root = Path(__file__).parents[1]
+    readme_path = root / "README.md"
+    credential_path = root / "docs" / "credential-isolation.md"
+    hooks_path = root / "docs" / "sync-hooks.md"
+    manual_path = root / "sbx.1"
+
+    expected_markdown_headings = {
+        readme_path: (
+            "Install",
+            "Quick start: run, commit, and review",
+            "Choose the workspace boundary",
+            "Work with a sandbox",
+            "Git tasks",
+            "Credentials",
+            "Configuration",
+            "Templates",
+            "Command reference",
+            "Development",
+        ),
+        credential_path: (
+            "Choose the authentication mode",
+            "Stable isolated boundary",
+            "Refresh and retry",
+            "Runtime requirements",
+            "Explicit live-mount fallback",
+        ),
+        hooks_path: (
+            "Invocation and context",
+            "Guest commands and file transfer",
+            "Configuration and ordering",
+            "Failure, limits, and trust",
+        ),
+    }
+    for path, expected in expected_markdown_headings.items():
+        actual = tuple(
+            line.removeprefix("## ")
+            for line in path.read_text().splitlines()
+            if line.startswith("## ")
+        )
+        assert actual == expected, path
+
+    expected_manual_headings = (
+        "NAME",
+        "SYNOPSIS",
+        "DESCRIPTION",
+        "REQUIREMENTS",
+        "COMMAND MODEL",
+        "COMMAND REFERENCE",
+        "HOST CLIPBOARD PASTE",
+        "RUN AND CONFIGURATION OPTIONS",
+        "CONFIGURATION",
+        "TEMPLATES",
+        "ISOLATED GIT WORKSPACE",
+        "FILES, NETWORK, AND PERSISTENCE",
+        "FILES",
+        "SEE ALSO",
+        "AUTHORS",
+    )
+    actual_manual_headings = tuple(
+        line.removeprefix(".SH ")
+        for line in manual_path.read_text().splitlines()
+        if line.startswith(".SH ")
+    )
+    assert actual_manual_headings == expected_manual_headings
+
+    markdown_link = re.compile(r"(?<!!)\[[^]]+\]\(([^)]+)\)")
+    checked_links = set()
+    for source in expected_markdown_headings:
+        for target in markdown_link.findall(source.read_text()):
+            path_text = target.partition("#")[0]
+            if not path_text or "://" in path_text:
+                continue
+            destination = (source.parent / path_text).resolve()
+            assert destination.exists(), (source, target)
+            checked_links.add(
+                (source.relative_to(root), destination.relative_to(root))
+            )
+
+    assert checked_links == {
+        (Path("README.md"), Path("docs/credential-isolation.md")),
+        (Path("README.md"), Path("docs/sync-hooks.md")),
+        (
+            Path("docs/sync-hooks.md"),
+            Path("examples/sync-hooks/genie_db_sync.py"),
+        ),
+    }
+
+    manual = manual_path.read_text()
+    for documented_source_path in (
+        "docs/credential-isolation.md",
+        "examples/sync-hooks/genie_db_sync.py",
+    ):
+        assert documented_source_path in manual
+        assert (root / documented_source_path).exists()
+
+    readme = readme_path.read_text()
+    assert "man sbx" in readme
+    assert "Template configuration file format" not in readme
+    assert "Destination, verified-TLS authority" not in readme
+    assert "LIBRESBX_SYNC_TMPDIR" not in readme
+
+
+def test_manual_configuration_grammar_matches_the_config_parser_registry():
+    manual = (Path(__file__).parents[1] / "sbx.1").read_text()
+    block = manual.split("The supported directives are:\n.PP\n.nf\n", 1)[1].split(
+        "\n.fi", 1
+    )[0]
+    documented = {line.split(maxsplit=1)[0] for line in block.splitlines()}
+    expected = {
+        *BOOLEAN_DIRECTIVES,
+        *PATH_DIRECTIVES,
+        *SCALAR_DIRECTIVES,
+        "env",
+        "template",
+        "sync-hook",
+        "no-sync-hook",
+    }
+
+    assert documented == expected
+    for grammar in (
+        "env NAME=VALUE",
+        "template SELECTOR",
+        "sync-hook NAME /absolute/executable",
+        "no-sync-hook NAME",
+    ):
+        assert grammar in block
 
 
 def test_man_page_renders_user_configuration_template_format_and_examples():
@@ -1321,13 +1455,20 @@ def test_template_discovery_and_quick_start_stay_aligned_on_public_surfaces():
 
 
 def test_readme_uses_plain_user_paths_and_separates_configuration_from_templates():
-    readme = (Path(__file__).parents[1] / "README.md").read_text()
+    root = Path(__file__).parents[1]
+    readme = (root / "README.md").read_text()
+    manual = " ".join((root / "sbx.1").read_text().split())
 
     assert "`libresbx` is also installed as a convenience alias" in readme
     assert re.search(r"\bSBX\b", readme) is None
     assert "Global defaults live at `libresbx/config`" in readme
     assert "uses `$XDG_CONFIG_HOME` as its configuration home when it is an" in readme
     assert "when it is unset or relative, LibreSBX uses `$HOME/.config`" in readme
+    assert (
+        "XDG_CONFIG_HOME as its configuration home when it is an absolute path"
+        in manual
+    )
+    assert "When it is unset or relative" in manual
     assert "${XDG_CONFIG_HOME:-$HOME/.config}" not in readme
     assert ".libresbx" not in readme
     assert "UTF-8" not in readme

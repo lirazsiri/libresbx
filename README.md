@@ -137,7 +137,7 @@ without starting a sandbox.
 Interactive managed runs and `exec` can use `--detachable`. LibreSBX prefers
 compatible `dtach` 0.9 already available in the guest. When it is absent, the
 first request injects the packaged fallback into that sandbox only; later
-requests reuse it. Injection does not invoke a guest package manager or modify
+requests reuse it. Injection does not use a guest package manager or modify
 the selected image, and the packaged fallback currently supports Linux x86-64
 guests only. Failures while locating, copying, or publishing the fallback are
 reported with concise actionable errors. Once an executable is selected, an

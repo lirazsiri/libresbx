@@ -212,6 +212,8 @@ def test_packaged_readme_stays_a_concise_entrypoint_to_deeper_guides():
     )
     assert "[Credential isolation](docs/credential-isolation.md)" in readme
     assert (REPO_ROOT / "docs" / "credential-isolation.md").is_file()
+    assert "guide](docs/sync-hooks.md)" in readme
+    assert (REPO_ROOT / "docs" / "sync-hooks.md").is_file()
     assert "The complete selector rules" in readme
     assert "live in `man sbx`" in readme
 

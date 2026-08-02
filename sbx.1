@@ -691,7 +691,8 @@ Use
 to keep the supplied options for the current project. LibreSBX prints the file
 it updated. LibreSBX uses
 .B XDG_CONFIG_HOME
-as its configuration home when set, otherwise
+as its configuration home when it is an absolute path. When it is unset or
+relative, LibreSBX uses
 .IR ~/.config .
 To set defaults for every project, edit:
 .PP
