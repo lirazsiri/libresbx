@@ -158,6 +158,19 @@ print(build_wheel(str(pathlib.Path(sys.argv[1]).resolve())))
         ).read_bytes()
 
 
+def test_packaged_readme_stays_a_concise_entrypoint_to_deeper_guides():
+    readme = (REPO_ROOT / "README.md").read_text()
+
+    assert len(readme.split()) <= 4000
+    assert readme.index("## Quick start: run, commit, and review") < readme.index(
+        "## Command reference"
+    )
+    assert "[Credential isolation](docs/credential-isolation.md)" in readme
+    assert (REPO_ROOT / "docs" / "credential-isolation.md").is_file()
+    assert "The complete selector rules" in readme
+    assert "live in `man sbx`" in readme
+
+
 def test_wheel_installs_entry_points_without_network(tmp_path):
     source = tmp_path / "source"
     wheelhouse = tmp_path / "wheelhouse"

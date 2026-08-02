@@ -3,24 +3,29 @@
 Synchronization hooks extend LibreSBX synchronization with trusted host-side
 automation. A hook can run commands in the existing guest and exchange files
 with it. This minimal hook runs the guest's test suite only when triggered by
-an actual `sbx sync`:
+an actual `sbx sync`. It creates the executable under the effective
+configuration home and writes the absolute path required by the current
+configuration grammar:
 
 ```sh
-cat > /absolute/path/to/after-sync <<'EOF'
+config_home=${XDG_CONFIG_HOME:-"$HOME/.config"}
+hook="$config_home/libresbx/hooks/after-sync"
+mkdir -p "$(dirname "$hook")"
+cat >"$hook" <<'EOF'
 #!/bin/sh
 set -eu
 [ "$#" -eq 1 ] && [ "$1" = sync ] || exit 0
 "$LIBRESBX_GUEST_EXEC" make test
 EOF
-chmod +x /absolute/path/to/after-sync
+chmod +x "$hook"
+mkdir -p "$config_home/libresbx"
+printf 'sync-hook test %s\n' "$hook" >>"$config_home/libresbx/config"
 ```
 
-Add the hook to `~/.config/libresbx/config` or the project configuration
-printed by `sbx --save`:
-
-```text
-sync-hook test /absolute/path/to/after-sync
-```
+The appended line has the accepted form
+`sync-hook test /absolute/path/to/after-sync`, with the actual absolute
+configuration-home path substituted. To configure a project instead, put that
+same line in the project configuration printed by `sbx --save`.
 
 On a synchronization boundary, LibreSBX completes built-in Git synchronization
 and then invokes:

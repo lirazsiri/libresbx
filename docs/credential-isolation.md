@@ -1,0 +1,158 @@
+# Credential isolation
+
+LibreSBX treats the guest, its processes, and its filesystem as untrusted. The
+host credential store remains canonical: normal Codex and Claude agent
+invocations do not copy or mount the provider's real credential file into the
+guest. Instead, LibreSBX gives Microsandbox the minimum current authentication
+material needed for the provider authority.
+
+This guide describes the stable user-visible boundary. It also explains the
+explicit live-mount fallback, which intentionally removes that boundary.
+
+## Choose the authentication mode
+
+| Provider | Host authentication | Isolated behavior | Host prerequisite |
+|---|---|---|---|
+| Codex | ChatGPT OAuth | The current access token is restricted to the `Authorization: Bearer` header at `chatgpt.com`. A non-secret guest facade supplies the local account fields Codex needs. Refresh and ID tokens stay out of Microsandbox. | Complete `codex login` on the host. |
+| Codex | `OPENAI_API_KEY` | The key is mapped only for `api.openai.com`. | Export a valid key in the host environment. |
+| Claude | Subscription OAuth | The current access token is exposed as `CLAUDE_CODE_OAUTH_TOKEN` only for the `Authorization: Bearer` header at `api.anthropic.com`. | Complete host Claude sign-in and keep `~/.claude/.credentials.json` available. |
+| Claude | `ANTHROPIC_API_KEY` | API-key authentication is passed independently of the subscription credential file. | Export a valid key in the host environment. |
+
+Codex and Claude use separate persistent sandboxes. Isolated and live-mounted
+authentication also select different sandbox identities, so switching modes
+does not silently reuse a sandbox created under the other boundary.
+
+Support is keyed to selecting the `codex` or `claude` agent template, including
+a standalone custom template with that name. An arbitrary command run with
+`--template codex` or `--template claude` is not treated as an agent invocation.
+
+## Stable isolated boundary
+
+### Codex
+
+Built-in Codex never mounts or copies the host's real `auth.json` by default.
+With ChatGPT OAuth, the host Codex store is canonical. LibreSBX reads the
+current access token and account metadata before each new Codex invocation. It
+asks the host `codex app-server` to refresh when the access token needs it,
+then updates the sandbox mapping before starting the workload.
+
+The guest auth facade contains a placeholder access token, an empty refresh
+token, and only the account metadata Codex needs locally. The real access token
+is supplied separately through the destination- and header-bound mapping. The
+host refresh token and real auth file do not enter the guest.
+
+With `OPENAI_API_KEY`, LibreSBX creates or updates the provider mapping for
+`api.openai.com`; it does not use the ChatGPT OAuth facade.
+
+### Claude
+
+Normal built-in Claude subscription OAuth keeps the host's real
+`~/.claude/.credentials.json` out of the guest. LibreSBX reads the current
+access token and account identity, but the host file remains canonical.
+
+Before an invocation, LibreSBX rereads the host credential. When the token is
+within its refresh window, it invokes the host Claude CLI in safe,
+non-interactive mode so Claude's own client can rotate and rewrite its
+credential file. LibreSBX does not implement Anthropic's OAuth refresh
+protocol. Claude has no metadata-only forced refresh, so a token that is close
+to expiry but remains server-valid may be retried at the next invocation.
+
+Only a fresh sandbox created through a verified built-in `sbx claude`
+invocation with subscription authentication can receive the optional account
+metadata snapshot. The host `~/.claude.json` must contain
+`hasCompletedOnboarding: true` as a boolean and complete non-empty account
+email, organization UUID, and organization name values. The guest-local
+`/home/agent/.claude.json` copy contains only those fields, the onboarding
+marker, and a trust marker for the current guest project. Tokens, project
+history, and other Claude state are excluded. Missing or malformed state keeps
+the launch credential-only, so Claude may show onboarding or incomplete
+identity fields.
+
+When the same complete subscription state has a recognized built-in theme in
+host `~/.claude/settings.json`, LibreSBX also projects only that validated theme.
+No other host setting is projected. The metadata and theme projection does not
+grant authentication, and guest changes to the metadata copy do not affect the
+host.
+
+API-key authentication, Codex, standalone custom `FROM` templates, and
+arbitrary commands launched with `--template claude` do not receive the Claude
+metadata snapshot. A no-`FROM` Claude overlay retains the verified built-in
+behavior.
+
+## Refresh and retry
+
+Credential reconciliation happens immediately before a new managed agent
+invocation; there is no background refresh monitor. A reused sandbox receives
+the current mapping for future connections without replacing its private state.
+
+An existing network connection keeps the credential snapshot it opened with.
+If it outlives the old token, an in-session request can still fail after the
+sandbox mapping has been updated. Recover at the invocation boundary:
+
+1. Exit the failed guest agent session.
+2. Verify or refresh authentication with the provider's host client. For
+   Codex OAuth, use `codex login` when sign-in is no longer valid. For Claude
+   subscription OAuth, run the host Claude client so it can refresh an invalid
+   token.
+3. Start a new `sbx codex` or `sbx claude` invocation.
+4. Retry the request on the new connection.
+
+For API keys, correct the host environment before starting the new invocation.
+Do not wait for an isolated guest login or a background rotation: neither is
+part of this boundary.
+
+## Runtime requirements
+
+Exact-header Codex and Claude OAuth isolation requires Microsandbox 0.6.7 or
+newer. Codex API-key authentication retains the Microsandbox 0.6.6 minimum.
+The real `msb --version` command must emit one canonical stable release line,
+such as `msb 0.6.7`, to stdout without stderr output.
+
+New OAuth sandboxes use Microsandbox's exact-header secret mapping. New
+Codex API-key sandboxes use its authority-bound secret mapping. Reused
+sandboxes rotate either mapping for future connections. These runtime
+mechanisms are stated here to make the version and connection-lifetime
+contract actionable; they are not additional configuration surfaces.
+
+Destination, verified-TLS authority, and exact-header binding prevent the
+runtime from placing a real OAuth credential on an attacker-controlled
+destination or outside the allowed bearer header. This is destination and
+header-placement isolation, not complete credential non-exportability from an
+actively compromised guest. Protection against response reflection from the
+allowed authority and path-specific substitution is outside the current
+boundary.
+
+## Explicit live-mount fallback
+
+Use `--disable-credential-isolation` only as a temporary escape hatch when the
+normal isolated mode cannot serve the provider session:
+
+```bash
+sbx --disable-credential-isolation codex
+sbx --disable-credential-isolation claude
+```
+
+The option live-mounts the provider's existing host credential file read-write
+at a fixed guest destination:
+
+| Agent template | Built-in image destination | Other custom `FROM` destination |
+|---|---|---|
+| Codex | `/home/agent/.codex/auth.json` | `/root/.codex/auth.json` |
+| Claude | `/home/agent/.claude/.credentials.json` | `/root/.claude/.credentials.json` |
+
+The host source is `~/.codex/auth.json` for Codex and
+`~/.claude/.credentials.json` for Claude. Each file must already exist. The
+fallback cannot be combined with `OPENAI_API_KEY` for Codex or
+`ANTHROPIC_API_KEY` for Claude; `OPENAI_API_KEY` does not affect Claude.
+
+This fallback bypasses the brokered secret mapping, boundary labels, version
+preflight, and credential reconciliation. It is invocation-only and cannot be
+saved. The built-in Claude fallback can still receive the filtered account
+metadata described above; standalone custom `FROM` templates do not.
+
+The security consequence is direct and intentional: the untrusted guest can
+read, modify, and refresh the real host credential, and its changes affect the
+host immediately. With Claude, guest processes receive read, write, and
+refresh authority. Surviving guest processes retain that authority for the
+mount lifetime, until the sandbox is stopped or removed. Removing a sandbox
+cannot undo a credential change already made through the live mount.
