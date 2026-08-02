@@ -119,8 +119,17 @@ elif test -e "$payload_directory"; then
         && test -w "$payload_directory" \
         && test -x "$payload_directory" || exit 66
 else
-    mkdir "$payload_directory" || exit 67
+    if ! mkdir "$payload_directory"; then
+        test -e "$payload_directory" \
+            || test -L "$payload_directory" \
+            || exit 67
+    fi
 fi
+test ! -L "$payload_directory" \
+    && test -d "$payload_directory" \
+    && test -r "$payload_directory" \
+    && test -w "$payload_directory" \
+    && test -x "$payload_directory" || exit 66
 chmod 700 "$payload_directory" || exit 67
 test ! -e "$stage" && test ! -L "$stage" || exit 68
 """.strip()

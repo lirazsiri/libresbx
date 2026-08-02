@@ -1194,6 +1194,67 @@ def test_concurrent_winner_is_preserved_and_only_request_stage_is_cleaned():
     )
 
 
+@pytest.mark.parametrize(
+    ("concurrent_result", "expected_status"),
+    [
+        ("directory", 0),
+        ("file", 66),
+        ("symlink", 66),
+        ("inaccessible", 66),
+        ("absent", 67),
+    ],
+)
+def test_prepare_script_revalidates_concurrent_directory_creator(
+    tmp_path,
+    concurrent_result,
+    expected_status,
+):
+    executable_directory = tmp_path / "bin"
+    executable_directory.mkdir()
+    mkdir = executable_directory / "mkdir"
+    mkdir.write_text(
+        """#!/bin/sh
+case "$CONCURRENT_RESULT" in
+    directory) /bin/mkdir "$1" ;;
+    file) : > "$1" ;;
+    symlink)
+        /bin/mkdir "$1.target"
+        /bin/ln -s "$1.target" "$1"
+        ;;
+    inaccessible) /bin/mkdir -m 000 "$1" ;;
+    *) exit 1 ;;
+esac
+exit 1
+"""
+    )
+    mkdir.chmod(0o700)
+    payload_directory = tmp_path / "payload"
+    stage = payload_directory / ".dtach-race.stage"
+
+    completed = subprocess.run(
+        (
+            "/bin/sh",
+            "-c",
+            local_sessions._PREPARE_DTACH_STAGE,
+            "libresbx-dtach-prepare",
+            str(payload_directory),
+            str(stage),
+        ),
+        check=False,
+        capture_output=True,
+        timeout=5,
+        env={
+            **os.environ,
+            "CONCURRENT_RESULT": concurrent_result,
+            "PATH": f"{executable_directory}:{os.environ.get('PATH', '')}",
+        },
+    )
+    if concurrent_result == "inaccessible":
+        payload_directory.chmod(0o700)
+
+    assert completed.returncode == expected_status
+
+
 def test_publish_script_allows_unsynchronized_identical_first_installers(
     tmp_path,
 ):
