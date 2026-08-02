@@ -14,6 +14,7 @@ They are not active backlog and must not be routed to `work`.
 - [Docker SBX interface compatibility](wishes/docker-sbx-interface-compatibility/WISH.md)
 - [Dockerfile-style template provisioning](wishes/dockerfile-template-provisioning/WISH.md)
 - [Exact-header secret placement proof](wishes/exact-header-secret-placement/WISH.md)
+- [Exchange committed Git work with a live isolated sandbox](wishes/live-host-git-sync/WISH.md)
 - [Genie database reconciliation](wishes/genie-database-reconciliation/WISH.md)
 - [Global configuration store](wishes/global-config-store/WISH.md)
 - [Host agent projection](wishes/host-agent-projection/WISH.md)
