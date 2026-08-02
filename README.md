@@ -199,7 +199,10 @@ example installs a hook under the effective configuration home and adds the
 exact absolute path required by the current configuration grammar:
 
 ```sh
-config_home=${XDG_CONFIG_HOME:-"$HOME/.config"}
+case ${XDG_CONFIG_HOME-} in
+  /*) config_home=$XDG_CONFIG_HOME ;;
+  *) config_home=$HOME/.config ;;
+esac
 hook="$config_home/libresbx/hooks/after-sync"
 mkdir -p "$(dirname "$hook")"
 cat >"$hook" <<'EOF'
@@ -230,21 +233,26 @@ removal so work is not silently discarded.
 
 ## Credentials
 
-Sign in on the host before starting an OAuth-backed agent. LibreSBX keeps the
-real host credential file out of the guest by default and refreshes or rotates
-the mapped credential at invocation boundaries.
+Sign in on the host before starting an OAuth-backed agent. Built-in agent
+templates and their no-`FROM` overlays broker the current credential at
+invocation boundaries instead of mounting the real host credential file.
 
 | Provider | Host authentication | Default guest boundary | If authentication fails |
 |---|---|---|---|
 | Codex | ChatGPT OAuth from `codex login` | Current access token is bound to `chatgpt.com`; the real `auth.json` stays on the host | Exit the guest session, confirm host login, start a new `sbx codex` invocation, and retry |
 | Codex | `OPENAI_API_KEY` | Key is bound to `api.openai.com` | Correct the host environment, start a new invocation, and retry |
-| Claude | Subscription OAuth from host `claude` | Current access token is bound to `api.anthropic.com`; the real credentials file stays on the host | Run the host Claude client to refresh if needed, start a new `sbx claude` invocation, and retry |
+| Claude | Subscription OAuth from host `claude` | Built-in and no-`FROM` Claude templates bind the current access token to `api.anthropic.com`; a standalone custom `FROM` Claude template instead projects the real credentials file read-write | Run the host Claude client to refresh if needed, start a new `sbx claude` invocation, and retry |
 | Claude | `ANTHROPIC_API_KEY` | Key authentication does not use the subscription credential file | Correct the host environment, start a new invocation, and retry |
 
 An already-open connection keeps its previous credential snapshot after a
 rotation, so retry from a new LibreSBX invocation rather than waiting inside a
 failed session. OAuth exact-header isolation requires Microsandbox 0.6.7 or
 newer; Codex API-key authentication requires 0.6.6 or newer.
+
+Selecting the `claude` template selects Claude credential handling even when
+the command is overridden. Such an override keeps the selected template's
+credential boundary, but only a built-in/no-`FROM` invocation whose first
+command word is `claude` can receive the filtered account-metadata snapshot.
 
 `--disable-credential-isolation` is an explicit temporary escape hatch for
 Codex or Claude agent invocations. It live-mounts the provider's real host
@@ -259,10 +267,11 @@ startup metadata, custom-template behavior, and the exact live-mount paths.
 
 ## Configuration
 
-LibreSBX uses `$XDG_CONFIG_HOME` as its configuration home when set, otherwise
-`~/.config`. Global defaults live in `~/.config/libresbx/config`; `--save`
-writes the project configuration and prints its path. Configuration contains
-one setting per line, for example:
+LibreSBX uses `$XDG_CONFIG_HOME` as its configuration home when it is an
+absolute path; when it is unset or relative, LibreSBX uses `$HOME/.config`.
+Global defaults live at `libresbx/config` below that effective configuration
+home; `--save` writes the project configuration and prints its path.
+Configuration contains one setting per line, for example:
 
 ```text
 no-net
@@ -281,7 +290,8 @@ precedence rules.
 ## Templates
 
 Templates are named, Dockerfile-like recipes that choose an image and describe
-guest preparation. Create `~/.config/libresbx/templates/dev` (template names do
+guest preparation. Create `libresbx/templates/dev` below the effective
+configuration home (template names do
 not use filename extensions):
 
 ```text
@@ -302,12 +312,13 @@ sbx --template dev --save
 ```
 
 Named templates are selected from the project configuration directory, then
-`~/.config/libresbx/templates`, then the built-in `claude` and `codex`
-templates. A no-`FROM` template with one of those built-in names keeps the
-corresponding built-in image and managed agent behavior; an explicit `FROM`
-makes it standalone. LibreSBX can use a compatible local Linux x86-64 agent
-installation through a read-only mount or perform the built-in network
-installation when it is missing or incompatible.
+the global `libresbx/templates` directory below the effective configuration
+home, then the built-in `claude` and `codex` templates. A no-`FROM` template
+with one of those built-in names keeps the corresponding built-in image and
+managed agent behavior; an explicit `FROM` makes it standalone. LibreSBX can
+use a compatible local Linux x86-64 agent installation through a read-only
+mount or perform the built-in network installation when it is missing or
+incompatible.
 
 Templates are trusted configuration. Their `COPY` instructions can disclose
 host files and their `RUN` instructions execute commands with the sandbox's

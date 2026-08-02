@@ -8,7 +8,10 @@ configuration home and writes the absolute path required by the current
 configuration grammar:
 
 ```sh
-config_home=${XDG_CONFIG_HOME:-"$HOME/.config"}
+case ${XDG_CONFIG_HOME-} in
+  /*) config_home=$XDG_CONFIG_HOME ;;
+  *) config_home=$HOME/.config ;;
+esac
 hook="$config_home/libresbx/hooks/after-sync"
 mkdir -p "$(dirname "$hook")"
 cat >"$hook" <<'EOF'

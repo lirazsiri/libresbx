@@ -12,6 +12,7 @@ import pytest
 from setuptools.config.pyprojecttoml import load_file
 
 from libresbx.cli import HELP_TEXT
+from libresbx.config import ConfigStore
 from libresbx.sbx_compat import help_text as compatibility_help_text
 
 
@@ -133,7 +134,7 @@ def test_claude_account_snapshot_boundary_is_precise_in_deep_reference():
         "does not grant authentication",
         "API-key authentication",
         "standalone custom `FROM` templates",
-        "arbitrary commands launched with `--template claude`",
+        "command overrides whose first word is not `claude`",
     ):
         assert phrase.casefold() in guide.casefold(), phrase
     for phrase in (
@@ -962,23 +963,45 @@ def test_sync_hook_contract_is_documented_on_public_and_contributor_surfaces():
         assert hand_holding not in raw_reference.casefold()
 
 
-def test_first_sync_hook_example_runs_from_effective_configuration_home(tmp_path):
+@pytest.mark.parametrize(
+    ("xdg_value", "uses_xdg"),
+    ((None, False), ("absolute", True), ("relative-config", False)),
+)
+def test_first_sync_hook_example_runs_from_effective_configuration_home(
+    tmp_path, xdg_value, uses_xdg
+):
     root = Path(__file__).parents[1]
     for document in (root / "README.md", root / "docs" / "sync-hooks.md"):
         source = document.read_text()
-        section = source.split("config_home=${XDG_CONFIG_HOME", 1)[1]
-        script = "config_home=${XDG_CONFIG_HOME" + section.split("```", 1)[0]
-        config_home = tmp_path / document.stem
+        script = source.split("```sh", 1)[1].split("```", 1)[0]
+        case = "unset" if xdg_value is None else xdg_value
+        home = tmp_path / document.stem / case / "home"
+        absolute_xdg = tmp_path / document.stem / case / "xdg"
+        config_home = absolute_xdg if uses_xdg else home / ".config"
+        environment = {"HOME": str(home), "PATH": os.environ["PATH"]}
+        if xdg_value is not None:
+            environment["XDG_CONFIG_HOME"] = (
+                str(absolute_xdg) if uses_xdg else xdg_value
+            )
         subprocess.run(
             ["/bin/sh", "-eu", "-c", script],
             check=True,
-            env={"HOME": str(tmp_path / "home"), "XDG_CONFIG_HOME": str(config_home)},
+            env=environment,
         )
         hook = config_home / "libresbx" / "hooks" / "after-sync"
         config = config_home / "libresbx" / "config"
         assert hook.stat().st_mode & 0o100
         assert config.read_text() == f"sync-hook test {hook}\n"
         assert hook.read_text().startswith("#!/bin/sh\nset -eu\n")
+        store = ConfigStore(
+            str(tmp_path),
+            home=str(home),
+            xdg_config_home=str(absolute_xdg) if uses_xdg else None,
+        )
+        loaded = store.load()
+        assert [(item.name, item.executable) for item in loaded.sync_hooks] == [
+            ("test", str(hook))
+        ]
 
 
 def test_sync_hook_operational_limits_and_project_workflow_are_documented():
@@ -1128,8 +1151,8 @@ def test_deep_reference_covers_isolated_and_live_mount_claude_credentials():
     run_help = " ".join(compatibility_help_text("run").split())
 
     for phrase in (
-        "Normal built-in Claude subscription OAuth",
-        "keeps the host's real `~/.claude/.credentials.json` out of the guest",
+        "Built-in Claude subscription OAuth and no-`FROM` Claude overlays",
+        "keep the host's real `~/.claude/.credentials.json` out of the guest",
         "exposed as `CLAUDE_CODE_OAUTH_TOKEN` only for the `Authorization: Bearer` "
         "header at `api.anthropic.com`",
         "No other host setting is projected",
@@ -1139,6 +1162,19 @@ def test_deep_reference_covers_isolated_and_live_mount_claude_credentials():
         "standalone custom template with that name",
         "`/root/.codex/auth.json`",
         "`/root/.claude/.credentials.json`",
+    ):
+        assert phrase.casefold() in guide.casefold(), phrase
+
+    for phrase in (
+        "command override with `--template claude` is therefore still a Claude "
+        "agent invocation",
+        "standalone custom `FROM` template keeps its read-write credential "
+        "projection",
+        "subscription authentication without `ANTHROPIC_API_KEY`",
+        "projects the real host `~/.claude/.credentials.json` read-write",
+        "command overrides whose first word is not `claude` do not receive the "
+        "Claude metadata snapshot",
+        "no-`FROM` Claude overlay retains the verified built-in behavior",
     ):
         assert phrase.casefold() in guide.casefold(), phrase
 
@@ -1205,7 +1241,8 @@ def test_template_discovery_and_quick_start_stay_aligned_on_public_surfaces():
     shared_contract = (
         "do not use filename extensions",
         "XDG_CONFIG_HOME",
-        "~/.config/libresbx/templates",
+        "global `libresbx/templates` directory below the effective configuration "
+        "home",
         "COPY",
         "RUN",
         "ENV",
@@ -1235,8 +1272,9 @@ def test_readme_uses_plain_user_paths_and_separates_configuration_from_templates
 
     assert "`libresbx` is also installed as a convenience alias" in readme
     assert re.search(r"\bSBX\b", readme) is None
-    assert "~/.config/libresbx/config" in readme
-    assert "uses `$XDG_CONFIG_HOME` as its configuration home" in readme
+    assert "Global defaults live at `libresbx/config`" in readme
+    assert "uses `$XDG_CONFIG_HOME` as its configuration home when it is an" in readme
+    assert "when it is unset or relative, LibreSBX uses `$HOME/.config`" in readme
     assert "${XDG_CONFIG_HOME:-$HOME/.config}" not in readme
     assert ".libresbx" not in readme
     assert "UTF-8" not in readme

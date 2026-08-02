@@ -1,10 +1,10 @@
 # Credential isolation
 
 LibreSBX treats the guest, its processes, and its filesystem as untrusted. The
-host credential store remains canonical: normal Codex and Claude agent
-invocations do not copy or mount the provider's real credential file into the
-guest. Instead, LibreSBX gives Microsandbox the minimum current authentication
-material needed for the provider authority.
+host credential store remains canonical for built-in agent templates and their
+no-`FROM` overlays: those templates do not copy or mount the provider's real
+credential file into the guest. A standalone custom `FROM` template named
+`claude` has a different default described below.
 
 This guide describes the stable user-visible boundary. It also explains the
 explicit live-mount fallback, which intentionally removes that boundary.
@@ -15,16 +15,19 @@ explicit live-mount fallback, which intentionally removes that boundary.
 |---|---|---|---|
 | Codex | ChatGPT OAuth | The current access token is restricted to the `Authorization: Bearer` header at `chatgpt.com`. A non-secret guest facade supplies the local account fields Codex needs. Refresh and ID tokens stay out of Microsandbox. | Complete `codex login` on the host. |
 | Codex | `OPENAI_API_KEY` | The key is mapped only for `api.openai.com`. | Export a valid key in the host environment. |
-| Claude | Subscription OAuth | The current access token is exposed as `CLAUDE_CODE_OAUTH_TOKEN` only for the `Authorization: Bearer` header at `api.anthropic.com`. | Complete host Claude sign-in and keep `~/.claude/.credentials.json` available. |
+| Claude | Subscription OAuth, built-in or no-`FROM` overlay | The current access token is exposed as `CLAUDE_CODE_OAUTH_TOKEN` only for the `Authorization: Bearer` header at `api.anthropic.com`; the real credential file stays on the host. | Complete host Claude sign-in and keep `~/.claude/.credentials.json` available. |
+| Claude | Subscription OAuth, standalone custom `FROM` | The real host credential file is projected read-write at `/root/.claude/.credentials.json`; this is not the isolated boundary. | Complete host Claude sign-in and accept the writable exposure, or use a built-in/no-`FROM` template. |
 | Claude | `ANTHROPIC_API_KEY` | API-key authentication is passed independently of the subscription credential file. | Export a valid key in the host environment. |
 
 Codex and Claude use separate persistent sandboxes. Isolated and live-mounted
 authentication also select different sandbox identities, so switching modes
 does not silently reuse a sandbox created under the other boundary.
 
-Support is keyed to selecting the `codex` or `claude` agent template, including
-a standalone custom template with that name. An arbitrary command run with
-`--template codex` or `--template claude` is not treated as an agent invocation.
+Credential handling is keyed to selecting the `codex` or `claude` agent
+template, including a standalone custom template with that name. A command
+override with `--template claude` is therefore still a Claude agent invocation:
+a built-in or no-`FROM` template keeps its brokered boundary, while a standalone
+custom `FROM` template keeps its read-write credential projection.
 
 ## Stable isolated boundary
 
@@ -46,9 +49,9 @@ With `OPENAI_API_KEY`, LibreSBX creates or updates the provider mapping for
 
 ### Claude
 
-Normal built-in Claude subscription OAuth keeps the host's real
-`~/.claude/.credentials.json` out of the guest. LibreSBX reads the current
-access token and account identity, but the host file remains canonical.
+Built-in Claude subscription OAuth and no-`FROM` Claude overlays keep the
+host's real `~/.claude/.credentials.json` out of the guest. LibreSBX reads the
+current access token and account identity, but the host file remains canonical.
 
 Before an invocation, LibreSBX rereads the host credential. When the token is
 within its refresh window, it invokes the host Claude CLI in safe,
@@ -74,10 +77,17 @@ No other host setting is projected. The metadata and theme projection does not
 grant authentication, and guest changes to the metadata copy do not affect the
 host.
 
-API-key authentication, Codex, standalone custom `FROM` templates, and
-arbitrary commands launched with `--template claude` do not receive the Claude
-metadata snapshot. A no-`FROM` Claude overlay retains the verified built-in
-behavior.
+API-key authentication, Codex, standalone custom `FROM` templates, and command
+overrides whose first word is not `claude` do not receive the Claude metadata
+snapshot. A no-`FROM` Claude overlay retains the verified built-in behavior.
+
+For subscription authentication without `ANTHROPIC_API_KEY`, a standalone
+custom `FROM` template named `claude` projects the real host
+`~/.claude/.credentials.json` read-write at
+`/root/.claude/.credentials.json`. Selecting that template remains a Claude
+agent invocation even when its command is overridden. The override changes
+neither this writable credential boundary nor the absence of the filtered
+account-metadata snapshot.
 
 ## Refresh and retry
 
