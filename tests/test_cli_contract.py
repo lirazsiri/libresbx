@@ -63,6 +63,94 @@ from libresbx.sessions import (
     SessionUncertainty,
     SessionUncertaintyReason,
 )
+from libresbx.sbx_compat import help_text as compatibility_help_text
+
+
+def test_manual_command_subsections_match_local_cli_contracts():
+    raw_manual = (Path(__file__).parents[1] / "sbx.1").read_text().replace(
+        "\\-", "-"
+    )
+    reference = raw_manual.split(".SH COMMAND REFERENCE\n", 1)[1].split(
+        "\n.SH HOST CLIPBOARD PASTE", 1
+    )[0]
+    commands = (
+        "run",
+        "ls",
+        "sessions",
+        "attach",
+        "exec",
+        "sync",
+        "stop",
+        "rm",
+        "cp",
+        "diagnose",
+    )
+    sections = {}
+    for index, command in enumerate(commands):
+        marker = f".SS {command}\n"
+        start = reference.index(marker)
+        following = [
+            reference.find(f".SS {other}\n", start + len(marker))
+            for other in commands[index + 1 :]
+        ]
+        following = [position for position in following if position >= 0]
+        end = min(following) if following else len(reference)
+        sections[command] = reference[start:end]
+
+    for command, section in sections.items():
+        help_page = compatibility_help_text(command)
+        usage_lines = (
+            line.removeprefix("Usage: ").strip()
+            for line in help_page.split("\n\n", 1)[0].splitlines()
+            if line.startswith(("Usage: ", "       "))
+        )
+        for synopsis in usage_lines:
+            assert synopsis in section, (command, synopsis)
+
+    local_options = {
+        "ls": ("--json", "--quiet"),
+        "sessions": ("--json", "--quiet"),
+        "exec": (
+            "--force",
+            "--interactive",
+            "--tty",
+            "--no-tty",
+            "--env",
+            "--workdir",
+            "--user",
+            "--detachable",
+        ),
+        "rm": ("--all", "--force"),
+        "diagnose": ("--debug",),
+    }
+    for command, options in local_options.items():
+        for option in options:
+            assert option in sections[command], (command, option)
+
+    for command in ("run", "ls", "sessions", "attach", "exec", "sync", "stop"):
+        assert "selector" in sections[command].casefold() or "Managed runs" in sections[
+            command
+        ]
+    assert "selector is required" in sections["rm"].casefold()
+    assert "no default sandbox" in sections["cp"].casefold()
+    assert "without changing sandbox or project state" in sections[
+        "diagnose"
+    ].casefold()
+
+    for command, consequence in {
+        "run": "runtime failure is fatal",
+        "ls": "no trustworthy inventory",
+        "sessions": "reports the failure",
+        "attach": "no historical scrollback",
+        "exec": "preserving the sandbox",
+        "sync": "known partial results",
+        "stop": "leaves the affected sandbox running",
+        "rm": "may be indefinite",
+        "cp": "rejected before copying",
+        "diagnose": "returns failure",
+    }.items():
+        section_prose = " ".join(sections[command].casefold().split())
+        assert consequence in section_prose, (command, consequence)
 
 
 def _executable(path):

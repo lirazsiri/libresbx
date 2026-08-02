@@ -88,6 +88,51 @@ def test_install_man_refreshes_both_manual_names(tmp_path):
     assert (man_dir / "libresbx.1").read_bytes() == source
 
 
+def test_installed_manual_renders_local_command_reference_at_supported_widths(
+    tmp_path,
+):
+    renderer = shutil.which("groff")
+    if renderer is None:
+        return
+    man_dir = tmp_path / "share" / "man" / "man1"
+    _run(
+        ["make", "install-man", f"MANDIR={man_dir}"],
+        cwd=REPO_ROOT,
+        env={"PATH": "/usr/bin:/bin"},
+    )
+
+    for width in (72, 80):
+        for name in ("sbx.1", "libresbx.1"):
+            rendered = _run(
+                [
+                    renderer,
+                    "-man",
+                    f"-rLL={width}n",
+                    f"-rLT={width}n",
+                    "-Tutf8",
+                    str(man_dir / name),
+                ]
+            )
+            assert rendered.stderr == ""
+            prose = re.sub(r"\x1b\[[0-9;]*m", "", rendered.stdout)
+            prose = " ".join(prose.split())
+            assert "COMMAND REFERENCE" in prose
+            assert "Shared selectors" in prose
+            assert "Managed runs" in prose
+            assert "HOST CLIPBOARD PASTE" in prose
+            assert "docs/credential-isolation.md" in prose
+            for collapsed in (
+                "sbx--save",
+                "sbxsync",
+                "sbxexec",
+                "sbxrm",
+                "sbxcp",
+                "SELECTORselects",
+                "optionand",
+            ):
+                assert collapsed not in prose
+
+
 def test_install_docs_do_not_promise_that_pipx_installs_the_manual():
     readme = (REPO_ROOT / "README.md").read_text()
     makefile = (REPO_ROOT / "Makefile").read_text()

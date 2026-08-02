@@ -138,24 +138,18 @@ def test_claude_account_snapshot_boundary_is_precise_in_deep_reference():
     ):
         assert phrase.casefold() in guide.casefold(), phrase
     for phrase in (
-        "fresh sandbox",
-        "sbx claude",
-        "subscription authentication",
-        "hasCompletedOnboarding",
-        "guest-local",
-        "/home/agent/.claude.json",
-        "credential-only",
-        "show onboarding",
-        "does not grant authentication",
-        "API-key authentication",
-        "custom templates",
-        "arbitrary commands",
-        "--template claude",
+        "fresh verified built-in Claude invocation",
+        "complete account identity",
+        "contains no token or project history",
+        "grants no authentication",
+        "standalone custom",
+        "command override whose first word is not",
+        "No other host setting is projected",
     ):
         assert phrase.casefold() in manual.casefold(), phrase
 
 
-def test_host_clipboard_paste_has_compact_readme_and_detailed_manual_contract():
+def test_host_clipboard_paste_is_actionable_without_runtime_plumbing():
     root = Path(__file__).parents[1]
     raw_readme = (root / "README.md").read_text()
     raw_manual = (root / "sbx.1").read_text()
@@ -180,50 +174,49 @@ def test_host_clipboard_paste_has_compact_readme_and_detailed_manual_contract():
     for phrase in readme_contract:
         assert phrase.casefold() in readme.casefold(), phrase
 
-    detailed_contract = (
-        "all four resolved-plan conditions are true",
-        "terminal mode is enabled",
-        "the command is nonempty",
-        "basename of its first word is exactly the selected agent",
+    actionable_contract = (
+        "local Linux desktop",
+        "managed interactive",
         "wl-paste",
         "wl-clipboard",
         "xclip",
-        "text/uri-list",
-        "x-special/gnome-copied-files",
-        "image/png",
-        "one key-triggered transaction",
-        "no polling",
-        "no fan-out",
-        "only for the active named sandbox",
-        "pasted-<6-hex-code>-",
-        "recognizable sanitized source basename",
-        "without host directory information",
-        "generated PNG name",
-        "normal lifetime",
-        "Partial file-list failures",
+        "copied file, directory, or image",
+        "/tmp/pasted-...",
+        "paths are entered in clipboard order",
+        "first basename must match that agent",
+        "Command overrides",
+        "Copied names are sanitized",
+        "reveal no host directory",
+        "Partial transfers enter the successful paths",
         "silently forwards the original Ctrl+V",
-        "stdout and stderr remain connected directly",
-        "input-only PTY shim",
-        "ordinary bracketed text paste",
+        "Ordinary text paste",
         "redirected",
         "noninteractive",
-        "non-agent and generic commands",
-        "command overrides",
         "sbx exec",
         "sbx cp",
         "macOS",
         "Windows",
         "remote hosts",
     )
-    for phrase in detailed_contract:
+    for phrase in actionable_contract:
         assert phrase.casefold() in manual.casefold(), phrase
 
     for agent in ("`codex`", "`claude`"):
         assert agent in raw_readme
     assert ".B codex\nor\n.BR claude" in raw_manual
     assert "display" in manual.casefold()
-    assert "temporary host PNG staging is removed" in manual
-    assert "Provider output and clipboard bytes never become prompt input" in manual
+    clipboard = raw_manual.split(".SH HOST CLIPBOARD PASTE", 1)[1].split(
+        "\n.SH ", 1
+    )[0]
+    for implementation_detail in (
+        "text/uri-list",
+        "x-special/gnome-copied-files",
+        "image/png",
+        "msb copy",
+        "input-only PTY shim",
+        "Provider output",
+    ):
+        assert implementation_detail.casefold() not in clipboard.casefold()
     clipboard = raw_readme.split("### Host clipboard paste", 1)[1].split("##", 1)[0]
     for excluded_detail in (
         "resolved-plan",
@@ -233,6 +226,52 @@ def test_host_clipboard_paste_has_compact_readme_and_detailed_manual_contract():
         "input-only PTY shim",
     ):
         assert excluded_detail.casefold() not in clipboard.casefold()
+
+
+def test_manual_command_reference_is_local_and_single_sources_shared_rules():
+    raw = (Path(__file__).parents[1] / "sbx.1").read_text()
+    command_reference = raw.split(".SH COMMAND REFERENCE\n", 1)[1].split(
+        "\n.SH HOST CLIPBOARD PASTE", 1
+    )[0]
+    commands = (
+        "run",
+        "ls",
+        "sessions",
+        "attach",
+        "exec",
+        "sync",
+        "stop",
+        "rm",
+        "cp",
+        "diagnose",
+    )
+    positions = [command_reference.index(f".SS {command}\n") for command in commands]
+
+    assert positions == sorted(positions)
+    assert raw.count(".SS Shared selectors\n") == 1
+    assert raw.count(".SS Managed runs\n") == 1
+    for stale_section in (
+        ".SH COMMAND SYNTAX\n",
+        ".SH DETACHABLE TERMINAL SESSIONS\n",
+        ".SH LS STATUS OUTPUT\n",
+        ".SH SANDBOX REUSE\n",
+        ".SH EXAMPLES\n",
+    ):
+        assert stale_section not in raw
+
+    for index, command in enumerate(commands):
+        start = positions[index]
+        end = positions[index + 1] if index + 1 < len(positions) else len(
+            command_reference
+        )
+        section = command_reference[start:end]
+        assert section.count(".nf\n") >= 2, command
+        assert section.count(".fi\n") >= 2, command
+
+    assert raw.index(".SH HOST CLIPBOARD PASTE\n") > raw.index(".SS diagnose\n")
+    assert raw.index(".SH HOST CLIPBOARD PASTE\n") < raw.index(
+        ".SH RUN AND CONFIGURATION OPTIONS\n"
+    )
 
 
 def test_man_page_renders_user_configuration_template_format_and_examples():
@@ -252,13 +291,13 @@ def test_man_page_renders_user_configuration_template_format_and_examples():
     rendered = re.sub(r"\x1b\[[0-9;]*m", "", rendered)
     prose = " ".join(rendered.split())
 
-    assert "COMMANDS" in prose
+    assert "COMMAND REFERENCE" in prose
     assert "COMMAND MODEL" in prose
     assert "sbx codex = sbx run codex" in prose
     assert "built-in template names, not additional top-level commands" in prose
     assert "sbx -t codex /bin/bash" in prose
-    assert "SANDBOX REUSE" in prose
-    assert "most recently created one" in prose
+    assert "Managed runs" in prose
+    assert "most recently created" in prose
     assert "--new" in prose
     assert "CONFIGURATION" in prose
     assert "Configuration format" in prose
@@ -288,9 +327,10 @@ def test_man_page_renders_user_configuration_template_format_and_examples():
     assert "sbx --template dev --dry-run true" in prose
     assert "sbx --template dev /bin/sh" in prose
     assert "Templates are trusted host configuration" in prose
-    assert "EXAMPLES" in prose
-    assert "sbx --cpus 4 --memory 8G --no-net --save" in prose
-    assert "Make options sticky for the current project" in prose
+    assert "HOST CLIPBOARD PASTE" in prose
+    assert "Credential boundary" in prose
+    assert "docs/credential-isolation.md" in prose
+    assert "EXAMPLES" not in prose
     assert "RUN AND CONFIGURATION OPTIONS" in prose
     assert "Options that can be saved" in prose
     assert "Options for one run" in prose
@@ -378,7 +418,7 @@ def test_compatibility_contract_is_discoverable_without_bloating_top_level_help(
         "NAME:/absolute/path",
         "is implicit",
         "built-in template names, not additional top-level commands",
-        "most recently created one",
+        "most recently created sandbox",
         "Configuration format",
         "Template configuration file format",
         "Working example",
@@ -450,14 +490,14 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
 
     for phrase in (
         "appears after",
-        "must come before the agent name",
-        "LibreSBX removes it and forwards",
-        "put the directory before the command",
+        "must precede the agent name",
+        "after the agent name is removed",
+        "arguments are forwarded unchanged",
         "directory also determines the project configuration",
-        "bare environment name copied from the host",
-        "short flags may be combined",
-        "refuses multiple matches or uncommitted Git changes",
-        "exactly one endpoint must be inside a sandbox",
+        "copies a named host variable",
+        "short terminal flags",
+        "uncommitted changes or any active LibreSBX workload",
+        "exactly one endpoint",
     ):
         assert phrase.casefold() in manual.casefold(), phrase
 
@@ -474,7 +514,10 @@ def test_manual_synopses_match_cli_help_usage():
             for command in (
                 "run",
                 "ls",
+                "sessions",
+                "attach",
                 "exec",
+                "sync",
                 "stop",
                 "rm",
                 "cp",
@@ -499,18 +542,14 @@ def test_inventory_help_and_docs_publish_the_operational_status_contract():
     root = Path(__file__).parents[1]
     readme = " ".join((root / "README.md").read_text().split())
     manual_source = (root / "sbx.1").read_text().replace("\\-", "-")
-    status_section = manual_source.split(".SH LS STATUS OUTPUT\n", 1)[1].split(
-        "\n.SH ", 1
-    )[0]
+    status_section = manual_source.split(".SS ls\n", 1)[1].split("\n.SS ", 1)[0]
     manual = " ".join(status_section.split())
 
-    assert manual_source.count(".SH LS STATUS OUTPUT\n") == 1
-    assert "Running 1" not in manual_source.split(
-        ".SH LS STATUS OUTPUT\n", 1
-    )[0]
-    assert "Running 1" not in manual_source.split(
-        ".SH LS STATUS OUTPUT\n", 1
-    )[1].split("\n.SH ", 1)[1]
+    assert manual_source.count(".SS ls\n") == 1
+    assert "Running 1" not in manual_source.split(".SS ls\n", 1)[0]
+    assert "Running 1" not in manual_source.split(".SS ls\n", 1)[1].split(
+        "\n.SS ", 1
+    )[1]
 
     assert "Running ?" not in readme
     assert "Stopped 1" not in readme
@@ -519,15 +558,15 @@ def test_inventory_help_and_docs_publish_the_operational_status_contract():
         "Running 1",
         "Running 1*",
         "known active workload count",
-        "Counts are shown only for",
-        "No number means the count is unavailable",
-        "does not guarantee a clean workspace",
+        "counts appear only for",
+        "No number means unavailable",
+        "does not guarantee cleanliness",
         "never starts a stopped sandbox",
         "full Microsandbox fields",
         "sanitizes control and non-ASCII characters",
         "NO_COLOR",
         "sanitized names only",
-        "JSON and quiet modes are mutually exclusive",
+        "output modes are mutually exclusive",
     ):
         assert phrase.casefold() in manual.casefold(), phrase
 
@@ -540,19 +579,19 @@ def test_inventory_help_and_docs_publish_the_operational_status_contract():
 def test_removal_coordination_and_data_loss_boundaries_are_documented():
     root = Path(__file__).parents[1]
     readme = " ".join((root / "README.md").read_text().split())
+    manual_source = (root / "sbx.1").read_text().replace("\\-", "-")
     manual = " ".join(
-        (root / "sbx.1").read_text().replace("\\-", "-").split()
+        manual_source.split(".SS rm\n", 1)[1].split("\n.SS ", 1)[0].split()
     )
 
     for phrase in (
         "separate workload",
-        "same sandbox",
+        "share a sandbox",
         "entire selection",
         "running keepalive sandbox",
         "may be indefinite",
         "final Git synchronization before deletion",
         "uncommitted guest changes",
-        "msb stop",
         "msb rm",
         "final-sync guarantee",
     ):
@@ -1097,7 +1136,7 @@ def test_readme_routes_credential_decisions_to_the_deep_reference():
         assert phrase.casefold() in normalized_guide.casefold(), phrase
 
 
-def test_codex_run_help_and_manual_cover_preflight_rotation_and_retry():
+def test_codex_run_help_and_manual_preserve_credential_semantics_at_right_depth():
     run_help = " ".join(compatibility_help_text("run").split())
     manual = (Path(__file__).parents[1] / "sbx.1").read_text()
     manual_prose = " ".join(manual.split())
@@ -1121,25 +1160,36 @@ def test_codex_run_help_and_manual_cover_preflight_rotation_and_retry():
         assert phrase in run_help, phrase
 
     for phrase in (
-        "By default, built-in Codex never mounts or copies the host's real",
-        "Sign in on the host with",
-        "asks host Codex app-server to refresh when needed",
-        "New OAuth sandboxes use",
-        "Reused sandboxes in either mode use",
+        "Built-in Codex",
+        "do not mount or copy the host's real",
+        "ChatGPT OAuth requires host sign-in",
+        "Authorization Bearer header",
+        "chatgpt.com",
+        "OPENAI_API_KEY",
+        "api.openai.com",
         "future connections",
         "existing connection keeps its prior snapshot",
-        "new LibreSBX Codex invocation and retry",
-        "does not provide complete credential non-exportability",
-        "Authorization Bearer header",
+        "start a new invocation and retry",
+        "does not provide complete non-exportability",
         "disable\\-credential\\-isolation",
-        "explicit temporary fallback",
-        "untrusted guest can read and modify the real host credential",
+        "explicit invocation-only fallback",
+        "untrusted guest",
+        "docs/credential-isolation.md",
     ):
         assert phrase in manual_prose, phrase
-    assert "msb create \\--secret\\-exact\\-header" in manual
-    assert "msb create \\--secret" in manual
-    assert "msb modify \\--secret" in manual
-    assert "codex login" in manual
+
+    credential_section = manual.split(".SS Credential boundary\n", 1)[1].split(
+        "\n.SH FILES", 1
+    )[0]
+    assert len(credential_section.split()) < 400
+    for mechanism in (
+        "app-server",
+        "msb create",
+        "msb modify",
+        "--safe-mode",
+        "OAuth token endpoint",
+    ):
+        assert mechanism.casefold() not in manual.casefold()
 
 
 def test_deep_reference_covers_isolated_and_live_mount_claude_credentials():
@@ -1179,19 +1229,22 @@ def test_deep_reference_covers_isolated_and_live_mount_claude_credentials():
         assert phrase.casefold() in guide.casefold(), phrase
 
     for phrase in (
-        "Normal built-in Claude subscription OAuth",
+        "Built-in Claude subscription OAuth",
+        "no-FROM",
         "CLAUDE_CODE_OAUTH_TOKEN",
         "api.anthropic.com",
-        "without refreshing or logging in",
-        "The built-in Claude fallback still receives the filtered "
-        "account-metadata snapshot",
-        "no other host setting is projected",
-        "surviving guest processes retain that authority for the sandbox mount "
-        "lifetime until the sandbox is stopped or removed",
-        "ANTHROPIC_API_KEY",
-        "Standalone custom FROM templates with those names are supported",
-        "/root/.codex/auth.json",
+        "filtered copy",
+        "explicit live-mount fallback",
+        "No other host setting is projected",
+        "standalone custom",
         "/root/.claude/.credentials.json",
+        "read-write",
+        "command is overridden",
+        "ANTHROPIC_API_KEY",
+        "/root/.codex/auth.json",
+        "surviving guest processes",
+        "until the sandbox stops or is removed",
+        "docs/credential-isolation.md",
     ):
         assert phrase in manual, phrase
 
