@@ -453,9 +453,10 @@ that reconciles host and guest databases with `genie db sync` at every
 supported synchronization reason. It prefers the guest installation and
 caches the host executable persistently in older guests that do not support
 database synchronization, including supported schema normalization. Shared
-mutable rows use host authority while guest-only rows and history are
-retained. Its database, snapshot, and reconciliation semantics belong to the
-hook, not to LibreSBX.
+databases are reconciled bidirectionally: additions flow both ways and Genie's
+tombstones propagate supported deletions. A shared mutable-row conflict fails
+the hook instead of choosing host authority. Its database, snapshot, and
+reconciliation semantics belong to the hook, not to LibreSBX.
 
 ## Configuration
 

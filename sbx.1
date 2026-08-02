@@ -1253,8 +1253,10 @@ The hook prefers a compatible guest installation. For older guests, it copies
 the host executable into a persistent digest-addressed sandbox cache, uses
 that exact version to normalize supported older schemas, and then performs
 guest database export and apply.
-Shared mutable rows use host authority; guest-only rows and history are
-retained and imported to the host.
+When both databases exist, it reconciles them bidirectionally: additions flow
+both ways and Genie's tombstones propagate supported deletions.
+A shared mutable-row conflict fails the hook before it exports or applies a
+reconciled image instead of choosing host authority.
 Database export, staging, snapshot, and reconciliation semantics belong to the
 hook, not to LibreSBX.
 .PP

@@ -457,22 +457,11 @@ class GenieDatabaseSync:
                 return "copied guest database to host"
 
             self._host_genie_sync(
-                "--source",
                 host_database,
-                "--destination",
                 mirror,
                 "--snapshot-root",
-                state / "snapshots" / "guest",
-                purpose="guest database reconciliation",
-            )
-            self._host_genie_sync(
-                "--source",
-                mirror,
-                "--destination",
-                host_database,
-                "--snapshot-root",
-                state / "snapshots" / "host",
-                purpose="host database reconciliation",
+                state / "snapshots",
+                purpose="bidirectional database reconciliation",
             )
             image = self._temporary / "reconciled.sqlite"
             self._export_host_database(mirror, image)

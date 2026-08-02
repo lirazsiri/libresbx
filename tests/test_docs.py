@@ -1,5 +1,6 @@
 """Render-gated checks for the installed manual source."""
 
+import json
 import os
 import re
 import shlex
@@ -690,16 +691,23 @@ def test_genie_database_sync_example_is_executable_and_convergent(
         "#!/bin/sh\n"
         f"printf '%s\\n' \"$*\" >>{shlex.quote(str(guest_calls))}\n"
         f"{unsupported_probe}"
-        'exec "$@"\n'
+        'GENIE_FAKE_CONTEXT=guest exec "$@"\n'
     )
     guest_execute.chmod(0o700)
 
     fake_genie = binaries / "genie"
+    genie_calls = private / "genie-calls"
     fake_genie.write_text(
         "#!/usr/bin/env python3\n"
+        "import json\n"
+        "import os\n"
         "import shutil\n"
         "import sys\n"
         "from pathlib import Path\n"
+        "\n"
+        "with Path(os.environ['GENIE_FAKE_CALLS']).open('a') as calls:\n"
+        "    call = [os.environ.get('GENIE_FAKE_CONTEXT', 'host'), *sys.argv[1:]]\n"
+        "    calls.write(json.dumps(call) + '\\n')\n"
         "\n"
         "if sys.argv[1:] == ['--no-interactive', 'db', 'sync', '--help']:\n"
         "    print('Usage: genie db sync [options] [database-a] [database-b]')\n"
@@ -712,10 +720,21 @@ def test_genie_database_sync_example_is_executable_and_convergent(
         "    destination = Path(\n"
         "        arguments[arguments.index('--destination') + 1]\n"
         "    )\n"
+        "    destination.parent.mkdir(parents=True, exist_ok=True)\n"
+        "    shutil.copyfile(source, destination)\n"
         "else:\n"
         "    source, destination = map(Path, arguments[:2])\n"
-        "destination.parent.mkdir(parents=True, exist_ok=True)\n"
-        "shutil.copyfile(source, destination)\n"
+        "    if os.environ.get('GENIE_FAKE_CONFLICT') == '1':\n"
+        "        raise SystemExit(3)\n"
+        "    left = source.read_bytes()\n"
+        "    right = destination.read_bytes()\n"
+        "    reconciled = (\n"
+        "        right\n"
+        "        if right.startswith(b'tombstone:')\n"
+        "        else b'reconciled:' + left + b':' + right\n"
+        "    )\n"
+        "    source.write_bytes(reconciled)\n"
+        "    destination.write_bytes(reconciled)\n"
     )
     fake_genie.chmod(0o700)
 
@@ -730,11 +749,17 @@ def test_genie_database_sync_example_is_executable_and_convergent(
             "LIBRESBX_SYNC_GUEST_ROOT": str(guest),
             "LIBRESBX_SYNC_TMPDIR": str(private),
             "LIBRESBX_GUEST_EXEC": str(guest_execute),
+            "GENIE_FAKE_CALLS": str(genie_calls),
             "XDG_STATE_HOME": str(state),
         }
     )
 
     assert example.stat().st_mode & 0o111
+    mirror = next(
+        (state / "libresbx" / "genie-db-sync").glob("*/guest.sqlite"),
+        None,
+    )
+    assert mirror is None
     for reason in (
         "sync",
         "post-run",
@@ -743,7 +768,17 @@ def test_genie_database_sync_example_is_executable_and_convergent(
         "pre-remove",
     ):
         if guest_database.exists():
-            guest_database.write_bytes(f"guest change before {reason}".encode())
+            guest_change = (
+                b"tombstone:roster-unhire"
+                if reason == "post-run"
+                else f"guest change before {reason}".encode()
+            )
+            guest_database.write_bytes(guest_change)
+        calls_before = (
+            len(genie_calls.read_text().splitlines())
+            if genie_calls.exists()
+            else 0
+        )
         completed = subprocess.run(
             (sys.executable, str(example), reason),
             cwd=project,
@@ -758,6 +793,99 @@ def test_genie_database_sync_example_is_executable_and_convergent(
             completed.stderr,
         )
         assert guest_database.read_bytes() == host_database.read_bytes()
+        if reason == "post-run":
+            assert host_database.read_bytes() == b"tombstone:roster-unhire"
+        if reason != "sync":
+            calls = [
+                json.loads(line)
+                for line in genie_calls.read_text().splitlines()[calls_before:]
+            ]
+            sync_calls = [
+                call
+                for call in calls
+                if call[1:4] == ["--no-interactive", "db", "sync"]
+                and call[4:] != ["--help"]
+            ]
+            mirror = next(
+                (state / "libresbx" / "genie-db-sync").glob(
+                    "*/guest.sqlite"
+                )
+            )
+            snapshot_root = mirror.parent / "snapshots"
+            assert [call[0] for call in sync_calls] == [
+                "guest",
+                "host",
+                "host",
+                "guest",
+            ]
+            assert sync_calls[1] == [
+                "host",
+                "--no-interactive",
+                "db",
+                "sync",
+                str(host_database),
+                str(mirror),
+                "--snapshot-root",
+                str(snapshot_root),
+            ]
+            assert "--source" in sync_calls[0]
+            assert "--source" in sync_calls[2]
+            assert "--source" in sync_calls[3]
+
+    host_database.unlink()
+    guest_database.write_bytes(b"guest-only bootstrap")
+    guest_bootstrap = subprocess.run(
+        (sys.executable, str(example), "sync"),
+        cwd=project,
+        env=environment,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert guest_bootstrap.returncode == 0
+    assert guest_bootstrap.stderr == ""
+    assert host_database.read_bytes() == b"guest-only bootstrap"
+    assert guest_database.read_bytes() == host_database.read_bytes()
+
+    host_database.write_bytes(b"host conflict")
+    guest_database.write_bytes(b"guest conflict")
+    genie_calls.write_text("")
+    conflict_environment = environment | {"GENIE_FAKE_CONFLICT": "1"}
+    conflict = subprocess.run(
+        (sys.executable, str(example), "sync"),
+        cwd=project,
+        env=conflict_environment,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert conflict.returncode == 1
+    assert conflict.stdout == ""
+    assert conflict.stderr.endswith(
+        "bidirectional database reconciliation failed (Genie exit 3)\n"
+    )
+    assert host_database.read_bytes() == b"host conflict"
+    assert guest_database.read_bytes() == b"guest conflict"
+    conflict_calls = [
+        json.loads(line) for line in genie_calls.read_text().splitlines()
+    ]
+    conflict_sync_calls = [
+        call
+        for call in conflict_calls
+        if call[1:4] == ["--no-interactive", "db", "sync"]
+        and call[4:] != ["--help"]
+    ]
+    assert [call[0] for call in conflict_sync_calls] == ["guest", "host"]
+    assert conflict_sync_calls[1] == [
+        "host",
+        "--no-interactive",
+        "db",
+        "sync",
+        str(host_database),
+        str(mirror),
+        "--snapshot-root",
+        str(snapshot_root),
+    ]
 
     invalid = subprocess.run(
         (sys.executable, str(example), "unknown"),
@@ -790,7 +918,7 @@ def test_genie_database_sync_example_is_executable_and_convergent(
             for call in guest_dialogue
             if "--no-interactive board" in call
         )
-        assert len(normalizations) == 5
+        assert len(normalizations) == 7
 
     genie_source = example.read_text().casefold()
     assert "from libresbx" not in genie_source
@@ -823,6 +951,9 @@ def test_sync_hook_contract_is_documented_on_public_and_contributor_surfaces():
             "make test",
         ):
             assert phrase in prose, phrase
+        for phrase in ("bidirectional", "tombstone", "conflict"):
+            assert phrase in prose, phrase
+        assert "shared mutable rows use host authority" not in prose
         assert "git-sync" not in surface
         assert 'test "${1-}" = sync' not in surface
 

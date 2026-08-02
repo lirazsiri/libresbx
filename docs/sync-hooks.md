@@ -103,9 +103,12 @@ The host must provide a `genie` executable with `db sync` support. The hook
 prefers a compatible guest installation. For older guests, it copies the host
 executable into a persistent digest-addressed sandbox cache, uses that exact
 version to normalize supported older schemas, and then performs guest database
-export and apply. Shared mutable rows use host authority; guest-only rows and
-history are retained and imported to the host. Install the example at a stable
-trusted path, make it executable, and configure it as:
+export and apply. When both databases exist, it reconciles them
+bidirectionally: additions flow both ways and Genie's tombstones propagate
+supported deletions. A shared mutable-row conflict fails the hook before it
+exports or applies a reconciled image instead of choosing host authority.
+Install the example at a stable trusted path, make it executable, and configure
+it as:
 
 ```text
 sync-hook genie-db /absolute/path/to/genie_db_sync.py
