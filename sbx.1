@@ -89,13 +89,20 @@ selects sandboxes launched there;
 .B .
 means the current directory, and
 .B /
-selects sandboxes from all directories. Exact names and unique fragments select
-one sandbox. Ambiguous fragments are rejected with the matching names. Use
+selects sandboxes from all directories. Name fragments use substring matching.
+The singular
+.BR exec ,
+.BR sync ,
+and
+.B cp
+commands prefer an exact name and otherwise require one match. Multi-sandbox
+commands do not prefer an exact name: they use every substring or directory
+match permitted by that command. Use
 .B sbx ls /
 to discover exact names.
 .PP
-Commands that accept multiple sandboxes say so explicitly. Commands requiring
-one sandbox reject zero or multiple matches. Session selectors used by
+Each command states whether it accepts one or multiple matches. Session
+selectors used by
 .B attach
 are exact session names or unique fragments.
 .SS Managed runs
@@ -181,7 +188,9 @@ sbx ls [OPTIONS] [SELECTOR]
 .fi
 .PP
 List sandboxes for the current directory by default. A selector follows
-.BR "Shared selectors" .
+.BR "Shared selectors"
+and lists every matching sandbox; an exact name does not hide other names that
+contain it.
 .BR \--json
 prints enriched JSON;
 .BR \-q / \--quiet
@@ -242,7 +251,8 @@ sbx sessions [OPTIONS] [SELECTOR]
 .fi
 .PP
 List live detachable sessions in sandboxes from the current directory by
-default. Use the shared selector
+default. The selector includes every matching sandbox, including all substring
+matches when one name is also exact. Use the shared selector
 .B /
 to include all sandboxes. Several independent sessions may share one sandbox's
 filesystem and process space while retaining separate terminal state.
@@ -376,12 +386,14 @@ sbx stop [SELECTOR]
 .PP
 Synchronize managed isolated Git branches, then stop sandboxes from the current
 directory by default. The optional selector follows
-.BR "Shared selectors" ;
-there are no command options.
+.BR "Shared selectors"
+and stops every substring or directory match; an exact name does not narrow a
+larger matching set.
+There are no command options.
 .PP
 Stop refuses a sandbox with a live detachable session. A synchronization,
-hook, or cleanliness failure leaves the affected sandbox running so work is not
-silently discarded. Do not use raw
+hook, session, or provider-transition failure leaves the affected sandbox
+running. Do not use raw
 .B msb stop
 to bypass this final-sync guarantee.
 .PP
@@ -398,7 +410,10 @@ Synchronize, then remove selected sandboxes. A selector is required and follows
 Without options it must resolve unambiguously and removal refuses isolated
 workspaces with uncommitted changes or any active LibreSBX workload.
 .B \--all
-permits every sandbox matched by the selector.
+permits every sandbox matched by the selector, including every substring match
+when one name is also exact. Without
+.BR \--all ,
+multiple matches are rejected rather than narrowed to the exact name.
 .BR \-f / \--force
 discards uncommitted guest changes, blocks new workloads, stops active ones,
 explicitly terminates live detachable sessions, waits for synchronization and
@@ -1092,9 +1107,11 @@ worktree with uncommitted Git changes. Commit wanted work to a
 branch first, or use
 .B sbx rm --force SELECTOR
 to discard it explicitly. Ignored files do not affect this Git cleanliness
-check. If synchronization or the cleanliness check fails, LibreSBX refuses to
-stop or remove the sandbox so work is not silently discarded. A failed runtime
-removal likewise retains its isolated state and returned refs.
+check. If synchronization fails, LibreSBX refuses to stop or remove the sandbox
+so work is not silently discarded. If the cleanliness check fails, LibreSBX
+refuses unforced removal; the check does not gate
+.BR stop .
+A failed runtime removal likewise retains its isolated state and returned refs.
 .PP
 Automatic lifecycle return is one-way: it publishes guest branches after
 managed

@@ -57,11 +57,14 @@ from libresbx.sessions import (
     ReconciliationItem,
     ReconciliationResult,
     ReconciliationState,
+    SandboxRecord,
     SessionApplication,
     SessionExit,
     SessionId,
     SessionUncertainty,
     SessionUncertaintyReason,
+    match_sandboxes,
+    resolve_singular_sandbox,
 )
 from libresbx.sbx_compat import help_text as compatibility_help_text
 
@@ -151,6 +154,30 @@ def test_manual_command_subsections_match_local_cli_contracts():
     }.items():
         section_prose = " ".join(sections[command].casefold().split())
         assert consequence in section_prose, (command, consequence)
+
+
+def test_selector_cardinality_contract_distinguishes_singular_and_multi_match():
+    records = (
+        SandboxRecord("box", "/projects/one"),
+        SandboxRecord("box-copy", "/projects/two"),
+    )
+
+    singular = resolve_singular_sandbox(
+        records,
+        "box",
+        current_directory="/projects/elsewhere",
+        directory_exists=lambda _path: False,
+    )
+    multiple = match_sandboxes(
+        records,
+        "box",
+        current_directory="/projects/elsewhere",
+        exact_preference=False,
+        directory_exists=lambda _path: False,
+    )
+
+    assert singular.name == "box"
+    assert tuple(record.name for record in multiple) == ("box", "box-copy")
 
 
 def _executable(path):
