@@ -32,6 +32,26 @@ def _git_project(path):
 
 
 class TestKvmWorkspacePolicyDryRun:
+    def test_new_preview_uses_project_and_nonce_without_plan_digest(
+        self, sandbox_bin, tmp_path
+    ):
+        project = tmp_path / "project"
+        _git_project(project)
+        home = tmp_path / "home"
+        binary = home / ".local" / "bin" / "msb"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("fixture")
+        binary.chmod(0o700)
+
+        result = run_sandbox(
+            ["--new", "--dry-run", "true"],
+            cwd=project,
+            env={"HOME": str(home)},
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert "sbx-project-preview" in result.stdout
+
     def test_isolated_git_preview_reports_snapshot_paths_and_state_without_provider(
         self, sandbox_bin, tmp_path
     ):

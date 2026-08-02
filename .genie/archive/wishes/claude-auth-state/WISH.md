@@ -137,36 +137,36 @@ credential/authentication behavior rather than this snapshot.
 
 ## Success Criteria
 
-- [ ] A host-authenticated user can remove or create a fresh project sandbox and
+- [x] A host-authenticated user can remove or create a fresh project sandbox and
   immediately use `sbx claude` without logging in or performing setup inside the
   guest.
-- [ ] With a host Claude Pro login and no `ANTHROPIC_API_KEY`, the first
+- [x] With a host Claude Pro login and no `ANTHROPIC_API_KEY`, the first
   `sbx claude auth status --json` in a newly created sandbox reports
   `loggedIn: true` and the same non-secret `email`, `orgId`, `orgName`,
   `authMethod`, and `subscriptionType` as host `claude auth status --json`.
-- [ ] The corresponding first `--text` status includes Login method,
+- [x] The corresponding first `--text` status includes Login method,
   Organization, and Email without requiring a prior model request.
-- [ ] A model request still succeeds through the existing projected OAuth
+- [x] A model request still succeeds through the existing projected OAuth
   credential after the metadata snapshot is added.
-- [ ] The guest metadata snapshot contains only the allowlisted native
+- [x] The guest metadata snapshot contains only the allowlisted native
   top-level `hasCompletedOnboarding: true` boolean and
   `oauthAccount.emailAddress`, `oauthAccount.organizationUuid`, and
   `oauthAccount.organizationName` strings; it contains no OAuth token, project,
   history, settings, usage, plugin, MCP, or unrelated top-level host state.
-- [ ] The host `~/.claude.json` is never mounted into the guest, and guest
+- [x] The host `~/.claude.json` is never mounted into the guest, and guest
   changes to the copied snapshot cannot modify it.
-- [ ] The temporary host-side filtered snapshot is removed after successful or
+- [x] The temporary host-side filtered snapshot is removed after successful or
   failed sandbox creation; the persistent guest retains only its private copy.
-- [ ] Missing, malformed, or incomplete optional host profile metadata neither
+- [x] Missing, malformed, or incomplete optional host profile metadata neither
   exposes partial arbitrary state nor breaks the existing credential-only
   Claude authentication path.
-- [ ] `ANTHROPIC_API_KEY`, Codex, custom-template, and arbitrary-command plans
+- [x] `ANTHROPIC_API_KEY`, Codex, custom-template, and arbitrary-command plans
   do not receive the Claude metadata snapshot.
-- [ ] Dry-run performs no snapshot filesystem write and shows projection intent
+- [x] Dry-run performs no snapshot filesystem write and shows projection intent
   without account values or other profile content.
-- [ ] A test inventories the relevant LibreSBX state tree before and after
+- [x] A test inventories the relevant LibreSBX state tree before and after
   dry-run and proves that no path, contents, permissions, or timestamps changed.
-- [ ] Package version is `0.11.1`, and README/man-page documentation describes
+- [x] Package version is `0.11.1`, and README/man-page documentation describes
   the exact metadata and credential exposure.
 
 ## Execution Strategy
@@ -216,30 +216,30 @@ metadata required to report its authenticated host identity.
    precedence, dry-run redaction, and non-Claude exclusions.
 
 **Acceptance Criteria:**
-- [ ] A complete host fixture produces exactly
+- [x] A complete host fixture produces exactly
   `{"oauthAccount":{"emailAddress":...,"organizationUuid":...,"organizationName":...}}`
   with string values matching the fixture and no other keys.
-- [ ] The create plan uses neither `--copy-file` nor `--mount-file` for the
+- [x] The create plan uses neither `--copy-file` nor `--mount-file` for the
   metadata snapshot and never projects the original host `.claude.json`;
   one post-create
   `msb copy --quiet HOST_SNAPSHOT SANDBOX:/home/agent/.claude.json` installs
   the filtered snapshot at the native destination before the first workload.
-- [ ] The snapshot and its parent are private host-user state and are written
+- [x] The snapshot and its parent are private host-user state and are written
   atomically without credential values appearing in errors or dry-run output.
-- [ ] Dry-run may read and validate trusted host metadata to decide projection
+- [x] Dry-run may read and validate trusted host metadata to decide projection
   intent but creates, replaces, or chmods no snapshot or state path.
-- [ ] The create path removes only its test/invocation-owned host snapshot in
+- [x] The create path removes only its test/invocation-owned host snapshot in
   `finally`, after successful or failed Microsandbox creation and after
   successful or failed post-create copy.
-- [ ] A failed post-create `msb copy` produces a sanitized operational error,
+- [x] A failed post-create `msb copy` produces a sanitized operational error,
   removes the newly created sandbox, always attempts host snapshot cleanup, and
   never runs the requested workload.
-- [ ] Missing, invalid, or incomplete optional profile metadata yields the
+- [x] Missing, invalid, or incomplete optional profile metadata yields the
   existing credential-only plan without copying arbitrary partial host state.
-- [ ] After complete metadata is accepted, snapshot materialization,
+- [x] After complete metadata is accepted, snapshot materialization,
   permission, serialization, and cleanup failures produce sanitized operational
   errors and never silently fall back to a different projection plan.
-- [ ] Claude API-key mode and all non-Claude plans remain unchanged.
+- [x] Claude API-key mode and all non-Claude plans remain unchanged.
 
 **Validation:**
 ```bash
@@ -267,22 +267,22 @@ exposure boundary as a `0.10.2` bug-fix release.
 4. The required `0.10.2` patch version bump.
 
 **Acceptance Criteria:**
-- [ ] The real test would fail on current `main` because the first guest status
+- [x] The real test would fail on current `main` because the first guest status
   has null account identity, and passes when host and first guest JSON/text
   statuses agree on the required fields.
-- [ ] The test never prints tokens or the full host/guest Claude state and
+- [x] The test never prints tokens or the full host/guest Claude state and
   removes only the sandbox it created.
-- [ ] The test snapshots the pre-run runtime/state inventory, uses `--new`,
+- [x] The test snapshots the pre-run runtime/state inventory, uses `--new`,
   resolves exactly one newly created sandbox identity, and in `finally` removes
   only that identity; pre-existing project sandboxes and state are untouched.
-- [ ] Status parsing and comparison failures report only field names, value
+- [x] Status parsing and comparison failures report only field names, value
   types/presence, and exit categories—not raw JSON documents, account values,
   subprocess output containing identity, or any credential material.
-- [ ] A real Claude model request succeeds after the first-status assertion.
-- [ ] Documentation does not claim that account metadata itself grants model
+- [x] A real Claude model request succeeds after the first-status assertion.
+- [x] Documentation does not claim that account metadata itself grants model
   authentication and accurately warns that the existing OAuth credential
   remains guest-readable and writable.
-- [ ] `pyproject.toml` is the only package-version source and contains `0.10.2`.
+- [x] `pyproject.toml` is the only package-version source and contains `0.10.2`.
 
 **Validation:**
 ```bash
@@ -298,17 +298,17 @@ LIBRESBX_REAL_HOST_AGENTS=1 pytest -q tests/test_real_microsandbox_claude_auth.p
 
 _What must be verified on dev after merge. The QA agent tests each criterion._
 
-- [ ] From a host Claude Pro login, inventory existing sandboxes/state, launch
+- [x] From a host Claude Pro login, inventory existing sandboxes/state, launch
   one distinct test-owned sandbox with `--new`, and verify its very first
   `claude auth status --text` prints Login method, Organization, and Email.
-- [ ] Verify the matching first JSON status fields equal the host fields and a
+- [x] Verify the matching first JSON status fields equal the host fields and a
   subsequent minimal model request succeeds.
-- [ ] Inspect the guest snapshot structurally and confirm it contains no tokens
+- [x] Inspect the guest snapshot structurally and confirm it contains no tokens
   or unrelated host Claude state; modify it in the guest and verify the host
   `.claude.json` is unchanged.
-- [ ] Verify API-key Claude, Codex, custom templates, arbitrary commands, and
+- [x] Verify API-key Claude, Codex, custom templates, arbitrary commands, and
   existing OAuth credential projection tests remain unchanged.
-- [ ] Remove only the test-owned sandbox in `finally`, verify the pre-existing
+- [x] Remove only the test-owned sandbox in `finally`, verify the pre-existing
   inventory remains intact, and run the full suite plus opt-in real Claude test
   without exposing credentials or raw identity values in captured output.
 

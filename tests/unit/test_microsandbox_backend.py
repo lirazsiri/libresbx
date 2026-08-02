@@ -426,7 +426,9 @@ def test_fresh_plan_has_distinct_persistent_name_and_identity(tmp_path):
 
     fresh = fresh_microsandbox_plan(plan, nonce="abc123")
 
-    assert fresh.sandbox_name == f"{plan.sandbox_name}-abc123"
+    project_name, plan_digest = plan.sandbox_name.rsplit("-", 1)
+    assert fresh.sandbox_name == f"{project_name}-abc123"
+    assert plan_digest not in fresh.sandbox_name
     assert fresh.identity != plan.identity
     assert fresh.host_cwd == plan.host_cwd
     assert fresh.command == plan.command

@@ -1494,9 +1494,10 @@ def fresh_microsandbox_plan(
     identity = hashlib.sha256(
         f"{plan.identity}\0{suffix}".encode("utf-8")
     ).hexdigest()
+    project_name = plan.sandbox_name.rsplit("-", 1)[0]
     return replace(
         plan,
-        sandbox_name=f"{plan.sandbox_name}-{suffix}",
+        sandbox_name=f"{project_name}-{suffix}",
         identity=identity,
     )
 

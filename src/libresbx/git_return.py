@@ -1268,13 +1268,22 @@ class GuestSyncOperations:
 
 
 @dataclass(frozen=True)
+class InboundSyncRef:
+    """One guest host-tracking ref transition with full object IDs."""
+
+    name: str
+    old_oid: str | None
+    new_oid: str | None
+
+
+@dataclass(frozen=True)
 class InboundSyncResult:
     """One completed host-head import and its best-effort guest cleanup fact."""
 
     changed: bool = False
     guest_cleanup_failed: bool = False
-    updated: tuple[str, ...] = ()
-    removed: tuple[str, ...] = ()
+    updated: tuple[InboundSyncRef, ...] = ()
+    removed: tuple[InboundSyncRef, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1909,7 +1918,8 @@ def synchronize_host_heads_locked(
                 "'$1 == suffix { found=1 } END { exit !found }' "
                 "\"$desired\"; then\n"
                 "      printf 'delete %s\\n' \"$ref\"\n"
-                "      printf 'removed %s\\n' \"$suffix\" >>\"$report\"\n"
+                "      printf 'removed %s %s\\n' \"$suffix\" \"$oid\" "
+                ">>\"$report\"\n"
                 "      changed=1\n"
                 "    fi\n"
                 "  done <\"$existing\"\n"
@@ -1920,7 +1930,10 @@ def synchronize_host_heads_locked(
                 "'$1 == ref && $2 == oid && NF == 2 "
                 "{ found=1 } END { exit !found }' \"$existing\"; then\n"
                 "      printf 'update %s %s\\n' \"$ref\" \"$oid\"\n"
-                "      printf 'updated %s\\n' \"$suffix\" >>\"$report\"\n"
+                "      old=$(awk -v ref=\"$ref\" "
+                "'$1 == ref { print $2; exit }' \"$existing\")\n"
+                "      printf 'updated %s %s %s\\n' \"$suffix\" "
+                "\"${old:--}\" \"$oid\" >>\"$report\"\n"
                 "      changed=1\n"
                 "    fi\n"
                 "  done <\"$desired\"\n"
@@ -1986,7 +1999,7 @@ def synchronize_host_heads_locked(
 def _parse_inbound_sync_report(
     output: str | bytes,
     limits: SyncLimits,
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
+) -> tuple[tuple[InboundSyncRef, ...], tuple[InboundSyncRef, ...]]:
     if isinstance(output, bytes):
         try:
             output = output.decode("utf-8")
@@ -1997,11 +2010,11 @@ def _parse_inbound_sync_report(
         or len(output.encode("utf-8")) > limits.stderr_bytes
     ):
         raise GitSyncFailure("resource-limit")
-    updated: list[str] = []
-    removed: list[str] = []
+    updated: list[InboundSyncRef] = []
+    removed: list[InboundSyncRef] = []
     for line in output.splitlines():
         try:
-            action, name = line.split(" ", 1)
+            action, name, *oids = line.split(" ")
         except ValueError as error:
             raise GitSyncFailure("ref-transaction") from error
         if (
@@ -2013,13 +2026,32 @@ def _parse_inbound_sync_report(
             )
         ):
             raise GitSyncFailure("ref-transaction")
-        if action == "updated":
-            updated.append(name)
-        elif action == "removed":
-            removed.append(name)
+        if action == "updated" and len(oids) == 2:
+            old_oid, new_oid = oids
+            if old_oid == "-":
+                old_oid = None
+            if not _valid_sync_report_oid(new_oid) or (
+                old_oid is not None and not _valid_sync_report_oid(old_oid)
+            ):
+                raise GitSyncFailure("ref-transaction")
+            updated.append(InboundSyncRef(name, old_oid, new_oid))
+        elif action == "removed" and len(oids) == 1:
+            old_oid = oids[0]
+            if not _valid_sync_report_oid(old_oid):
+                raise GitSyncFailure("ref-transaction")
+            removed.append(InboundSyncRef(name, old_oid, None))
         else:
             raise GitSyncFailure("ref-transaction")
-    return tuple(sorted(updated)), tuple(sorted(removed))
+    return (
+        tuple(sorted(updated, key=lambda item: item.name)),
+        tuple(sorted(removed, key=lambda item: item.name)),
+    )
+
+
+def _valid_sync_report_oid(value: str) -> bool:
+    return len(value) in {40, 64} and all(
+        character in "0123456789abcdef" for character in value
+    )
 
 
 def build_host_heads_bundle(

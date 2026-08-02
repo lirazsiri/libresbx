@@ -37,6 +37,7 @@ from .git_return import (
     GuestGitTransport,
     GitWorkspaceError,
     GitSyncFailure,
+    InboundSyncRef,
     MissingGenerationState,
     SyncLimits,
     InboundSyncResult,
@@ -654,13 +655,12 @@ def _run_microsandbox(
         ) from error
 
     if options.new:
-        original_name = plan.sandbox_name
         plan = fresh_microsandbox_plan(
             plan,
             nonce="preview" if options.dry_run else None,
         )
         if fallback_plan is not None:
-            nonce = plan.sandbox_name[len(original_name) + 1 :]
+            nonce = plan.sandbox_name.rsplit("-", 1)[1]
             fallback_plan = fresh_microsandbox_plan(fallback_plan, nonce=nonce)
 
     executable = discover_microsandbox(
@@ -1206,10 +1206,6 @@ def _report_explicit_sync(
             outcome.outbound_result is not None
             and outcome.outbound_result.changed
         ):
-            lines.append(
-                "Guest branches published to sandbox-owned host "
-                f"{host_destination}."
-            )
             expected = isolated.state.manifest.remote_tracking_prefix
             if outcome.outbound_result.prefix != expected:
                 raise InfrastructureFailure(
@@ -1253,10 +1249,12 @@ def _report_explicit_sync(
             and outcome.inbound_result.changed
         ):
             lines.extend(
-                f"updated host/{name}" for name in outcome.inbound_result.updated
+                _render_inbound_sync_ref(item)
+                for item in outcome.inbound_result.updated
             )
             lines.extend(
-                f"removed host/{name}" for name in outcome.inbound_result.removed
+                _render_inbound_sync_ref(item)
+                for item in outcome.inbound_result.removed
             )
     elif outcome.inbound is SyncDirectionState.SKIPPED:
         lines.append(
@@ -1327,6 +1325,23 @@ def _sync_category(value: str | None) -> str:
         "host-operation": "host operation",
     }
     return categories.get(value, "host operation")
+
+
+def _render_inbound_sync_ref(item: InboundSyncRef) -> str:
+    name = f"host/{item.name}"
+    if item.old_oid is None:
+        if item.new_oid is None:
+            raise InfrastructureFailure(
+                "Git synchronization failed (ref transaction).",
+                stream=OutputStream.STDERR,
+            )
+        return f"created {name} {_short_oid(item.new_oid)}"
+    if item.new_oid is None:
+        return f"removed {name} {_short_oid(item.old_oid)}"
+    return (
+        f"updated {name} {_short_oid(item.old_oid)} -> "
+        f"{_short_oid(item.new_oid)}"
+    )
 
 
 def _provider_lifecycle_hooks(

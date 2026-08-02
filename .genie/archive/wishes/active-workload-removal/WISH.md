@@ -126,62 +126,62 @@ work remains only in a sandbox before choosing a lifecycle action.
 
 ## Success Criteria
 
-- [ ] A managed run and compatibility `exec` acquire the actual sandbox's
+- [x] A managed run and compatibility `exec` acquire the actual sandbox's
   shared workload lease under its shared admission gate, then retain the
   workload lease until their synchronization and autostop attempt finishes,
   including when they observe a pending removal.
-- [ ] `sbx rm SELECTOR` fails before Git synchronization, stop, removal, or
+- [x] `sbx rm SELECTOR` fails before Git synchronization, stop, removal, or
   state discard when a selected sandbox has an active lease.
-- [ ] `sbx rm --force SELECTOR` gates every selected name, probes every workload
+- [x] `sbx rm --force SELECTOR` gates every selected name, probes every workload
   lease, stops all busy targets inspected as `Running` before waiting on any
   busy lease, then acquires all workload leases in sorted order, synchronizes
   managed Git state authoritatively, removes the sandboxes only after successful
   final synchronization, and discards state only after successful removal.
-- [ ] Idle running keepalive sandboxes remain removable without `--force`.
-- [ ] With multiple simultaneous shared workload holders on one sandbox, plain
+- [x] Idle running keepalive sandboxes remain removable without `--force`.
+- [x] With multiple simultaneous shared workload holders on one sandbox, plain
   removal rejects while any holder remains. Forced removal closes admission,
   stops that sandbox once, waits for every holder to release, and cannot begin
   authoritative sync/removal after only the first holder releases.
-- [ ] Multi-match removal acquires admission gates and workload leases in
+- [x] Multi-match removal acquires admission gates and workload leases in
   deterministic name order. Unforced removal cannot mutate any target merely
   because a later target is busy; forced removal may stop multiple targets
   before a later inspection or stop failure, but the remover never starts its
   sync or removal phase until every workload lease is exclusive.
-- [ ] When an interrupted or nonzero workload observes removal holding its
+- [x] When an interrupted or nonzero workload observes removal holding its
   admission gate, managed run and compatibility `exec` emit the exact
   informational diagnostic, preserve provider exit/signal precedence, and
   continue their own final sync and autostop attempt while holding the workload
   lease.
-- [ ] Client cleanup preserves existing precedence: a cleanup failure remains
+- [x] Client cleanup preserves existing precedence: a cleanup failure remains
   secondary to a nonzero/interrupted workload with safe state preserved, while
   a sync failure after a successful workload remains primary. A remover still
   performs its own successful authoritative final sync before deletion.
-- [ ] Public help and documentation describe both meanings of `--force`, the
+- [x] Public help and documentation describe both meanings of `--force`, the
   active-client interruption, and possible loss of uncommitted changes.
-- [ ] `[project].version` advances from `0.8.3` to `0.9.0`.
-- [ ] Default `sbx ls` renders `NAME STATUS SESSIONS DIRTY` with the familiar
+- [x] `[project].version` advances from `0.8.3` to `0.9.0`.
+- [x] Default `sbx ls` renders `NAME STATUS SESSIONS DIRTY` with the familiar
   conditional ANSI styles and aligned columns in at most 80 visible ASCII
   cells; verbose adds `IMAGE` without exceeding that bound. Provider text is
   printable-ASCII sanitized before truncation/padding and styling.
-- [ ] `SESSIONS` reports all simultaneous LibreSBX workload holders on the same
+- [x] `SESSIONS` reports all simultaneous LibreSBX workload holders on the same
   sandbox and changes as each holder releases by exact `fstat`
   `major:minor:inode` identity. Only granted `FLOCK ADVISORY READ` records
   count; blocked waiters, writers, cross-device inode collisions, malformed
   exact-identity records, and unavailable/incomplete namespaces are handled
   conservatively as specified.
-- [ ] Running isolated Git sandboxes report dirty when bounded guest inspection
+- [x] Running isolated Git sandboxes report dirty when bounded guest inspection
   finds worktree changes or a branch-head digest different from the exact
   post-fetch/pre-prune mapping from the last fully successful sync. Either
   positive result wins over unknown; clean requires both results clean.
-- [ ] The exact post-fetch/pre-prune digest travels in synchronization result
+- [x] The exact post-fetch/pre-prune digest travels in synchronization result
   evidence and is persisted only after pruning and the full sync succeed.
   Sync failure never publishes it; persistence failure leaves DIRTY unknown
   without undoing returned refs or blocking otherwise valid removal.
-- [ ] Stopped isolated Git sandboxes report unknown without being started;
+- [x] Stopped isolated Git sandboxes report unknown without being started;
   live-Git sandboxes use trusted host status with optional locks disabled and
   describe host-workspace changes, and non-Git/unmanaged sandboxes report not
   applicable. Running clean is point-in-time best effort.
-- [ ] Quiet output remains sanitized names only. Any combination of JSON,
+- [x] Quiet output remains sanitized names only. Any combination of JSON,
   quiet, and verbose fails locally. JSON omits invalid-name records, retains
   untruncated provider fields, and overwrites provider `sessions`/`dirty` with
   typed LibreSBX values without ANSI.
@@ -248,38 +248,38 @@ workloads while preserving explicit forced cleanup and final Git return.
    shippable group.
 
 **Acceptance Criteria:**
-- [ ] Lock safety, shared compatibility, exclusive contention, crash-safe
+- [x] Lock safety, shared compatibility, exclusive contention, crash-safe
   descriptor cleanup, admission-before-workload acquisition, and deterministic
   multi-name ordering have unit tests.
-- [ ] Same-sandbox multi-holder lock tests prove independent shared ownership:
+- [x] Same-sandbox multi-holder lock tests prove independent shared ownership:
   exclusive acquisition remains blocked until the last holder releases.
-- [ ] CLI contract tests prove no-sync/no-provider-mutation rejection,
+- [x] CLI contract tests prove no-sync/no-provider-mutation rejection,
   idle-unforced removal, all-forced-stops-before-any-wait ordering, the forced
   partial-cancellation boundary, and lease coverage through final sync and
   autostop.
-- [ ] Managed run and compatibility `exec` contract tests prove the stable
+- [x] Managed run and compatibility `exec` contract tests prove the stable
   pending-removal diagnostic, continued client-owned final sync/autostop, and
   preservation of provider workload exit-code/signal precedence.
-- [ ] An overlapping unforced refusal test proves the client retains cleanup
+- [x] An overlapping unforced refusal test proves the client retains cleanup
   ownership after the remover releases its gates. A forced multi-target
   stop/inspection-failure test proves every affected client retains cleanup
   ownership and no target is deleted without a successful authoritative final
   sync.
-- [ ] Same-sandbox multi-workload contract tests prove plain removal refuses
+- [x] Same-sandbox multi-workload contract tests prove plain removal refuses
   while any holder remains and forced removal closes admissions, issues one
   provider stop, waits through the first release, and starts neither sync nor
   removal until every shared holder releases.
-- [ ] Pending-removal precedence tests prove a sync failure remains secondary
+- [x] Pending-removal precedence tests prove a sync failure remains secondary
   after nonzero/interrupted provider outcomes with safe state preserved, and
   remains primary after a successful provider outcome.
-- [ ] Fallback contract tests prove the discarded candidate lease is released
+- [x] Fallback contract tests prove the discarded candidate lease is released
   before retry and the unused fallback name is never leased.
-- [ ] Existing removal failure recovery and workload exit precedence remain
+- [x] Existing removal failure recovery and workload exit precedence remain
   intact.
-- [ ] Removal help, README, manual, docs assertions, installed entry behavior,
+- [x] Removal help, README, manual, docs assertions, installed entry behavior,
   and package metadata agree at version `0.9.0`; later inventory groups do not
   bump the version again.
-- [ ] Focused lifecycle suites pass.
+- [x] Focused lifecycle suites pass.
 
 **Validation:**
 ```bash
@@ -315,25 +315,25 @@ public `ls` renderer or parser in this group.
    change public list rendering, docs, or package version in this group.
 
 **Acceptance Criteria:**
-- [ ] Unit and subprocess integration tests count independent child-process
+- [x] Unit and subprocess integration tests count independent child-process
   shared descriptors for one exact `major:minor:inode`, decrement on release,
   ignore well-formed unrelated records and same-inode/different-device records,
   exclude blocked `->` waiters and `WRITE` locks, and return unknown for a
   malformed/ambiguous exact-identity record, unavailable inventory, or
   namespace-incomplete visibility.
-- [ ] Fetch mutation and ABA tests prove the digest is derived once from the
+- [x] Fetch mutation and ABA tests prove the digest is derived once from the
   exact post-atomic-fetch/pre-prune mapping carried in `DirectSyncResult`, not
   reconstructed from later guest state or the pruned host namespace.
-- [ ] Sync-state tests prove no publication on any sync/pruning failure;
+- [x] Sync-state tests prove no publication on any sync/pruning failure;
   successful full sync publishes atomically; injected persistence failure
   withholds the baseline so DIRTY becomes unknown while returned refs and
   otherwise valid removal remain successful.
-- [ ] Dirty truth-table tests prove `yes` when branch drift or worktree state is
+- [x] Dirty truth-table tests prove `yes` when branch drift or worktree state is
   dirty despite the other being unknown, `no` only when both are clean, and
   `?` otherwise. They also cover staged/unstaged/untracked changes, stopped
   isolated unknown without start, live host yes/no/? with optional locks
   disabled, non-Git/unmanaged not-applicable, and bounded/malformed guest output.
-- [ ] Focused deterministic evidence-collection suites pass.
+- [x] Focused deterministic evidence-collection suites pass.
 
 **Validation:**
 ```bash
@@ -365,23 +365,23 @@ that surfaces the Group 2 session and dirty evidence.
    Retain Group 1's `0.9.0`; do not bump again. Run focused and complete suites.
 
 **Acceptance Criteria:**
-- [ ] Parser tests reject any combination among JSON, quiet, and verbose and
+- [x] Parser tests reject any combination among JSON, quiet, and verbose and
   prove aliases/selectors route locally without provider flag ambiguity.
-- [ ] All output modes omit records without a valid string name. Table renders
+- [x] All output modes omit records without a valid string name. Table renders
   missing/invalid status as plain `unknown`, missing/invalid image as `?`, and
   quiet emits sanitized names only.
-- [ ] Injection/width tests replace ESC, newline, control, non-ASCII, wide, and
+- [x] Injection/width tests replace ESC, newline, control, non-ASCII, wide, and
   combining code points with `?` before truncation; long provider values keep
   default and verbose tables within 80 visible ASCII cells.
-- [ ] Style snapshots prove ANSI is added only after layout and only for TTY
+- [x] Style snapshots prove ANSI is added only after layout and only for TTY
   output without `NO_COLOR`: cyan bold header, green bold `Running`, dim
   `Stopped`, and plain unknown/other status. Redirected and `NO_COLOR` output
   are plain.
-- [ ] JSON tests prove no ANSI/truncation, typed `sessions` integer/null and
+- [x] JSON tests prove no ANSI/truncation, typed `sessions` integer/null and
   dirty enum, and unconditional overwrite of conflicting provider keys.
-- [ ] List help, README, manual, docs assertions, installed entry behavior, and
+- [x] List help, README, manual, docs assertions, installed entry behavior, and
   unchanged `0.9.0` package metadata agree.
-- [ ] Focused and complete deterministic suites pass.
+- [x] Focused and complete deterministic suites pass.
 
 **Validation:**
 ```bash
@@ -399,24 +399,24 @@ env PATH=/usr/bin:/bin PYTHONPATH="$PWD/src" python3 -m pytest tests/ -q -ra
 
 _What must be verified on dev after merge. The QA agent tests each criterion._
 
-- [ ] An active `sbx codex` cannot be removed by plain `sbx rm .`.
-- [ ] `sbx rm . --force` interrupts that workload, waits for its client cleanup,
+- [x] An active `sbx codex` cannot be removed by plain `sbx rm .`.
+- [x] `sbx rm . --force` interrupts that workload, waits for its client cleanup,
   returns its final committed refs when possible, and removes the sandbox.
-- [ ] Idle keepalive removal, multi-match selector behavior, failed-sync
+- [x] Idle keepalive removal, multi-match selector behavior, failed-sync
   preservation, and provider-native lifecycle behavior remain correct.
-- [ ] A forced multi-target failure may leave earlier busy targets stopped, but
+- [x] A forced multi-target failure may leave earlier busy targets stopped, but
   the remover performs no synchronization and removes no target unless it first
   holds every workload lease.
-- [ ] Whether removal refuses, succeeds, or fails after stopping a target, each
+- [x] Whether removal refuses, succeeds, or fails after stopping a target, each
   active client attempts its own cleanup before releasing its lease, and the
   remover never deletes without a successful independent final sync.
-- [ ] Default and verbose inventories remain readable and colored in an
+- [x] Default and verbose inventories remain readable and colored in an
   80-column terminal while prioritizing session count and dirty state over
   image identity; redirected/`NO_COLOR` output remains plain and provider text
   cannot inject terminal controls or ambiguous-width characters.
-- [ ] Inventory never starts a stopped sandbox, never trusts unbounded guest
+- [x] Inventory never starts a stopped sandbox, never trusts unbounded guest
   output, and labels unknown/not-applicable states honestly.
-- [ ] Live DIRTY explicitly describes trusted host-workspace changes; isolated
+- [x] Live DIRTY explicitly describes trusted host-workspace changes; isolated
   DIRTY follows the positive-evidence-first truth table and treats running
   clean as a point-in-time best-effort observation.
 
