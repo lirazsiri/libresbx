@@ -376,13 +376,15 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   (tree `af0eba109466aac5ef7ed343259e915ab247c726`).
 - **Base:** `a01a2e9f1df63047b4bfaf04d4238bf2c7b33bd2`.
 - **Evidence:** README is 2,352 words and completes the normal workflow before
-  advanced material. Independent validation passed 321 focused documentation,
-  packaging, and CLI-contract tests; compileall; 72- and 80-column groff
-  rendering; source-distribution link closure, contents, and executable-mode
-  checks; live XDG help parity; and `git diff --check`. The aggregate suite
-  under `tini` reported 1,876 passed, 19 skipped, and 17 failures; current
-  `main` independently reproduced the exact same 17 failing node IDs, so the
-  candidate introduced no aggregate regression.
+  advanced material. Final-candidate validation passed 321 focused
+  documentation, packaging, and CLI-contract tests; compileall; 72- and
+  80-column groff rendering; source-distribution link closure, contents, and
+  executable-mode checks; live XDG help parity; and `git diff --check`. Before
+  the final documentation-only help and packaging-test deltas, the aggregate
+  suite under `tini` reported 1,876 passed, 19 skipped, and 17 failures;
+  current `main` independently reproduced the exact same 17 failing node IDs.
+  The final deltas passed their focused gates and did not touch the failing
+  test surfaces or runtime behavior.
 - **Scope note:** `MANIFEST.in` delivers the approved guides and linked hook
   example in the source distribution. `src/libresbx/cli.py` changes only the
   static configuration-home help text so it agrees with existing XDG behavior.
