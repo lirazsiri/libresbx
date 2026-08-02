@@ -2380,18 +2380,6 @@ def reconcile_detachable_sessions(
         ):
             return result
 
-        workload_exclusive = hooks.try_acquire_workload_exclusive(name)
-        if workload_exclusive is None:
-            _report_pending_session(
-                hooks,
-                name,
-                "session-sensitive host effects are deferred until every active "
-                "workload is terminal",
-            )
-            return ReconciliationResult(
-                result.work_items, ordinary_busy=True
-            )
-
         terminal = tuple(
             item
             for item in result.work_items
@@ -2417,6 +2405,10 @@ def reconcile_detachable_sessions(
             if coordinated_effect is not None:
                 coordinated_effect.run(recovery)
             return second
+
+        workload_exclusive = hooks.try_acquire_workload_exclusive(name)
+        if workload_exclusive is None:
+            return ReconciliationResult(result.work_items, ordinary_busy=True)
         if terminal and hooks.load_session_context is None:
             _report_pending_session(
                 hooks,
