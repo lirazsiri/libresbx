@@ -25,14 +25,12 @@ msb doctor
 Earlier versions have a host-bind ownership bug that can make mounted project
 directories appear owned by root to non-root image users.
 
-Detachable terminal sessions additionally require `dtach` 0.9 in the selected
-guest image; a host installation does not satisfy this capability. LibreSBX
-probes the guest before starting a detachable workload and never installs
-packages into an image automatically. For a custom Debian-derived image, add
-`RUN apt-get update && apt-get install -y --no-install-recommends dtach` to a
-trusted LibreSBX template (with the cleanup appropriate for that image), or
-omit `--detachable`. Detachable sessions retain a live PTY but no historical
-output while disconnected.
+For a detachable terminal request, LibreSBX prefers compatible `dtach` 0.9
+already available in the guest. If it is absent, the first request injects the
+packaged fallback into that sandbox only. This does not use a guest package
+manager or modify the selected image. The packaged fallback currently supports
+Linux x86-64 guests only. Detachable sessions retain a live PTY but no
+historical output while disconnected.
 
 Install LibreSBX and its manual from this repository:
 
@@ -318,10 +316,14 @@ commands. `sbx rm --force SELECTOR` explicitly terminates live sessions, waits
 for their cleanup, performs final synchronization, and then removes the
 sandbox.
 
-The selected image must already provide compatible `dtach` 0.9. LibreSBX probes
-this capability before starting a detachable workload and never installs it.
-Add `dtach` in a trusted custom template as described under
-[Install](#install), or omit `--detachable`.
+LibreSBX prefers compatible `dtach` 0.9 already available in the guest. When it
+is absent, the first detachable request injects the packaged fallback into that
+sandbox only; later requests reuse it. Injection does not invoke a guest
+package manager or modify the selected image, and the packaged fallback
+currently supports Linux x86-64 guests only. Failures while locating, copying,
+or publishing the fallback are reported with concise actionable errors. Once
+an executable is selected, an actual `dtach` operation failure is reported as
+an operation error and does not trigger fallback replacement.
 
 ## Isolated Git workspace
 
