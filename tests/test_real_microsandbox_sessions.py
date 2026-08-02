@@ -1192,9 +1192,7 @@ def _restore_unassigned_sandbox_baseline(
     except (AssertionError, OSError, ValueError, subprocess.SubprocessError) as error:
         return f"could not inventory unassigned sandbox cleanup: {error!r}"
     added = observed - baseline
-    sandbox_pattern = re.compile(
-        re.escape(sandbox_prefix) + r"[0-9a-f]{12}-[0-9a-f]{8}"
-    )
+    sandbox_pattern = re.compile(re.escape(sandbox_prefix) + r"[0-9a-f]{8}")
     candidates = {
         name for name in added if sandbox_pattern.fullmatch(name) is not None
     }
@@ -1443,9 +1441,7 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
         )
         observed_sandbox = str(first_records[0]["sandbox"])
         assert observed_sandbox not in baseline
-        sandbox_pattern = re.compile(
-            re.escape(sandbox_prefix) + r"[0-9a-f]{12}-[0-9a-f]{8}"
-        )
+        sandbox_pattern = re.compile(re.escape(sandbox_prefix) + r"[0-9a-f]{8}")
         assert sandbox_pattern.fullmatch(observed_sandbox) is not None, (
             f"created sandbox {observed_sandbox!r} does not match isolated "
             f"test prefix {sandbox_prefix!r}"

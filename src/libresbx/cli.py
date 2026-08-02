@@ -654,13 +654,12 @@ def _run_microsandbox(
         ) from error
 
     if options.new:
-        original_name = plan.sandbox_name
         plan = fresh_microsandbox_plan(
             plan,
             nonce="preview" if options.dry_run else None,
         )
         if fallback_plan is not None:
-            nonce = plan.sandbox_name[len(original_name) + 1 :]
+            nonce = plan.sandbox_name.rsplit("-", 1)[1]
             fallback_plan = fresh_microsandbox_plan(fallback_plan, nonce=nonce)
 
     executable = discover_microsandbox(
