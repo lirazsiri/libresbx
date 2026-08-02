@@ -366,12 +366,15 @@ exchange committed branches in both directions with an existing isolated
 sandbox, use:
 
 ```bash
-sbx sync [SELECTOR]
+sbx sync [SELECTOR | --all]
 ```
 
 `SELECTOR` may be an exact sandbox name, a unique name fragment, or its existing
 launch directory. When omitted, it defaults to the current directory and must
 match exactly one sandbox. Run `sbx ls /` to discover an exact name when needed.
+With `--all`, LibreSBX discovers the complete sandbox inventory and applies the
+same synchronization to each sandbox. Results are reported independently, and
+any failed synchronization makes the command fail.
 
 The outbound direction runs first and uses the same shipped filtering as
 automatic return: eligible guest branch tips are published into that sandbox's
@@ -767,7 +770,7 @@ requiring Docker:
 | `sbx sessions [OPTIONS] [SELECTOR]` | List detachable sessions for the current directory by default |
 | `sbx attach [SELECTOR [SESSION]]` | Reattach one live detachable terminal session |
 | `sbx exec ...` | Execute a command in a sandbox |
-| `sbx sync [SELECTOR]` | Synchronize one managed isolated workspace; defaults to the current directory |
+| `sbx sync [SELECTOR | --all]` | Synchronize one managed isolated workspace, or every discovered sandbox with `--all` |
 | `sbx stop [SELECTOR]` | Stop sandboxes for the current directory by default; refuses live detachable sessions |
 | `sbx rm [--all] [--force] SELECTOR` | Remove selected sandboxes; `--all` accepts multiple matches, while `--force` terminates active workloads and discards uncommitted changes |
 | `sbx cp ...` | Copy between the host and a sandbox |
@@ -786,6 +789,7 @@ sbx sessions /
 sbx attach devbox
 sbx exec -e TERM -w /workspace devbox -- bash
 sbx sync devbox
+sbx sync --all
 sbx stop devbox
 sbx rm --force devbox
 sbx cp ./report.txt devbox:/workspace/report.txt

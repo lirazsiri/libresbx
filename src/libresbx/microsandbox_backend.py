@@ -2044,6 +2044,9 @@ class MicrosandboxLifecycleHooks:
     revalidate_isolated: Callable[
         [str, Mapping[str, object]], object | None
     ] | None = None
+    report_explicit_sync_failure: Callable[
+        [str, InfrastructureFailure], None
+    ] = lambda _name, _error: None
     run_sync_hooks_locked: Callable[
         [object, str, Sequence[str]],
         SyncHooksOutcome,
@@ -3015,10 +3018,15 @@ def execute_provider_command(
     command = operation[len(debug_prefix)]
     if command == "git-sync":
         raise _failure(
-            "'git-sync' was renamed to 'sync'; use 'sbx sync [SELECTOR]'"
+            "'git-sync' was renamed to 'sync'; use "
+            "'sbx sync [SELECTOR | --all]'"
         )
     if command == "sync":
-        if selector == "/":
+        if selector_all and selector != "/":
+            raise _failure(
+                "sync --all cannot be combined with a SELECTOR"
+            )
+        if selector == "/" and not selector_all:
             raise _failure(
                 "sync does not accept '/' because it requires exactly one sandbox; "
                 "run 'sbx ls /', then retry with an exact name"
@@ -3046,7 +3054,9 @@ def execute_provider_command(
         selector = current_directory or os.path.realpath(os.getcwd())
         guidance_selector = None
     if selector is not None:
-        singular = command in {"exec", "sync", "copy"}
+        singular = command in {"exec", "copy"} or (
+            command == "sync" and not selector_all
+        )
         try:
             _records, names = _resolve_selector(
                 run,
@@ -3112,7 +3122,9 @@ def execute_provider_command(
                 selector = fallback_selector
                 selector_was_omitted = True
                 guidance_selector = None
-        if selector is not None and not names:
+        if selector is not None and not names and not (
+            command == "sync" and selector_all
+        ):
             if command == "exec" and selector_was_omitted:
                 raise _failure(
                     f"No sandboxes match current directory "
@@ -3154,7 +3166,7 @@ def execute_provider_command(
             joined = ", ".join(names)
             raise _failure(f"Sandbox selector {selector!r} is ambiguous: {joined}")
         if selector is not None:
-            if command == "sync" and len(names) > 1:
+            if command == "sync" and len(names) > 1 and not selector_all:
                 exact = [name for name in names if name == selector]
                 if exact:
                     names = exact
@@ -3222,19 +3234,37 @@ def execute_provider_command(
             "sync is available only for LibreSBX-managed isolated Git sandboxes"
         )
     if lifecycle_hooks is not None and command == "sync":
-        if len(selected_names) != 1:
+        if not selector_all and len(selected_names) != 1:
             raise _failure("sync requires exactly one resolved sandbox")
-        name = selected_names[0]
-        outcome = _execute_lifecycle_sync(
-            name,
-            run=run,
-            guest_sync_run=guest_sync_run,
-            executable=executable,
-            environment=runtime_environment,
-            hooks=lifecycle_hooks,
-        )
-        lifecycle_hooks.report_explicit_sync(selected_names[0], outcome)
-        return CommandOutcome(exit_code=0 if outcome.succeeded else 1)
+        if not selector_all:
+            name = selected_names[0]
+            outcome = _execute_lifecycle_sync(
+                name,
+                run=run,
+                guest_sync_run=guest_sync_run,
+                executable=executable,
+                environment=runtime_environment,
+                hooks=lifecycle_hooks,
+            )
+            lifecycle_hooks.report_explicit_sync(name, outcome)
+            return CommandOutcome(exit_code=0 if outcome.succeeded else 1)
+        succeeded = True
+        for name in selected_names:
+            try:
+                outcome = _execute_lifecycle_sync(
+                    name,
+                    run=run,
+                    guest_sync_run=guest_sync_run,
+                    executable=executable,
+                    environment=runtime_environment,
+                    hooks=lifecycle_hooks,
+                )
+                lifecycle_hooks.report_explicit_sync(name, outcome)
+                succeeded = outcome.succeeded and succeeded
+            except InfrastructureFailure as error:
+                lifecycle_hooks.report_explicit_sync_failure(name, error)
+                succeeded = False
+        return CommandOutcome(exit_code=0 if succeeded else 1)
     if inspect_target is not None:
         inspected = _run_provider_captured(
             run,

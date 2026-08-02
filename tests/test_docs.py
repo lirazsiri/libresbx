@@ -287,7 +287,7 @@ def test_compatibility_contract_is_discoverable_without_bloating_top_level_help(
         assert phrase.casefold() in readme_prose.casefold(), phrase
 
     compact_help = " ".join(HELP_TEXT.split())
-    assert "  sync      Synchronize one managed isolated workspace" in HELP_TEXT
+    assert "  sync      Synchronize managed isolated workspaces" in HELP_TEXT
     assert "git-sync" not in HELP_TEXT
     for phrase in (
         "Commands:",
@@ -565,7 +565,7 @@ def test_public_docs_explain_the_isolated_git_user_contract():
     assert "live\\-workspace" not in raw_manual
     for document in (readme, manual):
         for phrase in (
-            "sbx sync [SELECTOR]",
+            "sbx sync [SELECTOR | --all]",
             "outbound direction runs first",
             "reserved guest",
             "host/*",

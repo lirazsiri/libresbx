@@ -133,7 +133,7 @@ Commands:
   sessions  List detachable terminal sessions
   attach    Attach to a detachable terminal session
   exec      Run a command in a sandbox
-  sync      Synchronize one managed isolated workspace
+  sync      Synchronize managed isolated workspaces
   stop      Stop one or more sandboxes
   rm        Remove selected sandboxes
   cp        Copy between the host and a sandbox
@@ -265,7 +265,7 @@ When stdin and stdout are terminals, claude and codex commands plus bare bash,
 fish, sh, and zsh commands automatically receive a terminal. Explicit -i, -t,
 or --no-tty options take precedence.
 """,
-    "sync": """Usage: sbx sync [SELECTOR]
+    "sync": """Usage: sbx sync [SELECTOR | --all]
 
 Synchronize one managed isolated workspace selected by exact name, unique name
 fragment, or existing launch directory. Built-in Git synchronization exchanges
@@ -278,7 +278,8 @@ merge sbx/main. Substitute a printed collision-free prefix such as sbx-<hex>
 when allocated. Merge host/<branch> in the guest when wanted.
 
 When SELECTOR is omitted, select the current launch directory. Exactly one
-sandbox must match.
+sandbox must match. Use --all instead to synchronize every discovered sandbox;
+each sandbox is synchronized and reported independently.
 
 The phases are not atomic. A partial result is retained, and retrying is safe
 and converges both owned namespaces. A stopped sandbox is temporarily started;
@@ -372,7 +373,8 @@ def classify(
     operands = arguments[1:]
     if command == "git-sync":
         raise CompatibilityError(
-            "'git-sync' was renamed to 'sync'; use 'sbx sync [SELECTOR]'"
+            "'git-sync' was renamed to 'sync'; use "
+            "'sbx sync [SELECTOR | --all]'"
         )
 
     if command == "help":
@@ -784,6 +786,12 @@ def _parse_stop(operands: tuple[str, ...]) -> ProviderRequest:
 
 
 def _parse_sync(operands: tuple[str, ...]) -> ProviderRequest:
+    if operands == ("--all",):
+        return ProviderRequest(("sync",), selector="/", selector_all=True)
+    if "--all" in operands:
+        raise CompatibilityError(
+            "sync --all cannot be combined with a SELECTOR or other operands"
+        )
     flag = next((token for token in operands if token.startswith("-")), None)
     if flag is not None:
         raise CompatibilityError(

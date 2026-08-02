@@ -1516,6 +1516,19 @@ def _provider_lifecycle_hooks(
         isolated = last_isolated[sandbox_name]
         _report_explicit_sync(sandbox_name, isolated, outcome)
 
+    def report_explicit_failure(
+        sandbox_name: str, error: InfrastructureFailure
+    ) -> None:
+        stream = (
+            sys.stderr if error.stream is OutputStream.STDERR else sys.stdout
+        )
+        print(
+            f"Git synchronization for "
+            f"{sanitize_session_display(sandbox_name)}:\n"
+            f"{_render_failure(error)}",
+            file=stream,
+        )
+
     def removed(isolated: object, value: object) -> None:
         assert isinstance(isolated, _IsolatedLifecycle)
         assert isinstance(value, DirectSyncResult)
@@ -1653,6 +1666,7 @@ def _provider_lifecycle_hooks(
         synchronize_inbound_locked=synchronize_inbound_locked,
         report_sync=report,
         report_explicit_sync=report_explicit,
+        report_explicit_sync_failure=report_explicit_failure,
         report_stale_snapshot=report_stale,
         removed=removed,
         acquire_workload=acquire_workload,

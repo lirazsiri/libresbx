@@ -70,7 +70,7 @@ Execute a command in a sandbox. See
 .BR "sbx help exec" .
 .TP
 .B sync
-Synchronize one managed isolated workspace.
+Synchronize managed isolated workspaces.
 .TP
 .B stop
 Stop one or more sandboxes. Refuses a sandbox with a live detachable session.
@@ -201,7 +201,7 @@ sbx [OPTIONS] run AGENT [ARG...]
 sbx [OPTIONS] run \-- COMMAND [ARG...]
 sbx ls [OPTIONS] [SELECTOR]
 sbx exec [OPTIONS] [SELECTOR] [\--] COMMAND [ARG...]
-sbx sync [SELECTOR]
+sbx sync [SELECTOR | --all]
 sbx sessions [OPTIONS] [SELECTOR]
 sbx attach [SELECTOR [SESSION]]
 sbx stop [SELECTOR]
@@ -1092,13 +1092,17 @@ To explicitly exchange committed branches in both directions with an existing
 isolated sandbox, run:
 .PP
 .nf
-sbx sync [SELECTOR]
+sbx sync [SELECTOR | --all]
 .fi
 .PP
 When
 .I SELECTOR
 is omitted, it defaults to the current directory and must match exactly one
 sandbox.
+.B \--all
+discovers the complete sandbox inventory and applies the same synchronization
+to each sandbox. Results are reported independently, and any failed
+synchronization makes the command fail.
 .PP
 The outbound direction runs first and uses the same shipped filtering as
 automatic return: eligible guest branch tips are published into the sandbox's

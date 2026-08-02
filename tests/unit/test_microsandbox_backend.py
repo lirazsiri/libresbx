@@ -4533,6 +4533,126 @@ def test_explicit_sync_running_continuity_and_lock_held_order():
     assert result.runtime is SyncRuntimeState.RUNNING
 
 
+@pytest.mark.parametrize(
+    "names",
+    [
+        (),
+        ("box-a",),
+        ("box-b", "box-a"),
+    ],
+)
+def test_explicit_sync_all_uses_existing_per_sandbox_sync(monkeypatch, names):
+    reported = []
+    synchronized = []
+
+    def run(argv, **_kwargs):
+        argv = tuple(argv)
+        assert argv[1:] == ("list", "--format", "json")
+        return subprocess.CompletedProcess(
+            argv,
+            0,
+            json.dumps([{"name": name} for name in names]),
+            "",
+        )
+
+    success = MicrosandboxSyncOutcome(
+        outbound=SyncDirectionState.COMPLETED,
+        inbound=SyncDirectionState.COMPLETED,
+        runtime=SyncRuntimeState.RUNNING,
+    )
+
+    def synchronize(name, **_kwargs):
+        synchronized.append(name)
+        return success
+
+    monkeypatch.setattr(
+        microsandbox_backend, "_execute_lifecycle_sync", synchronize
+    )
+    hooks = replace(
+        _sync_hooks([], []),
+        report_explicit_sync=lambda name, result: reported.append((name, result)),
+    )
+
+    outcome = execute_provider_command(
+        ("sync",),
+        executable="/usr/bin/msb",
+        selector="/",
+        selector_all=True,
+        environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+        lifecycle_hooks=hooks,
+    )
+
+    assert outcome.exit_code == 0
+    assert synchronized == list(names)
+    assert [name for name, _result in reported] == list(names)
+
+
+def test_explicit_sync_all_reports_eligibility_failure_and_continues():
+    names = ("unmanaged", "box")
+    calls = []
+    events = []
+    reported = []
+
+    def run(argv, **_kwargs):
+        argv = tuple(argv)
+        calls.append(argv)
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": name} for name in names])
+        elif argv[1] == "inspect":
+            labels = (
+                {
+                    "sbx.managed": "true",
+                    "sbx.workspace-mode": "isolated-git",
+                }
+                if argv[-1] == "box"
+                else {}
+            )
+            stdout = json.dumps(
+                {
+                    "status": "Running",
+                    "active_config": {"labels": labels},
+                }
+            )
+        else:
+            stdout = ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    hooks = replace(
+        _sync_hooks(events, []),
+        report_explicit_sync=lambda name, result: reported.append(
+            ("success", name, result)
+        ),
+        report_explicit_sync_failure=lambda name, error: reported.append(
+            ("failure", name, error.message)
+        ),
+    )
+
+    outcome = execute_provider_command(
+        ("sync",),
+        executable="/usr/bin/msb",
+        selector="/",
+        selector_all=True,
+        environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+        lifecycle_hooks=hooks,
+    )
+
+    assert outcome.exit_code == 1
+    assert reported[0] == (
+        "failure",
+        "unmanaged",
+        "sync requires a LibreSBX-managed sandbox; launch it with 'sbx run' first",
+    )
+    assert reported[1][0:2] == ("success", "box")
+    assert reported[1][2].succeeded
+    assert "outbound" in events
+    assert "inbound" in events
+    inspected = [call[-1] for call in calls if call[1] == "inspect"]
+    assert inspected[0] == "unmanaged"
+    assert "box" in inspected
+
+
 def test_explicit_sync_stopped_runtime_is_started_and_restored_once():
     events = []
     reported = []
@@ -4626,6 +4746,26 @@ def test_backend_rejects_retired_git_sync_without_provider_activity():
         execute_provider_command(
             ("git-sync",),
             executable="/usr/bin/msb",
+            dependencies=MicrosandboxDependencies(
+                run=lambda argv, **_kwargs: calls.append(tuple(argv))
+            ),
+        )
+
+    assert calls == []
+
+
+def test_backend_rejects_sync_all_with_a_selector_without_provider_activity():
+    calls = []
+
+    with pytest.raises(
+        InfrastructureFailure,
+        match="sync --all cannot be combined with a SELECTOR",
+    ):
+        execute_provider_command(
+            ("sync",),
+            executable="/usr/bin/msb",
+            selector="box",
+            selector_all=True,
             dependencies=MicrosandboxDependencies(
                 run=lambda argv, **_kwargs: calls.append(tuple(argv))
             ),

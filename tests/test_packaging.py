@@ -147,7 +147,7 @@ print((wheel_dir / name).resolve())
         assert "Invocation-only options" in result.stdout
         assert "--template SELECTOR" in result.stdout
         assert "run       Run a template or command" in result.stdout
-        assert "sync      Synchronize one managed isolated workspace" in result.stdout
+        assert "sync      Synchronize managed isolated workspaces" in result.stdout
         assert "git-sync" not in result.stdout
         assert "Microsandbox" in result.stdout
         assert "the run command is implicit" in result.stdout
@@ -200,7 +200,9 @@ print((wheel_dir / name).resolve())
             cwd=smoke_cwd,
             env=smoke_env,
         )
-        assert sync_help.stdout.startswith("Usage: sbx sync [SELECTOR]")
+        assert sync_help.stdout.startswith(
+            "Usage: sbx sync [SELECTOR | --all]"
+        )
         assert "synchronization hooks run afterward" in sync_help.stdout
         assert provider_log.read_text().splitlines() == calls_after_lifecycle
 

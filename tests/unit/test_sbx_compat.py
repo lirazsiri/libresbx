@@ -288,6 +288,33 @@ def test_lifecycle_selectors_are_preserved(argv, selector, all_matches, force):
     assert request.selector_force is force
 
 
+def test_sync_all_selects_the_complete_inventory():
+    request = classify(["sync", "--all"])
+
+    assert request == ProviderRequest(
+        ("sync",),
+        selector="/",
+        selector_all=True,
+    )
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["sync", "--all", "box"],
+        ["sync", "box", "--all"],
+        ["sync", "--all", "--all"],
+        ["sync", "--all", "--force"],
+    ],
+)
+def test_sync_all_rejects_other_operands(argv):
+    with pytest.raises(
+        CompatibilityError,
+        match="sync --all cannot be combined with a SELECTOR or other operands",
+    ):
+        classify(argv)
+
+
 @pytest.mark.parametrize(
     ("options", "mode"),
     [
@@ -502,7 +529,6 @@ def test_exec_options_preserve_order_and_resolve_host_environment():
         ["exec", "--env", "MISSING", "box", "cmd"],
         ["sync", ""],
         ["sync", "one", "two"],
-        ["sync", "--all"],
         ["sync", "/"],
         ["stop", "--all"],
         ["rm", "one", "two"],
@@ -696,6 +722,7 @@ def test_sync_help_owns_the_complete_exchange_contract():
         "not atomic",
         "retrying is safe",
         "may remain running",
+        "every discovered sandbox",
     ):
         assert fact in normalized
 

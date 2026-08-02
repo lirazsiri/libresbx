@@ -519,7 +519,7 @@ def test_explicit_sync_help_routes_through_real_main(capsys, argv):
     assert captured.err == ""
     normalized = " ".join(captured.out.split())
     for fact in (
-        "Usage: sbx sync [SELECTOR]",
+        "Usage: sbx sync [SELECTOR | --all]",
         "committed branches",
         "publish first",
         "Neither phase checks out or merges",
@@ -527,6 +527,7 @@ def test_explicit_sync_help_routes_through_real_main(capsys, argv):
         "SELECTOR is omitted",
         "current launch directory",
         "Exactly one sandbox must match",
+        "every discovered sandbox",
         "git branch -r",
         "git log sbx/main",
         "git merge sbx/main",
@@ -815,6 +816,29 @@ def test_explicit_sync_composite_reporting_is_truthful_bounded_and_safe(
     assert "raw hostile category" not in output
     assert len(output.splitlines()) <= 5
     assert getattr(captured, "out" if stream == "err" else "err") == ""
+
+
+def test_bulk_sync_failure_report_attributes_the_sandbox(tmp_path, capsys):
+    hooks = cli._provider_lifecycle_hooks(
+        StateLayout(str(tmp_path / "state")),
+        "/usr/bin/msb",
+        {},
+    )
+
+    hooks.report_explicit_sync_failure(
+        "unmanaged",
+        InfrastructureFailure(
+            "sync requires a LibreSBX-managed sandbox",
+            stream=OutputStream.STDERR,
+        ),
+    )
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        "Git synchronization for unmanaged:\n"
+        "sync requires a LibreSBX-managed sandbox\n"
+    )
 
 
 @pytest.mark.parametrize(
