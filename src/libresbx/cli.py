@@ -898,6 +898,7 @@ def _run_microsandbox(
         effect = _CoordinatedEffect(
             finalize_managed_run,
             consumes_runtime=_microsandbox_autostop(options, document),
+            requires_workload_exclusive=True,
         )
         if existing:
             coordinated_outcome, _sessions = coordinate_managed_workload(
