@@ -110,96 +110,96 @@ follow-on is neither specified nor created here.
 
 ## Success Criteria
 
-- [ ] The planner covers `boards`, `hire_roster`, `meta`, `stage_log`,
+- [x] The planner covers `boards`, `hire_roster`, `meta`, `stage_log`,
   `task_dependencies`, `task_events`, `tasks`, and `wish_groups`.
-- [ ] Bidirectional disjoint changes converge and repeat as a no-op; same-key
+- [x] Bidirectional disjoint changes converge and repeat as a no-op; same-key
   keyed-table differences conflict without live mutation.
-- [ ] Directional mode applies source authority for shared keyed rows and
+- [x] Directional mode applies source authority for shared keyed rows and
   unknown meta keys, adds source-only rows, preserves destination-only rows,
   and never writes the source.
-- [ ] Dependency edges union. For each history semantic value, bidirectional
+- [x] Dependency edges union. For each history semantic value, bidirectional
   count is `max(left_count,right_count)` and directional count is
   `max(destination_count,source_count)`, with destination-local IDs.
-- [ ] Documentation calls out unavoidable undercount when both forks
+- [x] Documentation calls out unavoidable undercount when both forks
   independently add byte-identical semantic events; manual/snapshot ancestry
   needed to distinguish them remains out.
-- [ ] `stage_log` identity is exactly `(task_id,stage,note,created_at)` and
+- [x] `stage_log` identity is exactly `(task_id,stage,note,created_at)` and
   `task_events` identity is exactly
   `(task_id,kind,note,author_kind,author,created_at)`.
-- [ ] Legacy `comment/move/claim/release/block/unblock/report` map to
+- [x] Legacy `comment/move/claim/release/block/unblock/report` map to
   `kind=stage,note=note`; other stages map to `kind=comment` and the exact
   prefixed/fallback note, with null authors and preserved task/time.
-- [ ] A valid decimal `stage_log_backfill_v1` marker fills a missing marker
+- [x] A valid decimal `stage_log_backfill_v1` marker fills a missing marker
   only when every mapped event occurrence count covers the mapped legacy
   count; two valid bidirectional markers converge to the numerically smaller
   timestamp; invalid/invariant-failing markers conflict.
-- [ ] Absence never propagates deletion; uniqueness, reference, corrupt-state,
+- [x] Absence never propagates deletion; uniqueness, reference, corrupt-state,
   and integrity ambiguity stop rather than guess.
-- [ ] The accepted fingerprint contains `user_version`; required named columns
+- [x] The accepted fingerprint contains `user_version`; required named columns
   with type/not-null/default/PK attributes sorted independent of `cid`; normalized
   foreign-key and index semantics; and normalized or isolated-copy-validated
   CHECK constraints.
-- [ ] The inventory contains exactly the eight named tables, exact supported
+- [x] The inventory contains exactly the eight named tables, exact supported
   named columns, and expected non-internal indexes/uniqueness/constraints.
   Extra tables, columns, indexes, views, triggers, virtual tables, or other
   non-internal `sqlite_schema` objects fail before planning or mutation locks.
-- [ ] Schema-implied SQLite internal objects such as `sqlite_sequence` are
+- [x] Schema-implied SQLite internal objects such as `sqlite_sequence` are
   allowed but never executed or treated as user schema; trigger rejection
   proves guest-defined SQL cannot execute during reconciliation writes.
-- [ ] Fresh and every supported additive-history fixture after the normal
+- [x] Fresh and every supported additive-history fixture after the normal
   current open path share the accepted fingerprint; stale shapes receive that
   normalization guidance, but sync never normalizes or alters schema.
-- [ ] Every feature read/write uses explicit named columns. Both inputs are
+- [x] Every feature read/write uses explicit named columns. Both inputs are
   SQLite-write-locked in canonical order and fingerprint plus logical
   preimages are revalidated before mutation; waits are bounded.
-- [ ] Older writers during apply and restore finish outside the locked interval
+- [x] Older writers during apply and restore finish outside the locked interval
   or receive bounded busy; no unexpected write is overwritten.
-- [ ] Prewrite bytes are produced by `Database.serialize()` under held locks
+- [x] Prewrite bytes are produced by `Database.serialize()` under held locks
   and validated with `Database.deserialize()`, hash, schema, digest, and
   integrity checks.
-- [ ] Apply, recovery, and rollback restore logical table contents through
+- [x] Apply, recovery, and rollback restore logical table contents through
   transactions on live handles only; live DB/WAL/SHM files are never copied,
   renamed, replaced, or unlinked.
-- [ ] Bidirectional canonical paths are sorted and domain-separated into one
+- [x] Bidirectional canonical paths are sorted and domain-separated into one
   stable `pair-id`; default root is
   `<dirname(lexicographically-first-canonical-db)>/sync-snapshots/<pair-id>`.
   Reversing A/B yields the same root/ID and manifest roles identify each DB.
-- [ ] Before any mutating bidirectional run, both path/advisory locks are held
+- [x] Before any mutating bidirectional run, both path/advisory locks are held
   while that canonical root recovers or refuses its newest unresolved complete
   generation. Directional root stays canonical-destination-adjacent and
   role-sensitive.
-- [ ] Manifest v1 records format/operation version, ID, canonical identities,
+- [x] Manifest v1 records format/operation version, ID, canonical identities,
   roles/paths, per-target preimage and planned postimage digests, snapshot
   hashes, `created_at`, and state.
-- [ ] Publication order is payloads/provisional manifest, payload fsync,
+- [x] Publication order is payloads/provisional manifest, payload fsync,
   complete manifest with final hashes, complete-manifest fsync, staging-dir
   fsync, staging-to-final rename, and snapshot-root fsync.
-- [ ] Incomplete staging is ignored and cleaned after the next success; each
+- [x] Incomplete staging is ignored and cleaned after the next success; each
   sidecar state transition uses atomic manifest rewrite and file/dir fsync.
-- [ ] Crash tests at snapshot, manifest, first/second apply, recovery, rollback,
+- [x] Crash tests at snapshot, manifest, first/second apply, recovery, rollback,
   and pruning cut-points never expose an incomplete rollback point or claim
   false convergence.
-- [ ] Default `N=3` and arbitrary nonnegative retention work. `N=0` uses a
+- [x] Default `N=3` and arbitrary nonnegative retention work. `N=0` uses a
   private mode-`0700` OS-temp `mkdtemp`, never publishes/discovers it at the
   snapshot root, cleans best-effort after every recovery exit, reports cleanup
   failure, and makes later recovery impossible.
-- [ ] Before new mutation, immediate and next-invocation recovery inspect the
+- [x] Before new mutation, immediate and next-invocation recovery inspect the
   newest unresolved complete generation under both locks: both post becomes
   converged; mixed restores post to pre; both pre becomes recovered/no-write;
   any other digest becomes uncertain/manual without overwrite.
-- [ ] Explicit rollback is reported separately from crash recovery: after
+- [x] Explicit rollback is reported separately from crash recovery: after
   canonical target/manifest validation and a new complete snapshot of arbitrary
   current state, it may intentionally restore the selected older generation
   regardless of current logical digest.
-- [ ] Dry-run performs complete read-only planning without snapshots or writes;
+- [x] Dry-run performs complete read-only planning without snapshots or writes;
   stable reports cover no-op, changed, conflict, operational failure, and
   partial/uncertain recovery.
-- [ ] Prior and current task, board, checkout, status, done, export, and MCP
+- [x] Prior and current task, board, checkout, status, done, export, and MCP
   behavior works with fresh, reconciled, and restored databases.
-- [ ] Focused tests and all real repository gates pass without a version bump.
-- [ ] No LibreSBX protocol, adapter, coordinator, lifecycle artifact, fixture,
+- [x] Focused tests and all real repository gates pass without a version bump.
+- [x] No LibreSBX protocol, adapter, coordinator, lifecycle artifact, fixture,
   documentation, or integration test is delivered by this wish.
-- [ ] Group 3's first gate proves serialize/deserialize under intended locks
+- [x] Group 3's first gate proves serialize/deserialize under intended locks
   reproduces committed-WAL logical state; failure returns to design before
   manifest work, with no live-file-copy fallback.
 
@@ -233,23 +233,23 @@ contract and tests.
    same-file detection, and dry-run reports.
 
 **Acceptance Criteria:**
-- [ ] Fixtures exercise every table, key category, nullable current column,
+- [x] Fixtures exercise every table, key category, nullable current column,
   local-ID collision, meaningful duplicate, and `stage_log_backfill_v1` state.
-- [ ] Fresh and every supported additive-history fixture after normal current
+- [x] Fresh and every supported additive-history fixture after normal current
   open share the accepted fingerprint despite nonsemantic DDL/cid ordering.
-- [ ] Separate extra-column, table, index, view, trigger, virtual-table, and
+- [x] Separate extra-column, table, index, view, trigger, virtual-table, and
   other-object fixtures fail before planning or mutation authority.
-- [ ] Only supported-schema-implied SQLite internal objects pass; the rejected
+- [x] Only supported-schema-implied SQLite internal objects pass; the rejected
   trigger fixture records that its guest-defined SQL never executes.
-- [ ] Exact multiset count formulas, identical-independent-addition undercount,
+- [x] Exact multiset count formulas, identical-independent-addition undercount,
   smaller valid backfill timestamp, invalid marker, and invariant failure are
   explicit tests.
-- [ ] Tests cover the exact history tuples, all seven direct legacy mappings,
+- [x] Tests cover the exact history tuples, all seven direct legacy mappings,
   unknown-stage/non-null and null-note mapping, null authors, preserved
   task/time, and the exact marker mapped-count invariant.
-- [ ] Bidirectional, directional, conflict, deletion-absence, idempotency, and
+- [x] Bidirectional, directional, conflict, deletion-absence, idempotency, and
   bounded corrupt-input results are deterministic.
-- [ ] Stale same-version additive shapes fail read-only with exact normal-open
+- [x] Stale same-version additive shapes fail read-only with exact normal-open
   normalization guidance; no planner path alters schema.
 
 **Validation:**
@@ -277,12 +277,12 @@ bun run typecheck
    unexpected intervening-write states without claiming convergence.
 
 **Acceptance Criteria:**
-- [ ] Both live inputs are locked and revalidated before mutation; directional
+- [x] Both live inputs are locked and revalidated before mutation; directional
   source remains logically unchanged.
-- [ ] Foreign-key, integrity, and logical postimage checks occur before commit.
-- [ ] Older writers racing planning and apply serialize or fail within the
+- [x] Foreign-key, integrity, and logical postimage checks occur before commit.
+- [x] Older writers racing planning and apply serialize or fail within the
   bound; no deadlock or overwritten intervening state occurs.
-- [ ] No code copies, renames, replaces, or unlinks live DB/WAL/SHM artifacts.
+- [x] No code copies, renames, replaces, or unlinks live DB/WAL/SHM artifacts.
 
 **Validation:**
 
@@ -316,22 +316,22 @@ truthful across crashes.
    rollback, stale-staging cleanup, retention, and exact `N=0` behavior.
 
 **Acceptance Criteria:**
-- [ ] The first test proves committed-WAL logical parity under intended locks;
+- [x] The first test proves committed-WAL logical parity under intended locks;
   failure stops the group before manifest code and permits no copy fallback.
-- [ ] Manifest format/operation versions, per-destination pre/post digests,
+- [x] Manifest format/operation versions, per-destination pre/post digests,
   default/override root, hashes, and exact durability order match the design.
-- [ ] Reversed-argument crash tests resolve the same pair ID/root and newest
+- [x] Reversed-argument crash tests resolve the same pair ID/root and newest
   unresolved generation under both locks; directional reversal does not.
-- [ ] Both-post, mixed, both-pre, and unexpected next-invocation/immediate
+- [x] Both-post, mixed, both-pre, and unexpected next-invocation/immediate
   classifications persist safely and never overwrite unrelated state.
-- [ ] Explicit rollback snapshots arbitrary current state into a new complete
+- [x] Explicit rollback snapshots arbitrary current state into a new complete
   generation before restoring the selected older generation and is never
   reported as crash recovery.
-- [ ] Older writers during immediate restore and rollback serialize or fail
+- [x] Older writers during immediate restore and rollback serialize or fail
   within the busy bound.
-- [ ] Injected crashes at every publication, apply, recovery, rollback, and
+- [x] Injected crashes at every publication, apply, recovery, rollback, and
   pruning cut-point preserve truthful discoverable state.
-- [ ] Default three, arbitrary `N`, and private `0700` OS-temp `N=0`
+- [x] Default three, arbitrary `N`, and private `0700` OS-temp `N=0`
   ownership/non-publication/cleanup-failure/later-impossibility are exact.
 
 **Validation:**
@@ -361,14 +361,14 @@ bun run typecheck
    restored, stale-shape, and prior/current command fixtures.
 
 **Acceptance Criteria:**
-- [ ] Invalid/ambiguous forms fail before mutation with actionable guidance;
+- [x] Invalid/ambiguous forms fail before mutation with actionable guidance;
   noninteractive automation needs no prompt.
-- [ ] Reports expose bounded identities/counts, not arbitrary hostile row
+- [x] Reports expose bounded identities/counts, not arbitrary hostile row
   content, and distinguish every recovery state.
-- [ ] Docs state conservative conflict rules, source authority, no deletion,
+- [x] Docs state conservative conflict rules, source authority, no deletion,
   snapshot root/manifest, rollback, retention including `N=0`, busy bounds,
   stale-schema normalization, and crash limitations.
-- [ ] Prior/current task and database commands pass with an identical complete
+- [x] Prior/current task and database commands pass with an identical complete
   schema; no package version or duplicate claim changes.
 
 **Validation:**
@@ -388,19 +388,19 @@ bun run check
 
 ## QA Criteria
 
-- [ ] All eight table rules pass bidirectional, directional, conflict, and
+- [x] All eight table rules pass bidirectional, directional, conflict, and
   idempotency scenarios.
-- [ ] Structural fingerprint fixtures cover fresh and normalized additive
+- [x] Structural fingerprint fixtures cover fresh and normalized additive
   history, explicit-column SQL, normalization guidance, and no schema mutation.
-- [ ] Maximum multiset counts and valid smaller-timestamp backfill convergence
+- [x] Maximum multiset counts and valid smaller-timestamp backfill convergence
   are deterministic and idempotent.
-- [ ] Exact legacy tuple mapping and marker mapped-count invariant pass.
-- [ ] Current and older writers, WAL content, partial commits, restore, crash
+- [x] Exact legacy tuple mapping and marker mapped-count invariant pass.
+- [x] Current and older writers, WAL content, partial commits, restore, crash
   cut-points including reversed arguments, pair rollback, and every retention
   mode preserve integrity and truthful status.
-- [ ] Prior/current Genie CLI, database, and MCP behavior remains compatible.
-- [ ] Full real repository gates pass at the pinned-base descendant.
-- [ ] No LibreSBX integration artifact appears in the implementation diff.
+- [x] Prior/current Genie CLI, database, and MCP behavior remains compatible.
+- [x] Full real repository gates pass at the pinned-base descendant.
+- [x] No LibreSBX integration artifact appears in the implementation diff.
 
 ---
 

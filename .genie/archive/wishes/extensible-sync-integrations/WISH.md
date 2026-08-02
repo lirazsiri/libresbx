@@ -102,49 +102,49 @@ Trusted host tools cannot perform repeated full-duplex guest operations without 
 
 ## Success Criteria
 
-- [ ] `sbx sync [SELECTOR]` preserves existing explicit isolated-Git behavior,
+- [x] `sbx sync [SELECTOR]` preserves existing explicit isolated-Git behavior,
   help and selector semantics; `sbx git-sync` is rejected with no alias.
-- [ ] Current Git source, transport/ref behavior, callback matrix, and focused
+- [x] Current Git source, transport/ref behavior, callback matrix, and focused
   tests remain unchanged apart from characterization or call-site composition.
-- [ ] The staged-file runner, staging models, staging configuration field, and
+- [x] The staged-file runner, staging models, staging configuration field, and
   their focused tests are removed.
-- [ ] Global/project hooks implement deterministic replace/append/suppress
+- [x] Global/project hooks implement deterministic replace/append/suppress
   order, validation, and path/line provenance.
-- [ ] No configured hook creates no wrapper, temporary directory, hook process,
+- [x] No configured hook creates no wrapper, temporary directory, hook process,
   or hook-specific provider call.
-- [ ] The generated wrapper is mode 0700, contains safely quoted fixed provider
+- [x] The generated wrapper is mode 0700, contains safely quoted fixed provider
   values and final `"$@"`, uses no `eval`, and preserves arbitrary argv.
-- [ ] Enabled real-Microsandbox tests prove exact provider argv, simultaneous
+- [x] Enabled real-Microsandbox tests prove exact provider argv, simultaneous
   stdin/stdout, stderr, exit status, and guest-command termination before
   supervisor cleanup or lock release after helper cancellation.
-- [ ] Drivers without that synchronous cancellation proof are hook-unsupported
+- [x] Drivers without that synchronous cancellation proof are hook-unsupported
   and receive no unsafe automatic timeout or quarantine subsystem.
-- [ ] The real-runtime proof captures and asserts canonical Microsandbox
+- [x] The real-runtime proof captures and asserts canonical Microsandbox
   version output. Group 2 either confirms the existing admitted minimum or
   establishes the exact hook-specific minimum from the proven stable runtime,
   then enforces it through existing version-admission logic without new
   capability state.
-- [ ] Config, hook executable, private directory, wrapper, and resolved parent
+- [x] Config, hook executable, private directory, wrapper, and resolved parent
   chains are rejected before hook start when direct, parent, or symlink
   resolution enters an active guest-writable host exposure.
-- [ ] Hooks receive the documented CWD, argv, inherited host environment with
+- [x] Hooks receive the documented CWD, argv, inherited host environment with
   reserved values overwritten, and all required absolute path/reason values.
-- [ ] Shell and Python hooks use the same wrapper and observe the same proven
+- [x] Shell and Python hooks use the same wrapper and observe the same proven
   status, cancellation, and diagnostic contract.
-- [ ] A shell fixture proves interactive full duplex and at least three
+- [x] A shell fixture proves interactive full duplex and at least three
   alternating host/guest stages.
-- [ ] A complete Genie database synchronization example performs host/guest
+- [x] A complete Genie database synchronization example performs host/guest
   export, transfer, reconciliation with `genie db sync`, and guest apply
   through repeated helper invocations while keeping database validation,
   staging, snapshots, and reconciliation hook-owned.
-- [ ] Explicit, post-run/post-exec, pre-stop, and pre-remove paths preserve
+- [x] Explicit, post-run/post-exec, pre-stop, and pre-remove paths preserve
   their current Git callbacks, then run hooks under one existing lifecycle
   envelope and admission/workload exclusion.
-- [ ] Git failure skips hooks; hook failure skips later hooks; post-start
+- [x] Git failure skips hooks; hook failure skips later hooks; post-start
   failure is partial/host-may-have-changed; restoration uncertainty prevents
   convergence and destructive mutation.
-- [ ] Live-mounted, non-Git, and unmanaged hook eligibility remains deferred.
-- [ ] Focused, full, architecture, docs, packaging, and enabled real-runtime
+- [x] Live-mounted, non-Git, and unmanaged hook eligibility remains deferred.
+- [x] Focused, full, architecture, docs, packaging, and enabled real-runtime
   tests pass; `[project].version` is unchanged.
 
 ## Execution Strategy
@@ -195,17 +195,17 @@ full-duplex and synchronous termination contract required before hooks ship.
 
 **Acceptance Criteria:**
 
-- [ ] The enabled test observes exact `exec --stream --quiet SANDBOX --` argv
+- [x] The enabled test observes exact `exec --stream --quiet SANDBOX --` argv
   and bidirectional traffic without closing stdin prematurely.
-- [ ] After cancelling the helper, a second guest observation proves the
+- [x] After cancelling the helper, a second guest observation proves the
   command is no longer running before supervisor cleanup or workload/lifecycle
   lock release.
-- [ ] The ordinary suite may skip only when
+- [x] The ordinary suite may skip only when
   `LIBRESBX_REAL_MSB_SYNC_HOOKS=1` is absent. With opt-in enabled, missing,
   empty, or invalid `LIBRESBX_TEST_MSB`, `LIBRESBX_TEST_MSB_HOME`, or
   `LIBRESBX_TEST_MSB_IMAGE` fails the test rather than skipping; the executable
   path, state-home path, and image are validated before runtime setup.
-- [ ] A collected, non-skipped enabled test passes and records the three
+- [x] A collected, non-skipped enabled test passes and records the three
   runtime inputs, canonical version output, parsed version, and whether that
   proves the existing minimum or establishes an exact hook-specific minimum.
 
@@ -254,15 +254,15 @@ without changing built-in Git.
 
 **Acceptance Criteria:**
 
-- [ ] No staged-file or prepared-session interface remains reachable.
-- [ ] Config merge order, errors, provenance, environment, wrapper quoting,
+- [x] No staged-file or prepared-session interface remains reachable.
+- [x] Config merge order, errors, provenance, environment, wrapper quoting,
   exposure rejection, cleanup, and outcomes have focused tests.
-- [ ] The wrapper and Python client expose no Microsandbox-specific detail to
+- [x] The wrapper and Python client expose no Microsandbox-specific detail to
   hook configuration or hook code.
-- [ ] Existing Microsandbox version admission rejects hook use below the
+- [x] Existing Microsandbox version admission rejects hook use below the
   Group 1 proven minimum and admits the recorded proven version; no capability
   database, feature state, or parallel admission path is added.
-- [ ] Existing Git transport/ref source and focused tests have no semantic
+- [x] Existing Git transport/ref source and focused tests have no semantic
   change.
 
 **Validation:**
@@ -295,13 +295,13 @@ durability and exclusion guarantees, exposed as `sbx sync`.
 
 **Acceptance Criteria:**
 
-- [ ] Existing explicit Git object/ref exchange and each automatic/destructive
+- [x] Existing explicit Git object/ref exchange and each automatic/destructive
   callback matrix remain characterized and passing.
-- [ ] Hooks start only after the applicable Git work succeeds and stop
+- [x] Hooks start only after the applicable Git work succeeds and stop
   sequentially on first failure.
-- [ ] Admission/workload locks remain held through helper termination, hook
+- [x] Admission/workload locks remain held through helper termination, hook
   exit, restoration, and destructive mutation decisions.
-- [ ] `sync --help` and `help sync` work; `git-sync` is rejected.
+- [x] `sync --help` and `help sync` work; `git-sync` is rejected.
 
 **Validation:**
 
@@ -337,19 +337,19 @@ surface without expanding the protocol.
 
 **Acceptance Criteria:**
 
-- [ ] Fixtures demonstrate interactive full duplex, three alternating stages,
+- [x] Fixtures demonstrate interactive full duplex, three alternating stages,
   repeated helper invocation, Python copy conveniences, and complete
   hook-owned Genie database reconciliation.
-- [ ] Docs explain that the hook and wrapper are trusted, guest data is
+- [x] Docs explain that the hook and wrapper are trusted, guest data is
   untrusted, copy/atomicity/retries are hook-owned, and background work is
   unsupported.
-- [ ] Package smoke tests exercise `sbx sync` and reject `sbx git-sync`.
-- [ ] With `LIBRESBX_REAL_MSB_SYNC_HOOKS=1`, the collected end-to-end test uses
+- [x] Package smoke tests exercise `sbx sync` and reject `sbx git-sync`.
+- [x] With `LIBRESBX_REAL_MSB_SYNC_HOOKS=1`, the collected end-to-end test uses
   production wrapper generation and configured-hook routing, asserts the Group
   1 canonical/proven Microsandbox version, and establishes guest-command
   termination before supervisor cleanup or lock release after cancellation.
   Missing, empty, or invalid required runtime variables fail rather than skip.
-- [ ] No project-version bump, broker, socket, capability registry, or database
+- [x] No project-version bump, broker, socket, capability registry, or database
   semantics are added.
 
 **Validation:**
@@ -379,20 +379,20 @@ PYTHONPATH="$PWD/src" \
 
 _What must be verified on dev after merge. The QA agent tests each criterion._
 
-- [ ] The Genie database synchronization example performs repeated guest/host
+- [x] The Genie database synchronization example performs repeated guest/host
   export, transfer, reconciliation, and apply operations through the generated
   wrapper on a real managed isolated sandbox.
-- [ ] A configured Python hook performs equivalent checked execution and copy
+- [x] A configured Python hook performs equivalent checked execution and copy
   operations through the same wrapper.
-- [ ] Existing isolated Git explicit and automatic synchronization outcomes
+- [x] Existing isolated Git explicit and automatic synchronization outcomes
   remain byte/ref compatible with main.
-- [ ] The enabled production-hook real-runtime test is collected, non-skipped,
+- [x] The enabled production-hook real-runtime test is collected, non-skipped,
   records the validated runtime inputs/canonical version, and proves guest
   termination before supervisor cleanup or lock release.
-- [ ] Hook failure and restoration uncertainty never report convergence or
+- [x] Hook failure and restoration uncertainty never report convergence or
   allow a blocked destructive mutation.
-- [ ] No-hook operation performs no new provider or host process work.
-- [ ] Live-mounted, non-Git, and unmanaged targets do not gain hook behavior.
+- [x] No-hook operation performs no new provider or host process work.
+- [x] Live-mounted, non-Git, and unmanaged targets do not gain hook behavior.
 
 ---
 
