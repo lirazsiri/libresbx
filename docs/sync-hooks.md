@@ -25,6 +25,9 @@ mkdir -p "$config_home/libresbx"
 printf 'sync-hook test %s\n' "$hook" >>"$config_home/libresbx/config"
 ```
 
+If the configuration already has a hook named `test`, replace that line instead
+of appending another; duplicate hook names are invalid.
+
 The appended line has the accepted form
 `sync-hook test /absolute/path/to/after-sync`, with the actual absolute
 configuration-home path substituted. To configure a project instead, put that

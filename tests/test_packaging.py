@@ -27,6 +27,10 @@ DTACH_DISTRIBUTED_FILES = (
     "dtach-0.9.tar.gz",
     "rebuild.sh",
 )
+SDIST_GUIDES = (
+    "docs/credential-isolation.md",
+    "docs/sync-hooks.md",
+)
 
 
 def _run(command, **kwargs):
@@ -177,6 +181,23 @@ print(build_sdist(str(pathlib.Path(sys.argv[1]).resolve())))
         root_license = archive.extractfile(f"{root}/LICENSE")
         assert root_license is not None
         assert root_license.read() == (REPO_ROOT / "LICENSE").read_bytes()
+        for guide in SDIST_GUIDES:
+            member = archive.extractfile(f"{root}/{guide}")
+            assert member is not None
+            assert member.read() == (REPO_ROOT / guide).read_bytes()
+        packaged_readme = archive.extractfile(f"{root}/README.md")
+        assert packaged_readme is not None
+        relative_links = {
+            target
+            for target in re.findall(
+                rb"\[[^]]*\]\(([^)]+)\)", packaged_readme.read()
+            )
+            if b"://" not in target and not target.startswith(b"#")
+        }
+        assert relative_links == {guide.encode() for guide in SDIST_GUIDES}
+        assert {
+            f"{root}/{target.decode()}" for target in relative_links
+        } <= set(names)
         archive.extractall(unpacked, filter="data")
 
     wheel_script = """

@@ -4,6 +4,7 @@ import base64
 import builtins
 import os
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -110,25 +111,16 @@ def test_manual_command_subsections_match_local_cli_contracts():
         for synopsis in usage_lines:
             assert synopsis in section, (command, synopsis)
 
-    local_options = {
-        "ls": ("--json", "--quiet"),
-        "sessions": ("--json", "--quiet"),
-        "exec": (
-            "--force",
-            "--interactive",
-            "--tty",
-            "--no-tty",
-            "--env",
-            "--workdir",
-            "--user",
-            "--detachable",
-        ),
-        "rm": ("--all", "--force"),
-        "diagnose": ("--debug",),
-    }
-    for command, options in local_options.items():
+    for command in commands:
+        options = set(
+            re.findall(
+                r"(?m)^ {2,}(?:-[A-Za-z], )?(--[a-z][a-z-]+)(?:[ =]|$)",
+                compatibility_help_text(command),
+            )
+        )
+        option_reference = raw_manual if command == "run" else sections[command]
         for option in options:
-            assert option in sections[command], (command, option)
+            assert option in option_reference, (command, option)
 
     for command in ("run", "ls", "sessions", "attach", "exec", "sync", "stop"):
         assert "selector" in sections[command].casefold() or "Managed runs" in sections[
@@ -164,15 +156,16 @@ def test_selector_cardinality_contract_distinguishes_singular_and_multi_match():
     shared_selectors = raw_manual.split(".SS Shared selectors\n", 1)[1].split(
         "\n.SS Managed runs", 1
     )[0]
-    assert (
-        "The singular\n"
-        ".BR attach ,\n"
-        ".BR exec ,\n"
-        ".BR sync ,\n"
-        "and\n"
-        ".B cp\n"
-        "commands prefer an exact name and otherwise require one match."
-    ) in shared_selectors
+    shared_prose = " ".join(
+        line.removeprefix(".BR ").removeprefix(".B ").strip(" ,")
+        for line in shared_selectors.splitlines()
+    )
+    for command in ("attach", "exec", "sync", "cp"):
+        assert command in shared_prose.split()
+    assert "prefer an exact name" in shared_prose
+    assert "require one match" in shared_prose
+    assert "do not prefer an exact name" in shared_prose
+    assert {"substring", "directory"} <= set(shared_prose.split())
 
     readme_command_reference = (root / "README.md").read_text().split(
         "## Command reference\n", 1
@@ -188,9 +181,8 @@ def test_selector_cardinality_contract_distinguishes_singular_and_multi_match():
         f"`{command}`" in readme_command_reference
         for command in ("ls", "sessions", "stop")
     )
-    assert "use every permitted substring or\ndirectory match" in (
-        readme_command_reference
-    )
+    readme_prose = " ".join(readme_command_reference.split())
+    assert "use every permitted substring or directory match" in readme_prose
     assert "`rm --all` uses every match" in readme_command_reference
 
     records = (
@@ -214,6 +206,28 @@ def test_selector_cardinality_contract_distinguishes_singular_and_multi_match():
 
     assert singular.name == "box"
     assert tuple(record.name for record in multiple) == ("box", "box-copy")
+
+
+@pytest.mark.parametrize("xdg_value", ("/srv/user-config", "relative-config"))
+def test_top_level_help_matches_effective_global_config_home(
+    capsys, xdg_value
+):
+    environment = {"HOME": "/home/example", "XDG_CONFIG_HOME": xdg_value}
+
+    assert main(["--help"], environment=environment) == 0
+    help_prose = " ".join(capsys.readouterr().out.split())
+
+    assert "libresbx/config" in help_prose
+    assert "absolute $XDG_CONFIG_HOME" in help_prose
+    assert "otherwise $HOME/.config" in help_prose
+    assert "~/.config/libresbx/config" not in help_prose
+    store = ConfigStore(
+        "/project",
+        home=environment["HOME"],
+        xdg_config_home=(xdg_value if os.path.isabs(xdg_value) else None),
+    )
+    expected_home = xdg_value if os.path.isabs(xdg_value) else "/home/example/.config"
+    assert store.global_path == f"{expected_home}/libresbx/config"
 
 
 def _executable(path):

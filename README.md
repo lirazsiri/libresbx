@@ -28,6 +28,10 @@ This installs the commands and refreshes `man sbx` under `~/.local`. If you
 install the command directly with `pipx install .`, run `make install-man` as
 well.
 
+The OAuth-backed Codex and Claude quick start below requires Microsandbox CLI
+0.6.7 or newer. The 0.5.3 baseline remains sufficient for ordinary commands
+that do not use the newer credential-isolation features.
+
 ## Quick start: run, commit, and review
 
 Start in a conventional Git worktree with Codex or Claude already signed in on
@@ -215,6 +219,9 @@ chmod +x "$hook"
 mkdir -p "$config_home/libresbx"
 printf 'sync-hook test %s\n' "$hook" >>"$config_home/libresbx/config"
 ```
+
+If the configuration already has a hook named `test`, replace that line instead
+of appending another; duplicate hook names are invalid.
 
 The resulting line is `sync-hook test /absolute/path/to/after-sync` in form,
 with the actual absolute configuration-home path substituted. Hooks receive a

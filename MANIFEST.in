@@ -1,0 +1,2 @@
+include docs/credential-isolation.md
+include docs/sync-hooks.md
