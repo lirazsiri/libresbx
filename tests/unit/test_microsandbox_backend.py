@@ -3107,7 +3107,7 @@ def test_provider_exec_shares_live_session_but_blocks_uncertain_inventory(state)
         assert events == ["inspect", "inspect", "exec"]
 
 
-def test_provider_exec_syncs_beside_an_active_workload():
+def test_provider_exec_defers_finalization_beside_an_active_workload():
     events = []
     isolated = object()
 
@@ -3127,11 +3127,9 @@ def test_provider_exec_syncs_beside_an_active_workload():
     hooks = _session_hooks(
         load_isolated=lambda *_args: isolated,
         session_inventory=lambda _name: ReconciliationResult(()),
-        try_acquire_workload_exclusive=lambda _name: pytest.fail(
-            "ordinary post-exec synchronization must not require exclusivity"
-        ),
-        synchronize_locked=lambda *_args: (
-            events.append("outbound") or _empty_sync_result()
+        try_acquire_workload_exclusive=lambda _name: None,
+        synchronize_locked=lambda *_args: pytest.fail(
+            "post-exec finalization must wait for peer workloads"
         ),
     )
 
@@ -3145,16 +3143,21 @@ def test_provider_exec_syncs_beside_an_active_workload():
 
     assert outcome.exit_code == 0
     assert events.count("exec") == 1
-    assert "outbound" in events
+    assert "outbound" not in events
 
 
-def test_managed_coordinator_runs_effect_beside_active_workload():
+@pytest.mark.parametrize(
+    ("consumes_runtime", "requires_workload_exclusive"),
+    ((True, False), (False, True)),
+)
+def test_managed_coordinator_defers_exclusive_effect_beside_active_workload(
+    consumes_runtime,
+    requires_workload_exclusive,
+):
     events = []
     hooks = _session_hooks(
         session_inventory=lambda _name: ReconciliationResult(()),
-        try_acquire_workload_exclusive=lambda _name: pytest.fail(
-            "ordinary coordinated effects must not require exclusivity"
-        ),
+        try_acquire_workload_exclusive=lambda _name: None,
     )
 
     value, result = coordinate_managed_workload(
@@ -3172,14 +3175,15 @@ def test_managed_coordinator_runs_effect_beside_active_workload():
         hooks=hooks,
         workload=lambda _recovery: events.append("managed") or 7,
         coordinated_effect=microsandbox_backend._CoordinatedEffect(
-            lambda: events.append("effect"),
-            consumes_runtime=True,
+            lambda: pytest.fail("exclusive effect must wait for peer workloads"),
+            consumes_runtime=consumes_runtime,
+            requires_workload_exclusive=requires_workload_exclusive,
         ),
     )
 
     assert value == 7
-    assert result.ordinary_busy is False
-    assert events == ["managed", "effect"]
+    assert result.ordinary_busy is True
+    assert events == ["managed"]
 
 
 def test_provider_exec_reconciles_before_and_after_workload_in_one_recovery():

@@ -898,6 +898,7 @@ def _run_microsandbox(
         effect = _CoordinatedEffect(
             finalize_managed_run,
             consumes_runtime=_microsandbox_autostop(options, document),
+            requires_workload_exclusive=True,
         )
         if existing:
             coordinated_outcome, _sessions = coordinate_managed_workload(
@@ -917,7 +918,14 @@ def _run_microsandbox(
             outcome = coordinated_outcome
         else:
             outcome = execute_managed_run(None)
-            effect.run()
+            _reconcile_detachable_sessions_with_recovery(
+                plan.sandbox_name,
+                run=(dependencies or MicrosandboxDependencies()).run,
+                executable=executable,
+                environment=runtime_environment,
+                hooks=lifecycle_hooks,
+                coordinated_effect=effect,
+            )
         if not effect.executed or not _microsandbox_autostop(options, document):
             print(
                 f"\n# Microsandbox ID: {plan.sandbox_name}",

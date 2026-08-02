@@ -2183,6 +2183,7 @@ def _coordinate_synchronization(
 class _CoordinatedEffect:
     callback: Callable[[], object]
     consumes_runtime: bool = False
+    requires_workload_exclusive: bool = False
     executed: bool = False
     value: object | None = None
 
@@ -2406,6 +2407,18 @@ def reconcile_detachable_sessions(
                 return ReconciliationResult(
                     second.work_items, more_pending=True
                 )
+            if (
+                coordinated_effect is not None
+                and (
+                    coordinated_effect.consumes_runtime
+                    or coordinated_effect.requires_workload_exclusive
+                )
+            ):
+                workload_exclusive = hooks.try_acquire_workload_exclusive(name)
+                if workload_exclusive is None:
+                    return ReconciliationResult(
+                        second.work_items, ordinary_busy=True
+                    )
             if coordinated_effect is not None:
                 coordinated_effect.run(recovery)
             return second
@@ -4109,7 +4122,10 @@ def _execute_lifecycle_exec(
         environment=environment,
         hooks=hooks,
         workload=execute,
-        coordinated_effect=_CoordinatedEffect(synchronize_after_exec),
+        coordinated_effect=_CoordinatedEffect(
+            synchronize_after_exec,
+            requires_workload_exclusive=True,
+        ),
         skip_coordinated_effect=lambda: pending_removal,
     )
     if not isinstance(value, CommandOutcome):

@@ -3932,6 +3932,71 @@ def test_managed_run_autostops_only_when_enabled(
     assert "# Microsandbox ID:" not in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("peer_busy", (False, True))
+def test_brand_new_run_finalizes_only_with_post_creation_exclusivity(
+    tmp_path, monkeypatch, capsys, peer_busy
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    policy = SimpleNamespace(isolated=False, masks=(), warning=None)
+    plan = SimpleNamespace(sandbox_name="box", identity="a" * 64, secrets=())
+    events = []
+
+    class Session:
+        notices = ()
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def execute(self):
+            events.append("execute")
+            return CommandOutcome(exit_code=0)
+
+        def close(self):
+            events.append("close")
+
+        def stop(self):
+            events.append("stop")
+
+    original_lifecycle_hooks = cli._provider_lifecycle_hooks
+
+    def lifecycle_hooks(*args, **kwargs):
+        hooks = original_lifecycle_hooks(*args, **kwargs)
+        return replace(
+            hooks,
+            acquire_removal_admission=lambda _name: (
+                events.append("admission") or "admission"
+            ),
+            try_acquire_workload_exclusive=lambda _name: (
+                events.append("exclusive") or (None if peer_busy else "exclusive")
+            ),
+            release_lock=lambda lock: events.append(f"release:{lock}"),
+        )
+
+    monkeypatch.setattr("libresbx.cli.plan_workspace", lambda *a, **k: policy)
+    monkeypatch.setattr("libresbx.cli.MicrosandboxPlan.build", lambda *a, **k: plan)
+    monkeypatch.setattr(
+        "libresbx.cli.select_microsandbox_plan", lambda value, **kwargs: (value, False)
+    )
+    monkeypatch.setattr("libresbx.cli.MicrosandboxSession", Session)
+    monkeypatch.setattr("libresbx.cli._provider_lifecycle_hooks", lifecycle_hooks)
+    monkeypatch.chdir(tmp_path)
+
+    assert main(
+        ["--autostop", "true"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(subprocess.run),
+    ) == 0
+
+    expected = ["execute", "close", "admission", "exclusive"]
+    if not peer_busy:
+        expected.extend(("stop", "release:exclusive"))
+    expected.append("release:admission")
+    assert events == expected
+    assert ("# Microsandbox ID: box" in capsys.readouterr().err) is peer_busy
+
+
 def test_managed_run_keeps_running_by_default(tmp_path, monkeypatch, capsys):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
