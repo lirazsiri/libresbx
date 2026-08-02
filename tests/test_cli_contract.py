@@ -157,7 +157,8 @@ def test_manual_command_subsections_match_local_cli_contracts():
 
 
 def test_selector_cardinality_contract_distinguishes_singular_and_multi_match():
-    raw_manual = (Path(__file__).parents[1] / "sbx.1").read_text().replace(
+    root = Path(__file__).parents[1]
+    raw_manual = (root / "sbx.1").read_text().replace(
         "\\-", "-"
     )
     shared_selectors = raw_manual.split(".SS Shared selectors\n", 1)[1].split(
@@ -172,6 +173,25 @@ def test_selector_cardinality_contract_distinguishes_singular_and_multi_match():
         ".B cp\n"
         "commands prefer an exact name and otherwise require one match."
     ) in shared_selectors
+
+    readme_command_reference = (root / "README.md").read_text().split(
+        "## Command reference\n", 1
+    )[1].split("\n## Development", 1)[0]
+    assert all(
+        f"`{command}`" in readme_command_reference
+        for command in ("attach", "exec", "sync", "cp")
+    )
+    assert "prefer an exact name and otherwise require one match" in (
+        readme_command_reference
+    )
+    assert all(
+        f"`{command}`" in readme_command_reference
+        for command in ("ls", "sessions", "stop")
+    )
+    assert "use every permitted substring or\ndirectory match" in (
+        readme_command_reference
+    )
+    assert "`rm --all` uses every match" in readme_command_reference
 
     records = (
         SandboxRecord("box", "/projects/one"),

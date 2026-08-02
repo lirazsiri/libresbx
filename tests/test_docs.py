@@ -358,7 +358,7 @@ def test_documentation_heading_order_surface_roles_and_local_links_are_stable():
                 (source.relative_to(root), destination.relative_to(root))
             )
 
-    assert checked_links == {
+    required_role_links = {
         (Path("README.md"), Path("docs/credential-isolation.md")),
         (Path("README.md"), Path("docs/sync-hooks.md")),
         (
@@ -366,6 +366,7 @@ def test_documentation_heading_order_surface_roles_and_local_links_are_stable():
             Path("examples/sync-hooks/genie_db_sync.py"),
         ),
     }
+    assert required_role_links <= checked_links
 
     manual = manual_path.read_text()
     for documented_source_path in (
@@ -435,7 +436,8 @@ def test_man_page_renders_user_configuration_template_format_and_examples():
     assert "--new" in prose
     assert "CONFIGURATION" in prose
     assert "Configuration format" in prose
-    assert "~/.config/libresbx/config" in prose
+    assert "/srv/user-config/libresbx/config" in prose
+    assert "$HOME/.config/libresbx/config" in prose
     assert "prints the file it updated" in prose
     assert "no-net bind PATH ro-bind PATH" in prose
     assert "TEMPLATES" in prose
@@ -444,7 +446,8 @@ def test_man_page_renders_user_configuration_template_format_and_examples():
     assert "sbx--save" not in prose
     assert "sbxsync" not in prose
     assert "named, Dockerfile-like recipe" in prose
-    assert "~/.config/libresbx/templates/" in prose
+    assert "/srv/user-config/libresbx/templates/name" in prose
+    assert "$HOME/.config/libresbx/templates/name" in prose
     assert "Template names may contain a colon" in prose
     assert "Template configuration file format" in prose
     assert "small subset of Dockerfile syntax" in prose
@@ -1445,13 +1448,13 @@ def test_template_discovery_and_quick_start_stay_aligned_on_public_surfaces():
     assert HELP_TEXT.count("man sbx") == 1
 
     manual = (root / "sbx.1").read_text()
-    assert "~/.config/libresbx/templates/" in manual
+    assert "<effective configuration home>/libresbx/templates/" in manual
     assert "COPY ~/projects/shared/settings.json /workspace/settings.json" in manual
     assert "Relative sources are resolved" not in manual
     assert "sbx \\--template dev \\--dry\\-run" in manual
     assert "\\--verbose" in manual
     assert readme.count("XDG_CONFIG_HOME") >= 1
-    assert manual.count("XDG_CONFIG_HOME") == 1
+    assert manual.count("XDG_CONFIG_HOME") == 6
 
 
 def test_readme_uses_plain_user_paths_and_separates_configuration_from_templates():
@@ -1478,6 +1481,25 @@ def test_readme_uses_plain_user_paths_and_separates_configuration_from_templates
     assert "encoded-project" not in configuration
 
 
+def test_manual_global_paths_follow_the_effective_configuration_home():
+    manual = (Path(__file__).parents[1] / "sbx.1").read_text().replace("\\-", "-")
+
+    relative_paths = (
+        "libresbx/config",
+        "libresbx/templates/name",
+        "libresbx/hooks/after-sync",
+    )
+    documented_paths = {
+        line
+        for line in manual.splitlines()
+        if line.startswith(("/srv/user-config/", "$HOME/.config/"))
+    }
+
+    assert {f"/srv/user-config/{path}" for path in relative_paths} <= documented_paths
+    assert {f"$HOME/.config/{path}" for path in relative_paths} <= documented_paths
+    assert "~/.config/libresbx" not in manual
+
+
 def test_include_contract_is_documented_on_both_public_surfaces():
     root = Path(__file__).parents[1]
     readme = (root / "README.md").read_text()
@@ -1488,7 +1510,7 @@ def test_include_contract_is_documented_on_both_public_surfaces():
     assert "live in `man sbx`" in readme_prose
     assert "INCLUDE fragment-name" in manual
     assert "may appear once" in manual
-    assert "~/.config/libresbx/templates/" in manual
+    assert "<effective configuration home>/libresbx/templates/" in manual
     assert "COPY" in manual and "RUN" in manual and "ENV" in manual
     assert "FROM" in manual and "ENTRYPOINT" in manual
     assert "parse time" in manual

@@ -344,11 +344,14 @@ requiring Docker:
 | `sbx cp SOURCE DESTINATION` | Copy a file to or from a sandbox |
 | `sbx diagnose` | Check local prerequisites (`doctor` is an alias) |
 
-Selectors can be a sandbox name, a unique name fragment, or an existing launch
-directory where the command permits it. Removal is destructive, so `rm`
+Selectors can be a sandbox name fragment or an existing launch directory where
+the command permits it. The singular `attach`, `exec`, `sync`, and `cp`
+commands prefer an exact name and otherwise require one match. The multi-match
+`ls`, `sessions`, and `stop` commands use every permitted substring or
+directory match, even when one name is exact. Removal is destructive, so `rm`
 requires an explicit selector and refuses multiple matches unless `--all` is
-given. Forced removal terminates active workloads, performs final Git
-synchronization, and discards uncommitted guest changes.
+given; `rm --all` uses every match. Forced removal terminates active workloads,
+performs final Git synchronization, and discards uncommitted guest changes.
 
 This is not full Docker compatibility. Features that require Docker-specific
 state or services are not emulated. Run `sbx --help`, `sbx help COMMAND`, or
@@ -366,4 +369,3 @@ To test a separately installed executable:
 ```bash
 SANDBOX_BIN=/absolute/path/to/sbx python3 -m pytest tests/ -v
 ```
-

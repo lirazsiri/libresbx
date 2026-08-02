@@ -693,12 +693,31 @@ it updated. LibreSBX uses
 .B XDG_CONFIG_HOME
 as its configuration home when it is an absolute path. When it is unset or
 relative, LibreSBX uses
-.IR ~/.config .
-To set defaults for every project, edit:
+.IR $HOME/.config .
+Global configuration, templates, and hooks live below that effective
+configuration home. For example, with
+.BR XDG_CONFIG_HOME=/srv/user\-config ,
+the corresponding global paths are:
 .PP
 .nf
-~/.config/libresbx/config
+/srv/user-config/libresbx/config
+/srv/user-config/libresbx/templates/name
+/srv/user-config/libresbx/hooks/after-sync
 .fi
+.PP
+When
+.B XDG_CONFIG_HOME
+is unset or relative, the same paths use the fallback:
+.PP
+.nf
+$HOME/.config/libresbx/config
+$HOME/.config/libresbx/templates/name
+$HOME/.config/libresbx/hooks/after-sync
+.fi
+.PP
+To set defaults for every project, edit the
+.B libresbx/config
+path below the effective configuration home.
 .SS Precedence
 Command-line options override per-project configuration, which overrides global
 configuration. If none selects a lifecycle mode, the default is
@@ -770,7 +789,7 @@ In project configuration only, remove an inherited global hook.
 For example:
 .PP
 .nf
-# ~/.config/libresbx/config
+# <effective configuration home>/libresbx/config
 no-net
 cpus 4
 memory 8G
@@ -821,8 +840,14 @@ A name is resolved in this order:
 .I <project config dir>/templates/name
 Project-local.
 .TP
-.I ~/.config/libresbx/templates/name
-Global, below the configuration home described above.
+.I <effective configuration home>/libresbx/templates/name
+Global. For example, this is
+.I /srv/user-config/libresbx/templates/name
+when
+.B XDG_CONFIG_HOME=/srv/user\-config
+and
+.I $HOME/.config/libresbx/templates/name
+when the fallback applies.
 .TP
 built-in
 .B claude
@@ -876,7 +901,7 @@ mounting or network fallback. Other custom templates remain standalone.
 Use
 .B "\--template name \--save"
 to make a name the project default. A file at
-.I ~/.config/libresbx/template
+.I <effective configuration home>/libresbx/template
 is the global default template, used when a command's first word is not a
 recognized template name. A project default at the project's config
 location wins over the global default.
@@ -915,7 +940,7 @@ if that is unset.
 .BI INCLUDE " fragment-name"
 Optional; may appear once in the top-level template. Resolve the fragment first
 from the project templates directory, then from
-.IR ~/.config/libresbx/templates/ .
+.IR <effective configuration home>/libresbx/templates/ .
 Built-in templates are not fragments. A fragment may contain only
 .BR COPY ,
 .BR RUN ,
@@ -1021,8 +1046,13 @@ and its separating whitespace is passed unchanged to the shell.
 Create a named template:
 .PP
 .nf
-mkdir \-p ~/.config/libresbx/templates
-cat > ~/.config/libresbx/templates/dev <<'EOF'
+case ${XDG_CONFIG_HOME-} in
+  /*) config_home=$XDG_CONFIG_HOME ;;
+  *)  config_home=$HOME/.config ;;
+esac
+template_dir=$config_home/libresbx/templates
+mkdir \-p "$template_dir"
+cat > "$template_dir/dev" <<'EOF'
 FROM node:22-bookworm
 RUN corepack enable
 ENV NO_UPDATE_NOTIFIER=1
@@ -1174,9 +1204,13 @@ EOF
 chmod +x /absolute/path/to/after-sync
 .fi
 .PP
-Add the hook to
-.B ~/.config/libresbx/config
-or a project configuration.
+Add the hook to the global
+.B libresbx/config
+below the effective configuration home, such as
+.I /srv/user-config/libresbx/config
+for the absolute XDG example under
+.BR CONFIGURATION ,
+or to a project configuration.
 .B "sbx \-\-save"
 prints the project configuration path:
 .PP
@@ -1362,13 +1396,13 @@ read
 .IR \%docs/credential-isolation.md .
 .SH FILES
 .TP
-.I ~/.config/libresbx/config
+.I <effective configuration home>/libresbx/config
 Global configuration.
 .TP
-.I ~/.config/libresbx/templates/
+.I <effective configuration home>/libresbx/templates/
 Named environment templates.
 .PP
-These paths are below the configuration home described in
+The effective and concrete absolute-XDG and fallback paths are described in
 .BR CONFIGURATION .
 LibreSBX prints the host-owned per-project configuration path when
 .B \--save
