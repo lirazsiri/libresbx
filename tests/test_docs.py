@@ -1410,6 +1410,37 @@ def test_template_option_and_directive_do_not_drift_between_public_surfaces():
     assert '.BI template " SELECTOR"' in manual
 
 
+@pytest.mark.parametrize("line_length", (72, 80))
+def test_man_page_renders_include_global_template_path_with_spaces(line_length):
+    renderer = shutil.which("groff")
+    if renderer is None:
+        pytest.skip("manual rendering unavailable: groff is not installed")
+    manual = Path(__file__).parents[1] / "sbx.1"
+
+    result = subprocess.run(
+        [
+            renderer,
+            "-man",
+            "-Tutf8",
+            f"-rLL={line_length}n",
+            "-rHY=0",
+            str(manual),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert result.stderr == ""
+    rendered = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout)
+    prose = " ".join(rendered.split())
+
+    assert (
+        "Resolve the fragment first from the project templates directory, then from "
+        "<effective configuration home>/libresbx/templates/."
+        in prose
+    )
+
+
 def test_lifecycle_precedence_is_explicit_in_detailed_documentation():
     root = Path(__file__).parents[1]
     surfaces = (
