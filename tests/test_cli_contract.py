@@ -147,7 +147,7 @@ def test_manual_command_subsections_match_local_cli_contracts():
         "attach": "no historical scrollback",
         "exec": "preserving the sandbox",
         "sync": "known partial results",
-        "stop": "leaves the affected sandbox running",
+        "stop": "inspect current state before retrying",
         "rm": "may be indefinite",
         "cp": "rejected before copying",
         "diagnose": "returns failure",
@@ -157,6 +157,22 @@ def test_manual_command_subsections_match_local_cli_contracts():
 
 
 def test_selector_cardinality_contract_distinguishes_singular_and_multi_match():
+    raw_manual = (Path(__file__).parents[1] / "sbx.1").read_text().replace(
+        "\\-", "-"
+    )
+    shared_selectors = raw_manual.split(".SS Shared selectors\n", 1)[1].split(
+        "\n.SS Managed runs", 1
+    )[0]
+    assert (
+        "The singular\n"
+        ".BR attach ,\n"
+        ".BR exec ,\n"
+        ".BR sync ,\n"
+        "and\n"
+        ".B cp\n"
+        "commands prefer an exact name and otherwise require one match."
+    ) in shared_selectors
+
     records = (
         SandboxRecord("box", "/projects/one"),
         SandboxRecord("box-copy", "/projects/two"),

@@ -91,6 +91,7 @@ means the current directory, and
 .B /
 selects sandboxes from all directories. Name fragments use substring matching.
 The singular
+.BR attach ,
 .BR exec ,
 .BR sync ,
 and
@@ -391,9 +392,10 @@ and stops every substring or directory match; an exact name does not narrow a
 larger matching set.
 There are no command options.
 .PP
-Stop refuses a sandbox with a live detachable session. A synchronization,
-hook, session, or provider-transition failure leaves the affected sandbox
-running. Do not use raw
+Stop refuses a sandbox with a live detachable session. Synchronization, hook,
+and session failures happen before the stop transition and leave affected
+sandboxes running. A provider stop failure can leave a sandbox in an uncertain
+or partially stopped state; inspect current state before retrying. Do not use raw
 .B msb stop
 to bypass this final-sync guarantee.
 .PP
