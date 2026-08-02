@@ -1263,7 +1263,7 @@ class GuestSyncOperations:
     """Fixed provider primitives used to refresh refs in an existing guest."""
 
     copy_bundle: Callable[[str, str], None]
-    execute: Callable[[str, Sequence[str]], bool]
+    execute: Callable[[str, Sequence[str]], str | bytes]
     remove_temporary: Callable[[str], None]
 
 
@@ -1273,6 +1273,8 @@ class InboundSyncResult:
 
     changed: bool = False
     guest_cleanup_failed: bool = False
+    updated: tuple[str, ...] = ()
+    removed: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1867,7 +1869,7 @@ def synchronize_host_heads_locked(
                 f"libresbx-host-heads-{secrets.token_hex(16)}.bundle",
             )
             operations.copy_bundle(bundle_path, guest_path)
-        changed = operations.execute(
+        output = operations.execute(
             state.manifest.guest_root,
             (
                 "/bin/sh",
@@ -1878,8 +1880,9 @@ def synchronize_host_heads_locked(
                 "desired=$(mktemp)\n"
                 "existing=$(mktemp)\n"
                 "transaction=$(mktemp)\n"
+                "report=$(mktemp)\n"
                 "trap 'rm -f \"$refs\" \"$desired\" \"$existing\" "
-                "\"$transaction\"' EXIT HUP INT TERM\n"
+                "\"$transaction\" \"$report\"' EXIT HUP INT TERM\n"
                 "if [ -n \"$bundle\" ]; then\n"
                 "  git -c core.hooksPath=/dev/null bundle unbundle "
                 "\"$bundle\" >\"$refs\"\n"
@@ -1906,6 +1909,7 @@ def synchronize_host_heads_locked(
                 "'$1 == suffix { found=1 } END { exit !found }' "
                 "\"$desired\"; then\n"
                 "      printf 'delete %s\\n' \"$ref\"\n"
+                "      printf 'removed %s\\n' \"$suffix\" >>\"$report\"\n"
                 "      changed=1\n"
                 "    fi\n"
                 "  done <\"$existing\"\n"
@@ -1916,6 +1920,7 @@ def synchronize_host_heads_locked(
                 "'$1 == ref && $2 == oid && NF == 2 "
                 "{ found=1 } END { exit !found }' \"$existing\"; then\n"
                 "      printf 'update %s %s\\n' \"$ref\" \"$oid\"\n"
+                "      printf 'updated %s\\n' \"$suffix\" >>\"$report\"\n"
                 "      changed=1\n"
                 "    fi\n"
                 "  done <\"$desired\"\n"
@@ -1923,11 +1928,13 @@ def synchronize_host_heads_locked(
                 "} >\"$transaction\"\n"
                 "git -c core.hooksPath=/dev/null update-ref "
                 "--no-deref --stdin <\"$transaction\" >/dev/null\n"
-                "[ \"$changed\" -eq 0 ] || printf 'changed\\n'",
+                "[ \"$changed\" -eq 0 ] || cat \"$report\"",
                 "libresbx-host-ref-replace",
                 guest_path or "",
             ),
         )
+        updated, removed = _parse_inbound_sync_report(output, active_limits)
+        changed = bool(updated or removed)
         completed = True
     except GitSyncFailure as error:
         primary = error
@@ -1971,7 +1978,48 @@ def synchronize_host_heads_locked(
     return InboundSyncResult(
         changed=changed,
         guest_cleanup_failed=guest_cleanup_failed,
+        updated=updated,
+        removed=removed,
     )
+
+
+def _parse_inbound_sync_report(
+    output: str | bytes,
+    limits: SyncLimits,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    if isinstance(output, bytes):
+        try:
+            output = output.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise GitSyncFailure("ref-transaction") from error
+    if (
+        not isinstance(output, str)
+        or len(output.encode("utf-8")) > limits.stderr_bytes
+    ):
+        raise GitSyncFailure("resource-limit")
+    updated: list[str] = []
+    removed: list[str] = []
+    for line in output.splitlines():
+        try:
+            action, name = line.split(" ", 1)
+        except ValueError as error:
+            raise GitSyncFailure("ref-transaction") from error
+        if (
+            not name
+            or len(name.encode("utf-8")) > limits.ref_name_bytes
+            or any(
+                ord(character) < 32 or ord(character) == 127
+                for character in name
+            )
+        ):
+            raise GitSyncFailure("ref-transaction")
+        if action == "updated":
+            updated.append(name)
+        elif action == "removed":
+            removed.append(name)
+        else:
+            raise GitSyncFailure("ref-transaction")
+    return tuple(sorted(updated)), tuple(sorted(removed))
 
 
 def build_host_heads_bundle(

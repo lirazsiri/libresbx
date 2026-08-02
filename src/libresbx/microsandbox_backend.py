@@ -4693,7 +4693,7 @@ def _guest_sync_operations(
             )
         )
 
-    def execute(guest_root: str, command: Sequence[str]) -> bool:
+    def execute(guest_root: str, command: Sequence[str]) -> str | bytes:
         completed = checked(
             (
                 executable,
@@ -4707,7 +4707,7 @@ def _guest_sync_operations(
                 *command,
             )
         )
-        return completed.stdout in ("changed\n", b"changed\n")
+        return completed.stdout
 
     def remove_temporary(guest_path: str) -> None:
         checked(

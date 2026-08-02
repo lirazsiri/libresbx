@@ -1252,7 +1252,12 @@ def _report_explicit_sync(
             outcome.inbound_result is not None
             and outcome.inbound_result.changed
         ):
-            lines.append("Host branches imported into guest host/*.")
+            lines.extend(
+                f"updated host/{name}" for name in outcome.inbound_result.updated
+            )
+            lines.extend(
+                f"removed host/{name}" for name in outcome.inbound_result.removed
+            )
     elif outcome.inbound is SyncDirectionState.SKIPPED:
         lines.append(
             "Host branch import into guest host/* was skipped because guest "
