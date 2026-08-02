@@ -201,7 +201,7 @@ sbx [OPTIONS] run AGENT [ARG...]
 sbx [OPTIONS] run \-- COMMAND [ARG...]
 sbx ls [OPTIONS] [SELECTOR]
 sbx exec [OPTIONS] [SELECTOR] [\--] COMMAND [ARG...]
-sbx sync [SELECTOR | --all]
+sbx sync [SELECTOR] [--all]
 sbx sessions [OPTIONS] [SELECTOR]
 sbx attach [SELECTOR [SESSION]]
 sbx stop [SELECTOR]
@@ -248,8 +248,12 @@ respectively, is supplied.
 .PP
 For
 .BR sync ,
-the selector must resolve to exactly one sandbox. It may be an exact name, a
-unique name fragment, or the sandbox's existing launch directory. Use
+the selector determines the discovery scope. It may be an exact name, a name
+fragment, or the sandbox's existing launch directory. Without
+.BR \--all ,
+it must resolve to exactly one sandbox; with
+.BR \--all ,
+every match in that scope is synchronized. Use
 .B sbx ls /
 to discover an exact name when needed.
 .PP
@@ -1092,17 +1096,19 @@ To explicitly exchange committed branches in both directions with an existing
 isolated sandbox, run:
 .PP
 .nf
-sbx sync [SELECTOR | --all]
+sbx sync [SELECTOR] [--all]
 .fi
 .PP
 When
 .I SELECTOR
-is omitted, it defaults to the current directory and must match exactly one
-sandbox.
-.B \--all
-discovers the complete sandbox inventory and applies the same synchronization
-to each sandbox. Results are reported independently, and any failed
-synchronization makes the command fail.
+is omitted, it defaults to the current directory. Without
+.BR \--all ,
+it must match exactly one sandbox. With
+.BR \--all ,
+every match in the selector's scope is synchronized; use
+.B / \--all
+to select the complete sandbox inventory. Results are reported independently,
+and any failed synchronization makes the command fail.
 .PP
 The outbound direction runs first and uses the same shipped filtering as
 automatic return: eligible guest branch tips are published into the sandbox's

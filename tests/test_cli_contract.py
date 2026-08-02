@@ -519,15 +519,16 @@ def test_explicit_sync_help_routes_through_real_main(capsys, argv):
     assert captured.err == ""
     normalized = " ".join(captured.out.split())
     for fact in (
-        "Usage: sbx sync [SELECTOR | --all]",
+        "Usage: sbx sync [SELECTOR] [--all]",
         "committed branches",
         "publish first",
         "Neither phase checks out or merges",
         "existing launch directory",
         "SELECTOR is omitted",
         "current launch directory",
-        "Exactly one sandbox must match",
-        "every discovered sandbox",
+        "Without --all, exactly one sandbox must match",
+        "every sandbox matched by SELECTOR",
+        "use / as SELECTOR to synchronize every discovered sandbox",
         "git branch -r",
         "git log sbx/main",
         "git merge sbx/main",
@@ -712,6 +713,74 @@ def test_explicit_sync_default_directory_requires_exactly_one_match(
     assert message in error
     assert "run 'sbx ls /'" in error
     assert "retry with an exact name" in error
+
+
+@pytest.mark.parametrize("argv", [["sync", "--all"], ["sync", ".", "--all"]])
+def test_explicit_sync_all_defaults_to_current_launch_directory(
+    tmp_path, monkeypatch, capsys, argv
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    source = tmp_path / "source"
+    source.mkdir()
+    monkeypatch.chdir(source)
+    state, document, _prefix = _isolated_runtime(tmp_path)
+    states = {
+        name: _named_isolated_state(tmp_path, state, name)
+        for name in ("box-one", "box-two")
+    }
+    labels = dict(document["active_config"]["labels"])
+    records = [{"name": name} for name in (*states, "other")]
+    synchronized = []
+
+    def run(provider_argv, **_kwargs):
+        if provider_argv[1] == "list":
+            stdout = json.dumps(records)
+        elif provider_argv[1] == "inspect":
+            selected_labels = {
+                **labels,
+                HOST_CWD_LABEL: (
+                    str(source)
+                    if provider_argv[-1] in states
+                    else str(tmp_path / "other")
+                ),
+            }
+            stdout = json.dumps(
+                {
+                    "status": "Running",
+                    "active_config": {"labels": selected_labels},
+                }
+            )
+        else:
+            raise AssertionError(provider_argv)
+        return subprocess.CompletedProcess(provider_argv, 0, stdout, "")
+
+    monkeypatch.setattr(
+        "libresbx.cli.load_runtime_generation",
+        lambda _layout, *, sandbox_name, labels: states.get(sandbox_name),
+    )
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation_locked",
+        lambda selected, *_args: (
+            synchronized.append(selected.manifest.sandbox_name)
+            or _unchanged_sync()
+        ),
+    )
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_host_heads_locked",
+        lambda *_args: InboundSyncResult(),
+    )
+
+    assert main(
+        argv,
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    ) == 0
+
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert synchronized == ["box-one", "box-two"]
 
 
 @pytest.mark.parametrize(

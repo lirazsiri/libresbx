@@ -265,10 +265,10 @@ When stdin and stdout are terminals, claude and codex commands plus bare bash,
 fish, sh, and zsh commands automatically receive a terminal. Explicit -i, -t,
 or --no-tty options take precedence.
 """,
-    "sync": """Usage: sbx sync [SELECTOR | --all]
+    "sync": """Usage: sbx sync [SELECTOR] [--all]
 
-Synchronize one managed isolated workspace selected by exact name, unique name
-fragment, or existing launch directory. Built-in Git synchronization exchanges
+Synchronize managed isolated workspaces selected by exact name, name fragment,
+or existing launch directory. Built-in Git synchronization exchanges
 committed branches: guest branches publish first to the sandbox-owned host
 remote-tracking namespace, then host branches replace guest host/*. Configured
 synchronization hooks run afterward in configuration order. Neither phase
@@ -277,9 +277,10 @@ prefix printed by synchronization; for example, use git log sbx/main or git
 merge sbx/main. Substitute a printed collision-free prefix such as sbx-<hex>
 when allocated. Merge host/<branch> in the guest when wanted.
 
-When SELECTOR is omitted, select the current launch directory. Exactly one
-sandbox must match. Use --all instead to synchronize every discovered sandbox;
-each sandbox is synchronized and reported independently.
+When SELECTOR is omitted, select the current launch directory. Without --all,
+exactly one sandbox must match. With --all, synchronize every sandbox matched
+by SELECTOR; use / as SELECTOR to synchronize every discovered sandbox. Each
+sandbox is synchronized and reported independently.
 
 The phases are not atomic. A partial result is retained, and retrying is safe
 and converges both owned namespaces. A stopped sandbox is temporarily started;
@@ -374,7 +375,7 @@ def classify(
     if command == "git-sync":
         raise CompatibilityError(
             "'git-sync' was renamed to 'sync'; use "
-            "'sbx sync [SELECTOR | --all]'"
+            "'sbx sync [SELECTOR] [--all]'"
         )
 
     if command == "help":
@@ -786,28 +787,30 @@ def _parse_stop(operands: tuple[str, ...]) -> ProviderRequest:
 
 
 def _parse_sync(operands: tuple[str, ...]) -> ProviderRequest:
-    if operands == ("--all",):
-        return ProviderRequest(("sync",), selector="/", selector_all=True)
-    if "--all" in operands:
-        raise CompatibilityError(
-            "sync --all cannot be combined with a SELECTOR or other operands"
-        )
-    flag = next((token for token in operands if token.startswith("-")), None)
-    if flag is not None:
-        raise CompatibilityError(
-            f"sync does not support option {flag!r}; use 'sbx help sync'"
-        )
-    if len(operands) > 1:
+    all_matches = False
+    selectors: list[str] = []
+    for token in operands:
+        if token == "--all":
+            if all_matches:
+                raise CompatibilityError("sync --all may be specified only once")
+            all_matches = True
+        elif token.startswith("-"):
+            raise CompatibilityError(
+                f"sync does not support option {token!r}; use 'sbx help sync'"
+            )
+        else:
+            selectors.append(token)
+    if len(selectors) > 1:
         raise CompatibilityError("sync accepts at most one SELECTOR")
-    selector = operands[0] if operands else "."
+    selector = selectors[0] if selectors else "."
     if not selector:
         raise CompatibilityError("sync SELECTOR must not be empty")
-    if selector == "/":
+    if selector == "/" and not all_matches:
         raise CompatibilityError(
             "sync does not accept '/' because it requires exactly one sandbox; "
             "run 'sbx ls /', then retry with an exact name"
         )
-    return ProviderRequest(("sync",), selector=selector)
+    return ProviderRequest(("sync",), selector=selector, selector_all=all_matches)
 
 
 def _parse_rm(operands: tuple[str, ...]) -> ProviderRequest:

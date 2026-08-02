@@ -3019,13 +3019,9 @@ def execute_provider_command(
     if command == "git-sync":
         raise _failure(
             "'git-sync' was renamed to 'sync'; use "
-            "'sbx sync [SELECTOR | --all]'"
+            "'sbx sync [SELECTOR] [--all]'"
         )
     if command == "sync":
-        if selector_all and selector != "/":
-            raise _failure(
-                "sync --all cannot be combined with a SELECTOR"
-            )
         if selector == "/" and not selector_all:
             raise _failure(
                 "sync does not accept '/' because it requires exactly one sandbox; "

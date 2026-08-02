@@ -288,30 +288,50 @@ def test_lifecycle_selectors_are_preserved(argv, selector, all_matches, force):
     assert request.selector_force is force
 
 
-def test_sync_all_selects_the_complete_inventory():
-    request = classify(["sync", "--all"])
+def test_sync_all_defaults_to_current_directory_and_differs_from_root_scope():
+    implicit = classify(["sync", "--all"])
+    explicit = classify(["sync", ".", "--all"])
+    root = classify(["sync", "/", "--all"])
 
-    assert request == ProviderRequest(
-        ("sync",),
-        selector="/",
-        selector_all=True,
+    assert implicit == explicit == ProviderRequest(
+        ("sync",), selector=".", selector_all=True
+    )
+    assert root == ProviderRequest(("sync",), selector="/", selector_all=True)
+    assert implicit != root
+
+
+@pytest.mark.parametrize(
+    "argv", [["sync", "box", "--all"], ["sync", "--all", "box"]]
+)
+def test_sync_all_accepts_conventional_option_placement(argv):
+    assert classify(argv) == ProviderRequest(
+        ("sync",), selector="box", selector_all=True
     )
 
 
 @pytest.mark.parametrize(
     "argv",
     [
-        ["sync", "--all", "box"],
-        ["sync", "box", "--all"],
         ["sync", "--all", "--all"],
-        ["sync", "--all", "--force"],
     ],
 )
-def test_sync_all_rejects_other_operands(argv):
+def test_sync_all_rejects_duplicates(argv):
     with pytest.raises(
         CompatibilityError,
-        match="sync --all cannot be combined with a SELECTOR or other operands",
+        match="sync --all may be specified only once",
     ):
+        classify(argv)
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["sync", "box", "other", "--all"], "at most one SELECTOR"),
+        (["sync", "--all", "--force"], "does not support option '--force'"),
+    ],
+)
+def test_sync_all_rejects_extra_operands_and_unrelated_options(argv, message):
+    with pytest.raises(CompatibilityError, match=message):
         classify(argv)
 
 
@@ -722,7 +742,7 @@ def test_sync_help_owns_the_complete_exchange_contract():
         "not atomic",
         "retrying is safe",
         "may remain running",
-        "every discovered sandbox",
+        "every sandbox matched by SELECTOR",
     ):
         assert fact in normalized
 

@@ -201,7 +201,7 @@ print((wheel_dir / name).resolve())
             env=smoke_env,
         )
         assert sync_help.stdout.startswith(
-            "Usage: sbx sync [SELECTOR | --all]"
+            "Usage: sbx sync [SELECTOR] [--all]"
         )
         assert "synchronization hooks run afterward" in sync_help.stdout
         assert provider_log.read_text().splitlines() == calls_after_lifecycle
