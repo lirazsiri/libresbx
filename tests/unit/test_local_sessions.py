@@ -15,7 +15,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from threading import Event
+from threading import Barrier, Event, Lock
 
 import pytest
 
@@ -121,23 +121,38 @@ class _FakeTransport:
         self,
         *,
         dtach: bool = True,
+        fallback_dtach: bool = False,
         namespace_status: int = 0,
         attachment_ready: bool = True,
         immediate_exit: int | None = None,
         acknowledge_status: int = 0,
         partial_acknowledge: bool = False,
         busy_initializations: int = 0,
+        copy_status: int = 0,
+        copy_error: BaseException | None = None,
+        payload_statuses: dict[str, int] | None = None,
+        winner_on_publish: bool = False,
+        lookup_output: bytes | None = None,
     ) -> None:
         self.dtach = dtach
+        self.fallback_dtach = fallback_dtach
         self.namespace_status = namespace_status
         self.attachment_ready = attachment_ready
         self.immediate_exit = immediate_exit
         self.acknowledge_status = acknowledge_status
         self.partial_acknowledge = partial_acknowledge
         self.busy_initializations = busy_initializations
+        self.copy_status = copy_status
+        self.copy_error = copy_error
+        self.payload_statuses = dict(payload_statuses or {})
+        self.winner_on_publish = winner_on_publish
+        self.lookup_output = lookup_output
         self.sessions: dict[tuple[str, str], _FakeSession] = {}
         self.captures: list[tuple[str, tuple[str, ...], int]] = []
+        self.capture_options: list[tuple[str, float, int]] = []
         self.terminals: list[tuple[str, tuple[str, ...], _FakeEndpoint]] = []
+        self.copies: list[tuple[str, str, str, float, int]] = []
+        self.stages: set[str] = set()
         self.override: subprocess.CompletedProcess[bytes] | None = None
 
     def _completed(
@@ -152,14 +167,49 @@ class _FakeTransport:
     def capture(self, sandbox, command, *, timeout, output_limit):
         command = tuple(command)
         self.captures.append((sandbox, command, output_limit))
+        self.capture_options.append((command[3], timeout, output_limit))
         if self.override is not None:
             return self.override
         label = command[3]
-        if label == "libresbx-dtach-probe":
+        if label == "libresbx-dtach-lookup":
+            if self.namespace_status:
+                return self._completed(command, self.namespace_status)
+            if self.dtach:
+                return self._completed(
+                    command,
+                    stdout=self.lookup_output or b"/usr/bin/dtach\n",
+                )
+            if self.fallback_dtach:
+                return self._completed(
+                    command,
+                    stdout=self.lookup_output
+                    or (
+                        local_sessions.GUEST_DTACH_EXECUTABLE.encode() + b"\n"
+                    ),
+                )
+            return self._completed(command, 69)
+        if label == "libresbx-dtach-prepare":
+            return self._completed(
+                command, self.payload_statuses.get("prepare", 0)
+            )
+        if label == "libresbx-dtach-publish":
+            status = self.payload_statuses.get("publish", 0)
+            if status:
+                return self._completed(command, status)
+            if self.winner_on_publish:
+                self.fallback_dtach = True
+            else:
+                self.stages.discard(command[5])
+                self.fallback_dtach = True
             return self._completed(
                 command,
-                self.namespace_status or (0 if self.dtach else 69),
+                stdout=local_sessions.GUEST_DTACH_EXECUTABLE.encode() + b"\n",
             )
+        if label == "libresbx-dtach-clean":
+            status = self.payload_statuses.get("clean", 0)
+            if not status:
+                self.stages.discard(command[5])
+            return self._completed(command, status)
         if label == "libresbx-session-init":
             if self.busy_initializations:
                 self.busy_initializations -= 1
@@ -255,6 +305,28 @@ class _FakeTransport:
             return self._completed(command)
         raise AssertionError(f"unexpected guest command label: {label}")
 
+    def copy_to_guest(
+        self,
+        sandbox,
+        host_path,
+        guest_path,
+        *,
+        timeout,
+        output_limit,
+    ):
+        self.copies.append(
+            (sandbox, host_path, guest_path, timeout, output_limit)
+        )
+        if self.copy_error is not None:
+            raise self.copy_error
+        if not self.copy_status:
+            self.stages.add(guest_path)
+        return self._completed(
+            ("copy", host_path, f"{sandbox}:{guest_path}"),
+            self.copy_status,
+            stderr=b"copy failed" if self.copy_status else b"",
+        )
+
     def open_terminal(self, sandbox, command, terminal):
         command = tuple(command)
         label = command[3]
@@ -302,6 +374,8 @@ class _FakeTransport:
 def _provider(
     transport: _FakeTransport,
     *tokens: str,
+    payload_token=lambda: "a" * 32,
+    payload_resolver=local_sessions.resolve_dtach_payload,
 ) -> LocalDtachSessionProvider:
     iterator = iter(tokens)
     claims = (f"{index:032x}" for index in range(1, 1000))
@@ -309,6 +383,8 @@ def _provider(
         transport,
         token=lambda: next(iterator),
         claim_token=lambda: next(claims),
+        payload_token=payload_token,
+        payload_resolver=payload_resolver,
         now=lambda: NOW,
         terminal_client=lambda connection: connection.disconnect(),
     )
@@ -404,7 +480,9 @@ def test_guest_mkdir_claim_admits_only_one_concurrent_attachment():
         if command[3] == "libresbx-session-attach"
     )
     assert 'mkdir "$claim"' in claim_script
-    assert claim_script.index('mkdir "$claim"') < claim_script.index("dtach -a")
+    assert claim_script.index('mkdir "$claim"') < claim_script.index(
+        '"$dtach" -a'
+    )
 
 
 def test_paused_attachment_claim_cannot_be_stolen_or_satisfy_another_owner():
@@ -552,8 +630,8 @@ def test_tampered_owner_symlink_fails_closed_during_cleanup(tmp_path):
 
 def test_terminal_wrapper_owns_claim_and_dtach_in_one_shell_lifetime():
     for script, dtach_mode in (
-        (local_sessions._START_ATTACHMENT, "dtach -c"),
-        (local_sessions._ATTACH_EXISTING, "dtach -a"),
+        (local_sessions._START_ATTACHMENT, '"$dtach" -c'),
+        (local_sessions._ATTACH_EXISTING, '"$dtach" -a'),
     ):
         assert script.index('mkdir "$claim"') < script.index(dtach_mode)
         assert "trap release_claim EXIT" in script
@@ -599,7 +677,7 @@ def test_real_attach_script_admits_only_one_paused_claimant(tmp_path):
         session_id,
     )
     first = subprocess.Popen(
-        (*argv, owner_one),
+        (*argv, owner_one, str(dtach)),
         env=environment,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -615,7 +693,7 @@ def test_real_attach_script_admits_only_one_paused_claimant(tmp_path):
         assert claim_owner.read_text().strip() == owner_one
 
         second = subprocess.run(
-            (*argv, owner_two),
+            (*argv, owner_two, str(dtach)),
             env=environment,
             check=False,
             capture_output=True,
@@ -636,24 +714,679 @@ def test_real_attach_script_admits_only_one_paused_claimant(tmp_path):
             first.wait()
 
 
-def test_start_probes_dtach_before_workload_and_gives_template_guidance():
+def test_start_installs_fallback_before_metadata_and_uses_fixed_executable():
     transport = _FakeTransport(dtach=False)
     provider = _provider(transport, "0" * 32)
 
-    with pytest.raises(LocalSessionError) as missing:
+    started = provider.start_terminal(
+        "box",
+        ("workload",),
+        TERMINAL,
+        SessionMetadata({}),
+    )
+
+    labels = [
+        command[3] for _sandbox, command, _limit in transport.captures
+    ]
+    assert labels == [
+        "libresbx-dtach-lookup",
+        "libresbx-dtach-prepare",
+        "libresbx-dtach-publish",
+        "libresbx-dtach-clean",
+        "libresbx-session-init",
+        "libresbx-session-ready",
+    ]
+    assert transport.capture_options[0] == (
+        "libresbx-dtach-lookup",
+        2.0,
+        4096,
+    )
+    assert len(transport.copies) == 1
+    assert transport.copies[0][0] == "box"
+    assert transport.copies[0][1] == os.fspath(
+        local_sessions.resolve_dtach_payload()
+    )
+    assert transport.copies[0][2] == (
+        f"{local_sessions.GUEST_DTACH_DIRECTORY}/"
+        ".dtach-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.stage"
+    )
+    assert transport.terminals[0][1][8] == (
+        local_sessions.GUEST_DTACH_EXECUTABLE
+    )
+    assert transport.stages == set()
+
+    started.disconnect()
+    attached = provider.attach_terminal("box", started.session_id, TERMINAL)
+    assert attached.connection is not None
+    assert len(transport.copies) == 1
+    assert [
+        command[3]
+        for _, command, _ in transport.captures
+        if command[3] == "libresbx-dtach-lookup"
+    ] == ["libresbx-dtach-lookup", "libresbx-dtach-lookup"]
+
+
+def test_system_dtach_is_preferred_without_copy_and_propagated_everywhere():
+    transport = _FakeTransport(dtach=True, fallback_dtach=True)
+    provider = _provider(transport, "1" * 32)
+
+    started = provider.start_terminal(
+        "box", ("workload",), TERMINAL, SessionMetadata({})
+    )
+    transport.terminals[-1][2].detach()
+    attached = provider.attach_terminal("box", started.session_id, TERMINAL)
+    assert attached.connection is not None
+    attached.connection.disconnect()
+    provider.terminate_session("box", started.session_id)
+
+    assert transport.copies == []
+    assert [command[8] for _, command, _ in transport.terminals[:1]] == [
+        "/usr/bin/dtach"
+    ]
+    assert transport.terminals[1][1][7] == "/usr/bin/dtach"
+    terminate = next(
+        command
+        for _, command, _ in transport.captures
+        if command[3] == "libresbx-session-terminate"
+    )
+    assert terminate[6] == "/usr/bin/dtach"
+    lookups = [
+        command
+        for _, command, _ in transport.captures
+        if command[3] == "libresbx-dtach-lookup"
+    ]
+    assert all(
+        command[4:] == (
+            local_sessions.GUEST_DTACH_DIRECTORY,
+            local_sessions.GUEST_DTACH_EXECUTABLE,
+        )
+        for command in lookups
+    )
+    assert all(
+        timeout == 2.0
+        for label, timeout, _limit in transport.capture_options
+        if label == "libresbx-dtach-lookup"
+    )
+
+
+def test_availability_lookup_is_single_nonbehavioral_immediate_handoff():
+    script = local_sessions._DTACH_AVAILABILITY_LOOKUP
+    assert script.count("command -v dtach") == 1
+    assert "sleep" not in script
+    assert '"$system_dtach" -' not in script
+    assert local_sessions.GUEST_DTACH_EXECUTABLE not in script
+
+    transport = _FakeTransport(lookup_output=b"/broken/dtach\n")
+    _provider(transport, "f" * 32).start_terminal(
+        "box", ("workload",), TERMINAL, SessionMetadata({})
+    )
+
+    assert [label for label, _timeout, _limit in transport.capture_options] == [
+        "libresbx-dtach-lookup",
+        "libresbx-session-init",
+        "libresbx-session-ready",
+    ]
+    assert transport.capture_options[0][1] == 2.0
+    assert transport.copies == []
+    assert transport.terminals[0][1][8] == "/broken/dtach"
+
+
+def test_found_but_failing_system_dtach_never_triggers_fallback():
+    class FailingSystemTransport(_FakeTransport):
+        failed_terminal_label: str | None = None
+        fail_terminate = False
+
+        def open_terminal(self, sandbox, command, terminal):
+            if tuple(command)[3] == self.failed_terminal_label:
+                raise OSError("system dtach failed")
+            return super().open_terminal(sandbox, command, terminal)
+
+        def capture(self, sandbox, command, *, timeout, output_limit):
+            command = tuple(command)
+            if self.fail_terminate and command[3] == "libresbx-session-terminate":
+                self.captures.append((sandbox, command, output_limit))
+                self.capture_options.append(
+                    (command[3], timeout, output_limit)
+                )
+                return self._completed(command, 72)
+            return super().capture(
+                sandbox,
+                command,
+                timeout=timeout,
+                output_limit=output_limit,
+            )
+
+    start_transport = FailingSystemTransport(
+        lookup_output=b"/broken/dtach\n"
+    )
+    start_transport.failed_terminal_label = "libresbx-session-start"
+    with pytest.raises(LocalSessionError, match="Could not start"):
+        _provider(start_transport, "a" * 32).start_terminal(
+            "box", ("workload",), TERMINAL, SessionMetadata({})
+        )
+    assert start_transport.copies == []
+
+    attach_transport = FailingSystemTransport(
+        lookup_output=b"/broken/dtach\n"
+    )
+    attach_provider = _provider(attach_transport, "b" * 32)
+    started = attach_provider.start_terminal(
+        "box", ("workload",), TERMINAL, SessionMetadata({})
+    )
+    started.disconnect()
+    attach_transport.failed_terminal_label = "libresbx-session-attach"
+    with pytest.raises(LocalSessionError, match="Could not open"):
+        attach_provider.attach_terminal("box", started.session_id, TERMINAL)
+    assert attach_transport.copies == []
+
+    terminate_transport = FailingSystemTransport(
+        lookup_output=b"/broken/dtach\n"
+    )
+    terminate_provider = _provider(terminate_transport, "c" * 32)
+    started = terminate_provider.start_terminal(
+        "box", ("workload",), TERMINAL, SessionMetadata({})
+    )
+    started.disconnect()
+    terminate_transport.fail_terminate = True
+    outcome = terminate_provider.terminate_session("box", started.session_id)
+    assert outcome.uncertainty is not None
+    assert outcome.uncertainty.reason is SessionUncertaintyReason.MALFORMED_STATE
+    assert terminate_transport.copies == []
+
+
+def test_existing_fixed_fallback_is_reused_without_copy():
+    transport = _FakeTransport(dtach=False, fallback_dtach=True)
+    provider = _provider(transport, "2" * 32)
+
+    provider.start_terminal(
+        "box", ("workload",), TERMINAL, SessionMetadata({})
+    )
+
+    assert transport.copies == []
+    assert transport.terminals[0][1][8] == (
+        local_sessions.GUEST_DTACH_EXECUTABLE
+    )
+    assert [command[3] for _, command, _ in transport.captures][0:2] == [
+        "libresbx-dtach-lookup",
+        "libresbx-session-init",
+    ]
+
+
+def test_real_availability_lookup_prefers_system_without_executing_it(tmp_path):
+    executable_directory = tmp_path / "bin"
+    payload_directory = tmp_path / "payload"
+    executable_directory.mkdir()
+    payload_directory.mkdir()
+    system_dtach = executable_directory / "dtach"
+    invoked = tmp_path / "invoked"
+    system_dtach.write_text(f"#!/bin/sh\ntouch {invoked}\nexit 19\n")
+    system_dtach.chmod(0o700)
+    fallback = payload_directory / "dtach"
+    fallback.write_text("#!/bin/sh\nexit 0\n")
+    fallback.chmod(0o700)
+
+    completed = subprocess.run(
+        (
+            "/bin/sh",
+            "-c",
+            local_sessions._DTACH_AVAILABILITY_LOOKUP,
+            "libresbx-dtach-lookup",
+            str(payload_directory),
+            str(fallback),
+        ),
+        check=False,
+        capture_output=True,
+        env={**os.environ, "PATH": str(executable_directory)},
+    )
+
+    assert completed.returncode == 0
+    assert completed.stdout == f"{system_dtach}\n".encode()
+    assert not invoked.exists()
+
+
+def test_list_and_reconcile_never_resolve_or_copy_dtach_payload():
+    transport = _FakeTransport(dtach=False)
+    provider = _provider(
+        transport,
+        payload_resolver=lambda: pytest.fail("payload resolver was called"),
+    )
+
+    assert provider.list_sessions("box").records == ()
+    assert provider.reconcile_sessions("box").work_items == ()
+
+    assert transport.copies == []
+    assert [command[3] for _, command, _ in transport.captures] == [
+        "libresbx-session-list",
+        "libresbx-session-list",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("transport", "message", "cleaned"),
+    [
+        (
+            _FakeTransport(dtach=False, payload_statuses={"prepare": 66}),
+            "prepare the guest dtach fallback namespace",
+            False,
+        ),
+        (
+            _FakeTransport(dtach=False, copy_status=17),
+            "Microsandbox copy rejected",
+            True,
+        ),
+        (
+            _FakeTransport(dtach=False, copy_error=OSError("copy unavailable")),
+            "copy transport failed",
+            True,
+        ),
+        (
+            _FakeTransport(dtach=False, payload_statuses={"publish": 66}),
+            "fixed fallback namespace changed unexpectedly",
+            True,
+        ),
+        (
+            _FakeTransport(dtach=False, payload_statuses={"publish": 67}),
+            "staged payload is missing or has an unexpected type",
+            True,
+        ),
+        (
+            _FakeTransport(dtach=False, payload_statuses={"publish": 69}),
+            "atomic payload rename failed",
+            True,
+        ),
+        (
+            _FakeTransport(dtach=False, payload_statuses={"publish": 70}),
+            "published executable has an unexpected type or mode",
+            True,
+        ),
+    ],
+)
+def test_payload_transport_stage_failures_are_actionable_and_clean_request_stage(
+    transport,
+    message,
+    cleaned,
+):
+    provider = _provider(transport, "3" * 32)
+
+    with pytest.raises(LocalSessionError, match=message):
         provider.start_terminal(
-            "box",
-            ("should-not-run",),
-            TERMINAL,
-            SessionMetadata({}),
+            "box", ("never-started",), TERMINAL, SessionMetadata({})
         )
 
-    assert "trusted LibreSBX template" in str(missing.value)
-    assert "does not install guest packages" in str(missing.value)
-    assert [command[3] for _sandbox, command, _limit in transport.captures] == [
-        "libresbx-dtach-probe"
-    ]
     assert transport.terminals == []
+    assert ("libresbx-dtach-clean" in [
+        command[3] for _, command, _ in transport.captures
+    ]) is cleaned
+    assert transport.stages == set()
+
+
+@pytest.mark.parametrize("detail", ["payload is missing", "digest mismatch"])
+def test_invalid_host_payload_fails_before_guest_staging_or_copy(detail):
+    def invalid_payload():
+        raise local_sessions.DtachPayloadError(detail)
+
+    transport = _FakeTransport(dtach=False)
+    provider = _provider(transport, payload_resolver=invalid_payload)
+
+    with pytest.raises(LocalSessionError, match="reinstall LibreSBX"):
+        provider.start_terminal(
+            "box", ("never-started",), TERMINAL, SessionMetadata({})
+        )
+
+    assert transport.copies == []
+    assert [command[3] for _, command, _ in transport.captures] == [
+        "libresbx-dtach-lookup"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("payload_token", "resolver", "message"),
+    [
+        ("../unsafe", local_sessions.resolve_dtach_payload, "unsafe value"),
+        ("a" * 32, lambda: Path("relative/dtach"), "non-absolute host path"),
+    ],
+)
+def test_invalid_stage_token_and_relative_resolver_fail_before_copy(
+    payload_token,
+    resolver,
+    message,
+):
+    transport = _FakeTransport(dtach=False)
+    provider = _provider(
+        transport,
+        payload_token=lambda: payload_token,
+        payload_resolver=resolver,
+    )
+
+    with pytest.raises(LocalSessionError, match=message):
+        provider.start_terminal(
+            "box", ("never-started",), TERMINAL, SessionMetadata({})
+        )
+
+    assert transport.copies == []
+    assert transport.terminals == []
+
+
+@pytest.mark.parametrize("phase", ["lookup", "copy", "publish"])
+def test_payload_transport_rejects_malformed_success_responses(phase):
+    class MalformedTransport(_FakeTransport):
+        def capture(self, sandbox, command, *, timeout, output_limit):
+            if phase == "lookup" and command[3] == "libresbx-dtach-lookup":
+                return subprocess.CompletedProcess(command, 0, "not-bytes", b"")
+            if phase == "publish" and command[3] == "libresbx-dtach-publish":
+                return subprocess.CompletedProcess(command, 0, "not-bytes", b"")
+            return super().capture(
+                sandbox, command, timeout=timeout, output_limit=output_limit
+            )
+
+        def copy_to_guest(self, sandbox, host_path, guest_path, **kwargs):
+            if phase == "copy":
+                self.stages.add(guest_path)
+                return subprocess.CompletedProcess(
+                    ("copy",), 0, "not-bytes", b""
+                )
+            return super().copy_to_guest(
+                sandbox, host_path, guest_path, **kwargs
+            )
+
+    transport = MalformedTransport(dtach=False)
+
+    with pytest.raises(LocalSessionError, match="malformed response"):
+        _provider(transport).start_terminal(
+            "box", ("never-started",), TERMINAL, SessionMetadata({})
+        )
+
+    assert transport.terminals == []
+    assert transport.stages == set()
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        b"\xff\n",
+        b"relative/dtach\n",
+        b"/usr/bin/dtach\nextra\n",
+        b"/usr/bin/dtach\0suffix\n",
+    ],
+)
+def test_selected_paths_are_absolute_single_line_utf8_without_nul(output):
+    with pytest.raises(LocalSessionError, match="invalid detachable-session"):
+        LocalDtachSessionProvider._selected_executable(
+            subprocess.CompletedProcess(("probe",), 0, output, b"")
+        )
+
+
+def test_publish_success_must_return_the_exact_fixed_executable():
+    class UnexpectedPublishPath(_FakeTransport):
+        def capture(self, sandbox, command, *, timeout, output_limit):
+            completed = super().capture(
+                sandbox, command, timeout=timeout, output_limit=output_limit
+            )
+            if command[3] == "libresbx-dtach-publish":
+                return subprocess.CompletedProcess(
+                    command, 0, b"/unexpected/dtach\n", b""
+                )
+            return completed
+
+    transport = UnexpectedPublishPath(dtach=False)
+    with pytest.raises(LocalSessionError, match="unexpected executable"):
+        _provider(transport).start_terminal(
+            "box", ("never-started",), TERMINAL, SessionMetadata({})
+        )
+    assert transport.terminals == []
+    assert transport.stages == set()
+
+
+def test_payload_capture_exception_and_bounded_copy_output_are_actionable():
+    class CaptureFailure(_FakeTransport):
+        def capture(self, *_args, **_kwargs):
+            raise subprocess.SubprocessError("capture broke")
+
+    with pytest.raises(LocalSessionError, match="transport failed"):
+        _provider(CaptureFailure()).start_terminal(
+            "box", ("never-started",), TERMINAL, SessionMetadata({})
+        )
+
+    class OversizedCopy(_FakeTransport):
+        def copy_to_guest(self, sandbox, host_path, guest_path, **kwargs):
+            self.stages.add(guest_path)
+            return subprocess.CompletedProcess(
+                ("copy",), 0, b"x" * 4097, b""
+            )
+
+    transport = OversizedCopy(dtach=False)
+    with pytest.raises(LocalSessionError, match="copy output exceeded"):
+        _provider(transport).start_terminal(
+            "box", ("never-started",), TERMINAL, SessionMetadata({})
+        )
+    assert transport.stages == set()
+
+
+def test_guest_fallback_namespace_tampering_is_an_operational_error():
+    transport = _FakeTransport(dtach=False, namespace_status=66)
+    provider = _provider(transport)
+
+    with pytest.raises(LocalSessionError, match="unexpected type or permissions"):
+        provider.start_terminal(
+            "box", ("never-started",), TERMINAL, SessionMetadata({})
+        )
+
+    assert transport.copies == []
+    assert transport.terminals == []
+
+
+def test_concurrent_winner_is_preserved_and_only_request_stage_is_cleaned():
+    transport = _FakeTransport(dtach=False, winner_on_publish=True)
+    provider = _provider(transport, "4" * 32)
+
+    provider.start_terminal(
+        "box", ("workload",), TERMINAL, SessionMetadata({})
+    )
+
+    assert transport.fallback_dtach
+    assert transport.stages == set()
+    assert len(transport.copies) == 1
+    assert [command[3] for _, command, _ in transport.captures].count(
+        "libresbx-dtach-clean"
+    ) == 1
+    assert transport.terminals[0][1][8] == (
+        local_sessions.GUEST_DTACH_EXECUTABLE
+    )
+
+
+def test_publish_script_allows_unsynchronized_identical_first_installers(
+    tmp_path,
+):
+    payload_directory = tmp_path / "payload"
+    payload_directory.mkdir(mode=0o700)
+    source = local_sessions.resolve_dtach_payload()
+    stages = [
+        payload_directory / f".dtach-{index:032x}.stage"
+        for index in (1, 2)
+    ]
+    for stage in stages:
+        stage.write_bytes(source.read_bytes())
+        stage.chmod(0o700)
+    fallback = payload_directory / "dtach"
+
+    def publish(stage):
+        return subprocess.run(
+            (
+                "/bin/sh",
+                "-c",
+                local_sessions._PUBLISH_DTACH_STAGE,
+                "libresbx-dtach-publish",
+                str(payload_directory),
+                str(stage),
+                str(fallback),
+            ),
+            check=False,
+            capture_output=True,
+            timeout=5,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = tuple(executor.map(publish, stages))
+
+    assert [result.returncode for result in results] == [0, 0]
+    assert all(
+        result.stdout == f"{fallback}\n".encode() for result in results
+    )
+    assert fallback.read_bytes() == source.read_bytes()
+    remaining = [stage for stage in stages if stage.exists()]
+    assert len(remaining) <= 1
+    for stage in remaining:
+        cleaned = subprocess.run(
+            (
+                "/bin/sh",
+                "-c",
+                local_sessions._CLEAN_DTACH_STAGE,
+                "libresbx-dtach-clean",
+                str(payload_directory),
+                str(stage),
+            ),
+            check=False,
+            capture_output=True,
+        )
+        assert cleaned.returncode == 0
+    assert fallback.read_bytes() == source.read_bytes()
+
+
+def test_publication_uses_one_same_directory_atomic_rename_only():
+    assert (
+        local_sessions._PUBLISH_DTACH_STAGE.count(
+            'mv -f "$stage" "$fallback"'
+        )
+        == 1
+    )
+    assert 'chmod ' not in local_sessions._PUBLISH_DTACH_STAGE
+    assert (
+        'test -f "$stage" && test ! -L "$stage"'
+        in local_sessions._PUBLISH_DTACH_STAGE
+    )
+    assert (
+        'test -f "$fallback" && test ! -L "$fallback" '
+        '&& test -x "$fallback"'
+        in local_sessions._PUBLISH_DTACH_STAGE
+    )
+    assert 'cp ' not in local_sessions._PUBLISH_DTACH_STAGE
+    assert 'rm -f "$fallback"' not in local_sessions._PUBLISH_DTACH_STAGE
+
+
+def test_two_providers_overlap_copy_and_atomic_publish_and_both_start():
+    copied = Barrier(2)
+    publication = Lock()
+
+    class ConcurrentTransport(_FakeTransport):
+        def __init__(self):
+            super().__init__(dtach=False)
+            self.stage_payloads = {}
+            self.final_payload = None
+
+        def copy_to_guest(self, sandbox, host_path, guest_path, **kwargs):
+            completed = super().copy_to_guest(
+                sandbox, host_path, guest_path, **kwargs
+            )
+            self.stage_payloads[guest_path] = Path(host_path).read_bytes()
+            copied.wait(timeout=5)
+            return completed
+
+        def capture(self, sandbox, command, *, timeout, output_limit):
+            if tuple(command)[3] != "libresbx-dtach-publish":
+                return super().capture(
+                    sandbox,
+                    command,
+                    timeout=timeout,
+                    output_limit=output_limit,
+                )
+            command = tuple(command)
+            self.captures.append((sandbox, command, output_limit))
+            self.capture_options.append((command[3], timeout, output_limit))
+            stage = command[5]
+            with publication:
+                if self.final_payload is None:
+                    self.final_payload = self.stage_payloads.pop(stage)
+                    self.stages.discard(stage)
+                self.fallback_dtach = True
+            return self._completed(
+                command,
+                stdout=local_sessions.GUEST_DTACH_EXECUTABLE.encode() + b"\n",
+            )
+
+    transport = ConcurrentTransport()
+    providers = (
+        _provider(transport, "a" * 32, payload_token=lambda: "1" * 32),
+        _provider(transport, "b" * 32, payload_token=lambda: "2" * 32),
+    )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        started = tuple(
+            executor.map(
+                lambda provider: provider.start_terminal(
+                    "box",
+                    ("workload",),
+                    TERMINAL,
+                    SessionMetadata({}),
+                ),
+                providers,
+            )
+        )
+
+    assert len(started) == 2
+    assert len(transport.terminals) == 2
+    assert transport.final_payload == (
+        local_sessions.resolve_dtach_payload().read_bytes()
+    )
+    assert {copy[2] for copy in transport.copies} == {
+        local_sessions.GUEST_DTACH_DIRECTORY
+        + "/.dtach-"
+        + token * 32
+        + ".stage"
+        for token in ("1", "2")
+    }
+    assert all(
+        copy[2] != local_sessions.GUEST_DTACH_EXECUTABLE
+        for copy in transport.copies
+    )
+    assert transport.stages == set()
+    labels = [command[3] for _, command, _ in transport.captures]
+    assert labels.count("libresbx-dtach-publish") == 2
+    assert labels.count("libresbx-dtach-clean") == 2
+    assert labels.count("libresbx-dtach-lookup") == 2
+
+
+def test_cleanup_failure_reports_both_primary_and_cleanup_errors():
+    transport = _FakeTransport(
+        dtach=False,
+        copy_status=17,
+        payload_statuses={"clean": 1},
+    )
+    provider = _provider(transport)
+
+    with pytest.raises(LocalSessionError) as failed:
+        provider.start_terminal(
+            "box", ("never-started",), TERMINAL, SessionMetadata({})
+        )
+
+    assert "Microsandbox copy rejected" in str(failed.value)
+    assert "Cleanup of this request's staging path also failed" in str(
+        failed.value
+    )
+
+
+def test_cleanup_only_failure_prevents_workload_after_successful_publication():
+    transport = _FakeTransport(
+        dtach=False,
+        payload_statuses={"clean": 1},
+    )
+
+    with pytest.raises(LocalSessionError, match="clean the staged dtach"):
+        _provider(transport).start_terminal(
+            "box", ("never-started",), TERMINAL, SessionMetadata({})
+        )
+
+    assert transport.terminals == []
+    assert transport.fallback_dtach
 
 
 @pytest.mark.parametrize(
@@ -703,7 +1436,7 @@ def test_corrupt_or_inaccessible_namespace_is_never_an_empty_inventory(
     )
 
 
-def test_absent_unused_namespace_is_empty_and_capability_errors_stay_distinct(
+def test_absent_unused_namespace_is_empty_and_lookup_errors_stay_distinct(
     tmp_path,
 ):
     absent_script = subprocess.run(
@@ -723,20 +1456,22 @@ def test_absent_unused_namespace_is_empty_and_capability_errors_stay_distinct(
     absent = _provider(_FakeTransport())
     assert absent.list_sessions("box").records == ()
 
-    corrupt = _provider(_FakeTransport(namespace_status=67), "4" * 32)
+    corrupt = _provider(_FakeTransport(namespace_status=66), "4" * 32)
     with pytest.raises(LocalSessionError) as namespace_error:
         corrupt.start_terminal(
             "box", ("true",), TERMINAL, SessionMetadata({})
         )
-    assert "namespace is inaccessible" in str(namespace_error.value)
+    assert "look up a detachable-session executable" in str(
+        namespace_error.value
+    )
     assert "trusted LibreSBX template" not in str(namespace_error.value)
 
-    missing = _provider(_FakeTransport(dtach=False), "5" * 32)
-    with pytest.raises(LocalSessionError) as capability_error:
-        missing.start_terminal(
-            "box", ("true",), TERMINAL, SessionMetadata({})
-        )
-    assert "trusted LibreSBX template" in str(capability_error.value)
+    missing_transport = _FakeTransport(dtach=False)
+    missing = _provider(missing_transport, "5" * 32)
+    missing.start_terminal(
+        "box", ("true",), TERMINAL, SessionMetadata({})
+    )
+    assert len(missing_transport.copies) == 1
 
 
 def test_start_waits_for_dtach_readiness_and_preserves_started_master_on_failure():
@@ -835,10 +1570,10 @@ def test_start_preserves_exact_workload_argv_and_disables_dtach_input_scanning()
     )
 
     _sandbox, guest_argv, _endpoint = transport.terminals[0]
-    assert guest_argv[8:] == command
+    assert guest_argv[9:] == command
     assert '"$@"' in guest_argv[2]
     assert 'printf \'%s\\n\' "$code"' in guest_argv[7]
-    assert "dtach -c" in guest_argv[2]
+    assert '"$dtach" -c' in guest_argv[2]
     assert "-E -z -r winch" in guest_argv[2]
     document = json.loads(transport.sessions[("box", connection.session_id.value)].document)
     assert document["metadata"] == {"host/path": "../../../../tmp/escape"}
@@ -1004,7 +1739,7 @@ def test_terminate_and_reconcile_report_exact_recorded_exit():
         for _sandbox, command, _limit in transport.captures
         if command[3] == "libresbx-session-terminate"
     )
-    assert "dtach -p" in terminate[2]
+    assert '"$dtach" -p' in terminate[2]
     assert "printf '\\003'" in terminate[2]
 
 
@@ -1904,6 +2639,28 @@ def test_microsandbox_transport_uses_only_fixed_exact_host_argv(monkeypatch):
         )
     ]
 
+    transport.copy_to_guest(
+        "sandbox-from-host-inventory",
+        "/trusted/package/libresbx/vendor/dtach/dtach",
+        local_sessions.GUEST_DTACH_DIRECTORY
+        + "/.dtach-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.stage",
+        timeout=30,
+        output_limit=4096,
+    )
+    assert calls[-1] == (
+        (
+            "/trusted/msb",
+            "copy",
+            "/trusted/package/libresbx/vendor/dtach/dtach",
+            "sandbox-from-host-inventory:"
+            + local_sessions.GUEST_DTACH_DIRECTORY
+            + "/.dtach-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.stage",
+        ),
+        30,
+        4096,
+        {"MSB_HOME": "/trusted/state"},
+    )
+
     class Endpoint:
         pass
 
@@ -1932,16 +2689,16 @@ def test_microsandbox_transport_uses_only_fixed_exact_host_argv(monkeypatch):
     )
 
 
-def test_supported_image_guidance_requires_explicit_trusted_dtach_capability():
+def test_supported_image_guidance_describes_automatic_dtach_fallback():
     readme = " ".join(
         (Path(__file__).parents[2] / "README.md").read_text().split()
     )
 
-    assert "require `dtach` 0.9" in readme
-    assert "selected guest image" in readme
-    assert "never installs packages into an image automatically" in readme
-    assert "trusted LibreSBX template" in readme
-    assert "omit `--detachable`" in readme
+    assert "prefers compatible `dtach` 0.9 already available in the guest" in readme
+    assert "first request injects the packaged fallback" in readme
+    assert "that sandbox only" in readme
+    assert "does not use a guest package manager or modify the selected image" in readme
+    assert "Linux x86-64 guests only" in readme
     assert "no historical output while disconnected" in readme
 
 

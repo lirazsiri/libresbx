@@ -40,6 +40,31 @@ def test_builtin_host_agent_fast_path_and_fallback_are_documented():
         assert "network installation before" in document
         assert "template standalone" in document
         assert "without automatic host-agent" in document
+
+
+def test_automatic_dtach_fallback_boundary_is_documented():
+    root = Path(__file__).parents[1]
+    readme = " ".join((root / "README.md").read_text().split())
+    manual = " ".join((root / "sbx.1").read_text().split())
+
+    for document in (readme, manual):
+        for phrase in (
+            "prefers compatible",
+            "already available in the guest",
+            "first request injects the packaged fallback",
+            "that sandbox only",
+            "guest package manager",
+            "modify the selected image",
+            "Linux x86-64 guests only",
+            "locating, copying, or publishing",
+            "concise actionable errors",
+            "actual",
+            "operation failure",
+            "does not trigger fallback replacement",
+        ):
+            assert phrase in document, phrase
+
+
 from libresbx.sbx_compat import help_text as compatibility_help_text
 
 

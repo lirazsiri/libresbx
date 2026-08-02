@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Protocol
 
+from .dtach_payload import DtachPayloadError, resolve_dtach_payload
 from .host_paste import _bounded_run
 from .models import CommandOutcome
 from .sessions import (
@@ -62,7 +63,10 @@ from .sessions import (
 
 
 GUEST_SESSION_DIRECTORY = "/tmp/.libresbx-dtach-v1"
-DTACH_CAPABILITY_TIMEOUT = 10.0
+GUEST_DTACH_DIRECTORY = "/tmp/.libresbx-dtach-payload-v1"
+GUEST_DTACH_EXECUTABLE = f"{GUEST_DTACH_DIRECTORY}/dtach"
+DTACH_AVAILABILITY_TIMEOUT = 2.0
+DTACH_COPY_TIMEOUT = 30.0
 SESSION_CONTROL_TIMEOUT = 10.0
 SESSION_ATTACH_WAIT_TIMEOUT = 2.0
 SESSION_ARTIFACT_LIMIT = 64 * 1024
@@ -72,24 +76,81 @@ _SESSION_ID_RE = re.compile(r"s-[0-9a-f]{32}\Z")
 _EXIT_STATUS_RE = re.compile(rb"(?:0|[1-9][0-9]{0,2})\n?\Z")
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
-_CAPABILITY_PROBE = r"""
-state=$1
-umask 077
-if test -L "$state"; then
-    exit 67
-elif test -e "$state"; then
-    test -d "$state" && test -r "$state" && test -x "$state" || exit 67
+_DTACH_AVAILABILITY_LOOKUP = r"""
+payload_directory=$1
+fallback=$2
+system_dtach=$(command -v dtach 2>/dev/null)
+case "$system_dtach" in
+    /*)
+        printf '%s\n' "$system_dtach"
+        exit 0
+        ;;
+    '') ;;
+    *) exit 66 ;;
+esac
+if test -L "$payload_directory"; then
+    exit 66
+elif test -e "$payload_directory"; then
+    test -d "$payload_directory" \
+        && test -r "$payload_directory" \
+        && test -x "$payload_directory" || exit 66
 else
-    mkdir "$state" || exit 67
+    exit 69
 fi
-chmod 700 "$state" || exit 67
-command -v dtach >/dev/null 2>&1 || exit 69
-socket="$state/.capability-$$.socket"
-remove_probe() {
-    rm -f "$socket"
-}
-trap remove_probe EXIT HUP INT TERM
-dtach -N "$socket" -E -z -r winch /bin/true >/dev/null 2>&1 || exit 68
+if test -L "$fallback"; then
+    exit 66
+elif test -e "$fallback"; then
+    test -f "$fallback" && test -x "$fallback" || exit 66
+    printf '%s\n' "$fallback"
+    exit 0
+fi
+exit 69
+""".strip()
+
+_PREPARE_DTACH_STAGE = r"""
+payload_directory=$1
+stage=$2
+umask 077
+if test -L "$payload_directory"; then
+    exit 66
+elif test -e "$payload_directory"; then
+    test -d "$payload_directory" \
+        && test -r "$payload_directory" \
+        && test -w "$payload_directory" \
+        && test -x "$payload_directory" || exit 66
+else
+    mkdir "$payload_directory" || exit 67
+fi
+chmod 700 "$payload_directory" || exit 67
+test ! -e "$stage" && test ! -L "$stage" || exit 68
+""".strip()
+
+_PUBLISH_DTACH_STAGE = r"""
+payload_directory=$1
+stage=$2
+fallback=$3
+test -d "$payload_directory" && test ! -L "$payload_directory" || exit 66
+test -f "$stage" && test ! -L "$stage" || exit 67
+if test -L "$fallback"; then
+    exit 66
+elif test -e "$fallback"; then
+    test -f "$fallback" && test -x "$fallback" || exit 66
+    printf '%s\n' "$fallback"
+    exit 0
+fi
+mv -f "$stage" "$fallback" || exit 69
+test -f "$fallback" && test ! -L "$fallback" && test -x "$fallback" || exit 70
+printf '%s\n' "$fallback"
+""".strip()
+
+_CLEAN_DTACH_STAGE = r"""
+payload_directory=$1
+stage=$2
+test -d "$payload_directory" && test ! -L "$payload_directory" || exit 66
+if test -e "$stage" || test -L "$stage"; then
+    test -f "$stage" && test ! -L "$stage" || exit 67
+    rm -f "$stage" || exit 68
+fi
 """.strip()
 
 _INITIALIZE_SESSION = r"""
@@ -170,7 +231,8 @@ state=$1
 session=$2
 owner=$3
 workload_wrapper=$4
-shift 4
+dtach=$5
+shift 5
 metadata="$state/$session.json"
 claim="$state/$session.claim"
 socket="$state/$session.socket"
@@ -181,7 +243,7 @@ trap 'exit 74' HUP INT TERM
 test -f "$metadata" || exit 70
 test ! -e "$socket" && test ! -f "$status" || exit 72
 acquire_claim || exit $?
-dtach -c "$socket" -E -z -r winch \
+"$dtach" -c "$socket" -E -z -r winch \
     /bin/sh -c "$workload_wrapper" libresbx-workload "$state" "$session" "$@"
 """.strip()
 
@@ -189,6 +251,7 @@ _ATTACH_EXISTING = rf"""
 state=$1
 session=$2
 owner=$3
+dtach=$4
 metadata="$state/$session.json"
 claim="$state/$session.claim"
 socket="$state/$session.socket"
@@ -201,7 +264,7 @@ test ! -f "$status" || exit 71
 test -S "$socket" || exit 72
 test ! -x "$socket" || exit 73
 acquire_claim || exit $?
-dtach -a "$socket" -E -z -r winch
+"$dtach" -a "$socket" -E -z -r winch
 """.strip()
 
 _RELEASE_ATTACHMENT = r"""
@@ -302,11 +365,12 @@ exit 72
 _TERMINATE_SESSION = r"""
 state=$1
 session=$2
+dtach=$3
 socket="$state/$session.socket"
 status="$state/$session.exit"
 test ! -f "$status" || exit 0
 test -S "$socket" || exit 72
-printf '\003' | dtach -p "$socket" >/dev/null 2>&1 || exit 72
+printf '\003' | "$dtach" -p "$socket" >/dev/null 2>&1 || exit 72
 count=0
 while test "$count" -lt 50; do
     test -f "$status" && exit 0
@@ -379,6 +443,16 @@ class GuestSessionTransport(Protocol):
         terminal: TerminalSpec,
     ) -> RawPtyProcess: ...
 
+    def copy_to_guest(
+        self,
+        sandbox: str,
+        host_path: str,
+        guest_path: str,
+        *,
+        timeout: float,
+        output_limit: int,
+    ) -> subprocess.CompletedProcess[bytes]: ...
+
 
 @dataclass(frozen=True)
 class MicrosandboxSessionTransport:
@@ -439,6 +513,27 @@ class MicrosandboxSessionTransport:
             environment=self.environment,
             terminal=terminal,
             popen=self.popen,
+        )
+
+    def copy_to_guest(
+        self,
+        sandbox: str,
+        host_path: str,
+        guest_path: str,
+        *,
+        timeout: float,
+        output_limit: int,
+    ) -> subprocess.CompletedProcess[bytes]:
+        return self.run_bounded(
+            (
+                self.executable,
+                "copy",
+                host_path,
+                f"{sandbox}:{guest_path}",
+            ),
+            timeout=timeout,
+            output_limit=output_limit,
+            environment=self.environment,
         )
 
 
@@ -970,6 +1065,8 @@ class LocalDtachSessionProvider:
         *,
         token: Callable[[], str] = lambda: secrets.token_hex(16),
         claim_token: Callable[[], str] = lambda: secrets.token_hex(16),
+        payload_token: Callable[[], str] = lambda: secrets.token_hex(16),
+        payload_resolver: Callable[[], os.PathLike[str]] = resolve_dtach_payload,
         now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
         terminal_client: Callable[
             [LocalSessionConnection], TerminalConnectionOutcome
@@ -978,6 +1075,8 @@ class LocalDtachSessionProvider:
         self._transport = transport
         self._token = token
         self._claim_token = claim_token
+        self._payload_token = payload_token
+        self._payload_resolver = payload_resolver
         self._now = now
         self._terminal_client = terminal_client
 
@@ -1002,6 +1101,13 @@ class LocalDtachSessionProvider:
             raise LocalSessionError(
                 f"Could not {operation}; local session transport failed."
             ) from error
+        if not isinstance(completed.stdout, bytes) or not isinstance(
+            completed.stderr, bytes
+        ):
+            raise LocalSessionError(
+                f"Could not {operation}; local session transport returned "
+                "a malformed response."
+            )
         if len(completed.stdout) + len(completed.stderr) > output_limit:
             raise LocalSessionError(
                 f"Could not {operation}; guest output exceeded the supported bound."
@@ -1012,32 +1118,207 @@ class LocalDtachSessionProvider:
             )
         return completed
 
-    def _require_dtach(self, sandbox: str) -> None:
+    @staticmethod
+    def _selected_executable(
+        completed: subprocess.CompletedProcess[bytes],
+    ) -> str:
+        try:
+            executable = completed.stdout.decode("utf-8")
+        except UnicodeError as error:
+            raise LocalSessionError(
+                "Guest returned an invalid detachable-session executable."
+            ) from error
+        if executable.endswith("\n"):
+            executable = executable[:-1]
+        if (
+            not executable.startswith("/")
+            or not executable
+            or "\n" in executable
+            or "\r" in executable
+            or "\0" in executable
+            or len(executable.encode("utf-8")) > 4096
+        ):
+            raise LocalSessionError(
+                "Guest returned an invalid detachable-session executable."
+            )
+        return executable
+
+    def _lookup_dtach(self, sandbox: str) -> str | None:
         completed = self._capture(
             sandbox,
             (
                 "/bin/sh",
                 "-c",
-                _CAPABILITY_PROBE,
-                "libresbx-dtach-probe",
-                GUEST_SESSION_DIRECTORY,
+                _DTACH_AVAILABILITY_LOOKUP,
+                "libresbx-dtach-lookup",
+                GUEST_DTACH_DIRECTORY,
+                GUEST_DTACH_EXECUTABLE,
             ),
-            operation="probe detachable-session capability",
-            timeout=DTACH_CAPABILITY_TIMEOUT,
+            operation="look up a detachable-session executable",
+            timeout=DTACH_AVAILABILITY_TIMEOUT,
             output_limit=4096,
-            allowed_statuses=frozenset({0, 67, 68, 69}),
+            allowed_statuses=frozenset({0, 66, 69}),
         )
-        if completed.returncode == 67:
+        if completed.returncode == 66:
             raise LocalSessionError(
-                "Detachable sessions are unavailable because the guest session "
-                "namespace is inaccessible or has an unexpected type."
+                "Could not look up a detachable-session executable; the system "
+                "dtach path or fixed fallback namespace has an unexpected type "
+                "or permissions."
             )
-        if completed.returncode in {68, 69}:
+        if completed.returncode == 69:
+            return None
+        return self._selected_executable(completed)
+
+    def _payload_stage(self) -> str:
+        token = self._payload_token()
+        if re.fullmatch(r"[0-9a-f]{32}", token) is None:
             raise LocalSessionError(
-                "Detachable sessions require compatible dtach in the selected image. "
-                "Add dtach through a trusted LibreSBX template, or omit "
-                "--detachable; LibreSBX does not install guest packages."
+                "Local dtach staging token generator returned an unsafe value."
             )
+        return f"{GUEST_DTACH_DIRECTORY}/.dtach-{token}.stage"
+
+    def _copy_payload(
+        self,
+        sandbox: str,
+        host_path: str,
+        stage: str,
+    ) -> None:
+        try:
+            completed = self._transport.copy_to_guest(
+                sandbox,
+                host_path,
+                stage,
+                timeout=DTACH_COPY_TIMEOUT,
+                output_limit=4096,
+            )
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise LocalSessionError(
+                "Could not copy bundled dtach into the sandbox; Microsandbox "
+                "copy transport failed."
+            ) from error
+        if not isinstance(completed.stdout, bytes) or not isinstance(
+            completed.stderr, bytes
+        ):
+            raise LocalSessionError(
+                "Could not copy bundled dtach into the sandbox; Microsandbox "
+                "copy transport returned a malformed response."
+            )
+        if len(completed.stdout) + len(completed.stderr) > 4096:
+            raise LocalSessionError(
+                "Could not copy bundled dtach into the sandbox; Microsandbox "
+                "copy output exceeded the supported bound."
+            )
+        if completed.returncode != 0:
+            raise LocalSessionError(
+                "Could not copy bundled dtach into the sandbox; Microsandbox "
+                "copy rejected the staged payload."
+            )
+
+    def _cleanup_payload_stage(self, sandbox: str, stage: str) -> None:
+        self._capture(
+            sandbox,
+            (
+                "/bin/sh",
+                "-c",
+                _CLEAN_DTACH_STAGE,
+                "libresbx-dtach-clean",
+                GUEST_DTACH_DIRECTORY,
+                stage,
+            ),
+            operation="clean the staged dtach fallback",
+            output_limit=4096,
+        )
+
+    def _install_dtach(self, sandbox: str) -> str:
+        try:
+            host_payload = os.fspath(self._payload_resolver())
+        except (DtachPayloadError, OSError, TypeError, ValueError) as error:
+            raise LocalSessionError(
+                "Bundled dtach fallback is unavailable or invalid; reinstall "
+                "LibreSBX and retry the detachable session."
+            ) from error
+        if not os.path.isabs(host_payload):
+            raise LocalSessionError(
+                "Bundled dtach fallback resolved to a non-absolute host path."
+            )
+        stage = self._payload_stage()
+        stage_prepared = False
+        primary_error: LocalSessionError | None = None
+        try:
+            prepared = self._capture(
+                sandbox,
+                (
+                    "/bin/sh",
+                    "-c",
+                    _PREPARE_DTACH_STAGE,
+                    "libresbx-dtach-prepare",
+                    GUEST_DTACH_DIRECTORY,
+                    stage,
+                ),
+                operation="prepare the guest dtach fallback namespace",
+                output_limit=4096,
+                allowed_statuses=frozenset({0, 66, 67, 68}),
+            )
+            if prepared.returncode != 0:
+                raise LocalSessionError(
+                    "Could not prepare the guest dtach fallback namespace; "
+                    "the fixed namespace is inaccessible, altered, or the "
+                    "unique staging path is already occupied."
+                )
+            stage_prepared = True
+            self._copy_payload(sandbox, host_payload, stage)
+            published = self._capture(
+                sandbox,
+                (
+                    "/bin/sh",
+                    "-c",
+                    _PUBLISH_DTACH_STAGE,
+                    "libresbx-dtach-publish",
+                    GUEST_DTACH_DIRECTORY,
+                    stage,
+                    GUEST_DTACH_EXECUTABLE,
+                ),
+                operation="validate and publish the bundled dtach fallback",
+                output_limit=4096,
+                allowed_statuses=frozenset({0, 66, 67, 69, 70}),
+            )
+            if published.returncode != 0:
+                detail = {
+                    66: "the fixed fallback namespace changed unexpectedly",
+                    67: "the staged payload is missing or has an unexpected type",
+                    69: "the atomic payload rename failed",
+                    70: "the published executable has an unexpected type or mode",
+                }[published.returncode]
+                raise LocalSessionError(
+                    "Could not publish the bundled dtach fallback; "
+                    f"{detail}."
+                )
+            if self._selected_executable(published) != GUEST_DTACH_EXECUTABLE:
+                raise LocalSessionError(
+                    "Could not publish the bundled dtach fallback; guest "
+                    "publication returned an unexpected executable."
+                )
+            return GUEST_DTACH_EXECUTABLE
+        except LocalSessionError as error:
+            primary_error = error
+            raise
+        finally:
+            if stage_prepared:
+                try:
+                    self._cleanup_payload_stage(sandbox, stage)
+                except LocalSessionError as cleanup_error:
+                    if primary_error is None:
+                        raise
+                    raise LocalSessionError(
+                        f"{primary_error} Cleanup of this request's staging "
+                        "path also failed."
+                    ) from cleanup_error
+
+    def _require_dtach(self, sandbox: str) -> str:
+        executable = self._lookup_dtach(sandbox)
+        if executable is not None:
+            return executable
+        return self._install_dtach(sandbox)
 
     def _new_session_id(self) -> SessionId:
         session_id = SessionId(f"s-{self._token()}")
@@ -1098,7 +1379,7 @@ class LocalDtachSessionProvider:
             raise SessionContractError(
                 "local detachable terminal requires command, terminal, and metadata"
             )
-        self._require_dtach(sandbox)
+        dtach_executable = self._require_dtach(sandbox)
         workload_command = tuple(command)
         working_directory = metadata.values.get("libresbx.cwd")
         if working_directory is not None:
@@ -1157,6 +1438,7 @@ class LocalDtachSessionProvider:
             session_id.value,
             claim_owner,
             _WORKLOAD_WRAPPER,
+            dtach_executable,
             *workload_command,
         )
         try:
@@ -1469,6 +1751,7 @@ class LocalDtachSessionProvider:
             )
         if _SESSION_ID_RE.fullmatch(session_id.value) is None:
             return SessionAttachResult.rejected(SessionAttachConflict.MISSING)
+        dtach_executable = self._require_dtach(sandbox)
         claim_owner = self._new_claim_owner()
         guest_command = (
             "/bin/sh",
@@ -1478,6 +1761,7 @@ class LocalDtachSessionProvider:
             GUEST_SESSION_DIRECTORY,
             session_id.value,
             claim_owner,
+            dtach_executable,
         )
         try:
             endpoint = self._transport.open_terminal(
@@ -1580,6 +1864,7 @@ class LocalDtachSessionProvider:
                     "local session ID is not provider-generated",
                 )
             )
+        dtach_executable = self._require_dtach(sandbox)
         completed = self._capture(
             sandbox,
             (
@@ -1589,6 +1874,7 @@ class LocalDtachSessionProvider:
                 "libresbx-session-terminate",
                 GUEST_SESSION_DIRECTORY,
                 session_id.value,
+                dtach_executable,
             ),
             operation="terminate detachable session",
             allowed_statuses=frozenset({0, 72, 79}),

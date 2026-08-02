@@ -2,8 +2,9 @@
 
 The prerequisite contract is intentionally testable without Microsandbox.  The
 end-to-end proof never installs, starts, downloads, or prepares a prerequisite:
-operators must provide an existing runtime home and an image that already
-contains compatible dtach.
+operators must provide an existing runtime home and a Linux x86-64 image.  The
+governing scenario requires an image without PATH-visible dtach so it can prove
+that LibreSBX injects and executes the packaged fallback.
 """
 
 from __future__ import annotations
@@ -22,6 +23,8 @@ from pathlib import Path
 from typing import Callable, Mapping, NoReturn
 
 import pytest
+
+from libresbx.local_sessions import GUEST_DTACH_EXECUTABLE
 
 
 REAL_MODE = "LIBRESBX_REAL_DETACHABLE_SESSIONS"
@@ -100,7 +103,7 @@ def _runtime_inputs(
     if image is None or not image.strip():
         _fail(
             f"{MSB_IMAGE} is required when {REAL_MODE}=1; set it to an existing "
-            "image that already contains compatible dtach (the test does not "
+            "Linux x86-64 image without PATH-visible dtach (the test does not "
             "install or provision guest packages)"
         )
     if image != image.strip() or "\0" in image:
@@ -219,15 +222,13 @@ def test_real_session_prerequisites_fail_before_runtime_use(
     msb_home = tmp_path / "isolated-msb-home"
     msb_home.mkdir()
     monkeypatch.setenv(MSB_HOME, str(msb_home))
-    with pytest.raises(
-        pytest.fail.Exception, match="already contains compatible dtach"
-    ):
+    with pytest.raises(pytest.fail.Exception, match="without PATH-visible dtach"):
         _runtime_inputs()
-    monkeypatch.setenv(MSB_IMAGE, " image-with-dtach ")
+    monkeypatch.setenv(MSB_IMAGE, " image-without-dtach ")
     with pytest.raises(pytest.fail.Exception, match="normalized image reference"):
         _runtime_inputs()
 
-    monkeypatch.setenv(MSB_IMAGE, "fixture/image-with-dtach:1")
+    monkeypatch.setenv(MSB_IMAGE, "fixture/image-without-dtach:1")
     monkeypatch.setattr(shutil, "which", lambda _name, **_kwargs: None)
     with pytest.raises(
         pytest.fail.Exception, match="tmux is required on the host"
@@ -253,7 +254,7 @@ def test_trusted_caller_path_resolves_absolute_tmux_for_invocation(
         REAL_MODE: "1",
         MSB_EXECUTABLE: str(msb),
         MSB_HOME: str(msb_home),
-        MSB_IMAGE: "fixture/image-with-dtach:1",
+        MSB_IMAGE: "fixture/image-without-dtach:1",
         "PATH": str(caller_bin),
     }
 
@@ -263,7 +264,7 @@ def test_trusted_caller_path_resolves_absolute_tmux_for_invocation(
     assert (resolved_msb, resolved_home, image, resolved_tmux) == (
         msb,
         msb_home,
-        "fixture/image-with-dtach:1",
+        "fixture/image-without-dtach:1",
         tmux,
     )
 
@@ -377,7 +378,7 @@ def test_isolated_environment_ignores_ambient_config_and_state(
         REAL_MODE: "1",
         MSB_EXECUTABLE: str(ambient / "controlled-msb"),
         MSB_HOME: str(ambient / "controlled-msb-home"),
-        MSB_IMAGE: "controlled/image-with-dtach:1",
+        MSB_IMAGE: "controlled/image-without-dtach:1",
     }
     for name, value in ambient_values.items():
         monkeypatch.setenv(name, value)
@@ -1105,6 +1106,50 @@ def _preflight(
     return _sandbox_names(msb, environment=environment, project=project)
 
 
+def _guest_fallback_state(
+    msb: Path,
+    sandbox: str,
+    *,
+    environment: dict[str, str],
+    project: Path,
+) -> str:
+    inspected = _run(
+        (
+            str(msb),
+            "exec",
+            "--no-tty",
+            "--quiet",
+            "--stream",
+            sandbox,
+            "--",
+            "/bin/sh",
+            "-c",
+            "system_dtach=$(command -v dtach 2>/dev/null || :)\n"
+            "test -z \"$system_dtach\" || {\n"
+            "  printf 'PATH-visible dtach: %s\\n' \"$system_dtach\" >&2\n"
+            "  exit 80\n"
+            "}\n"
+            "fallback=$1\n"
+            "if test -e \"$fallback\" || test -L \"$fallback\"; then\n"
+            "  test -f \"$fallback\" && test ! -L \"$fallback\" "
+            "&& test -x \"$fallback\" || exit 81\n"
+            "  printf 'present\\n'\n"
+            "else\n"
+            "  printf 'absent\\n'\n"
+            "fi",
+            "libresbx-real-dtach-proof",
+            GUEST_DTACH_EXECUTABLE,
+        ),
+        cwd=project,
+        environment=environment,
+        timeout=120,
+    )
+    _require_success(inspected, "inspect real guest dtach fallback state")
+    state = inspected.stdout.strip()
+    assert state in {"absent", "present"}, inspected.stdout
+    return state
+
+
 def _sandbox_names(
     msb: Path,
     *,
@@ -1415,11 +1460,42 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
     primary_traceback = None
     cleanup_problem: str | None = None
     try:
+        _require_success(
+            _run(
+                _checkout_command("--new", str(project), "/bin/true"),
+                cwd=project,
+                environment=environment,
+            ),
+            "create dtach-free real sandbox",
+        )
+        created = _sandbox_names(
+            msb,
+            environment=environment,
+            project=project,
+        ) - baseline
+        assert len(created) == 1, (
+            "expected exactly one isolated test sandbox after creation; "
+            f"observed {sorted(created)!r}"
+        )
+        sandbox = next(iter(created))
+        sandbox_pattern = re.compile(re.escape(sandbox_prefix) + r"[0-9a-f]{8}")
+        assert sandbox_pattern.fullmatch(sandbox) is not None, (
+            f"created sandbox {sandbox!r} does not match isolated "
+            f"test prefix {sandbox_prefix!r}"
+        )
+        assert _guest_fallback_state(
+            msb,
+            sandbox,
+            environment=environment,
+            project=project,
+        ) == "absent"
+
         _launch_and_disconnect(
             terminal,
             "launch-first",
             _checkout_command(
-                "--new",
+                "--name",
+                sandbox,
                 "--detachable",
                 str(project),
                 "/bin/sh",
@@ -1441,12 +1517,13 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
         )
         observed_sandbox = str(first_records[0]["sandbox"])
         assert observed_sandbox not in baseline
-        sandbox_pattern = re.compile(re.escape(sandbox_prefix) + r"[0-9a-f]{8}")
-        assert sandbox_pattern.fullmatch(observed_sandbox) is not None, (
-            f"created sandbox {observed_sandbox!r} does not match isolated "
-            f"test prefix {sandbox_prefix!r}"
-        )
-        sandbox = observed_sandbox
+        assert observed_sandbox == sandbox
+        assert _guest_fallback_state(
+            msb,
+            sandbox,
+            environment=environment,
+            project=project,
+        ) == "present"
         first_id = str(first_records[0]["session"])
 
         nested_command = _checkout_command(

@@ -6,18 +6,48 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import venv
 import zipfile
 from pathlib import Path
 
+import pytest
 from conftest import REPO_ROOT
+from packaging.requirements import Requirement
 from setuptools.config.pyprojecttoml import load_file
 
 EXPECTED_VERSION = "0.12.0"
+DTACH_SHA256 = "c5812ff1701524451c04a753c160631a60a89b9f6116200e9ad0e4f58fce5ef3"
+DTACH_DISTRIBUTED_FILES = (
+    "COPYING",
+    "GCC-COPYING.RUNTIME",
+    "MUSL-COPYRIGHT",
+    "README.md",
+    "dtach",
+    "dtach-0.9.tar.gz",
+    "rebuild.sh",
+)
 
 
 def _run(command, **kwargs):
     return subprocess.run(command, capture_output=True, text=True, check=True, **kwargs)
+
+
+def test_declared_minimum_setuptools_supports_selected_wheel_command():
+    configuration = load_file(REPO_ROOT / "pyproject.toml")
+    build_requirement = Requirement(configuration["build-system"]["requires"][0])
+    test_requirement = next(
+        Requirement(value)
+        for value in configuration["project"]["optional-dependencies"]["test"]
+        if value.startswith("setuptools")
+    )
+
+    assert build_requirement.name == "setuptools"
+    assert str(build_requirement.specifier) == ">=70.1"
+    assert test_requirement == build_requirement
+    from setuptools.command.bdist_wheel import bdist_wheel
+
+    assert bdist_wheel.__name__ == "bdist_wheel"
 
 
 def test_man_page_version_matches_project_metadata():
@@ -69,6 +99,65 @@ def test_install_docs_do_not_promise_that_pipx_installs_the_manual():
     assert "pipx install --force ." in makefile
 
 
+def test_sdist_contains_rebuild_inputs_and_builds_same_platform_payload(tmp_path):
+    distributions = tmp_path / "dist"
+    unpacked = tmp_path / "unpacked"
+    wheels = tmp_path / "wheels"
+    distributions.mkdir()
+    unpacked.mkdir()
+    wheels.mkdir()
+    script = """
+import pathlib
+import sys
+from setuptools.build_meta import build_sdist
+print(build_sdist(str(pathlib.Path(sys.argv[1]).resolve())))
+"""
+    built = _run(
+        [sys.executable, "-I", "-c", script, str(distributions)],
+        cwd=REPO_ROOT,
+        env={"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"},
+    )
+    sdist = distributions / built.stdout.strip().splitlines()[-1]
+    with tarfile.open(sdist) as archive:
+        names = archive.getnames()
+        root = names[0].split("/", 1)[0]
+        for required in DTACH_DISTRIBUTED_FILES:
+            member_name = f"{root}/src/libresbx/vendor/dtach/{required}"
+            assert member_name in names
+            member = archive.extractfile(member_name)
+            assert member is not None
+            assert member.read() == (
+                REPO_ROOT / "src/libresbx/vendor/dtach" / required
+            ).read_bytes()
+        root_license = archive.extractfile(f"{root}/LICENSE")
+        assert root_license is not None
+        assert root_license.read() == (REPO_ROOT / "LICENSE").read_bytes()
+        archive.extractall(unpacked, filter="data")
+
+    wheel_script = """
+import pathlib
+import sys
+from setuptools.build_meta import build_wheel
+print(build_wheel(str(pathlib.Path(sys.argv[1]).resolve())))
+"""
+    wheel_built = _run(
+        [sys.executable, "-I", "-c", wheel_script, str(wheels)],
+        cwd=unpacked / root,
+        env={"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"},
+    )
+    wheel = wheels / wheel_built.stdout.strip().splitlines()[-1]
+    assert wheel.name == f"libresbx-{EXPECTED_VERSION}-py3-none-linux_x86_64.whl"
+    with zipfile.ZipFile(wheel) as archive:
+        payload_name = next(
+            name
+            for name in archive.namelist()
+            if name.endswith("/libresbx/vendor/dtach/dtach")
+        )
+        assert archive.read(payload_name) == (
+            REPO_ROOT / "src/libresbx/vendor/dtach/dtach"
+        ).read_bytes()
+
+
 def test_wheel_installs_entry_points_without_network(tmp_path):
     source = tmp_path / "source"
     wheelhouse = tmp_path / "wheelhouse"
@@ -78,7 +167,9 @@ def test_wheel_installs_entry_points_without_network(tmp_path):
     wheelhouse.mkdir()
     smoke_cwd.mkdir()
     shutil.copy2(REPO_ROOT / "pyproject.toml", source / "pyproject.toml")
+    shutil.copy2(REPO_ROOT / "setup.py", source / "setup.py")
     shutil.copy2(REPO_ROOT / "README.md", source / "README.md")
+    shutil.copy2(REPO_ROOT / "LICENSE", source / "LICENSE")
     shutil.copytree(REPO_ROOT / "src", source / "src")
 
     build_script = """
@@ -101,12 +192,45 @@ print((wheel_dir / name).resolve())
     assert wheel_path.parent == wheelhouse
     project_version = load_file(REPO_ROOT / "pyproject.toml")["project"]["version"]
     with zipfile.ZipFile(wheel_path) as archive:
+        names = set(archive.namelist())
         metadata_name = next(
             name for name in archive.namelist() if name.endswith(".dist-info/METADATA")
         )
         metadata = archive.read(metadata_name).decode()
+        wheel_name = next(
+            name for name in archive.namelist() if name.endswith(".dist-info/WHEEL")
+        )
+        wheel_metadata = archive.read(wheel_name).decode()
+        payload_name = next(
+            name
+            for name in names
+            if name.endswith("/libresbx/vendor/dtach/dtach")
+        )
+        packaged_dtach = archive.read(payload_name)
+        for required in DTACH_DISTRIBUTED_FILES:
+            suffix = f"/libresbx/vendor/dtach/{required}"
+            packaged_name = next(name for name in names if name.endswith(suffix))
+            assert archive.read(packaged_name) == (
+                REPO_ROOT / "src/libresbx/vendor/dtach" / required
+            ).read_bytes()
+        dist_info = wheel_name.rsplit("/", 1)[0]
+        license_names = names & {
+            f"{dist_info}/LICENSE",
+            f"{dist_info}/licenses/LICENSE",
+        }
+        assert len(license_names) == 1
+        license_name = license_names.pop()
+        assert archive.read(license_name) == (REPO_ROOT / "LICENSE").read_bytes()
     assert project_version == EXPECTED_VERSION
     assert wheel_path.name.startswith(f"libresbx-{project_version}-")
+    assert wheel_path.name == (
+        f"libresbx-{project_version}-py3-none-linux_x86_64.whl"
+    )
+    assert "Root-Is-Purelib: false\n" in wheel_metadata
+    assert "Tag: py3-none-linux_x86_64\n" in wheel_metadata
+    assert packaged_dtach == (
+        REPO_ROOT / "src/libresbx/vendor/dtach/dtach"
+    ).read_bytes()
     assert f"Version: {project_version}\n" in metadata
     assert "requires-dist: docker" not in metadata.casefold()
 
@@ -124,6 +248,23 @@ print((wheel_dir / name).resolve())
         ],
         cwd=smoke_cwd,
         env={"PATH": "/usr/bin:/bin", "PIP_DISABLE_PIP_VERSION_CHECK": "1"},
+    )
+
+    installed_payload = _run(
+        [
+            str(python),
+            "-I",
+            "-c",
+            "from libresbx.dtach_payload import resolve_dtach_payload;"
+            "import hashlib;"
+            "p=resolve_dtach_payload();"
+            "print(hashlib.sha256(p.read_bytes()).hexdigest())",
+        ],
+        cwd=smoke_cwd,
+        env={"PATH": "/usr/bin:/bin"},
+    )
+    assert installed_payload.stdout.strip() == (
+        DTACH_SHA256
     )
 
     smoke_env = os.environ.copy()
@@ -430,3 +571,39 @@ print((wheel_dir / name).resolve())
         env=smoke_env,
     )
     assert installed_version.stdout == f"{EXPECTED_VERSION}\n"
+
+
+@pytest.mark.parametrize("host_platform", ["win_arm64", "linux_aarch64"])
+def test_wheel_tag_does_not_inherit_host_platform(tmp_path, host_platform):
+    source = tmp_path / "source"
+    wheelhouse = tmp_path / "wheelhouse"
+    source.mkdir()
+    wheelhouse.mkdir()
+    for filename in ("pyproject.toml", "setup.py", "README.md", "LICENSE"):
+        shutil.copy2(REPO_ROOT / filename, source / filename)
+    shutil.copytree(REPO_ROOT / "src", source / "src")
+    script = """
+import pathlib
+import sys
+from setuptools.build_meta import build_wheel
+print(build_wheel(str(pathlib.Path(sys.argv[1]).resolve())))
+"""
+    built = _run(
+        [sys.executable, "-I", "-c", script, str(wheelhouse)],
+        cwd=source,
+        env={
+            "PATH": "/usr/bin:/bin",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "_PYTHON_HOST_PLATFORM": host_platform,
+        },
+    )
+    wheel = wheelhouse / built.stdout.strip().splitlines()[-1]
+
+    assert wheel.name == f"libresbx-{EXPECTED_VERSION}-py3-none-linux_x86_64.whl"
+    with zipfile.ZipFile(wheel) as archive:
+        wheel_metadata_name = next(
+            name for name in archive.namelist() if name.endswith(".dist-info/WHEEL")
+        )
+        assert "Tag: py3-none-linux_x86_64\n" in archive.read(
+            wheel_metadata_name
+        ).decode()

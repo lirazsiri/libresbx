@@ -36,13 +36,17 @@ Check the installation with
 Earlier versions have a host-bind ownership bug that can make mounted project
 directories appear owned by root to non-root image users.
 .PP
-Detachable terminal sessions additionally require compatible
+For a detachable terminal request, LibreSBX prefers compatible
 .B dtach
-0.9 in the selected guest image. A host installation is insufficient.
-LibreSBX probes the guest and never installs packages. Add
+0.9 already available in the guest. If it is absent, the first request injects
+the packaged fallback into that sandbox only; later requests reuse it.
+Injection does not invoke a guest package manager or modify the selected image.
+The packaged fallback currently supports Linux x86-64 guests only. Failures
+while locating, copying, or publishing the fallback produce concise actionable
+errors. Once an executable is selected, an actual
 .B dtach
-through a trusted template, or omit
-.BR \--detachable .
+operation failure is reported as an operation error and does not trigger
+fallback replacement.
 .SH COMMANDS
 .TP
 .B run

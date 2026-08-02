@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=64"]
+requires = ["setuptools>=70.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -18,7 +18,16 @@ libresbx = "libresbx.cli:main"
 sbx = "libresbx.cli:main"
 
 [tool.setuptools.package-data]
-libresbx = ["_empty"]
+libresbx = [
+    "_empty",
+    "vendor/dtach/COPYING",
+    "vendor/dtach/GCC-COPYING.RUNTIME",
+    "vendor/dtach/MUSL-COPYRIGHT",
+    "vendor/dtach/README.md",
+    "vendor/dtach/dtach",
+    "vendor/dtach/dtach-0.9.tar.gz",
+    "vendor/dtach/rebuild.sh",
+]
 
 [project.optional-dependencies]
-test = ["pytest", "setuptools>=64", "wheel"]
+test = ["pytest", "setuptools>=70.1", "wheel"]
