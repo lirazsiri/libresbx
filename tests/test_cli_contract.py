@@ -291,7 +291,7 @@ def test_explicit_sync_reports_both_fixed_namespaces_without_native_forwarding(
     def inbound(loaded, operations):
         assert loaded is state
         directions.append(("inbound", operations))
-        return InboundSyncResult(changed=True)
+        return InboundSyncResult(changed=True, updated=("main",))
 
     monkeypatch.setattr(
         "libresbx.cli.load_runtime_generation", lambda *args, **kwargs: state
@@ -307,7 +307,7 @@ def test_explicit_sync_reports_both_fixed_namespaces_without_native_forwarding(
 
     captured = capsys.readouterr()
     assert "sandbox-owned host refs/remotes/sbx/*" in captured.out
-    assert "guest host/*" in captured.out
+    assert "updated host/main" in captured.out
     assert captured.err == ""
     assert [direction for direction, _value in directions] == [
         "outbound",
@@ -974,6 +974,25 @@ def test_explicit_sync_reports_removed_remote_refs(tmp_path, capsys):
     assert "removed refs/remotes/sbx/main aaaaaaaaaaaa" in captured.out
 
 
+def test_explicit_sync_omits_unchanged_sandbox_header(tmp_path, capsys):
+    state, _document, _prefix = _isolated_runtime(tmp_path)
+    cli._report_explicit_sync(
+        "box",
+        SimpleNamespace(state=state),
+        MicrosandboxSyncOutcome(
+            outbound=SyncDirectionState.COMPLETED,
+            inbound=SyncDirectionState.COMPLETED,
+            runtime=SyncRuntimeState.RUNNING,
+            outbound_result=_unchanged_sync(),
+            inbound_result=InboundSyncResult(),
+        ),
+    )
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == ""
+
+
 def test_explicit_sync_suppresses_raw_outbound_failure_diagnostics(
     tmp_path, monkeypatch, capsys
 ):
@@ -1183,6 +1202,7 @@ def test_explicit_sync_production_runner_keeps_completed_inbound_on_guest_cleanu
         return InboundSyncResult(
             changed=True,
             guest_cleanup_failed=guest_cleanup_failed,
+            updated=("main",),
         )
 
     monkeypatch.setattr(
@@ -1198,7 +1218,7 @@ def test_explicit_sync_production_runner_keeps_completed_inbound_on_guest_cleanu
 
     captured = capsys.readouterr()
     assert captured.err == ""
-    assert "Host branches imported into guest host/*." in captured.out
+    assert "updated host/main" in captured.out
     assert "Guest temporary-file cleanup was incomplete" in captured.out
     assert not host_temporary.exists()
 

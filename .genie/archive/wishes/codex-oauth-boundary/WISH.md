@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | IN_PROGRESS |
+| **Status** | SHIPPED |
 | **Slug** | `codex-oauth-boundary` |
 | **Date** | 2026-07-26 |
 | **Author** | Codex + user |
@@ -127,33 +127,34 @@ deferred.
 
 ## Success Criteria
 
-- [ ] No built-in Codex plan, dry run, launch, reuse, or diagnostic mounts,
+- [x] No built-in Codex plan, dry run, launch, reuse, or diagnostic mounts,
   copies, directly projects, or persists the host's real `auth.json`, refresh
   token, ID token, API key, or OAuth access token in normal guest-visible
   state.
-- [ ] API-key and OAuth model requests succeed using placeholders backed by
+- [x] API-key and OAuth model requests succeed using placeholders backed by
   host secrets restricted to `api.openai.com` and `chatgpt.com`.
-- [ ] Exact MSB 0.6.6 is required. Its pinned upstream suite owns alternate
-  hostname, raw IP, port, Host/`:authority` versus SNI, redirect, DNS, and TLS
-  protocol coverage; LibreSBX's compact real-MSB smoke test proves that its
-  generated configuration allows the intended authority and rejects a
-  reachable disallowed authority.
-- [ ] Before a new invocation starts or executes Codex, host Codex app-server
+- [x] Exact-header built-in Codex OAuth requires MSB 0.6.7 or newer; Codex
+  API-key authentication retains its MSB 0.6.6 floor. The pinned upstream
+  suite owns alternate hostname, raw IP, port, Host/`:authority` versus SNI,
+  redirect, DNS, and TLS protocol coverage; LibreSBX's compact real-MSB smoke
+  test proves that its generated configuration allows the intended authority
+  and rejects a reachable disallowed authority.
+- [x] Before a new invocation starts or executes Codex, host Codex app-server
   refreshes expiring OAuth state when needed; simultaneous invocations perform
   at most one necessary refresh and reconcile only when the selected ChatGPT
   `account_id` is unchanged.
-- [ ] Default and explicit-name reuse reject legacy, wrong-mode,
+- [x] Default and explicit-name reuse reject legacy, wrong-mode,
   and wrong-`account_id` sandboxes before modify, start, or exec. Guest facade
   contents are non-authoritative.
-- [ ] Rotation updates MSB's host-side mapping for future connections without
+- [x] Rotation updates MSB's host-side mapping for future connections without
   stopping, restarting, or terminating existing sandboxes or guest processes;
   user guidance states that a connection retaining an expired snapshot may
   need a new invocation.
-- [ ] User documentation clearly states that destination isolation is
+- [x] User documentation clearly states that destination isolation is
   enforced while header/path restrictions and complete active-guest
   non-exportability are deferred, including the possibility of reflected-token
   exfiltration.
-- [ ] Package metadata advances to `0.12.0`; focused tests, complete tests,
+- [x] Package metadata advances to `0.12.0`; focused tests, complete tests,
   documentation checks, and packaging checks pass.
 
 ## Execution Strategy
@@ -205,17 +206,18 @@ secrets that are usable only on the expected OpenAI authorities.
    authority selection, malformed host auth, and reuse mismatches.
 
 **Acceptance Criteria:**
-- [ ] Neither auth mode mounts or copies real host authentication state.
-- [ ] Guest-visible OAuth state contains only the expected placeholder, empty
+- [x] Neither auth mode mounts or copies real host authentication state.
+- [x] Guest-visible OAuth state contains only the expected placeholder, empty
   refresh state, and non-secret account metadata.
-- [ ] Each real secret is sourced only through the child environment for
+- [x] Each real secret is sourced only through the child environment for
   `msb create --secret` or `msb modify --secret` and trusted MSB runtime
   memory, never argv or a new durable LibreSBX store. Host Codex remains the
   canonical OAuth store; refresh and ID tokens never enter MSB.
-- [ ] Unit and CLI tests prove attacker destinations are never configured as
+- [x] Unit and CLI tests prove attacker destinations are never configured as
   eligible secret authorities.
-- [ ] Non-0.6.6 or malformed MSB version output fails only built-in Codex
-  credential paths, and legacy or mismatched sandboxes cannot be reused.
+- [x] MSB versions below 0.6.7 for exact-header OAuth or below 0.6.6 for API-key
+  authentication, and malformed version output, fail only built-in Codex
+  credential paths; legacy or mismatched sandboxes cannot be reused.
 
 **Validation:**
 ```bash
@@ -250,24 +252,24 @@ invocation without interrupting already-running guest work.
    mismatch, ordering, and redaction tests.
 
 **Acceptance Criteria:**
-- [ ] Provider-specific refresh and refresh-token rotation are delegated only
+- [x] Provider-specific refresh and refresh-token rotation are delegated only
   to official host Codex.
-- [ ] Concurrent invocations perform at most one necessary refresh and each
+- [x] Concurrent invocations perform at most one necessary refresh and each
   independently reconciles the same current host token to only the sandbox it
   selected; no monitor or global sandbox registry is introduced.
-- [ ] Trusted host/boundary-label ChatGPT `account_id` mismatch or refresh
+- [x] Trusted host/boundary-label ChatGPT `account_id` mismatch or refresh
   failure cannot rotate, start, or execute guest Codex with inconsistent
   authority; guest facade contents never authorize reconciliation.
-- [ ] A refreshed token is documented as applying to future connections;
+- [x] A refreshed token is documented as applying to future connections;
   existing processes and connections are never stopped or restarted
   automatically, and existing processes may receive the new mapping when they
   later open a new connection.
-- [ ] A changed API key is applied with `msb modify --secret` before exec for
+- [x] A changed API key is applied with `msb modify --secret` before exec for
   running reuse and before start for stopped reuse; failure performs neither
   start nor exec.
-- [ ] Refresh work is bounded and invocation-scoped, with no monitor, daemon,
+- [x] Refresh work is bounded and invocation-scoped, with no monitor, daemon,
   process-control seam, or durable retry state.
-- [ ] Missing, opaque, or malformed expiry fails before modify, start, or exec
+- [x] Missing, opaque, or malformed expiry fails before modify, start, or exec
   with redacted host-login/update guidance.
 
 **Validation:**
@@ -305,17 +307,17 @@ infrastructure.
    behavior.
 
 **Acceptance Criteria:**
-- [ ] The same reachable capture positively observes the synthetic sentinel at
+- [x] The same reachable capture positively observes the synthetic sentinel at
   the intended authority and never observes it for the disallowed-authority
   probe.
-- [ ] A future connection uses the updated mapping while the sandbox and any
+- [x] A future connection uses the updated mapping while the sandbox and any
   pre-existing guest work remain uninterrupted.
-- [ ] Test cleanup leaves no credential-proof sandbox behind.
-- [ ] The test refuses any live credential input and cannot fall back to the
+- [x] Test cleanup leaves no credential-proof sandbox behind.
+- [x] The test refuses any live credential input and cannot fall back to the
   active user's home, Codex state, or environment API key.
-- [ ] The pinned upstream source evidence covers protocol behavior outside
+- [x] The pinned upstream source evidence covers protocol behavior outside
   LibreSBX's CLI integration seam; no second protocol harness is introduced.
-- [ ] With the opt-in enabled, a missing or wrong MSB, failed capability
+- [x] With the opt-in enabled, a missing or wrong MSB, failed capability
   preflight, unreachable capture, failed positive control, or unavailable
   required host route fails rather than skips or warns; validation records the
   named real-smoke test as passed, not merely the environment-only test.
@@ -347,12 +349,12 @@ protection against a compromised guest.
 4. Run the complete repository, documentation, and package-build gates.
 
 **Acceptance Criteria:**
-- [ ] Documentation distinguishes enforced destination binding from deferred
+- [x] Documentation distinguishes enforced destination binding from deferred
   allowed-authority reflection protection.
-- [ ] Documentation never claims that the v1 credential is completely
+- [x] Documentation never claims that the v1 credential is completely
   non-exportable from an actively compromised guest, and it explains that an
   allowed-authority reflection could expose a token for later exfiltration.
-- [ ] Version, complete tests, docs checks, and packaging checks pass.
+- [x] Version, complete tests, docs checks, and packaging checks pass.
 
 **Validation:**
 ```bash
@@ -368,15 +370,15 @@ PYTHONPATH="$PWD/src" pytest -q tests/test_packaging.py
 
 _What must be verified on dev after merge. The QA agent tests each criterion._
 
-- [ ] API-key and OAuth Codex model turns work without mounting host auth.
-- [ ] Attacker-controlled destinations never receive substituted credentials.
-- [ ] A new connection uses refreshed host auth without stopping the sandbox
+- [x] API-key and OAuth Codex model turns work without mounting host auth.
+- [x] Attacker-controlled destinations never receive substituted credentials.
+- [x] A new connection uses refreshed host auth without stopping the sandbox
   or other guest sessions.
-- [ ] Multiple sandboxes do not race host refresh-token rotation.
-- [ ] Existing non-Codex agents, Git return, and ordinary MSB lifecycle
+- [x] Multiple sandboxes do not race host refresh-token rotation.
+- [x] Existing non-Codex agents, Git return, and ordinary MSB lifecycle
   behavior remain unchanged.
-- [ ] User-facing claims match the narrower accepted threat boundary.
-- [ ] Live positive API-key/OAuth validation runs only after explicit user
+- [x] User-facing claims match the narrower accepted threat boundary.
+- [x] Live positive API-key/OAuth validation runs only after explicit user
   authorization with separately resettable credentials, using
   `LIBRESBX_REAL_MSB_CODEX_LIVE=1`,
   `LIBRESBX_TEST_CODEX_HOME=<dedicated-path>`, and
@@ -601,6 +603,17 @@ allowed-authority field/path containment, and has no upstream dependency.
   synthetic files, tokens, clocks, and process runners. No real credential
   value, Codex refresh, app-server authentication, or real MSB lifecycle
   operation was used.
+
+---
+
+### Lifecycle closure review — 2026-08-02
+
+- **Current main target:** `7e432e5a6854f867e0705d7e98628cbf6fa5f289`
+- **Verdict:** `SHIP`
+- **Closure:** implementation is complete and integrated; the governing
+  success, group acceptance, and QA criteria are satisfied, and lifecycle
+  bookkeeping has been reconciled. The historical blocked review below
+  remains as superseded audit evidence.
 
 ---
 

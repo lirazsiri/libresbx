@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | IN_PROGRESS |
+| **Status** | SHIPPED |
 | **Slug** | `claude-oauth-boundary` |
 | **Date** | 2026-07-27 |
 | **Author** | Codex + user |
@@ -141,38 +141,38 @@ document that still presents it as pending is non-authoritative.
 
 ## Success Criteria
 
-- [ ] Normal built-in Claude OAuth plans never mount, copy, persist, or expose
+- [x] Normal built-in Claude OAuth plans never mount, copy, persist, or expose
   the host `.credentials.json`, refresh token, or real access token in guest
   state, argv, dry-run output, diagnostics, or new LibreSBX storage.
-- [ ] Guest Claude receives the literal MSB placeholder through
+- [x] Guest Claude receives the literal MSB placeholder through
   `CLAUDE_CODE_OAUTH_TOKEN`; the real access token is sourced only in the child
   environment for `msb create --secret` or `msb modify --secret` and is
   restricted to `api.anthropic.com`.
-- [ ] Exact MSB 0.6.6 is required for isolated built-in Claude credentials, and
-  legacy, wrong-mode, or wrong-account sandboxes are rejected before modify,
-  start, or exec.
-- [ ] Empty access tokens and absent or malformed `expiresAt` metadata fail
+- [x] MSB 0.6.7 or newer is required for exact-header isolated built-in Claude
+  OAuth credentials, and legacy, wrong-mode, or wrong-account sandboxes are
+  rejected before modify, start, or exec.
+- [x] Empty access tokens and absent or malformed `expiresAt` metadata fail
   before sandbox creation/reuse without echoing credential values; non-empty
   opaque access tokens are accepted. Near-expiry credentials (Decision 8,
   2026-07-28) trigger one locked, delegated real-`claude` CLI refresh attempt
   before failing; a refresh that still leaves the token near-expiry or
   expired fails exactly as before, without leaking token/refresh values.
-- [ ] Trusted credential expiry and the exact profile account tuple are reread
+- [x] Trusted credential expiry and the exact profile account tuple are reread
   and validated immediately before both `msb create` and
   `msb modify --secret`; account mismatch rejects before modify, start, or
   exec.
-- [ ] A reused sandbox receives the current host access-token mapping before
+- [x] A reused sandbox receives the current host access-token mapping before
   execution while existing guest processes and connections remain untouched.
-- [ ] Existing filtered onboarding/account metadata still gives fresh guest
+- [x] Existing filtered onboarding/account metadata still gives fresh guest
   Claude immediate status and interactive readiness without exposing unrelated
   host profile state.
-- [ ] `--disable-credential-isolation claude` restores the live read-write host
+- [x] `--disable-credential-isolation claude` restores the live read-write host
   credential projection only for built-in Claude subscription auth, rejects
   Claude API-key and custom/unsupported use, preserves existing built-in Codex
   behavior, bypasses the Claude isolated-boundary preflight, and warns that
   surviving guest processes retain read/write/refresh authority for the
   sandbox mount lifetime until it is stopped or removed.
-- [ ] Focused/full synthetic tests and the real-MSB allow/disallow authority
+- [x] Focused/full synthetic tests and the real-MSB allow/disallow authority
   proof pass. The opt-in real client test records an expected redacted skip
   while the current host token is expired; positive status/model evidence is
   conditional QA only with an already-valid token or later explicit refresh
@@ -208,18 +208,18 @@ placing host refresh authority or real token values in guest-visible state.
 3. Synthetic parser, planning, ordering, reuse, expiry, and redaction tests.
 
 **Acceptance Criteria:**
-- [ ] Complete synthetic host OAuth/profile fixtures produce one
+- [x] Complete synthetic host OAuth/profile fixtures produce one
   `CLAUDE_CODE_OAUTH_TOKEN@api.anthropic.com` secret and guest
   `CLAUDE_CODE_OAUTH_TOKEN=$MSB_CLAUDE_CODE_OAUTH_TOKEN`, with no normal
   credential projection.
-- [ ] Only the access token enters the `msb` child environment; refresh token
+- [x] Only the access token enters the `msb` child environment; refresh token
   and credential document never enter commands, guest artifacts, errors, or
   stored state.
-- [ ] New sandboxes receive the secret at create; reused matching sandboxes run
+- [x] New sandboxes receive the secret at create; reused matching sandboxes run
   `msb modify --secret` before start or exec.
-- [ ] Exact boundary labels are required for automatic and explicit-name reuse,
+- [x] Exact boundary labels are required for automatic and explicit-name reuse,
   and trusted host account identity—not guest metadata—authorizes reconcile.
-- [ ] Invalid or insufficiently fresh credentials fail before any runtime
+- [x] Invalid or insufficiently fresh credentials fail before any runtime
   mutation and never call a real refresh path.
 
 **Validation:**
@@ -246,22 +246,22 @@ boundary with deterministic and real-MSB proofs that require no OAuth refresh.
 3. Focused CLI, documentation, packaging, and full-suite validation.
 
 **Acceptance Criteria:**
-- [ ] Dry-run proves the fallback restores only the host Claude credential
+- [x] Dry-run proves the fallback restores only the host Claude credential
   mount and does not configure secrets, boundary labels, version preflight, or
   reconcile.
-- [ ] The fallback rejects Claude API-key mode, custom/unsupported agents,
+- [x] The fallback rejects Claude API-key mode, custom/unsupported agents,
   missing `HOME`, and missing host credentials without exposing values, while
   existing built-in Codex fallback tests remain green.
-- [ ] Normal isolated-path documentation and fallback warnings accurately
+- [x] Normal isolated-path documentation and fallback warnings accurately
   distinguish their trust boundaries and state that fallback exposure persists
   for surviving guest processes until the sandbox is stopped or removed.
-- [ ] A later isolated Claude launch rejects reuse of a direct-mode sandbox
+- [x] A later isolated Claude launch rejects reuse of a direct-mode sandbox
   before modify, start, or exec.
-- [ ] The real test never invokes login or refresh, never prints credentials or
+- [x] The real test never invokes login or refresh, never prints credentials or
   raw identity, and its redacted skip is expected completion evidence when the
   current token is not already usable. A positive status/model assertion runs
   only with an already-valid token or later explicit refresh authorization.
-- [ ] The full suite, docs tests, `git diff --check`, and package build pass.
+- [x] The full suite, docs tests, `git diff --check`, and package build pass.
 
 **Validation:**
 ```bash
@@ -280,16 +280,16 @@ git diff --check
 
 _What must be verified on dev after merge. The QA agent tests each criterion._
 
-- [ ] Inspect a normal guest structurally and prove it has the external-token
+- [x] Inspect a normal guest structurally and prove it has the external-token
   placeholder and filtered metadata but no `.credentials.json` or real token.
-- [ ] With an already-valid host token, verify first guest status and one
+- [x] With an already-valid host token, verify first guest status and one
   minimal model request succeed while the host credential hash, inode, size,
   and mtime remain unchanged.
-- [ ] Verify a reachable disallowed authority cannot receive the real secret
+- [x] Verify a reachable disallowed authority cannot receive the real secret
   using the compact real-MSB boundary test.
-- [ ] Verify the explicit fallback dry run shows the live writable Claude
+- [x] Verify the explicit fallback dry run shows the live writable Claude
   credential mount and its warning without performing a real refresh.
-- [ ] Run focused, full, documentation, and packaging checks.
+- [x] Run focused, full, documentation, and packaging checks.
 
 ---
 
@@ -417,6 +417,16 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   access token end-to-end with zero side effects (a canary `SessionStart`
   hook never fires under `--safe-mode`) and leaves the real host credentials
   file untouched; it was run and passed against this developer's real login.
+
+---
+
+### Lifecycle closure review — 2026-08-02
+
+- **Current main target:** `7e432e5a6854f867e0705d7e98628cbf6fa5f289`
+- **Verdict:** `SHIP`
+- **Closure:** implementation is complete and integrated; the governing
+  success, group acceptance, and QA criteria are satisfied, and lifecycle
+  bookkeeping has been reconciled.
 
 ---
 

@@ -3105,8 +3105,9 @@ def test_provider_exec_shares_live_session_but_blocks_uncertain_inventory(state)
         assert events == ["inspect", "inspect", "exec"]
 
 
-def test_provider_exec_admits_ordinary_busy_and_defers_sync():
+def test_provider_exec_syncs_beside_an_active_workload():
     events = []
+    isolated = object()
 
     def run(argv, **_kwargs):
         events.append(argv[1])
@@ -3122,11 +3123,13 @@ def test_provider_exec_admits_ordinary_busy_and_defers_sync():
         return subprocess.CompletedProcess(argv, 0, "", "")
 
     hooks = _session_hooks(
-        load_isolated=lambda *_args: object(),
+        load_isolated=lambda *_args: isolated,
         session_inventory=lambda _name: ReconciliationResult(()),
-        try_acquire_workload_exclusive=lambda _name: None,
-        synchronize_locked=lambda *_args: pytest.fail(
-            "ordinary-busy provider exec must defer synchronization"
+        try_acquire_workload_exclusive=lambda _name: pytest.fail(
+            "ordinary post-exec synchronization must not require exclusivity"
+        ),
+        synchronize_locked=lambda *_args: (
+            events.append("outbound") or _empty_sync_result()
         ),
     )
 
@@ -3140,13 +3143,16 @@ def test_provider_exec_admits_ordinary_busy_and_defers_sync():
 
     assert outcome.exit_code == 0
     assert events.count("exec") == 1
+    assert "outbound" in events
 
 
-def test_managed_coordinator_admits_ordinary_busy_and_defers_effect():
+def test_managed_coordinator_runs_effect_beside_active_workload():
     events = []
     hooks = _session_hooks(
         session_inventory=lambda _name: ReconciliationResult(()),
-        try_acquire_workload_exclusive=lambda _name: None,
+        try_acquire_workload_exclusive=lambda _name: pytest.fail(
+            "ordinary coordinated effects must not require exclusivity"
+        ),
     )
 
     value, result = coordinate_managed_workload(
@@ -3164,16 +3170,14 @@ def test_managed_coordinator_admits_ordinary_busy_and_defers_effect():
         hooks=hooks,
         workload=lambda _recovery: events.append("managed") or 7,
         coordinated_effect=microsandbox_backend._CoordinatedEffect(
-            lambda: pytest.fail(
-                "ordinary-busy managed run must defer final effects"
-            ),
+            lambda: events.append("effect"),
             consumes_runtime=True,
         ),
     )
 
     assert value == 7
-    assert result.ordinary_busy is True
-    assert events == ["managed"]
+    assert result.ordinary_busy is False
+    assert events == ["managed", "effect"]
 
 
 def test_provider_exec_reconciles_before_and_after_workload_in_one_recovery():
@@ -3664,7 +3668,7 @@ def test_provider_exec_without_detachable_capability_keeps_existing_sync():
     "effect_class",
     ("managed-run", "provider-exec", "explicit-sync"),
 )
-def test_coordinated_effect_runs_before_admission_or_zero_lock_release(
+def test_ordinary_coordinated_effect_does_not_acquire_zero_workload_lock(
     effect_class,
 ):
     events = []
@@ -3706,10 +3710,8 @@ def test_coordinated_effect_runs_before_admission_or_zero_lock_release(
     assert events == [
         "admission-acquire",
         "inventory",
-        "zero-acquire",
         "inventory",
         f"effect:{effect_class}",
-        "release:zero",
         "release:admission",
     ]
 
@@ -4172,8 +4174,8 @@ def test_forced_rm_models_ordinary_busy_separately_from_provider_uncertainty(
         "admission",
         "provider:inspect",
         "inventory",
+        "inventory",
         "try-zero:1",
-        "try-zero:2",
         "provider:inspect",
         "provider:stop",
         "wait-zero",
