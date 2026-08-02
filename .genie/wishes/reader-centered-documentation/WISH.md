@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | APPROVED |
+| **Status** | IN_PROGRESS |
 | **Slug** | `reader-centered-documentation` |
 | **Date** | 2026-07-30 |
 | **Author** | User |
