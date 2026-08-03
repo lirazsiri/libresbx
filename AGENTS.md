@@ -24,6 +24,17 @@ for a possible future product. Security hardening must be proportional to the
 actual trust boundary and must not silently replace a usable first version with
 a bespoke platform.
 
+## Documentation
+
+Explain features in terms of their user-visible benefits and behavior. Describe
+an implementation mechanism only when readers need to understand it to obtain
+the benefit or use the feature correctly.
+
+Prefer clarity and readability over exhaustive precision and completeness.
+Optimize for the common reader's path and reduce mental transaction costs
+without condescension. Calibrate technical detail to the expected audience's
+expertise.
+
 ## Project threat model
 
 Unless a feature explicitly defines a different boundary, LibreSBX treats the
