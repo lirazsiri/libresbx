@@ -48,8 +48,8 @@ branch. When the workload exits, LibreSBX returns committed guest branches as
 remote-tracking refs without changing the host checkout or its local branches.
 
 Treat all returned work as untrusted. Inspect the concrete ref prefix printed
-by LibreSBX—the usual prefix is `sbx`, but a collision-free variant may be
-chosen—and review before importing anything:
+by LibreSBX. The usual prefix is `sbx`, but a collision-free variant may be
+chosen. Review before importing anything:
 
 ```bash
 git branch -r
@@ -196,7 +196,7 @@ change.
 
 `sbx sync [SELECTOR] [--all]` first returns eligible guest tips, then replaces the
 reserved guest `host/*` remote-tracking namespace with current host local
-branches. It transfers committed branch tips only—not tags, uncommitted files,
+branches. It transfers committed branch tips only, not tags, uncommitted files,
 the index, or worktree state. In the guest, import deliberately with a command
 such as `git merge host/branch`.
 
