@@ -115,10 +115,9 @@ independent, using more time and disk space.
 
 ### Reuse and inspect sandboxes
 
-LibreSBX reuses the newest sandbox for the project that has the requested Git
-isolation and seed settings. Authentication must also be compatible. Use
-`--new` to create another, `--name SELECTOR` to select a specific sandbox, or
-`sbx exec` to run another command in an existing sandbox:
+LibreSBX normally reuses the newest sandbox for the project. Use `--new` to
+create another, `--name SELECTOR` to select a specific sandbox, or `sbx exec` to
+run another command in an existing sandbox:
 
 By default, the sandbox remains running after a command finishes; use
 `--autostop` to stop it. Existing sandboxes keep their original settings, so

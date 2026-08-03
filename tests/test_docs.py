@@ -104,6 +104,9 @@ def test_readme_and_manual_avoid_internal_shorthand():
         "use the printed prefix",
         "force-updated and deleted guest branches",
         "live host mounts",
+        "git isolation and seed settings",
+        "authentication must also be compatible",
+        "credential compatibility checks",
     ):
         assert jargon not in public_docs, jargon
 
@@ -1649,7 +1652,7 @@ def test_readme_keeps_one_template_journey_without_full_grammar_reference():
         assert detail.casefold() not in template_section.casefold()
 
 
-def test_public_docs_explain_implicit_run_and_configuration_specific_reuse():
+def test_public_docs_explain_implicit_run_and_sandbox_reuse():
     root = Path(__file__).parents[1]
     readme = (root / "README.md").read_text()
     manual = (root / "sbx.1").read_text()
@@ -1672,8 +1675,7 @@ def test_public_docs_explain_implicit_run_and_configuration_specific_reuse():
     assert re.search(r"sbx codex[^\n]*\n\s*sbx -t codex /bin/bash", help_text)
     assert "Save project defaults without starting a sandbox" in readme
     readme_prose = " ".join(readme.split())
-    assert "newest sandbox for the project that has the requested Git" in readme_prose
-    assert "Authentication must also be compatible" in readme_prose
+    assert "normally reuses the newest sandbox for the project" in readme_prose
     for phrase in (
         "sandbox remains running after a command finishes",
         "`--autostop` to stop it",

@@ -98,22 +98,16 @@ used by
 are exact session names or unique fragments.
 .SS Reusing sandboxes
 .B run
-reuses the newest sandbox for the project that has the requested Git isolation
-and seed settings. Authentication must also be compatible. It creates a sandbox
-only when none matches or
+normally reuses the newest sandbox for the project and creates one when needed.
+Use
 .B \--new
-is supplied. A reused sandbox keeps its existing settings and files.
+to always create another. A reused sandbox keeps its existing settings and
+files.
 .PP
 .BI \--name " SELECTOR"
 selects a sandbox for the run. A globally unique match works from any directory.
 If several names match, one created in the current project directory
-disambiguates them. The selected sandbox must normally match the requested
-Git isolation settings. Use
-.B \--force
-with
-.B \--name
-to reuse it anyway; this does not bypass credential compatibility checks. When
-a run leaves the sandbox running, it
+disambiguates them. When a run leaves the sandbox running, it
 prints
 .B # Microsandbox ID: NAME
 for later selection. See
@@ -269,8 +263,7 @@ to omit selection explicitly. Other selectors follow
 .BR "Selecting sandboxes" .
 .PP
 .BR \-f / \--force
-allows execution in an older sandbox whose credential setup is incompatible
-with the current version;
+permits an older sandbox that would otherwise be rejected;
 .BR \-i / \--interactive
 keeps input open;
 .BR \-t / \--tty
@@ -560,8 +553,8 @@ Cannot be combined with
 .B \--force
 With
 .BR --name ,
-reuse the selected sandbox even if it was created with different Git isolation
-settings. Requires
+use the selected sandbox even when it has different access to the project
+files. Requires
 .BR --name .
 .TP
 .B \--new
