@@ -2163,15 +2163,26 @@ def test_detach_input_consumes_only_complete_ctrl_p_ctrl_q(
     assert observed_detach is detached
 
 
-def test_lone_ctrl_p_flushes_byte_exactly_after_the_short_prefix_timeout():
+def test_ctrl_p_ctrl_q_detaches_after_a_representative_human_delay():
+    now = [10.0]
+    parser = DetachInput(clock=lambda: now[0])
+
+    assert parser.feed(b"\x10") == local_sessions.DetachInputResult(b"", False)
+    now[0] += 0.2
+    assert parser.feed(b"\x11") == local_sessions.DetachInputResult(b"", True)
+
+
+def test_expired_ctrl_p_and_following_bytes_pass_through_unchanged():
     now = [10.0]
     parser = DetachInput(clock=lambda: now[0])
 
     assert parser.feed(b"\x10") == local_sessions.DetachInputResult(b"", False)
     assert parser.flush_expired() == b""
-    now[0] += local_sessions.DETACH_PREFIX_TIMEOUT
-    assert parser.flush_expired() == b"\x10"
-    assert parser.feed(b"\x11") == local_sessions.DetachInputResult(b"\x11", False)
+    now[0] += local_sessions.DETACH_PREFIX_TIMEOUT + 0.001
+    assert parser.feed(b"\x11ordinary") == local_sessions.DetachInputResult(
+        b"\x10\x11ordinary",
+        False,
+    )
 
 
 def _spawn_relay_worker(
@@ -2180,6 +2191,7 @@ def _spawn_relay_worker(
     *,
     early_continue=False,
     failure_mode=None,
+    preserve_master=False,
 ):
     local_sessions.fcntl.ioctl(
         host_slave,
@@ -2233,6 +2245,12 @@ def _spawn_relay_worker(
             "  while not release.exists(): time.sleep(0.005)\n"
             "  raise OSError('injected disconnect failure')\n"
         )
+    master_cleanup = (
+        " if master.poll() is None: master.terminate()\n"
+        " master.wait()\n"
+    )
+    if preserve_master:
+        master_cleanup = ""
     worker = (
         "import os, pathlib, signal, subprocess, sys, time\n"
         "from libresbx.local_sessions import RawPtyProcess, relay_local_terminal\n"
@@ -2269,8 +2287,7 @@ def _spawn_relay_worker(
         " outcome=relay_local_terminal(connection, input_fd=fd, output_fd=output)\n"
         "finally:\n"
         " os.close(output)\n"
-        " if master.poll() is None: master.terminate()\n"
-        " master.wait()\n"
+        f"{master_cleanup}"
     )
     process = subprocess.Popen(
         (sys.executable, "-c", worker, str(host_slave)),
@@ -2334,6 +2351,52 @@ def _wait_for_relay_raw(process, ready, host_slave, original_mode):
         if time.monotonic() >= deadline:
             pytest.fail("local terminal relay did not enter raw mode")
         time.sleep(0.01)
+
+
+def test_relay_detaches_on_delayed_sequence_without_stopping_master(tmp_path):
+    host_master, host_slave = os.openpty()
+    original_mode = termios.tcgetattr(host_slave)
+    (
+        process,
+        ready,
+        attachment_pid_path,
+        master_pid_path,
+        _suspend_window,
+        _suspend_release,
+        _failure_window,
+        _failure_release,
+    ) = _spawn_relay_worker(
+        tmp_path,
+        host_slave,
+        preserve_master=True,
+    )
+    try:
+        _wait_for_relay_raw(process, ready, host_slave, original_mode)
+        attachment_pid = int(attachment_pid_path.read_text())
+        master_pid = int(master_pid_path.read_text())
+
+        os.write(host_master, DETACH_SEQUENCE[:1])
+        time.sleep(0.2)
+        assert process.poll() is None
+        assert _process_is_live(master_pid)
+        os.write(host_master, DETACH_SEQUENCE[1:])
+        stdout, stderr = process.communicate(timeout=5)
+
+        assert process.returncode == 0
+        assert stdout == ""
+        assert stderr == ""
+        assert termios.tcgetattr(host_slave) == original_mode
+        assert not _process_is_live(attachment_pid)
+        assert _process_is_live(master_pid)
+    finally:
+        _cleanup_relay_process(
+            process,
+            attachment_pid_path,
+            master_pid_path,
+        )
+        termios.tcsetattr(host_slave, termios.TCSANOW, original_mode)
+        os.close(host_master)
+        os.close(host_slave)
 
 
 @pytest.mark.parametrize(
