@@ -324,7 +324,7 @@ sbx exec \-it devbox \-- bash
 .fi
 .SS sync
 .nf
-sbx sync [SELECTOR] [\--all]
+sbx sync [SELECTOR] [\--all] [\--fetch] [\--push]
 .fi
 .PP
 Synchronize isolated Git workspaces created by LibreSBX. With no selector, the
@@ -339,11 +339,17 @@ every matching sandbox is synchronized; use
 .B / \--all
 to synchronize all sandboxes.
 .PP
-LibreSBX first copies committed guest branches into remote-tracking branches in
-the host repository. It then updates the reserved guest
+By default, LibreSBX first copies committed guest branches into remote-tracking
+branches in the host repository. It then updates the reserved guest
 .B host/*
-refs from local host branches. Neither step checks out, merges, or rebases
-branches. Configured synchronization hooks run afterward in order. See
+refs from local host branches. Use
+.B \--fetch
+or
+.B \--push
+alone to run only the corresponding step. Specifying both flags performs both
+steps in the default order. Neither step checks out, merges, or rebases branches.
+Configured synchronization hooks run in order after the selected step or steps
+succeed. See
 .B ISOLATED GIT WORKSPACE
 and
 .B Synchronization hooks
@@ -1103,8 +1109,12 @@ and
 .BR rm .
 The explicit
 .B sync
-command first copies the same changed guest branches into the host repository,
-then updates the guest with local host branches. Run
+command fetches the same changed guest branches into the host repository, then
+pushes local host branches into the guest. Use
+.B \--fetch
+or
+.B \--push
+alone to select one direction; specifying both selects both. Run
 .B git branch \-r
 and use the exact prefix printed by synchronization. The usual prefix
 is

@@ -1212,6 +1212,8 @@ def _report_explicit_sync(
         }[outcome.blocked_reason]
         lines.append(f"Synchronization was deferred because {guidance}.")
         lines.append("No Git synchronization direction was attempted.")
+    elif outcome.outbound is SyncDirectionState.NOT_REQUESTED:
+        pass
     elif outcome.outbound is SyncDirectionState.COMPLETED:
         if (
             outcome.outbound_result is not None
@@ -1254,6 +1256,8 @@ def _report_explicit_sync(
 
     if outcome.blocked_reason is not None:
         pass
+    elif outcome.inbound is SyncDirectionState.NOT_REQUESTED:
+        pass
     elif outcome.inbound is SyncDirectionState.COMPLETED:
         if (
             outcome.inbound_result is not None
@@ -1268,10 +1272,11 @@ def _report_explicit_sync(
                 for item in outcome.inbound_result.removed
             )
     elif outcome.inbound is SyncDirectionState.SKIPPED:
-        lines.append(
-            "Host branch import into guest host/* was skipped because guest "
-            "publication did not complete."
-        )
+        if outcome.outbound is not SyncDirectionState.NOT_REQUESTED:
+            lines.append(
+                "Host branch import into guest host/* was skipped because guest "
+                "publication did not complete."
+            )
     else:
         retained = (
             "Guest publication above is retained. "
@@ -2100,6 +2105,8 @@ def main(
                 selector_all=route.selector_all,
                 selector_force=route.selector_force,
                 selector_optional=route.selector_optional,
+                sync_fetch=route.sync_fetch,
+                sync_push=route.sync_push,
                 current_directory=(
                     os.getcwd()
                     if provider_command == "exec"

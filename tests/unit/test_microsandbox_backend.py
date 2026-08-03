@@ -4548,6 +4548,72 @@ def test_explicit_sync_running_continuity_and_lock_held_order():
 
 
 @pytest.mark.parametrize(
+    ("fetch", "push", "expected", "outbound", "inbound"),
+    [
+        (
+            True,
+            False,
+            ["outbound", "hooks"],
+            SyncDirectionState.COMPLETED,
+            SyncDirectionState.NOT_REQUESTED,
+        ),
+        (
+            False,
+            True,
+            ["inbound", "hooks"],
+            SyncDirectionState.NOT_REQUESTED,
+            SyncDirectionState.COMPLETED,
+        ),
+        (
+            True,
+            True,
+            ["outbound", "inbound", "hooks"],
+            SyncDirectionState.COMPLETED,
+            SyncDirectionState.COMPLETED,
+        ),
+    ],
+)
+def test_explicit_sync_runs_only_selected_directions(
+    fetch, push, expected, outbound, inbound
+):
+    events = []
+    reported = []
+
+    def run_hooks(_isolated, _reason, _exposures):
+        events.append("hooks")
+        return SyncHooksOutcome()
+
+    outcome = execute_provider_command(
+        ("sync",),
+        executable="/usr/bin/msb",
+        selector="box",
+        sync_fetch=fetch,
+        sync_push=push,
+        environment={},
+        dependencies=MicrosandboxDependencies(
+            run=LifecycleSyncRunner(events=events)
+        ),
+        lifecycle_hooks=_sync_hooks(
+            events,
+            reported,
+            run_hooks=run_hooks,
+        ),
+    )
+
+    assert outcome.exit_code == 0
+    selected_events = [
+        event
+        for event in events
+        if event in {"outbound", "inbound", "hooks"}
+    ]
+    assert selected_events == expected
+    result = reported[-1][1]
+    assert result.outbound is outbound
+    assert result.inbound is inbound
+    assert result.succeeded
+
+
+@pytest.mark.parametrize(
     ("names", "expected"),
     [
         ((), []),

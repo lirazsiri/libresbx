@@ -826,6 +826,10 @@ def test_public_docs_explain_the_isolated_git_user_contract():
     assert "live\\-workspace" not in raw_manual
     for phrase in (
         "sbx sync [SELECTOR] [--all]",
+        "--fetch",
+        "--push",
+        "Use `--fetch` or `--push` alone to run only that direction",
+        "both directions in fetch-then-push order",
         "host/*",
         "committed branch tips only",
         "git merge host/main",
@@ -834,7 +838,11 @@ def test_public_docs_explain_the_isolated_git_user_contract():
         assert phrase.casefold() in readme.casefold(), phrase
     for phrase in (
         "sbx sync [SELECTOR] [--all]",
-        "first copies the same changed guest branches",
+        "--fetch",
+        "--push",
+        "By default, LibreSBX first copies",
+        "alone to run only the corresponding step",
+        "fetches the same changed guest branches",
         "reserved guest",
         "host/*",
         "Each sandbox and each step is synchronized separately",
@@ -1096,6 +1104,9 @@ def test_sync_hook_contract_is_documented_on_public_and_contributor_surfaces():
         assert 'test "${1-}" = sync' not in surface
 
     assert "/absolute/path/to/after-sync sync" in raw_reference
+    assert "`--fetch` or `--push` alone selects one direction" in raw_reference
+    assert "both directions in fetch-then-push order" in raw_reference
+    assert "selected direction or directions succeed" in raw_reference
     assert ".I EXECUTABLE REASON" in raw_manual
     for surface in (raw_reference, raw_manual):
         assert "LIBRESBX_SYNC_REASON" not in surface

@@ -112,6 +112,8 @@ class ProviderRequest:
     selector_all: bool = False
     selector_force: bool = False
     selector_optional: bool = False
+    sync_fetch: bool = True
+    sync_push: bool = True
     list_output: ListOutput | None = None
     detachable: bool = False
     session_selector: str | None = None
@@ -265,17 +267,22 @@ When stdin and stdout are terminals, claude and codex commands plus bare bash,
 fish, sh, and zsh commands automatically receive a terminal. Explicit -i, -t,
 or --no-tty options take precedence.
 """,
-    "sync": """Usage: sbx sync [SELECTOR] [--all]
+    "sync": """Usage: sbx sync [SELECTOR] [--all] [--fetch] [--push]
 
 Synchronize managed isolated workspaces selected by exact name, name fragment,
 or existing launch directory. Built-in Git synchronization exchanges
 committed branches: guest branches publish first to the sandbox-owned host
-remote-tracking namespace, then host branches replace guest host/*. Configured
-synchronization hooks run afterward in configuration order. Neither phase
-checks out or merges branches. Run git branch -r and use the exact concrete
-prefix printed by synchronization; for example, use git log sbx/main or git
-merge sbx/main. Substitute a printed collision-free prefix such as sbx-<hex>
-when allocated. Merge host/<branch> in the guest when wanted.
+remote-tracking namespace, then host branches replace guest host/*. Neither
+phase checks out or merges branches. Run git branch -r and use the exact
+concrete prefix printed by synchronization; for example, use git log sbx/main
+or git merge sbx/main. Substitute a printed collision-free prefix such as
+sbx-<hex> when allocated. Merge host/<branch> in the guest when wanted.
+
+By default, sync performs both directions. Use --fetch to return guest branches
+to the host only, or --push to send host branches into the guest only. When both
+flags are specified, sync performs both directions in fetch-then-push order.
+Configured synchronization hooks run after the selected direction or directions
+succeed.
 
 When SELECTOR is omitted, select the current launch directory. Without --all,
 exactly one sandbox must match. With --all, synchronize every sandbox matched
@@ -286,17 +293,15 @@ The phases are not atomic. A partial result is retained, and retrying is safe
 and converges both owned namespaces. A stopped sandbox is temporarily started;
 if restoration cannot be confirmed, it may remain running.
 An explicit sync can run beside ordinary and detachable workloads. It captures
-the currently committed guest branch tips, refreshes guest host/* refs, and
-runs configured hooks without ending those workloads. Later commits are
-returned by the next sync.
+only the commits present when it runs and does not end those workloads. Later
+commits are transferred by the next sync.
 
-Synchronization hooks are host-side scripts that run after built-in Git
-synchronization. Each is invoked as EXECUTABLE REASON from the host launch
-directory and can use LIBRESBX_GUEST_EXEC to run commands in the existing
-guest. REASON identifies the trigger: sync for sbx sync, post-run after an
-attached sbx run, post-exec after an attached sbx exec, pre-stop before sbx
-stop, or pre-remove before sbx rm. Hooks run in configuration order; if one
-fails, later hooks do not run and completed work is not rolled back.
+Synchronization hooks are host-side scripts. Each is invoked as EXECUTABLE
+REASON from the host launch directory and can use LIBRESBX_GUEST_EXEC to run
+commands in the existing guest. REASON identifies the trigger: sync for sbx
+sync, post-run after an attached sbx run, post-exec after an attached sbx exec,
+pre-stop before sbx stop, or pre-remove before sbx rm. Hooks run in configuration
+order; if one fails, later hooks do not run and completed work is not rolled back.
 
 If sandbox discovery fails, run `sbx ls /`, then retry with an exact name.
 """,
@@ -375,7 +380,7 @@ def classify(
     if command == "git-sync":
         raise CompatibilityError(
             "'git-sync' was renamed to 'sync'; use "
-            "'sbx sync [SELECTOR] [--all]'"
+            "'sbx sync [SELECTOR] [--all] [--fetch] [--push]'"
         )
 
     if command == "help":
@@ -445,6 +450,8 @@ def classify(
         selector_all=request.selector_all,
         selector_force=request.selector_force,
         selector_optional=request.selector_optional,
+        sync_fetch=request.sync_fetch,
+        sync_push=request.sync_push,
         list_output=request.list_output,
         detachable=request.detachable,
         session_selector=request.session_selector,
@@ -788,12 +795,22 @@ def _parse_stop(operands: tuple[str, ...]) -> ProviderRequest:
 
 def _parse_sync(operands: tuple[str, ...]) -> ProviderRequest:
     all_matches = False
+    fetch = False
+    push = False
     selectors: list[str] = []
     for token in operands:
         if token == "--all":
             if all_matches:
                 raise CompatibilityError("sync --all may be specified only once")
             all_matches = True
+        elif token == "--fetch":
+            if fetch:
+                raise CompatibilityError("sync --fetch may be specified only once")
+            fetch = True
+        elif token == "--push":
+            if push:
+                raise CompatibilityError("sync --push may be specified only once")
+            push = True
         elif token.startswith("-"):
             raise CompatibilityError(
                 f"sync does not support option {token!r}; use 'sbx help sync'"
@@ -810,7 +827,14 @@ def _parse_sync(operands: tuple[str, ...]) -> ProviderRequest:
             "sync does not accept '/' because it requires exactly one sandbox; "
             "run 'sbx ls /', then retry with an exact name"
         )
-    return ProviderRequest(("sync",), selector=selector, selector_all=all_matches)
+    direction_selected = fetch or push
+    return ProviderRequest(
+        ("sync",),
+        selector=selector,
+        selector_all=all_matches,
+        sync_fetch=fetch or not direction_selected,
+        sync_push=push or not direction_selected,
+    )
 
 
 def _parse_rm(operands: tuple[str, ...]) -> ProviderRequest:

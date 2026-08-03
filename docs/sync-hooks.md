@@ -32,6 +32,11 @@ single argument and runs with the host launch directory as its working
 directory. Hooks run one at a time in effective configuration order, and only
 after built-in synchronization succeeds.
 
+By default, `sbx sync` fetches guest branches to the host and pushes host
+branches into the guest. `--fetch` or `--push` alone selects one direction.
+Specifying both flags performs both directions in fetch-then-push order. Hooks
+run after the selected direction or directions succeed.
+
 LibreSBX runs hooks for managed, isolated Git workspaces at these boundaries:
 
 | Reason | Trigger |

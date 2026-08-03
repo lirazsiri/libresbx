@@ -2091,7 +2091,16 @@ class SyncDirectionState(Enum):
     COMPLETED = "completed"
     FAILED = "failed"
     MAY_BE_PARTIAL = "may-be-partial"
+    NOT_REQUESTED = "not-requested"
     SKIPPED = "skipped"
+
+
+_SUCCESSFUL_SYNC_DIRECTIONS = frozenset(
+    {
+        SyncDirectionState.COMPLETED,
+        SyncDirectionState.NOT_REQUESTED,
+    }
+)
 
 
 class SyncRuntimeState(Enum):
@@ -2127,8 +2136,8 @@ class MicrosandboxSyncOutcome:
     @property
     def succeeded(self) -> bool:
         return (
-            self.outbound is SyncDirectionState.COMPLETED
-            and self.inbound is SyncDirectionState.COMPLETED
+            self.outbound in _SUCCESSFUL_SYNC_DIRECTIONS
+            and self.inbound in _SUCCESSFUL_SYNC_DIRECTIONS
             and self.runtime is not SyncRuntimeState.UNCERTAIN
             and not self.host_cleanup_failed
             and self.hook_outcome.succeeded
@@ -2996,6 +3005,8 @@ def execute_provider_command(
     selector_all: bool = False,
     selector_force: bool = False,
     selector_optional: bool = False,
+    sync_fetch: bool = True,
+    sync_push: bool = True,
     current_directory: str | None = None,
     sandbox_endpoint_index: int | None = None,
     environment: Mapping[str, str] | None = None,
@@ -3028,6 +3039,8 @@ def execute_provider_command(
             "'sbx sync [SELECTOR] [--all]'"
         )
     if command == "sync":
+        if not sync_fetch and not sync_push:
+            raise ValueError("sync requires at least one direction")
         if selector == "/" and not selector_all:
             raise _failure(
                 "sync does not accept '/' because it requires exactly one sandbox; "
@@ -3242,6 +3255,8 @@ def execute_provider_command(
             name = selected_names[0]
             outcome = _execute_lifecycle_sync(
                 name,
+                fetch=sync_fetch,
+                push=sync_push,
                 run=run,
                 guest_sync_run=guest_sync_run,
                 executable=executable,
@@ -3255,6 +3270,8 @@ def execute_provider_command(
             try:
                 outcome = _execute_lifecycle_sync(
                     name,
+                    fetch=sync_fetch,
+                    push=sync_push,
                     run=run,
                     guest_sync_run=guest_sync_run,
                     executable=executable,
@@ -4345,6 +4362,8 @@ def _coordinated_locked_runtime(
 def _execute_lifecycle_sync(
     name: str,
     *,
+    fetch: bool = True,
+    push: bool = True,
     run,
     guest_sync_run,
     executable: str,
@@ -4352,6 +4371,8 @@ def _execute_lifecycle_sync(
     hooks: MicrosandboxLifecycleHooks,
     _coordinated: bool = False,
 ) -> MicrosandboxSyncOutcome:
+    if not fetch and not push:
+        raise ValueError("sync requires at least one direction")
     initial = _inspect_lifecycle_target(run, executable, environment, name)
     if initial.labels.get(_MANAGED_LABEL) != "true":
         raise _failure(
@@ -4403,6 +4424,8 @@ def _execute_lifecycle_sync(
                     try:
                         return _execute_lifecycle_sync(
                             name,
+                            fetch=fetch,
+                            push=push,
                             run=run,
                             guest_sync_run=guest_sync_run,
                             executable=executable,
@@ -4417,6 +4440,8 @@ def _execute_lifecycle_sync(
         effect = _CoordinatedEffect(
             lambda: _execute_lifecycle_sync(
                 name,
+                fetch=fetch,
+                push=push,
                 run=run,
                 guest_sync_run=guest_sync_run,
                 executable=executable,
@@ -4439,6 +4464,8 @@ def _execute_lifecycle_sync(
                 if not effect.executed:
                     return _execute_lifecycle_sync(
                         name,
+                        fetch=fetch,
+                        push=push,
                         run=run,
                         guest_sync_run=guest_sync_run,
                         executable=executable,
@@ -4450,8 +4477,16 @@ def _execute_lifecycle_sync(
                 hooks.release_lock(workload)
         if _session_reconciliation_blocks_effects(session_result):
             return MicrosandboxSyncOutcome(
-                outbound=SyncDirectionState.SKIPPED,
-                inbound=SyncDirectionState.SKIPPED,
+                outbound=(
+                    SyncDirectionState.SKIPPED
+                    if fetch
+                    else SyncDirectionState.NOT_REQUESTED
+                ),
+                inbound=(
+                    SyncDirectionState.SKIPPED
+                    if push
+                    else SyncDirectionState.NOT_REQUESTED
+                ),
                 runtime=(
                     SyncRuntimeState.RESTORED_STOPPED
                     if initial.status in _LIFECYCLE_RECOVERY_VERBS
@@ -4472,8 +4507,16 @@ def _execute_lifecycle_sync(
             )
         return effect.value
 
-    outbound = SyncDirectionState.FAILED
-    inbound = SyncDirectionState.SKIPPED
+    outbound = (
+        SyncDirectionState.FAILED
+        if fetch
+        else SyncDirectionState.NOT_REQUESTED
+    )
+    inbound = (
+        SyncDirectionState.SKIPPED
+        if push
+        else SyncDirectionState.NOT_REQUESTED
+    )
     runtime = SyncRuntimeState.RUNNING
     outbound_result: DirectSyncResult | None = None
     inbound_result: InboundSyncResult | None = None
@@ -4508,25 +4551,26 @@ def _execute_lifecycle_sync(
                     nonlocal inbound_category
                     nonlocal guest_cleanup_failed
                     nonlocal host_cleanup_failed
-                    try:
-                        outbound_result = hooks.synchronize_locked(
-                            current_isolated
-                        )
-                        outbound = SyncDirectionState.COMPLETED
-                    except InfrastructureFailure as error:
-                        failure = _find_git_sync_failure(error)
-                        outbound = (
-                            SyncDirectionState.MAY_BE_PARTIAL
-                            if failure is not None
-                            and failure.refs_may_have_changed
-                            else SyncDirectionState.FAILED
-                        )
-                        outbound_category = (
-                            failure.category
-                            if failure is not None
-                            else "host-operation"
-                        )
-                    if outbound is SyncDirectionState.COMPLETED:
+                    if fetch:
+                        try:
+                            outbound_result = hooks.synchronize_locked(
+                                current_isolated
+                            )
+                            outbound = SyncDirectionState.COMPLETED
+                        except InfrastructureFailure as error:
+                            failure = _find_git_sync_failure(error)
+                            outbound = (
+                                SyncDirectionState.MAY_BE_PARTIAL
+                                if failure is not None
+                                and failure.refs_may_have_changed
+                                else SyncDirectionState.FAILED
+                            )
+                            outbound_category = (
+                                failure.category
+                                if failure is not None
+                                else "host-operation"
+                            )
+                    if push and outbound in _SUCCESSFUL_SYNC_DIRECTIONS:
                         try:
                             inbound_result = hooks.synchronize_inbound_locked(
                                 current_isolated,
@@ -4572,8 +4616,8 @@ def _execute_lifecycle_sync(
                     ),
                     git_sync=synchronize_git,
                     git_succeeded=lambda _result: (
-                        outbound is SyncDirectionState.COMPLETED
-                        and inbound is SyncDirectionState.COMPLETED
+                        outbound in _SUCCESSFUL_SYNC_DIRECTIONS
+                        and inbound in _SUCCESSFUL_SYNC_DIRECTIONS
                         and not host_cleanup_failed
                     ),
                     hooks=hooks,

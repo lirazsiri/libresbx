@@ -492,6 +492,53 @@ def test_explicit_sync_reports_both_fixed_namespaces_without_native_forwarding(
     assert all(call[1] != "sync" for call in calls)
 
 
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        (("--fetch",), ["fetch"]),
+        (("--push",), ["push"]),
+        (("--fetch", "--push"), ["fetch", "push"]),
+    ],
+)
+def test_explicit_sync_direction_flags_reach_selected_transfers(
+    tmp_path, monkeypatch, flags, expected
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    state, document, _prefix = _isolated_runtime(tmp_path)
+    directions = []
+
+    def run(argv, **_kwargs):
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": "box"}])
+        elif argv[1] == "inspect":
+            stdout = json.dumps(document)
+        else:
+            raise AssertionError(f"unexpected provider command: {argv!r}")
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.setattr(
+        "libresbx.cli.load_runtime_generation", lambda *_args, **_kwargs: state
+    )
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_generation_locked",
+        lambda *_args: directions.append("fetch") or _unchanged_sync(),
+    )
+    monkeypatch.setattr(
+        "libresbx.cli.synchronize_host_heads_locked",
+        lambda *_args: directions.append("push") or InboundSyncResult(),
+    )
+
+    assert main(
+        ["sync", *flags, "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    ) == 0
+
+    assert directions == expected
+
+
 @pytest.mark.parametrize("command", ["sync", "stop", "rm"])
 @pytest.mark.parametrize("failure_phase", ["entry", "exit"])
 @pytest.mark.parametrize(
@@ -695,9 +742,12 @@ def test_explicit_sync_help_routes_through_real_main(capsys, argv):
     assert captured.err == ""
     normalized = " ".join(captured.out.split())
     for fact in (
-        "Usage: sbx sync [SELECTOR] [--all]",
+        "Usage: sbx sync [SELECTOR] [--all] [--fetch] [--push]",
         "committed branches",
         "publish first",
+        "Use --fetch to return guest branches to the host only",
+        "--push to send host branches into the guest only",
+        "both directions in fetch-then-push order",
         "Neither phase checks out or merges",
         "existing launch directory",
         "SELECTOR is omitted",

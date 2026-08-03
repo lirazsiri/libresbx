@@ -80,7 +80,7 @@ directory or command, including with explicit `run`: `sbx --no-net run codex`.
 | `sbx sessions [SELECTOR]` | List detachable sessions |
 | `sbx attach [SELECTOR [SESSION]]` | Reattach a detachable session |
 | `sbx exec ...` | Run another command in an existing sandbox |
-| `sbx sync [SELECTOR] [--all]` | Exchange committed branches and run sync hooks |
+| `sbx sync [SELECTOR] [--all] [--fetch] [--push]` | Exchange committed branches and run sync hooks |
 | `sbx stop [SELECTOR]` | Stop matching sandboxes |
 | `sbx rm [--all] [--force] SELECTOR` | Remove sandboxes; force may discard work |
 | `sbx cp SOURCE DESTINATION` | Copy a file to or from a sandbox |
@@ -154,10 +154,12 @@ Ordinary text paste behaves normally.
 LibreSBX automatically returns committed guest branches after a `run` or `exec`
 command that stays connected until it finishes, and before `stop` and `rm`.
 
-Run `sbx sync [SELECTOR] [--all]` to return changed guest branches now and send
-the host's current local branches back into the guest under `host/*`. It
-transfers committed branch tips only, not tags, the index, uncommitted files,
-or worktree state. Import a host branch deliberately inside the guest:
+By default, `sbx sync [SELECTOR] [--all]` fetches changed guest branches to the
+host and pushes the host's current local branches into the guest under
+`host/*`. Use `--fetch` or `--push` alone to run only that direction. Specifying
+both flags performs both directions in fetch-then-push order. Sync transfers
+committed branch tips only, not tags, the index, uncommitted files, or worktree
+state. Import a host branch deliberately inside the guest:
 
 ```bash
 sbx sync .

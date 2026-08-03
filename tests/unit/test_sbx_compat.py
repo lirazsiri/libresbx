@@ -310,15 +310,34 @@ def test_sync_all_accepts_conventional_option_placement(argv):
 
 
 @pytest.mark.parametrize(
-    "argv",
+    ("argv", "fetch", "push"),
     [
-        ["sync", "--all", "--all"],
+        (["sync", "box"], True, True),
+        (["sync", "--fetch", "box"], True, False),
+        (["sync", "box", "--push"], False, True),
+        (["sync", "--push", "box", "--fetch"], True, True),
+        (["sync", "--all", "--fetch", "box"], True, False),
     ],
 )
-def test_sync_all_rejects_duplicates(argv):
+def test_sync_direction_flags_select_requested_transfers(argv, fetch, push):
+    request = classify(argv)
+
+    assert request.sync_fetch is fetch
+    assert request.sync_push is push
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["sync", "--all", "--all"], "sync --all"),
+        (["sync", "--fetch", "--fetch"], "sync --fetch"),
+        (["sync", "--push", "--push"], "sync --push"),
+    ],
+)
+def test_sync_rejects_duplicate_options(argv, message):
     with pytest.raises(
         CompatibilityError,
-        match="sync --all may be specified only once",
+        match=f"{message} may be specified only once",
     ):
         classify(argv)
 

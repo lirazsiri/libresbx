@@ -466,7 +466,10 @@ print((wheel_dir / name).resolve())
         assert sync_help.stdout.startswith(
             "Usage: sbx sync [SELECTOR] [--all]"
         )
-        assert "synchronization hooks run afterward" in sync_help.stdout
+        assert (
+            "synchronization hooks run after the selected direction"
+            in sync_help.stdout
+        )
         assert provider_log.read_text().splitlines() == calls_after_lifecycle
 
         removed_sync = subprocess.run(
