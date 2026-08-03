@@ -59,6 +59,17 @@ def test_high_level_descriptions_highlight_private_git_sync():
     assert "affect host files immediately" in direct_host_access
 
 
+def test_man_run_subsection_states_that_run_is_implicit():
+    manual = (Path(__file__).parents[1] / "sbx.1").read_text()
+    run_section = manual.split(".SS run\n", 1)[1].split("\n.SS ls", 1)[0]
+    run_prose = " ".join(run_section.split())
+
+    assert (
+        "The .B run command is implicit unless another supported command is "
+        "explicitly named" in run_prose
+    )
+
+
 def test_readme_and_manual_avoid_internal_shorthand():
     root = Path(__file__).parents[1]
     public_docs = "\n".join(

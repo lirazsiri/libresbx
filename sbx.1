@@ -126,8 +126,10 @@ sbx [OPTIONS] run AGENT [ARG...]
 sbx [OPTIONS] run \-- COMMAND [ARG...]
 .fi
 .PP
-Run a named template or arbitrary command. The project directory, command
-default, and implicit form are described in
+Run a named template or arbitrary command. The
+.B run
+command is implicit unless another supported command is explicitly named. The
+project directory and command default are described in
 .BR "COMMAND MODEL" ;
 sandbox selection and reuse are described in
 .BR "Reusing sandboxes" .
