@@ -21,29 +21,59 @@ from libresbx.config import (
 from libresbx.sbx_compat import help_text as compatibility_help_text
 
 
-def test_template_overlay_and_entrypoint_identity_are_documented():
+def test_readme_and_manual_avoid_internal_shorthand():
+    root = Path(__file__).parents[1]
+    public_docs = "\n".join(
+        (root / name).read_text().casefold() for name in ("README.md", "sbx.1")
+    )
+
+    for jargon in (
+        "non-git launches",
+        "managed invocation",
+        "managed run",
+        "launch directory",
+        "workload",
+        "live write path",
+        "selector's scope",
+        "complete inventory",
+        "known partial results",
+        "sandbox identity",
+        "runtime state",
+        "credential boundary",
+        "automatic lifecycle return",
+        "outbound direction",
+        "owned namespace",
+        "converges both",
+        "template standalone",
+        "host-agent provisioning",
+        "effective configuration home",
+    ):
+        assert jargon not in public_docs, jargon
+
+
+def test_template_extension_and_entrypoint_reuse_are_documented():
     root = Path(__file__).parents[1]
     readme = (root / "README.md").read_text()
     manual = (root / "sbx.1").read_text()
     readme_prose = " ".join(readme.split())
     manual_prose = " ".join(manual.split())
 
-    assert "keeps the corresponding built-in image" in readme_prose
-    assert "an explicit `FROM` makes it standalone" in readme_prose
-    assert "retains the built-in image" in manual_prose
+    assert "without `FROM` extends the built-in template" in readme_prose
+    assert "Adding `FROM` replaces the built-in image and setup" in readme_prose
+    assert "keeping the built-in image and agent" in manual_prose
     assert "does not create a new sandbox" in manual_prose
 
 
-def test_builtin_agent_overlay_contract_omits_provisioning_details():
+def test_builtin_agent_template_contract_omits_internal_setup_details():
     root = Path(__file__).parents[1]
     readme = " ".join((root / "README.md").read_text().split())
     manual = " ".join((root / "sbx.1").read_text().split())
 
     for phrase in (
-        "retains the built-in image and agent provisioning",
+        "extends the corresponding built-in template",
         "should not install or update the agent itself",
-        "template standalone",
-        "without automatic host-agent provisioning",
+        "replace the built-in image and setup",
+        "does not install the agent automatically",
     ):
         assert phrase in manual
     for implementation_detail in (
@@ -161,42 +191,35 @@ def test_host_clipboard_paste_is_actionable_without_runtime_plumbing():
         "wl-clipboard",
         "xclip",
         "press Ctrl+V",
-        "guest-readable paths",
-        "managed `sbx codex` or `sbx claude`",
+        "paths inside the sandbox",
+        "interactive `sbx codex` or `sbx claude`",
     )
     for phrase in readme_contract:
         assert phrase.casefold() in readme.casefold(), phrase
 
     actionable_contract = (
         "local Linux desktop",
-        "managed interactive",
+        "file paste is available",
         "wl-paste",
         "wl-clipboard",
         "xclip",
-            "copied file, directory, or image",
-            "/tmp/pasted-...",
-            "paths are entered in clipboard order",
-            "Command overrides",
-        "Copied names are sanitized",
-        "reveal no host directory",
+        "copied file, directory, or image",
+        "/tmp/pasted-...",
+        "paths in clipboard order",
+        "without a command override",
+        "sanitizes copied names",
         "Partial transfers enter the successful paths",
-        "silently forwards the original Ctrl+V",
+        "leaves Ctrl+V for the agent",
         "Ordinary text paste",
-        "redirected",
-        "noninteractive",
-        "sbx exec",
         "sbx cp",
-        "macOS",
-        "Windows",
-        "remote hosts",
     )
     for phrase in actionable_contract:
         assert phrase.casefold() in manual.casefold(), phrase
 
     for agent in ("`codex`", "`claude`"):
         assert agent in raw_readme
-    assert ".B codex\nor\n.BR claude" in raw_manual
-    assert "display" in manual.casefold()
+    assert ".B sbx codex" in raw_manual
+    assert ".B sbx claude" in raw_manual
     clipboard = raw_manual.split(".SH HOST CLIPBOARD PASTE", 1)[1].split(
         "\n.SH ", 1
     )[0]
@@ -242,8 +265,8 @@ def test_manual_command_reference_is_local_and_single_sources_shared_rules():
     positions = [command_reference.index(f".SS {command}\n") for command in commands]
 
     assert positions == sorted(positions)
-    assert raw.count(".SS Shared selectors\n") == 1
-    assert raw.count(".SS Managed runs\n") == 1
+    assert raw.count(".SS Selecting sandboxes\n") == 1
+    assert raw.count(".SS Reusing sandboxes\n") == 1
     for stale_section in (
         ".SH COMMAND SYNTAX\n",
         ".SH DETACHABLE TERMINAL SESSIONS\n",
@@ -418,9 +441,8 @@ def test_man_page_renders_user_configuration_template_format_and_examples():
     assert "COMMAND MODEL" in prose
     assert "sbx codex = sbx run codex" in prose
     assert "built-in template names, not additional top-level commands" in prose
-    assert "sbx -t codex /bin/bash" in prose
-    assert "Managed runs" in prose
-    assert "most recently created" in prose
+    assert "Reusing sandboxes" in prose
+    assert "newest sandbox for the project" in prose
     assert "--new" in prose
     assert "CONFIGURATION" in prose
     assert "Configuration format" in prose
@@ -453,15 +475,14 @@ def test_man_page_renders_user_configuration_template_format_and_examples():
     assert "sbx --template dev /bin/sh" in prose
     assert "Templates are trusted host configuration" in prose
     assert "HOST CLIPBOARD PASTE" in prose
-    assert "Credential boundary" in prose
+    assert "Credentials" in prose
     assert "docs/credential-isolation.md" in prose
     assert "EXAMPLES" not in prose
     assert "RUN AND CONFIGURATION OPTIONS" in prose
     assert "Options that can be saved" in prose
     assert "Options for one run" in prose
-    assert "Standalone actions" in prose
+    assert "Actions that exit immediately" in prose
     assert "sbx exec -it devbox -- bash" in prose
-    assert "not full Docker compatibility" in prose
 
 
 def test_man_page_does_not_restore_checkout_configuration_or_runtime_plumbing():
@@ -489,7 +510,7 @@ def test_public_docs_commit_to_an_off_the_shelf_open_source_runtime():
     public_prose = " ".join(public_docs.split())
 
     assert "github.com/superradcompany/microsandbox" in public_docs
-    assert "not full Docker compatibility" in public_prose
+    assert "runs coding agents and ordinary commands" in public_prose
     for abandoned_design in ("docker-sbx", "Kata Containers"):
         assert abandoned_design not in public_docs
 
@@ -502,13 +523,12 @@ def test_compatibility_contract_is_discoverable_without_bloating_top_level_help(
     shared_plain_contract = (
         "LibreSBX",
         "convenience alias",
-        "not full Docker compatibility",
+        "Docker Sandbox-style commands listed above",
         "path/to/project",
         "--force",
         "Microsandbox",
         "diagnose",
         "sbx help COMMAND",
-        "Features that require Docker-specific state",
     )
     readme_prose = " ".join(readme.split())
     for phrase in shared_plain_contract:
@@ -536,15 +556,14 @@ def test_compatibility_contract_is_discoverable_without_bloating_top_level_help(
     assert len(HELP_TEXT.splitlines()) <= 50
 
     manual_contract = (
-        "not full Docker compatibility",
-        "Docker is not required",
+        "Docker Sandbox-style commands without requiring Docker",
         "./project",
         "determines the project configuration",
         "NAME=VALUE",
         "NAME:/absolute/path",
         "is implicit",
         "built-in template names, not additional top-level commands",
-        "most recently created sandbox",
+        "newest sandbox for the project",
         "Configuration format",
         "Template configuration file format",
         "Working example",
@@ -610,7 +629,7 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
         "uncommitted changes",
         "sbx cp SOURCE DESTINATION",
         "`sbx help COMMAND`",
-        "not full Docker compatibility",
+        "Docker Sandbox-style commands listed above",
     ):
         assert phrase.casefold() in readme.casefold(), phrase
 
@@ -622,8 +641,8 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
         "directory also determines the project configuration",
         "copies a named host variable",
         "short terminal flags",
-        "uncommitted changes or any active LibreSBX workload",
-        "exactly one endpoint",
+        "uncommitted changes or any running LibreSBX command",
+        "Exactly one path",
     ):
         assert phrase.casefold() in manual.casefold(), phrase
 
@@ -683,11 +702,11 @@ def test_inventory_help_and_docs_publish_the_operational_status_contract():
         "NAME IMAGE STATUS CREATED",
         "Running 1",
         "Running 1*",
-        "known active workload count",
+        "known running command count",
         "counts appear only for",
         "No number means unavailable",
         "Stopped sandboxes may have unknown cleanliness",
-        "full sandbox-runtime fields",
+        "fields reported by Microsandbox",
         "sanitizes control and non-ASCII characters",
         "NO_COLOR",
         "sanitized names only",
@@ -710,10 +729,10 @@ def test_removal_coordination_and_data_loss_boundaries_are_documented():
     )
 
     for phrase in (
-        "separate workload",
+        "separate command",
         "share a sandbox",
         "entire selection",
-        "running keepalive sandbox",
+        "running sandbox",
         "may be indefinite",
         "final Git synchronization before deletion",
         "uncommitted guest changes",
@@ -722,7 +741,7 @@ def test_removal_coordination_and_data_loss_boundaries_are_documented():
     for phrase in (
         "`sbx rm --force .` is destructive",
         "discards uncommitted changes in the guest",
-        "cannot undo writes already made through live mounts",
+        "cannot undo changes the guest already made to host files",
     ):
         assert phrase.casefold() in readme.casefold(), phrase
 
@@ -734,8 +753,8 @@ def test_public_docs_explain_the_isolated_git_user_contract():
     readme = " ".join(raw_readme.split())
     manual = " ".join(raw_manual.replace("\\-", "-").split())
 
-    assert "Git seed is only for creating an isolated workspace" in readme
-    assert "synchronization reads guest branches directly" in readme
+    assert "`--git-seed-mode fast` creates sandboxes faster" in readme
+    assert "`--git-seed-mode hardened` makes the sandbox's Git data fully" in readme
     assert "Git seed for returning commits" not in readme
 
     for phrase in (
@@ -744,14 +763,13 @@ def test_public_docs_explain_the_isolated_git_user_contract():
         "review returned commits",
         "untracked and ignored files",
         "--disable-git-isolation",
-        "live-mount",
+        "exposes the host Git worktree directly",
         "automatically",
         "remote-tracking refs",
-        "collision-free",
+        "different unused prefix",
         "without changing the host checkout or its local branches",
         "git branch -r",
         "cannot be saved",
-        "not a security boundary",
     ):
         assert phrase.casefold() in readme.casefold(), phrase
     assert "sbx*/branch" not in readme
@@ -762,34 +780,33 @@ def test_public_docs_explain_the_isolated_git_user_contract():
         "Review returned commits",
         "untracked and ignored files",
         "--disable-git-isolation",
-        "live-mount",
-        "after managed",
+        "exposes the host Git worktree directly",
+        "after attached",
         "remote-tracking refs",
-        "collision-free",
+        "different printed prefix",
         "host checkout and local branches unchanged",
         "git branch -r",
         "Force-updated",
         "deleted guest branches",
         "Successful sandbox removal",
-        "failed runtime removal",
-        "Automatic lifecycle return is one-way",
+        "If removal fails",
+        "Automatic synchronization copies",
         "refuses to launch and explains why",
         "cannot be saved",
-        "not a security boundary",
     ):
         assert phrase.casefold() in manual.casefold(), phrase
     assert "sbx*/branch" not in manual
 
     assert "sbx*/branch" not in compatibility_help_text("sync")
 
-    for phrase in ("git branch -r", "git log", "git merge", "collision-free"):
+    for phrase in ("git branch -r", "git log", "git merge", "unused prefix"):
         assert phrase.casefold() in readme.casefold(), phrase
     for phrase in (
         "git branch -r",
         "git log sbx/main",
         "git merge sbx/main",
         "sbx-<hex>",
-        "existing launch directory",
+        "directory used to create the sandbox",
     ):
         assert phrase.casefold() in manual.casefold(), phrase
 
@@ -817,19 +834,19 @@ def test_public_docs_explain_the_isolated_git_user_contract():
         assert phrase.casefold() in readme.casefold(), phrase
     for phrase in (
         "sbx sync [SELECTOR] [--all]",
-        "outbound direction runs first",
+        "first copies the same changed guest branches",
         "reserved guest",
         "host/*",
-        "not globally atomic",
-        "safe retry converges",
+        "Each sandbox and each step is synchronized separately",
+        "Retrying updates the branches again",
+        "hooks may also run again",
         "git merge host/branch",
         "sbx ls /",
         "does not transfer tags or uncommitted",
     ):
         assert phrase.casefold() in manual.casefold(), phrase
-    for phrase in ("selector's scope", "every match"):
-        assert phrase.casefold() in readme.casefold(), phrase
-        assert phrase.casefold() in manual.casefold(), phrase
+    assert "every matching sandbox" in readme.casefold()
+    assert "every matching sandbox" in manual.casefold()
     for hidden_detail in (
         "git-upload-pack",
         "disposable staging",
@@ -842,7 +859,7 @@ def test_public_docs_explain_the_isolated_git_user_contract():
     for document in (readme, manual):
         assert "fast" in document
         assert "hardened" in document
-    assert "sandbox identity" in manual
+    assert "Changing this setting selects a different sandbox" in manual
 
 
 def test_sync_hook_fixture_examples_are_executable_and_convergent(tmp_path):
@@ -1288,15 +1305,15 @@ def test_codex_run_help_and_manual_preserve_credential_semantics_at_right_depth(
         "Each new agent invocation uses the current host credentials",
         "existing connection keeps the credentials it started with",
         "start a new invocation and retry",
-        "does not prevent a compromised guest from exporting a credential",
+        "does not prevent a compromised guest from exporting it another way",
         "disable\\-credential\\-isolation",
-        "live-mounts the real host credential read-write",
+        "exposes the real host credential read-write",
         "untrusted guest",
         "docs/credential-isolation.md",
     ):
         assert phrase in manual_prose, phrase
 
-    credential_section = manual.split(".SS Credential boundary\n", 1)[1].split(
+    credential_section = manual.split(".SS Credentials\n", 1)[1].split(
         "\n.SH FILES", 1
     )[0]
     assert len(credential_section.split()) < 400
@@ -1351,7 +1368,7 @@ def test_deep_reference_covers_isolated_and_live_mount_claude_credentials():
         "no-FROM",
         "api.anthropic.com",
         "non-secret account and onboarding settings",
-        "standalone custom",
+        "A custom",
         "/root/.claude/.credentials.json",
         "read-write",
         "command is overridden",
@@ -1420,7 +1437,7 @@ def test_man_page_renders_include_global_template_path_with_spaces(line_length):
     rendered = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout)
     prose = " ".join(rendered.split())
 
-    assert "<effective configuration home>/libresbx/templates/." in prose
+    assert "<configuration directory>/libresbx/templates/." in prose
     assert {"Resolve", "fragment", "first", "project", "then"} <= set(
         prose.split()
     )
@@ -1458,7 +1475,7 @@ def test_template_discovery_and_quick_start_stay_aligned_on_public_surfaces():
     assert HELP_TEXT.count("man sbx") == 1
 
     manual = (root / "sbx.1").read_text()
-    assert "<effective configuration home>/libresbx/templates/" in manual
+    assert "<configuration directory>/libresbx/templates/" in manual
     assert "COPY ~/projects/shared/settings.json /workspace/settings.json" in manual
     assert "Relative sources are resolved" not in manual
     assert "sbx \\--template dev \\--dry\\-run" in manual
@@ -1520,7 +1537,7 @@ def test_include_contract_is_documented_in_the_complete_reference():
     assert "INCLUDE fragment-name" not in readme
     assert "INCLUDE fragment-name" in manual
     assert "may appear once" in manual
-    assert "<effective configuration home>/libresbx/templates/" in manual
+    assert "<configuration directory>/libresbx/templates/" in manual
     assert "COPY" in manual and "RUN" in manual and "ENV" in manual
     assert "FROM" in manual and "ENTRYPOINT" in manual
     assert "behave as if written at the" in manual
@@ -1585,12 +1602,13 @@ def test_public_docs_explain_implicit_run_and_configuration_specific_reuse():
     assert re.search(r"sbx codex[^\n]*\n\s*sbx -t codex /bin/bash", help_text)
     assert "Save project defaults without starting a sandbox" in readme
     readme_prose = " ".join(readme.split())
-    assert "most recently created compatible sandbox" in readme_prose
+    assert "newest sandbox for the project that has the requested Git" in readme_prose
+    assert "Authentication must also be compatible" in readme_prose
     for phrase in (
-        "default lifecycle policy",
-        "`--autostop` to stop it afterward",
-        "Reconnecting preserves the sandbox's existing configuration",
-        "use `--new` when you need different creation options",
+        "sandbox remains running after a command finishes",
+        "`--autostop` to stop it",
+        "Existing sandboxes keep their original settings",
+        "use `--new` when you need different settings",
     ):
         assert phrase in readme_prose
     assert "--new" in readme
@@ -1629,7 +1647,7 @@ def test_readme_is_a_bounded_reader_journey_before_reference_inventory():
 
     for contract in (
         "Treat returned work as untrusted",
-        "`--disable-git-isolation` instead live-mounts the host Git worktree",
+        "`--disable-git-isolation` instead exposes the host Git worktree directly",
         "`sbx rm --force .` is destructive",
         "without giving the guest access to the host credential file",
     ):

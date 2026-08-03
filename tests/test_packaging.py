@@ -156,8 +156,8 @@ def test_installed_manual_renders_local_command_reference_at_supported_widths(
             prose = re.sub(r"\x1b\[[0-9;]*m", "", rendered.stdout)
             prose = " ".join(prose.split())
             assert "COMMAND REFERENCE" in prose
-            assert "Shared selectors" in prose
-            assert "Managed runs" in prose
+            assert "Selecting sandboxes" in prose
+            assert "Reusing sandboxes" in prose
             assert "HOST CLIPBOARD PASTE" in prose
             assert "docs/credential-isolation.md" in prose
             for collapsed in (
@@ -268,7 +268,7 @@ def test_packaged_readme_stays_a_concise_entrypoint_to_deeper_guides():
     assert (REPO_ROOT / "docs" / "credential-isolation.md").is_file()
     assert "guide](docs/sync-hooks.md)" in readme
     assert (REPO_ROOT / "docs" / "sync-hooks.md").is_file()
-    assert "The complete selector rules" in readme
+    assert "complete syntax, matching rules" in " ".join(readme.split())
     assert "live in `man sbx`" in readme
     for implementation_detail in (
         "first request injects the packaged fallback",

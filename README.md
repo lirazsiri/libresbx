@@ -3,9 +3,7 @@
 LibreSBX runs coding agents and ordinary commands in persistent,
 hardware-isolated [Microsandbox](https://github.com/superradcompany/microsandbox)
 microVMs. In a conventional Git worktree, the guest receives a private copy by
-default, so it can edit and commit without a live write path to the host
-checkout. LibreSBX never falls back to running the requested command on the
-host.
+default, so it can edit and commit without modifying the host checkout directly.
 
 `libresbx` is also installed as a convenience alias. The examples use `sbx`.
 
@@ -47,7 +45,7 @@ as remote-tracking refs without changing the host checkout or its local
 branches.
 
 Treat returned work as untrusted. LibreSBX prints the ref prefix it used; the
-usual prefix is `sbx`, but it chooses a collision-free alternative when needed.
+usual prefix is `sbx`, but it chooses a different unused prefix when needed.
 Review returned commits before importing anything:
 
 ```bash
@@ -70,10 +68,10 @@ sbx --dry-run command arg           # preview without starting anything
 
 ## Command reference
 
-Managed invocations have the form `sbx [DIRECTORY] [COMMAND [ARG...]]`. The
+To run a command, use `sbx [DIRECTORY] [COMMAND [ARG...]]`. The
 `run` command is normally implicit, and `codex` and `claude` are built-in
 template names, not additional top-level commands. Put run options before the
-directory or workload, including with explicit `run`: `sbx --no-net run codex`.
+directory or command, including with explicit `run`: `sbx --no-net run codex`.
 
 | Command | Task |
 |---|---|
@@ -88,46 +86,42 @@ directory or workload, including with explicit `run`: `sbx --no-net run codex`.
 | `sbx cp SOURCE DESTINATION` | Copy a file to or from a sandbox |
 | `sbx diagnose` | Check local prerequisites (`doctor` is an alias) |
 
-Selectors accept a sandbox name fragment or an existing launch directory where
-the command permits it. Use `sbx --help`, `sbx help COMMAND`, or `man sbx` for
-complete syntax, selector rules, and options.
+Where supported, a selector can be part of a sandbox name or a directory used
+to start one. Use `sbx --help`, `sbx help COMMAND`, or `man sbx` for complete
+syntax, matching rules, and options.
 
-LibreSBX supports a practical subset of Docker Sandbox-style commands without
-requiring Docker. It is not full Docker compatibility; features that require
-Docker-specific state or services are not emulated.
+LibreSBX accepts the Docker Sandbox-style commands listed above without
+requiring Docker.
 
 ## Work with a sandbox
 
-### Choose the workspace boundary
+### Choose how the guest accesses your files
 
 For a supported Git worktree, the default workspace is an isolated writable
 snapshot. It includes untracked and ignored files, so do not keep secrets in
 the repository directory if the sandbox must not receive them. Guest edits do
 not modify the host checkout.
 
-`--disable-git-isolation` instead live-mounts the host Git worktree. Non-Git
-directories and every `--bind` path are also live writable host mounts. In
-these modes, the untrusted guest can modify host files immediately. The Git
-isolation override applies to one invocation and cannot be saved. These live
-mounts are intentional capabilities, not a security boundary. Use
-`--ro-bind` when a private read-only copy is sufficient.
+`--disable-git-isolation` instead exposes the host Git worktree directly to the
+guest with read-write access. LibreSBX does the same when you run it outside a
+Git worktree and for every `--bind` path. The guest can modify those host files
+immediately. The Git isolation override applies to one invocation and cannot be
+saved. Use `--ro-bind` when the guest only needs to read a path.
 
-The default `--git-seed-mode fast` favors creation speed and disk sharing.
-`--git-seed-mode hardened` creates a fully independent seed at greater time and
-space cost. The Git seed is only for creating an isolated workspace;
-synchronization reads guest branches directly.
+The default `--git-seed-mode fast` creates sandboxes faster and uses less disk
+space. `--git-seed-mode hardened` makes the sandbox's Git data fully
+independent, using more time and disk space.
 
 ### Reuse and inspect sandboxes
 
-LibreSBX reconnects to the most recently created compatible sandbox for a
-project. Use `--new` to create another, `--name SELECTOR` to select a specific
-sandbox for a managed run, or `sbx exec` to run another command in an existing
-sandbox:
+LibreSBX reuses the newest sandbox for the project that has the requested Git
+isolation and seed settings. Authentication must also be compatible. Use
+`--new` to create another, `--name SELECTOR` to select a specific sandbox, or
+`sbx exec` to run another command in an existing sandbox:
 
-The default lifecycle policy leaves the sandbox running after a workload; use
-`--autostop` to stop it afterward. Reconnecting preserves the sandbox's
-existing configuration, so use `--new` when you need different creation
-options.
+By default, the sandbox remains running after a command finishes; use
+`--autostop` to stop it. Existing sandboxes keep their original settings, so
+use `--new` when you need different settings.
 
 ```bash
 sbx --new codex
@@ -137,12 +131,12 @@ sbx exec -it 7486 -- bash
 
 When finished, remove the sandbox with `sbx rm .`. Removal preserves commits
 already returned to the host. `sbx rm --force .` is destructive: it discards
-uncommitted changes in the guest and cannot undo writes already made through
-live mounts.
+uncommitted changes in the guest and cannot undo changes the guest already made
+to host files.
 
 ### Detachable sessions
 
-Add `--detachable` to an interactive managed run or `exec`. Press Ctrl-P Ctrl-Q
+Add `--detachable` to an interactive run or `exec`. Press Ctrl-P Ctrl-Q
 to detach, then use `sbx sessions` and `sbx attach` to reconnect. Detachable
 sessions keep a live terminal but no historical output while disconnected.
 Stopping or removing the sandbox requires the session to end first; forced
@@ -150,20 +144,20 @@ removal terminates it.
 
 ### Host clipboard paste
 
-During an interactive managed `sbx codex` or `sbx claude` session on a local
+During an interactive `sbx codex` or `sbx claude` session on a local
 Linux desktop, press Ctrl+V after copying files, directories, or an image.
-LibreSBX copies them into the guest and enters their guest-readable paths.
+LibreSBX copies them into the guest and pastes their paths inside the sandbox.
 Ordinary text paste behaves normally.
 
 ## Git synchronization
 
-LibreSBX automatically returns committed guest branches after managed `run` and
-`exec` operations and before `stop` and `rm`.
+LibreSBX automatically returns committed guest branches after a `run` or `exec`
+command that stays connected until it finishes, and before `stop` and `rm`.
 
-Run `sbx sync [SELECTOR] [--all]` to return eligible guest branches now and send
-current host local branches back into the guest under `host/*`. It transfers
-committed branch tips only, not tags, the index, uncommitted files, or worktree
-state. Import a host branch deliberately inside the guest:
+Run `sbx sync [SELECTOR] [--all]` to return changed guest branches now and send
+the host's current local branches back into the guest under `host/*`. It
+transfers committed branch tips only, not tags, the index, uncommitted files,
+or worktree state. Import a host branch deliberately inside the guest:
 
 ```bash
 sbx sync .
@@ -171,12 +165,12 @@ sbx exec -- git merge host/main
 ```
 
 Without `--all`, the selector must identify one sandbox and defaults to the
-current directory. With `--all`, LibreSBX synchronizes every match in the
-selector's scope; use `/ --all` for the complete inventory.
+current directory. With `--all`, LibreSBX synchronizes every matching sandbox;
+use `/ --all` to synchronize all sandboxes.
 
 ### Add a synchronization hook
 
-Create a host-side executable for the hook and make it executable:
+Create the hook on the host and make it executable:
 
 ```bash
 chmod +x /absolute/path/to/after-sync
@@ -189,8 +183,8 @@ sync-hook test /absolute/path/to/after-sync
 ```
 
 LibreSBX passes the synchronization reason as the hook's argument. See the
-[synchronization hooks guide](docs/sync-hooks.md) for the hook contract, guest
-commands, file transfer, ordering, and failure behavior.
+[synchronization hooks guide](docs/sync-hooks.md) for available environment
+variables, guest commands, file transfer, ordering, and failure behavior.
 
 ## Credentials
 
@@ -201,9 +195,10 @@ expires, refresh it on the host and start a new LibreSBX invocation.
 
 `--disable-credential-isolation` explicitly gives the guest read-write access
 to the real host credential file for that invocation. Use it only when the
-isolated mode cannot support the required workflow. Read [Credential isolation](docs/credential-isolation.md)
-for authentication modes, runtime
-requirements, custom-template behavior, and the live-mount boundary.
+default authentication cannot support the required workflow. Read
+[Credential isolation](docs/credential-isolation.md) for supported
+authentication, required Microsandbox versions, custom templates, and the
+security implications of exposing the host credential file.
 
 ## Configuration
 
@@ -217,7 +212,8 @@ sbx --cpus 4 --memory 8G --no-net --save
 
 Command-line values override project configuration, which overrides global
 configuration. Common settings correspond to run options for networking,
-binds, CPU, memory, environment, lifecycle, templates, and Git seed mode.
+binds, CPU, memory, environment, whether sandboxes stop after commands,
+templates, and Git seed mode.
 Environment values are stored as plain text, so do not save secrets there. Use
 `man sbx` for the complete configuration grammar and precedence rules.
 
@@ -244,9 +240,9 @@ sbx --template dev --save
 ```
 
 Project templates take precedence over global templates, followed by the
-built-in `claude` and `codex` templates. A no-`FROM` template with a built-in
-name keeps the corresponding built-in image; an explicit `FROM` makes it
-standalone.
+built-in `claude` and `codex` templates. A `claude` or `codex` template without
+`FROM` extends the built-in template. Adding `FROM` replaces the built-in image
+and setup.
 
 Templates are trusted host configuration. `COPY` can disclose host files, and
 `RUN` executes with the sandbox's configured workspace, network, and

@@ -11,13 +11,14 @@ runs commands in a persistent Microsandbox microVM.
 For a supported Git worktree, the writable guest workspace is an isolated
 copy by default. With
 .BR \--disable\-git\-isolation ,
-LibreSBX instead live-mounts the host Git worktree, so guest changes directly
-affect the host. Non-Git launches also use a live host workspace. Live
-workspaces appear under
+LibreSBX instead exposes the host Git worktree directly to the guest, so guest
+changes affect the host. When you run LibreSBX outside a Git worktree, it works
+directly in the host directory. Inside the guest, directories exposed directly
+from the host appear under
 .BR /sandboxed/ ;
 isolated Git workspaces appear under
 .BR /sandboxed-git/ .
-A launch from a nested directory preserves that relative path inside the
+A run from a nested directory preserves that relative path inside the
 workspace. Public network access is allowed unless
 .B \--no\-net
 is set.
@@ -26,7 +27,7 @@ is set.
 is an alias for
 .BR sbx .
 .SH REQUIREMENTS
-Microsandbox mode requires Linux x86-64, access to
+LibreSBX requires Linux x86-64, access to
 .IR /dev/kvm ,
 and Microsandbox CLI 0.5.3 or newer.
 Check the installation with
@@ -43,8 +44,8 @@ sbx codex                 = sbx run codex
 sbx ./project /bin/bash   = run /bin/bash in ./project
 .fi
 .PP
-An existing directory as the first argument selects the host directory to run
-in. Otherwise LibreSBX uses the current directory. The directory also
+When the first argument is an existing directory, LibreSBX uses it as the host
+directory. Otherwise it uses the current directory. The directory also
 determines the project configuration and sandbox reuse. The remaining arguments
 are the command and its arguments.
 .PP
@@ -61,14 +62,12 @@ and
 .B claude
 are built-in template names, not additional top-level commands.
 .SH COMMAND REFERENCE
-The commands below provide a practical Docker Sandbox-style subset, not full
-Docker compatibility.
-Docker is not required.
-.SS Shared selectors
+LibreSBX accepts these Docker Sandbox-style commands without requiring Docker.
+.SS Selecting sandboxes
 Unless a command says otherwise,
 .I SELECTOR
-may be a sandbox name fragment or an existing launch directory. A directory
-selects sandboxes launched there;
+may be part of a sandbox name or a directory used to create one. A directory
+selects sandboxes created there;
 .B .
 means the current directory, and
 .B /
@@ -89,36 +88,33 @@ permitted by that command. Use
 .B sbx ls /
 to discover exact names.
 .PP
-Each command states whether it accepts one or multiple matches. Session
-selectors used by
+Each command states whether it accepts one or multiple matches. Session names
+used by
 .B attach
 are exact session names or unique fragments.
-.SS Managed runs
-A managed
+.SS Reusing sandboxes
 .B run
-reconnects to a persistent sandbox for its launch directory. With several
-matches, it chooses the most recently created sandbox having the requested
-Git-isolation and Git-seed modes. It creates a sandbox only when no compatible
-one exists or
+reuses the newest sandbox for the project that has the requested Git isolation
+and seed settings. Authentication must also be compatible. It creates a sandbox
+only when none matches or
 .B \--new
-is supplied. Creation options affect only a new sandbox; reconnection preserves
-the selected sandbox's configuration and private state.
+is supplied. A reused sandbox keeps its existing settings and files.
 .PP
 .BI \--name " SELECTOR"
-selects a sandbox for the managed run. A globally unique match works from any
-directory. If several names match, one match in the launch directory
+selects a sandbox for the run. A globally unique match works from any directory.
+If several names match, one created in the current project directory
 disambiguates them. The selected sandbox must normally match the requested
-workspace mode. Use
+Git isolation settings. Use
 .B \--force
 with
 .B \--name
-to use its stored workspace mode instead; this does not bypass credential or
-agent-toolchain checks. When a managed run leaves the sandbox running, it
+to reuse it anyway; this does not bypass credential compatibility checks. When
+a run leaves the sandbox running, it
 prints
 .B # Microsandbox ID: NAME
 for later selection. See
 .B RUN AND CONFIGURATION OPTIONS
-for the complete option inventory.
+for all run options.
 .SS run
 .nf
 sbx [OPTIONS] [DIRECTORY] [COMMAND [ARG...]]
@@ -126,13 +122,13 @@ sbx [OPTIONS] run AGENT [ARG...]
 sbx [OPTIONS] run \-- COMMAND [ARG...]
 .fi
 .PP
-Run a named template or arbitrary command. The launch directory, command
+Run a named template or arbitrary command. The project directory, command
 default, and implicit form are described in
 .BR "COMMAND MODEL" ;
 sandbox selection and reuse are described in
-.BR "Managed runs" .
+.BR "Reusing sandboxes" .
 .PP
-Put managed-run options before the directory or workload. When
+Put run options before the directory, template name, or command. When
 .BR \--cpus
 or
 .B \--memory
@@ -158,10 +154,8 @@ for every run option and
 .B HOST CLIPBOARD PASTE
 for optional desktop paste support.
 .PP
-Failed Git synchronization can make an attached managed run fail after the
-workload has exited while preserving the sandbox and returned state. If
-detachable-session support cannot be prepared, a detachable run is rejected
-before the workload starts.
+Git synchronization can fail after the command exits. The sandbox and any
+branches already copied to the host remain available.
 .PP
 .nf
 sbx ./project codex \--model gpt-5
@@ -172,7 +166,7 @@ sbx ls [OPTIONS] [SELECTOR]
 .fi
 .PP
 List sandboxes for the current directory by default. A selector follows
-.BR "Shared selectors"
+.BR "Selecting sandboxes"
 and lists every matching sandbox; an exact name does not hide other names that
 contain it.
 .BR \--json
@@ -188,31 +182,32 @@ columns. Status examples are:
 The VM is running.
 .TP
 .B Running 1
-One workload is known to be active.
+One command is known to be running.
 .TP
 .B Running*
 The VM has known uncommitted Git changes.
 .TP
 .B Running 1*
-One workload is known to be active, with known uncommitted Git changes.
+One command is known to be running, with known uncommitted Git changes.
 .TP
 .B Stopped
 The VM is stopped.
 .PP
 A number after
 .B Running
-is the known active workload count. No number means unavailable, not
+is the known running command count. No number means unavailable, not
 necessarily zero; counts appear only for
 .BR Running .
 A trailing
 .B *
-means known dirty state. Stopped sandboxes may have unknown cleanliness. Other
-sandbox-runtime statuses pass through unchanged.
+means LibreSBX found uncommitted Git changes. Stopped sandboxes may have unknown
+cleanliness. Other status text from Microsandbox is shown unchanged.
 .PP
 The table sanitizes control and non-ASCII characters. Terminal output uses
 color and emphasis; redirected output and
 .B NO_COLOR
-are plain. JSON preserves full sandbox-runtime fields and adds a nonnegative
+are plain. JSON preserves the fields reported by Microsandbox and adds a
+nonnegative
 integer or null
 .B sessions
 value and a
@@ -223,7 +218,7 @@ value of
 .BR unknown ,
 or
 .BR n/a .
-The command fails if it cannot determine the sandbox inventory.
+The command fails if it cannot list the sandboxes.
 .PP
 .nf
 sbx ls \--json /
@@ -235,10 +230,10 @@ sbx sessions [OPTIONS] [SELECTOR]
 .PP
 List live detachable sessions in sandboxes from the current directory by
 default. The selector includes every matching sandbox, including all substring
-matches when one name is also exact. Use the shared selector
+matches when one name is also exact. Use
 .B /
 to include all sandboxes. Several independent sessions may share one sandbox's
-filesystem and process space while retaining separate terminal state.
+files and processes while keeping separate terminals.
 .BR \--json
 prints JSON;
 .BR \-q / \--quiet
@@ -246,7 +241,7 @@ prints sanitized
 .B SANDBOX:SESSION
 identifiers. The modes are mutually exclusive.
 .PP
-The command fails if it cannot determine session state.
+The command fails if it cannot list the sessions.
 .PP
 .nf
 sbx sessions /
@@ -260,11 +255,11 @@ Attach to one live detachable session. With no selector, LibreSBX prefers the
 only sandbox for the current directory, then the only sandbox globally. With a
 sandbox but no session selector, exactly one live session must exist. Sandbox
 selectors follow
-.BR "Shared selectors" ;
+.BR "Selecting sandboxes" ;
 session names accept exact or unique-fragment matches. There are no attach
 options.
 .PP
-Press Ctrl-P Ctrl-Q to detach without terminating the workload. Reattachment
+Press Ctrl-P Ctrl-Q to detach without terminating the command. Reattachment
 requests a redraw but provides no historical scrollback. Ambiguous selectors,
 no live match, or an attachment failure ends the attachment without terminating
 an otherwise live session.
@@ -280,14 +275,15 @@ sbx exec [OPTIONS] [SELECTOR] [\--] COMMAND [ARG...]
 Execute a command in exactly one existing sandbox. With no selector, the
 current directory must match exactly one. Without
 .BR \-- ,
-the first operand is tried as a selector and becomes the first command word if
+the first argument is tried as a selector and becomes the first command word if
 it matches no sandbox. Use
 .B sbx exec \-- COMMAND
 to omit selection explicitly. Other selectors follow
-.BR "Shared selectors" .
+.BR "Selecting sandboxes" .
 .PP
 .BR \-f / \--force
-allows an incompatible legacy OAuth boundary;
+allows execution in an older sandbox whose credential setup is incompatible
+with the current version;
 .BR \-i / \--interactive
 keeps input open;
 .BR \-t / \--tty
@@ -303,7 +299,7 @@ sets the guest directory;
 .BR \-u / \--user
 sets the guest user; and
 .B \--detachable
-keeps the terminal workload alive after detachment. The short terminal flags
+keeps the command alive after detachment. The short terminal flags
 combine as
 .B \-it
 or
@@ -319,9 +315,9 @@ and
 commands receive a terminal automatically. Explicit terminal options take
 precedence.
 .PP
-Managed isolated Git branches synchronize after an attached command. A command
-failure returns its status; a later synchronization failure can instead make
-the operation fail while preserving the sandbox and known partial results.
+After an attached command in an isolated Git sandbox, LibreSBX synchronizes
+committed branches. A command failure returns its status. If synchronization
+then fails, any branches already copied remain available.
 .PP
 .nf
 sbx exec \-it devbox \-- bash
@@ -331,36 +327,37 @@ sbx exec \-it devbox \-- bash
 sbx sync [SELECTOR] [\--all]
 .fi
 .PP
-Synchronize managed isolated workspaces. Omission selects the current launch
-directory. Without
+Synchronize isolated Git workspaces created by LibreSBX. With no selector, the
+command uses the current directory. Without
 .BR \--all ,
 the selector must identify exactly one sandbox and may be an exact name, unique
-fragment, or existing launch directory;
+fragment, or directory used to create the sandbox;
 .B /
 is not accepted. With
 .BR \--all ,
-every match in the selector's scope is synchronized; use
+every matching sandbox is synchronized; use
 .B / \--all
-for the complete inventory.
+to synchronize all sandboxes.
 .PP
-Guest committed branches publish first into the sandbox-owned host
-remote-tracking namespace. Host branches then replace the reserved guest
+LibreSBX first copies committed guest branches into remote-tracking branches in
+the host repository. It then updates the reserved guest
 .B host/*
-refs. Neither direction checks out, merges, or rebases branches. Configured
-synchronization hooks run afterward in order. See
+refs from local host branches. Neither step checks out, merges, or rebases
+branches. Configured synchronization hooks run afterward in order. See
 .B ISOLATED GIT WORKSPACE
 and
 .B Synchronization hooks
-for the complete exchange and hook contracts.
+for details.
 .PP
-The directions are not globally atomic. Results from multiple selected
-sandboxes are also independent, and any failed synchronization makes the
-command fail. A failure retains and reports known partial results; a safe retry
-converges both owned namespaces. A stopped
-sandbox is temporarily started. If restoration cannot be confirmed, runtime
-state is reported as uncertain and it may remain running. Sync can run beside
-ordinary or detachable workloads and captures only the commits present when it
-runs. If an ended session remains pending, run
+Each sandbox and each step is synchronized separately. If one step fails,
+completed branch updates remain in place and are reported. Retrying updates the
+branches again; configured hooks may also run again. LibreSBX temporarily starts
+a stopped sandbox and may leave it running if it cannot confirm that it stopped
+again. Sync can run while other commands or detachable sessions are active and
+copies only the commits present when it runs. If an ended session still appears
+in
+.BR "sbx sessions" ,
+run
 .B sbx sessions SELECTOR
 before retrying.
 .PP
@@ -373,16 +370,16 @@ sbx sync / \--all
 sbx stop [SELECTOR]
 .fi
 .PP
-Synchronize managed isolated Git branches, then stop sandboxes from the current
+Synchronize isolated Git branches, then stop sandboxes from the current
 directory by default. The optional selector follows
-.BR "Shared selectors"
+.BR "Selecting sandboxes"
 and stops every substring or directory match; an exact name does not narrow a
 larger matching set.
 There are no command options.
 .PP
 Stop refuses a sandbox with a live detachable session. Synchronization, hook,
-and session failures happen before the stop transition and leave affected
-sandboxes running. A stop failure can leave sandbox state uncertain; inspect it
+and session failures leave the sandbox running. If stopping itself fails, check
+.B sbx ls
 before retrying.
 .PP
 .nf
@@ -394,16 +391,16 @@ sbx rm [OPTIONS] SELECTOR
 .fi
 .PP
 Synchronize, then remove selected sandboxes. A selector is required and follows
-.BR "Shared selectors" .
+.BR "Selecting sandboxes" .
 Without options it must resolve unambiguously and removal refuses isolated
-workspaces with uncommitted changes or any active LibreSBX workload.
+workspaces with uncommitted changes or any running LibreSBX command.
 .B \--all
 permits every sandbox matched by the selector, including every substring match
 when one name is also exact. Without
 .BR \--all ,
 multiple matches are rejected rather than narrowed to the exact name.
 .BR \-f / \--force
-discards uncommitted guest changes, blocks new workloads, stops active ones,
+discards uncommitted guest changes, blocks new commands, stops active ones,
 explicitly terminates live detachable sessions, waits for synchronization and
 cleanup, and performs final Git synchronization before deletion. Use both
 options when both conditions apply.
@@ -412,12 +409,12 @@ Each
 .B run
 or
 .B exec
-is a separate workload, so several can share a sandbox. Removal refuses the
-entire selection if any selected sandbox is busy. A running keepalive sandbox
-without an active workload can be removed normally. Forced waiting has no
+is a separate command, so several can share a sandbox. Removal refuses the
+entire selection if any selected sandbox is busy. A running sandbox without an
+active command can be removed normally. Forced waiting has no
 timeout and may be indefinite. Removal preserves commits already returned to
-host remote-tracking refs but not uncommitted guest changes. A failed runtime
-removal retains isolated state and returned refs.
+host remote-tracking refs but not uncommitted guest changes. If removal fails,
+the sandbox files and returned refs remain.
 .PP
 .nf
 sbx rm \--all \--force ./project
@@ -427,12 +424,12 @@ sbx rm \--all \--force ./project
 sbx cp SOURCE DESTINATION
 .fi
 .PP
-Copy a file or directory between the host and a sandbox. Exactly one endpoint
+Copy a file or directory between the host and a sandbox. Exactly one path
 must use
 .IR NAME:/absolute/path ;
 the other is a host path. There are no command options and no default sandbox
-selection. Invalid endpoint direction or a relative sandbox path is rejected
-before copying.
+selection. The command rejects two host paths, two sandbox paths, or a relative
+sandbox path.
 .PP
 .nf
 sbx cp ./report.txt devbox:/workspace/report.txt
@@ -442,7 +439,8 @@ sbx cp ./report.txt devbox:/workspace/report.txt
 sbx diagnose
 .fi
 .PP
-Check local sandbox prerequisites without changing sandbox or project state.
+Check local prerequisites without starting, stopping, or changing a sandbox or
+project configuration.
 The global
 .BR \-D / \--debug
 option must appear before the command to enable diagnostic logging. An unmet
@@ -461,58 +459,45 @@ sbx help COMMAND
 .fi
 .PP
 .B version
-shows LibreSBX and sandbox-runtime version information.
+shows LibreSBX and Microsandbox version information.
 .B help
 shows local command help without starting a sandbox. The
 .B libresbx
 executable is an alias for
 .BR sbx .
 .SH HOST CLIPBOARD PASTE
-On a local Linux desktop, a managed interactive
+On a local Linux desktop, file paste is available for terminal sessions using
 .B sbx codex
 or
 .B sbx claude
-session can turn Ctrl+V with a copied file, directory, or image into one or more
-guest-readable paths. Install
+without a command override. For other commands, use
+.B sbx cp
+to copy files. Install
 .B wl-paste
 from
 .B wl-clipboard
 for Wayland, or
 .B xclip
-for X11. Press Ctrl+V normally; successful items are copied into the active
-sandbox and their generated
+for X11. Press Ctrl+V with a copied file, directory, or image. LibreSBX copies
+successful items into the active sandbox and enters their generated
 .I /tmp/pasted-...
-paths are entered in clipboard order.
+paths in clipboard order. Ordinary text paste continues normally.
 .PP
-The selected agent must be
-.B codex
-or
-.BR claude ,
-and terminal mode must be active. Command overrides such as
-.B "sbx \-t codex /bin/bash"
-do not activate paste transfer. Ordinary text paste, redirected or
-noninteractive input, other commands,
-.BR "sbx exec" ,
-and
-.B sbx cp
-keep their normal behavior.
-.PP
-Copied names are sanitized and reveal no host directory. The guest receives the
-copied content, which remains until the sandbox clears its
-.IR /tmp .
-No display, Wayland, or X11 socket is exposed. Partial transfers enter the
-successful paths. If nothing can be copied, LibreSBX silently forwards the
-original Ctrl+V so the agent can handle it normally. Host clipboard transfer is
-not supported on macOS, Windows, or remote hosts.
+LibreSBX sanitizes copied names. Copied content remains in the sandbox's
+.I /tmp
+until it is cleared. Partial transfers enter the successful paths. If nothing
+can be copied, LibreSBX leaves Ctrl+V for the agent to handle.
 .SH RUN AND CONFIGURATION OPTIONS
-The options in this section configure managed runs rather than
+The options in this section configure
+.B run
+rather than
 .BR ls ,
 .BR exec ,
 .BR stop ,
 .BR rm ,
 or
 .BR cp .
-Put them before the project or workload. When spelling out
+Put them before the project, template name, or command. When spelling out
 .BR run ,
 put them before the command, for example:
 .PP
@@ -520,7 +505,6 @@ put them before the command, for example:
 sbx \--no\-net run codex
 .fi
 .PP
-For Docker-style compatibility,
 .BR \--name ,
 .BR \--force ,
 .BR \--new ,
@@ -558,9 +542,9 @@ or
 .BR 8G .
 .TP
 .BR "\-a, \--autostop" ", " "\-k, \--keepalive"
-Choose whether to stop the reusable sandbox after a workload.
+Choose whether to stop the reusable sandbox after a command.
 .B \--autostop
-stops it after the workload and Git synchronization;
+stops it after the command and Git synchronization;
 .B \--keepalive
 leaves it running and overrides a configured
 .B autostop
@@ -581,9 +565,9 @@ Choose
 .B fast
 (the default) or
 .B hardened
-host-side Git seed creation. Fast mode favors creation speed and disk sharing.
-Hardened mode creates an independent seed at the cost of additional creation
-time and disk space. Seed mode is part of sandbox identity and may be saved.
+mode. Fast creates sandboxes faster and uses less disk space. Hardened makes the
+sandbox's Git data fully independent, using more time and disk space. Changing
+this setting selects a different sandbox. The setting may be saved.
 .SS Options for one run
 These options cannot be saved.
 .TP
@@ -595,8 +579,8 @@ Cannot be combined with
 .B \--force
 With
 .BR --name ,
-use the selected sandbox's stored workspace mode instead of requiring it to
-match the current launch. Requires
+reuse the selected sandbox even if it was created with different Git isolation
+settings. Requires
 .BR --name .
 .TP
 .B \--new
@@ -604,16 +588,16 @@ Always create a distinct fresh sandbox. Cannot be combined with
 .BR --name .
 .TP
 .B \--detachable
-Keep an interactive terminal workload alive after detaching with Ctrl-P Ctrl-Q.
+Keep an interactive command alive after detaching with Ctrl-P Ctrl-Q.
 .TP
 .B \--disable\-git\-isolation
-Live-mount the host Git worktree for this invocation instead of creating an
-isolated copy. Guest changes directly affect the host. This affects sandbox
-identity.
+Expose the host Git worktree directly to the guest for this invocation instead
+of creating an isolated copy. Guest changes directly affect the host. This
+selects a different sandbox.
 .TP
 .B \--disable\-credential\-isolation
-For a Codex or Claude agent invocation, live-mount the existing provider host
-credential file read-write. Built-in agent images use
+For a Codex or Claude invocation, expose the existing host credential file to
+the guest read-write. Built-in agent images use
 .I /home/agent/.codex/auth.json
 for Codex and
 .I /home/agent/.claude/.credentials.json
@@ -625,19 +609,19 @@ respectively.
 The untrusted guest can read, modify, and refresh the real host credential;
 changes affect the host immediately, and surviving processes retain that
 authority until the sandbox is stopped or removed. This invocation-only option
-cannot be saved, uses an identity distinct from brokered authentication, and
+cannot be saved, selects a separate sandbox from isolated authentication, and
 cannot be combined with
 .B OPENAI_API_KEY
 for Codex or
 .B ANTHROPIC_API_KEY
 for Claude. It applies to built-in and
 .B no-FROM
-templates, and to standalone custom
+templates, and to custom
 .B FROM
 templates named for either agent. See
 .I \%docs/credential-isolation.md
 in the source distribution for authentication modes, custom-template
-distinctions, refresh behavior, and the complete trust boundary.
+differences, refresh behavior, and security implications.
 .TP
 .BR \-v ", " \--verbose
 Show
@@ -649,11 +633,11 @@ progress while preparing a sandbox from a template.
 .BR "\-d, " \--dry\-run
 Show the mounts, resources, template, and command without
 acquiring or modifying a sandbox.
-.SS Standalone actions
+.SS Actions that exit immediately
 .TP
 .BR "\-s, " \--save
-Save explicitly supplied saved run options to the current project's host-owned
-configuration, then exit without starting a sandbox. For example:
+Save the supplied options for the current project, then exit without starting a
+sandbox. For example:
 .PP
 .nf
 sbx \--cpus 4 \--memory 8G \--save
@@ -670,8 +654,9 @@ it updated. LibreSBX uses
 as its configuration home when it is an absolute path. When it is unset or
 relative, LibreSBX uses
 .IR $HOME/.config .
-Global configuration, templates, and hooks live below that effective
-configuration home. For example, with
+The rest of this section calls that location the
+.IR "configuration directory" .
+Global configuration, templates, and hooks live below it. For example, with
 .BR XDG_CONFIG_HOME=/srv/user\-config ,
 the corresponding global paths are:
 .PP
@@ -693,11 +678,10 @@ $HOME/.config/libresbx/hooks/after-sync
 .PP
 To set defaults for every project, edit the
 .B libresbx/config
-path below the effective configuration home.
+path below the configuration directory.
 .SS Precedence
 Command-line options override per-project configuration, which overrides global
-configuration. If none selects a lifecycle mode, the default is
-.BR keepalive .
+configuration. By default, the sandbox remains running after a command.
 .SS Configuration format
 Write one setting per line. Blank lines and lines whose first non-whitespace
 character is
@@ -739,15 +723,16 @@ Choose
 .B fast
 (the default) or
 .B hardened
-Git seed creation. This setting is part of sandbox identity.
+mode. Fast creates sandboxes faster and uses less disk space. Hardened makes the
+sandbox's Git data fully independent, using more time and disk space. Changing
+this setting selects a different sandbox.
 .TP
 .BR autostop ", " keepalive
-Opposite lifecycle settings. A project
+Choose whether to stop the sandbox after each command. A project
 .B keepalive
 overrides a global
 .BR autostop .
-The command-line setting wins over both configuration files. These settings
-are not part of template syntax or sandbox identity.
+The command-line setting wins over both configuration files.
 .TP
 .BI env " NAME=VALUE"
 Set one environment value. May be repeated.
@@ -756,8 +741,8 @@ Set one environment value. May be repeated.
 Select an environment template.
 .TP
 .BI sync-hook " NAME /absolute/executable"
-Add an ordered trusted host synchronization hook. A project hook with the same
-name replaces the global hook in its existing slot; a new project hook appends.
+Add a synchronization hook on the host. A project hook with the same name
+replaces the global hook in that position; other project hooks run afterward.
 .TP
 .BI no-sync-hook " NAME"
 In project configuration only, remove an inherited global hook.
@@ -765,7 +750,7 @@ In project configuration only, remove an inherited global hook.
 For example:
 .PP
 .nf
-# <effective configuration home>/libresbx/config
+# <configuration directory>/libresbx/config
 no-net
 cpus 4
 memory 8G
@@ -777,16 +762,15 @@ template dev
 .PP
 Do not store bearer tokens in configuration. Values set with
 .B env
-are passed to sandbox workloads.
+are passed to commands in the sandbox.
 .SH TEMPLATES
 A template is a named, Dockerfile-like sandbox recipe: which image to boot,
 what to copy or run while preparing it, and what to run by default.
 .PP
-The first word of a command is looked up as a template name before anything
-else. A match runs that template's
+If the first word names a template, LibreSBX runs that template's
 .B ENTRYPOINT
-(with trailing arguments appended); no match falls back to treating the whole
-line as a literal command. Two templates,
+and appends the remaining arguments. Otherwise, LibreSBX treats the entire line
+as a command. Two templates,
 .B claude
 and
 .BR codex ,
@@ -796,26 +780,24 @@ When present, the built-ins privately copy Codex's global
 .I ~/.codex/AGENTS.md
 or Claude Code's global
 .I ~/.claude/CLAUDE.md
-into the sandbox. Changing that memory selects a new sandbox with the updated
-copy.
+into the sandbox. Changing the copied instruction file selects a new sandbox
+with the updated copy.
 .PP
-The built-ins also configure a fresh sandbox with only the host's effective Git
+The built-ins also copy only the host's configured Git
 .B user.name
 and
 .BR user.email ,
-when set. A Git workspace uses its effective repository identity, including
-local overrides; a non-Git workspace uses the host's global identity. LibreSBX
-does not copy other Git configuration, credentials, signing settings, helpers,
-aliases, or URL rules. Changing the host identity selects a new sandbox, while
-reconnecting does not overwrite identity changes made inside an existing
-sandbox.
+when set. A Git worktree uses the name and email configured for that repository,
+including local overrides. Outside a Git worktree, LibreSBX uses the host's
+global name and email. Changing the host name or email selects a new sandbox;
+reusing a sandbox preserves any name or email set inside it.
 .SS Selecting a template
 A name is resolved in this order:
 .TP
 .I <project config dir>/templates/name
-Project-local.
+For the current project.
 .TP
-.I <effective configuration home>/libresbx/templates/name
+.I <configuration directory>/libresbx/templates/name
 Global. For example, this is
 .I /srv/user-config/libresbx/templates/name
 when
@@ -850,15 +832,15 @@ as needed.
 Template names may contain a colon; other slash-containing relative paths and
 selectors ending in an extension are rejected.
 .PP
-A project-local or global template named
+A project or global template named
 .B claude
 or
 .B codex
-overlays the corresponding built-in template. If it omits
+extends the corresponding built-in template when it omits
 .BR FROM ,
-it retains the built-in image and agent provisioning while applying its own
-preparation, environment, and entrypoint instructions. Such an overlay should
-not install or update the agent itself.
+keeping the built-in image and agent while applying its own preparation,
+environment, and entrypoint instructions. Such a template should not install or
+update the agent itself.
 .PP
 An explicit
 .B FROM
@@ -866,13 +848,13 @@ makes a
 .B claude
 or
 .B codex
-template standalone. It uses the selected image without automatic host-agent
-provisioning. Other custom templates remain standalone.
+template replace the built-in image and setup. LibreSBX does not install the
+agent automatically for these or other custom templates.
 .PP
 Use
 .B "\--template name \--save"
 to make a name the project default. A file at
-.I <effective configuration home>/libresbx/template
+.I <configuration directory>/libresbx/template
 is the global default template, used when a command's first word is not a
 recognized template name. A project default at the project's config
 location wins over the global default.
@@ -891,7 +873,7 @@ ENTRYPOINT ["executable", "fixed-argument"]
 .fi
 .PP
 Instruction names are case-sensitive. Unknown instructions fail before the
-workload starts.
+command starts.
 .TP
 .BI FROM " image[:tag][@sha256:digest]"
 Optional; may appear once. Select an OCI image, with an optional pinned
@@ -901,7 +883,7 @@ named
 .B claude
 and
 .B codex
-overlays retain the corresponding managed built-in template. Other templates
+templates extend the corresponding built-in template. Other templates
 use
 .BR SBX_DEFAULT_IMAGE ,
 or a plain
@@ -911,7 +893,7 @@ if that is unset.
 .BI INCLUDE " fragment-name"
 Optional; may appear once in the top-level template. Resolve the fragment first
 from the project templates directory, then from
-.IR "<effective configuration home>/libresbx/templates/" .
+.IR "<configuration directory>/libresbx/templates/" .
 Built-in templates are not fragments. A fragment may contain only
 .BR COPY ,
 .BR RUN ,
@@ -926,11 +908,12 @@ are rejected.
 The fragment's instructions behave as if written at the
 .B INCLUDE
 position. Changes to those instructions select a new sandbox, while comments
-and fragment path changes alone do not. Managed
+and fragment path changes alone do not. Named
 .B claude
 and
 .B codex
-overlays that include a fragment remain managed when they omit
+templates that include a fragment still extend the built-in template when they
+omit
 .BR FROM .
 .TP
 .BI COPY " /host/source /absolute/guest/path"
@@ -944,7 +927,7 @@ destinations may not overlap.
 .BI RUN " shell command"
 Optional; repeatable. Run the exact nonempty remainder of the line with
 .BR "/bin/sh -c"
-during sandbox setup and before the requested workload. Quotes, pipes, dollar
+during sandbox setup and before the requested command. Quotes, pipes, dollar
 signs, inline
 .B #
 characters, and trailing whitespace belong to the shell command. Every
@@ -960,7 +943,7 @@ option. Ordinary
 .B RUN
 output stays quiet on success and is included in the error when the instruction
 fails. Adding or removing the per-instruction option does not create a new
-sandbox because it changes feedback rather than guest state.
+sandbox because it changes only the displayed output.
 .TP
 .BI ENV " NAME=value"
 Optional; repeatable. Set one environment value for every command run against
@@ -1054,7 +1037,7 @@ argv.
 Templates are trusted host configuration. They may disclose copied data and
 run arbitrary commands with the writable project, network access unless
 .B \--no\-net
-is set, and any credentials projected into that sandbox. Review templates and
+is set, and any credentials available inside that sandbox. Review templates and
 their sources before use.
 .SH ISOLATED GIT WORKSPACE
 For a supported Git worktree, LibreSBX gives the sandbox its own writable
@@ -1068,21 +1051,21 @@ not receive them. Paths supplied with
 .B \--bind
 are separate live host mounts and remain directly writable.
 .PP
-LibreSBX returns changed branches after managed
+LibreSBX returns changed branches after attached
 .B run
 and
 .BR exec ,
-and before managed
+and before
 .B stop
 and
 .BR rm .
-It mirrors them directly into remote-tracking refs in the host repository while
+It copies them into remote-tracking refs in the host repository while
 leaving the host checkout and local branches unchanged. The usual prefix is
 .BR sbx .
-If that name is occupied, LibreSBX allocates a collision-free variant and
-prints the selected
-.B refs/remotes/...
-namespace. Review returned work with ordinary Git commands:
+If
+.B sbx
+is already used, LibreSBX chooses another unused prefix and prints it. Review
+returned work with ordinary Git commands:
 .PP
 .nf
 git branch \-r
@@ -1092,7 +1075,7 @@ git diff HEAD..sbx/main
 .PP
 Use the printed prefix instead of
 .B sbx
-when LibreSBX selected a variant. Force-updated and deleted guest branches move
+when LibreSBX selected a different one. Force-updated and deleted guest branches move
 or remove their corresponding remote-tracking refs. Guest branches already
 merged into guest
 .B main
@@ -1108,25 +1091,22 @@ check. If synchronization fails, LibreSBX refuses to stop or remove the sandbox
 so work is not silently discarded. If the cleanliness check fails, LibreSBX
 refuses unforced removal; the check does not gate
 .BR stop .
-A failed runtime removal likewise retains its isolated state and returned refs.
+If removal fails, the sandbox files and returned refs remain.
 .PP
-Automatic lifecycle return is one-way: it publishes guest branches after
-managed
+Automatic synchronization copies guest branches to the host after attached
 .B run
 and
 .BR exec ,
-and before managed
+and before
 .B stop
 and
 .BR rm .
 The explicit
 .B sync
-command exchanges committed branches in both directions. Its outbound
-direction runs first and uses the same shipped filtering as
-automatic return: eligible guest branch tips are published into the sandbox's
-allocated host remote-tracking namespace. Run
+command first copies the same changed guest branches into the host repository,
+then updates the guest with local host branches. Run
 .B git branch \-r
-and use the exact concrete prefix printed by synchronization. The usual prefix
+and use the exact prefix printed by synchronization. The usual prefix
 is
 .BR sbx ;
 for example:
@@ -1136,25 +1116,26 @@ git log sbx/main
 git merge sbx/main
 .fi
 .PP
-Substitute a printed collision-free prefix such as
+Substitute a different printed prefix such as
 .B sbx-<hex>
-when one was allocated. The inbound direction then replaces the reserved
-guest
+when LibreSBX could not use
+.BR sbx .
+The second step then replaces the reserved guest
 .B host/*
-remote-tracking namespace with the host's local branch tips. Neither direction
-checks out, merges, or rebases anything, and neither changes an index, worktree,
-or local branch. In the guest, merge a host branch manually with
+remote-tracking branches with the host's local branches. Neither step checks
+out, merges, or rebases anything, and neither changes an index, worktree, or
+local branch. In the guest, merge a host branch manually with
 .B git merge host/branch
 when wanted.
 .PP
 Synchronization exchanges committed branch tips only. It does not transfer
 tags or uncommitted files, index state, or worktree changes. See the
 .B sync
-command subsection for selection, concurrency, partial-failure, and runtime
-restoration behavior.
+command subsection for matching, concurrent commands, failures, and restoring
+stopped sandboxes.
 .SS Synchronization hooks
-Synchronization hooks are host-side executables that run after LibreSBX
-synchronizes a managed isolated Git workspace. Create the hook at a stable
+Synchronization hooks are executables on the host that run after LibreSBX
+synchronizes an isolated Git workspace. Create the hook at a stable
 absolute path, then make it executable:
 .PP
 .nf
@@ -1163,7 +1144,7 @@ chmod +x /absolute/path/to/after-sync
 .PP
 Add the hook to the global
 .B libresbx/config
-below the effective configuration home, such as
+below the configuration directory, such as
 .I /srv/user-config/libresbx/config
 for the absolute XDG example under
 .BR CONFIGURATION ,
@@ -1182,7 +1163,7 @@ configuration order.
 .PP
 LibreSBX invokes each hook as
 .I EXECUTABLE REASON
-from the host launch directory. Use
+from the host project directory. Use
 .B LIBRESBX_GUEST_EXEC
 followed by the exact guest command and arguments to run a command in the
 existing sandbox. Python hooks may instead use
@@ -1193,7 +1174,7 @@ existing sandbox. Python hooks may instead use
 and
 .BR copy_from .
 .PP
-LibreSBX supplies these synchronization context variables:
+LibreSBX supplies these environment variables to hooks:
 .PP
 .nf
 LIBRESBX_SYNC_HOOK
@@ -1205,15 +1186,15 @@ LIBRESBX_GUEST_EXEC
 .PP
 The
 .I REASON
-argument identifies the trigger:
+argument tells the hook why synchronization ran:
 .B sync
 for
 .BR "sbx sync" ;
 .B post-run
-after an attached
+after a
 .BR "sbx run" ;
 .B post-exec
-after an attached
+after a
 .BR "sbx exec" ;
 .B pre-stop
 before
@@ -1225,32 +1206,29 @@ before
 Hooks inherit the host environment, but LibreSBX owns the variables listed
 above.
 .PP
-Global hooks establish ordered slots. A same-named project hook replaces its
-slot,
+Global hooks run in configuration order. A project hook with the same name
+replaces the global hook in that position,
 .B no-sync-hook
-removes a global slot, and new project hooks append in project order. Names
-must be unique within each configuration file.
+removes a global hook, and other project hooks run afterward in project order.
+Names must be unique within each configuration file.
 .PP
-Hooks run only for managed isolated Git workspaces, not live, non-Git,
-unmanaged, detached, or background work. Synchronization hooks require
+Hooks run after synchronization for isolated Git workspaces and require
 Microsandbox 0.6.6 or newer.
 .PP
-Built-in Git synchronization and hooks are not one transaction. A failed hook
-stops later hooks but can leave earlier effects. Write hooks so a repeated
-.B sbx sync
-converges. Each hook has a 300-second timeout and may emit at most 65,536 bytes
-on stdout and 65,536 bytes on stderr. Exceeding a limit fails the hook.
-Detached or surviving background work is unsupported.
+A failed hook stops later hooks. Completed synchronization and changes made by
+earlier hooks remain, so hooks must be safe to run again after a failure. Each
+hook has a 300-second timeout and may emit at most 65,536 bytes on stdout and
+65,536 bytes on stderr. Exceeding a limit fails the hook.
 .PP
-Hook executables and configuration are trusted host state. The guest, guest
+LibreSBX trusts hook executables and configuration. The guest, guest
 output, diagnostics, and copied guest data are untrusted. Validate
 guest-derived data before using it on the host. Hook executables and
 configuration must remain outside paths exposed as guest-writable.
 .PP
 The source repository includes
 .I examples/sync-hooks/genie_db_sync.py
-as a complete Genie database synchronization hook. It reconciles host and
-guest databases with
+as a complete Genie database synchronization hook. It keeps the host and guest
+databases in sync with
 .B genie db sync
 at every supported synchronization reason.
 The host must provide a
@@ -1260,18 +1238,18 @@ executable with database synchronization support.
 If LibreSBX cannot isolate a repository, it refuses to launch and explains why.
 Use
 .B \--disable\-git\-isolation
-only when direct host writes are acceptable. It live-mounts the host worktree,
-so sandbox changes affect it immediately. The option applies to one invocation
-and cannot be saved. Non-Git directories are also live mounted. In either live
-mode, treat the whole workspace as writable; limited protection of known
-configuration files is not a security boundary.
+only when direct host writes are acceptable. It exposes the host worktree
+directly to the sandbox, so changes affect it immediately. The option applies
+to one invocation
+and cannot be saved. Outside a Git worktree, the sandbox also works directly in
+the host directory. In both cases, the sandbox can change anything in the
+exposed directory.
 .SH FILES, NETWORK, AND PERSISTENCE
-Supported Git worktrees use isolated copies. Non-Git workspaces, explicit
+Supported Git worktrees use isolated copies. Directories outside Git, explicit
 .BR \--disable\-git\-isolation ,
 and every
 .B \--bind
-path are live read-write host mounts. Sandbox code can modify host files through
-them.
+path are exposed directly to the sandbox with read-write access.
 .PP
 .B \--ro\-bind
 and
@@ -1279,21 +1257,21 @@ and
 make private copies. Guest changes do not reach the source, but the copies are
 mutable and persist with the sandbox.
 .PP
-.SS Credential boundary
-Built-in Codex and its
-.B no-FROM
-overlays keep the host's real
+.SS Credentials
+Built-in Codex and custom Codex templates without
+.B FROM
+keep the host's real
 .I auth.json
 out of the guest. Sign in on the host. ChatGPT OAuth credentials are limited to
 .IR chatgpt.com ;
 .B OPENAI_API_KEY
 credentials are limited to
 .IR api.openai.com .
-The host store remains canonical.
+Refresh these credentials on the host.
 .PP
-Built-in Claude subscription OAuth and
-.B no-FROM
-overlays keep the real host
+Built-in Claude subscription OAuth and custom Claude templates without
+.B FROM
+keep the real host
 .I ~/.claude/.credentials.json
 out of the guest. Subscription credentials are limited to
 .IR api.anthropic.com .
@@ -1302,43 +1280,44 @@ onboarding settings. See
 .I \%docs/credential-isolation.md
 for the copied settings and template limits.
 .PP
-A standalone custom
+A custom
 .B FROM
 template named
 .B claude
-instead projects the real host subscription credential read-write at
+instead gives the sandbox read-write access to the real host subscription
+credential at
 .IR /root/.claude/.credentials.json .
-This writable boundary remains in effect when the command is overridden.
+This access remains in effect when the command is overridden.
 .B ANTHROPIC_API_KEY
 is independent of the subscription file.
 .PP
 Each new agent invocation uses the current host credentials. An existing
 connection keeps the credentials it started with; after credentials expire or
 change, start a new invocation and retry. OAuth isolation requires Microsandbox
-0.6.7 or newer; Codex API-key authentication requires 0.6.6 or newer. Endpoint
-restriction does not prevent a compromised guest from exporting a credential.
+0.6.7 or newer; Codex API-key authentication requires 0.6.6 or newer.
+Restricting which servers can receive a credential does not prevent a
+compromised guest from exporting it another way.
 .PP
 .B \--disable\-credential\-isolation
-live-mounts the real host credential read-write for either named agent template.
-It selects a different sandbox identity and lets the untrusted guest and
-surviving guest processes read,
-modify, and refresh it until the sandbox stops or is removed. Removing the
-sandbox cannot undo host changes already made through the mount. Codex and
-Claude use separate persistent sandboxes. For authentication choices, fixed
-guest destinations, refresh and retry guidance, and the full trust boundary,
-read
+exposes the real host credential read-write for either named agent template.
+Using this option creates or reuses a separate sandbox and lets the untrusted
+guest and surviving guest processes read, modify, and refresh the credential
+until the sandbox stops or is removed. Removing the sandbox cannot undo host
+changes already made through the mount. Codex and Claude use separate
+persistent sandboxes. For authentication choices, guest paths, and refresh and
+retry guidance, read
 .IR \%docs/credential-isolation.md .
 .SH FILES
 .TP
-.I <effective configuration home>/libresbx/config
+.I <configuration directory>/libresbx/config
 Global configuration.
 .TP
-.I <effective configuration home>/libresbx/templates/
+.I <configuration directory>/libresbx/templates/
 Named environment templates.
 .PP
-The effective and concrete absolute-XDG and fallback paths are described in
+The absolute XDG and fallback paths are described in
 .BR CONFIGURATION .
-LibreSBX prints the host-owned per-project configuration path when
+LibreSBX prints the per-project configuration file when
 .B \--save
 updates it.
 .SH SEE ALSO
