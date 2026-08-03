@@ -2750,7 +2750,7 @@ def test_microsandbox_transport_uses_only_fixed_exact_host_argv(monkeypatch):
     )
 
 
-def test_supported_image_guidance_describes_automatic_dtach_fallback():
+def test_detachable_session_guidance_omits_helper_implementation():
     readme = " ".join(
         (Path(__file__).parents[2] / "README.md").read_text().split()
     )
@@ -2758,12 +2758,10 @@ def test_supported_image_guidance_describes_automatic_dtach_fallback():
         (Path(__file__).parents[2] / "sbx.1").read_text().split()
     )
 
-    assert "prefers compatible" in manual
-    assert "0.9 already available in the guest" in manual
-    assert "first request injects the packaged fallback" in manual
-    assert "that sandbox only" in manual
-    assert "does not invoke a guest package manager or modify the selected image" in manual
-    assert "Linux x86-64 guests only" in manual
+    assert "dtach" not in manual.casefold()
+    assert "packaged fallback" not in manual.casefold()
+    assert "--detachable" in manual
+    assert "Ctrl-P Ctrl-Q" in manual
     assert "--detachable" in readme
     assert "no historical output while disconnected" in readme
 

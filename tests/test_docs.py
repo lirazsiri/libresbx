@@ -30,53 +30,46 @@ def test_template_overlay_and_entrypoint_identity_are_documented():
 
     assert "keeps the corresponding built-in image" in readme_prose
     assert "an explicit `FROM` makes it standalone" in readme_prose
-    assert "retains that built-in image" in manual_prose
+    assert "retains the built-in image" in manual_prose
     assert "does not create a new sandbox" in manual_prose
 
 
-def test_builtin_host_agent_fast_path_and_fallback_are_documented():
+def test_builtin_agent_overlay_contract_omits_provisioning_details():
     root = Path(__file__).parents[1]
     readme = " ".join((root / "README.md").read_text().split())
     manual = " ".join((root / "sbx.1").read_text().split())
 
     for phrase in (
+        "retains the built-in image and agent provisioning",
+        "should not install or update the agent itself",
+        "template standalone",
+        "without automatic host-agent provisioning",
+    ):
+        assert phrase in manual
+    for implementation_detail in (
         "compatible local Linux x86-64 agent installation",
         "read-only mount",
-        "missing or incompatible",
         "built-in network installation",
     ):
-        assert phrase in manual
-        assert phrase not in readme
-    for phrase in (
-        "network installation before",
-        "template standalone",
-        "without automatic host-agent",
-    ):
-        assert phrase in manual
+        assert implementation_detail not in manual
+        assert implementation_detail not in readme
 
 
-def test_automatic_dtach_fallback_boundary_is_documented():
+def test_detachable_session_contract_omits_helper_implementation():
     root = Path(__file__).parents[1]
     readme = " ".join((root / "README.md").read_text().split())
     manual = " ".join((root / "sbx.1").read_text().split())
 
-    implementation_contract = (
-        "prefers compatible",
-        "already available in the guest",
-        "first request injects the packaged fallback",
-        "that sandbox only",
+    for implementation_detail in (
+        "dtach",
+        "packaged fallback",
         "guest package manager",
-        "modify the selected image",
-        "Linux x86-64 guests only",
-        "locating, copying, or publishing",
-        "concise actionable errors",
-        "operation failure",
-        "does not trigger fallback replacement",
-    )
-    for phrase in implementation_contract:
-        assert phrase in manual, phrase
-        assert phrase not in readme, phrase
+        "fallback replacement",
+    ):
+        assert implementation_detail not in manual.casefold()
+        assert implementation_detail not in readme.casefold()
     for phrase in ("--detachable", "Ctrl-P Ctrl-Q", "sbx attach"):
+        assert phrase in manual
         assert phrase in readme
 
 
@@ -143,15 +136,18 @@ def test_claude_account_snapshot_boundary_is_precise_in_deep_reference():
     ):
         assert phrase.casefold() in guide.casefold(), phrase
     for phrase in (
-        "fresh verified built-in Claude invocation",
+        "fresh built-in Claude invocation",
+        "non-secret account and onboarding settings",
+        "docs/credential-isolation.md",
+    ):
+        assert phrase.casefold() in manual.casefold(), phrase
+    for implementation_detail in (
         "complete account identity",
-        "contains no token or project history",
-        "grants no authentication",
-        "standalone custom",
+        "validated theme",
         "command override whose first word is not",
         "No other host setting is projected",
     ):
-        assert phrase.casefold() in manual.casefold(), phrase
+        assert implementation_detail.casefold() not in manual.casefold()
 
 
 def test_host_clipboard_paste_is_actionable_without_runtime_plumbing():
@@ -177,11 +173,10 @@ def test_host_clipboard_paste_is_actionable_without_runtime_plumbing():
         "wl-paste",
         "wl-clipboard",
         "xclip",
-        "copied file, directory, or image",
-        "/tmp/pasted-...",
-        "paths are entered in clipboard order",
-        "first basename must match that agent",
-        "Command overrides",
+            "copied file, directory, or image",
+            "/tmp/pasted-...",
+            "paths are entered in clipboard order",
+            "Command overrides",
         "Copied names are sanitized",
         "reveal no host directory",
         "Partial transfers enter the successful paths",
@@ -438,7 +433,7 @@ def test_man_page_renders_user_configuration_template_format_and_examples():
     assert "sbx sync" in prose
     assert "sbx--save" not in prose
     assert "sbxsync" not in prose
-    assert "named, Dockerfile-like recipe" in prose
+    assert "named, Dockerfile-like sandbox recipe" in prose
     assert "/srv/user-config/libresbx/templates/name" in prose
     assert "$HOME/.config/libresbx/templates/name" in prose
     assert "Template names may contain a colon" in prose
@@ -690,9 +685,8 @@ def test_inventory_help_and_docs_publish_the_operational_status_contract():
         "known active workload count",
         "counts appear only for",
         "No number means unavailable",
-        "does not guarantee cleanliness",
-        "never starts a stopped sandbox",
-        "full Microsandbox fields",
+        "Stopped sandboxes may have unknown cleanliness",
+        "full sandbox-runtime fields",
         "sanitizes control and non-ASCII characters",
         "NO_COLOR",
         "sanitized names only",
@@ -722,8 +716,6 @@ def test_removal_coordination_and_data_loss_boundaries_are_documented():
         "may be indefinite",
         "final Git synchronization before deletion",
         "uncommitted guest changes",
-        "msb rm",
-        "final-sync guarantee",
     ):
         assert phrase.casefold() in manual.casefold(), phrase
     for phrase in (
@@ -1286,18 +1278,18 @@ def test_codex_run_help_and_manual_preserve_credential_semantics_at_right_depth(
 
     for phrase in (
         "Built-in Codex",
-        "do not mount or copy the host's real",
-        "ChatGPT OAuth requires host sign-in",
-        "Authorization Bearer header",
+        "keep the host's real",
+        "out of the guest",
+        "Sign in on the host",
         "chatgpt.com",
         "OPENAI_API_KEY",
         "api.openai.com",
-        "future connections",
-        "existing connection keeps its prior snapshot",
+        "Each new agent invocation uses the current host credentials",
+        "existing connection keeps the credentials it started with",
         "start a new invocation and retry",
-        "does not provide complete non-exportability",
+        "does not prevent a compromised guest from exporting a credential",
         "disable\\-credential\\-isolation",
-        "explicit invocation-only fallback",
+        "live-mounts the real host credential read-write",
         "untrusted guest",
         "docs/credential-isolation.md",
     ):
@@ -1356,11 +1348,8 @@ def test_deep_reference_covers_isolated_and_live_mount_claude_credentials():
     for phrase in (
         "Built-in Claude subscription OAuth",
         "no-FROM",
-        "CLAUDE_CODE_OAUTH_TOKEN",
         "api.anthropic.com",
-        "filtered copy",
-        "explicit live-mount fallback",
-        "No other host setting is projected",
+        "non-secret account and onboarding settings",
         "standalone custom",
         "/root/.claude/.credentials.json",
         "read-write",
@@ -1372,6 +1361,14 @@ def test_deep_reference_covers_isolated_and_live_mount_claude_credentials():
         "docs/credential-isolation.md",
     ):
         assert phrase in manual, phrase
+
+    for implementation_detail in (
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "Authorization Bearer header",
+        "filtered copy",
+        "No other host setting is projected",
+    ):
+        assert implementation_detail not in manual
 
     for phrase in (
         "Built-in Claude subscription OAuth normally keeps the host credentials "
@@ -1525,9 +1522,8 @@ def test_include_contract_is_documented_in_the_complete_reference():
     assert "<effective configuration home>/libresbx/templates/" in manual
     assert "COPY" in manual and "RUN" in manual and "ENV" in manual
     assert "FROM" in manual and "ENTRYPOINT" in manual
-    assert "parse time" in manual
-    assert "relative to surrounding" in manual
-    assert "semantic digest" in manual
+    assert "behave as if written at the" in manual
+    assert "select a new sandbox" in manual
     assert "comments" in manual
 
 

@@ -20,8 +20,7 @@ isolated Git workspaces appear under
 A launch from a nested directory preserves that relative path inside the
 workspace. Public network access is allowed unless
 .B \--no\-net
-is set. A runtime failure is fatal: LibreSBX never falls back to host
-execution.
+is set.
 .PP
 .B libresbx
 is an alias for
@@ -32,21 +31,6 @@ Microsandbox mode requires Linux x86-64, access to
 and Microsandbox CLI 0.5.3 or newer.
 Check the installation with
 .BR "msb doctor" .
-.PP
-Earlier versions have a host-bind ownership bug that can make mounted project
-directories appear owned by root to non-root image users.
-.PP
-For a detachable terminal request, LibreSBX prefers compatible
-.B dtach
-0.9 already available in the guest. If it is absent, the first request injects
-the packaged fallback into that sandbox only; later requests reuse it.
-Injection does not invoke a guest package manager or modify the selected image.
-The packaged fallback currently supports Linux x86-64 guests only. Failures
-while locating, copying, or publishing the fallback produce concise actionable
-errors. Once an executable is selected, an actual
-.B dtach
-operation failure is reported as an operation error and does not trigger
-fallback replacement.
 .SH COMMAND MODEL
 Unless an invocation begins with a command listed under
 .BR "COMMAND REFERENCE" ,
@@ -77,10 +61,8 @@ and
 .B claude
 are built-in template names, not additional top-level commands.
 .SH COMMAND REFERENCE
-The commands below form a practical Docker Sandbox-style subset, not full
-Docker compatibility. Docker is not required. Each subsection includes its
-own synopsis, defaults, options or cross-references, important failure effects,
-and an example.
+The commands below provide a practical Docker Sandbox-style subset, not full
+Docker compatibility.
 .SS Shared selectors
 Unless a command says otherwise,
 .I SELECTOR
@@ -175,14 +157,10 @@ for every run option and
 .B HOST CLIPBOARD PASTE
 for optional desktop paste support.
 .PP
-A runtime failure is fatal and never falls back to host execution. Failed Git
-synchronization can make an attached managed run fail after the workload has
-exited while preserving the sandbox and returned state. A detachable run uses
-compatible guest
-.BR dtach
-when available, otherwise the packaged fallback described under
-.BR REQUIREMENTS .
-If neither can be selected, the run is rejected before the workload starts.
+Failed Git synchronization can make an attached managed run fail after the
+workload has exited while preserving the sandbox and returned state. If
+detachable-session support cannot be prepared, a detachable run is rejected
+before the workload starts.
 .PP
 .nf
 sbx ./project codex \--model gpt-5
@@ -227,14 +205,13 @@ necessarily zero; counts appear only for
 .BR Running .
 A trailing
 .B *
-means known dirty state. Its absence does not guarantee cleanliness because
-listing never starts a stopped sandbox to inspect it. Other Microsandbox
-statuses pass through unchanged.
+means known dirty state. Stopped sandboxes may have unknown cleanliness. Other
+sandbox-runtime statuses pass through unchanged.
 .PP
 The table sanitizes control and non-ASCII characters. Terminal output uses
 color and emphasis; redirected output and
 .B NO_COLOR
-are plain. JSON preserves full Microsandbox fields and adds a nonnegative
+are plain. JSON preserves full sandbox-runtime fields and adds a nonnegative
 integer or null
 .B sessions
 value and a
@@ -245,7 +222,7 @@ value of
 .BR unknown ,
 or
 .BR n/a .
-A discovery or provider-list failure produces no trustworthy inventory.
+The command fails if it cannot determine the sandbox inventory.
 .PP
 .nf
 sbx ls \--json /
@@ -268,9 +245,7 @@ prints sanitized
 .B SANDBOX:SESSION
 identifiers. The modes are mutually exclusive.
 .PP
-Listing also reconciles ended sessions. If discovery is ambiguous or session
-state cannot be reconciled, the command reports the failure rather than
-inventing a session inventory.
+The command fails if it cannot determine session state.
 .PP
 .nf
 sbx sessions /
@@ -290,9 +265,8 @@ options.
 .PP
 Press Ctrl-P Ctrl-Q to detach without terminating the workload. Reattachment
 requests a redraw but provides no historical scrollback. Ambiguous selectors,
-no live match, or guest
-.B dtach
-failure ends the attachment without terminating an otherwise live session.
+no live match, or an attachment failure ends the attachment without terminating
+an otherwise live session.
 .PP
 .nf
 sbx attach devbox shell
@@ -407,10 +381,8 @@ There are no command options.
 .PP
 Stop refuses a sandbox with a live detachable session. Synchronization, hook,
 and session failures happen before the stop transition and leave affected
-sandboxes running. A provider stop failure can leave a sandbox in an uncertain
-or partially stopped state; inspect current state before retrying. Do not use raw
-.B msb stop
-to bypass this final-sync guarantee.
+sandboxes running. A stop failure can leave sandbox state uncertain; inspect it
+before retrying.
 .PP
 .nf
 sbx stop devbox
@@ -444,9 +416,7 @@ entire selection if any selected sandbox is busy. A running keepalive sandbox
 without an active workload can be removed normally. Forced waiting has no
 timeout and may be indefinite. Removal preserves commits already returned to
 host remote-tracking refs but not uncommitted guest changes. A failed runtime
-removal retains isolated state and returned refs. Raw
-.B msb rm
-bypasses coordination and loses the final-sync guarantee.
+removal retains isolated state and returned refs.
 .PP
 .nf
 sbx rm \--all \--force ./project
@@ -490,7 +460,7 @@ sbx help COMMAND
 .fi
 .PP
 .B version
-shows provider version information.
+shows LibreSBX and sandbox-runtime version information.
 .B help
 shows local command help without starting a sandbox. The
 .B libresbx
@@ -513,12 +483,11 @@ sandbox and their generated
 .I /tmp/pasted-...
 paths are entered in clipboard order.
 .PP
-The selected agent must be exactly
+The selected agent must be
 .B codex
 or
 .BR claude ,
-terminal mode must be active, and the launched command's first basename must
-match that agent. Command overrides such as
+and terminal mode must be active. Command overrides such as
 .B "sbx \-t codex /bin/bash"
 do not activate paste transfer. Ordinary text paste, redirected or
 noninteractive input, other commands,
@@ -572,13 +541,13 @@ Block network access.
 Expose an existing host path read-write. May be repeated.
 .TP
 .BI "\-r, \--ro\-bind " "PATH"
-Make an initial private microVM copy. May be repeated.
+Make an initial private sandbox copy. May be repeated.
 .TP
 .BI "\-c, \--cpus " "COUNT"
-Set KVM virtual CPUs.
+Set virtual CPUs.
 .TP
 .BI "\-m, \--memory " "SIZE"
-Set KVM memory. Use an integer
+Set sandbox memory. Use an integer
 .B M
 or
 .B G
@@ -600,10 +569,10 @@ When combined with
 either option saves the project setting and exits.
 .TP
 .BI "\-e, \--env " "NAME=VALUE"
-Set one KVM environment value. May be repeated.
+Set one environment value. May be repeated.
 .TP
 .BI "\-t, \--template " "SELECTOR"
-Apply an environment template in KVM mode. See
+Apply an environment template. See
 .BR TEMPLATES .
 .TP
 .BI "\-g, \--git\-seed\-mode " "MODE"
@@ -611,11 +580,9 @@ Choose
 .B fast
 (the default) or
 .B hardened
-host-side Git seed creation. Fast mode uses Git's local clone optimization and
-shares immutable object files when hard links are supported. Hardened mode
-copies the reachable object graph into an independent seed at the cost of
-additional creation time and disk space. Seed mode is part of sandbox identity
-and may be saved.
+host-side Git seed creation. Fast mode favors creation speed and disk sharing.
+Hardened mode creates an independent seed at the cost of additional creation
+time and disk space. Seed mode is part of sandbox identity and may be saved.
 .SS Options for one run
 These options cannot be saved.
 .TP
@@ -637,11 +604,6 @@ Always create a distinct fresh sandbox. Cannot be combined with
 .TP
 .B \--detachable
 Keep an interactive terminal workload alive after detaching with Ctrl-P Ctrl-Q.
-LibreSBX uses compatible
-.B dtach
-from the selected guest image when available, otherwise its sandbox-local
-packaged fallback as described under
-.BR REQUIREMENTS .
 .TP
 .B \--disable\-git\-isolation
 Live-mount the host Git worktree for this invocation instead of creating an
@@ -763,13 +725,13 @@ Block network access.
 Add a read-write host path.
 .TP
 .BI ro-bind " PATH"
-Add a read-only bind or KVM private copy.
+Add a private sandbox copy.
 .TP
 .BI cpus " COUNT"
-Set KVM virtual CPUs.
+Set virtual CPUs.
 .TP
 .BI memory " SIZE"
-Set KVM memory.
+Set sandbox memory.
 .TP
 .BI git-seed-mode " MODE"
 Choose
@@ -787,7 +749,7 @@ The command-line setting wins over both configuration files. These settings
 are not part of template syntax or sandbox identity.
 .TP
 .BI env " NAME=VALUE"
-Set one KVM environment value. May be repeated.
+Set one environment value. May be repeated.
 .TP
 .BI template " SELECTOR"
 Select an environment template.
@@ -814,11 +776,10 @@ template dev
 .PP
 Do not store bearer tokens in configuration. Values set with
 .B env
-are passed to KVM workloads.
+are passed to sandbox workloads.
 .SH TEMPLATES
-A template is a named, Dockerfile-like recipe for a KVM sandbox: which image
-to boot, what to copy or run while preparing it, and what to run by default.
-Templates prepare the Microsandbox environment.
+A template is a named, Dockerfile-like sandbox recipe: which image to boot,
+what to copy or run while preparing it, and what to run by default.
 .PP
 The first word of a command is looked up as a template name before anything
 else. A match runs that template's
@@ -882,8 +843,8 @@ a raw image reference
 A selector beginning with
 .B docker/
 is always treated as an image reference and skips template lookup. Other
-unmatched names are tried as image references. Microsandbox pulls the selected
-image as needed.
+unmatched names are tried as image references. LibreSBX pulls the selected image
+as needed.
 .PP
 Template names may contain a colon; other slash-containing relative paths and
 selectors ending in an extension are rejected.
@@ -894,13 +855,9 @@ or
 .B codex
 overlays the corresponding built-in template. If it omits
 .BR FROM ,
-it retains that built-in image while applying its own preparation,
-environment, and entrypoint instructions. LibreSBX first validates and exposes
-a compatible local Linux x86-64 agent installation through a read-only mount,
-then executes the overlay preparation. If the local agent is missing or
-incompatible, it performs the built-in network
-installation before the overlay preparation. Such an overlay should not
-install or update the agent itself.
+it retains the built-in image and agent provisioning while applying its own
+preparation, environment, and entrypoint instructions. Such an overlay should
+not install or update the agent itself.
 .PP
 An explicit
 .B FROM
@@ -909,7 +866,7 @@ makes a
 or
 .B codex
 template standalone. It uses the selected image without automatic host-agent
-mounting or network fallback. Other custom templates remain standalone.
+provisioning. Other custom templates remain standalone.
 .PP
 Use
 .B "\--template name \--save"
@@ -965,17 +922,10 @@ and nested
 .B INCLUDE
 are rejected.
 .PP
-The fragment is composed at parse time. Its
-.B RUN
-instructions retain their position relative to surrounding top-level
-.B RUN
-instructions; the existing
-.B COPY
-creation phase and
-.B ENV
-execution phase are unchanged. The effective semantic digest is computed from
-the composed instructions, so comments and fragment path changes alone do not
-change sandbox identity. Managed
+The fragment's instructions behave as if written at the
+.B INCLUDE
+position. Changes to those instructions select a new sandbox, while comments
+and fragment path changes alone do not. Managed
 .B claude
 and
 .B codex
@@ -1305,14 +1255,6 @@ at every supported synchronization reason.
 The host must provide a
 .B genie
 executable with database synchronization support.
-The hook prefers a compatible guest installation. For older guests, it copies
-the host executable into a persistent digest-addressed sandbox cache, uses
-that exact version to normalize supported older schemas, and then performs
-guest database export and apply.
-Shared mutable rows use host authority; guest-only rows and history are
-retained and imported to the host.
-Database export, staging, snapshot, and reconciliation semantics belong to the
-hook, not to LibreSBX.
 .PP
 If LibreSBX cannot isolate a repository, it refuses to launch and explains why.
 Use
@@ -1330,7 +1272,6 @@ and every
 path are live read-write host mounts. Sandbox code can modify host files through
 them.
 .PP
-In KVM mode,
 .B \--ro\-bind
 and
 .B COPY
@@ -1340,13 +1281,12 @@ mutable and persist with the sandbox.
 .SS Credential boundary
 Built-in Codex and its
 .B no-FROM
-overlays do not mount or copy the host's real
-.IR auth.json .
-ChatGPT OAuth requires host sign-in and maps the current access token only to
-the Authorization Bearer header at
+overlays keep the host's real
+.I auth.json
+out of the guest. Sign in on the host. ChatGPT OAuth credentials are limited to
 .IR chatgpt.com ;
 .B OPENAI_API_KEY
-is mapped independently for
+credentials are limited to
 .IR api.openai.com .
 The host store remains canonical.
 .PP
@@ -1354,24 +1294,12 @@ Built-in Claude subscription OAuth and
 .B no-FROM
 overlays keep the real host
 .I ~/.claude/.credentials.json
-out of the guest. They map the current token only to the Authorization Bearer
-header at
-.I api.anthropic.com
-as
-.BR CLAUDE_CODE_OAUTH_TOKEN .
-A fresh verified built-in Claude invocation may also receive a filtered copy of
-complete account identity, onboarding state, project trust, and a validated
-theme. This copy contains no token or project history, grants no
-authentication, and cannot modify the host. It applies to the shipped template
-and
-.B no-FROM
-overlays, including the explicit live-mount fallback, but not to standalone
-custom
-.B FROM
-templates, API-key authentication, Codex, or a command override whose first
-word is not
-.BR claude .
-No other host setting is projected.
+out of the guest. Subscription credentials are limited to
+.IR api.anthropic.com .
+A fresh built-in Claude invocation may also receive non-secret account and
+onboarding settings. See
+.I \%docs/credential-isolation.md
+for the copied settings and template limits.
 .PP
 A standalone custom
 .B FROM
@@ -1383,17 +1311,16 @@ This writable boundary remains in effect when the command is overridden.
 .B ANTHROPIC_API_KEY
 is independent of the subscription file.
 .PP
-Before each new agent invocation, LibreSBX reconciles brokered credentials for
-future connections. An existing connection keeps its prior snapshot; after an
-expired-snapshot failure, start a new invocation and retry. Exact-header OAuth
-isolation requires Microsandbox 0.6.7 or newer; Codex API-key authentication
-requires 0.6.6 or newer. The restriction controls credential placement but
-does not provide complete non-exportability from a compromised guest.
+Each new agent invocation uses the current host credentials. An existing
+connection keeps the credentials it started with; after credentials expire or
+change, start a new invocation and retry. OAuth isolation requires Microsandbox
+0.6.7 or newer; Codex API-key authentication requires 0.6.6 or newer. Endpoint
+restriction does not prevent a compromised guest from exporting a credential.
 .PP
 .B \--disable\-credential\-isolation
-is an explicit invocation-only fallback for either named agent template. It
-live-mounts the real host credential read-write, selects a different sandbox
-identity, and lets the untrusted guest and surviving guest processes read,
+live-mounts the real host credential read-write for either named agent template.
+It selects a different sandbox identity and lets the untrusted guest and
+surviving guest processes read,
 modify, and refresh it until the sandbox stops or is removed. Removing the
 sandbox cannot undo host changes already made through the mount. Codex and
 Claude use separate persistent sandboxes. For authentication choices, fixed
