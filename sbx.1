@@ -9,7 +9,9 @@ libresbx, sbx \- run coding agents and commands in isolated sandboxes
 runs commands in a persistent Microsandbox microVM.
 .PP
 For a supported Git worktree, the writable guest workspace is an isolated
-copy by default. With
+copy by default. Committed guest branches are automatically fetched into
+remote-tracking refs in the host repository without changing the host checkout
+or local branches. With
 .BR \--disable\-git\-isolation ,
 LibreSBX instead exposes the host Git worktree directly to the guest, so guest
 changes affect the host. When you run LibreSBX outside a Git worktree, it works

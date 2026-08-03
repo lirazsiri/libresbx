@@ -4,6 +4,8 @@ LibreSBX runs coding agents and ordinary commands in persistent,
 hardware-isolated [Microsandbox](https://github.com/superradcompany/microsandbox)
 microVMs. In a conventional Git worktree, the guest receives a private copy by
 default, so it can edit and commit without modifying the host checkout directly.
+LibreSBX automatically fetches committed guest branches into remote-tracking
+refs in the host repository without changing its checkout or local branches.
 
 `libresbx` is also installed as a convenience alias. The examples use `sbx`.
 

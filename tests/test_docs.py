@@ -21,6 +21,27 @@ from libresbx.config import (
 from libresbx.sbx_compat import help_text as compatibility_help_text
 
 
+def test_high_level_descriptions_highlight_private_git_sync():
+    root = Path(__file__).parents[1]
+    readme_intro = (root / "README.md").read_text().split("## Install", 1)[0]
+    manual_description = (root / "sbx.1").read_text().split(
+        ".SH DESCRIPTION\n", 1
+    )[1].split("\n.SH ", 1)[0]
+    project = load_file(root / "pyproject.toml")["project"]
+
+    for surface in (
+        " ".join(readme_intro.split()),
+        " ".join(manual_description.replace("\\-", "-").split()),
+        " ".join(HELP_TEXT.split()),
+        project["description"],
+    ):
+        normalized = surface.casefold()
+        assert "private" in normalized or "isolated copy" in normalized
+        assert "committed" in normalized or "automatic return" in normalized
+        assert "host" in normalized
+        assert "remote-tracking ref" in normalized
+
+
 def test_readme_and_manual_avoid_internal_shorthand():
     root = Path(__file__).parents[1]
     public_docs = "\n".join(

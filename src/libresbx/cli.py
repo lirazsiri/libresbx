@@ -138,8 +138,8 @@ Usage: sbx [OPTIONS] [DIRECTORY] [COMMAND [ARG...]]
 
 HELP_TEXT = USAGE_TEXT + """\
 
-Run coding agents and commands in Microsandbox microVMs.
-The project directory is writable; network is allowed unless --no-net is set.
+Run coding agents and commands in Microsandbox microVMs. Git worktrees use
+private copies; committed branches automatically return as host remote-tracking refs.
 
 """ + TOP_LEVEL_HELP + """
 Run options:
