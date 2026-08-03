@@ -36,10 +36,17 @@ def test_high_level_descriptions_highlight_private_git_sync():
         project["description"],
     ):
         normalized = surface.casefold()
-        assert "private" in normalized or "isolated copy" in normalized
+        assert (
+            "private" in normalized
+            or "isolated copy" in normalized
+            or "own writable copy" in normalized
+        )
         assert "committed" in normalized or "automatic return" in normalized
         assert "host" in normalized
-        assert "remote-tracking ref" in normalized
+        assert (
+            "remote branch" in normalized
+            or "remote-tracking ref" in normalized
+        )
 
 
 def test_readme_and_manual_avoid_internal_shorthand():
@@ -68,6 +75,14 @@ def test_readme_and_manual_avoid_internal_shorthand():
         "template standalone",
         "host-agent provisioning",
         "effective configuration home",
+        "supported git worktree",
+        "automatic lifecycle return",
+        "are also accepted immediately after",
+        "may also appear immediately after",
+        "executable reason",
+        "use the printed prefix",
+        "force-updated and deleted guest branches",
+        "live host mounts",
     ):
         assert jargon not in public_docs, jargon
 
@@ -472,7 +487,7 @@ def test_man_page_renders_user_configuration_template_format_and_examples():
     assert "prints the file it updated" in prose
     assert "no-net bind PATH ro-bind PATH" in prose
     assert "TEMPLATES" in prose
-    assert "sbx --save" in prose
+    assert "sbx --template npmdev --save" in prose
     assert "sbx sync" in prose
     assert "sbx--save" not in prose
     assert "sbxsync" not in prose
@@ -492,8 +507,8 @@ def test_man_page_renders_user_configuration_template_format_and_examples():
     assert "source must be an absolute host path" in prose
     assert "source beginning with ~/ is resolved" in prose
     assert "COPY ~/projects/shared/settings.json /workspace/settings.json" in prose
-    assert "sbx --template dev --dry-run true" in prose
-    assert "sbx --template dev /bin/sh" in prose
+    assert "sbx --dry-run npmdev" in prose
+    assert "sbx --template npmdev /bin/sh" in prose
     assert "Templates are trusted host configuration" in prose
     assert "HOST CLIPBOARD PASTE" in prose
     assert "Credentials" in prose
@@ -655,10 +670,6 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
         assert phrase.casefold() in readme.casefold(), phrase
 
     for phrase in (
-        "appears after",
-        "must precede the agent name",
-        "after the agent name is removed",
-        "arguments are forwarded unchanged",
         "directory also determines the project configuration",
         "copies a named host variable",
         "short terminal flags",
@@ -779,16 +790,15 @@ def test_public_docs_explain_the_isolated_git_user_contract():
     assert "Git seed for returning commits" not in readme
 
     for phrase in (
-        "isolated writable snapshot",
+        "writable snapshot",
         "do not modify the host checkout",
-        "review returned commits",
+        "Treat fetched work as untrusted",
         "untracked and ignored files",
         "--disable-git-isolation",
         "exposes the host Git worktree directly",
-        "automatically",
-        "remote-tracking refs",
-        "different unused prefix",
-        "without changing the host checkout or its local branches",
+        "remote branches",
+        "sbx-1/main",
+        "host checkout and its local branches remain unchanged",
         "git branch -r",
         "cannot be saved",
     ):
@@ -796,22 +806,21 @@ def test_public_docs_explain_the_isolated_git_user_contract():
     assert "sbx*/branch" not in readme
 
     for phrase in (
-        "own writable snapshot",
+        "gets its own writable snapshot",
         "modify the host checkout",
-        "Review returned commits",
+        "Review fetched commits",
         "untracked and ignored files",
         "--disable-git-isolation",
         "exposes the host Git worktree directly",
-        "after attached",
-        "remote-tracking refs",
-        "different printed prefix",
-        "host checkout and local branches unchanged",
+        "session exits",
+        "remote branches",
+        "sbx-1/main",
+        "host checkout and its local branches remain unchanged",
         "git branch -r",
-        "Force-updated",
-        "deleted guest branches",
-        "Successful sandbox removal",
-        "If removal fails",
-        "Automatic synchronization copies",
+        "branches with commits you may still want",
+        "already merged",
+        "last fetched branches available for review",
+        "automatic fetch described above only brings branches from the sandbox",
         "refuses to launch and explains why",
         "cannot be saved",
     ):
@@ -820,13 +829,13 @@ def test_public_docs_explain_the_isolated_git_user_contract():
 
     assert "sbx*/branch" not in compatibility_help_text("sync")
 
-    for phrase in ("git branch -r", "git log", "git merge", "unused prefix"):
+    for phrase in ("git branch -r", "git log", "git merge", "sbx-1/main"):
         assert phrase.casefold() in readme.casefold(), phrase
     for phrase in (
         "git branch -r",
         "git log sbx/main",
-        "git merge sbx/main",
-        "sbx-<hex>",
+        "git merge sbx-1/main",
+        "sbx-1/main",
         "directory used to create the sandbox",
     ):
         assert phrase.casefold() in manual.casefold(), phrase
@@ -849,29 +858,29 @@ def test_public_docs_explain_the_isolated_git_user_contract():
         "sbx sync [SELECTOR] [--all]",
         "--fetch",
         "--push",
-        "Use `--fetch` or `--push` alone to run only that direction",
-        "both directions in fetch-then-push order",
+        "Use `--fetch` to do only the first",
+        "`--push` to do only the second",
         "host/*",
-        "committed branch tips only",
+        "Sync shares committed branches",
         "git merge host/main",
-        "not tags, the index, uncommitted files",
+        "decide what to merge on either side",
     ):
         assert phrase.casefold() in readme.casefold(), phrase
     for phrase in (
         "sbx sync [SELECTOR] [--all]",
         "--fetch",
         "--push",
-        "By default, LibreSBX first copies",
-        "alone to run only the corresponding step",
-        "fetches the same changed guest branches",
-        "reserved guest",
+        "fetch committed sandbox branches",
+        "host's local branches available inside the sandbox",
+        "do only the first",
+        "do only the second",
         "host/*",
         "Each sandbox and each step is synchronized separately",
         "Retrying updates the branches again",
         "hooks may also run again",
-        "git merge host/branch",
+        "git merge host/main",
         "sbx ls /",
-        "does not transfer tags or uncommitted",
+        "shares committed branches",
     ):
         assert phrase.casefold() in manual.casefold(), phrase
     assert "every matching sandbox" in readme.casefold()
@@ -1128,32 +1137,28 @@ def test_sync_hook_contract_is_documented_on_public_and_contributor_surfaces():
     assert "`--fetch` or `--push` alone selects one direction" in raw_reference
     assert "both directions in fetch-then-push order" in raw_reference
     assert "selected direction or directions succeed" in raw_reference
-    assert ".I EXECUTABLE REASON" in raw_manual
-    for surface in (raw_reference, raw_manual):
-        assert "LIBRESBX_SYNC_REASON" not in surface
-        normalized = " ".join(surface.replace("\\-", "-").split())
-        for reason, trigger in (
-            ("sync", "sbx sync"),
-            ("post-run", "sbx run"),
-            ("post-exec", "sbx exec"),
-            ("pre-stop", "sbx stop"),
-            ("pre-remove", "sbx rm"),
-        ):
-            assert reason in normalized
-            if surface is not readme_section:
-                assert trigger in normalized
+    assert "path/to/hook $REASON" in raw_manual
+    assert "LIBRESBX_SYNC_REASON" not in raw_reference
+    normalized_reference = " ".join(raw_reference.replace("\\-", "-").split())
+    for reason, trigger in (
+        ("sync", "sbx sync"),
+        ("post-run", "sbx run"),
+        ("post-exec", "sbx exec"),
+        ("pre-stop", "sbx stop"),
+        ("pre-remove", "sbx rm"),
+    ):
+        assert reason in normalized_reference
+        assert trigger in normalized_reference
 
     compact_readme_contract = " ".join(readme_section.split()).casefold()
     for phrase in (
         "chmod +x /absolute/path/to/after-sync",
         "sync-hook test /absolute/path/to/after-sync",
-        "synchronization reason",
+        "/absolute/path/to/after-sync sync",
     ):
         assert phrase.casefold() in compact_readme_contract
     for excess in (
-        "libresbx_guest_exec",
         "make test",
-        "#!/bin/sh",
         "xdg_config_home",
         "configuration order",
         "duplicate hook names",
@@ -1183,7 +1188,7 @@ def test_sync_hook_contract_is_documented_on_public_and_contributor_surfaces():
     manual_hook_section = raw_manual.split(".SS Synchronization hooks", 1)[1].split(
         "\n.SS ", 1
     )[0]
-    for embedded_installer in ("cat >", "#!/bin/sh", "set -eu"):
+    for embedded_installer in ("cat >", "set -eu"):
         for surface in (raw_readme, raw_reference, manual_hook_section):
             assert embedded_installer not in surface
 
@@ -1192,20 +1197,22 @@ def test_sync_hook_contract_is_documented_on_public_and_contributor_surfaces():
         assert hand_holding not in raw_reference.casefold()
 
 
-def test_sync_hook_setup_uses_instructions_instead_of_an_embedded_installer():
+def test_sync_hook_setup_uses_a_small_concrete_example():
     root = Path(__file__).parents[1]
     for document in (root / "README.md", root / "docs" / "sync-hooks.md"):
         source = document.read_text()
         assert "chmod +x /absolute/path/to/after-sync" in source
         assert "sync-hook test /absolute/path/to/after-sync" in source
-        for embedded_installer in (
-            "cat >",
-            "case ${XDG_CONFIG_HOME-}",
-            "mkdir -p",
-            "printf 'sync-hook",
-            "#!/bin/sh",
-        ):
-            assert embedded_installer not in source
+    assert '"$LIBRESBX_GUEST_EXEC" npm test' in (root / "README.md").read_text()
+    source = (root / "docs" / "sync-hooks.md").read_text()
+    for embedded_installer in (
+        "cat >",
+        "case ${XDG_CONFIG_HOME-}",
+        "mkdir -p",
+        "printf 'sync-hook",
+        "#!/bin/sh",
+    ):
+        assert embedded_installer not in source
 
 
 def test_sync_hook_operational_limits_and_project_workflow_are_documented():
@@ -1218,25 +1225,30 @@ def test_sync_hook_operational_limits_and_project_workflow_are_documented():
     )
     help_text = " ".join(compatibility_help_text("sync").split())
 
-    for surface in (reference, manual):
-        for phrase in (
-            "Microsandbox 0.6.6 or newer",
-            "inherit",
-            "65,536",
-        ):
-            assert phrase.casefold() in surface.casefold(), phrase
-        for word in ("300", "second"):
-            assert word in surface.casefold(), word
+    for phrase in (
+        "Microsandbox 0.6.6 or newer",
+        "inherit",
+        "65,536",
+        "sbx --save",
+        "stdout",
+        "stderr",
+    ):
+        assert phrase.casefold() in reference.casefold(), phrase
+    for word in ("300", "second"):
+        assert word in reference.casefold(), word
+    assert (
+        "next hook" in reference.casefold()
+        or "later hooks" in reference.casefold()
+    )
 
-    for surface in (reference, manual):
-        for word in (
-            "sbx --save",
-            "stdout",
-            "stderr",
-        ):
-            assert word.casefold() in surface.casefold(), word
-        normalized = surface.casefold()
-        assert "next hook" in normalized or "later hooks" in normalized
+    for phrase in (
+        "Microsandbox 0.6.6 or newer",
+        "failed hook stops later hooks",
+        "completed synchronization",
+    ):
+        assert phrase.casefold() in manual.casefold(), phrase
+    for implementation_detail in ("65,536", "stdout", "stderr", "300-second"):
+        assert implementation_detail not in manual
 
     for phrase in (
         "host-side scripts",
@@ -1510,10 +1522,15 @@ def test_template_discovery_and_quick_start_stay_aligned_on_public_surfaces():
     assert "<configuration directory>/libresbx/templates/" in manual
     assert "COPY ~/projects/shared/settings.json /workspace/settings.json" in manual
     assert "Relative sources are resolved" not in manual
-    assert "sbx \\--template dev \\--dry\\-run" in manual
-    assert "\\--verbose" in manual
+    assert "cat > ~/.config/libresbx/templates/npmdev" in manual
+    assert "sbx \\--dry\\-run npmdev" in manual
+    working_example = manual.split(".SS Working example", 1)[1].split(
+        ".SS Persistence and trust", 1
+    )[0]
+    for setup_noise in ("case ${XDG_CONFIG_HOME-}", "template_dir=", "mkdir \\-p"):
+        assert setup_noise not in working_example
     assert readme.count("XDG_CONFIG_HOME") >= 1
-    assert manual.count("XDG_CONFIG_HOME") == 6
+    assert manual.count("XDG_CONFIG_HOME") == 4
 
 
 def test_readme_uses_plain_user_paths_and_separates_configuration_from_templates():
@@ -1556,7 +1573,7 @@ def test_manual_global_paths_follow_the_effective_configuration_home():
 
     assert {f"/srv/user-config/{path}" for path in relative_paths} <= documented_paths
     assert {f"$HOME/.config/{path}" for path in relative_paths} <= documented_paths
-    assert "~/.config/libresbx" not in manual
+    assert "cat > ~/.config/libresbx/templates/npmdev" in manual
 
 
 def test_include_contract_is_documented_in_the_complete_reference():
@@ -1678,7 +1695,7 @@ def test_readme_is_a_bounded_reader_journey_before_reference_inventory():
     assert quick_start < review < inventory < specialized
 
     for contract in (
-        "Treat returned work as untrusted",
+        "Treat fetched work as untrusted",
         "`--disable-git-isolation` instead exposes the host Git worktree directly",
         "`sbx rm --force .` is destructive",
         "without giving the guest access to the host credential file",

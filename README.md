@@ -4,8 +4,8 @@ LibreSBX runs coding agents and ordinary commands in persistent,
 hardware-isolated [Microsandbox](https://github.com/superradcompany/microsandbox)
 microVMs. In a conventional Git worktree, the guest receives a private copy by
 default, so it can edit and commit without modifying the host checkout directly.
-LibreSBX automatically fetches committed guest branches into remote-tracking
-refs in the host repository without changing its checkout or local branches.
+After a session exits, committed branches with new work appear on the host as
+remote branches without changing its checkout or local branches.
 
 `libresbx` is also installed as a convenience alias. The examples use `sbx`.
 
@@ -42,13 +42,12 @@ sbx codex
 ```
 
 LibreSBX creates or reuses a sandbox for the project. Ask the agent to commit
-its changes. When the session ends, LibreSBX returns committed guest branches
-as remote-tracking refs without changing the host checkout or its local
-branches.
+its changes. When the session ends, we fetch sandbox branches containing
+commits that are not already on the host. They usually appear as remote branches
+such as `sbx/main`; if that name is already in use, you might see `sbx-1/main`
+instead.
 
-Treat returned work as untrusted. LibreSBX prints the ref prefix it used; the
-usual prefix is `sbx`, but it chooses a different unused prefix when needed.
-Review returned commits before importing anything:
+Treat fetched work as untrusted. Review its commits before importing anything:
 
 ```bash
 git branch -r
@@ -99,10 +98,10 @@ requiring Docker.
 
 ### Choose how the guest accesses your files
 
-For a supported Git worktree, the default workspace is an isolated writable
-snapshot. It includes untracked and ignored files, so do not keep secrets in
-the repository directory if the sandbox must not receive them. Guest edits do
-not modify the host checkout.
+By default, when you run LibreSBX from a Git worktree, the sandbox gets its own
+writable snapshot. It includes untracked and ignored files, so do not keep
+secrets in the repository directory if the sandbox must not receive them. Guest
+edits do not modify the host checkout.
 
 `--disable-git-isolation` instead exposes the host Git worktree directly to the
 guest with read-write access. LibreSBX does the same when you run it outside a
@@ -153,15 +152,14 @@ Ordinary text paste behaves normally.
 
 ## Git synchronization
 
-LibreSBX automatically returns committed guest branches after a `run` or `exec`
-command that stays connected until it finishes, and before `stop` and `rm`.
+After a `run` or `exec` session exits, and before `stop` or `rm`, we fetch
+sandbox branches that contain commits not already in a host branch. The host
+checkout and its local branches remain unchanged.
 
-By default, `sbx sync [SELECTOR] [--all]` fetches changed guest branches to the
-host and pushes the host's current local branches into the guest under
-`host/*`. Use `--fetch` or `--push` alone to run only that direction. Specifying
-both flags performs both directions in fetch-then-push order. Sync transfers
-committed branch tips only, not tags, the index, uncommitted files, or worktree
-state. Import a host branch deliberately inside the guest:
+By default, `sbx sync [SELECTOR] [--all]` fetches those sandbox branches and
+makes the host's local branches available inside the sandbox under `host/*`.
+Use `--fetch` to do only the first or `--push` to do only the second. Sync shares
+committed branches. You decide what to merge on either side:
 
 ```bash
 sbx sync .
@@ -174,7 +172,15 @@ use `/ --all` to synchronize all sandboxes.
 
 ### Add a synchronization hook
 
-Create the hook on the host and make it executable:
+For example, a hook at `/absolute/path/to/after-sync` could run the project's
+tests inside the sandbox:
+
+```sh
+#!/bin/sh
+"$LIBRESBX_GUEST_EXEC" npm test
+```
+
+Make it executable:
 
 ```bash
 chmod +x /absolute/path/to/after-sync
@@ -186,7 +192,7 @@ Add it to the global or project configuration:
 sync-hook test /absolute/path/to/after-sync
 ```
 
-LibreSBX passes the synchronization reason as the hook's argument. See the
+Running `sbx sync .` calls it as `/absolute/path/to/after-sync sync`. See the
 [synchronization hooks guide](docs/sync-hooks.md) for available environment
 variables, guest commands, file transfer, ordering, and failure behavior.
 

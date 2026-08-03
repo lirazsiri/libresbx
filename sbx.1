@@ -8,10 +8,10 @@ libresbx, sbx \- run coding agents and commands in isolated sandboxes
 .B LibreSBX
 runs commands in a persistent Microsandbox microVM.
 .PP
-For a supported Git worktree, the writable guest workspace is an isolated
-copy by default. Committed guest branches are automatically fetched into
-remote-tracking refs in the host repository without changing the host checkout
-or local branches. With
+By default, when you run LibreSBX from a Git worktree, the sandbox gets its own
+writable copy. After a session exits, committed branches with new work appear
+on the host as remote branches without changing its checkout or local branches.
+With
 .BR \--disable\-git\-isolation ,
 LibreSBX instead exposes the host Git worktree directly to the guest, so guest
 changes affect the host. When you run LibreSBX outside a Git worktree, it works
@@ -130,26 +130,7 @@ default, and implicit form are described in
 sandbox selection and reuse are described in
 .BR "Reusing sandboxes" .
 .PP
-Put run options before the directory, template name, or command. When
-.BR \--cpus
-or
-.B \--memory
-appears after explicit
-.BR run ,
-it must precede the agent name or
-.BR \-- .
-An optional
-.B \--
-after the agent name is removed; later arguments are forwarded unchanged.
-.BR \--name ,
-.BR \--force ,
-.BR \--new ,
-.BR \--cpus ,
-.BR \--memory ,
-and
-.B \--detachable
-may also appear immediately after
-.BR run .
+Put run options before the directory, template name, or command.
 See
 .B RUN AND CONFIGURATION OPTIONS
 for every run option and
@@ -341,17 +322,15 @@ every matching sandbox is synchronized; use
 .B / \--all
 to synchronize all sandboxes.
 .PP
-By default, LibreSBX first copies committed guest branches into remote-tracking
-branches in the host repository. It then updates the reserved guest
-.B host/*
-refs from local host branches. Use
+By default, we fetch committed sandbox branches into the host repository, then
+make the host's local branches available inside the sandbox under
+.BR host/* .
+Use
 .B \--fetch
-or
+to do only the first or
 .B \--push
-alone to run only the corresponding step. Specifying both flags performs both
-steps in the default order. Neither step checks out, merges, or rebases branches.
-Configured synchronization hooks run in order after the selected step or steps
-succeed. See
+to do only the second. Hooks run after the requested synchronization finishes.
+See
 .B ISOLATED GIT WORKSPACE
 and
 .B Synchronization hooks
@@ -512,16 +491,6 @@ put them before the command, for example:
 .nf
 sbx \--no\-net run codex
 .fi
-.PP
-.BR \--name ,
-.BR \--force ,
-.BR \--new ,
-.BR \--cpus ,
-.BR \--memory ,
-and
-.B \--detachable
-are also accepted immediately after
-.BR run .
 .SS Options that can be saved
 The following options may configure one run or be persisted for the current
 project by adding
@@ -998,16 +967,11 @@ is different: everything after
 .B RUN
 and its separating whitespace is passed unchanged to the shell.
 .SS Working example
-Create a named template:
+At the default configuration location, create a template named
+.BR npmdev :
 .PP
 .nf
-case ${XDG_CONFIG_HOME-} in
-  /*) config_home=$XDG_CONFIG_HOME ;;
-  *)  config_home=$HOME/.config ;;
-esac
-template_dir=$config_home/libresbx/templates
-mkdir \-p "$template_dir"
-cat > "$template_dir/dev" <<'EOF'
+cat > ~/.config/libresbx/templates/npmdev <<'EOF'
 FROM node:22-bookworm
 RUN corepack enable
 ENV NO_UPDATE_NOTIFIER=1
@@ -1018,10 +982,10 @@ EOF
 Preview and use it:
 .PP
 .nf
-sbx \--template dev \--dry\-run true
-sbx \--verbose dev
-sbx \--template dev /bin/sh
-sbx \--template dev \--save
+sbx \--dry\-run npmdev
+sbx npmdev
+sbx \--template npmdev /bin/sh
+sbx \--template npmdev \--save
 .fi
 .PP
 To copy an existing host file, add an explicit source path such as:
@@ -1048,32 +1012,30 @@ run arbitrary commands with the writable project, network access unless
 is set, and any credentials available inside that sandbox. Review templates and
 their sources before use.
 .SH ISOLATED GIT WORKSPACE
-For a supported Git worktree, LibreSBX gives the sandbox its own writable
-snapshot. Editing files, creating branches, and committing inside the sandbox
-does not modify the host checkout. Review returned commits before importing
-them, just as you would review any untrusted change.
+By default, when you run LibreSBX from a Git worktree, the sandbox gets its own
+writable snapshot. Editing files, creating branches, and committing inside the
+sandbox does not modify the host checkout. Review fetched commits before
+importing them, just as you would review any untrusted change.
 .PP
 The snapshot includes everything below the repository directory, including
 untracked and ignored files. Do not keep secrets there if the sandbox should
 not receive them. Paths supplied with
 .B \--bind
-are separate live host mounts and remain directly writable.
+are also exposed to the sandbox with read-write access.
 .PP
-LibreSBX returns changed branches after attached
+After a
 .B run
-and
-.BR exec ,
-and before
+or
+.B exec
+session exits, and before
 .B stop
-and
-.BR rm .
-It copies them into remote-tracking refs in the host repository while
-leaving the host checkout and local branches unchanged. The usual prefix is
-.BR sbx .
-If
-.B sbx
-is already used, LibreSBX chooses another unused prefix and prints it. Review
-returned work with ordinary Git commands:
+or
+.BR rm ,
+we fetch sandbox branches that contain commits not already available from a
+host branch. They appear as remote branches, usually under
+.BR sbx/ .
+The host checkout and its local branches remain unchanged. Review fetched work
+with ordinary Git commands:
 .PP
 .nf
 git branch \-r
@@ -1081,171 +1043,106 @@ git log sbx/main
 git diff HEAD..sbx/main
 .fi
 .PP
-Use the printed prefix instead of
+If
 .B sbx
-when LibreSBX selected a different one. Force-updated and deleted guest branches move
-or remove their corresponding remote-tracking refs. Guest branches already
-merged into guest
-.B main
-or already reachable from a host local branch are omitted, and previously
-returned refs are removed when their branches become merged. Successful
-sandbox removal leaves the last returned refs
-available for review. Before removal, LibreSBX also refuses an isolated Git
-worktree with uncommitted Git changes. Commit wanted work to a
-branch first, or use
-.B sbx rm --force SELECTOR
-to discard it explicitly. Ignored files do not affect this Git cleanliness
-check. If synchronization fails, LibreSBX refuses to stop or remove the sandbox
-so work is not silently discarded. If the cleanliness check fails, LibreSBX
-refuses unforced removal; the check does not gate
-.BR stop .
-If removal fails, the sandbox files and returned refs remain.
+is already in use,
+.B "git branch \-r"
+might show
+.B sbx-1/main
+instead:
 .PP
-Automatic synchronization copies guest branches to the host after attached
-.B run
-and
-.BR exec ,
-and before
-.B stop
-and
-.BR rm .
-The explicit
+.nf
+git log sbx-1/main
+git merge sbx-1/main
+.fi
+.PP
+We keep branches with commits you may still want. Branches already merged into
+the sandbox's
+.B main
+or a host branch do not remain in the fetched list. Removing a sandbox leaves
+its last fetched branches available for review.
+.PP
+Before removal, commit any work you want to keep. LibreSBX refuses to remove a
+sandbox with uncommitted Git changes unless you use
+.B sbx rm --force SELECTOR
+to discard them. Ignored files do not affect this check. If fetching branches
+fails, the sandbox keeps running and is not removed.
+.PP
+The automatic fetch described above only brings branches from the sandbox to
+the host. By default, the explicit
 .B sync
-command fetches the same changed guest branches into the host repository, then
-pushes local host branches into the guest. Use
+command does that and also makes the host's local branches available inside the
+sandbox under
+.B host/*
+so you can merge one deliberately. Use
 .B \--fetch
 or
 .B \--push
-alone to select one direction; specifying both selects both. Run
-.B git branch \-r
-and use the exact prefix printed by synchronization. The usual prefix
-is
-.BR sbx ;
-for example:
+when you want only one direction:
 .PP
 .nf
-git log sbx/main
-git merge sbx/main
+sbx sync .
+sbx exec \-- git merge host/main
 .fi
 .PP
-Substitute a different printed prefix such as
-.B sbx-<hex>
-when LibreSBX could not use
-.BR sbx .
-The second step then replaces the reserved guest
-.B host/*
-remote-tracking branches with the host's local branches. Neither step checks
-out, merges, or rebases anything, and neither changes an index, worktree, or
-local branch. In the guest, merge a host branch manually with
-.B git merge host/branch
-when wanted.
-.PP
-Synchronization exchanges committed branch tips only. It does not transfer
-tags or uncommitted files, index state, or worktree changes. See the
+Synchronization shares committed branches and leaves both working trees and
+local branches as they are. Commit changes before syncing, then choose what to
+merge on either side. See the
 .B sync
 command subsection for matching, concurrent commands, failures, and restoring
 stopped sandboxes.
 .SS Synchronization hooks
-Synchronization hooks are executables on the host that run after LibreSBX
-synchronizes an isolated Git workspace. Create the hook at a stable
-absolute path, then make it executable:
+A synchronization hook is a program on the host that runs after branches have
+been synchronized. For example, this hook runs unit tests inside the sandbox:
+.PP
+.nf
+#!/bin/sh
+"$LIBRESBX_GUEST_EXEC" python \-m pytest tests/unit
+.fi
+.PP
+Save it as
+.I /absolute/path/to/after-sync
+and make it executable:
 .PP
 .nf
 chmod +x /absolute/path/to/after-sync
 .fi
 .PP
-Add the hook to the global
-.B libresbx/config
-below the configuration directory, such as
-.I /srv/user-config/libresbx/config
-for the absolute XDG example under
-.BR CONFIGURATION ,
-or to a project configuration.
-.B "sbx \-\-save"
-prints the project configuration path:
+Add it to the global or project configuration:
 .PP
 .nf
 sync-hook test /absolute/path/to/after-sync
 .fi
 .PP
-Run
-.BR "sbx sync" .
-Built-in Git synchronization runs first, followed by hooks one at a time in
-configuration order.
+Run it with
+.BR "sbx sync ." .
+Branches are synchronized first, followed by hooks in configuration order.
 .PP
-LibreSBX invokes each hook as
-.I EXECUTABLE REASON
-from the host project directory. Use
-.B LIBRESBX_GUEST_EXEC
-followed by the exact guest command and arguments to run a command in the
-existing sandbox. Python hooks may instead use
-.B libresbx.sync_client
-.BR run ,
-.BR popen ,
-.BR copy_to ,
-and
-.BR copy_from .
-.PP
-LibreSBX supplies these environment variables to hooks:
+We invoke each hook from the host project directory as:
 .PP
 .nf
-LIBRESBX_SYNC_HOOK
-LIBRESBX_SYNC_HOST_PROJECT
-LIBRESBX_SYNC_GUEST_ROOT
-LIBRESBX_SYNC_TMPDIR
-LIBRESBX_GUEST_EXEC
+path/to/hook $REASON
 .fi
 .PP
-The
-.I REASON
-argument tells the hook why synchronization ran:
-.B sync
-for
-.BR "sbx sync" ;
-.B post-run
-after a
-.BR "sbx run" ;
-.B post-exec
-after a
-.BR "sbx exec" ;
-.B pre-stop
-before
-.BR "sbx stop" ;
-or
-.B pre-remove
-before
-.BR "sbx rm" .
-Hooks inherit the host environment, but LibreSBX owns the variables listed
-above.
+For example,
+.B sbx sync
+invokes the hook above as:
 .PP
-Global hooks run in configuration order. A project hook with the same name
-replaces the global hook in that position,
-.B no-sync-hook
-removes a global hook, and other project hooks run afterward in project order.
-Names must be unique within each configuration file.
+.nf
+/absolute/path/to/after-sync sync
+.fi
 .PP
-Hooks run after synchronization for isolated Git workspaces and require
-Microsandbox 0.6.6 or newer.
+A failed hook stops later hooks, but completed synchronization and earlier hook
+changes remain. Hooks run on the host, so treat data read from the sandbox as
+untrusted. Synchronization hooks require Microsandbox 0.6.6 or newer.
 .PP
-A failed hook stops later hooks. Completed synchronization and changes made by
-earlier hooks remain, so hooks must be safe to run again after a failure. Each
-hook has a 300-second timeout and may emit at most 65,536 bytes on stdout and
-65,536 bytes on stderr. Exceeding a limit fails the hook.
-.PP
-LibreSBX trusts hook executables and configuration. The guest, guest
-output, diagnostics, and copied guest data are untrusted. Validate
-guest-derived data before using it on the host. Hook executables and
-configuration must remain outside paths exposed as guest-writable.
-.PP
-The source repository includes
+See
+.I \%docs/sync-hooks.md
+in the source distribution for reason values, other environment variables,
+copying files, limits, and advanced configuration. The source distribution also
+includes
 .I examples/sync-hooks/genie_db_sync.py
-as a complete Genie database synchronization hook. It keeps the host and guest
-databases in sync with
-.B genie db sync
-at every supported synchronization reason.
-The host must provide a
-.B genie
-executable with database synchronization support.
+as a complete example.
 .PP
 If LibreSBX cannot isolate a repository, it refuses to launch and explains why.
 Use
@@ -1257,7 +1154,7 @@ and cannot be saved. Outside a Git worktree, the sandbox also works directly in
 the host directory. In both cases, the sandbox can change anything in the
 exposed directory.
 .SH FILES, NETWORK, AND PERSISTENCE
-Supported Git worktrees use isolated copies. Directories outside Git, explicit
+Git worktrees use isolated copies by default. Directories outside Git, explicit
 .BR \--disable\-git\-isolation ,
 and every
 .B \--bind
