@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -216,10 +217,10 @@ class _FakeTransport:
                 return self._completed(command, 78)
             session_id, document = command[5], command[6].encode()
             key = (sandbox, session_id)
-            if key in self.sessions:
-                return self._completed(command, 75)
             if sum(owner == sandbox for owner, _session in self.sessions) >= 256:
                 return self._completed(command, 77)
+            if key in self.sessions:
+                return self._completed(command, 75)
             self.sessions[key] = _FakeSession(document)
             return self._completed(command)
         if label == "libresbx-session-list":
@@ -439,6 +440,130 @@ def test_two_fake_local_dtach_sessions_attach_independently_without_msb():
     second_attach.connection.write(b"second-only")
     assert second_attach.connection._endpoint.writes == [b"second-only"]
     assert first_attach.connection._endpoint.writes == [b"first-only"]
+
+
+@pytest.mark.parametrize(
+    ("executable", "expected"),
+    (
+        ("/bin/bash", "bash"),
+        ("/usr/local/bin/plain.Name_2-ok", "plain.Name_2-ok"),
+        ("/usr/local/bin/a  b💥c", "a-b-c"),
+        ("/usr/local/bin/...---___", "shell"),
+        ("/", "shell"),
+        ("/usr/local/bin/é漢", "shell"),
+        ("/usr/local/bin/" + "a" * 31 + "-tail", "a" * 31),
+    ),
+)
+def test_session_id_uses_bounded_sanitized_executable_basename(
+    executable,
+    expected,
+):
+    provider = _provider(_FakeTransport(), "0" * 32)
+
+    connection = provider.start_terminal(
+        "box", (executable,), TERMINAL, SessionMetadata({})
+    )
+
+    assert connection.session_id == SessionId(expected)
+    assert len(connection.session_id.value) <= 32
+
+
+def test_same_command_sessions_use_first_free_numeric_suffix():
+    transport = _FakeTransport()
+    provider = _provider(
+        transport,
+        "0" * 32,
+        "1" * 32,
+        "2" * 32,
+    )
+
+    connections = tuple(
+        provider.start_terminal(
+            "box", ("/bin/bash",), TERMINAL, SessionMetadata({})
+        )
+        for _index in range(3)
+    )
+
+    assert tuple(connection.session_id.value for connection in connections) == (
+        "bash",
+        "bash-2",
+        "bash-3",
+    )
+    assert [
+        command[5]
+        for _sandbox, command, _limit in transport.captures
+        if command[3] == "libresbx-session-init"
+    ] == ["bash", "bash", "bash-2", "bash", "bash-2", "bash-3"]
+
+
+def test_collision_suffix_keeps_session_id_within_total_length_bound():
+    provider = _provider(_FakeTransport(), "0" * 32, "1" * 32)
+    command = ("/usr/local/bin/" + "a" * 32,)
+
+    first = provider.start_terminal(
+        "box", command, TERMINAL, SessionMetadata({})
+    )
+    second = provider.start_terminal(
+        "box", command, TERMINAL, SessionMetadata({})
+    )
+
+    assert first.session_id.value == "a" * 32
+    assert second.session_id.value == "a" * 30 + "-2"
+    assert len(second.session_id.value) == 32
+
+
+def test_concurrent_same_command_starts_allocate_unique_session_ids():
+    transport = _FakeTransport()
+    providers = tuple(
+        _provider(transport, f"{index:032x}") for index in range(8)
+    )
+
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        connections = tuple(
+            executor.map(
+                lambda provider: provider.start_terminal(
+                    "box", ("/bin/bash",), TERMINAL, SessionMetadata({})
+                ),
+                providers,
+            )
+        )
+
+    assert {connection.session_id.value for connection in connections} == {
+        "bash",
+        "bash-2",
+        "bash-3",
+        "bash-4",
+        "bash-5",
+        "bash-6",
+        "bash-7",
+        "bash-8",
+    }
+
+
+def test_acknowledging_session_reuses_first_free_suffix():
+    transport = _FakeTransport(immediate_exit=0)
+    provider = _provider(
+        transport,
+        "0" * 32,
+        "1" * 32,
+        "2" * 32,
+        "3" * 32,
+    )
+    first, second, third = tuple(
+        provider.start_terminal(
+            "box", ("/bin/bash",), TERMINAL, SessionMetadata({})
+        )
+        for _index in range(3)
+    )
+
+    provider.acknowledge_reconciled("box", second.session_id)
+    replacement = provider.start_terminal(
+        "box", ("/bin/bash",), TERMINAL, SessionMetadata({})
+    )
+
+    assert first.session_id == SessionId("bash")
+    assert third.session_id == SessionId("bash-3")
+    assert replacement.session_id == SessionId("bash-2")
 
 
 def test_guest_mkdir_claim_admits_only_one_concurrent_attachment():
@@ -1548,7 +1673,7 @@ def test_start_waits_for_dtach_readiness_and_preserves_started_master_on_failure
         )
 
     assert "did not become ready" in str(not_ready.value)
-    session = transport.sessions[("box", "s-" + "6" * 32)]
+    session = transport.sessions[("box", "durable-workload")]
     assert session.socket
     assert transport.terminals[0][2].closed
     assert [command[3] for _sandbox, command, _limit in transport.captures][-2:] == [
@@ -1655,14 +1780,14 @@ def test_guest_terminal_scripts_have_no_inner_model_or_ctrl_l_redraw():
 
 
 def test_safe_session_ids_are_the_only_guest_path_and_selection_input():
-    session_id = SessionId("s-" + "f" * 32)
+    session_id = SessionId("bash-2")
     assert local_socket_path(session_id) == (
         f"{local_sessions.GUEST_SESSION_DIRECTORY}/{session_id}.socket"
     )
     for value in (
-        "other",
-        "s-" + "f" * 31 + "/",
-        "s-" + "f" * 31 + ".",
+        "a" * 33,
+        "unsafe.",
+        "unsafe/",
     ):
         with pytest.raises(SessionContractError):
             local_socket_path(SessionId(value))
@@ -2099,6 +2224,205 @@ def test_simultaneous_empty_catalog_starts_retry_busy_admission():
 
     assert len({connection.session_id for connection in connections}) == 2
     assert len(transport.sessions) == 2
+
+
+def _gated_state_mkdir_environment(tmp_path, state):
+    real_mkdir = shutil.which("mkdir")
+    assert real_mkdir is not None and os.path.isabs(real_mkdir)
+    shim_directory = tmp_path / "mkdir-shim"
+    shim_directory.mkdir()
+    gate_directory = tmp_path / "mkdir-gate"
+    gate_directory.mkdir()
+    shim = shim_directory / "mkdir"
+    shim.write_text(
+        "#!/bin/sh\n"
+        "if test \"$#\" -eq 1 && test \"$1\" = \"$GATED_STATE\"; then\n"
+        "    : >\"$MKDIR_GATE/ready.$$\" || exit 97\n"
+        "    while :; do\n"
+        "        count=0\n"
+        "        for ready in \"$MKDIR_GATE\"/ready.*; do\n"
+        "            test -f \"$ready\" || continue\n"
+        "            count=$((count + 1))\n"
+        "        done\n"
+        "        test \"$count\" -ge 2 && break\n"
+        "        sleep 0.01\n"
+        "    done\n"
+        "fi\n"
+        "exec \"$REAL_MKDIR\" \"$@\"\n"
+    )
+    shim.chmod(0o700)
+    return {
+        **os.environ,
+        "PATH": f"{shim_directory}:{os.environ.get('PATH', '')}",
+        "GATED_STATE": str(state),
+        "MKDIR_GATE": str(gate_directory),
+        "REAL_MKDIR": real_mkdir,
+    }
+
+
+def test_real_initializer_converges_absent_state_and_allocates_unique_ids(
+    tmp_path,
+):
+    state = tmp_path / "sessions"
+    initializer_environment = _gated_state_mkdir_environment(tmp_path, state)
+
+    class ShellInitializeTransport(_FakeTransport):
+        def __init__(self):
+            super().__init__()
+            self.initializations = []
+
+        def capture(self, sandbox, command, *, timeout, output_limit):
+            command = tuple(command)
+            if command[3] != "libresbx-session-init":
+                return super().capture(
+                    sandbox,
+                    command,
+                    timeout=timeout,
+                    output_limit=output_limit,
+                )
+            self.captures.append((sandbox, command, output_limit))
+            self.capture_options.append((command[3], timeout, output_limit))
+            guest_command = (*command[:4], str(state), *command[5:])
+            completed = subprocess.run(
+                guest_command,
+                check=False,
+                capture_output=True,
+                env=initializer_environment,
+                timeout=3,
+            )
+            self.initializations.append((command[5], completed.returncode))
+            if completed.returncode == 0:
+                self.sessions[(sandbox, command[5])] = _FakeSession(
+                    command[6].encode()
+                )
+            return subprocess.CompletedProcess(
+                command,
+                completed.returncode,
+                completed.stdout,
+                completed.stderr,
+            )
+
+    transport = ShellInitializeTransport()
+    providers = (_provider(transport), _provider(transport))
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        connections = tuple(
+            executor.map(
+                lambda provider: provider.start_terminal(
+                    "box", ("/bin/bash",), TERMINAL, SessionMetadata({})
+                ),
+                providers,
+            )
+        )
+
+    assert {connection.session_id.value for connection in connections} == {
+        "bash",
+        "bash-2",
+    }
+    assert ("bash", 0) in transport.initializations
+    assert ("bash", 75) in transport.initializations
+    assert all(status != 76 for _session_id, status in transport.initializations)
+    assert (state / "bash.json").is_file()
+    assert (state / "bash-2.json").is_file()
+
+    admission = state / ".admission"
+    admission.mkdir()
+    contended = subprocess.run(
+        (
+            "/bin/sh",
+            "-c",
+            local_sessions._INITIALIZE_SESSION,
+            "libresbx-session-init",
+            str(state),
+            "bash-3",
+            '{"session_id":"bash-3"}',
+        ),
+        check=False,
+        capture_output=True,
+        env=initializer_environment,
+        timeout=3,
+    )
+    assert contended.returncode == 78
+    admission.rmdir()
+
+    assert not (state / ".admission").exists()
+    assert not (state / "bash-3.json").exists()
+    assert not tuple(state.glob("*.json.new"))
+
+    mutation_root = tmp_path / "old-initializer"
+    mutation_root.mkdir()
+    mutated_state = mutation_root / "sessions"
+    mutated_environment = _gated_state_mkdir_environment(
+        mutation_root,
+        mutated_state,
+    )
+    current_prefix = """if ! mkdir "$state" 2>/dev/null; then
+    test -d "$state" && test ! -L "$state" || exit 76
+fi"""
+    former_prefix = """if test -e "$state"; then
+    test -d "$state" && test ! -L "$state" || exit 76
+else
+    mkdir "$state" || exit 76
+fi"""
+    assert local_sessions._INITIALIZE_SESSION.count(current_prefix) == 1
+    mutated_initializer = local_sessions._INITIALIZE_SESSION.replace(
+        current_prefix,
+        former_prefix,
+    )
+
+    def initialize():
+        return subprocess.run(
+            (
+                "/bin/sh",
+                "-c",
+                mutated_initializer,
+                "libresbx-session-init",
+                str(mutated_state),
+                "bash",
+                '{"session_id":"bash"}',
+            ),
+            check=False,
+            capture_output=True,
+            env=mutated_environment,
+            timeout=3,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = tuple(executor.map(lambda _index: initialize(), range(2)))
+
+    assert sorted(result.returncode for result in results) == [0, 76]
+
+
+@pytest.mark.parametrize("state_kind", ("file", "symlink"))
+def test_real_initializer_rejects_non_directory_or_symlink_state(
+    tmp_path,
+    state_kind,
+):
+    state = tmp_path / "sessions"
+    if state_kind == "file":
+        state.write_text("not a directory")
+    else:
+        target = tmp_path / "target"
+        target.mkdir()
+        state.symlink_to(target, target_is_directory=True)
+
+    completed = subprocess.run(
+        (
+            "/bin/sh",
+            "-c",
+            local_sessions._INITIALIZE_SESSION,
+            "libresbx-session-init",
+            str(state),
+            "bash",
+            '{"session_id":"bash"}',
+        ),
+        check=False,
+        capture_output=True,
+        timeout=3,
+    )
+
+    assert completed.returncode == 76
+    assert not (tmp_path / "target" / "bash.json").exists()
 
 
 def test_partial_acknowledgement_leaves_metadata_as_uncertain_evidence():

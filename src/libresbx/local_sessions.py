@@ -72,7 +72,12 @@ SESSION_ATTACH_WAIT_TIMEOUT = 2.0
 SESSION_ARTIFACT_LIMIT = 64 * 1024
 DETACH_SEQUENCE = b"\x10\x11"
 DETACH_PREFIX_TIMEOUT = 1.0
-_SESSION_ID_RE = re.compile(r"s-[0-9a-f]{32}\Z")
+_MAX_SESSION_ID_LENGTH = 32
+_DISALLOWED_SESSION_ID_RUN_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_SESSION_ID_EDGE_PUNCTUATION = "._-"
+_SESSION_ID_RE = re.compile(
+    r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,30}[A-Za-z0-9])?\Z"
+)
 _EXIT_STATUS_RE = re.compile(rb"(?:0|[1-9][0-9]{0,2})\n?\Z")
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
@@ -167,17 +172,15 @@ state=$1
 session=$2
 document=$3
 umask 077
-if test -e "$state"; then
+if ! mkdir "$state" 2>/dev/null; then
     test -d "$state" && test ! -L "$state" || exit 76
-else
-    mkdir "$state" || exit 76
 fi
 chmod 700 "$state" || exit 76
 admission="$state/.admission"
 mkdir "$admission" 2>/dev/null || exit 78
 trap 'rmdir "$admission" 2>/dev/null || :' EXIT HUP INT TERM
 count=0
-for existing in "$state"/s-*.json; do
+for existing in "$state"/[A-Za-z0-9]*.json; do
     test -e "$existing" || test -L "$existing" || continue
     count=$((count + 1))
     test "$count" -lt 256 || exit 77
@@ -315,7 +318,7 @@ elif test ! -e "$state"; then
 elif ! test -d "$state" || ! test -r "$state" || ! test -x "$state"; then
     exit 74
 fi
-for metadata in "$state"/s-*.json; do
+for metadata in "$state"/[A-Za-z0-9]*.json; do
     test -f "$metadata" || continue
     name=${{metadata##*/}}
     session=${{name%.json}}
@@ -1329,8 +1332,24 @@ class LocalDtachSessionProvider:
             return executable
         return self._install_dtach(sandbox)
 
-    def _new_session_id(self) -> SessionId:
-        session_id = SessionId(f"s-{self._token()}")
+    @staticmethod
+    def _new_session_id(command: Sequence[str], allocation: int) -> SessionId:
+        executable = posixpath.basename(command[0].rstrip("/"))
+        base = _DISALLOWED_SESSION_ID_RUN_RE.sub("-", executable)
+        base = base.strip(_SESSION_ID_EDGE_PUNCTUATION)
+        base = base[:_MAX_SESSION_ID_LENGTH].rstrip(
+            _SESSION_ID_EDGE_PUNCTUATION
+        )
+        base = base or "shell"
+        if allocation == 1:
+            value = base
+        else:
+            suffix = f"-{allocation}"
+            stem = base[: _MAX_SESSION_ID_LENGTH - len(suffix)].rstrip(
+                _SESSION_ID_EDGE_PUNCTUATION
+            )
+            value = (stem or "shell") + suffix
+        session_id = SessionId(value)
         if _SESSION_ID_RE.fullmatch(session_id.value) is None:
             raise LocalSessionError(
                 "Local session ID generator returned an unsafe value."
@@ -1404,39 +1423,50 @@ class LocalDtachSessionProvider:
                 working_directory,
                 *workload_command,
             )
-        session_id = self._new_session_id()
         claim_owner = self._new_claim_owner()
-        document = self._session_document(
-            sandbox, session_id, tuple(command), metadata
-        )
-        initialize_command = (
-            "/bin/sh",
-            "-c",
-            _INITIALIZE_SESSION,
-            "libresbx-session-init",
-            GUEST_SESSION_DIRECTORY,
-            session_id.value,
-            document,
-        )
-        for attempt in range(50):
-            completed = self._capture(
-                sandbox,
-                initialize_command,
-                operation="initialize detachable session",
-                allowed_statuses=frozenset({0, 77, 78}),
+        session_id: SessionId | None = None
+        for allocation in range(1, MAX_SESSION_RECORDS + 1):
+            candidate = self._new_session_id(command, allocation)
+            document = self._session_document(
+                sandbox, candidate, tuple(command), metadata
             )
-            if completed.returncode != 78:
-                break
-            if attempt < 49:
-                time.sleep(0.01)
-        if completed.returncode == 77:
-            raise LocalSessionError(
-                f"Local session catalog already has {MAX_SESSION_RECORDS} "
-                "live or pending records; reconcile an ended session and retry."
+            initialize_command = (
+                "/bin/sh",
+                "-c",
+                _INITIALIZE_SESSION,
+                "libresbx-session-init",
+                GUEST_SESSION_DIRECTORY,
+                candidate.value,
+                document,
             )
-        if completed.returncode == 78:
+            for attempt in range(50):
+                completed = self._capture(
+                    sandbox,
+                    initialize_command,
+                    operation="initialize detachable session",
+                    allowed_statuses=frozenset({0, 75, 77, 78}),
+                )
+                if completed.returncode != 78:
+                    break
+                if attempt < 49:
+                    time.sleep(0.01)
+            if completed.returncode == 75:
+                continue
+            if completed.returncode == 77:
+                raise LocalSessionError(
+                    f"Local session catalog already has {MAX_SESSION_RECORDS} "
+                    "live or pending records; reconcile an ended session and retry."
+                )
+            if completed.returncode == 78:
+                raise LocalSessionError(
+                    "Local session admission is busy; retry the detachable session."
+                )
+            session_id = candidate
+            break
+        if session_id is None:
             raise LocalSessionError(
-                "Local session admission is busy; retry the detachable session."
+                "Could not allocate a unique local session ID within the bounded "
+                "session catalog; reconcile an ended session and retry."
             )
         guest_command = (
             "/bin/sh",

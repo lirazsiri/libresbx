@@ -576,8 +576,9 @@ def test_bare_attach_does_not_prefer_detached_over_live_attached_candidate():
         ("quiet", "box???:safe\n"),
         (
             "table",
-            "SANDBOX  SESSION  STATUS     ATTACHED  COMMAND  CREATED\n"
-            "box???  safe  live  no  echo???  2026-07-29T03:00:00+00:00\n",
+            "SANDBOX  SESSION  STATUS  ATTACHED  COMMAND  CREATED\n"
+            "box???   safe     live    no        echo???  "
+            "2026-07-29T03:00:00+00:00\n",
         ),
     ],
 )
@@ -594,6 +595,68 @@ def test_session_text_output_sanitizes_untrusted_display_fields(
     )
 
     _emit_session_records((record,), output=output)
+
+    assert capsys.readouterr().out == expected
+
+
+def test_session_table_output_aligns_unequal_width_columns(capsys):
+    records = (
+        SessionRecord(
+            sandbox="b",
+            session_id=SessionId("shell"),
+            command="echo",
+            created_at=NOW,
+            liveness=SessionLiveness.LIVE,
+            attachment=SessionAttachment.DETACHED,
+        ),
+        SessionRecord(
+            sandbox="long-box",
+            session_id=SessionId("bash-2"),
+            command="python -m worker",
+            created_at=NOW,
+            liveness=SessionLiveness.UNCERTAIN,
+            attachment=SessionAttachment.UNCERTAIN,
+            uncertainty=SessionUncertainty(
+                SessionUncertaintyReason.MALFORMED_STATE
+            ),
+        ),
+    )
+
+    _emit_session_records(records, output="table")
+
+    lines = capsys.readouterr().out.splitlines()
+    starts = tuple(lines[0].index(header) for header in (
+        "SANDBOX",
+        "SESSION",
+        "STATUS",
+        "ATTACHED",
+        "COMMAND",
+        "CREATED",
+    ))
+    assert tuple(lines[1][start:].split(maxsplit=1)[0] for start in starts) == (
+        "b",
+        "shell",
+        "live",
+        "no",
+        "echo",
+        NOW.isoformat(),
+    )
+    assert tuple(lines[2][start:].split(maxsplit=1)[0] for start in starts) == (
+        "long-box",
+        "bash-2",
+        "uncertain",
+        "unknown",
+        "python",
+        NOW.isoformat(),
+    )
+
+
+@pytest.mark.parametrize(
+    ("output", "expected"),
+    (("table", ""), ("quiet", ""), ("json", "[]\n")),
+)
+def test_empty_session_output_preserves_each_format(capsys, output, expected):
+    _emit_session_records((), output=output)
 
     assert capsys.readouterr().out == expected
 

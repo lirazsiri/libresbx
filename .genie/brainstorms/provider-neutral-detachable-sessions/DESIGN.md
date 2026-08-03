@@ -158,6 +158,13 @@ because the filesystem is shared.
 
 ### Local Microsandbox adapter
 
+The local adapter automatically chooses short IDs from the sanitized
+executable basename, with `shell` as the fallback. The first session uses the
+unsuffixed name, then atomic provider allocation claims the first free numeric
+suffix such as `-2` or `-3`. IDs stay within 32 characters and cannot be
+selected by the user. Other providers retain their own opaque identity scheme,
+including native or gateway-preallocated Cloudflare session IDs.
+
 The local adapter uses one private dtach Unix-domain socket per session inside
 the existing sandbox. Commands are launched without shell interpolation through
 a small fixed guest wrapper that records the final exit status and removes the
@@ -271,7 +278,7 @@ next authenticated gateway operation rather than adding a scheduler.
 | 1 | Preserve multiple active workloads and sessions per sandbox. | This is an existing, heavily used LibreSBX contract. |
 | 2 | Make detachable execution opt-in with `--detachable`. | It adds capability without changing current PTY behavior or nesting users unexpectedly. |
 | 3 | Use `sessions` and `attach` as provider-neutral commands. | Users need discovery and reconnection independently of provider implementation. |
-| 4 | Use sandbox-local opaque IDs and one shared CWD-first, global-second singular sandbox resolver; a missing attach selector is empty. | It avoids a global session namespace, makes unambiguous local or sole-global cases zero-argument, and prevents command-specific selector drift. |
+| 4 | Use provider-assigned sandbox-local opaque IDs and one shared CWD-first, global-second singular sandbox resolver; a missing attach selector is empty. | Provider ownership supports local and remote identity schemes, sandbox scoping avoids a global namespace, and shared resolution prevents command-specific selector drift. |
 | 5 | Intercept `Ctrl-P Ctrl-Q` in the host client. | One portable detach gesture must not depend on guest configuration or reach the application. |
 | 6 | Use one private dtach socket per local Microsandbox session with dtach input scanning disabled. | It is an off-the-shelf single-PTY carrier without tmux's window, prefix, screen, or nesting behavior. |
 | 7 | Do not install dtach implicitly into arbitrary images. | Image mutation is a trusted template decision and package managers are not universal. |
@@ -280,6 +287,7 @@ next authenticated gateway operation rather than adding a scheduler.
 | 10 | Promise no historical output beyond what a provider naturally buffers. | dtach deliberately keeps no screen history while Cloudflare has a bounded ring; durable recording is a separate product. |
 | 11 | Allow only one attached client per session in v1. | Multiple sessions satisfy the stated need without input/resize contention or collaboration semantics. |
 | 12 | Snapshot remote state only at a quiescent no-writer boundary. | Concurrent session writes make per-session-completion snapshots falsely consistent. |
+| 13 | Let the local Microsandbox adapter automatically allocate command-derived IDs using the first free numeric suffix. | Short IDs make local discovery and attach commands convenient without adding user-selected names or constraining other providers. |
 
 ## Risks & Assumptions
 
@@ -356,7 +364,7 @@ Cloudflare provider wish before executing it.
 ## Design Review Evidence
 
 - **Verdict:** SHIP
-- **Reviewed content SHA-256:** `a283b0be8b4ce13d2bb5be9b611cb3ddefbd273fa249762b8db463db11159e05`
-- **Reviewer:** /root/review_attach_selector_design
-- **Reviewed at:** 2026-07-29T03:54:12.000Z
+- **Reviewed content SHA-256:** `a1b356c86a58f39991fcfb150eba21a02140132c06ad90e42e39e06e0d0401a9`
+- **Reviewer:** /root/design_review_session_naming_amendment
+- **Reviewed at:** 2026-08-03T08:34:42.000Z
 <!-- genie-design-review:end -->

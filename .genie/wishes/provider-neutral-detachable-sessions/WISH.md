@@ -61,7 +61,7 @@ multi-session boundary through its native session API.
 | 1 | Preserve multiple active sessions per sandbox. | Concurrent workloads are current public behavior and a demonstrated user requirement. |
 | 2 | Make detachable execution opt-in with `--detachable`. | Existing direct PTYs and users' host-tmux workflows remain unchanged. |
 | 3 | Add `sessions` and `attach` above a narrow provider session capability. | Discovery and reconnection remain stable across local and cloud implementations. |
-| 4 | Use sandbox-local opaque session IDs and one shared CWD-first, global-second singular sandbox resolver; omitted attach input is an empty selector. | This avoids a global session namespace, makes the unambiguous CWD or sole-global case zero-argument, and prevents selector drift between commands/providers. |
+| 4 | Use provider-assigned sandbox-local opaque session IDs and one shared CWD-first, global-second singular sandbox resolver; omitted attach input is an empty selector. | Provider ownership supports local and remote identity schemes, sandbox scoping avoids a global namespace, and shared resolution prevents command-specific selector drift. |
 | 5 | Intercept `Ctrl-P Ctrl-Q` in the LibreSBX client. | The detach sequence is provider-neutral and no carrier-specific control byte reaches the workload. |
 | 6 | Use private dtach sockets locally with dtach detach-key scanning disabled. | dtach preserves one raw PTY without tmux windows, prefixes, status, screen emulation, or nesting behavior. |
 | 7 | Require an explicit dtach capability in the selected image. | LibreSBX must not infer a package manager or mutate a custom image without template authority. |
@@ -69,6 +69,7 @@ multi-session boundary through its native session API.
 | 9 | Reconcile ended detached work lazily and never replay it. | A disconnected client cannot finish host sync or autostop, while a daemon would add disproportionate machinery. |
 | 10 | Promise a live PTY and redraw, not historical output. | dtach retains no screen history; Cloudflare's bounded replay remains a provider enhancement. |
 | 11 | Publish remote durable state only after all known writers are quiescent. | Per-session snapshots during concurrent workspace mutation would claim false consistency. |
+| 12 | Let the local Microsandbox adapter automatically allocate command-derived IDs using the first free numeric suffix. | Short IDs make local discovery and attach commands convenient without adding user-selected names or constraining other providers. |
 
 ## Simplicity Case
 
@@ -171,6 +172,8 @@ to Microsandbox.
 - [ ] Parser/application tests pin empty-selector CWD-first/global-second
   resolution, exact-name preference within each scope, one-session success,
   and side-effect-free sandbox/session ambiguity.
+- [ ] Session table columns align using their computed content widths; an empty
+  table or quiet inventory emits nothing, while empty JSON emits `[]`.
 - [ ] Characterization tests cover managed `--name`, `exec`, `sync`, `attach`,
   and `cp` through the same resolver, while `ls`, `stop`, and forced `rm`
   preserve their documented multi-target cardinality.
@@ -205,6 +208,10 @@ host daemon.
 **Acceptance Criteria:**
 - [ ] Fake-provider and transport tests run two local dtach sessions
   concurrently and attach them independently without a real Microsandbox.
+- [ ] Local IDs use a sanitized executable basename with a `shell` fallback,
+  stay within 32 characters, and atomically allocate the unsuffixed name then
+  the first free `-2`, `-3`, or later suffix, including concurrent starts and
+  reuse after reconciliation.
 - [ ] Unit PTY tests prove ordinary control sequences are not interpreted by an
   inner multiplexer and only the complete detach sequence is consumed.
 - [ ] Socket names and guest metadata cannot construct host paths/argv or
@@ -333,6 +340,46 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 ---
 
 ## Review Results
+
+### Session list UX execution review - 2026-08-03T08:41:39Z
+
+- **Review context:** Execution review after fix loop 3
+- **Verdict:** SHIP
+- **Uncommitted diff SHA-256:**
+  `91d8a634be6941815d39729c4f49314c6d9689abb0168b4799cd06f8e1bdc932`
+- **Governing design reviewed-content SHA-256:**
+  `a1b356c86a58f39991fcfb150eba21a02140132c06ad90e42e39e06e0d0401a9`
+- **Governing wish amendment reviewed SHA-256:**
+  `22704120908d50897e8072c22a37d83e343146f2cd7459d5464ed7217cc483b9`
+- **Reviewer:** `/root/final_review_session_list_ux`
+- **Severity gaps:** None.
+- **Evidence:** Computed-width columns, exact empty output contracts, local
+  command-derived first-free IDs, provider-neutral opacity, bounded atomic
+  allocation, and the missing-state race correction all passed review. The
+  exact focused suite passed 182 tests in 2.57 seconds. The deterministic race
+  mutation returns `[0, 76]` for the former initializer and the corrected
+  initializer allocates `bash` and `bash-2`.
+- **Residual boundary:** The historical real Microsandbox E2E environment
+  blocker remains separate and is not represented as passing.
+
+### Session naming amendment plan review - 2026-08-03T08:37:40Z
+
+- **Review context:** Plan amendment review
+- **Verdict:** SHIP
+- **Reviewed WISH SHA-256:**
+  `22704120908d50897e8072c22a37d83e343146f2cd7459d5464ed7217cc483b9`
+- **Governing design reviewed-content SHA-256:**
+  `a1b356c86a58f39991fcfb150eba21a02140132c06ad90e42e39e06e0d0401a9`
+- **Reviewer:** `/root/plan_review_session_naming_amendment`
+- **Severity gaps:** None.
+- **Evidence:** Provider-neutral IDs remain provider-assigned, sandbox-local,
+  and opaque. The local Microsandbox adapter alone derives bounded IDs from
+  executable names and atomically allocates the first free numeric suffix.
+  Group 1 pins computed-width table alignment and exact empty table, quiet,
+  and JSON behavior. The amendment adds no user-selected names, registry,
+  daemon, compatibility path, or Cloudflare identity constraint.
+- **Status handling:** The wish remains `IN_PROGRESS`; this amendment review
+  does not regress the active execution lifecycle to `APPROVED`.
 
 ### Integration decision — 2026-07-30
 

@@ -480,7 +480,10 @@ def _emit_session_records(
                 f"{sanitize_session_display(record.session_id.value)}"
             )
         return
-    print("SANDBOX  SESSION  STATUS     ATTACHED  COMMAND  CREATED")
+    if not records:
+        return
+    headers = ("SANDBOX", "SESSION", "STATUS", "ATTACHED", "COMMAND", "CREATED")
+    rows: list[tuple[str, ...]] = []
     for record in records:
         attached = (
             "yes"
@@ -489,12 +492,28 @@ def _emit_session_records(
             if record.attachment.value == "detached"
             else "unknown"
         )
+        rows.append(
+            (
+                sanitize_session_display(record.sandbox),
+                sanitize_session_display(record.session_id.value),
+                record.liveness.value,
+                attached,
+                sanitize_session_display(record.command),
+                record.created_at.isoformat(),
+            )
+        )
+    widths = tuple(
+        max(len(header), *(len(row[index]) for row in rows))
+        for index, header in enumerate(headers)
+    )
+    for row in (headers, *rows):
         print(
-            f"{sanitize_session_display(record.sandbox)}  "
-            f"{sanitize_session_display(record.session_id.value)}  "
-            f"{record.liveness.value}  {attached}  "
-            f"{sanitize_session_display(record.command)}  "
-            f"{record.created_at.isoformat()}"
+            "  ".join(
+                value.ljust(widths[index])
+                if index < len(row) - 1
+                else value
+                for index, value in enumerate(row)
+            )
         )
 
 
