@@ -2744,10 +2744,11 @@ def test_final_detachable_session_syncs_once_then_rechecks_and_autostops(
         )
         return subprocess.CompletedProcess(argv, 0, stdout, "")
 
+    def synchronize(*_args, reason, **_kwargs):
+        events.append(("sync", "box", reason))
+
     monkeypatch.setattr(
-        microsandbox_backend,
-        "_synchronize_lifecycle_target",
-        lambda *_args, **_kwargs: events.append(("sync", "box")),
+        microsandbox_backend, "_synchronize_lifecycle_target", synchronize
     )
     hooks = _session_hooks(
         load_isolated=lambda _name, _labels: object(),
@@ -2789,7 +2790,7 @@ def test_final_detachable_session_syncs_once_then_rechecks_and_autostops(
         ("inventory", "box"),
         ("exclusive", "box"),
         ("provider", "inspect"),
-        ("sync", "box"),
+        ("sync", "box", "post-run"),
         ("reconciled", "box", "s-one"),
         ("inventory", "box"),
         ("acknowledged", "box", "s-one"),

@@ -2487,6 +2487,7 @@ def reconcile_detachable_sessions(
                     _synchronize_lifecycle_target(
                         inspected,
                         isolated,
+                        reason="post-run",
                         run=run,
                         executable=executable,
                         environment=environment,
