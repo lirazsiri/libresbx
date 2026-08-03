@@ -987,7 +987,11 @@ class SessionApplication:
         assert result.conflict is not None
         raise SessionResolutionError(
             SessionResolutionReason(result.conflict.value),
-            session_selector,
+            (
+                session_selector
+                if session_selector is not None
+                else selected.session_id.value
+            ),
             (selected.session_id,),
         )
 

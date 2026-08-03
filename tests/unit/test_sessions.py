@@ -784,6 +784,8 @@ def test_competing_attach_is_rejected_by_atomic_provider_claim(tmp_path):
 
     assert first.session_id == SessionId("only")
     assert caught.value.reason is SessionResolutionReason.ATTACHED
+    assert caught.value.selector == "only"
+    assert str(caught.value) == "session selector 'only' is attached: only"
     assert provider.events == [
         ("reconcile", "box"),
         ("list", "box"),
