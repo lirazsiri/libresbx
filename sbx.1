@@ -9,14 +9,16 @@ libresbx, sbx \- run coding agents and commands in isolated sandboxes
 runs commands in a persistent Microsandbox microVM.
 .PP
 By default, when you run LibreSBX from a Git worktree, the sandbox gets its own
-writable copy. After a session exits, committed branches with new work appear
-on the host as remote branches without changing its checkout or local branches.
-With
-.BR \--disable\-git\-isolation ,
-LibreSBX instead exposes the host Git worktree directly to the guest, so guest
-changes affect the host. When you run LibreSBX outside a Git worktree, it works
-directly in the host directory. Inside the guest, directories exposed directly
-from the host appear under
+writable copy. Changes in the sandbox do not affect the host checkout. After a
+session exits, committed branches with new work appear on the host as remote
+branches; host local branches remain unchanged.
+.PP
+When you run LibreSBX outside a Git worktree, the sandbox works directly in the
+host directory, so its changes affect host files immediately. The same is true
+for a Git worktree when you use
+.BR \--disable\-git\-isolation .
+.PP
+Inside the guest, directories exposed directly from the host appear under
 .BR /sandboxed/ ;
 isolated Git workspaces appear under
 .BR /sandboxed-git/ .

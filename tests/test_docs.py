@@ -48,6 +48,16 @@ def test_high_level_descriptions_highlight_private_git_sync():
             or "remote-tracking ref" in normalized
         )
 
+    manual_paragraphs = manual_description.split(".PP\n")
+    happy_path = manual_paragraphs[1]
+    direct_host_access = manual_paragraphs[2]
+    assert "By default" in happy_path
+    assert "Git worktree" in happy_path
+    assert "disable\\-git\\-isolation" not in happy_path
+    assert "outside a Git worktree" in direct_host_access
+    assert "disable\\-git\\-isolation" in direct_host_access
+    assert "affect host files immediately" in direct_host_access
+
 
 def test_readme_and_manual_avoid_internal_shorthand():
     root = Path(__file__).parents[1]
@@ -811,7 +821,7 @@ def test_public_docs_explain_the_isolated_git_user_contract():
         "Review fetched commits",
         "untracked and ignored files",
         "--disable-git-isolation",
-        "exposes the host Git worktree directly",
+        "changes affect host files immediately",
         "session exits",
         "remote branches",
         "sbx-1/main",
