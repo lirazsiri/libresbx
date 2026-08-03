@@ -537,6 +537,7 @@ def test_compatibility_contract_is_discoverable_without_bloating_top_level_help(
 
     manual_contract = (
         "not full Docker compatibility",
+        "Docker is not required",
         "./project",
         "determines the project configuration",
         "NAME=VALUE",
