@@ -36,6 +36,14 @@ LibreSBX requires Linux x86-64, access to
 and Microsandbox CLI 0.5.3 or newer.
 Check the installation with
 .BR "msb doctor" .
+.PP
+Host clipboard paste also requires
+.B wl-paste
+from
+.B wl-clipboard
+on Wayland, or
+.B xclip
+on X11.
 .SH COMMAND MODEL
 Unless an invocation begins with a command listed under
 .BR "COMMAND REFERENCE" ,
@@ -450,27 +458,15 @@ shows local command help without starting a sandbox. The
 executable is an alias for
 .BR sbx .
 .SH HOST CLIPBOARD PASTE
-On a local Linux desktop, file paste is available for terminal sessions using
+On a local Linux desktop, file paste is available during an interactive
 .B sbx codex
 or
 .B sbx claude
-without a command override. For other commands, use
+session without a command override. Press Ctrl+V after copying a file,
+directory, or image. LibreSBX copies it into the guest and pastes its path into
+the session. Ordinary text paste behaves normally. For other commands, use
 .B sbx cp
-to copy files. Install
-.B wl-paste
-from
-.B wl-clipboard
-for Wayland, or
-.B xclip
-for X11. Press Ctrl+V with a copied file, directory, or image. LibreSBX copies
-successful items into the active sandbox and enters their generated
-.I /tmp/pasted-...
-paths in clipboard order. Ordinary text paste continues normally.
-.PP
-LibreSBX sanitizes copied names. Copied content remains in the sandbox's
-.I /tmp
-until it is cleared. Partial transfers enter the successful paths. If nothing
-can be copied, LibreSBX leaves Ctrl+V for the agent to handle.
+to copy files.
 .SH RUN AND CONFIGURATION OPTIONS
 The options in this section configure
 .B run

@@ -260,16 +260,11 @@ def test_host_clipboard_paste_is_actionable_without_runtime_plumbing():
     actionable_contract = (
         "local Linux desktop",
         "file paste is available",
-        "wl-paste",
-        "wl-clipboard",
-        "xclip",
-        "copied file, directory, or image",
-        "/tmp/pasted-...",
-        "paths in clipboard order",
+        "interactive",
+        "copying a file, directory, or image",
         "without a command override",
-        "sanitizes copied names",
-        "Partial transfers enter the successful paths",
-        "leaves Ctrl+V for the agent",
+        "copies it into the guest",
+        "pastes its path into the session",
         "Ordinary text paste",
         "sbx cp",
     )
@@ -283,7 +278,20 @@ def test_host_clipboard_paste_is_actionable_without_runtime_plumbing():
     clipboard = raw_manual.split(".SH HOST CLIPBOARD PASTE", 1)[1].split(
         "\n.SH ", 1
     )[0]
+    requirements = raw_manual.split(".SH REQUIREMENTS", 1)[1].split(
+        "\n.SH ", 1
+    )[0]
+    for prerequisite in ("wl-paste", "wl-clipboard", "xclip"):
+        assert prerequisite in requirements
     for implementation_detail in (
+        "wl-paste",
+        "wl-clipboard",
+        "xclip",
+        "/tmp/pasted-...",
+        "paths in clipboard order",
+        "sanitizes copied names",
+        "Partial transfers enter the successful paths",
+        "leaves Ctrl+V for the agent",
         "text/uri-list",
         "x-special/gnome-copied-files",
         "image/png",
