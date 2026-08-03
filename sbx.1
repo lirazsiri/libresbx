@@ -1202,18 +1202,11 @@ tags or uncommitted files, index state, or worktree changes. See the
 command subsection for selection, concurrency, partial-failure, and runtime
 restoration behavior.
 .SS Synchronization hooks
-Synchronization hooks are host-side scripts that run after LibreSBX
-synchronizes a managed isolated Git workspace. This example creates a hook
-that runs the guest's test suite only when triggered by an actual
-.BR "sbx sync" :
+Synchronization hooks are host-side executables that run after LibreSBX
+synchronizes a managed isolated Git workspace. Create the hook at a stable
+absolute path, then make it executable:
 .PP
 .nf
-cat > /absolute/path/to/after-sync <<'EOF'
-#!/bin/sh
-set -eu
-[ "$#" -eq 1 ] && [ "$1" = sync ] || exit 0
-"$LIBRESBX_GUEST_EXEC" make test
-EOF
 chmod +x /absolute/path/to/after-sync
 .fi
 .PP

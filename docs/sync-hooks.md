@@ -2,36 +2,21 @@
 
 Synchronization hooks extend LibreSBX synchronization with trusted host-side
 automation. A hook can run commands in the existing guest and exchange files
-with it. This minimal hook runs the guest's test suite only when triggered by
-an actual `sbx sync`. It creates the executable under the effective
-configuration home and writes the absolute path required by the current
-configuration grammar:
+with it.
+
+Create the hook as a host executable at a stable absolute path, then make it
+executable:
 
 ```sh
-case ${XDG_CONFIG_HOME-} in
-  /*) config_home=$XDG_CONFIG_HOME ;;
-  *) config_home=$HOME/.config ;;
-esac
-hook="$config_home/libresbx/hooks/after-sync"
-mkdir -p "$(dirname "$hook")"
-cat >"$hook" <<'EOF'
-#!/bin/sh
-set -eu
-[ "$#" -eq 1 ] && [ "$1" = sync ] || exit 0
-"$LIBRESBX_GUEST_EXEC" make test
-EOF
-chmod +x "$hook"
-mkdir -p "$config_home/libresbx"
-printf 'sync-hook test %s\n' "$hook" >>"$config_home/libresbx/config"
+chmod +x /absolute/path/to/after-sync
 ```
 
-If the configuration already has a hook named `test`, replace that line instead
-of appending another; duplicate hook names are invalid.
+Add the executable to the global configuration or the project configuration
+printed by `sbx --save`:
 
-The appended line has the accepted form
-`sync-hook test /absolute/path/to/after-sync`, with the actual absolute
-configuration-home path substituted. To configure a project instead, put that
-same line in the project configuration printed by `sbx --save`.
+```text
+sync-hook test /absolute/path/to/after-sync
+```
 
 On a synchronization boundary, LibreSBX completes built-in Git synchronization
 and then invokes:
@@ -104,8 +89,8 @@ The executable
 is a complete hook for reconciling a project's host and guest Genie databases
 with `genie db sync`. It handles a missing database on either side, uses
 Genie's export mode for WAL-safe copies, and reapplies the reconciled database
-to the guest. Unlike the test hook above, it reconciles at every supported
-reason: `sync`, `post-run`, `post-exec`, `pre-stop`, and `pre-remove`. The
+to the guest at every supported reason: `sync`, `post-run`, `post-exec`,
+`pre-stop`, and `pre-remove`. The
 example owns those database, staging, snapshot, and reconciliation decisions;
 LibreSBX only supplies the synchronization boundary and guest-command
 interface.

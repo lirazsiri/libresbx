@@ -45,11 +45,9 @@ def test_builtin_host_agent_fast_path_and_fallback_are_documented():
         "missing or incompatible",
         "built-in network installation",
     ):
-        assert phrase in readme
+        assert phrase in manual
+        assert phrase not in readme
     for phrase in (
-        "compatible local Linux x86-64 agent installation",
-        "read-only mount",
-        "missing or incompatible",
         "network installation before",
         "template standalone",
         "without automatic host-agent",
@@ -62,22 +60,24 @@ def test_automatic_dtach_fallback_boundary_is_documented():
     readme = " ".join((root / "README.md").read_text().split())
     manual = " ".join((root / "sbx.1").read_text().split())
 
-    for document in (readme, manual):
-        for phrase in (
-            "prefers compatible",
-            "already available in the guest",
-            "first request injects the packaged fallback",
-            "that sandbox only",
-            "guest package manager",
-            "modify the selected image",
-            "Linux x86-64 guests only",
-            "locating, copying, or publishing",
-            "concise actionable errors",
-            "actual",
-            "operation failure",
-            "does not trigger fallback replacement",
-        ):
-            assert phrase in document, phrase
+    implementation_contract = (
+        "prefers compatible",
+        "already available in the guest",
+        "first request injects the packaged fallback",
+        "that sandbox only",
+        "guest package manager",
+        "modify the selected image",
+        "Linux x86-64 guests only",
+        "locating, copying, or publishing",
+        "concise actionable errors",
+        "operation failure",
+        "does not trigger fallback replacement",
+    )
+    for phrase in implementation_contract:
+        assert phrase in manual, phrase
+        assert phrase not in readme, phrase
+    for phrase in ("--detachable", "Ctrl-P Ctrl-Q", "sbx attach"):
+        assert phrase in readme
 
 
 def test_command_syntax_uses_canonical_names_without_alias_duplication():
@@ -162,19 +162,11 @@ def test_host_clipboard_paste_is_actionable_without_runtime_plumbing():
     manual = " ".join(raw_manual.replace("\\-", "-").split())
 
     readme_contract = (
-        "wl-paste",
         "wl-clipboard",
         "xclip",
         "press Ctrl+V",
         "guest-readable paths",
-        "forwards the original Ctrl+V",
         "managed `sbx codex` or `sbx claude`",
-        "sbx exec",
-        "sbx cp",
-        "macOS",
-        "Windows",
-        "remote hosts",
-        "No display, Wayland, or X11 socket is exposed",
     )
     for phrase in readme_contract:
         assert phrase.casefold() in readme.casefold(), phrase
@@ -231,6 +223,8 @@ def test_host_clipboard_paste_is_actionable_without_runtime_plumbing():
         "input-only PTY shim",
     ):
         assert excluded_detail.casefold() not in clipboard.casefold()
+    for installation_detail in ("install", "wl-clipboard", "xclip"):
+        assert installation_detail.casefold() not in clipboard.casefold()
 
 
 def test_manual_command_reference_is_local_and_single_sources_shared_rules():
@@ -289,14 +283,13 @@ def test_documentation_heading_order_surface_roles_and_local_links_are_stable():
     expected_markdown_headings = {
         readme_path: (
             "Install",
-            "Quick start: run, commit, and review",
-            "Choose the workspace boundary",
+            "Quick start",
+            "Command reference",
             "Work with a sandbox",
-            "Git tasks",
+            "Git synchronization",
             "Credentials",
             "Configuration",
             "Templates",
-            "Command reference",
             "Development",
         ),
         credential_path: (
@@ -735,7 +728,7 @@ def test_removal_coordination_and_data_loss_boundaries_are_documented():
         assert phrase.casefold() in manual.casefold(), phrase
     for phrase in (
         "`sbx rm --force .` is destructive",
-        "discards those guest changes",
+        "discards uncommitted changes in the guest",
         "cannot undo writes already made through live mounts",
     ):
         assert phrase.casefold() in readme.casefold(), phrase
@@ -764,8 +757,6 @@ def test_public_docs_explain_the_isolated_git_user_contract():
         "collision-free",
         "without changing the host checkout or its local branches",
         "git branch -r",
-        "force-updated or deleted guest branches",
-        "successful sandbox removal",
         "cannot be saved",
         "not a security boundary",
     ):
@@ -825,13 +816,10 @@ def test_public_docs_explain_the_isolated_git_user_contract():
     assert "live\\-workspace" not in raw_manual
     for phrase in (
         "sbx sync [SELECTOR] [--all]",
-        "first returns eligible guest tips",
-        "reserved guest",
         "host/*",
-        "not one transaction",
-        "retry `sbx sync`",
-        "git merge host/branch",
-        "not tags, uncommitted files",
+        "committed branch tips only",
+        "git merge host/main",
+        "not tags, the index, uncommitted files",
     ):
         assert phrase.casefold() in readme.casefold(), phrase
     for phrase in (
@@ -846,9 +834,9 @@ def test_public_docs_explain_the_isolated_git_user_contract():
         "does not transfer tags or uncommitted",
     ):
         assert phrase.casefold() in manual.casefold(), phrase
-    for document in (readme, manual):
-        for phrase in ("selector's scope", "every match"):
-            assert phrase.casefold() in document.casefold(), phrase
+    for phrase in ("selector's scope", "every match"):
+        assert phrase.casefold() in readme.casefold(), phrase
+        assert phrase.casefold() in manual.casefold(), phrase
     for hidden_detail in (
         "git-upload-pack",
         "disposable staging",
@@ -861,7 +849,7 @@ def test_public_docs_explain_the_isolated_git_user_contract():
     for document in (readme, manual):
         assert "fast" in document
         assert "hardened" in document
-        assert "sandbox identity" in document
+    assert "sandbox identity" in manual
 
 
 def test_sync_hook_fixture_examples_are_executable_and_convergent(tmp_path):
@@ -1074,12 +1062,12 @@ def test_sync_hook_contract_is_documented_on_public_and_contributor_surfaces():
     raw_readme = (root / "README.md").read_text()
     raw_reference = (root / "docs" / "sync-hooks.md").read_text()
     raw_manual = (root / "sbx.1").read_text()
-    readme_section = raw_readme.split("### Automate synchronization", 1)[1].split(
-        "### Recover from synchronization failure", 1
+    readme_section = raw_readme.split("### Add a synchronization hook", 1)[1].split(
+        "## Credentials", 1
     )[0]
     reader_journey = (
-        '"$LIBRESBX_GUEST_EXEC" make test',
         "/absolute/path/to/after-sync sync",
+        '"$LIBRESBX_GUEST_EXEC" python -m pytest tests/unit',
         "copy_from(",
         "no-sync-hook report",
         "300 seconds",
@@ -1087,12 +1075,11 @@ def test_sync_hook_contract_is_documented_on_public_and_contributor_surfaces():
     )
     positions = tuple(raw_reference.index(item) for item in reader_journey)
     assert positions == tuple(sorted(positions))
-    for surface in (readme_section, raw_reference, raw_manual):
+    for surface in (raw_reference, raw_manual):
         prose = " ".join(surface.replace("\\-", "-").split()).casefold()
         for phrase in (
             "sync-hook test /absolute/path/to/after-sync",
             "libresbx_guest_exec",
-            "make test",
         ):
             assert phrase in prose, phrase
         assert "git-sync" not in surface
@@ -1100,9 +1087,8 @@ def test_sync_hook_contract_is_documented_on_public_and_contributor_surfaces():
 
     assert "/absolute/path/to/after-sync sync" in raw_reference
     assert ".I EXECUTABLE REASON" in raw_manual
-    for surface in (readme_section, raw_reference, raw_manual):
+    for surface in (raw_reference, raw_manual):
         assert "LIBRESBX_SYNC_REASON" not in surface
-        assert '[ "$#" -eq 1 ] && [ "$1" = sync ] || exit 0' in surface
         normalized = " ".join(surface.replace("\\-", "-").split())
         for reason, trigger in (
             ("sync", "sbx sync"),
@@ -1115,7 +1101,22 @@ def test_sync_hook_contract_is_documented_on_public_and_contributor_surfaces():
             if surface is not readme_section:
                 assert trigger in normalized
 
-    assert readme_section.index("```sh") < readme_section.index("configuration order")
+    compact_readme_contract = " ".join(readme_section.split()).casefold()
+    for phrase in (
+        "chmod +x /absolute/path/to/after-sync",
+        "sync-hook test /absolute/path/to/after-sync",
+        "synchronization reason",
+    ):
+        assert phrase.casefold() in compact_readme_contract
+    for excess in (
+        "libresbx_guest_exec",
+        "make test",
+        "#!/bin/sh",
+        "xdg_config_home",
+        "configuration order",
+        "duplicate hook names",
+    ):
+        assert excess.casefold() not in compact_readme_contract
     assert "docs/sync-hooks.md" in readme_section
 
     contributor = (root / "CONTRIBUTING.md").read_text().casefold()
@@ -1137,50 +1138,32 @@ def test_sync_hook_contract_is_documented_on_public_and_contributor_surfaces():
         ):
             assert implementation_detail not in surface.casefold()
 
-    for hand_holding in ("make the script executable", "$editor"):
+    manual_hook_section = raw_manual.split(".SS Synchronization hooks", 1)[1].split(
+        "\n.SS ", 1
+    )[0]
+    for embedded_installer in ("cat >", "#!/bin/sh", "set -eu"):
+        for surface in (raw_readme, raw_reference, manual_hook_section):
+            assert embedded_installer not in surface
+
+    for hand_holding in ("$editor",):
         assert hand_holding not in raw_readme.casefold()
         assert hand_holding not in raw_reference.casefold()
 
 
-@pytest.mark.parametrize(
-    ("xdg_value", "uses_xdg"),
-    ((None, False), ("absolute", True), ("relative-config", False)),
-)
-def test_first_sync_hook_example_runs_from_effective_configuration_home(
-    tmp_path, xdg_value, uses_xdg
-):
+def test_sync_hook_setup_uses_instructions_instead_of_an_embedded_installer():
     root = Path(__file__).parents[1]
     for document in (root / "README.md", root / "docs" / "sync-hooks.md"):
         source = document.read_text()
-        script = source.split("```sh", 1)[1].split("```", 1)[0]
-        case = "unset" if xdg_value is None else xdg_value
-        home = tmp_path / document.stem / case / "home"
-        absolute_xdg = tmp_path / document.stem / case / "xdg"
-        config_home = absolute_xdg if uses_xdg else home / ".config"
-        environment = {"HOME": str(home), "PATH": os.environ["PATH"]}
-        if xdg_value is not None:
-            environment["XDG_CONFIG_HOME"] = (
-                str(absolute_xdg) if uses_xdg else xdg_value
-            )
-        subprocess.run(
-            ["/bin/sh", "-eu", "-c", script],
-            check=True,
-            env=environment,
-        )
-        hook = config_home / "libresbx" / "hooks" / "after-sync"
-        config = config_home / "libresbx" / "config"
-        assert hook.stat().st_mode & 0o100
-        assert config.read_text() == f"sync-hook test {hook}\n"
-        assert hook.read_text().startswith("#!/bin/sh\nset -eu\n")
-        store = ConfigStore(
-            str(tmp_path),
-            home=str(home),
-            xdg_config_home=str(absolute_xdg) if uses_xdg else None,
-        )
-        loaded = store.load()
-        assert [(item.name, item.executable) for item in loaded.sync_hooks] == [
-            ("test", str(hook))
-        ]
+        assert "chmod +x /absolute/path/to/after-sync" in source
+        assert "sync-hook test /absolute/path/to/after-sync" in source
+        for embedded_installer in (
+            "cat >",
+            "case ${XDG_CONFIG_HOME-}",
+            "mkdir -p",
+            "printf 'sync-hook",
+            "#!/bin/sh",
+        ):
+            assert embedded_installer not in source
 
 
 def test_sync_hook_operational_limits_and_project_workflow_are_documented():
@@ -1244,25 +1227,27 @@ def test_readme_routes_credential_decisions_to_the_deep_reference():
     normalized_section = " ".join(section.split())
     normalized_guide = " ".join(guide.split())
 
-    for provider, mode in (
-        ("Codex", "ChatGPT OAuth"),
-        ("Codex", "`OPENAI_API_KEY`"),
-        ("Claude", "Subscription OAuth"),
-        ("Claude", "`ANTHROPIC_API_KEY`"),
-    ):
-        assert provider in section
-        assert mode in section
     for phrase in (
-        "start a new `sbx codex` invocation",
-        "start a new `sbx claude` invocation",
-        "Microsandbox 0.6.7 or newer",
+        "Sign in to Codex or Claude on the host",
+        "without giving the guest access to the host credential file",
+        "refresh it on the host and start a new LibreSBX invocation",
         "`--disable-credential-isolation`",
-        "untrusted guest can read, modify, and refresh",
         "docs/credential-isolation.md",
     ):
         assert phrase in normalized_section
 
-    assert len(section.split()) < 500
+    assert len(section.split()) < 120
+    for excess in (
+        "ChatGPT OAuth",
+        "OPENAI_API_KEY",
+        "Subscription OAuth",
+        "ANTHROPIC_API_KEY",
+        "chatgpt.com",
+        "api.anthropic.com",
+        "account-metadata snapshot",
+        "first command word",
+    ):
+        assert excess.casefold() not in normalized_section.casefold()
     for phrase in (
         "host credential store remains canonical",
         "codex app-server",
@@ -1445,16 +1430,13 @@ def test_man_page_renders_include_global_template_path_with_spaces(line_length):
 
 def test_lifecycle_precedence_is_explicit_in_detailed_documentation():
     root = Path(__file__).parents[1]
-    surfaces = (
-        " ".join((root / "README.md").read_text().split()),
-        " ".join((root / "sbx.1").read_text().split()),
-    )
+    readme = " ".join((root / "README.md").read_text().split())
+    manual = " ".join((root / "sbx.1").read_text().split())
 
-    for surface in surfaces:
-        assert "project" in surface
-        assert "global" in surface
-        assert "default" in surface
-        assert "keepalive" in surface
+    for phrase in ("project configuration", "global configuration"):
+        assert phrase in readme
+    for phrase in ("project", "global", "default", "keepalive"):
+        assert phrase in manual
 
 
 def test_template_discovery_and_quick_start_stay_aligned_on_public_surfaces():
@@ -1462,10 +1444,7 @@ def test_template_discovery_and_quick_start_stay_aligned_on_public_surfaces():
     readme = (root / "README.md").read_text()
     readme_prose = " ".join(readme.split())
     shared_contract = (
-        "do not use filename extensions",
         "XDG_CONFIG_HOME",
-        "global `libresbx/templates` directory below the effective configuration "
-        "home",
         "COPY",
         "RUN",
         "ENV",
@@ -1497,9 +1476,9 @@ def test_readme_uses_plain_user_paths_and_separates_configuration_from_templates
 
     assert "`libresbx` is also installed as a convenience alias" in readme
     assert re.search(r"\bSBX\b", readme) is None
-    assert "Global defaults live at `libresbx/config`" in readme
-    assert "uses `$XDG_CONFIG_HOME` as its configuration home when it is an" in readme
-    assert "when it is unset or relative, LibreSBX uses `$HOME/.config`" in readme
+    assert "Global defaults live in `libresbx/config`" in readme
+    assert "uses `$XDG_CONFIG_HOME` when it is an absolute path" in readme
+    assert "otherwise uses `$HOME/.config`" in " ".join(readme.split())
     assert (
         "XDG_CONFIG_HOME as its configuration home when it is an absolute path"
         in manual
@@ -1533,14 +1512,14 @@ def test_manual_global_paths_follow_the_effective_configuration_home():
     assert "~/.config/libresbx" not in manual
 
 
-def test_include_contract_is_documented_on_both_public_surfaces():
+def test_include_contract_is_documented_in_the_complete_reference():
     root = Path(__file__).parents[1]
     readme = (root / "README.md").read_text()
     manual = (root / "sbx.1").read_text()
 
     readme_prose = " ".join(readme.split())
-    assert "`FROM`, `INCLUDE`, `COPY`, `RUN`, `ENV`, and `ENTRYPOINT` grammar" in readme_prose
-    assert "live in `man sbx`" in readme_prose
+    assert "template grammar live in `man sbx`" in readme_prose
+    assert "INCLUDE fragment-name" not in readme
     assert "INCLUDE fragment-name" in manual
     assert "may appear once" in manual
     assert "<effective configuration home>/libresbx/templates/" in manual
@@ -1565,7 +1544,7 @@ def test_readme_keeps_one_template_journey_without_full_grammar_reference():
         "ENTRYPOINT",
         "sbx --template dev /bin/sh",
         "built-in `claude` and `codex`",
-        "trusted configuration",
+        "trusted host configuration",
         "Review templates before using them",
         "complete selector rules",
         "live in `man sbx`",
@@ -1600,19 +1579,16 @@ def test_public_docs_explain_implicit_run_and_configuration_specific_reuse():
     assert "sbx codex" in help_text
     assert "the run command is implicit" in help_text
 
-    assert "built-in template names, not additional top-level" in readme
+    assert "built-in template names, not additional top-level" in " ".join(
+        readme.split()
+    )
     assert "sbx -t codex /bin/bash" in readme
     quick_start = readme.split("## Quick start", 1)[1].split("##", 1)[0]
     assert quick_start.index("sbx codex") < quick_start.index("git branch -r")
-    assert quick_start.index("git branch -r") < quick_start.index("sbx rm .")
     assert re.search(r"sbx codex[^\n]*\n\s*sbx -t codex /bin/bash", help_text)
-    assert "Save a small set of project defaults" in readme
-    assert "exits without starting a sandbox" in " ".join(readme.split())
+    assert "Save project defaults without starting a sandbox" in readme
     assert "most recently created compatible sandbox" in " ".join(readme.split())
     assert "--new" in readme
-    assert "Reconnecting preserves the selected sandbox's existing" in " ".join(
-        readme.split()
-    )
 
     readme_template = readme.split("## Templates", 1)[1]
     assert "gitconfig" not in readme_template.casefold()
@@ -1639,20 +1615,29 @@ def test_readme_is_a_bounded_reader_journey_before_reference_inventory():
     readme = (Path(__file__).parents[1] / "README.md").read_text()
     prose = " ".join(readme.split())
 
-    assert len(readme.split()) <= 4000
-    quick_start = readme.index("## Quick start: run, commit, and review")
+    assert len(readme.split()) <= 1800
+    quick_start = readme.index("## Quick start")
     review = readme.index("git diff HEAD..sbx/main")
-    removal = readme.index("sbx rm .")
     inventory = readme.index("## Command reference")
-    assert quick_start < review < removal < inventory
+    specialized = readme.index("## Work with a sandbox")
+    assert quick_start < review < inventory < specialized
 
     for contract in (
-        "Treat all returned work as untrusted",
+        "Treat returned work as untrusted",
         "`--disable-git-isolation` instead live-mounts the host Git worktree",
         "`sbx rm --force .` is destructive",
-        "untrusted guest can read, modify, and refresh that live credential",
+        "without giving the guest access to the host credential file",
     ):
         assert contract in prose
+
+    for implementation_detail in (
+        "first request injects the packaged fallback",
+        "account-metadata snapshot",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "case ${XDG_CONFIG_HOME-}",
+    ):
+        assert implementation_detail not in readme
 
     assert "Options that can be saved" not in readme
     assert "Template configuration file format" not in readme

@@ -259,9 +259,10 @@ print(build_wheel(str(pathlib.Path(sys.argv[1]).resolve())))
 def test_packaged_readme_stays_a_concise_entrypoint_to_deeper_guides():
     readme = (REPO_ROOT / "README.md").read_text()
 
-    assert len(readme.split()) <= 4000
-    assert readme.index("## Quick start: run, commit, and review") < readme.index(
-        "## Command reference"
+    assert len(readme.split()) <= 1800
+    assert readme.index("## Quick start") < readme.index("## Command reference")
+    assert readme.index("## Command reference") < readme.index(
+        "## Work with a sandbox"
     )
     assert "[Credential isolation](docs/credential-isolation.md)" in readme
     assert (REPO_ROOT / "docs" / "credential-isolation.md").is_file()
@@ -269,6 +270,14 @@ def test_packaged_readme_stays_a_concise_entrypoint_to_deeper_guides():
     assert (REPO_ROOT / "docs" / "sync-hooks.md").is_file()
     assert "The complete selector rules" in readme
     assert "live in `man sbx`" in readme
+    for implementation_detail in (
+        "first request injects the packaged fallback",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "case ${XDG_CONFIG_HOME-}",
+        "duplicate hook names",
+    ):
+        assert implementation_detail not in readme
 
 
 def test_wheel_installs_entry_points_without_network(tmp_path):

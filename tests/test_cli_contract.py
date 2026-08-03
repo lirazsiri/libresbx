@@ -169,21 +169,19 @@ def test_selector_cardinality_contract_distinguishes_singular_and_multi_match():
 
     readme_command_reference = (root / "README.md").read_text().split(
         "## Command reference\n", 1
-    )[1].split("\n## Development", 1)[0]
+    )[1].split("\n## Work with a sandbox", 1)[0]
     assert all(
-        f"`{command}`" in readme_command_reference
+        f"sbx {command}" in readme_command_reference
         for command in ("attach", "exec", "sync", "cp")
     )
-    assert "prefer an exact name and otherwise require one match" in (
-        readme_command_reference
-    )
     assert all(
-        f"`{command}`" in readme_command_reference
+        f"sbx {command}" in readme_command_reference
         for command in ("ls", "sessions", "stop")
     )
     readme_prose = " ".join(readme_command_reference.split())
-    assert "use every permitted substring or directory match" in readme_prose
-    assert "`rm --all` uses every match" in readme_command_reference
+    assert "complete syntax, selector rules, and options" in readme_prose
+    assert "prefer an exact name and otherwise require one match" not in readme_prose
+    assert "use every permitted substring or directory match" not in readme_prose
 
     records = (
         SandboxRecord("box", "/projects/one"),
