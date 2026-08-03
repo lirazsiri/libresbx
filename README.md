@@ -124,6 +124,11 @@ project. Use `--new` to create another, `--name SELECTOR` to select a specific
 sandbox for a managed run, or `sbx exec` to run another command in an existing
 sandbox:
 
+The default lifecycle policy leaves the sandbox running after a workload; use
+`--autostop` to stop it afterward. Reconnecting preserves the sandbox's
+existing configuration, so use `--new` when you need different creation
+options.
+
 ```bash
 sbx --new codex
 sbx --name 7486 codex

@@ -1587,7 +1587,15 @@ def test_public_docs_explain_implicit_run_and_configuration_specific_reuse():
     assert quick_start.index("sbx codex") < quick_start.index("git branch -r")
     assert re.search(r"sbx codex[^\n]*\n\s*sbx -t codex /bin/bash", help_text)
     assert "Save project defaults without starting a sandbox" in readme
-    assert "most recently created compatible sandbox" in " ".join(readme.split())
+    readme_prose = " ".join(readme.split())
+    assert "most recently created compatible sandbox" in readme_prose
+    for phrase in (
+        "default lifecycle policy",
+        "`--autostop` to stop it afterward",
+        "Reconnecting preserves the sandbox's existing configuration",
+        "use `--new` when you need different creation options",
+    ):
+        assert phrase in readme_prose
     assert "--new" in readme
 
     readme_template = readme.split("## Templates", 1)[1]
