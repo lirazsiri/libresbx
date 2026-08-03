@@ -136,7 +136,8 @@ class TestUsage:
         )
         assert r.stdout.endswith(
             "Lifecycle: CLI > project config > global config > default "
-            "keepalive; global file ~/.config/libresbx/config.\n"
+            "keepalive; global file is libresbx/config under absolute "
+            "$XDG_CONFIG_HOME, otherwise $HOME/.config.\n"
         )
         assert len(r.stdout.splitlines()) <= 50
         option_lines = [

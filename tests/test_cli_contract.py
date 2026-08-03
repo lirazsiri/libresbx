@@ -4,6 +4,7 @@ import base64
 import builtins
 import os
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -57,12 +58,176 @@ from libresbx.sessions import (
     ReconciliationItem,
     ReconciliationResult,
     ReconciliationState,
+    SandboxRecord,
     SessionApplication,
     SessionExit,
     SessionId,
     SessionUncertainty,
     SessionUncertaintyReason,
+    match_sandboxes,
+    resolve_singular_sandbox,
 )
+from libresbx.sbx_compat import help_text as compatibility_help_text
+
+
+def test_manual_command_subsections_match_local_cli_contracts():
+    raw_manual = (Path(__file__).parents[1] / "sbx.1").read_text().replace(
+        "\\-", "-"
+    )
+    reference = raw_manual.split(".SH COMMAND REFERENCE\n", 1)[1].split(
+        "\n.SH HOST CLIPBOARD PASTE", 1
+    )[0]
+    commands = (
+        "run",
+        "ls",
+        "sessions",
+        "attach",
+        "exec",
+        "sync",
+        "stop",
+        "rm",
+        "cp",
+        "diagnose",
+    )
+    sections = {}
+    for index, command in enumerate(commands):
+        marker = f".SS {command}\n"
+        start = reference.index(marker)
+        following = [
+            reference.find(f".SS {other}\n", start + len(marker))
+            for other in commands[index + 1 :]
+        ]
+        following = [position for position in following if position >= 0]
+        end = min(following) if following else len(reference)
+        sections[command] = reference[start:end]
+
+    for command, section in sections.items():
+        help_page = compatibility_help_text(command)
+        usage_lines = (
+            line.removeprefix("Usage: ").strip()
+            for line in help_page.split("\n\n", 1)[0].splitlines()
+            if line.startswith(("Usage: ", "       "))
+        )
+        for synopsis in usage_lines:
+            assert synopsis in section, (command, synopsis)
+
+    for command in commands:
+        options = set(
+            re.findall(
+                r"(?m)^ {2,}(?:-[A-Za-z], )?(--[a-z][a-z-]+)(?:[ =]|$)",
+                compatibility_help_text(command),
+            )
+        )
+        option_reference = raw_manual if command == "run" else sections[command]
+        for option in options:
+            assert option in option_reference, (command, option)
+
+    for command in ("run", "ls", "sessions", "attach", "exec", "sync", "stop"):
+        assert "selector" in sections[command].casefold() or "Managed runs" in sections[
+            command
+        ]
+    assert "selector is required" in sections["rm"].casefold()
+    assert "no default sandbox" in sections["cp"].casefold()
+    assert "without changing sandbox or project state" in sections[
+        "diagnose"
+    ].casefold()
+
+    for command, consequence in {
+        "run": "runtime failure is fatal",
+        "ls": "no trustworthy inventory",
+        "sessions": "reports the failure",
+        "attach": "no historical scrollback",
+        "exec": "preserving the sandbox",
+        "sync": "known partial results",
+        "stop": "inspect current state before retrying",
+        "rm": "may be indefinite",
+        "cp": "rejected before copying",
+        "diagnose": "returns failure",
+    }.items():
+        section_prose = " ".join(sections[command].casefold().split())
+        assert consequence in section_prose, (command, consequence)
+
+
+def test_selector_cardinality_contract_distinguishes_singular_and_multi_match():
+    root = Path(__file__).parents[1]
+    raw_manual = (root / "sbx.1").read_text().replace(
+        "\\-", "-"
+    )
+    shared_selectors = raw_manual.split(".SS Shared selectors\n", 1)[1].split(
+        "\n.SS Managed runs", 1
+    )[0]
+    shared_prose = " ".join(
+        line.removeprefix(".BR ").removeprefix(".B ").strip(" ,")
+        for line in shared_selectors.splitlines()
+    )
+    for command in ("attach", "exec", "sync", "cp"):
+        assert command in shared_prose.split()
+    assert "prefer an exact name" in shared_prose
+    assert "require one match" in shared_prose
+    assert "do not prefer an exact name" in shared_prose
+    assert {"substring", "directory"} <= set(shared_prose.split())
+
+    readme_command_reference = (root / "README.md").read_text().split(
+        "## Command reference\n", 1
+    )[1].split("\n## Development", 1)[0]
+    assert all(
+        f"`{command}`" in readme_command_reference
+        for command in ("attach", "exec", "sync", "cp")
+    )
+    assert "prefer an exact name and otherwise require one match" in (
+        readme_command_reference
+    )
+    assert all(
+        f"`{command}`" in readme_command_reference
+        for command in ("ls", "sessions", "stop")
+    )
+    readme_prose = " ".join(readme_command_reference.split())
+    assert "use every permitted substring or directory match" in readme_prose
+    assert "`rm --all` uses every match" in readme_command_reference
+
+    records = (
+        SandboxRecord("box", "/projects/one"),
+        SandboxRecord("box-copy", "/projects/two"),
+    )
+
+    singular = resolve_singular_sandbox(
+        records,
+        "box",
+        current_directory="/projects/elsewhere",
+        directory_exists=lambda _path: False,
+    )
+    multiple = match_sandboxes(
+        records,
+        "box",
+        current_directory="/projects/elsewhere",
+        exact_preference=False,
+        directory_exists=lambda _path: False,
+    )
+
+    assert singular.name == "box"
+    assert tuple(record.name for record in multiple) == ("box", "box-copy")
+
+
+@pytest.mark.parametrize("xdg_value", ("/srv/user-config", "relative-config"))
+def test_top_level_help_matches_effective_global_config_home(
+    capsys, xdg_value
+):
+    environment = {"HOME": "/home/example", "XDG_CONFIG_HOME": xdg_value}
+
+    assert main(["--help"], environment=environment) == 0
+    help_prose = " ".join(capsys.readouterr().out.split())
+
+    assert "libresbx/config" in help_prose
+    assert "absolute $XDG_CONFIG_HOME" in help_prose
+    assert "otherwise $HOME/.config" in help_prose
+    assert "~/.config/libresbx/config" not in help_prose
+    store = ConfigStore(
+        "/project",
+        home=environment["HOME"],
+        xdg_config_home=(xdg_value if os.path.isabs(xdg_value) else None),
+    )
+    expected_home = xdg_value if os.path.isabs(xdg_value) else "/home/example/.config"
+    assert store.global_path == f"{expected_home}/libresbx/config"
 
 
 def _executable(path):

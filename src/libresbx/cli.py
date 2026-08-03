@@ -169,7 +169,7 @@ Examples:
   sbx codex                       Run Codex in the current directory
   sbx -t codex /bin/bash          Run a shell in the Codex template
   sbx path/to/project             Open a shell in path/to/project
-Lifecycle: CLI > project config > global config > default keepalive; global file ~/.config/libresbx/config.
+Lifecycle: CLI > project config > global config > default keepalive; global file is libresbx/config under absolute $XDG_CONFIG_HOME, otherwise $HOME/.config.
 """
 
 

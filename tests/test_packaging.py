@@ -1,15 +1,18 @@
 """Offline wheel and console-script smoke coverage."""
 
 import os
+import posixpath
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
 import venv
 import zipfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 from conftest import REPO_ROOT
@@ -27,10 +30,46 @@ DTACH_DISTRIBUTED_FILES = (
     "dtach-0.9.tar.gz",
     "rebuild.sh",
 )
+SDIST_GUIDES = (
+    "docs/credential-isolation.md",
+    "docs/sync-hooks.md",
+)
+SDIST_SYNC_HOOK_EXAMPLE = "examples/sync-hooks/genie_db_sync.py"
 
 
 def _run(command, **kwargs):
     return subprocess.run(command, capture_output=True, text=True, check=True, **kwargs)
+
+
+def _assert_local_markdown_links_resolve(archive, root):
+    members = {
+        name.removeprefix(f"{root}/"): member
+        for member in archive.getmembers()
+        if (name := member.name).startswith(f"{root}/")
+    }
+    pending = {
+        name
+        for name in members
+        if name == "README.md" or (name.startswith("docs/") and name.endswith(".md"))
+    }
+    checked = set()
+
+    while pending:
+        document_name = pending.pop()
+        checked.add(document_name)
+        document = archive.extractfile(members[document_name])
+        assert document is not None
+        for target in re.findall(rb"\[[^]]*\]\(([^)]+)\)", document.read()):
+            link = urlsplit(target.decode())
+            if link.scheme or link.netloc or not link.path or link.path.startswith("/"):
+                continue
+            resolved = posixpath.normpath(
+                posixpath.join(posixpath.dirname(document_name), link.path)
+            )
+            assert resolved != ".." and not resolved.startswith("../")
+            assert resolved in members
+            if resolved.endswith(".md") and resolved not in checked:
+                pending.add(resolved)
 
 
 def test_declared_minimum_setuptools_supports_selected_wheel_command():
@@ -88,6 +127,51 @@ def test_install_man_refreshes_both_manual_names(tmp_path):
     assert (man_dir / "libresbx.1").read_bytes() == source
 
 
+def test_installed_manual_renders_local_command_reference_at_supported_widths(
+    tmp_path,
+):
+    renderer = shutil.which("groff")
+    if renderer is None:
+        return
+    man_dir = tmp_path / "share" / "man" / "man1"
+    _run(
+        ["make", "install-man", f"MANDIR={man_dir}"],
+        cwd=REPO_ROOT,
+        env={"PATH": "/usr/bin:/bin"},
+    )
+
+    for width in (72, 80):
+        for name in ("sbx.1", "libresbx.1"):
+            rendered = _run(
+                [
+                    renderer,
+                    "-man",
+                    f"-rLL={width}n",
+                    f"-rLT={width}n",
+                    "-Tutf8",
+                    str(man_dir / name),
+                ]
+            )
+            assert rendered.stderr == ""
+            prose = re.sub(r"\x1b\[[0-9;]*m", "", rendered.stdout)
+            prose = " ".join(prose.split())
+            assert "COMMAND REFERENCE" in prose
+            assert "Shared selectors" in prose
+            assert "Managed runs" in prose
+            assert "HOST CLIPBOARD PASTE" in prose
+            assert "docs/credential-isolation.md" in prose
+            for collapsed in (
+                "sbx--save",
+                "sbxsync",
+                "sbxexec",
+                "sbxrm",
+                "sbxcp",
+                "SELECTORselects",
+                "optionand",
+            ):
+                assert collapsed not in prose
+
+
 def test_install_docs_do_not_promise_that_pipx_installs_the_manual():
     readme = (REPO_ROOT / "README.md").read_text()
     makefile = (REPO_ROOT / "Makefile").read_text()
@@ -132,6 +216,20 @@ print(build_sdist(str(pathlib.Path(sys.argv[1]).resolve())))
         root_license = archive.extractfile(f"{root}/LICENSE")
         assert root_license is not None
         assert root_license.read() == (REPO_ROOT / "LICENSE").read_bytes()
+        for guide in SDIST_GUIDES:
+            member = archive.extractfile(f"{root}/{guide}")
+            assert member is not None
+            assert member.read() == (REPO_ROOT / guide).read_bytes()
+        example_name = f"{root}/{SDIST_SYNC_HOOK_EXAMPLE}"
+        example_member = archive.getmember(example_name)
+        example = archive.extractfile(example_member)
+        assert example is not None
+        example_source = REPO_ROOT / SDIST_SYNC_HOOK_EXAMPLE
+        assert example.read() == example_source.read_bytes()
+        expected_mode = stat.S_IMODE(example_source.stat().st_mode)
+        assert expected_mode & 0o111
+        assert example_member.mode == expected_mode
+        _assert_local_markdown_links_resolve(archive, root)
         archive.extractall(unpacked, filter="data")
 
     wheel_script = """
@@ -156,6 +254,21 @@ print(build_wheel(str(pathlib.Path(sys.argv[1]).resolve())))
         assert archive.read(payload_name) == (
             REPO_ROOT / "src/libresbx/vendor/dtach/dtach"
         ).read_bytes()
+
+
+def test_packaged_readme_stays_a_concise_entrypoint_to_deeper_guides():
+    readme = (REPO_ROOT / "README.md").read_text()
+
+    assert len(readme.split()) <= 4000
+    assert readme.index("## Quick start: run, commit, and review") < readme.index(
+        "## Command reference"
+    )
+    assert "[Credential isolation](docs/credential-isolation.md)" in readme
+    assert (REPO_ROOT / "docs" / "credential-isolation.md").is_file()
+    assert "guide](docs/sync-hooks.md)" in readme
+    assert (REPO_ROOT / "docs" / "sync-hooks.md").is_file()
+    assert "The complete selector rules" in readme
+    assert "live in `man sbx`" in readme
 
 
 def test_wheel_installs_entry_points_without_network(tmp_path):

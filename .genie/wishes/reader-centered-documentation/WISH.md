@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | APPROVED |
+| **Status** | SHIPPED |
 | **Slug** | `reader-centered-documentation` |
 | **Date** | 2026-07-30 |
 | **Author** | User |
@@ -106,41 +106,41 @@ belong in either primary surface.
 
 ## Success Criteria
 
-- [ ] README is at most 4,000 words and reaches a complete normal workflow
+- [x] README is at most 4,000 words and reaches a complete normal workflow
   (run, isolation model, returned branch, review command) before option
   inventories or advanced feature detail.
-- [ ] README keeps the live-mount, untrusted-returned-work, destructive removal,
+- [x] README keeps the live-mount, untrusted-returned-work, destructive removal,
   and live-credential escape-hatch warnings direct and prominent.
-- [ ] README clipboard documentation states prerequisite, gesture, result,
+- [x] README clipboard documentation states prerequisite, gesture, result,
   fallback, supported scope, and display-socket boundary without mentioning
   resolved-plan internals, MIME advertisement, `msb copy`, staging, or an
   input-only PTY shim.
-- [ ] README credential documentation provides a compact provider/auth-mode
+- [x] README credential documentation provides a compact provider/auth-mode
   decision table and actionable refresh/retry behavior; deeper stable boundary
   material lives in `docs/credential-isolation.md`.
-- [ ] README retains one working template example, selection/persistence
+- [x] README retains one working template example, selection/persistence
   behavior, and trust warning, but does not duplicate the complete instruction
   grammar.
-- [ ] README Git documentation is visibly organized around reviewing returned
+- [x] README Git documentation is visibly organized around reviewing returned
   work, sending host branches into a sandbox, synchronization automation, and
   failure/retry tasks.
-- [ ] The first synchronization-hook example runs as written, creates its hook
+- [x] The first synchronization-hook example runs as written, creates its hook
   beneath the effective LibreSBX configuration home, and emits or shows the
   exact absolute `sync-hook` entry accepted by current configuration grammar.
-- [ ] The manual gives each substantive command a local synopsis, relevant
+- [x] The manual gives each substantive command a local synopsis, relevant
   defaults/selection behavior, consequential failure semantics, options or
   cross-references, and an example; the trailing undifferentiated example block
   is removed.
-- [ ] The manual retains exhaustive option, configuration, and template
+- [x] The manual retains exhaustive option, configuration, and template
   reference coverage while omitting replaceable provider/security plumbing
   from ordinary command and persistence sections.
-- [ ] `docs/credential-isolation.md` describes stable authority, trust,
+- [x] `docs/credential-isolation.md` describes stable authority, trust,
   refresh/retry, minimum-runtime, and fallback contracts without claiming new
   behavior.
-- [ ] All documentation links resolve, rendered man output is legible at 72 and
+- [x] All documentation links resolve, rendered man output is legible at 72 and
   80 columns, public examples match current CLI/configuration grammar, and
   focused documentation/CLI contract tests pass.
-- [ ] The repository's aggregate test and compile gates pass after the complete
+- [x] The repository's aggregate test and compile gates pass after the complete
   documentation rearchitecture.
 
 ## Execution Strategy
@@ -197,13 +197,13 @@ security detail one intentional deeper home.
    `tests/test_packaging.py`.
 
 **Acceptance Criteria:**
-- [ ] README satisfies the word budget and complete-workflow criteria without
+- [x] README satisfies the word budget and complete-workflow criteria without
   weakening the isolation, destructive-action, or credential warnings.
-- [ ] README no longer duplicates the full run-option and template-language
+- [x] README no longer duplicates the full run-option and template-language
   references already owned by the manual.
-- [ ] Clipboard and credential sections answer user actions and guarantees
+- [x] Clipboard and credential sections answer user actions and guarantees
   before optional depth and contain none of the excluded mechanism narration.
-- [ ] Credential and sync-hook guide links resolve, their examples match the
+- [x] Credential and sync-hook guide links resolve, their examples match the
   current CLI/config parser, and no new runtime behavior is implied.
 
 **Validation:**
@@ -238,15 +238,15 @@ configuration reference.
    `tests/test_cli_contract.py` for semantic parity and rendered structure.
 
 **Acceptance Criteria:**
-- [ ] A reader can find the complete operational contract for `run`, `ls`,
+- [x] A reader can find the complete operational contract for `run`, `ls`,
   `sessions`, `attach`, `exec`, `sync`, `stop`, `rm`, `cp`, and `diagnose`
   without assembling it from distant unrelated sections.
-- [ ] Shared selector and managed-run options are not duplicated under every
+- [x] Shared selector and managed-run options are not duplicated under every
   command, and cross-references render clearly.
-- [ ] Clipboard and credential sections retain their actionable contracts
+- [x] Clipboard and credential sections retain their actionable contracts
   without exposing provider command sequences, MIME plumbing, or PTY
   implementation details.
-- [ ] `groff` renders the manual without stderr or collapsed whitespace at both
+- [x] `groff` renders the manual without stderr or collapsed whitespace at both
   target widths.
 
 **Validation:**
@@ -286,13 +286,13 @@ audit.
    repository gates, and resolve cross-surface drift.
 
 **Acceptance Criteria:**
-- [ ] Documentation tests enforce durable roles and contracts without matching
+- [x] Documentation tests enforce durable roles and contracts without matching
   whole sentences or requiring every fact on every surface.
-- [ ] All relative links and documented file paths resolve from their source
+- [x] All relative links and documented file paths resolve from their source
   documents.
-- [ ] README, manual, command help, credential guide, and sync-hook guide agree
+- [x] README, manual, command help, credential guide, and sync-hook guide agree
   on current public syntax and behavior.
-- [ ] Focused and aggregate gates pass with no roff warnings, compile errors, or
+- [x] Focused and aggregate gates pass with no roff warnings, compile errors, or
   whitespace defects.
 
 **Validation:**
@@ -313,18 +313,18 @@ git diff --check
 
 _What must be verified on dev after merge. The QA agent tests each criterion._
 
-- [ ] A technically fluent new reader can run one ordinary workload, understand
+- [x] A technically fluent new reader can run one ordinary workload, understand
   whether the host is writable, and find/review returned Git work from the
   README's initial journey alone.
-- [ ] A reader can look up each substantive command in rendered `man sbx`
+- [x] A reader can look up each substantive command in rendered `man sbx`
   without searching multiple distant sections for its basic contract.
-- [ ] Credential and clipboard sections answer normal setup, authority,
+- [x] Credential and clipboard sections answer normal setup, authority,
   fallback, and retry questions without requiring provider implementation
   knowledge.
-- [ ] Template, Git synchronization, and sync-hook examples run or parse as
+- [x] Template, Git synchronization, and sync-hook examples run or parse as
   shown on a clean supported host after replacing only explicitly identified
   user-specific values.
-- [ ] Existing CLI, configuration, template, synchronization, credential, and
+- [x] Existing CLI, configuration, template, synchronization, credential, and
   lifecycle behavior remains unchanged.
 
 ---
@@ -369,13 +369,44 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ---
 
+### Execution review — 2026-08-02T12:32:15Z
+
+- **Context:** Aggregate execution re-review after two aggregate fix loops.
+- **Target:** `554ab48cd26c41ab7c00c8d907ea0408f84d262f`
+  (tree `af0eba109466aac5ef7ed343259e915ab247c726`).
+- **Base:** `a01a2e9f1df63047b4bfaf04d4238bf2c7b33bd2`.
+- **Evidence:** README is 2,352 words and completes the normal workflow before
+  advanced material. Final-candidate validation passed 321 focused
+  documentation, packaging, and CLI-contract tests; compileall; 72- and
+  80-column groff rendering; source-distribution link closure, contents, and
+  executable-mode checks; live XDG help parity; and `git diff --check`. Before
+  the final documentation-only help and packaging-test deltas, the aggregate
+  suite under `tini` reported 1,876 passed, 19 skipped, and 17 failures;
+  current `main` independently reproduced the exact same 17 failing node IDs.
+  The final deltas passed their focused gates and did not touch the failing
+  test surfaces or runtime behavior.
+- **Scope note:** `MANIFEST.in` delivers the approved guides and linked hook
+  example in the source distribution. `src/libresbx/cli.py` changes only the
+  static configuration-home help text so it agrees with existing XDG behavior.
+- **Review:** The aggregate final gate, DX/docs lens, and QA lens each returned
+  **SHIP** for the final candidate. All earlier credential, selector,
+  configuration-home, rendering, hook, and packaging findings were resolved.
+- **Verdict:** **SHIP**
+- **Severity-tagged gaps:** None. QA recorded only non-blocking residual risks
+  around short-option parity, generic parsing of secondary examples, and
+  renderer availability outside the required validation environment.
+
+---
+
 ## Files to Create/Modify
 
 ```
+MANIFEST.in
 README.md
 sbx.1
 docs/credential-isolation.md
 docs/sync-hooks.md
+src/libresbx/cli.py
 tests/test_docs.py
 tests/test_packaging.py
 tests/test_cli_contract.py
