@@ -295,7 +295,7 @@ LIBRESBX_RUN_REAL_MICROSANDBOX_DOCKER=1 \
   LIBRESBX_REAL_CLAUDE_DOCKER_IMAGE=docker/sandbox-templates:claude-code-docker \
   LIBRESBX_REAL_CLAUDE_IMAGE=docker/sandbox-templates:claude-code \
   PYTHONPATH="$PWD/src" python3 -m pytest \
-  tests/test_real_microsandbox_docker.py -q -rs
+  tests/test_real_microsandbox_docker.py -q -rs --capture=tee-sys
 ```
 
 This opt-in gate is proportional because the group exists to prove real KVM,
@@ -700,6 +700,29 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   measurements.
 - **Disposition:** prior HIGH, HIGH, and MEDIUM findings are closed. Group A
   proceeds to quality review.
+
+### 2026-08-04 Group A quality review
+
+- **Context:** execution quality
+- **Target:** `6105725f5a34df778c7d2980b68d1e6d440b55ad`
+- **Target digests:** WISH
+  `aca4b77d9d184a53bcab51c41f071d178cd0b3efed73373081488c704eef9fc1`;
+  fixture
+  `b4976dbbaeb537fbe690832cabd598d5f348470604f0676c231c07f43aa732c9`.
+- **Verdict:** `FIX-FIRST`
+- **HIGH:** cleanup deletes every sandbox and volume under a shared prefix,
+  which can remove another concurrent proof's resources. Cleanup and final
+  assertions must target only the exact names owned by this invocation and
+  must ignore unrelated inventory changes.
+- **MEDIUM:** the active validation command captures successful stdout even
+  though structured runtime evidence is a Group A deliverable. Use tee or
+  uncaptured output and retain the exact command with the evidence.
+- **Positive evidence:** guest-only Docker authority, native drivers, strict
+  opt-in failure behavior, `/run` tmpfs, sparse ext4, PID 1 identity, bounded
+  operations, and proportional runtime cost passed review. No host socket,
+  registry implementation, fallback driver, or hidden selected skip was found.
+- **Disposition:** Group A remains in progress for its single quality fix
+  loop, within the group-wide limit of 3.
 
 ---
 
