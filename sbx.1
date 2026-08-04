@@ -224,11 +224,10 @@ matches when one name is also exact. Use
 to include all sandboxes. Several independent sessions may share one sandbox's
 files and processes while keeping separate terminals.
 .PP
-The human table always shows an attachable
-.B SANDBOX:SESSION
-target, including when the result contains only one sandbox. It also shows the
-combined state, command, and compact age. The command is the invocation
-requested by the user, without internal
+The human table always shows separate session ID and sandbox columns, including
+when the result contains only one sandbox. Compact age and combined state come
+before the sandbox, while the variable-width command remains last. The command
+is the invocation requested by the user, without internal
 arguments added by a template entrypoint. Exact creation timestamps and
 separate liveness and attachment fields remain available in JSON.
 .BR \--json

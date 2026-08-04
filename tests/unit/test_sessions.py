@@ -584,8 +584,8 @@ def test_bare_attach_does_not_prefer_detached_over_live_attached_candidate():
         ("quiet", "box???:1\n"),
         (
             "table",
-            "TARGET    STATE     COMMAND  AGE\n"
-            "box???:1  detached  echo???  2h\n",
+            "ID  AGE  STATE     SANDBOX  COMMAND\n"
+            "1   2h   detached  box???   echo???\n",
         ),
     ],
 )
@@ -640,49 +640,44 @@ def test_session_table_output_aligns_unequal_width_columns(capsys):
     )
 
     lines = capsys.readouterr().out.splitlines()
-    starts = tuple(lines[0].index(header) for header in (
-        "TARGET",
-        "STATE",
-        "COMMAND",
-        "AGE",
-    ))
+    starts = tuple(
+        lines[0].index(header)
+        for header in ("ID", "AGE", "STATE", "SANDBOX", "COMMAND")
+    )
     assert tuple(lines[1][start:].split(maxsplit=1)[0] for start in starts) == (
-        "b:1",
-        "detached",
-        "echo",
+        "1",
         "2h",
+        "detached",
+        "b",
+        "echo",
     )
     assert tuple(lines[2][start:].split(maxsplit=1)[0] for start in starts) == (
-        "long-box:2",
-        "unknown",
-        "python",
+        "2",
         "2h",
+        "unknown",
+        "long-box",
+        "python",
     )
 
 
-def test_emitted_targets_are_accepted_attach_identities(capsys):
+def test_quiet_targets_are_accepted_attach_identities(capsys):
     records = (_live("one", "1"), _live("two", "256"))
 
     _emit_session_records(records, output="quiet")
     quiet_targets = capsys.readouterr().out.splitlines()
-    _emit_session_records(records, output="table", now=NOW)
-    table_targets = [
-        line.split(maxsplit=1)[0]
-        for line in capsys.readouterr().out.splitlines()[1:]
-    ]
 
-    assert quiet_targets == table_targets == ["one:1", "two:256"]
+    assert quiet_targets == ["one:1", "two:256"]
     requests = [classify(["attach", target]) for target in quiet_targets]
     assert [request.selector for request in requests] == ["one", "two"]
     assert [request.session_selector for request in requests] == ["1", "256"]
 
 
-def test_one_sandbox_table_keeps_the_attachable_sandbox_target(capsys):
+def test_one_sandbox_table_keeps_explicit_id_and_sandbox_columns(capsys):
     _emit_session_records((_live("only-box", "2"),), output="table", now=NOW)
 
     assert capsys.readouterr().out.splitlines()[:2] == [
-        "TARGET      STATE     COMMAND  AGE",
-        "only-box:2  detached  codex    <1m",
+        "ID  AGE  STATE     SANDBOX   COMMAND",
+        "2   <1m  detached  only-box  codex",
     ]
 
 
@@ -699,8 +694,13 @@ def test_session_table_never_truncates_the_recorded_command(capsys):
     _emit_session_records((record,), output="table", now=NOW)
 
     lines = capsys.readouterr().out.splitlines()
-    assert lines[1].endswith("  <1m")
-    assert record.command in lines[1]
+    assert lines[1].split(maxsplit=4) == [
+        "1",
+        "<1m",
+        "attached",
+        "box",
+        record.command,
+    ]
 
 
 def test_session_json_retains_exact_lifecycle_fields_and_timestamp(capsys):

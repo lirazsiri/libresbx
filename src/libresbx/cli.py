@@ -488,7 +488,7 @@ def _emit_session_records(
     observed_at = now or datetime.now(timezone.utc)
     if observed_at.tzinfo is None or observed_at.utcoffset() is None:
         raise ValueError("session inventory clock must be timezone-aware")
-    headers = ("TARGET", "STATE", "COMMAND", "AGE")
+    headers = ("ID", "AGE", "STATE", "SANDBOX", "COMMAND")
     rows: list[tuple[str, ...]] = []
     for record in records:
         state = (
@@ -499,13 +499,13 @@ def _emit_session_records(
             else "unknown"
         )
         session = sanitize_session_display(record.session_id.value)
-        target = f"{sanitize_session_display(record.sandbox)}:{session}"
         rows.append(
             (
-                target,
-                state,
-                sanitize_session_display(record.command),
+                session,
                 _format_session_age(record.created_at, observed_at),
+                state,
+                sanitize_session_display(record.sandbox),
+                sanitize_session_display(record.command),
             )
         )
     widths = tuple(
