@@ -1032,6 +1032,33 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   compatibility 742 passed; exact Group C 1,100 passed; broader CLI 420 passed.
 - **Disposition:** Group C remains in progress for fix loop 2 of 3.
 
+### 2026-08-04 Group C quality re-review, fix loop 2
+
+- **Context:** execution quality
+- **Parent:** `482c54f8c1288b81a82bc939c6a409ca96133eca`
+- **Target:** `319aeec1e9168f462f3f15e9c31337274948b01a`; tree
+  `f9722ddb07fdf519448026e69f7454a244ec17fb`.
+- **Fix delta SHA-256:**
+  `d09eb23306c2d111427667cbff1f71729e03600bdcab61d59d35ec42d4db4bc2`.
+- **Verdict:** `SHIP`
+- **Grammar evidence:** bare `--docker` selects on,
+  `--docker=auto|on|off` selects an explicit mode, and `--no-docker` selects
+  off. Top-level help, local-run help, and the manual agree. Split recognized
+  modes fail before workspace resolution, configuration loading, or save.
+- **Ownership evidence:** successful handoff retains the exact volume name only
+  for diagnostics and clears invocation rollback authority. Automatic removal
+  still requires validated sandbox identity and exact mount, with
+  sandbox-before-volume order. Failed sandbox removal issues no volume command
+  and names the safe recovery sequence.
+- **Preserved quality:** process-group cleanup, TERM/KILL escalation, reader
+  closure, reaping, no-init streaming, and interruption semantics remain
+  intact.
+- **Validation evidence:** focused regressions 11 passed; exact Group C gate
+  1,108 passed; broader lifecycle and CLI gate 1,170 passed.
+- **Read-only checks:** `git diff --check` and changed-Python AST parsing passed.
+- **Gaps:** none.
+- **Disposition:** Group C proceeds to orchestrator validation.
+
 ---
 
 ## Files to Create/Modify
