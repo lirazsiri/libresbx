@@ -18,7 +18,7 @@ import pytest
 import libresbx.cli as cli
 import libresbx.microsandbox_backend as microsandbox_backend
 from libresbx.cli import main
-from libresbx.config import ConfigStore
+from libresbx.config import ConfigDocument, ConfigStore
 from libresbx.errors import InfrastructureFailure, OutputStream
 from libresbx.git_return import (
     CWD_LABEL,
@@ -71,6 +71,41 @@ from libresbx.sessions import (
     resolve_singular_sandbox,
 )
 from libresbx.sbx_compat import help_text as compatibility_help_text
+
+
+@pytest.mark.parametrize(
+    ("argv", "root_size", "docker", "docker_size"),
+    (
+        (("--root-size", "20g", "true"), "20G", None, None),
+        (("--docker", "true"), None, "on", None),
+        (("--docker=auto", "true"), None, "auto", None),
+        (("--no-docker", "true"), None, "off", None),
+        (("--docker-size", "50g", "true"), None, None, "50G"),
+    ),
+)
+def test_docker_storage_cli_values_are_normalized_without_runtime_work(
+    argv, root_size, docker, docker_size
+):
+    options, command = cli.parse_args(argv)
+
+    assert options.root_size == root_size
+    assert options.docker == docker
+    assert options.docker_size == docker_size
+    assert command == ("true",)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    (
+        ("--root-size", "0G", "true"),
+        ("--root-size", "20", "true"),
+        ("--docker=enabled", "true"),
+        ("--docker-size", "-1G", "true"),
+    ),
+)
+def test_docker_storage_cli_rejects_malformed_values_before_runtime(argv):
+    with pytest.raises(InfrastructureFailure):
+        cli.parse_args(argv)
 
 
 def test_manual_command_subsections_match_local_cli_contracts():
@@ -233,10 +268,81 @@ def test_top_level_help_matches_effective_global_config_home(
     assert store.global_path == f"{expected_home}/libresbx/config"
 
 
+def test_docker_storage_save_records_only_explicit_cli_choices(
+    tmp_path, monkeypatch, capsys
+):
+    home = tmp_path / "home"
+    monkeypatch.chdir(tmp_path)
+    store = ConfigStore(str(tmp_path), home=str(home))
+
+    assert main(["--docker", "--save"], environment={"HOME": str(home)}) == 0
+    assert Path(store.path).read_text() == "docker on\n"
+
+    assert main(
+        ["--root-size", "20g", "--docker-size=50g", "--save"],
+        environment={"HOME": str(home)},
+    ) == 0
+    assert Path(store.path).read_text() == (
+        "docker on\nroot-size 20G\ndocker-size 50G\n"
+    )
+    assert capsys.readouterr().err == ""
+
+
+def test_docker_storage_cli_values_override_config_then_builtin_defaults():
+    configured = ConfigDocument(
+        root_size="22G", docker="off", docker_size="55G"
+    )
+    explicit = cli.ParsedOptions(
+        root_size="21G", docker="on", docker_size="51G"
+    )
+
+    assert cli._configured_root_size(explicit, configured) == "21G"
+    assert cli._configured_docker_mode(explicit, configured) == "on"
+    assert cli._configured_docker_size(explicit, configured) == "51G"
+
+    inherited = cli.ParsedOptions()
+    assert cli._configured_root_size(inherited, configured) == "22G"
+    assert cli._configured_docker_mode(inherited, configured) == "off"
+    assert cli._configured_docker_size(inherited, configured) == "55G"
+
+    defaults = ConfigDocument()
+    assert cli._configured_root_size(inherited, defaults) == "20G"
+    assert cli._configured_docker_mode(inherited, defaults) == "auto"
+    assert cli._configured_docker_size(inherited, defaults) == "50G"
+
+
 def _executable(path):
     path.write_text("#!/bin/sh\nexit 0\n")
     path.chmod(0o700)
     return path
+
+
+def test_microsandbox_version_floor_precedes_image_and_lifecycle_mutation(
+    tmp_path, monkeypatch, capsys
+):
+    home = tmp_path / "home"
+    binary = home / ".local" / "bin" / "msb"
+    binary.parent.mkdir(parents=True)
+    executable = _executable(binary)
+    calls = []
+
+    def run(argv, **kwargs):
+        del kwargs
+        argv = tuple(argv)
+        calls.append(argv)
+        if argv == (str(executable), "--version"):
+            return subprocess.CompletedProcess(argv, 0, "msb 0.6.7\n", "")
+        raise AssertionError(f"provider mutation preceded version rejection: {argv!r}")
+
+    monkeypatch.chdir(tmp_path)
+
+    assert main(
+        ["true"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=MicrosandboxDependencies(run=run),
+    ) == 1
+    assert calls == [(str(executable), "--version")]
+    assert "requires Microsandbox 0.6.8 or newer" in capsys.readouterr().err
 
 
 def _production_sync_msb(path, document, *, remove_status=0):
@@ -247,7 +353,7 @@ def _production_sync_msb(path, document, *, remove_status=0):
         f"document = {document!r}\n"
         "operation = sys.argv[1]\n"
         "if operation == '--version':\n"
-        "    print('microsandbox 0.5.3')\n"
+        "    print('microsandbox 0.6.8')\n"
         "elif operation == 'list':\n"
         "    print(json.dumps([{'name': 'box'}]))\n"
         "elif operation == 'inspect':\n"
@@ -261,10 +367,25 @@ def _production_sync_msb(path, document, *, remove_status=0):
     return path
 
 
-def _microsandbox_dependencies(run, *, version="msb 0.6.7\n"):
+def _microsandbox_dependencies(run, *, version="msb 0.6.8\n"):
     def supported_run(argv, **kwargs):
         if tuple(argv)[1:] == ("--version",):
             return subprocess.CompletedProcess(argv, 0, version, "")
+        if tuple(argv)[1:3] == ("image", "pull"):
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if tuple(argv)[1:3] == ("image", "inspect"):
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {
+                        "reference": argv[3],
+                        "digest": "sha256:" + "d" * 64,
+                        "config": {"labels": {}},
+                    }
+                ),
+                "",
+            )
         return run(argv, **kwargs)
 
     return MicrosandboxDependencies(run=supported_run)
@@ -382,7 +503,7 @@ def test_oversized_detachable_command_fails_before_prepare_or_provider_start(
     )
 
     assert result == 1
-    assert events == ["close"]
+    assert events == []
     assert capsys.readouterr().err == (
         "Cannot start detachable session: session command exceeds "
         "4096 UTF-8 bytes.\n"
@@ -1556,7 +1677,9 @@ def test_explicit_sync_suppresses_hostile_early_provider_failures(
                 return subprocess.CompletedProcess(
                     argv, 9, "HOSTILE-VERSION-STDOUT", "HOSTILE-VERSION-STDERR"
                 )
-            return subprocess.CompletedProcess(argv, 0, "microsandbox 0.5.3\n", "")
+            return subprocess.CompletedProcess(
+                argv, 0, "microsandbox 0.6.8\n", ""
+            )
         if operation == "list":
             if failure_stage == "list":
                 return subprocess.CompletedProcess(
@@ -1617,7 +1740,7 @@ def test_explicit_sync_suppresses_hostile_provider_exceptions(
         ):
             raise exception_type(f"HOSTILE-{failure_stage.upper()}-EXCEPTION")
         if operation == "version":
-            return subprocess.CompletedProcess(argv, 0, "microsandbox 0.5.3\n", "")
+            return subprocess.CompletedProcess(argv, 0, "microsandbox 0.6.8\n", "")
         if operation == "list":
             stdout = json.dumps([{"name": "box"}])
         elif operation == "inspect":
@@ -2012,7 +2135,17 @@ def test_cli_activates_host_paste_only_for_unoverridden_tty_agents(
         arguments = tuple(arguments)
         ordinary_calls.append((arguments, kwargs))
         if arguments == (str(executable), "--version"):
-            stdout = "msb 0.6.7\n"
+            stdout = "msb 0.6.8\n"
+        elif arguments[1:3] == ("image", "pull"):
+            stdout = ""
+        elif arguments[1:3] == ("image", "inspect"):
+            stdout = json.dumps(
+                {
+                    "reference": arguments[3],
+                    "digest": "sha256:" + "d" * 64,
+                    "config": {"labels": {}},
+                }
+            )
         elif arguments[1:4] == ("list", "--format", "json"):
             stdout = "[]"
         else:
@@ -2319,8 +2452,8 @@ def test_compatibility_lifecycle_exec_restarts_crashed_target(tmp_path):
 @pytest.mark.parametrize(
     ("schema", "version", "expected"),
     (
-        ("2", "msb 0.6.7\n", 0),
-        ("1", "msb 0.6.7\n", 1),
+        ("2", "msb 0.6.8\n", 0),
+        ("1", "msb 0.6.8\n", 1),
         ("2", "msb 0.6.6\n", 1),
     ),
     ids=("current", "destination-only-schema", "old-msb"),
@@ -2401,7 +2534,9 @@ def test_compatibility_lifecycle_exec_admits_exact_header_codex_before_recovery(
 
     assert result == expected
     if expected:
-        assert [call[0][1] for call in calls] == ["list", "inspect"]
+        assert [call[0][1] for call in calls] == (
+            [] if version == "msb 0.6.6\n" else ["list", "inspect"]
+        )
         return
     modify_call = next(call for call in calls if call[0][1] == "modify")
     assert modify_call[0][1:] == (

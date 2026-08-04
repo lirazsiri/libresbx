@@ -18,9 +18,43 @@ PROJECTS_DIR = "projects"
 TEMPLATE_FILE = "template"
 BOOLEAN_DIRECTIVES = frozenset({"no-net", "autostop", "keepalive"})
 PATH_DIRECTIVES = frozenset({"bind", "ro-bind"})
-SCALAR_DIRECTIVES = frozenset({"cpus", "memory", "git-seed-mode"})
+SCALAR_DIRECTIVES = frozenset(
+    {
+        "cpus",
+        "memory",
+        "git-seed-mode",
+        "root-size",
+        "docker",
+        "docker-size",
+    }
+)
 GIT_SEED_MODES = frozenset({"fast", "hardened"})
+DOCKER_MODES = frozenset({"auto", "on", "off"})
+_STORAGE_SIZE = re.compile(r"([1-9][0-9]*)([mMgG])\Z")
 _SYNC_HOOK_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+
+
+def normalize_storage_size(value: str, *, option: str = "storage size") -> str:
+    """Normalize one native sparse-disk capacity accepted by Microsandbox."""
+
+    match = _STORAGE_SIZE.fullmatch(value)
+    if match is None:
+        raise InfrastructureFailure(
+            f"{option} must be a positive integer followed by M or G",
+            stream=OutputStream.STDERR,
+        )
+    return f"{int(match.group(1))}{match.group(2).upper()}"
+
+
+def normalize_docker_mode(value: str, *, option: str = "docker") -> str:
+    """Validate the three public Docker capability requests."""
+
+    if value not in DOCKER_MODES:
+        raise InfrastructureFailure(
+            f"{option} must be 'auto', 'on', or 'off'",
+            stream=OutputStream.STDERR,
+        )
+    return value
 
 
 def validate_template_selector_text(value: str) -> str:
@@ -57,6 +91,9 @@ class ConfigDocument:
     ro_binds: tuple[str, ...] = ()
     cpus: str | None = None
     memory: str | None = None
+    root_size: str | None = None
+    docker: str | None = None
+    docker_size: str | None = None
     environment: tuple[tuple[str, str], ...] = ()
     template: str | None = None
     autostop: bool | None = None
@@ -74,6 +111,9 @@ class ConfigAmendment:
     ro_binds: tuple[str, ...] = ()
     cpus: str | None = None
     memory: str | None = None
+    root_size: str | None = None
+    docker: str | None = None
+    docker_size: str | None = None
     environment: tuple[tuple[str, str], ...] = ()
     template: str | None = None
     autostop: bool | None = None
@@ -180,6 +220,9 @@ class ConfigStore:
         ro_binds: list[str] = []
         cpus: str | None = None
         memory: str | None = None
+        root_size: str | None = None
+        docker: str | None = None
+        docker_size: str | None = None
         environment: list[tuple[str, str]] = []
         template: str | None = None
         autostop = None
@@ -275,6 +318,28 @@ class ConfigStore:
                                 path=path,
                             )
                         git_seed_mode = value
+                    elif directive in {"root-size", "docker-size"}:
+                        try:
+                            normalized = normalize_storage_size(
+                                value, option=f"'{directive}'"
+                            )
+                        except InfrastructureFailure as error:
+                            raise self._invalid(
+                                lineno, error.message, path=path
+                            ) from error
+                        if directive == "root-size":
+                            root_size = normalized
+                        else:
+                            docker_size = normalized
+                    elif directive == "docker":
+                        try:
+                            docker = normalize_docker_mode(
+                                value, option="'docker'"
+                            )
+                        except InfrastructureFailure as error:
+                            raise self._invalid(
+                                lineno, error.message, path=path
+                            ) from error
                     elif directive == "cpus":
                         cpus = value
                     else:
@@ -332,6 +397,9 @@ class ConfigStore:
                 ro_binds=tuple(ro_binds),
                 cpus=cpus,
                 memory=memory,
+                root_size=root_size,
+                docker=docker,
+                docker_size=docker_size,
                 environment=tuple(environment),
                 template=template,
                 autostop=autostop,
@@ -343,6 +411,39 @@ class ConfigStore:
         )
 
     def amend(self, amendment: ConfigAmendment) -> str:
+        normalized_root_size = (
+            normalize_storage_size(
+                amendment.root_size, option="root size"
+            )
+            if amendment.root_size is not None
+            else None
+        )
+        normalized_docker_size = (
+            normalize_storage_size(
+                amendment.docker_size, option="Docker size"
+            )
+            if amendment.docker_size is not None
+            else None
+        )
+        normalized_docker = (
+            normalize_docker_mode(amendment.docker)
+            if amendment.docker is not None
+            else None
+        )
+        amendment = ConfigAmendment(
+            net=amendment.net,
+            binds=amendment.binds,
+            ro_binds=amendment.ro_binds,
+            cpus=amendment.cpus,
+            memory=amendment.memory,
+            root_size=normalized_root_size,
+            docker=normalized_docker,
+            docker_size=normalized_docker_size,
+            environment=amendment.environment,
+            template=amendment.template,
+            autostop=amendment.autostop,
+            git_seed_mode=amendment.git_seed_mode,
+        )
         if amendment.template is not None:
             validate_template_selector_text(amendment.template)
         lines = (
@@ -386,10 +487,12 @@ class ConfigStore:
             kept_lines.append("autostop")
         if amendment.autostop is False and "keepalive" not in seen_booleans:
             kept_lines.append("keepalive")
-        for directive in ("cpus", "memory"):
-            value = getattr(amendment, directive)
+        for directive in ("cpus", "memory", "root-size", "docker-size"):
+            value = getattr(amendment, directive.replace("-", "_"))
             if value is not None:
                 kept_lines.append(f"{directive} {value}")
+        if amendment.docker is not None:
+            kept_lines.append(f"docker {amendment.docker}")
         if amendment.git_seed_mode is not None:
             if amendment.git_seed_mode not in GIT_SEED_MODES:
                 raise InfrastructureFailure(
@@ -469,6 +572,17 @@ def _merge_documents(
         ro_binds=(*base.ro_binds, *override.ro_binds),
         cpus=override.cpus if override.cpus is not None else base.cpus,
         memory=override.memory if override.memory is not None else base.memory,
+        root_size=(
+            override.root_size
+            if override.root_size is not None
+            else base.root_size
+        ),
+        docker=override.docker if override.docker is not None else base.docker,
+        docker_size=(
+            override.docker_size
+            if override.docker_size is not None
+            else base.docker_size
+        ),
         environment=(*base.environment, *override.environment),
         template=override.template if override.template is not None else base.template,
         autostop=(

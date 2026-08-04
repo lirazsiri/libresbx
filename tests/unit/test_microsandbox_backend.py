@@ -57,6 +57,9 @@ from libresbx.host_agents import (
 )
 from libresbx.host_paste import HostPasteDependencies, HostPasteResult
 from libresbx.microsandbox_backend import (
+    DockerLabelOutcome,
+    DockerMode,
+    DockerState,
     _InventoryRecord,
     _inventory_display_status,
     MicrosandboxDependencies,
@@ -64,6 +67,7 @@ from libresbx.microsandbox_backend import (
     MicrosandboxLifecycleHooks,
     MicrosandboxLifecycleSyncFailure,
     MicrosandboxPlan,
+    ResolvedMicrosandboxImage,
     MicrosandboxSession,
     MicrosandboxSyncOutcome,
     SyncBlockedReason,
@@ -79,6 +83,7 @@ from libresbx.microsandbox_backend import (
     admit_microsandbox_sync_hook_driver,
     render_microsandbox_sync_failure,
     resolve_host_git_identity,
+    resolve_microsandbox_image,
     select_microsandbox_plan,
     reconcile_detachable_sessions,
     _guest_sync_operations,
@@ -8838,6 +8843,706 @@ def test_template_init_is_exactly_one_persistent_create_argument(tmp_path, init)
     assert argv.index("--init") < len(argv) - 1
 
 
+def _resolved_image(*, docker_label=DockerLabelOutcome.ABSENT, digest="d" * 64):
+    return ResolvedMicrosandboxImage(
+        reference="example/image:latest",
+        manifest_digest=f"sha256:{digest}",
+        docker_label=docker_label,
+    )
+
+
+def test_docker_capable_plan_projects_owned_storage_tmpfs_and_native_init_once(
+    tmp_path,
+):
+    plan = _plan(
+        tmp_path,
+        image="example/image:latest",
+        image_resolution=_resolved_image(
+            docker_label=DockerLabelOutcome.ENABLED
+        ),
+        root_size="20g",
+        docker_mode="auto",
+        docker_size="50g",
+    )
+
+    argv = plan.create_argv("/usr/bin/msb")
+
+    assert plan.root_size == "20G"
+    assert plan.docker_mode is DockerMode.AUTO
+    assert plan.docker_state is DockerState.AVAILABLE
+    assert plan.docker_volume_name == f"libresbx-docker-{plan.identity}"
+    assert argv.count("--root-disk") == 1
+    assert argv[argv.index("--root-disk") + 1] == "20G"
+    assert argv.count("--mount-named") == 1
+    assert argv[argv.index("--mount-named") + 1] == (
+        f"{plan.docker_volume_name}:/var/lib/docker:kind=disk,size=50G"
+    )
+    assert argv.count("--tmpfs") == 1
+    assert argv[argv.index("--tmpfs") + 1] == "/run"
+    assert argv.count("--init") == 1
+    assert argv[argv.index("--init") + 1] == "/usr/bin/dockerd"
+    assert argv.count("--pull") == 1
+    assert argv[argv.index("--pull") + 1] == "never"
+
+
+def test_non_docker_plan_has_root_disk_but_no_docker_mount_tmpfs_or_init(tmp_path):
+    plan = _plan(
+        tmp_path,
+        image="example/image:latest",
+        image_resolution=_resolved_image(),
+        docker_mode="auto",
+    )
+
+    argv = plan.create_argv("/usr/bin/msb")
+
+    assert plan.docker_state is DockerState.UNAVAILABLE
+    assert plan.docker_volume_name is None
+    assert argv.count("--root-disk") == 1
+    assert "--mount-named" not in argv
+    assert "--tmpfs" not in argv
+    assert "--init" not in argv
+
+
+@pytest.mark.parametrize(
+    ("mode", "label", "capable"),
+    (
+        ("auto", DockerLabelOutcome.ENABLED, True),
+        ("auto", DockerLabelOutcome.ABSENT, False),
+        ("auto", DockerLabelOutcome.OTHER, False),
+        ("on", DockerLabelOutcome.ABSENT, True),
+        ("off", DockerLabelOutcome.ENABLED, False),
+    ),
+)
+def test_requested_docker_mode_and_exact_label_control_projection(
+    tmp_path, mode, label, capable
+):
+    plan = _plan(
+        tmp_path,
+        image="example/image:latest",
+        image_resolution=_resolved_image(docker_label=label),
+        docker_mode=mode,
+    )
+    argv = plan.create_argv("/usr/bin/msb")
+
+    assert plan.docker_capable is capable
+    assert ("--mount-named" in argv) is capable
+    assert ("--tmpfs" in argv) is capable
+    assert ("/usr/bin/dockerd" in argv) is capable
+
+
+def test_explicit_template_init_wins_while_docker_storage_remains_available(tmp_path):
+    template = _template(tmp_path / "template", init="/usr/bin/tini")
+    plan = _plan(
+        tmp_path,
+        image="example/image:latest",
+        image_resolution=_resolved_image(
+            docker_label=DockerLabelOutcome.ENABLED
+        ),
+        template=template,
+        docker_mode="auto",
+    )
+
+    argv = plan.create_argv("/usr/bin/msb")
+
+    assert plan.init == "/usr/bin/tini"
+    assert plan.docker_state is DockerState.AVAILABLE
+    assert argv[argv.index("--init") + 1] == "/usr/bin/tini"
+    assert "/usr/bin/dockerd" not in argv
+    assert "--mount-named" in argv
+    assert "--tmpfs" in argv
+
+
+@pytest.mark.parametrize(
+    "change",
+    (
+        {"root_size": "21G"},
+        {"docker_mode": "off"},
+        {"docker_size": "51G"},
+        {"image_resolution": _resolved_image(digest="e" * 64)},
+        {
+            "image_resolution": _resolved_image(
+                docker_label=DockerLabelOutcome.OTHER
+            )
+        },
+        {"template": _template("/template", init="/sbin/init")},
+    ),
+)
+def test_docker_root_manifest_label_and_effective_init_change_identity(
+    tmp_path, change
+):
+    options = {
+        "image": "example/image:latest",
+        "image_resolution": _resolved_image(
+            docker_label=DockerLabelOutcome.ENABLED
+        ),
+        "docker_mode": "auto",
+    }
+    baseline = _plan(tmp_path, **options)
+    changed = _plan(tmp_path, **{**options, **change})
+
+    assert changed.identity != baseline.identity
+
+
+def test_default_reuse_requires_exact_docker_storage_and_manifest_identity(
+    tmp_path,
+):
+    requested = _plan(
+        tmp_path,
+        image="example/image:latest",
+        image_resolution=_resolved_image(
+            docker_label=DockerLabelOutcome.ENABLED
+        ),
+    )
+    incompatible = _plan(
+        tmp_path,
+        image="example/image:latest",
+        image_resolution=_resolved_image(
+            docker_label=DockerLabelOutcome.ENABLED
+        ),
+        docker_size="60G",
+    )
+    records = [
+        {
+            "name": incompatible.sandbox_name,
+            "created_at": "2026-08-04T12:00:00+00:00",
+        },
+        {
+            "name": requested.sandbox_name,
+            "created_at": "2026-08-04T11:00:00+00:00",
+        },
+    ]
+    labels = {
+        incompatible.sandbox_name: {
+            **_managed_labels(incompatible, identity=incompatible.identity),
+            **dict(incompatible.docker_identity_labels()),
+        },
+        requested.sandbox_name: {
+            **_managed_labels(requested, identity=requested.identity),
+            **dict(requested.docker_identity_labels()),
+        },
+    }
+
+    selected, existing = select_microsandbox_plan(
+        requested,
+        selector=None,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=_selection_dependencies(records, labels),
+    )
+
+    assert existing is True
+    assert selected.sandbox_name == requested.sandbox_name
+
+
+@pytest.mark.parametrize(
+    ("label_value", "expected"),
+    (
+        ("true", DockerLabelOutcome.ENABLED),
+        (None, DockerLabelOutcome.ABSENT),
+        ("TRUE", DockerLabelOutcome.OTHER),
+        (True, DockerLabelOutcome.OTHER),
+    ),
+)
+def test_image_resolution_pulls_then_inspects_and_uses_exact_label_semantics(
+    label_value, expected
+):
+    calls = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        calls.append(argv)
+        if argv[1:3] == ("image", "pull"):
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[1:3] == ("image", "inspect"):
+            labels = (
+                {}
+                if label_value is None
+                else {"com.docker.sandboxes.start-docker": label_value}
+            )
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {
+                        "reference": "example/image:latest",
+                        "digest": "sha256:" + "a" * 64,
+                        "config": {"labels": labels},
+                    }
+                ),
+                "",
+            )
+        raise AssertionError(argv)
+
+    resolved = resolve_microsandbox_image(
+        "example/image:latest",
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    assert resolved.docker_label is expected
+    assert calls == [
+        ("/usr/bin/msb", "image", "pull", "example/image:latest"),
+        (
+            "/usr/bin/msb",
+            "image",
+            "inspect",
+            "example/image:latest",
+            "--format",
+            "json",
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("document", "message"),
+    (
+        ("[]", "not an object"),
+        ("{}", "unexpected reference"),
+        (
+            json.dumps({"reference": "other/image:latest"}),
+            "unexpected reference",
+        ),
+        (
+            json.dumps({"reference": "example/image:latest"}),
+            "no valid manifest digest",
+        ),
+    ),
+)
+def test_image_resolution_rejects_invalid_provider_identity(document, message):
+    calls = []
+
+    def run(argv, **kwargs):
+        del kwargs
+        argv = tuple(argv)
+        calls.append(argv)
+        if argv[1:3] == ("image", "pull"):
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        return subprocess.CompletedProcess(argv, 0, document, "")
+
+    with pytest.raises(InfrastructureFailure, match=message):
+        resolve_microsandbox_image(
+            "example/image:latest",
+            executable="/usr/bin/msb",
+            environment={},
+            dependencies=MicrosandboxDependencies(run=run),
+        )
+
+    assert [call[1:3] for call in calls] == [
+        ("image", "pull"),
+        ("image", "inspect"),
+    ]
+
+
+def test_image_pull_failure_stops_before_inspection():
+    calls = []
+
+    def run(argv, **kwargs):
+        del kwargs
+        argv = tuple(argv)
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 9, "", "provider diagnostic")
+
+    with pytest.raises(InfrastructureFailure, match="status 9"):
+        resolve_microsandbox_image(
+            "example/image:latest",
+            executable="/usr/bin/msb",
+            environment={},
+            dependencies=MicrosandboxDependencies(run=run),
+        )
+
+    assert len(calls) == 1
+    assert calls[0][1:3] == ("image", "pull")
+
+
+class _DockerLifecycleRunner:
+    def __init__(
+        self,
+        plan,
+        *,
+        volume_present=False,
+        sandbox_status=None,
+        health=(0,),
+        interrupt_create=False,
+        fail_volume_remove=False,
+    ):
+        self.plan = plan
+        self.volume_present = volume_present
+        self.sandbox_status = sandbox_status
+        self.health = list(health)
+        self.interrupt_create = interrupt_create
+        self.fail_volume_remove = fail_volume_remove
+        self.calls = []
+        self.workloads = 0
+
+    def _inspection(self):
+        config_key = (
+            "active_config"
+            if self.sandbox_status == "Running"
+            else "config"
+        )
+        return {
+            "status": self.sandbox_status,
+            config_key: {
+                "labels": {
+                    "sbx.managed": "true",
+                    "sbx.identity": self.plan.identity,
+                    **dict(self.plan.docker_identity_labels()),
+                },
+                "mounts": [
+                    {
+                        "type": "Named",
+                        "name": self.plan.docker_volume_name,
+                        "guest": "/var/lib/docker",
+                        "options": {"readonly": False},
+                    },
+                    {"type": "Tmpfs", "guest": "/run", "options": {}},
+                ],
+            },
+        }
+
+    def __call__(self, argv, **kwargs):
+        argv = tuple(argv)
+        self.calls.append(argv)
+        operation = argv[1]
+        if operation == "--version":
+            return subprocess.CompletedProcess(argv, 0, "msb 0.6.8\n", "")
+        if operation == "list":
+            records = (
+                []
+                if self.sandbox_status is None
+                else [{"name": self.plan.sandbox_name}]
+            )
+            return subprocess.CompletedProcess(argv, 0, json.dumps(records), "")
+        if argv[1:3] == ("volume", "list"):
+            records = (
+                [{"name": self.plan.docker_volume_name}]
+                if self.volume_present
+                else []
+            )
+            return subprocess.CompletedProcess(argv, 0, json.dumps(records), "")
+        if argv[1:3] == ("volume", "create"):
+            self.volume_present = True
+            return subprocess.CompletedProcess(argv, 0, self.plan.docker_volume_name, "")
+        if argv[1:3] == ("volume", "rm"):
+            if self.fail_volume_remove:
+                return subprocess.CompletedProcess(argv, 9, "", "retained")
+            self.volume_present = False
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if operation == "create":
+            if self.interrupt_create:
+                raise KeyboardInterrupt
+            self.sandbox_status = "Running"
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if operation == "inspect":
+            return subprocess.CompletedProcess(
+                argv, 0, json.dumps(self._inspection()), ""
+            )
+        if operation in {"start", "restart"}:
+            self.sandbox_status = "Running"
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if operation == "stop":
+            self.sandbox_status = "Stopped"
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if operation == "rm":
+            self.sandbox_status = None
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if operation == "exec" and "docker" in argv:
+            status = self.health.pop(0) if self.health else 0
+            return subprocess.CompletedProcess(argv, status, "overlay2\n", "")
+        if operation == "exec":
+            self.workloads += 1
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        raise AssertionError(argv)
+
+
+def _docker_plan(tmp_path, *, explicit_init=None):
+    template = (
+        _template(tmp_path / "template", init=explicit_init)
+        if explicit_init is not None
+        else None
+    )
+    return _plan(
+        tmp_path,
+        image="example/image:latest",
+        image_resolution=_resolved_image(
+            docker_label=DockerLabelOutcome.ENABLED
+        ),
+        docker_mode="auto",
+        template=template,
+    )
+
+
+def test_docker_volume_collision_is_refused_without_create_or_cleanup(tmp_path):
+    plan = _docker_plan(tmp_path)
+    runner = _DockerLifecycleRunner(plan, volume_present=True)
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    with pytest.raises(InfrastructureFailure, match="Refusing to reuse or remove"):
+        session.prepare()
+
+    assert not any(call[1:3] == ("volume", "create") for call in runner.calls)
+    assert not any(call[1:3] == ("volume", "rm") for call in runner.calls)
+    assert not any(call[1] == "create" for call in runner.calls)
+
+
+def test_implicit_docker_init_waits_for_health_before_workload(tmp_path):
+    plan = _docker_plan(tmp_path)
+    runner = _DockerLifecycleRunner(plan, health=(1, 0))
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(
+            run=runner,
+            sleep=lambda _seconds: None,
+        ),
+    )
+
+    outcome = session.execute()
+
+    assert outcome.exit_code == 0
+    assert session.docker_state is DockerState.RUNNING
+    operations = [call[1:3] for call in runner.calls]
+    assert operations.index(("volume", "list")) < operations.index(
+        ("volume", "create")
+    )
+    assert operations.index(("volume", "create")) < operations.index(
+        ("create", "--name")
+    )
+    docker_probes = [call for call in runner.calls if "docker" in call]
+    workload = next(call for call in runner.calls if call[-2:] == plan.command)
+    assert len(docker_probes) == 2
+    assert runner.calls.index(docker_probes[-1]) < runner.calls.index(workload)
+
+
+def test_interrupted_create_rolls_back_only_confirmed_invocation_volume(tmp_path):
+    plan = _docker_plan(tmp_path)
+    runner = _DockerLifecycleRunner(plan, interrupt_create=True)
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    with pytest.raises(KeyboardInterrupt):
+        session.prepare()
+
+    assert runner.volume_present is False
+    assert runner.sandbox_status is None
+    assert [call[1:3] for call in runner.calls].count(("volume", "rm")) == 1
+
+
+def test_failed_implicit_readiness_removes_sandbox_then_owned_volume(tmp_path):
+    plan = _docker_plan(tmp_path)
+    runner = _DockerLifecycleRunner(plan, health=(1, 1))
+    clock = [0.0]
+
+    def monotonic():
+        return clock[0]
+
+    def sleep(_seconds):
+        clock[0] += 60.0
+
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(
+            run=runner, monotonic=monotonic, sleep=sleep
+        ),
+    )
+
+    with pytest.raises(InfrastructureFailure, match="did not become healthy"):
+        session.prepare()
+
+    sandbox_remove = next(
+        call for call in runner.calls if call[1] == "rm"
+    )
+    volume_remove = next(
+        call for call in runner.calls if call[1:3] == ("volume", "rm")
+    )
+    assert runner.calls.index(sandbox_remove) < runner.calls.index(volume_remove)
+    assert runner.sandbox_status is None
+    assert runner.volume_present is False
+
+
+def test_failed_volume_cleanup_reports_retained_orphan_after_sandbox_removal(
+    tmp_path,
+):
+    plan = _docker_plan(tmp_path)
+    runner = _DockerLifecycleRunner(
+        plan, health=(1, 1), fail_volume_remove=True
+    )
+    clock = [0.0]
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(
+            run=runner,
+            monotonic=lambda: clock[0],
+            sleep=lambda _seconds: clock.__setitem__(0, 60.0),
+        ),
+    )
+
+    with pytest.raises(InfrastructureFailure) as caught:
+        session.prepare()
+
+    assert "Docker did not become healthy" in caught.value.message
+    assert "Cleanup also failed" in caught.value.message
+    assert "Docker volume" in caught.value.message
+    assert "retained" in caught.value.message
+    assert runner.sandbox_status is None
+    assert runner.volume_present is True
+
+
+def test_explicit_init_reports_available_then_observes_guest_started_docker(
+    tmp_path,
+):
+    plan = _docker_plan(tmp_path, explicit_init="/usr/bin/tini")
+    runner = _DockerLifecycleRunner(plan, health=(1, 0))
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    assert session.prepare() == "Created"
+    assert session.docker_state is DockerState.AVAILABLE
+    session.execute()
+    assert session.docker_state is DockerState.RUNNING
+    assert all(call[-1] != "/usr/bin/dockerd" for call in runner.calls)
+
+
+@pytest.mark.parametrize("status,verb", (("Stopped", "start"), ("Crashed", "restart")))
+def test_docker_reuse_restarts_native_init_and_reestablishes_readiness_once(
+    tmp_path, status, verb
+):
+    plan = _docker_plan(tmp_path)
+    runner = _DockerLifecycleRunner(
+        plan,
+        volume_present=True,
+        sandbox_status=status,
+        health=(0,),
+    )
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    assert session.prepare() == "Reconnected to"
+
+    assert session.docker_state is DockerState.RUNNING
+    assert [call[1] for call in runner.calls].count(verb) == 1
+    assert len([call for call in runner.calls if "docker" in call]) == 1
+    assert not any(call[1:3] == ("volume", "create") for call in runner.calls)
+
+
+def _run_managed_docker_removal(
+    plan, *, mount_name=None, volume_status=0, calls=None
+):
+    calls = [] if calls is None else calls
+    mount_name = plan.docker_volume_name if mount_name is None else mount_name
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        calls.append(argv)
+        if argv[1] == "list":
+            return subprocess.CompletedProcess(
+                argv, 0, json.dumps([{"name": plan.sandbox_name}]), ""
+            )
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {
+                        "status": "Stopped",
+                        "config": {
+                            "labels": {
+                                "sbx.managed": "true",
+                                "sbx.identity": plan.identity,
+                                **dict(plan.docker_identity_labels()),
+                            },
+                            "mounts": [
+                                {
+                                    "type": "Named",
+                                    "name": mount_name,
+                                    "guest": "/var/lib/docker",
+                                },
+                                {"type": "Tmpfs", "guest": "/run"},
+                            ],
+                        },
+                    }
+                ),
+                "",
+            )
+        if argv[1] == "rm":
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[1:3] == ("volume", "rm"):
+            return subprocess.CompletedProcess(
+                argv, volume_status, "", "retained"
+            )
+        raise AssertionError(argv)
+
+    outcome = execute_provider_command(
+        ("rm", "--force"),
+        executable="/usr/bin/msb",
+        selector=plan.sandbox_name,
+        selector_force=True,
+        environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+        lifecycle_hooks=_session_hooks(),
+    )
+    return outcome, calls
+
+
+def test_managed_rm_validates_mount_then_removes_sandbox_before_exact_volume(
+    tmp_path,
+):
+    plan = _docker_plan(tmp_path)
+
+    outcome, calls = _run_managed_docker_removal(plan)
+
+    assert outcome.exit_code == 0
+    sandbox_remove = next(call for call in calls if call[1] == "rm")
+    volume_remove = next(
+        call for call in calls if call[1:3] == ("volume", "rm")
+    )
+    assert calls.index(sandbox_remove) < calls.index(volume_remove)
+    assert volume_remove[-1] == plan.docker_volume_name
+
+
+def test_managed_rm_refuses_docker_mount_collision_before_any_removal(tmp_path):
+    plan = _docker_plan(tmp_path)
+    calls = []
+
+    with pytest.raises(InfrastructureFailure, match="exact Docker mounts"):
+        _run_managed_docker_removal(
+            plan, mount_name="unrelated-volume", calls=calls
+        )
+
+    assert not any(call[1] == "rm" for call in calls)
+    assert not any(call[1:3] == ("volume", "rm") for call in calls)
+
+
+def test_managed_rm_reports_retained_volume_after_second_step_failure(tmp_path):
+    plan = _docker_plan(tmp_path)
+
+    with pytest.raises(InfrastructureFailure, match="volume.*retained"):
+        _run_managed_docker_removal(plan, volume_status=9)
+
+
 def test_effective_init_changes_identity_but_entrypoint_alone_does_not(tmp_path):
     plain = _template(tmp_path / "plain", digest="a" * 64)
     first_entrypoint = _template(
@@ -9207,6 +9912,15 @@ def test_no_template_identity_preserves_the_pre_template_document(tmp_path):
     identity_document = {
         "cwd": str(tmp_path),
         "image": default_image({}),
+        "image_manifest_digest": None,
+        "root_size": "20G",
+        "docker": {
+            "requested": "auto",
+            "effective": "unresolved",
+            "size": "50G",
+            "label": "unresolved",
+        },
+        "init": None,
         "network": True,
         "cpus": None,
         "memory": None,
@@ -9553,10 +10267,12 @@ def test_dry_run_uses_comment_labels_and_blank_lines_between_commands(tmp_path):
     blocks = rendered.split("\n\n")
 
     assert [block.splitlines()[0] for block in blocks] == [
+        "# docker-capability",
         "# create-if-missing",
         "# execute",
     ]
-    assert all(len(block.splitlines()) == 2 for block in blocks)
+    assert len(blocks[0].splitlines()) == 9
+    assert all(len(block.splitlines()) == 2 for block in blocks[1:])
 
 
 def test_template_dry_run_quotes_diagnostics_and_precedes_exact_create_args(tmp_path):
@@ -9587,8 +10303,9 @@ def test_template_dry_run_quotes_diagnostics_and_precedes_exact_create_args(tmp_
         f"# effective-image {image}",
         f"COPY '{source}' '/opt/tool file'",
     ]
-    assert blocks[1].startswith("# create-if-missing\n")
-    assert f"--copy-file '{source}:/opt/tool file'" in blocks[1]
+    assert blocks[1].startswith("# docker-capability\n")
+    assert blocks[2].startswith("# create-if-missing\n")
+    assert f"--copy-file '{source}:/opt/tool file'" in blocks[2]
 
 
 def test_dry_run_escapes_controls_and_backslashes_without_forging_lines(tmp_path):
@@ -9651,7 +10368,7 @@ def test_discovery_checks_only_conventional_absolute_paths(tmp_path):
         is_executable=lambda path, mode: path == expected and mode == os.X_OK,
         dependencies=MicrosandboxDependencies(
             run=lambda argv, **kwargs: subprocess.CompletedProcess(
-                argv, 0, "microsandbox 0.5.3\n", ""
+                argv, 0, "microsandbox 0.6.8\n", ""
             )
         ),
     )
@@ -9764,7 +10481,7 @@ def test_sync_hook_wrapper_has_a_hook_specific_0_6_6_floor(
         assert not (private / "guest-exec").exists()
 
 
-@pytest.mark.parametrize("version", ("0.5.3", "0.6.0", "1.0.0", "12.4.1"))
+@pytest.mark.parametrize("version", ("0.6.8", "0.7.0", "1.0.0", "12.4.1"))
 def test_discovery_accepts_supported_microsandbox_versions(tmp_path, version):
     executable = str(tmp_path / ".local" / "bin" / "msb")
 
@@ -9782,17 +10499,17 @@ def test_discovery_accepts_supported_microsandbox_versions(tmp_path, version):
     assert result == executable
 
 
-def test_discovery_rejects_microsandbox_before_0_5_3(tmp_path):
+def test_discovery_rejects_microsandbox_before_0_6_8(tmp_path):
     executable = str(tmp_path / ".local" / "bin" / "msb")
 
-    with pytest.raises(InfrastructureFailure, match=r"0\.5\.2 is too old.*0\.5\.3"):
+    with pytest.raises(InfrastructureFailure, match=r"0\.6\.7 is too old.*0\.6\.8"):
         discover_microsandbox(
             home=str(tmp_path),
             is_file=lambda path: path == executable,
             is_executable=lambda path, mode: True,
             dependencies=MicrosandboxDependencies(
                 run=lambda argv, **kwargs: subprocess.CompletedProcess(
-                    argv, 0, "microsandbox 0.5.2\n", ""
+                    argv, 0, "microsandbox 0.6.7\n", ""
                 )
             ),
         )
@@ -9801,7 +10518,7 @@ def test_discovery_rejects_microsandbox_before_0_5_3(tmp_path):
 def test_discovery_rejects_malformed_microsandbox_version(tmp_path):
     executable = str(tmp_path / ".local" / "bin" / "msb")
 
-    with pytest.raises(InfrastructureFailure, match=r"Could not determine.*0\.5\.3"):
+    with pytest.raises(InfrastructureFailure, match=r"Could not determine.*0\.6\.8"):
         discover_microsandbox(
             home=str(tmp_path),
             is_file=lambda path: path == executable,

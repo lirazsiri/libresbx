@@ -24,6 +24,8 @@ _MANAGED_GLOBALS = {
     "--detachable",
     "--disable-git-isolation",
     "--disable-credential-isolation",
+    "--docker",
+    "--no-docker",
     "--force",
     "--new",
     "--help",
@@ -43,6 +45,9 @@ _MANAGED_VALUE_GLOBALS = {
     "--env",
     "--template",
     "--git-seed-mode",
+    "--root-size",
+    "--docker",
+    "--docker-size",
     "-b",
     "-c",
     "-e",
@@ -143,8 +148,7 @@ Commands:
   diagnose  Check sandbox prerequisites (alias: doctor)
   help      Show help for a command
 
-If COMMAND is not recognized, the run command is implicit.
-See 'man sbx' for command details.
+If COMMAND is not recognized, the run command is implicit. See 'man sbx' for command details.
 """
 
 _COMMAND_HELP = {

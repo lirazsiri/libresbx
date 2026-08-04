@@ -18,6 +18,8 @@ from .config import (
     ConfigDocument,
     ConfigStore,
     encode_project_path,
+    normalize_docker_mode,
+    normalize_storage_size,
     validate_template_selector_text,
 )
 from .errors import InfrastructureFailure, OutputStream
@@ -83,6 +85,7 @@ from .microsandbox_backend import (
     MicrosandboxLifecycleHooks,
     MicrosandboxLifecycleSyncFailure,
     MicrosandboxPlan,
+    ResolvedMicrosandboxImage,
     MicrosandboxSession,
     MicrosandboxSyncOutcome,
     MicrosandboxWorkspaceHooks,
@@ -101,6 +104,7 @@ from .microsandbox_backend import (
     _session_inventory_runtime,
     reconcile_detachable_sessions,
     resolve_host_git_identity,
+    resolve_microsandbox_image,
     select_microsandbox_plan,
     session_sandbox_inventory,
     start_provider_detachable_session,
@@ -143,19 +147,20 @@ HELP_TEXT = USAGE_TEXT + """\
 Run coding agents and commands in Microsandbox microVMs. Git worktrees use
 private copies; committed branches automatically return as host remote-tracking refs.
 
-""" + TOP_LEVEL_HELP + """
-Run options:
+""" + TOP_LEVEL_HELP + """Run options:
   --no-net                          Block network access
   -b, --bind PATH                   Bind PATH read-write
   -r, --ro-bind PATH                Bind or copy PATH read-only
   -c, --cpus COUNT                  Set virtual CPUs
   -m, --memory SIZE                 Set memory
+  --root-size SIZE                  Set the sparse root disk size (default 20G)
+  --docker[=MODE] / --no-docker     Enable, auto-detect, or disable Docker
+  --docker-size SIZE                Set Docker storage size (default 50G)
   -a, --autostop / -k, --keepalive  Stop or keep after each session
   -g, --git-seed-mode MODE          Use fast (default) or hardened Git seed creation
   -e, --env NAME=VALUE              Forward an environment variable
   -t, --template SELECTOR           Apply an environment template
   -s, --save                        Save supplied run options, then exit
-
 Invocation-only options:
   --name SELECTOR                   Select a sandbox for this managed run
   -d, --detachable                  Keep a terminal alive; detach with Ctrl-P Ctrl-Q
@@ -198,6 +203,9 @@ class ParsedOptions:
     ro_binds: tuple[str, ...] = ()
     cpus: str | None = None
     memory: str | None = None
+    root_size: str | None = None
+    docker: str | None = None
+    docker_size: str | None = None
     name: str | None = None
     detachable: bool = False
     force: bool = False
@@ -231,6 +239,9 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
     ro_binds: list[str] = []
     cpus: str | None = None
     memory: str | None = None
+    root_size: str | None = None
+    docker: str | None = None
+    docker_size: str | None = None
     name: str | None = None
     detachable = False
     force = False
@@ -316,6 +327,34 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             if not rest:
                 raise InfrastructureFailure("--memory requires a SIZE argument")
             memory = rest.pop(0)
+        elif argument.startswith("--root-size="):
+            root_size = normalize_storage_size(
+                argument.split("=", 1)[1], option="--root-size"
+            )
+        elif argument == "--root-size":
+            if not rest:
+                raise InfrastructureFailure("--root-size requires a SIZE argument")
+            root_size = normalize_storage_size(
+                rest.pop(0), option="--root-size"
+            )
+        elif argument == "--docker":
+            docker = "on"
+        elif argument.startswith("--docker="):
+            docker = normalize_docker_mode(
+                argument.split("=", 1)[1], option="--docker"
+            )
+        elif argument == "--no-docker":
+            docker = "off"
+        elif argument.startswith("--docker-size="):
+            docker_size = normalize_storage_size(
+                argument.split("=", 1)[1], option="--docker-size"
+            )
+        elif argument == "--docker-size":
+            if not rest:
+                raise InfrastructureFailure("--docker-size requires a SIZE argument")
+            docker_size = normalize_storage_size(
+                rest.pop(0), option="--docker-size"
+            )
         elif argument.startswith("--env="):
             environment.append(_environment_assignment(argument.split("=", 1)[1]))
         elif argument in ("--env", "-e"):
@@ -345,6 +384,9 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             ro_binds=tuple(ro_binds),
             cpus=cpus,
             memory=memory,
+            root_size=root_size,
+            docker=docker,
+            docker_size=docker_size,
             name=name,
             detachable=detachable,
             force=force,
@@ -397,6 +439,24 @@ def _configured_git_seed_mode(
     options: ParsedOptions, document: ConfigDocument
 ) -> str:
     return options.git_seed_mode or document.git_seed_mode or "fast"
+
+
+def _configured_root_size(
+    options: ParsedOptions, document: ConfigDocument
+) -> str:
+    return options.root_size or document.root_size or "20G"
+
+
+def _configured_docker_mode(
+    options: ParsedOptions, document: ConfigDocument
+) -> str:
+    return options.docker or document.docker or "auto"
+
+
+def _configured_docker_size(
+    options: ParsedOptions, document: ConfigDocument
+) -> str:
+    return options.docker_size or document.docker_size or "50G"
 
 
 def _write_verbose_progress(message: str) -> None:
@@ -606,6 +666,15 @@ def _run_microsandbox(
     dependencies: MicrosandboxDependencies | None,
     injected_session_application: SessionApplication | None = None,
 ) -> int:
+    detachable_display_command: str | None = None
+    if options.detachable:
+        try:
+            detachable_display_command = format_session_command(session_command)
+        except SessionContractError as error:
+            raise InfrastructureFailure(
+                f"Cannot start detachable session: {error}.",
+                stream=OutputStream.STDERR,
+            ) from error
     home = runtime_environment.get("HOME")
     if not home:
         purpose = (
@@ -668,7 +737,11 @@ def _run_microsandbox(
             else ()
         )
 
-        def build(template, payload=None):
+        def build(
+            template,
+            payload=None,
+            image_resolution: ResolvedMicrosandboxImage | None = None,
+        ):
             return MicrosandboxPlan.build(
                 cwd,
                 command,
@@ -677,6 +750,9 @@ def _run_microsandbox(
                 network=_microsandbox_network(options, document),
                 cpus=options.cpus if options.cpus is not None else document.cpus,
                 memory=options.memory if options.memory is not None else document.memory,
+                root_size=_configured_root_size(options, document),
+                docker_mode=_configured_docker_mode(options, document),
+                docker_size=_configured_docker_size(options, document),
                 environment=(
                     *(template.environment if template else ()),
                     *document.environment,
@@ -686,6 +762,7 @@ def _run_microsandbox(
                 host_environment=runtime_environment,
                 tty=sys.stdin.isatty(),
                 image=image_override,
+                image_resolution=image_resolution,
                 template=template,
                 template_selector=template_selector,
                 agent=agent,
@@ -720,6 +797,27 @@ def _run_microsandbox(
             f"Invalid KVM invocation: {error}", stream=OutputStream.STDERR
         ) from error
 
+    executable = discover_microsandbox(
+        home=home,
+        environment=msb_environment,
+        dependencies=dependencies,
+        probe_version=not options.dry_run,
+    )
+    plan_image = getattr(plan, "image", None)
+    if not options.dry_run and isinstance(plan_image, str):
+        image_resolution = resolve_microsandbox_image(
+            plan_image,
+            executable=executable,
+            environment=msb_environment,
+            dependencies=dependencies,
+        )
+        plan = build(resolved_template, agent_payload, image_resolution)
+        fallback_plan = (
+            build(fallback_template, image_resolution=image_resolution)
+            if agent_payload is not None and fallback_template is not None
+            else None
+        )
+
     if options.new:
         plan = fresh_microsandbox_plan(
             plan,
@@ -728,13 +826,6 @@ def _run_microsandbox(
         if fallback_plan is not None:
             nonce = plan.sandbox_name.rsplit("-", 1)[1]
             fallback_plan = fresh_microsandbox_plan(fallback_plan, nonce=nonce)
-
-    executable = discover_microsandbox(
-        home=home,
-        environment=msb_environment,
-        dependencies=dependencies,
-        probe_version=not options.dry_run,
-    )
     session_application = injected_session_application
     if session_application is None and dependencies is None:
         session_application, lifecycle_hooks = _default_session_application(
@@ -848,13 +939,7 @@ def _run_microsandbox(
                     "Detachable managed execution requires a terminal.",
                     stream=OutputStream.STDERR,
                 )
-            try:
-                display_command = format_session_command(session_command)
-            except SessionContractError as error:
-                raise InfrastructureFailure(
-                    f"Cannot start detachable session: {error}.",
-                    stream=OutputStream.STDERR,
-                ) from error
+            assert detachable_display_command is not None
             session.prepare()
             plan = getattr(session, "plan", plan)
             connection = session_application.start_resolved(
@@ -872,7 +957,9 @@ def _run_microsandbox(
                             else "false"
                         ),
                         "libresbx.cwd": plan.cwd,
-                        SESSION_DISPLAY_COMMAND_METADATA: display_command,
+                        SESSION_DISPLAY_COMMAND_METADATA: (
+                            detachable_display_command
+                        ),
                     }
                 ),
             )
@@ -2284,6 +2371,9 @@ def main(
                     ro_binds=options.ro_binds,
                     cpus=options.cpus,
                     memory=options.memory,
+                    root_size=options.root_size,
+                    docker=options.docker,
+                    docker_size=options.docker_size,
                     environment=options.environment,
                     template=options.template,
                     autostop=options.autostop,

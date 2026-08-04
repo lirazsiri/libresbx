@@ -83,6 +83,14 @@ class TestKvmWorkspacePolicyDryRun:
         assert "# git-return-prefix collision-free allocation at creation" in result.stdout
         assert "# git-seed-mode fast" in result.stdout
         assert "# active-state " in result.stdout
+        assert "# docker-capability" in result.stdout
+        assert "# requested auto" in result.stdout
+        assert "# resolution unresolved" in result.stdout
+        assert "# state unavailable" in result.stdout
+        assert "# manifest unresolved" in result.stdout
+        assert "# label unresolved" in result.stdout
+        assert " image pull " not in result.stdout
+        assert " volume create " not in result.stdout
         assert (
             f"{state}/libresbx/sandboxes/sbx-project-" in result.stdout
         )

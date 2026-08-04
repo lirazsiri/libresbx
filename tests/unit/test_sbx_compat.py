@@ -131,6 +131,20 @@ def test_run_new_is_translated_as_a_managed_global():
     )
 
 
+@pytest.mark.parametrize(
+    "argv",
+    (
+        ["--root-size", "20G", "codex"],
+        ["--docker", "codex"],
+        ["--docker=auto", "codex"],
+        ["--no-docker", "codex"],
+        ["--docker-size", "50G", "codex"],
+    ),
+)
+def test_docker_storage_globals_route_to_the_managed_parser(argv):
+    assert classify(argv) == ManagedRequest(tuple(argv))
+
+
 def test_detachable_managed_run_normalization_is_opt_in_and_position_stable():
     assert classify(["--detachable", "codex"]) == ManagedRequest(
         ("--detachable", "codex")

@@ -32,7 +32,22 @@ def _microsandbox(home):
 def _microsandbox_dependencies(run):
     def supported_run(argv, **kwargs):
         if tuple(argv)[1:] == ("--version",):
-            return subprocess.CompletedProcess(argv, 0, "microsandbox 0.5.3\n", "")
+            return subprocess.CompletedProcess(argv, 0, "microsandbox 0.6.8\n", "")
+        if tuple(argv)[1:3] == ("image", "pull"):
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if tuple(argv)[1:3] == ("image", "inspect"):
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {
+                        "reference": tuple(argv)[3],
+                        "digest": "sha256:" + "d" * 64,
+                        "config": {"labels": {}},
+                    }
+                ),
+                "",
+            )
         return run(argv, **kwargs)
 
     return MicrosandboxDependencies(run=supported_run)
@@ -566,7 +581,22 @@ class TestUsage:
             calls.append((argv, kwargs))
             if argv[1] == "--version":
                 return subprocess.CompletedProcess(
-                    argv, 0, "msb 0.6.6\n", ""
+                    argv, 0, "msb 0.6.8\n", ""
+                )
+            if argv[1:3] == ("image", "pull"):
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            if argv[1:3] == ("image", "inspect"):
+                return subprocess.CompletedProcess(
+                    argv,
+                    0,
+                    json.dumps(
+                        {
+                            "reference": argv[3],
+                            "digest": "sha256:" + "d" * 64,
+                            "config": {"labels": {}},
+                        }
+                    ),
+                    "",
                 )
             if argv[1] == "list":
                 return subprocess.CompletedProcess(argv, 0, "[]", "")
@@ -631,6 +661,14 @@ class TestUsage:
             "sbx.agent-kind": kind,
             "sbx.agent-mode": mode,
             "sbx.agent-payload": fingerprint,
+            "sbx.docker-schema": "1",
+            "sbx.root-size": "20G",
+            "sbx.docker-request": "auto",
+            "sbx.docker-effective": "off",
+            "sbx.docker-size": "50G",
+            "sbx.docker-init": "none",
+            "sbx.image-manifest": "sha256:" + "d" * 64,
+            "sbx.docker-oci-label": "absent",
         }
         calls = []
 
@@ -639,7 +677,22 @@ class TestUsage:
             calls.append((argv, kwargs))
             if argv[1] == "--version":
                 return subprocess.CompletedProcess(
-                    argv, 0, "msb 0.6.6\n", ""
+                    argv, 0, "msb 0.6.8\n", ""
+                )
+            if argv[1:3] == ("image", "pull"):
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            if argv[1:3] == ("image", "inspect"):
+                return subprocess.CompletedProcess(
+                    argv,
+                    0,
+                    json.dumps(
+                        {
+                            "reference": argv[3],
+                            "digest": "sha256:" + "d" * 64,
+                            "config": {"labels": {}},
+                        }
+                    ),
+                    "",
                 )
             if argv[1] == "list":
                 return subprocess.CompletedProcess(

@@ -416,3 +416,63 @@ def test_config_document_identity_is_not_runtime_coverage(tmp_path):
     child = tmp_path / "root" / "child"
     assert store.document_identity("root/../root/child") == str(child)
     assert not hasattr(store, "is_covered")
+
+
+def test_docker_storage_config_uses_project_over_global_precedence(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    store = store_for(project, tmp_path)
+    Path(store.global_path).parent.mkdir(parents=True)
+    Path(store.global_path).write_text(
+        "root-size 12G\ndocker on\ndocker-size 40G\n"
+    )
+    Path(store.path).parent.mkdir(parents=True)
+    Path(store.path).write_text(
+        "root-size 20G\ndocker off\ndocker-size 50G\n"
+    )
+
+    document = store.load()
+
+    assert document.root_size == "20G"
+    assert document.docker == "off"
+    assert document.docker_size == "50G"
+
+
+@pytest.mark.parametrize(
+    ("directive", "value", "fragment"),
+    (
+        ("root-size", "0G", "positive integer followed by M or G"),
+        ("root-size", "20", "positive integer followed by M or G"),
+        ("docker", "yes", "'auto', 'on', or 'off'"),
+        ("docker-size", "-1G", "positive integer followed by M or G"),
+    ),
+)
+def test_docker_storage_config_rejects_malformed_values_with_location(
+    tmp_path, directive, value, fragment
+):
+    store = store_for(tmp_path, tmp_path)
+    path = Path(store.path)
+    path.parent.mkdir(parents=True)
+    path.write_text(f"{directive} {value}\n")
+
+    with pytest.raises(InfrastructureFailure) as caught:
+        store.load()
+
+    assert caught.value.message.startswith(f"{path}:1:")
+    assert fragment in caught.value.message
+
+
+def test_docker_storage_amendment_replaces_only_explicit_values(tmp_path):
+    store = store_for(tmp_path, tmp_path)
+    path = Path(store.path)
+    path.parent.mkdir(parents=True)
+    path.write_text("root-size 10G\ndocker auto\ndocker-size 30G\n")
+
+    store.amend(ConfigAmendment(docker="on"))
+
+    assert path.read_text() == (
+        "root-size 10G\ndocker-size 30G\ndocker on\n"
+    )
+
+    store.amend(ConfigAmendment(root_size="20G", docker_size="50G"))
+    assert path.read_text() == "docker on\nroot-size 20G\ndocker-size 50G\n"

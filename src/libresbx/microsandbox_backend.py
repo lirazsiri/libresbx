@@ -131,11 +131,28 @@ _CLAUDE_BOUNDARY_SCHEMA_LABEL = "sbx.claude-boundary-schema"
 _CLAUDE_AUTH_MODE_LABEL = "sbx.claude-auth-mode"
 _CLAUDE_ACCOUNT_ID_LABEL = "sbx.claude-account-id"
 _CLAUDE_DIRECT_CREDENTIALS_LABEL = "sbx.claude-direct-credentials"
+_DOCKER_SCHEMA_LABEL = "sbx.docker-schema"
+_ROOT_SIZE_LABEL = "sbx.root-size"
+_DOCKER_REQUEST_LABEL = "sbx.docker-request"
+_DOCKER_EFFECTIVE_LABEL = "sbx.docker-effective"
+_DOCKER_SIZE_LABEL = "sbx.docker-size"
+_DOCKER_INIT_LABEL = "sbx.docker-init"
+_IMAGE_MANIFEST_LABEL = "sbx.image-manifest"
+_DOCKER_OCI_LABEL_OUTCOME = "sbx.docker-oci-label"
+_DOCKER_VOLUME_LABEL = "sbx.docker-volume"
+_DOCKER_SCHEMA_VERSION = "1"
+_DOCKER_IMAGE_LABEL = "com.docker.sandboxes.start-docker"
+_DOCKER_INIT = "/usr/bin/dockerd"
+_DOCKER_DATA_PATH = "/var/lib/docker"
+_DOCKER_RUNTIME_PATH = "/run"
+_DEFAULT_ROOT_SIZE = "20G"
+_DEFAULT_DOCKER_SIZE = "50G"
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _MEMORY = re.compile(r"([1-9][0-9]*)([mMgG])\Z")
+_MANIFEST_DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 _MAX_CPUS = 256
 _MAX_DEFAULT_MEMORY_MIB = 32 * 1024
-_MINIMUM_MICROSANDBOX_VERSION = (0, 5, 3)
+_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 8)
 # Real provider proof covers graceful TERM and forced KILL guest termination.
 _SYNC_HOOK_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 6)
 _CODEX_API_KEY_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 6)
@@ -145,6 +162,10 @@ _CODEX_OPERATION_TIMEOUT_SECONDS = 15.0
 _INIT_CREATE_OUTPUT_LIMIT = 64 * 1024
 _INIT_CREATE_CLEANUP_SECONDS = 1.0
 _INIT_CREATE_POLL_SECONDS = 0.01
+_IMAGE_INSPECT_OUTPUT_LIMIT = 1024 * 1024
+_IMAGE_OPERATION_TIMEOUT_SECONDS = 1800
+_DOCKER_READINESS_TIMEOUT_SECONDS = 60.0
+_DOCKER_READINESS_POLL_SECONDS = 0.5
 _MICROSANDBOX_VERSION = re.compile(
     r"(?:^|\s)v?(\d+)\.(\d+)\.(\d+)([-+][0-9A-Za-z.-]+)?(?:\s|$)"
 )
@@ -189,6 +210,153 @@ def default_image(environment: Mapping[str, str] | None = None) -> str:
 
     values = {} if environment is None else environment
     return values.get("SBX_DEFAULT_IMAGE") or _HARDWIRED_DEFAULT_IMAGE
+
+
+class DockerMode(str, Enum):
+    """One requested Docker capability policy."""
+
+    AUTO = "auto"
+    ON = "on"
+    OFF = "off"
+
+
+class DockerLabelOutcome(str, Enum):
+    """Normalized result of the exact OCI label comparison."""
+
+    ENABLED = "true"
+    ABSENT = "absent"
+    OTHER = "other"
+    UNRESOLVED = "unresolved"
+
+
+class DockerState(str, Enum):
+    """The only Docker runtime states exposed by the backend."""
+
+    UNAVAILABLE = "unavailable"
+    AVAILABLE = "available"
+    RUNNING = "running"
+
+
+@dataclass(frozen=True)
+class ResolvedMicrosandboxImage:
+    """Trusted normalization of one provider-resolved OCI manifest."""
+
+    reference: str
+    manifest_digest: str | None
+    docker_label: DockerLabelOutcome
+
+    def __post_init__(self) -> None:
+        if not self.reference:
+            raise ValueError("resolved image reference must not be empty")
+        if (
+            self.manifest_digest is not None
+            and _MANIFEST_DIGEST.fullmatch(self.manifest_digest) is None
+        ):
+            raise ValueError("resolved image manifest digest is invalid")
+        if (
+            self.manifest_digest is None
+            and self.docker_label is not DockerLabelOutcome.UNRESOLVED
+        ):
+            raise ValueError("unresolved image must have an unresolved label")
+
+    @classmethod
+    def preview(cls, reference: str) -> "ResolvedMicrosandboxImage":
+        return cls(reference, None, DockerLabelOutcome.UNRESOLVED)
+
+
+def resolve_microsandbox_image(
+    reference: str,
+    *,
+    executable: str,
+    environment: Mapping[str, str],
+    dependencies: MicrosandboxDependencies | None = None,
+) -> ResolvedMicrosandboxImage:
+    """Pull, inspect, and normalize one OCI image before planning resources."""
+
+    if not reference:
+        raise ValueError("image reference must not be empty")
+    resolved = dependencies or MicrosandboxDependencies()
+    _run_provider_checked(
+        resolved.run,
+        (executable, "image", "pull", reference),
+        environment,
+        "pull image",
+    )
+    argv = (
+        executable,
+        "image",
+        "inspect",
+        reference,
+        "--format",
+        "json",
+    )
+    try:
+        if dependencies is None:
+            completed = _run_with_bounded_output(
+                argv,
+                env=environment,
+                timeout=_IMAGE_OPERATION_TIMEOUT_SECONDS,
+                output_limit=_IMAGE_INSPECT_OUTPUT_LIMIT,
+            )
+        elif resolved.bounded_run is not None:
+            completed = resolved.bounded_run(
+                argv,
+                env=environment,
+                timeout=_IMAGE_OPERATION_TIMEOUT_SECONDS,
+                output_limit=_IMAGE_INSPECT_OUTPUT_LIMIT,
+            )
+        else:
+            completed = resolved.run(
+                argv,
+                env=environment,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=_IMAGE_OPERATION_TIMEOUT_SECONDS,
+            )
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise _failure(f"Could not inspect image: {error}") from error
+    if completed.returncode != 0:
+        raise _failure(
+            "Could not inspect image; Microsandbox exited with status "
+            f"{completed.returncode}."
+        )
+    stdout = completed.stdout or b""
+    stderr = completed.stderr or b""
+    if isinstance(stdout, bytes):
+        if len(stdout) > _IMAGE_INSPECT_OUTPUT_LIMIT:
+            raise _failure("Microsandbox image inspect output exceeded the limit.")
+        stdout = stdout.decode("utf-8", "replace")
+    elif len(stdout.encode("utf-8", "replace")) > _IMAGE_INSPECT_OUTPUT_LIMIT:
+        raise _failure("Microsandbox image inspect output exceeded the limit.")
+    if isinstance(stderr, bytes) and len(stderr) > _IMAGE_INSPECT_OUTPUT_LIMIT:
+        raise _failure("Microsandbox image inspect output exceeded the limit.")
+    try:
+        document = json.loads(stdout)
+    except (TypeError, json.JSONDecodeError) as error:
+        raise _failure("Microsandbox returned invalid image inspect JSON.") from error
+    if not isinstance(document, dict):
+        raise _failure("Microsandbox image inspect JSON is not an object.")
+    if document.get("reference") != reference:
+        raise _failure(
+            "Microsandbox image inspect JSON resolved an unexpected reference."
+        )
+    digest = document.get("digest")
+    if not isinstance(digest, str) or _MANIFEST_DIGEST.fullmatch(digest) is None:
+        raise _failure("Microsandbox image inspect JSON has no valid manifest digest.")
+    config = document.get("config")
+    labels = config.get("labels") if isinstance(config, dict) else None
+    normalized_labels = labels if isinstance(labels, dict) else {}
+    marker = object()
+    observed = normalized_labels.get(_DOCKER_IMAGE_LABEL, marker)
+    label = (
+        DockerLabelOutcome.ENABLED
+        if observed == "true"
+        else DockerLabelOutcome.ABSENT
+        if observed is marker
+        else DockerLabelOutcome.OTHER
+    )
+    return ResolvedMicrosandboxImage(reference, digest, label)
 
 
 def resolve_host_git_identity(
@@ -477,6 +645,12 @@ class MicrosandboxPlan:
     sandbox_name: str
     identity: str
     image: str
+    image_manifest_digest: str | None
+    docker_label: DockerLabelOutcome
+    root_size: str
+    docker_mode: DockerMode
+    docker_size: str
+    docker_capable: bool | None
     projections: tuple[MicrosandboxProjection, ...]
     hidden_paths: tuple[str, ...]
     masks: tuple[MicrosandboxMask, ...]
@@ -524,6 +698,10 @@ class MicrosandboxPlan:
         host_environment: Mapping[str, str] | None = None,
         tty: bool = False,
         image: str | None = None,
+        image_resolution: ResolvedMicrosandboxImage | None = None,
+        root_size: str = _DEFAULT_ROOT_SIZE,
+        docker_mode: str | DockerMode = DockerMode.AUTO,
+        docker_size: str = _DEFAULT_DOCKER_SIZE,
         template: ResolvedTemplate | None = None,
         template_selector: str | None = None,
         agent: str | None = None,
@@ -543,6 +721,42 @@ class MicrosandboxPlan:
         )
         if not effective_image:
             raise ValueError("Microsandbox image must not be empty")
+        resolved_image = image_resolution or ResolvedMicrosandboxImage.preview(
+            effective_image
+        )
+        if resolved_image.reference != effective_image:
+            raise ValueError("resolved image does not match the effective image")
+        normalized_root_size = _parse_storage_size(root_size, "--root-size")
+        normalized_docker_size = _parse_storage_size(
+            docker_size, "--docker-size"
+        )
+        try:
+            requested_docker_mode = (
+                docker_mode
+                if isinstance(docker_mode, DockerMode)
+                else DockerMode(docker_mode)
+            )
+        except ValueError as error:
+            raise ValueError("--docker must be 'auto', 'on', or 'off'") from error
+        docker_capable = (
+            True
+            if requested_docker_mode is DockerMode.ON
+            else False
+            if requested_docker_mode is DockerMode.OFF
+            else True
+            if resolved_image.docker_label is DockerLabelOutcome.ENABLED
+            else None
+            if resolved_image.docker_label is DockerLabelOutcome.UNRESOLVED
+            else False
+        )
+        explicit_init = template.init if template is not None else None
+        effective_init = (
+            explicit_init
+            if explicit_init is not None
+            else _DOCKER_INIT
+            if docker_capable is True
+            else None
+        )
 
         canonical_cwd = canonicalize(cwd)
         if not os.path.isabs(canonical_cwd) or not exists(canonical_cwd):
@@ -901,6 +1115,21 @@ class MicrosandboxPlan:
         identity_document = {
             "cwd": workspace_cwd,
             "image": effective_image,
+            "image_manifest_digest": resolved_image.manifest_digest,
+            "root_size": normalized_root_size,
+            "docker": {
+                "requested": requested_docker_mode.value,
+                "effective": (
+                    "on"
+                    if docker_capable is True
+                    else "off"
+                    if docker_capable is False
+                    else "unresolved"
+                ),
+                "size": normalized_docker_size,
+                "label": resolved_image.docker_label.value,
+            },
+            "init": effective_init,
             "network": network,
             "cpus": cpu_count,
             "memory": memory_size,
@@ -975,8 +1204,6 @@ class MicrosandboxPlan:
             ]
         if template is not None:
             identity_document["template_digest"] = template.digest
-            if template.init is not None:
-                identity_document["init"] = template.init
         if inherited_git_identity:
             identity_document["git_identity"] = hashlib.sha256(
                 json.dumps(
@@ -1006,6 +1233,12 @@ class MicrosandboxPlan:
             sandbox_name=f"sbx-{project}-{identity[:12]}",
             identity=identity,
             image=effective_image,
+            image_manifest_digest=resolved_image.manifest_digest,
+            docker_label=resolved_image.docker_label,
+            root_size=normalized_root_size,
+            docker_mode=requested_docker_mode,
+            docker_size=normalized_docker_size,
+            docker_capable=docker_capable,
             projections=(*projections, *template_projections),
             hidden_paths=hidden,
             masks=tuple(masks),
@@ -1033,7 +1266,7 @@ class MicrosandboxPlan:
             tty=tty,
             template_selector=template_selector,
             template=template,
-            init=template.init if template is not None else None,
+            init=effective_init,
             exact_header_secrets=tuple(exact_header_secrets),
         )
 
@@ -1057,8 +1290,10 @@ class MicrosandboxPlan:
             "--label",
             f"{_HOST_CWD_LABEL}={self.host_cwd}",
             "--pull",
-            "if-missing",
+            "never",
         ]
+        for name, value in self.docker_identity_labels():
+            argv.extend(("--label", f"{name}={value}"))
         if self.workspace_policy is not None:
             argv.extend(
                 (
@@ -1106,6 +1341,7 @@ class MicrosandboxPlan:
             argv.extend(("--cpus", str(self.cpus)))
         if self.memory is not None:
             argv.extend(("--memory", self.memory))
+        argv.extend(("--root-disk", self.root_size))
         if not self.network:
             argv.append("--no-net")
         if self.init is not None:
@@ -1124,6 +1360,16 @@ class MicrosandboxPlan:
                 )
         if self.secrets:
             argv.extend(("--on-secret-violation", "block-and-terminate"))
+        if self.docker_volume_name is not None:
+            argv.extend(
+                (
+                    "--mount-named",
+                    f"{self.docker_volume_name}:{_DOCKER_DATA_PATH}:"
+                    f"kind=disk,size={self.docker_size}",
+                    "--tmpfs",
+                    _DOCKER_RUNTIME_PATH,
+                )
+            )
 
         created_directories: set[str] = set()
         for projection in self.projections:
@@ -1201,6 +1447,94 @@ class MicrosandboxPlan:
             )
         argv.append(self.image)
         return tuple(argv)
+
+    @property
+    def docker_volume_name(self) -> str | None:
+        if self.docker_capable is not True:
+            return None
+        return f"libresbx-docker-{self.identity}"
+
+    @property
+    def docker_state(self) -> DockerState:
+        return (
+            DockerState.AVAILABLE
+            if self.docker_capable is True
+            else DockerState.UNAVAILABLE
+        )
+
+    @property
+    def uses_docker_init(self) -> bool:
+        return self.docker_capable is True and self.init == _DOCKER_INIT
+
+    @property
+    def effective_docker_mode(self) -> str:
+        return (
+            "on"
+            if self.docker_capable is True
+            else "off"
+            if self.docker_capable is False
+            else "unresolved"
+        )
+
+    def docker_identity_labels(self) -> tuple[tuple[str, str], ...]:
+        labels = [
+            (_DOCKER_SCHEMA_LABEL, _DOCKER_SCHEMA_VERSION),
+            (_ROOT_SIZE_LABEL, self.root_size),
+            (_DOCKER_REQUEST_LABEL, self.docker_mode.value),
+            (_DOCKER_EFFECTIVE_LABEL, self.effective_docker_mode),
+            (_DOCKER_SIZE_LABEL, self.docker_size),
+            (_DOCKER_INIT_LABEL, self.init or "none"),
+            (
+                _IMAGE_MANIFEST_LABEL,
+                self.image_manifest_digest or "unresolved",
+            ),
+            (_DOCKER_OCI_LABEL_OUTCOME, self.docker_label.value),
+        ]
+        if self.docker_volume_name is not None:
+            labels.append((_DOCKER_VOLUME_LABEL, self.docker_volume_name))
+        return tuple(labels)
+
+    def docker_volume_list_argv(self, executable: str) -> tuple[str, ...]:
+        return (executable, "volume", "list", "--format", "json")
+
+    def docker_volume_create_argv(self, executable: str) -> tuple[str, ...] | None:
+        name = self.docker_volume_name
+        if name is None:
+            return None
+        return (
+            executable,
+            "volume",
+            "create",
+            "--kind",
+            "disk",
+            "--size",
+            self.docker_size,
+            name,
+        )
+
+    def docker_volume_remove_argv(self, executable: str) -> tuple[str, ...] | None:
+        name = self.docker_volume_name
+        if name is None:
+            return None
+        return (executable, "volume", "rm", "--quiet", name)
+
+    def docker_probe_argv(self, executable: str) -> tuple[str, ...] | None:
+        if self.docker_capable is not True:
+            return None
+        return (
+            executable,
+            "exec",
+            "--quiet",
+            "--stream",
+            "--timeout",
+            "10s",
+            self.sandbox_name,
+            "--",
+            "docker",
+            "info",
+            "--format",
+            "{{.Driver}}",
+        )
 
     def secret_child_environment(
         self, environment: Mapping[str, str]
@@ -1484,6 +1818,8 @@ class MicrosandboxDependencies:
     claude_credentials: ClaudeCredentialDependencies | None = None
     pty_run: PtyRunner | None = None
     host_paste: HostPasteDependencies | None = None
+    monotonic: Callable[[], float] = time.monotonic
+    sleep: Callable[[float], None] = time.sleep
 
 
 def _uses_host_paste_pty(plan: MicrosandboxPlan) -> bool:
@@ -1733,6 +2069,25 @@ def select_microsandbox_plan(
             )
     else:
         selection_scope = candidates
+
+    if plan.image_manifest_digest is not None or plan.docker_capable is True:
+        requested_docker_identity = dict(plan.docker_identity_labels())
+        docker_candidates = [
+            item
+            for item in selection_scope
+            if {
+                name: item[1].get(name)
+                for name in requested_docker_identity
+            }
+            == requested_docker_identity
+        ]
+        if selector is not None and selection_scope and not docker_candidates:
+            raise _failure(
+                f"Sandbox selector {selector!r} matches a different Docker "
+                "storage, init, or image identity; create a matching sandbox "
+                "or use 'sbx exec' for the selected sandbox"
+            )
+        selection_scope = docker_candidates
 
     requested_boundary = plan.codex_credential_boundary
     boundary_candidates = [
@@ -2099,6 +2454,7 @@ class _InspectedSandbox:
     labels: Mapping[str, object]
     declared_secrets: tuple[tuple[str, str], ...] = ()
     writable_host_exposures: tuple[str, ...] = ()
+    mounts: tuple[Mapping[str, object], ...] = ()
 
 
 class SyncDirectionState(Enum):
@@ -3730,6 +4086,17 @@ def _execute_prepared_lifecycle_operation(
         if isolated is not None:
             targets[name] = (inspected, isolated)
 
+    docker_volumes = (
+        tuple(
+            volume
+            for inspected in inspected_targets
+            if (volume := _validated_managed_docker_volume(inspected))
+            is not None
+        )
+        if command == "rm"
+        else ()
+    )
+
     synchronized: list[tuple[_InspectedSandbox, object, object]] = []
     with ExitStack() as locks:
         for name in sorted(targets):
@@ -3776,6 +4143,7 @@ def _execute_prepared_lifecycle_operation(
             managed_targets=managed_targets,
             already_stopped=already_stopped,
             stop_unmanaged=stop_unmanaged,
+            docker_volumes=docker_volumes,
             run=run,
             executable=executable,
                 environment=environment,
@@ -3793,6 +4161,7 @@ def _execute_synchronized_lifecycle_transition(
     managed_targets: set[str],
     already_stopped: frozenset[str],
     stop_unmanaged: bool,
+    docker_volumes: tuple[str, ...],
     run,
     executable: str,
     environment: Mapping[str, str],
@@ -3876,6 +4245,25 @@ def _execute_synchronized_lifecycle_transition(
         if hooks.clear_session_contexts is not None:
             for name in dict.fromkeys(names):
                 hooks.clear_session_contexts(name)
+        for volume_name in dict.fromkeys(docker_volumes):
+            try:
+                _run_provider_checked(
+                    run,
+                    (
+                        executable,
+                        "volume",
+                        "rm",
+                        "--quiet",
+                        volume_name,
+                    ),
+                    environment,
+                    "remove owned Docker volume",
+                )
+            except InfrastructureFailure as error:
+                raise _failure(
+                    "Managed sandbox removal succeeded, but Docker volume "
+                    f"'{volume_name}' was retained: {error.message}"
+                ) from error
     return outcome
 
 
@@ -4867,7 +5255,84 @@ def _inspect_lifecycle_target(run, executable, environment, name) -> _InspectedS
         labels=labels if isinstance(labels, dict) else {},
         declared_secrets=_inspection_declared_secrets(active),
         writable_host_exposures=_inspection_writable_host_exposures(active),
+        mounts=_inspection_mounts(active),
     )
+
+
+def _inspection_mounts(
+    active_config: Mapping[str, object] | None,
+) -> tuple[Mapping[str, object], ...]:
+    if not isinstance(active_config, dict):
+        return ()
+    mounts = active_config.get("mounts")
+    if not isinstance(mounts, list):
+        return ()
+    return tuple(item for item in mounts if isinstance(item, dict))
+
+
+def _validated_managed_docker_volume(
+    inspected: _InspectedSandbox,
+) -> str | None:
+    """Bind destructive Docker cleanup to one exact managed sandbox mount."""
+
+    schema = inspected.labels.get(_DOCKER_SCHEMA_LABEL)
+    if schema is None:
+        return None
+    if (
+        inspected.labels.get(_MANAGED_LABEL) != "true"
+        or schema != _DOCKER_SCHEMA_VERSION
+    ):
+        raise _failure(
+            f"Refusing to remove sandbox '{inspected.name}' with an unowned or "
+            "unsupported Docker identity."
+        )
+    effective = inspected.labels.get(_DOCKER_EFFECTIVE_LABEL)
+    if effective == "off":
+        if inspected.labels.get(_DOCKER_VOLUME_LABEL) is not None:
+            raise _failure(
+                f"Refusing to remove sandbox '{inspected.name}' with a "
+                "conflicting Docker volume label."
+            )
+        return None
+    if effective != "on":
+        raise _failure(
+            f"Refusing to remove sandbox '{inspected.name}' with unresolved "
+            "Docker capability."
+        )
+    identity = inspected.labels.get(_IDENTITY_LABEL)
+    if not isinstance(identity, str) or re.fullmatch(r"[0-9a-f]{64}", identity) is None:
+        raise _failure(
+            f"Refusing to remove sandbox '{inspected.name}' with an invalid "
+            "managed identity."
+        )
+    expected = f"libresbx-docker-{identity}"
+    if inspected.labels.get(_DOCKER_VOLUME_LABEL) != expected:
+        raise _failure(
+            f"Refusing to remove sandbox '{inspected.name}' with a Docker "
+            "volume collision."
+        )
+    docker_mounts = [
+        mount
+        for mount in inspected.mounts
+        if mount.get("guest") == _DOCKER_DATA_PATH
+    ]
+    runtime_mounts = [
+        mount
+        for mount in inspected.mounts
+        if mount.get("guest") == _DOCKER_RUNTIME_PATH
+    ]
+    if (
+        len(docker_mounts) != 1
+        or docker_mounts[0].get("type") != "Named"
+        or docker_mounts[0].get("name") != expected
+        or len(runtime_mounts) != 1
+        or runtime_mounts[0].get("type") != "Tmpfs"
+    ):
+        raise _failure(
+            f"Refusing to remove sandbox '{inspected.name}' because its exact "
+            "Docker mounts could not be verified."
+        )
+    return expected
 
 
 def _inspection_writable_host_exposures(
@@ -5457,6 +5922,8 @@ class MicrosandboxSession:
         self._host_paste_dependencies = (
             dependencies.host_paste if dependencies is not None else None
         )
+        self._monotonic = resolved_dependencies.monotonic
+        self._sleep = resolved_dependencies.sleep
         self._progress = progress
         self._progress_interval = progress_interval
         self._verbose = verbose
@@ -5466,6 +5933,8 @@ class MicrosandboxSession:
         self._lifecycle_hooks = lifecycle_hooks
         self._workload_lease: object | None = None
         self._prepared_action: str | None = None
+        self._docker_state = plan.docker_state
+        self._owned_docker_volume = False
         self.notices: tuple[str, ...] = ()
         self._codex_preflight = self._build_codex_preflight()
         self._claude_preflight = self._build_claude_preflight()
@@ -5574,6 +6043,9 @@ class MicrosandboxSession:
             self._validate_codex_credential_boundary(inspected)
             self._validate_claude_credential_boundary(inspected)
             self._validate_claude_direct_credentials(inspected)
+            self._validate_docker_identity(inspected)
+            if self.plan.docker_capable is True:
+                self._validate_docker_mounts(inspected)
             if self.plan.masks:
                 self._validate_mask_mounts(inspected)
             if self._workspace_hooks is not None:
@@ -5599,9 +6071,11 @@ class MicrosandboxSession:
                 raise _failure(
                     f"Microsandbox '{self.plan.sandbox_name}' is {status!r}, not running."
                 )
-            if self.plan.masks:
+            if self.plan.masks or self.plan.docker_capable is True:
                 try:
-                    self._validate_mask_readiness()
+                    if self.plan.masks:
+                        self._validate_mask_readiness()
+                    self._establish_docker_readiness()
                 except InfrastructureFailure as primary:
                     if started_for_readiness:
                         try:
@@ -5706,6 +6180,12 @@ class MicrosandboxSession:
                 exec_argv,
                 env=self._environment,
                 check=False,
+            )
+        if self.plan.docker_capable is True and not self.plan.uses_docker_init:
+            self._docker_state = (
+                DockerState.RUNNING
+                if self._probe_docker_once()
+                else DockerState.AVAILABLE
             )
         self.notices = (
             f"{action} persistent Microsandbox '{self.plan.sandbox_name}'. "
@@ -5932,6 +6412,7 @@ class MicrosandboxSession:
         )
         created = False
         try:
+            self._prepare_docker_volume()
             snapshot = self.plan.claude_account_snapshot
             try:
                 if snapshot is not None:
@@ -5967,6 +6448,9 @@ class MicrosandboxSession:
                     "set workspace parent ownership",
                 )
             self._prepare_isolated_workspace_ownership()
+            if self.plan.docker_capable is True:
+                self._validate_docker_mounts(self._inspect())
+                self._establish_docker_readiness()
             if self.plan.masks:
                 self._validate_mask_mounts(self._inspect())
                 self._validate_mask_readiness()
@@ -5989,6 +6473,11 @@ class MicrosandboxSession:
                     self._guarded_remove()
                 except InfrastructureFailure as error:
                     cleanup_error = error
+            elif self._owned_docker_volume and cleanup_error is None:
+                try:
+                    self._remove_invocation_docker_volume()
+                except InfrastructureFailure as error:
+                    cleanup_error = error
             if self._workspace_hooks is not None and cleanup_error is None:
                 self._workspace_hooks.creation_failed()
             if cleanup_error is not None:
@@ -5996,6 +6485,97 @@ class MicrosandboxSession:
                     f"{primary}\nCleanup also failed: {cleanup_error.message}"
                 ) from primary
             raise
+        self._owned_docker_volume = False
+
+    @property
+    def docker_state(self) -> DockerState:
+        return self._docker_state
+
+    def _prepare_docker_volume(self) -> None:
+        create_argv = self.plan.docker_volume_create_argv(self.executable)
+        volume_name = self.plan.docker_volume_name
+        if create_argv is None or volume_name is None:
+            return
+        completed = self._capture(
+            self.plan.docker_volume_list_argv(self.executable),
+            "list Docker volumes",
+        )
+        try:
+            document = json.loads(completed.stdout)
+        except (TypeError, json.JSONDecodeError) as error:
+            raise _failure(
+                "Microsandbox returned invalid Docker volume list JSON."
+            ) from error
+        if not isinstance(document, list) or any(
+            not isinstance(item, dict) for item in document
+        ):
+            raise _failure(
+                "Microsandbox Docker volume list JSON has an unsupported shape."
+            )
+        if any(item.get("name") == volume_name for item in document):
+            raise _failure(
+                f"Refusing to reuse or remove existing Docker volume "
+                f"'{volume_name}'; remove the collision explicitly after "
+                "verifying ownership."
+            )
+        self._checked(create_argv, "create Docker volume", quiet=True)
+        self._owned_docker_volume = True
+
+    def _remove_invocation_docker_volume(self) -> None:
+        argv = self.plan.docker_volume_remove_argv(self.executable)
+        name = self.plan.docker_volume_name
+        if argv is None or name is None or not self._owned_docker_volume:
+            return
+        try:
+            self._checked(argv, "remove invocation-owned Docker volume", quiet=True)
+        except InfrastructureFailure as error:
+            raise _failure(
+                f"Docker volume '{name}' was retained after failed sandbox "
+                f"creation: {error.message}"
+            ) from error
+        self._owned_docker_volume = False
+
+    def _probe_docker_once(self) -> bool:
+        argv = self.plan.docker_probe_argv(self.executable)
+        if argv is None:
+            return False
+        try:
+            completed = self._run(
+                argv,
+                env=self._environment,
+                check=False,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+            )
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
+        return completed.returncode == 0
+
+    def _establish_docker_readiness(self) -> None:
+        if self.plan.docker_capable is not True:
+            self._docker_state = DockerState.UNAVAILABLE
+            return
+        if not self.plan.uses_docker_init:
+            self._docker_state = (
+                DockerState.RUNNING
+                if self._probe_docker_once()
+                else DockerState.AVAILABLE
+            )
+            return
+        deadline = self._monotonic() + _DOCKER_READINESS_TIMEOUT_SECONDS
+        while True:
+            if self._probe_docker_once():
+                self._docker_state = DockerState.RUNNING
+                return
+            remaining = deadline - self._monotonic()
+            if remaining <= 0:
+                self._docker_state = DockerState.AVAILABLE
+                raise _failure(
+                    "Docker did not become healthy before the workload."
+                )
+            self._sleep(min(_DOCKER_READINESS_POLL_SECONDS, remaining))
 
     def _copy_isolated_workspace(self) -> None:
         """Install the private workspace without pre-boot ext4 inode limits."""
@@ -6277,6 +6857,55 @@ class MicrosandboxSession:
                     f"{mask.kind.value} mask at {mask.destination}."
                 )
 
+    def _validate_docker_mounts(self, inspected: Mapping[str, object]) -> None:
+        """Require this plan's exact named disk and runtime tmpfs."""
+
+        volume_name = self.plan.docker_volume_name
+        if volume_name is None:
+            return
+        active_config = _inspection_config(inspected)
+        mounts = (
+            active_config.get("mounts")
+            if isinstance(active_config, dict)
+            else None
+        )
+        if not isinstance(mounts, list):
+            raise _failure(
+                "Microsandbox Docker compatibility check returned no mount table."
+            )
+        docker_mounts = [
+            item
+            for item in mounts
+            if isinstance(item, dict)
+            and item.get("guest") == _DOCKER_DATA_PATH
+        ]
+        runtime_mounts = [
+            item
+            for item in mounts
+            if isinstance(item, dict)
+            and item.get("guest") == _DOCKER_RUNTIME_PATH
+        ]
+        if len(docker_mounts) != 1 or docker_mounts[0].get("type") != "Named":
+            raise _failure(
+                "Microsandbox did not realize exactly one owned Docker mount."
+            )
+        docker_mount = docker_mounts[0]
+        options = docker_mount.get("options")
+        if (
+            docker_mount.get("name") != volume_name
+            or (
+                isinstance(options, dict)
+                and options.get("readonly") is True
+            )
+        ):
+            raise _failure(
+                "Microsandbox Docker mount does not match the owned volume."
+            )
+        if len(runtime_mounts) != 1 or runtime_mounts[0].get("type") != "Tmpfs":
+            raise _failure(
+                "Microsandbox did not realize exactly one /run tmpfs."
+            )
+
     def _validate_mask_readiness(self) -> None:
         """Retry only a harmless probe before a masked live workload."""
 
@@ -6413,6 +7042,8 @@ class MicrosandboxSession:
         try:
             inspected = self._inspect()
             self._validate_owned_identity(inspected, operation="remove")
+            self._validate_docker_identity(inspected)
+            self._validate_docker_mounts(inspected)
         except InfrastructureFailure as error:
             raise _failure(
                 f"Refusing automatic removal of Microsandbox "
@@ -6438,6 +7069,21 @@ class MicrosandboxSession:
                 f"failed: {error.message} Remove it manually with "
                 f"'msb rm --force --quiet {self.plan.sandbox_name}' and retry."
             ) from error
+        volume_argv = self.plan.docker_volume_remove_argv(self.executable)
+        volume_name = self.plan.docker_volume_name
+        if volume_argv is not None and volume_name is not None:
+            try:
+                self._checked(
+                    volume_argv,
+                    "remove owned Docker volume",
+                    quiet=True,
+                )
+            except InfrastructureFailure as error:
+                raise _failure(
+                    f"Microsandbox '{self.plan.sandbox_name}' was removed, but "
+                    f"Docker volume '{volume_name}' was retained: {error.message}"
+                ) from error
+            self._owned_docker_volume = False
 
     def _validate_owned_identity(
         self, inspected: Mapping[str, object], *, operation: str
@@ -6455,6 +7101,24 @@ class MicrosandboxSession:
             raise _failure(
                 f"Microsandbox '{self.plan.sandbox_name}' does not match its plan. "
                 "Remove it explicitly with 'msb rm --force --quiet' and retry."
+            )
+
+    def _validate_docker_identity(
+        self, inspected: Mapping[str, object]
+    ) -> None:
+        labels = self._runtime_labels(inspected)
+        if (
+            self.plan.docker_capable is not True
+            and labels.get(_DOCKER_SCHEMA_LABEL) is None
+        ):
+            return
+        expected = dict(self.plan.docker_identity_labels())
+        actual = {name: labels.get(name) for name in expected}
+        if actual != expected:
+            raise _failure(
+                f"Microsandbox '{self.plan.sandbox_name}' has an incompatible "
+                "Docker storage or image identity. Remove it explicitly with "
+                "'sbx rm' after verifying ownership."
             )
 
     def _validate_codex_credential_boundary(
@@ -7063,7 +7727,7 @@ def _require_supported_microsandbox(
             raise _failure("Git synchronization failed (provider).")
         raise _failure(
             "Could not determine Microsandbox version from 'msb --version' output: "
-            f"{output!r}. Install Microsandbox 0.5.3 or newer and retry."
+            f"{output!r}. Install Microsandbox 0.6.8 or newer and retry."
         )
     version = tuple(int(part) for part in match.group(1, 2, 3))
     prerelease = (match.group(4) or "").startswith("-")
@@ -7073,7 +7737,7 @@ def _require_supported_microsandbox(
         rendered = ".".join(str(part) for part in version) + (match.group(4) or "")
         raise _failure(
             f"Microsandbox {rendered} is too old; LibreSBX requires "
-            "Microsandbox 0.5.3 or newer. Upgrade Microsandbox and retry."
+            "Microsandbox 0.6.8 or newer. Upgrade Microsandbox and retry."
         )
 
 
@@ -7161,6 +7825,29 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
             for name, _value in plan.template.environment
         )
         blocks.append("\n".join(template_lines))
+    docker_lines = [
+        "# docker-capability",
+        f"# requested {plan.docker_mode.value}",
+        f"# resolution {plan.effective_docker_mode}",
+        f"# state {plan.docker_state.value}",
+        f"# root-size {plan.root_size}",
+        f"# docker-size {plan.docker_size}",
+        "# manifest "
+        + _dry_run_quote(plan.image_manifest_digest or "unresolved"),
+        f"# label {plan.docker_label.value}",
+        "# init " + _dry_run_quote(plan.init or "none"),
+    ]
+    blocks.append("\n".join(docker_lines))
+    volume_create = plan.docker_volume_create_argv(executable)
+    if volume_create is not None:
+        blocks.append(
+            "# prove-docker-volume-absent\n"
+            + _dry_run_join(plan.docker_volume_list_argv(executable))
+        )
+        blocks.append(
+            "# create-docker-volume-if-missing\n"
+            + _dry_run_join(volume_create)
+        )
     blocks.append(
         "# create-if-missing\n" + _dry_run_join(plan.create_argv(executable))
     )
@@ -7315,6 +8002,15 @@ def _parse_memory(value: str | None) -> str | None:
     match = _MEMORY.fullmatch(value)
     if match is None:
         raise ValueError("--memory must be a positive integer followed by M or G")
+    return f"{int(match.group(1))}{match.group(2).upper()}"
+
+
+def _parse_storage_size(value: str, option: str) -> str:
+    match = _MEMORY.fullmatch(value)
+    if match is None:
+        raise ValueError(
+            f"{option} must be a positive integer followed by M or G"
+        )
     return f"{int(match.group(1))}{match.group(2).upper()}"
 
 
