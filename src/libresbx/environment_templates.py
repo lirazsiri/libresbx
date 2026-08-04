@@ -26,6 +26,10 @@ _HASH_CHUNK_SIZE = 1024 * 1024
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 
 BUILTIN_TEMPLATE_IMAGES = {
+    "claude": "docker/sandbox-templates:claude-code-docker",
+    "codex": "docker/sandbox-templates:codex-docker",
+}
+BUILTIN_NON_DOCKER_TEMPLATE_IMAGES = {
     "claude": "docker/sandbox-templates:claude-code",
     "codex": "docker/sandbox-templates:codex",
 }
@@ -49,6 +53,7 @@ _BUILTIN_TEMPLATE_MEMORIES: dict[str, tuple[tuple[str, str], ...]] = {
 
 __all__ = [
     "BUILTIN_TEMPLATE_IMAGES",
+    "BUILTIN_NON_DOCKER_TEMPLATE_IMAGES",
     "ResolvedTemplate",
     "TemplateCopy",
     "TemplateRun",
@@ -227,10 +232,20 @@ def template_exists(
     return True
 
 
-def builtin_template(name: str, *, home: str | None = None) -> ResolvedTemplate | None:
+def builtin_template(
+    name: str,
+    *,
+    home: str | None = None,
+    docker: bool = True,
+) -> ResolvedTemplate | None:
     """Return the shipped default template for a known agent name, if any."""
 
-    image = BUILTIN_TEMPLATE_IMAGES.get(name)
+    images = (
+        BUILTIN_TEMPLATE_IMAGES
+        if docker
+        else BUILTIN_NON_DOCKER_TEMPLATE_IMAGES
+    )
+    image = images.get(name)
     if image is None:
         return None
     entrypoint = BUILTIN_TEMPLATE_ENTRYPOINTS[name]
@@ -317,11 +332,15 @@ def codex_oauth_facade_template(
 
 
 def overlay_builtin_template(
-    name: str, overlay: ResolvedTemplate, *, home: str | None = None
+    name: str,
+    overlay: ResolvedTemplate,
+    *,
+    home: str | None = None,
+    docker: bool = True,
 ) -> ResolvedTemplate:
     """Compose one no-FROM named template over a shipped agent template."""
 
-    base = builtin_template(name, home=home)
+    base = builtin_template(name, home=home, docker=docker)
     if base is None or overlay.image is not None:
         raise ValueError("built-in overlays require a known agent and no FROM")
     hasher = hashlib.sha256()

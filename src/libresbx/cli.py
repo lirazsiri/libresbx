@@ -153,9 +153,9 @@ private copies; committed branches automatically return as host remote-tracking 
   -r, --ro-bind PATH                Bind or copy PATH read-only
   -c, --cpus COUNT                  Set virtual CPUs
   -m, --memory SIZE                 Set memory
-  --root-size SIZE                  Set the sparse root disk size (default 20G)
+  --root-size SIZE                  Set sparse logical root capacity (default 20G)
   --docker[=MODE] / --no-docker     Bare --docker means on; --docker=auto|on|off selects; --no-docker means off
-  --docker-size SIZE                Set Docker storage size (default 50G)
+  --docker-size SIZE                Set sparse logical Docker capacity (default 50G)
   -a, --autostop / -k, --keepalive  Stop or keep after each session
   -g, --git-seed-mode MODE          Use fast (default) or hardened Git seed creation
   -e, --env NAME=VALUE              Forward an environment variable
@@ -2405,6 +2405,9 @@ def main(
             cwd=cwd,
             home=runtime_environment.get("HOME"),
             xdg_config_home=_host_config_home(runtime_environment),
+            builtin_docker=(
+                _configured_docker_mode(options, document) != "off"
+            ),
         )
         if directory_workspace and not resolved_command:
             resolved_command = _interactive_shell_command(
@@ -2441,6 +2444,7 @@ def _lookup_named_template(
     cwd: str,
     home: str,
     xdg_config_home: str | None,
+    builtin_docker: bool = True,
 ) -> ResolvedTemplate | None:
     """Try the project-local template, then the global one, then built-ins."""
 
@@ -2463,11 +2467,18 @@ def _lookup_named_template(
                 ),
             )
             if template.image is None:
-                base = builtin_template(name, home=home)
+                base = builtin_template(
+                    name, home=home, docker=builtin_docker
+                )
                 if base is not None and base.image is not None:
-                    template = overlay_builtin_template(name, template, home=home)
+                    template = overlay_builtin_template(
+                        name,
+                        template,
+                        home=home,
+                        docker=builtin_docker,
+                    )
             return template
-    return builtin_template(name, home=home)
+    return builtin_template(name, home=home, docker=builtin_docker)
 
 
 def _resolve_execution(
@@ -2478,6 +2489,7 @@ def _resolve_execution(
     cwd: str,
     home: str | None,
     xdg_config_home: str | None,
+    builtin_docker: bool = True,
 ) -> tuple[ResolvedTemplate | None, str | None, tuple[str, ...], str | None]:
     """Resolve (template, image override, argv, agent) for the KVM path."""
 
@@ -2501,6 +2513,7 @@ def _resolve_execution(
                 cwd=cwd,
                 home=home,
                 xdg_config_home=xdg_config_home,
+                builtin_docker=builtin_docker,
             )
         elif home is None:
             raise InfrastructureFailure(
@@ -2526,7 +2539,12 @@ def _resolve_execution(
         token, rest = "", []
     if not explicit_command and token and "/" not in token and home is not None:
         found = _lookup_named_template(
-            token, store=store, cwd=cwd, home=home, xdg_config_home=xdg_config_home
+            token,
+            store=store,
+            cwd=cwd,
+            home=home,
+            xdg_config_home=xdg_config_home,
+            builtin_docker=builtin_docker,
         )
         if found is not None:
             agent = token if token in BUILTIN_TEMPLATE_ENTRYPOINTS else None

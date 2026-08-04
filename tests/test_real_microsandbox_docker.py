@@ -14,6 +14,7 @@ import os
 import re
 import stat
 import subprocess
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -25,6 +26,7 @@ import pytest
 REAL_MODE = "LIBRESBX_RUN_REAL_MICROSANDBOX_DOCKER"
 MSB_EXECUTABLE = "LIBRESBX_REAL_MSB"
 MSB_HOME = "LIBRESBX_REAL_MSB_HOME"
+MSB_FIRMWARE = "MSB_LIBKRUNFW_PATH"
 EXPECTED_MSB_VERSION = "msb 0.6.8"
 EXPECTED_MSB_SHA256 = (
     "5a6a801deea201ae27e1eb98de8886a78a82da4c90294d33191b0799ca7761c5"
@@ -54,6 +56,8 @@ IMAGE_CONTRACT = (
         False,
     ),
 )
+SOURCE_ROOT = str((Path(__file__).resolve().parents[1] / "src").resolve())
+HOST_PATH = os.environ.get("PATH", "")
 
 
 def _fail(message: str) -> NoReturn:
@@ -115,6 +119,101 @@ def _msb_success(
     )
 
 
+def _sbx(
+    environment: Mapping[str, str],
+    cwd: Path,
+    *arguments: str,
+    timeout: float = 900,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "libresbx.cli", *arguments],
+        cwd=cwd,
+        env=dict(environment),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=timeout,
+    )
+
+
+def _sbx_success(
+    environment: Mapping[str, str],
+    cwd: Path,
+    operation: str,
+    *arguments: str,
+    timeout: float = 900,
+) -> subprocess.CompletedProcess[str]:
+    return _require_success(
+        _sbx(environment, cwd, *arguments, timeout=timeout), operation
+    )
+
+
+def _libresbx_record(
+    environment: Mapping[str, str], project: Path
+) -> dict[str, object]:
+    result = _sbx_success(
+        environment,
+        project,
+        f"list sandbox for {project.name}",
+        "ls",
+        "--json",
+        str(project),
+        timeout=180,
+    )
+    decoded = json.loads(result.stdout)
+    if not isinstance(decoded, list) or len(decoded) != 1:
+        _fail(f"expected one LibreSBX record for {project}: {decoded!r}")
+    record = decoded[0]
+    if not isinstance(record, dict):
+        _fail(f"LibreSBX record must be an object: {record!r}")
+    return record
+
+
+def _sandbox_inspection(
+    executable: Path,
+    environment: Mapping[str, str],
+    name: str,
+) -> dict[str, object]:
+    decoded = _json_result(
+        _msb(
+            executable,
+            environment,
+            "inspect",
+            "--format",
+            "json",
+            name,
+            timeout=120,
+        ),
+        f"inspect {name}",
+    )
+    if not isinstance(decoded, dict):
+        _fail(f"sandbox inspection must be an object: {decoded!r}")
+    return decoded
+
+
+def _active_config(inspection: Mapping[str, object]) -> dict[str, object]:
+    active = inspection.get("active_config")
+    if not isinstance(active, dict):
+        _fail(f"running sandbox has no active config: {inspection!r}")
+    return active
+
+
+def _active_labels(inspection: Mapping[str, object]) -> dict[str, object]:
+    labels = _active_config(inspection).get("labels")
+    if not isinstance(labels, dict):
+        _fail(f"running sandbox has no label object: {inspection!r}")
+    return labels
+
+
+def _active_mounts(inspection: Mapping[str, object]) -> list[dict[str, object]]:
+    mounts = _active_config(inspection).get("mounts")
+    if not isinstance(mounts, list) or not all(
+        isinstance(item, dict) for item in mounts
+    ):
+        _fail(f"running sandbox has no mount list: {inspection!r}")
+    return mounts
+
+
 def _json_result(
     result: subprocess.CompletedProcess[str], operation: str
 ) -> object:
@@ -157,6 +256,25 @@ def _runtime_inputs() -> tuple[Path, Path, dict[str, str], dict[str, str]]:
 
     executable = _required_resolved_path(MSB_EXECUTABLE, directory=False)
     msb_home = _required_resolved_path(MSB_HOME, directory=True)
+    firmware_raw = os.environ.get(MSB_FIRMWARE)
+    if not firmware_raw:
+        _fail(f"{MSB_FIRMWARE} is required when {REAL_MODE}=1")
+    firmware = Path(firmware_raw)
+    try:
+        firmware_resolved = firmware.resolve(strict=True)
+        firmware_stat = firmware.stat()
+    except OSError as error:
+        _fail(f"{MSB_FIRMWARE} is unavailable: {firmware}: {error}")
+    if (
+        not firmware.is_absolute()
+        or firmware != firmware_resolved
+        or not stat.S_ISREG(firmware_stat.st_mode)
+        or firmware.name != "libkrunfw.so.5.6.1"
+    ):
+        _fail(
+            f"{MSB_FIRMWARE} must be the resolved 5.6.1 firmware library: "
+            f"{firmware}"
+        )
     images: dict[str, str] = {}
     for variable, expected, _docker_enabled in IMAGE_CONTRACT:
         observed = os.environ.get(variable)
@@ -268,15 +386,19 @@ def _cleanup(
     current = _inventory(executable, environment)
     present_volumes = _resource_names(current["volumes"])
     for name in sorted(set(volume_names) & present_volumes):
-        result = _msb(
-            executable,
-            environment,
-            "volume",
-            "rm",
-            "--quiet",
-            name,
-            timeout=180,
-        )
+        for attempt in range(6):
+            result = _msb(
+                executable,
+                environment,
+                "volume",
+                "rm",
+                "--quiet",
+                name,
+                timeout=180,
+            )
+            if result.returncode == 0 or attempt == 5:
+                break
+            time.sleep(1)
         cleanup_diagnostics.append(
             {
                 "kind": "volume",
@@ -986,7 +1108,11 @@ def test_real_microsandbox_docker_contract_storage_and_lifecycle() -> None:
             (
                 "nohup /usr/bin/dockerd "
                 "--host=unix:///var/run/docker.sock "
-                ">/tmp/libresbx-dockerd.log 2>&1 </dev/null &"
+                ">/tmp/libresbx-dockerd.log 2>&1 </dev/null & "
+                "i=0; until docker info >/dev/null 2>&1; do "
+                "i=$((i+1)); test $i -lt 90 || "
+                "{ cat /tmp/libresbx-dockerd.log >&2; exit 1; }; "
+                "sleep 2; done"
             ),
         )
         explicit_storage_driver = _wait_for_docker(
@@ -1054,4 +1180,358 @@ def test_real_microsandbox_docker_contract_storage_and_lifecycle() -> None:
             environment,
             sandbox_names=owned_names["sandboxes"],
             volume_names=owned_names["volumes"],
+        )
+
+
+def test_real_libresbx_default_explicit_and_no_docker_paths(
+    tmp_path: Path,
+) -> None:
+    executable, _msb_home, runtime_environment, images = _runtime_inputs()
+    unique = uuid.uuid4().hex[:12]
+    default_project = tmp_path / f"{RESOURCE_PREFIX}{unique}-default"
+    explicit_project = tmp_path / f"{RESOURCE_PREFIX}{unique}-explicit"
+    disabled_project = tmp_path / f"{RESOURCE_PREFIX}{unique}-disabled"
+    for project in (default_project, explicit_project, disabled_project):
+        project.mkdir()
+
+    host_home = tmp_path / "host-home"
+    config_home = tmp_path / "config"
+    state_home = tmp_path / "state"
+    msb_link = host_home / ".local" / "bin" / "msb"
+    msb_link.parent.mkdir(parents=True)
+    msb_link.symlink_to(executable)
+    template = config_home / "libresbx" / "templates" / "explicit-docker"
+    template.parent.mkdir(parents=True)
+    template.write_text(
+        "FROM docker/sandbox-templates:claude-code-docker\n"
+        "INIT /usr/bin/dockerd\n"
+    )
+    environment = dict(runtime_environment)
+    environment.update(
+        {
+            "HOME": str(host_home),
+            "XDG_CONFIG_HOME": str(config_home),
+            "XDG_STATE_HOME": str(state_home),
+            "PATH": HOST_PATH,
+            "PYTHONPATH": os.pathsep.join(
+                value
+                for value in (SOURCE_ROOT, environment.get("PYTHONPATH"))
+                if value
+            ),
+            "OPENAI_API_KEY": "libresbx-real-docker-placeholder",
+        }
+    )
+
+    default_tag = f"{RESOURCE_PREFIX}{unique}:default"
+    explicit_tag = f"{RESOURCE_PREFIX}{unique}:explicit"
+    default_volume = f"{RESOURCE_PREFIX}{unique}-default-data"
+    explicit_volume = f"{RESOURCE_PREFIX}{unique}-explicit-data"
+    default_marker = f"{RESOURCE_PREFIX}{unique}-default-marker"
+    explicit_marker = f"{RESOURCE_PREFIX}{unique}-explicit-marker"
+    owned_sandboxes: set[str] = set()
+    owned_provider_volumes: set[str] = set()
+
+    def remember(project: Path) -> tuple[dict[str, object], str]:
+        record = _libresbx_record(environment, project)
+        name = record.get("name")
+        if not isinstance(name, str):
+            _fail(f"LibreSBX list record has no name: {record!r}")
+        owned_sandboxes.add(name)
+        details = record.get("libresbx")
+        if isinstance(details, dict):
+            docker = details.get("docker")
+            if isinstance(docker, dict) and isinstance(
+                docker.get("volume"), str
+            ):
+                owned_provider_volumes.add(docker["volume"])
+        return record, name
+
+    def image_script(tag: str, volume: str, marker: str) -> str:
+        return (
+            "set -eu\n"
+            "rm -rf /tmp/libresbx-real-docker-build\n"
+            "mkdir -p /tmp/libresbx-real-docker-build\n"
+            "printf '%s\\n' 'FROM busybox:1.36' "
+            f"'CMD [\"echo\", \"{marker}\"]' "
+            ">/tmp/libresbx-real-docker-build/Dockerfile\n"
+            f"docker build --pull -t {tag} /tmp/libresbx-real-docker-build\n"
+            f"test \"$(docker run --rm {tag})\" = {marker}\n"
+            f"docker volume create {volume} >/dev/null\n"
+        )
+
+    try:
+        _sbx_success(
+            environment,
+            default_project,
+            "default built-in Docker build and run",
+            "--new",
+            "--template",
+            "codex",
+            "/bin/sh",
+            "-c",
+            image_script(default_tag, default_volume, default_marker),
+            timeout=1800,
+        )
+        listed = _json_result(
+            _msb(
+                executable,
+                environment,
+                "list",
+                "--format",
+                "json",
+                timeout=120,
+            ),
+            "locate default built-in sandbox",
+        )
+        default_candidates = [
+            item.get("name")
+            for item in listed
+            if isinstance(item, dict)
+            and isinstance(item.get("name"), str)
+            and unique in item["name"]
+        ]
+        assert len(default_candidates) == 1, default_candidates
+        _wait_for_docker(
+            executable, environment, default_candidates[0], timeout=60
+        )
+        default_record, default_name = remember(default_project)
+        default_details = default_record.get("libresbx")
+        assert isinstance(default_details, dict)
+        assert default_details["root"]["logical_capacity"] == "20G"
+        assert default_details["docker"]["state"] == "running"
+        assert default_details["docker"]["logical_capacity"] == "50G"
+        assert default_details["docker"]["physical_allocation"] == (
+            "not-observable"
+        )
+        assert default_details["docker"]["mount"] == "/var/lib/docker"
+        assert default_details["docker"]["init_source"] == "inferred"
+        assert default_details["docker"]["storage_driver"] in {
+            "overlayfs",
+            "overlay2",
+        }
+        assert re.fullmatch(
+            r"sha256:[0-9a-f]{64}", default_details["image_digest"]
+        )
+        default_inspection = _sandbox_inspection(
+            executable, environment, default_name
+        )
+        default_labels = _active_labels(default_inspection)
+        assert default_labels["sbx.root-size"] == "20G"
+        assert default_labels["sbx.docker-size"] == "50G"
+        assert default_labels["sbx.docker-init-source"] == "inferred"
+        default_mounts = _active_mounts(default_inspection)
+        assert any(
+            mount.get("type") == "Named"
+            and mount.get("guest") == "/var/lib/docker"
+            for mount in default_mounts
+        )
+        assert any(
+            mount.get("type") == "Tmpfs" and mount.get("guest") == "/run"
+            for mount in default_mounts
+        )
+        default_pid_one = _pid_one_evidence(
+            executable,
+            environment,
+            default_name,
+            "default built-in",
+            expected_executable="/usr/bin/dockerd",
+        )
+
+        _sbx_success(
+            environment,
+            explicit_project,
+            "explicit-init Docker build and run",
+            "--new",
+            "--template",
+            "explicit-docker",
+            "/bin/sh",
+            "-c",
+            image_script(explicit_tag, explicit_volume, explicit_marker),
+            timeout=1800,
+        )
+        explicit_record, explicit_name = remember(explicit_project)
+        assert explicit_record["libresbx"]["docker"]["state"] == "running"
+        assert explicit_record["libresbx"]["docker"]["init_source"] == (
+            "explicit"
+        )
+        explicit_pid_before = _guest_success(
+            executable,
+            environment,
+            explicit_name,
+            "explicit init PID 1 before Docker",
+            "readlink",
+            "-f",
+            "/proc/1/exe",
+        ).stdout.strip()
+        assert explicit_pid_before == "/usr/bin/dockerd"
+        assert explicit_record["libresbx"]["docker"]["storage_driver"] in {
+            "overlayfs",
+            "overlay2",
+        }
+        explicit_pid_after = _guest_success(
+            executable,
+            environment,
+            explicit_name,
+            "explicit init PID 1 after Docker",
+            "readlink",
+            "-f",
+            "/proc/1/exe",
+        ).stdout.strip()
+        assert explicit_pid_after == explicit_pid_before
+
+        for sandbox, absent_tag, absent_volume in (
+            (default_name, explicit_tag, explicit_volume),
+            (explicit_name, default_tag, default_volume),
+        ):
+            isolation = _guest(
+                executable,
+                environment,
+                sandbox,
+                "/bin/sh",
+                "-c",
+                f"! docker image inspect {absent_tag} >/dev/null 2>&1 && "
+                f"! docker volume inspect {absent_volume} >/dev/null 2>&1",
+            )
+            _require_success(isolation, f"Docker store isolation in {sandbox}")
+        assert default_record["libresbx"]["docker"]["volume"] != (
+            explicit_record["libresbx"]["docker"]["volume"]
+        )
+        for inspection in (default_inspection, _sandbox_inspection(
+            executable, environment, explicit_name
+        )):
+            assert all(
+                mount.get("guest") not in {
+                    "/var/run/docker.sock",
+                    "/run/docker.sock",
+                }
+                for mount in _active_mounts(inspection)
+            )
+
+        _sbx_success(
+            environment,
+            default_project,
+            "stop default Docker sandbox",
+            "stop",
+            default_name,
+            timeout=300,
+        )
+        _sbx_success(
+            environment,
+            default_project,
+            "restart default Docker sandbox",
+            "exec",
+            default_name,
+            "--",
+            "true",
+            timeout=300,
+        )
+        _wait_for_docker(executable, environment, default_name, timeout=60)
+        _sbx_success(
+            environment,
+            default_project,
+            "restart verifies Docker persistence",
+            "exec",
+            default_name,
+            "--",
+            "/bin/sh",
+            "-c",
+            f"docker image inspect {default_tag} >/dev/null && "
+            f"docker volume inspect {default_volume} >/dev/null && "
+            f"test \"$(docker run --rm {default_tag})\" = {default_marker}",
+            timeout=600,
+        )
+
+        _sbx_success(
+            environment,
+            disabled_project,
+            "built-in no-Docker path",
+            "--no-docker",
+            "--new",
+            "--template",
+            "codex",
+            "true",
+            timeout=900,
+        )
+        disabled_record, disabled_name = remember(disabled_project)
+        disabled_inspection = _sandbox_inspection(
+            executable, environment, disabled_name
+        )
+        disabled_labels = _active_labels(disabled_inspection)
+        assert disabled_record["image"] == images["LIBRESBX_REAL_CODEX_IMAGE"]
+        assert disabled_record["libresbx"]["docker"]["state"] == (
+            "unavailable"
+        )
+        assert disabled_labels["sbx.docker-effective"] == "off"
+        assert "sbx.docker-volume" not in disabled_labels
+        assert all(
+            not (
+                mount.get("guest") == "/var/lib/docker"
+                or mount.get("type") == "Tmpfs"
+                and mount.get("guest") == "/run"
+            )
+            for mount in _active_mounts(disabled_inspection)
+        )
+        disabled_pid = _guest_success(
+            executable,
+            environment,
+            disabled_name,
+            "no-Docker PID 1",
+            "readlink",
+            "-f",
+            "/proc/1/exe",
+        ).stdout.strip()
+        assert disabled_pid != "/usr/bin/dockerd"
+
+        _record(
+            "libresbx-public-paths",
+            {
+                "default": default_record,
+                "default_pid_one": default_pid_one,
+                "explicit": explicit_record,
+                "explicit_pid_one": explicit_pid_after,
+                "disabled": disabled_record,
+                "distinct_daemons": default_name != explicit_name,
+                "host_docker_mounts": [],
+            },
+        )
+
+        for project, name in (
+            (default_project, default_name),
+            (explicit_project, explicit_name),
+            (disabled_project, disabled_name),
+        ):
+            _sbx_success(
+                environment,
+                project,
+                f"remove exact owned sandbox {name}",
+                "rm",
+                "--force",
+                name,
+                timeout=600,
+            )
+        after = _inventory(executable, environment)
+        assert not owned_sandboxes & _resource_names(after["sandboxes"])
+        assert not owned_provider_volumes & _resource_names(after["volumes"])
+    finally:
+        current = _inventory(executable, environment)
+        for candidate in current["sandboxes"]:
+            if not isinstance(candidate, dict):
+                continue
+            name = candidate.get("name")
+            if isinstance(name, str) and unique in name:
+                owned_sandboxes.add(name)
+                try:
+                    labels = _active_labels(
+                        _sandbox_inspection(executable, environment, name)
+                    )
+                except BaseException:
+                    labels = {}
+                volume = labels.get("sbx.docker-volume")
+                if isinstance(volume, str):
+                    owned_provider_volumes.add(volume)
+        _cleanup(
+            executable,
+            environment,
+            sandbox_names=owned_sandboxes,
+            volume_names=owned_provider_volumes,
         )

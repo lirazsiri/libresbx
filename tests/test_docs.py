@@ -408,9 +408,10 @@ def test_documentation_heading_order_surface_roles_and_local_links_are_stable():
         "COMMAND MODEL",
         "COMMAND REFERENCE",
         "HOST CLIPBOARD PASTE",
-        "RUN AND CONFIGURATION OPTIONS",
-        "CONFIGURATION",
-        "TEMPLATES",
+            "RUN AND CONFIGURATION OPTIONS",
+            "CONFIGURATION",
+            "DOCKER CAPABILITY",
+            "TEMPLATES",
         "ISOLATED GIT WORKSPACE",
         "FILES, NETWORK, AND PERSISTENCE",
         "FILES",
@@ -710,6 +711,47 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
     ):
         assert phrase.casefold() in manual.casefold(), phrase
 
+
+def test_docker_defaults_observability_and_storage_contract_are_in_parity():
+    root = Path(__file__).parents[1]
+    readme = (root / "README.md").read_text()
+    manual = (root / "sbx.1").read_text()
+    run_help = compatibility_help_text("run")
+    list_help = compatibility_help_text("ls")
+    diagnose_help = compatibility_help_text("diagnose")
+    combined = " ".join((readme + manual).replace("\\-", "-").split())
+
+    for document in (readme, manual):
+        assert "—" not in document
+    for phrase in (
+        "Microsandbox CLI 0.6.8 or newer",
+        "docker/sandbox-templates:codex-docker",
+        "docker/sandbox-templates:claude-code-docker",
+        "com.docker.sandboxes.start-docker=true",
+        "20G",
+        "50G",
+        "/var/lib/docker",
+        "/run",
+        "overlayfs",
+        "overlay2",
+        "high-water",
+        "does not promise automatic reclamation",
+        "does not mount the host Docker socket",
+    ):
+        assert phrase.casefold() in combined.casefold(), phrase
+    for mode in ("docker auto", "docker on", "docker off", "--no-docker"):
+        assert mode.casefold() in combined.casefold(), mode
+    assert "explicit template" in combined
+    assert "always takes precedence" in combined
+    assert "guest agent can start it later" in combined
+    assert "exactly owned Docker disk" in combined
+
+    assert "Docker defaults to auto" in run_help
+    assert "logical sparse sizes" in run_help
+    assert "unavailable, available, or running" in list_help
+    assert "storage driver" in list_help
+    assert "unobserved physical allocation" in list_help
+    assert "KVM, firmware, and host storage" in diagnose_help
 
 def test_manual_synopses_match_cli_help_usage():
     root = Path(__file__).parents[1]

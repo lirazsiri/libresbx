@@ -188,11 +188,11 @@ Options that can be saved (put these before 'run'):
   -r, --ro-bind PATH         Bind or copy PATH read-only
   -c, --cpus COUNT           Set virtual CPUs
   -m, --memory SIZE          Set memory
-  --root-size SIZE           Set root disk size
+  --root-size SIZE           Set logical root capacity (default 20G)
   --docker                   Set Docker mode to on
   --docker=auto|on|off       Select the Docker mode
   --no-docker                Set Docker mode to off
-  --docker-size SIZE         Set persistent Docker disk size
+  --docker-size SIZE         Set logical Docker capacity (default 50G)
   -a, --autostop             Stop after each session
   -k, --keepalive            Keep the sandbox after each session
   -g, --git-seed-mode MODE   Use fast or hardened Git seed creation
@@ -215,11 +215,18 @@ Docker-style position exception: --name, --force, --new, --cpus, --memory, and
 
 Add --save to save explicitly supplied options for the current project and
 exit without starting a sandbox.
+
+Docker defaults to auto. Built-in Codex and Claude images carry the exact
+Docker capability label; off selects their non-Docker variants. Capacities are
+logical sparse sizes, not current physical allocation.
 """,
     "ls": """Usage: sbx ls [OPTIONS] [SELECTOR]
 
 List sandboxes launched from the current directory by default. SELECTOR may be
 an existing directory or a sandbox name fragment; use / to list all sandboxes.
+The table reports unavailable, available, or running Docker capability and the
+storage driver when running. Enriched JSON also reports resolved image, logical
+capacities, Docker mount, init source, and unobserved physical allocation.
 
 Options:
   --json          Print enriched JSON
@@ -350,8 +357,8 @@ Show version information.
 """,
     "diagnose": """Usage: sbx diagnose
 
-Check local sandbox prerequisites. This command is read-only. 'doctor' is an
-alias for 'diagnose'.
+Check local sandbox prerequisites, including KVM, firmware, and host storage.
+This command is read-only. 'doctor' is an alias for 'diagnose'.
 
 Global options:
   -D, --debug     Enable debug logging

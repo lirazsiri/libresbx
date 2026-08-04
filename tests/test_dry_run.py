@@ -32,6 +32,58 @@ def _git_project(path):
 
 
 class TestKvmWorkspacePolicyDryRun:
+    @pytest.mark.parametrize(
+        ("arguments", "expected_image", "expected_resolution"),
+        (
+            (
+                ["codex"],
+                "docker/sandbox-templates:codex-docker",
+                "unresolved",
+            ),
+            (
+                ["--no-docker", "codex"],
+                "docker/sandbox-templates:codex",
+                "off",
+            ),
+            (
+                ["claude"],
+                "docker/sandbox-templates:claude-code-docker",
+                "unresolved",
+            ),
+            (
+                ["--docker=off", "claude"],
+                "docker/sandbox-templates:claude-code",
+                "off",
+            ),
+        ),
+    )
+    def test_builtin_agent_preview_selects_exact_image_for_docker_mode(
+        self,
+        sandbox_bin,
+        tmp_path,
+        arguments,
+        expected_image,
+        expected_resolution,
+    ):
+        home = tmp_path / "home"
+        binary = home / ".local" / "bin" / "msb"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("fixture")
+        binary.chmod(0o700)
+
+        result = run_sandbox(
+            ["--dry-run", *arguments],
+            cwd=tmp_path,
+            env={"HOME": str(home)},
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert f"# effective-image {expected_image}" in result.stdout
+        assert f"# resolution {expected_resolution}" in result.stdout
+        assert " image pull " not in result.stdout
+        assert "logical-capacity" in result.stdout
+        assert "physical-allocation=unobserved" in result.stdout
+
     def test_new_preview_uses_project_and_nonce_without_plan_digest(
         self, sandbox_bin, tmp_path
     ):
@@ -107,6 +159,85 @@ class TestKvmWorkspacePolicyDryRun:
         assert "# git-seed-mode hardened" in hardened.stdout
         assert not marker.exists()
 
+
+def test_list_observes_persisted_docker_identity_state_and_driver(
+    sandbox_bin, tmp_path
+):
+    home = tmp_path / "home"
+    binary = home / ".local" / "bin" / "msb"
+    binary.parent.mkdir(parents=True)
+    digest = "sha256:" + "d" * 64
+    labels = {
+        "sbx.docker-schema": "1",
+        "sbx.root-size": "20G",
+        "sbx.docker-effective": "on",
+        "sbx.docker-size": "50G",
+        "sbx.docker-init-source": "inferred",
+        "sbx.image-manifest": digest,
+        "sbx.docker-volume": "libresbx-docker-observed",
+    }
+    script = f"""#!/usr/bin/python3
+import json
+import sys
+arguments = sys.argv[1:]
+if arguments == ["--version"]:
+    print("msb 0.6.8")
+elif arguments[:1] == ["list"]:
+    print(json.dumps([{{"name": "observed", "status": "Running", "image": "codex"}}]))
+elif arguments[:1] == ["inspect"]:
+    print(json.dumps({{
+        "status": "Running",
+        "active_config": {{
+            "labels": {json.dumps(labels)},
+            "mounts": [{{
+                "type": "Named",
+                "name": "libresbx-docker-observed",
+                "guest": "/var/lib/docker",
+                "options": {{"readonly": False}},
+            }}],
+        }},
+    }}))
+elif arguments[:1] == ["exec"]:
+    print("overlay2")
+else:
+    raise SystemExit(91)
+"""
+    binary.write_text(script)
+    binary.chmod(0o700)
+
+    result = run_sandbox(
+        ["ls", "/", "--json"],
+        cwd=tmp_path,
+        env={"HOME": str(home)},
+    )
+
+    assert result.returncode == 0, result.stderr
+    observed = json.loads(result.stdout)[0]["libresbx"]
+    assert observed == {
+        "image_digest": digest,
+        "root": {
+            "logical_capacity": "20G",
+            "physical_allocation": "not-observable",
+        },
+        "docker": {
+            "state": "running",
+            "logical_capacity": "50G",
+            "physical_allocation": "not-observable",
+            "mount": "/var/lib/docker",
+            "volume": "libresbx-docker-observed",
+            "init_source": "inferred",
+            "storage_driver": "overlay2",
+        },
+    }
+
+    table = run_sandbox(
+        ["ls", "/"], cwd=tmp_path, env={"HOME": str(home)}
+    )
+    assert table.returncode == 0, table.stderr
+    assert "DOCKER" in table.stdout
+    assert "running/overlay2" in table.stdout
+
+class TestKvmLiveWorkspacePolicyDryRun:
     def test_live_git_preview_distinguishes_active_and_skipped_absent_masks(
         self, sandbox_bin, tmp_path
     ):

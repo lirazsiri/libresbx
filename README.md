@@ -11,7 +11,7 @@ remote branches without changing its checkout or local branches.
 
 ## Install
 
-LibreSBX requires Linux x86-64, `/dev/kvm`, and Microsandbox CLI 0.5.3 or newer:
+LibreSBX requires Linux x86-64, `/dev/kvm`, and Microsandbox CLI 0.6.8 or newer:
 
 ```bash
 curl -fsSL https://install.microsandbox.dev | sh
@@ -64,6 +64,7 @@ sbx -t codex /bin/bash             # replace the template entrypoint
 sbx python3 -m pytest -q            # run an ordinary command
 sbx path/to/project codex           # choose another project directory
 sbx --no-net npm test               # disable guest networking for one run
+sbx --no-docker codex               # use the smaller non-Docker agent image
 sbx --dry-run command arg           # preview without starting anything
 ```
 
@@ -133,6 +134,24 @@ When finished, remove the sandbox with `sbx rm .`. Removal preserves commits
 already returned to the host. `sbx rm --force .` is destructive: it discards
 uncommitted changes in the guest and cannot undo changes the guest already made
 to host files.
+
+### Use Docker in the guest
+
+The built-in Codex and Claude templates use Docker-enabled image variants by
+default. Each new sandbox has a sparse 20G root and, when Docker is enabled, a
+separate sparse 50G disk at `/var/lib/docker`. `docker auto` follows the exact
+`com.docker.sandboxes.start-docker=true` image label; `docker on` forces the
+capability, while `docker off` and `--no-docker` select the non-Docker built-in
+image without that disk, `/run` tmpfs, or daemon.
+
+LibreSBX starts labeled images with Docker as the inferred init. An explicit
+template `INIT` keeps PID 1 and leaves Docker available for the guest to start
+later. Docker uses native `overlayfs` or `overlay2`; no host Docker socket or
+authority is shared. `sbx ls` reports unavailable, available, or running and
+shows the driver when observable. Its JSON and `--dry-run` capacities are
+logical. Sparse physical allocation grows with writes, may remain at a
+high-water mark after deletion, and is not automatically reclaimed. Removing
+a managed sandbox removes its exactly owned Docker disk after verification.
 
 ### Detachable sessions
 
@@ -265,7 +284,7 @@ built-in `claude` and `codex` templates. A `claude` or `codex` template without
 and setup.
 
 Use `INIT auto` when the selected image provides a standard init, or pin an
-absolute guest path such as `INIT /sbin/init`. LibreSBX passes the selection to
+absolute guest path such as `INIT /usr/bin/dockerd`. LibreSBX passes it to
 Microsandbox as persistent sandbox state, so the same PID 1 is restored when a
 sandbox is stopped and started again. Templates without `INIT` keep the usual
 Microsandbox agent as PID 1.

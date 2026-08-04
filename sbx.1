@@ -33,7 +33,7 @@ is an alias for
 .SH REQUIREMENTS
 LibreSBX requires Linux x86-64, access to
 .IR /dev/kvm ,
-and Microsandbox CLI 0.5.3 or newer.
+and Microsandbox CLI 0.6.8 or newer.
 Check the installation with
 .BR "msb doctor" .
 .PP
@@ -165,7 +165,18 @@ prints sanitized names only. The two output modes are mutually exclusive.
 .PP
 The default table has
 .B NAME IMAGE STATUS CREATED
-columns. Status examples are:
+columns. Sandboxes with the current Docker identity schema add a
+.B DOCKER
+column. It reports
+.BR unavailable ,
+.BR available ,
+or
+.BR running ,
+and appends the storage driver when a running daemon reports one. Enriched
+.B \--json
+records also report the resolved image digest, logical root and Docker
+capacities, Docker mount and volume, init source, and unobserved physical
+allocation. Status examples are:
 .TP
 .B Running
 The VM is running.
@@ -448,8 +459,10 @@ sbx cp ./report.txt devbox:/workspace/report.txt
 sbx diagnose
 .fi
 .PP
-Check local prerequisites without starting, stopping, or changing a sandbox or
-project configuration.
+Check the Microsandbox 0.6.8 or newer runtime, KVM, firmware, and host
+prerequisites without starting, stopping, or changing a sandbox or project
+configuration. Host storage diagnostics describe available physical space;
+they do not change sparse disks or reclaim their allocation.
 The global
 .BR \-D / \--debug
 option must appear before the command to enable diagnostic logging. An unmet
@@ -529,7 +542,7 @@ or
 .BR 8G .
 .TP
 .BI \--root\-size " SIZE"
-Set the root disk size. The default is
+Set the sparse logical root capacity. The default is
 .BR 20G .
 .TP
 .B \--docker
@@ -548,7 +561,7 @@ Set Docker mode to
 .BR off .
 .TP
 .BI \--docker\-size " SIZE"
-Set the persistent Docker disk size. The default is
+Set the sparse logical Docker capacity. The default is
 .BR 50G .
 .TP
 .BR "\-a, \--autostop" ", " "\-k, \--keepalive"
@@ -704,6 +717,9 @@ bind PATH
 ro-bind PATH
 cpus COUNT
 memory SIZE
+root-size SIZE
+docker auto|on|off
+docker-size SIZE
 git-seed-mode MODE
 autostop
 keepalive
@@ -727,6 +743,18 @@ Set virtual CPUs.
 .TP
 .BI memory " SIZE"
 Set sandbox memory.
+.TP
+.BI root-size " SIZE"
+Set the sparse logical root capacity. The default is
+.BR 20G .
+.TP
+.BI docker " auto|on|off"
+Choose Docker capability mode. The default is
+.BR auto .
+.TP
+.BI docker-size " SIZE"
+Set the sparse logical Docker capacity. The default is
+.BR 50G .
 .TP
 .BI git-seed-mode " MODE"
 Choose
@@ -764,6 +792,9 @@ For example:
 no-net
 cpus 4
 memory 8G
+root-size 20G
+docker auto
+docker-size 50G
 git-seed-mode fast
 ro-bind /data/reference
 env NODE_ENV=development
@@ -773,6 +804,72 @@ template dev
 Do not store bearer tokens in configuration. Values set with
 .B env
 are passed to commands in the sandbox.
+.SH DOCKER CAPABILITY
+The built-in
+.B codex
+and
+.B claude
+templates select
+.B docker/sandbox-templates:codex-docker
+and
+.BR docker/sandbox-templates:claude-code-docker .
+With the default
+.B docker auto
+mode, LibreSBX enables Docker only when image inspection finds the exact OCI
+label
+.BR com.docker.sandboxes.start-docker=true .
+.B docker on
+forces the capability for another image.
+.B docker off
+or
+.B \--no-docker
+selects the corresponding non-Docker built-in image and creates no Docker
+disk,
+.B /run
+tmpfs, or implicit daemon.
+.PP
+Every sandbox has a sparse root disk with a default logical capacity of
+.BR 20G .
+A Docker-capable sandbox also has an exactly owned sparse disk with a default
+logical capacity of
+.BR 50G ,
+mounted at
+.BR /var/lib/docker .
+Docker uses its native
+.B overlayfs
+or
+.B overlay2
+storage driver on that disk. LibreSBX mounts
+.B /run
+as tmpfs, and
+.B /var/run
+resolves into it, so daemon sockets and PID files are boot-scoped.
+.PP
+The image label infers
+.B /usr/bin/dockerd
+as PID 1. An explicit template
+.B INIT
+always takes precedence. In that case Docker is available but may be stopped;
+the guest agent can start it later without changing PID 1. Stopping and
+starting a sandbox preserves images, containers, and volumes on its dedicated
+disk.
+.PP
+Logical capacity is not current host use. New disks are sparse, physical
+allocation grows as Docker writes, and deleted guest data may leave allocation
+at a high-water mark. LibreSBX does not promise automatic reclamation. Removing
+a managed sandbox verifies its exact Docker mount before removing the owned
+disk; unrelated volumes are never cleanup candidates.
+.PP
+Docker runs wholly inside the microVM. LibreSBX does not mount the host Docker
+socket or grant access to host Docker images, containers, volumes, or daemon
+authority. Use
+.B sbx ls
+for observed Docker state and driver,
+.B sbx ls --json
+for persistent capacity and identity evidence, and
+.B sbx diagnose
+for read-only KVM, firmware, and host prerequisite checks. Docker-capable
+operation requires Microsandbox 0.6.8 or newer.
 .SH TEMPLATES
 A template is a named, Dockerfile-like sandbox recipe: which image to boot,
 what to copy or run while preparing it, and what to run by default.

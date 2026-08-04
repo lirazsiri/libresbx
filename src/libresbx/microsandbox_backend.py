@@ -41,6 +41,7 @@ from .claude_credentials import (
     load_claude_oauth_credentials,
 )
 from .environment_templates import (
+    BUILTIN_NON_DOCKER_TEMPLATE_IMAGES,
     BUILTIN_TEMPLATE_IMAGES,
     ResolvedTemplate,
     TemplateRun,
@@ -581,7 +582,11 @@ def _new_claude_account_snapshot_source(state_root: str) -> str:
 def _agent_credential_destination(agent: str, effective_image: str) -> str:
     home = (
         _BUILTIN_AGENT_HOME
-        if effective_image in BUILTIN_TEMPLATE_IMAGES.values()
+        if effective_image
+        in {
+            *BUILTIN_TEMPLATE_IMAGES.values(),
+            *BUILTIN_NON_DOCKER_TEMPLATE_IMAGES.values(),
+        }
         else _DEFAULT_AGENT_HOME
     )
     return f"{home}/{_AGENT_AUTH_RELATIVE[agent]}"
@@ -1597,7 +1602,11 @@ class MicrosandboxPlan:
         # Redundant preboot --mkdir can re-own /home/agent as root.
         return (
             self.agent is not None
-            and self.image == BUILTIN_TEMPLATE_IMAGES.get(self.agent)
+            and self.image
+            in {
+                BUILTIN_TEMPLATE_IMAGES.get(self.agent),
+                BUILTIN_NON_DOCKER_TEMPLATE_IMAGES.get(self.agent),
+            }
             and not projection.directory
             and projection.destination
             == _agent_credential_destination(self.agent, self.image)
@@ -1620,7 +1629,11 @@ class MicrosandboxPlan:
             and self.agent is not None
             and self.template is not None
             and self.template.builtin_agent == self.agent
-            and self.image == BUILTIN_TEMPLATE_IMAGES.get(self.agent)
+            and self.image
+            in {
+                BUILTIN_TEMPLATE_IMAGES.get(self.agent),
+                BUILTIN_NON_DOCKER_TEMPLATE_IMAGES.get(self.agent),
+            }
             and projection.mode is ProjectionMode.READ_ONLY
             and any(
                 projection.source == memory.source
@@ -4270,24 +4283,29 @@ def _execute_synchronized_lifecycle_transition(
             for name in dict.fromkeys(names):
                 hooks.clear_session_contexts(name)
         for volume_name in dict.fromkeys(docker_volumes):
-            try:
-                _run_provider_checked(
-                    run,
-                    (
-                        executable,
-                        "volume",
-                        "rm",
-                        "--quiet",
-                        volume_name,
-                    ),
-                    environment,
-                    "remove owned Docker volume",
-                )
-            except InfrastructureFailure as error:
-                raise _failure(
-                    "Managed sandbox removal succeeded, but Docker volume "
-                    f"'{volume_name}' was retained: {error.message}"
-                ) from error
+            for attempt in range(3):
+                try:
+                    _run_provider_checked(
+                        run,
+                        (
+                            executable,
+                            "volume",
+                            "rm",
+                            "--quiet",
+                            volume_name,
+                        ),
+                        environment,
+                        "remove owned Docker volume",
+                    )
+                    break
+                except InfrastructureFailure as error:
+                    if attempt == 2:
+                        raise _failure(
+                            "Managed sandbox removal succeeded, but Docker "
+                            f"volume '{volume_name}' was retained: "
+                            f"{error.message}"
+                        ) from error
+                    time.sleep(0.25)
     return outcome
 
 
@@ -5428,6 +5446,42 @@ class _InventoryRecord:
     created: str
     sessions: int | None
     dirty: DirtyState
+    docker: "_DockerInventory" = field(
+        default_factory=lambda: _DockerInventory()
+    )
+
+
+@dataclass(frozen=True)
+class _DockerInventory:
+    state: DockerState = DockerState.UNAVAILABLE
+    image_digest: str | None = None
+    root_capacity: str | None = None
+    docker_capacity: str | None = None
+    mount: str | None = None
+    volume: str | None = None
+    init_source: str | None = None
+    storage_driver: str | None = None
+    schema: bool = False
+
+    def document(self) -> dict[str, object]:
+        return {
+            "image_digest": self.image_digest,
+            "root": {
+                "logical_capacity": self.root_capacity,
+                "physical_allocation": "not-observable",
+            },
+            "docker": {
+                "state": self.state.value,
+                "logical_capacity": self.docker_capacity,
+                "physical_allocation": (
+                    "not-observable" if self.mount is not None else None
+                ),
+                "mount": self.mount,
+                "volume": self.volume,
+                "init_source": self.init_source,
+                "storage_driver": self.storage_driver,
+            },
+        }
 
 
 def _execute_inventory_list(
@@ -5501,6 +5555,8 @@ def _execute_inventory_list(
             provider = dict(item.provider)
             provider["sessions"] = item.sessions
             provider["dirty"] = item.dirty.value
+            if item.docker.schema:
+                provider["libresbx"] = item.docker.document()
             encoded.append(provider)
         sys.stdout.write(json.dumps(encoded) + "\n")
     else:
@@ -5535,10 +5591,28 @@ def _enrich_inventory_record(
     created = _format_inventory_created(created_value)
     sessions: int | None = None
     dirty = DirtyState.UNKNOWN
-    labels = (
-        _inventory_labels(run, prefix, environment, name)
+    inspected = (
+        _inventory_inspection(run, prefix, environment, name)
         if hooks is not None
         else None
+    )
+    active = _inspection_config(inspected) if inspected is not None else None
+    labels_value = active.get("labels") if isinstance(active, dict) else None
+    labels = (
+        labels_value
+        if isinstance(labels_value, dict)
+        else {}
+        if isinstance(active, dict) and "labels" not in active
+        else None
+    )
+    docker = _inventory_docker(
+        status=status,
+        active=active,
+        labels=labels,
+        name=name,
+        run=run,
+        prefix=prefix,
+        environment=environment,
     )
     if hooks is not None:
         try:
@@ -5562,15 +5636,17 @@ def _enrich_inventory_record(
                 dirty_candidate = DirtyState.UNKNOWN
             if isinstance(dirty_candidate, DirtyState):
                 dirty = dirty_candidate
-    return _InventoryRecord(provider, name, status, image, created, sessions, dirty)
+    return _InventoryRecord(
+        provider, name, status, image, created, sessions, dirty, docker
+    )
 
 
-def _inventory_labels(
+def _inventory_inspection(
     run,
     prefix: Sequence[str],
     environment: Mapping[str, str],
     name: str,
-) -> Mapping[str, object] | None:
+) -> dict[str, object] | None:
     try:
         inspected = _run_provider_captured(
             run,
@@ -5583,13 +5659,106 @@ def _inventory_labels(
         return None
     if not isinstance(document, dict):
         return None
-    active = _inspection_config(document)
-    if not isinstance(active, dict):
-        return None
-    if "labels" not in active:
-        return {}
-    labels = active["labels"]
-    return labels if isinstance(labels, dict) else None
+    return document
+
+
+def _inventory_docker(
+    *,
+    status: str,
+    active: Mapping[str, object] | None,
+    labels: Mapping[str, object] | None,
+    name: str,
+    run,
+    prefix: Sequence[str],
+    environment: Mapping[str, str],
+) -> _DockerInventory:
+    if not isinstance(labels, dict) or labels.get(_DOCKER_SCHEMA_LABEL) != (
+        _DOCKER_SCHEMA_VERSION
+    ):
+        return _DockerInventory()
+
+    def label(key: str) -> str | None:
+        value = labels.get(key)
+        return sanitize_session_display(value) if isinstance(value, str) else None
+
+    effective = label(_DOCKER_EFFECTIVE_LABEL)
+    volume = label(_DOCKER_VOLUME_LABEL) if effective == "on" else None
+    mount = None
+    if volume is not None:
+        for candidate in _inspection_mounts(active):
+            options = candidate.get("options")
+            if (
+                candidate.get("type") == "Named"
+                and candidate.get("name") == volume
+                and candidate.get("guest") == _DOCKER_DATA_PATH
+                and isinstance(options, dict)
+                and options.get("readonly") is False
+            ):
+                mount = _DOCKER_DATA_PATH
+                break
+
+    state = (
+        DockerState.AVAILABLE
+        if effective == "on" and mount is not None
+        else DockerState.UNAVAILABLE
+    )
+    driver = None
+    if state is DockerState.AVAILABLE and status == "Running":
+        for attempt in range(2):
+            try:
+                completed = run(
+                    (
+                        *prefix,
+                        "exec",
+                        "--quiet",
+                        "--stream",
+                        "--timeout",
+                        "2s",
+                        "--user",
+                        "root",
+                        name,
+                        "--",
+                        "docker",
+                        "info",
+                        "--format",
+                        "{{.Driver}}",
+                    ),
+                    env=environment,
+                    stdin=subprocess.DEVNULL,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+            except (OSError, ValueError, subprocess.SubprocessError):
+                completed = None
+            if completed is not None and completed.returncode == 0:
+                candidate = sanitize_session_display(
+                    (completed.stdout or "").strip()
+                )
+                if candidate and "\n" not in candidate:
+                    state = DockerState.RUNNING
+                    driver = candidate
+                    break
+            if attempt == 0:
+                time.sleep(0.25)
+
+    digest = label(_IMAGE_MANIFEST_LABEL)
+    if digest is not None and _MANIFEST_DIGEST.fullmatch(digest) is None:
+        digest = None
+    init_source = label(_DOCKER_INIT_SOURCE_LABEL)
+    if init_source not in {item.value for item in DockerInitSource}:
+        init_source = None
+    return _DockerInventory(
+        state=state,
+        image_digest=digest,
+        root_capacity=label(_ROOT_SIZE_LABEL),
+        docker_capacity=(label(_DOCKER_SIZE_LABEL) if mount is not None else None),
+        mount=mount,
+        volume=volume if mount is not None else None,
+        init_source=init_source,
+        storage_driver=driver,
+        schema=True,
+    )
 
 
 def _format_inventory_created(
@@ -5631,16 +5800,22 @@ def _render_inventory_table(
     if not records:
         return ""
 
-    headers = ["NAME", "IMAGE", "STATUS", "CREATED"]
-    values = [
-        [
+    show_docker = any(record.docker.schema for record in records)
+    headers = ["NAME", "IMAGE", "STATUS"]
+    if show_docker:
+        headers.append("DOCKER")
+    headers.append("CREATED")
+    values = []
+    for record in records:
+        row = [
             sanitize_session_display(record.name),
             sanitize_session_display(record.image),
             _inventory_display_status(record),
-            record.created,
         ]
-        for record in records
-    ]
+        if show_docker:
+            row.append(_inventory_docker_status(record.docker))
+        row.append(record.created)
+        values.append(row)
     widths = [
         max([len(header), *(len(row[index]) for row in values)])
         for index, header in enumerate(headers)
@@ -5665,6 +5840,12 @@ def _render_inventory_table(
                 cells[2] = f"\x1b[2m{cells[2]}\x1b[0m"
         lines.append("  ".join(cells))
     return "\n".join(lines) + "\n"
+
+
+def _inventory_docker_status(docker: _DockerInventory) -> str:
+    if docker.storage_driver is not None:
+        return f"{docker.state.value}/{docker.storage_driver}"
+    return docker.state.value
 
 
 def _inventory_display_status(record: _InventoryRecord) -> str:
@@ -7135,17 +7316,22 @@ class MicrosandboxSession:
         volume_argv = self.plan.docker_volume_remove_argv(self.executable)
         volume_name = self.plan.docker_volume_name
         if volume_argv is not None and volume_name is not None:
-            try:
-                self._checked(
-                    volume_argv,
-                    "remove owned Docker volume",
-                    quiet=True,
-                )
-            except InfrastructureFailure as error:
-                raise _failure(
-                    f"Microsandbox '{self.plan.sandbox_name}' was removed, but "
-                    f"Docker volume '{volume_name}' was retained: {error.message}"
-                ) from error
+            for attempt in range(3):
+                try:
+                    self._checked(
+                        volume_argv,
+                        "remove owned Docker volume",
+                        quiet=True,
+                    )
+                    break
+                except InfrastructureFailure as error:
+                    if attempt == 2:
+                        raise _failure(
+                            f"Microsandbox '{self.plan.sandbox_name}' was "
+                            f"removed, but Docker volume '{volume_name}' was "
+                            f"retained: {error.message}"
+                        ) from error
+                    time.sleep(0.25)
             self._owned_docker_volume = False
             self._diagnostic_docker_volume = None
 
@@ -7894,8 +8080,13 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
         f"# requested {plan.docker_mode.value}",
         f"# resolution {plan.effective_docker_mode}",
         f"# state {plan.docker_state.value}",
-        f"# root-size {plan.root_size}",
-        f"# docker-size {plan.docker_size}",
+        f"# root-size {plan.root_size} logical-capacity "
+        "physical-allocation=unobserved",
+        f"# docker-size {plan.docker_size} logical-capacity mount="
+        + _dry_run_quote(
+            _DOCKER_DATA_PATH if plan.docker_capable is True else "none"
+        )
+        + " physical-allocation=unobserved",
         "# manifest "
         + _dry_run_quote(plan.image_manifest_digest or "unresolved"),
         f"# label {plan.docker_label.value}",

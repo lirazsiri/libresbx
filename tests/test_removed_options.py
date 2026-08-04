@@ -53,22 +53,27 @@ def test_removed_option_is_rejected_before_config_or_provider_activity(
 def test_removed_option_spelling_after_separator_is_a_workload_argument(
     option, tmp_cwd, isolated_user_environment
 ):
-    recorder = Path(tmp_cwd) / "provider-argv"
     _microsandbox(
         isolated_user_environment,
         "#!/bin/sh\n"
-        "if [ \"$1\" = --version ]; then echo 'microsandbox 0.5.3'; exit 0; fi\n"
-        "if [ \"$1\" = list ]; then echo '[]'; exit 0; fi\n"
-        "if [ \"$1\" = inspect ]; then "
-        "echo '{\"status\":\"Running\",\"active_config\":{\"labels\":{}}}'; "
-        "exit 0; fi\n"
-        f"printf '%s\\n' \"$@\" >> {recorder}\n",
+        "if [ \"$1\" = --version ]; then echo 'msb 0.6.8'; exit 0; fi\n"
+        "exit 91\n",
+    )
+    result = run_sandbox(
+        [
+            "--disable-git-isolation",
+            "--dry-run",
+            "run",
+            "--",
+            "printf",
+            "%s",
+            option,
+        ],
+        cwd=tmp_cwd,
     )
 
-    result = run_sandbox(["run", "--", "printf", "%s", option], cwd=tmp_cwd)
-
     assert result.returncode == 0
-    assert option in recorder.read_text().splitlines()
+    assert option in result.stdout
 
 
 @pytest.mark.parametrize("directive", ["kvm", "bwrap", "ptrace"])
@@ -123,14 +128,26 @@ def test_provider_kvm_failure_is_surfaced_without_host_fallback(
         isolated_user_environment,
         "#!/bin/sh\n"
         f"printf '%s\\n' \"$*\" >> {recorder}\n"
-        "if [ \"$1\" = --version ]; then echo 'microsandbox 0.5.3'; exit 0; fi\n"
+        "if [ \"$1\" = --version ]; then echo 'msb 0.6.8'; exit 0; fi\n"
+        "if [ \"$1\" = list ]; then echo '[]'; exit 0; fi\n"
+        "if [ \"$1 $2\" = 'image pull' ]; then exit 0; fi\n"
+        "if [ \"$1 $2\" = 'image inspect' ]; then\n"
+        "  printf '{\"reference\":\"%s\",\"digest\":\"sha256:%064d\",' \"$3\" 0\n"
+        "  printf '\"config\":{\"labels\":{}}}\\n'\n"
+        "  exit 0\n"
+        "fi\n"
         "echo 'KVM unavailable from provider' >&2\n"
         "exit 42\n",
     )
 
-    result = run_sandbox(["sh", "-c", f"touch {marker}"], cwd=tmp_cwd)
+    result = run_sandbox(
+        ["--no-docker", "sh", "-c", f"touch {marker}"], cwd=tmp_cwd
+    )
 
     assert result.returncode != 0
     assert "KVM unavailable from provider" in result.stderr
-    assert recorder.read_text().splitlines() == ["--version", "list --format json"]
+    assert recorder.read_text().splitlines()[0] == "--version"
+    assert any(
+        line.startswith("create ") for line in recorder.read_text().splitlines()
+    )
     assert not marker.exists()
