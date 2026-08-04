@@ -1008,6 +1008,30 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 - **Disposition:** Group C remains in progress for its single quality fix
   loop, within the group-wide limit of 3.
 
+### 2026-08-04T09:23:58Z Group C quality re-review, fix loop 1
+
+- **Context:** execution quality
+- **Parent:** `d4ab3aa2b2a5586810e8feef2ed170cd96d93c21`
+- **Target:** `786c22cf12b2741e9eb07142a662101ddb9faf66`; tree
+  `b29b51e33db6f0788e9ff6734bac75d130eb26c7`.
+- **Fix delta SHA-256:**
+  `a724bcf6653199b538cc7aed3736b16484ac4d3cb31a9c2418586346f6587df4`.
+- **Verdict:** `FIX-FIRST`
+- **Resolved findings:** bounded process cleanup anchors the exact group,
+  escalates TERM to KILL, closes readers, reaps, and preserves interruption;
+  failed invocation-owned cleanup chains the exact retained-volume diagnostic;
+  no-init streaming and collision refusal remain unchanged.
+- **HIGH, new evidence:** help and the manual imply split `--docker MODE`, but
+  valid grammar is bare `--docker`, `--docker=MODE`, or `--no-docker`. Document
+  and test the exact grammar so MODE cannot become an unintended workload.
+- **MEDIUM, new evidence:** after sandbox handoff clears rollback authority,
+  a later guarded removal failure can omit the already validated exact volume.
+  Retain diagnostic identity without restoring deletion authority and test the
+  post-handoff path.
+- **Retained validation:** targeted 7 passed; host-agent, lifecycle, and
+  compatibility 742 passed; exact Group C 1,100 passed; broader CLI 420 passed.
+- **Disposition:** Group C remains in progress for fix loop 2 of 3.
+
 ---
 
 ## Files to Create/Modify
