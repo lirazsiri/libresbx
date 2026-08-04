@@ -486,6 +486,31 @@ def test_explicit_run_forwards_postfix_paths_in_the_launch_directory(
     assert captured["command"][-3:] == ("./project", "--flag", "value")
 
 
+def test_explicit_arbitrary_run_strips_separator_from_execution_and_inventory(
+    tmp_path, monkeypatch
+):
+    home = tmp_path / "home"
+    captured = {}
+
+    def run_microsandbox(cwd, command, session_command, *_args):
+        captured["cwd"] = cwd
+        captured["command"] = command
+        captured["session_command"] = session_command
+        return 0
+
+    monkeypatch.setattr("libresbx.cli._run_microsandbox", run_microsandbox)
+    monkeypatch.chdir(tmp_path)
+
+    result = main(
+        ["run", "--", "/bin/sh", "-c", "exit 0"],
+        environment={"HOME": str(home)},
+    )
+
+    assert result == 0
+    assert captured["command"] == ("/bin/sh", "-c", "exit 0")
+    assert captured["session_command"] == ("/bin/sh", "-c", "exit 0")
+
+
 def _isolated_runtime(tmp_path, *, status="Running"):
     generation = "1" * 32
     identity = "a" * 64
@@ -1315,6 +1340,25 @@ def test_bulk_sync_failure_report_attributes_the_sandbox(tmp_path, capsys):
         "Git synchronization for unmanaged:\n"
         "sync requires a LibreSBX-managed sandbox\n"
     )
+
+
+def test_lifecycle_hooks_ignore_obsolete_session_context_ids(
+    tmp_path, monkeypatch
+):
+    context = SessionHostContext(sync_required=True, autostop=False)
+    monkeypatch.setattr(
+        cli,
+        "list_session_host_contexts",
+        lambda *_args: (("codex", context), ("2", context)),
+    )
+    hooks = cli._provider_lifecycle_hooks(
+        StateLayout(str(tmp_path / "state")),
+        "/usr/bin/msb",
+        {},
+        session_provider=object(),
+    )
+
+    assert hooks.list_session_contexts("box") == ((SessionId("2"), context),)
 
 
 @pytest.mark.parametrize(

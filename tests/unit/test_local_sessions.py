@@ -1631,6 +1631,36 @@ def test_absent_unused_namespace_is_empty_and_lookup_errors_stay_distinct(
     assert len(missing_transport.copies) == 1
 
 
+def test_inventory_script_ignores_obsolete_command_derived_session_ids(tmp_path):
+    state = tmp_path / "sessions"
+    state.mkdir()
+    (state / "codex.json").write_text("obsolete")
+    (state / "1.json").write_text("current")
+
+    completed = subprocess.run(
+        (
+            "/bin/sh",
+            "-c",
+            local_sessions._LIST_SESSIONS,
+            "libresbx-session-list",
+            str(state),
+        ),
+        check=False,
+        capture_output=True,
+    )
+
+    assert completed.returncode == 0
+    assert completed.stdout.split(b"\0") == [
+        b"1",
+        b"current",
+        b"0",
+        b"0",
+        b"0",
+        b"",
+        b"",
+    ]
+
+
 def test_start_waits_for_dtach_readiness_and_preserves_started_master_on_failure():
     transport = _FakeTransport(attachment_ready=False)
     provider = _provider(transport, "6" * 32)
@@ -1695,6 +1725,7 @@ def test_ready_started_session_survives_deliberate_and_abrupt_client_disconnects
     assert deliberate_ready[6] == deliberate._endpoint.owner
     assert deliberate.disconnect() == TerminalConnectionOutcome.detached()
     assert transport.sessions[("box", deliberate.session_id.value)].socket
+    assert transport.captures[-2][1][3] == "libresbx-session-release"
 
     abrupt = provider.start_terminal(
         "box", ("second",), TERMINAL, SessionMetadata({})

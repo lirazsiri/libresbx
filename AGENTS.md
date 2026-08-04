@@ -109,6 +109,23 @@ Versions must be valid PEP 440 package versions for PyPI. If a prerelease is
 needed, use PEP 440 notation such as `1.2.0rc1`. Any release tag, title, or other
 version claim must identify the same version as the package metadata.
 
+## End-to-end command verification
+
+Treat fixture and unit tests as supporting evidence, not as a substitute for
+exercising the real CLI against an actual backend. Any change to a user-facing
+command must be tested end to end through that command before handoff when the
+required backend is available.
+
+Always prioritize an end-to-end `run` check for launch, session, and lifecycle
+changes. Exercise every command changed by the work, including its normal
+success path and the relevant exit or failure path. For detachable-session
+changes, verify a real run from launch through `sessions`, detach or reattach
+when applicable, workload exit, and the final `sessions` result.
+
+If the environment cannot run a required end-to-end check, state that gap
+explicitly. Do not describe fixture coverage or a passing suite as equivalent
+to real command verification.
+
 ## Genie worktree workflow
 
 All repository-mutating work in progress managed by Genie must happen in a

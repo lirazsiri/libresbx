@@ -326,6 +326,10 @@ for metadata in "$state"/[A-Za-z0-9]*.json; do
     test -f "$metadata" || continue
     name=${{metadata##*/}}
     session=${{name%.json}}
+    case "$session" in
+        [1-9]|[1-9][0-9]|[1-9][0-9][0-9]) ;;
+        *) continue ;;
+    esac
     printf '%s\0' "$session"
     head -c {SESSION_ARTIFACT_LIMIT + 1} "$metadata" 2>/dev/null
     printf '\0'
@@ -954,6 +958,7 @@ class LocalSessionConnection:
         provider: LocalDtachSessionProvider,
         sandbox: str,
         session_id: SessionId,
+        claim_owner: str,
         endpoint: RawPtyProcess,
         terminal_client: Callable[
             [LocalSessionConnection], TerminalConnectionOutcome
@@ -962,6 +967,7 @@ class LocalSessionConnection:
         self._provider = provider
         self._sandbox = sandbox
         self._session_id = session_id
+        self._claim_owner = claim_owner
         self._endpoint = endpoint
         self._terminal_client = terminal_client
         self._outcome: TerminalConnectionOutcome | None = None
@@ -994,6 +1000,22 @@ class LocalSessionConnection:
         if self._outcome is not None:
             return self._outcome
         self._endpoint.detach()
+        try:
+            self._provider._close_failed_attachment_attempt(
+                self._sandbox,
+                self._session_id,
+                self._claim_owner,
+                None,
+                failed_start=False,
+            )
+        except LocalSessionError:
+            self._outcome = TerminalConnectionOutcome.uncertain(
+                SessionUncertainty(
+                    SessionUncertaintyReason.PROVIDER_UNAVAILABLE,
+                    "local attachment claim could not be released",
+                )
+            )
+            return self._outcome
         self._outcome = self._provider._connection_outcome(
             self._sandbox,
             self._session_id,
@@ -1016,6 +1038,16 @@ class LocalSessionConnection:
     def _lost_outcome(self) -> TerminalConnectionOutcome:
         if self._outcome is None:
             self._endpoint.detach()
+            try:
+                self._provider._close_failed_attachment_attempt(
+                    self._sandbox,
+                    self._session_id,
+                    self._claim_owner,
+                    None,
+                    failed_start=False,
+                )
+            except LocalSessionError:
+                pass
             self._outcome = TerminalConnectionOutcome.uncertain(
                 SessionUncertainty(
                     SessionUncertaintyReason.CONNECTION_LOST,
@@ -1511,6 +1543,7 @@ class LocalDtachSessionProvider:
             self,
             sandbox,
             session_id,
+            claim_owner,
             endpoint,
             self._terminal_client,
         )
@@ -1828,6 +1861,7 @@ class LocalDtachSessionProvider:
                 self,
                 sandbox,
                 session_id,
+                claim_owner,
                 endpoint,
                 self._terminal_client,
             )

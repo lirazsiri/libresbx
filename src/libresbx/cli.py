@@ -589,6 +589,8 @@ def _requested_session_command(
     """Keep session inventory aligned with the command the user entered."""
 
     visible = requested[1:] if requested[:1] == ("run",) else requested
+    if visible[:1] == ("--",):
+        visible = visible[1:]
     if visible:
         return visible
     if agent is not None:
@@ -1700,7 +1702,16 @@ def _provider_lifecycle_hooks(
             ),
             sandbox_name,
         )
-        return tuple((SessionId(session_id), context) for session_id, context in values)
+        contexts: list[tuple[SessionId, SessionHostContext]] = []
+        for session_id, context in values:
+            try:
+                normalized = SessionId(session_id)
+            except SessionContractError:
+                # Prototype session identities from an older contract are not
+                # provider records and must not block current reconciliation.
+                continue
+            contexts.append((normalized, context))
+        return tuple(contexts)
 
     def session_reconciled(sandbox_name: str, session_id: SessionId) -> None:
         lock_operation(
@@ -2384,8 +2395,12 @@ def _resolve_execution(
 ) -> tuple[ResolvedTemplate | None, str | None, tuple[str, ...], str | None]:
     """Resolve (template, image override, argv, agent) for the KVM path."""
 
+    explicit_command = False
     if command and command[0] == "run":
         command = command[1:]
+        if command[:1] == ("--",):
+            explicit_command = True
+            command = command[1:]
         if not command and template_selector is None:
             raise InfrastructureFailure(
                 "'run' requires a command.", stream=OutputStream.STDERR
@@ -2423,7 +2438,7 @@ def _resolve_execution(
         token, *rest = command
     else:
         token, rest = "", []
-    if token and "/" not in token and home is not None:
+    if not explicit_command and token and "/" not in token and home is not None:
         found = _lookup_named_template(
             token, store=store, cwd=cwd, home=home, xdg_config_home=xdg_config_home
         )
@@ -2468,7 +2483,11 @@ def _resolve_execution(
                     store.project_dir, "templates"
                 ),
             )
-            resolved = default_template.entrypoint or command
+            resolved = (
+                command
+                if explicit_command
+                else default_template.entrypoint or command
+            )
             return default_template, None, resolved, None
 
     return None, None, command, None
