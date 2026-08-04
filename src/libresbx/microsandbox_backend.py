@@ -140,6 +140,7 @@ _CODEX_API_KEY_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 6)
 _EXACT_HEADER_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 7)
 _INIT_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 8)
 _CODEX_OPERATION_TIMEOUT_SECONDS = 15.0
+_INIT_CREATE_OUTPUT_LIMIT = 64 * 1024
 _MICROSANDBOX_VERSION = re.compile(
     r"(?:^|\s)v?(\d+)\.(\d+)\.(\d+)([-+][0-9A-Za-z.-]+)?(?:\s|$)"
 )
@@ -5942,6 +5943,7 @@ class MicrosandboxSession:
                         "the image may be downloading or materializing"
                     ),
                     quiet=self.plan.init is not None,
+                    bounded_output=self.plan.init is not None,
                 )
                 created = True
                 self._copy_isolated_workspace()
@@ -6599,6 +6601,7 @@ class MicrosandboxSession:
         waiting: str | None = None,
         timeout: float | None = None,
         quiet: bool = False,
+        bounded_output: bool = False,
     ) -> None:
         stopped = threading.Event()
         reporter: threading.Thread | None = None
@@ -6615,17 +6618,37 @@ class MicrosandboxSession:
             reporter.start()
         try:
             try:
-                completed = self._run(
-                    tuple(argv),
-                    env=(
-                        self._environment
-                        if child_environment is None
-                        else child_environment
-                    ),
-                    check=False,
-                    **({"capture_output": True, "text": True} if quiet else {}),
-                    **({} if timeout is None else {"timeout": timeout}),
+                environment = (
+                    self._environment
+                    if child_environment is None
+                    else child_environment
                 )
+                if bounded_output and self._use_default_bounded_probe:
+                    completed = _run_with_bounded_output(
+                        tuple(argv),
+                        env=environment,
+                        timeout=timeout if timeout is not None else float("inf"),
+                        output_limit=_INIT_CREATE_OUTPUT_LIMIT,
+                    )
+                elif bounded_output and self._bounded_probe_run is not None:
+                    completed = self._bounded_probe_run(
+                        tuple(argv),
+                        env=environment,
+                        timeout=timeout if timeout is not None else float("inf"),
+                        output_limit=_INIT_CREATE_OUTPUT_LIMIT,
+                    )
+                else:
+                    completed = self._run(
+                        tuple(argv),
+                        env=environment,
+                        check=False,
+                        **(
+                            {"capture_output": True, "text": True}
+                            if quiet
+                            else {}
+                        ),
+                        **({} if timeout is None else {"timeout": timeout}),
+                    )
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 raise _failure(f"Could not {operation}: {error}") from error
         finally:
@@ -6634,7 +6657,9 @@ class MicrosandboxSession:
                 reporter.join()
         if completed.returncode != 0:
             detail = (
-                (completed.stderr or completed.stdout or "").strip()
+                _bounded_provider_diagnostic(completed)
+                if bounded_output
+                else (completed.stderr or completed.stdout or "").strip()
                 if quiet
                 else ""
             )
@@ -6650,6 +6675,30 @@ class MicrosandboxSession:
         while not stopped.wait(self._progress_interval):
             self._report(f"{message} ({elapsed:g}s elapsed).")
             elapsed += self._progress_interval
+
+
+def _bounded_provider_diagnostic(
+    completed: subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes],
+) -> str:
+    """Render one bounded provider failure without terminal control bytes."""
+
+    outputs = (completed.stdout or b"", completed.stderr or b"")
+    for output in outputs:
+        if isinstance(output, bytes):
+            exceeded = len(output) > _INIT_CREATE_OUTPUT_LIMIT
+        else:
+            exceeded = len(output) > _INIT_CREATE_OUTPUT_LIMIT or len(
+                output.encode("utf-8", "replace")
+            ) > _INIT_CREATE_OUTPUT_LIMIT
+        if exceeded:
+            return (
+                "provider output exceeded the "
+                f"{_INIT_CREATE_OUTPUT_LIMIT}-byte limit"
+            )
+    selected = completed.stderr or completed.stdout or b""
+    if isinstance(selected, bytes):
+        selected = selected.decode("utf-8", "replace")
+    return sanitize_session_display(selected.strip())
 
 
 def discover_microsandbox(

@@ -9000,6 +9000,116 @@ def test_missing_guest_init_surfaces_native_create_diagnostic(tmp_path):
     assert create_attempted
 
 
+def test_init_create_sanitizes_hostile_native_diagnostic_controls(tmp_path):
+    plan = _plan(
+        tmp_path,
+        template=_template(tmp_path / "template", init="/missing/init"),
+    )
+    bounded_calls = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        if argv[1] == "--version":
+            return subprocess.CompletedProcess(argv, 0, "msb 0.6.8\n", "")
+        if argv[1] == "list":
+            return subprocess.CompletedProcess(argv, 0, "[]", "")
+        raise AssertionError(argv)
+
+    def bounded_run(argv, **kwargs):
+        argv = tuple(argv)
+        bounded_calls.append((argv, kwargs))
+        assert argv[1] == "create"
+        return subprocess.CompletedProcess(
+            argv,
+            1,
+            b"",
+            b"handoff init binary not found at /missing/init\x1b[2J\rforged",
+        )
+
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(
+            run=run,
+            bounded_run=bounded_run,
+        ),
+    )
+
+    with pytest.raises(InfrastructureFailure) as raised:
+        session.prepare()
+
+    rendered = str(raised.value)
+    assert "handoff init binary not found at /missing/init?[2J?forged" in rendered
+    assert "\x1b" not in rendered
+    assert "\r" not in rendered
+    assert len(bounded_calls) == 1
+    _argv, options = bounded_calls[0]
+    assert options["output_limit"] == microsandbox_backend._INIT_CREATE_OUTPUT_LIMIT
+    assert options["timeout"] == float("inf")
+
+
+def test_init_create_suppresses_oversized_native_diagnostic(tmp_path):
+    plan = _plan(
+        tmp_path,
+        template=_template(tmp_path / "template", init="/missing/init"),
+    )
+    limit = microsandbox_backend._INIT_CREATE_OUTPUT_LIMIT
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        if argv[1] == "--version":
+            return subprocess.CompletedProcess(argv, 0, "msb 0.6.8\n", "")
+        if argv[1] == "list":
+            return subprocess.CompletedProcess(argv, 0, "[]", "")
+        raise AssertionError(argv)
+
+    def bounded_run(argv, **kwargs):
+        argv = tuple(argv)
+        assert kwargs["output_limit"] == limit
+        return subprocess.CompletedProcess(argv, 1, b"", b"x" * (limit + 1))
+
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(
+            run=run,
+            bounded_run=bounded_run,
+        ),
+    )
+
+    with pytest.raises(
+        InfrastructureFailure,
+        match=rf"provider output exceeded the {limit}-byte limit",
+    ) as raised:
+        session.prepare()
+
+    assert len(str(raised.value)) < 256
+
+
+def test_create_without_init_keeps_provider_output_streaming(tmp_path):
+    plan = _plan(tmp_path)
+    runner = PreparationRunner(plan)
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    assert session.prepare() == "Created"
+
+    create_options = next(
+        options
+        for argv, options in runner.calls
+        if argv == plan.create_argv("/usr/bin/msb")
+    )
+    assert "capture_output" not in create_options
+    assert "stdout" not in create_options
+    assert "stderr" not in create_options
+
+
 def test_no_template_identity_preserves_the_pre_template_document(tmp_path):
     plan = _plan(tmp_path)
     identity_document = {
