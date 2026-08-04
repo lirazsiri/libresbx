@@ -207,9 +207,17 @@ shift 2
 socket="$state/$session.socket"
 status="$state/$session.exit"
 temporary="$state/$session.exit.new"
+group="$state/$session.pgid"
+group_temporary="$state/$session.pgid.new"
+umask 077
+printf '%s\n' "$$" >"$group_temporary" || exit 72
+chmod 600 "$group_temporary" 2>/dev/null || :
+mv -f "$group_temporary" "$group" || exit 72
+trap ':' INT
 "$@"
 code=$?
 umask 077
+rm -f "$group" "$group_temporary"
 printf '%s\n' "$code" >"$temporary"
 chmod 600 "$temporary" 2>/dev/null || :
 mv -f "$temporary" "$status"
@@ -397,12 +405,19 @@ exit 72
 _TERMINATE_SESSION = r"""
 state=$1
 session=$2
-dtach=$3
 socket="$state/$session.socket"
 status="$state/$session.exit"
+group="$state/$session.pgid"
 test ! -f "$status" || exit 0
 test -S "$socket" || exit 72
-printf '\003' | "$dtach" -p "$socket" >/dev/null 2>&1 || exit 72
+test -f "$group" && test ! -L "$group" || exit 72
+pgrp=$(cat "$group" 2>/dev/null) || exit 72
+case "$pgrp" in
+    [1-9]|[1-9][0-9]*) ;;
+    *) exit 72 ;;
+esac
+test "$pgrp" -gt 1 || exit 72
+kill -INT "-$pgrp" 2>/dev/null || exit 72
 count=0
 while test "$count" -lt 50; do
     test -f "$status" && exit 0

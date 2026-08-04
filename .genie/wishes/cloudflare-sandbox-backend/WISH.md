@@ -73,8 +73,8 @@ that can satisfy that outcome without risking silent local execution.
 - Multi-tenancy, warm pools, user-visible snapshot history, operation journals,
   automatic workload replay, a general cleanup daemon/queue beyond the bounded
   deletion tombstone alarm, or a hosted service.
-- Simultaneous multi-client collaboration on one terminal, force-attach, or a
-  provider-independent scrollback/history promise.
+- Per-client ownership controls, force-attach, a custom collaboration protocol,
+  or a provider-independent scrollback/history promise.
 - A protected/append-only recovery vault, bespoke Restic SigV4 re-signing
   proxy, per-sandbox secret database, or Restic master-key rotation/rekey
   workflow.
@@ -192,11 +192,11 @@ provider continues to use local Microsandbox authority.
   adopts the exact launched process, never replays an absent `launching`
   command, and force clears uncertain matching provider state; retries and a
   fresh host observe exactly one canonical entry. Reattaching to a live
-  detached/unattached terminal claims a unique gateway attachment generation
-  without adding an entry or advancing the revision; stale replacement revokes
-  the old proxy and gates input and output in both directions before activating
-  the new generation. Current-generation heartbeats/frames/closes control
-  ownership and an already attached terminal is refused. A `launching` PTY without a recorded ready event stays
+  live terminal opens a bounded attachment proxy without adding an entry or
+  advancing the revision. Multiple proxies share provider input, output, and
+  terminal size; closing one removes only its attachment ID, and `attached`
+  remains true until the final proxy closes. A `launching` PTY without a
+  recorded ready event stays
   uncertain/force-only and is not relaunched merely because its SDK session
   exists.
 - [ ] Admission and the `preparing` to `launching` CAS both require no
@@ -520,7 +520,8 @@ minimal authoritative catalog without process or persistence implementation.
    protocol/capability manifest, and typed errors.
 3. Add sandbox identity/catalog records, revision preconditions, fixed-class
    reporting, a crash-safe session map with idempotency/admission, preallocated
-   provider IDs, attachment generations, narrow ended-pending-sync results,
+   provider IDs, bounded active attachment IDs, narrow ended-pending-sync
+   results,
    container epoch, the exact 50,000 subrequest deployment limit, capture
    trigger/time, credential expiry/refresh deadline, persistence-job
    generation, immutable epoch shutdown generation, persisted alarm-turn bit,
@@ -543,13 +544,13 @@ minimal authoritative catalog without process or persistence implementation.
   revisions with dirty derived only from their inequality, KDF contract
   version, credential expiry/refresh deadline, one optional persistence job carrying
   its generation, bounded
-  live/uncertain/narrow ended-pending-sync session records with attachment
-  claims, and an optional admission-closing lifecycle gate; tests reject host-authoritative
+  live/uncertain/narrow ended-pending-sync session records with bounded active
+  attachment IDs, and an optional admission-closing lifecycle gate; tests reject host-authoritative
   liveness, general completed-session history, journal, candidate snapshot,
   derived credential state, or general queue.
 - [ ] Session inventory includes the provider-neutral bounded `command`,
   liveness, `attached`, exit, uncertainty, and pending-sync fields; attachment
-  generation tokens are redacted capabilities, never display data or host
+  attachment IDs are redacted capabilities, never display data or host
   authority.
 - [ ] Capability mismatch fails before source upload or sandbox acquisition.
 - [ ] The image and manifest pin one Restic binary checksum and repository
@@ -586,8 +587,8 @@ while making Cloudflare-side command state canonical across disconnects.
 2. Implement concurrent active-session admission, provider process-group
    tracking, provider-neutral detach/list/attach and native reconnect,
    force-all, provider-native `--no-net`, and timeout/disconnect behavior.
-   Enforce the inherited bounds; serialize attachment with generation claims,
-   heartbeats, old-proxy revocation, and both-direction frame ownership checks; retain narrow
+   Enforce the inherited bounds; track each native provider attachment by a
+   bounded ID and remove exactly the closing proxy; retain narrow
    ended-pending-sync results; route every command/PTY through an image-owned
    wrapper that refuses `/run/libresbx/shutting-down`; and expose an
    admission-closing stop mode that revokes input and prevents later launch.
@@ -602,8 +603,8 @@ while making Cloudflare-side command state canonical across disconnects.
    a short lifecycle gate that blocks preparation and launch until the
    provider restore call completes.
 4. Add fake SDK/process/session/clock tests for parallel execs and PTYs,
-   detach/list/unattached reattach, two-client attach races, stale-generation
-   replacement and old-close ordering, attached-session refusal, fresh-host
+   detach/list/reattach, two simultaneous clients, shared input/output/resize,
+   final-client attachment state, fresh-host
    inventory, exact inherited bounds, every reconciliation entry point,
    ended-pending-sync, keepalive transitions, both admission/start crash
    windows, policy-restoration-gate reset/retry/release, idempotent retry,
@@ -628,10 +629,9 @@ while making Cloudflare-side command state canonical across disconnects.
   launch grant and every loser avoids `createSession`, `startProcess`, and
   `terminal`; both crash windows and a fresh-host retry leave exactly one
   canonical entry without workload replay.
-- [ ] Two racing attaches yield one generation winner; ready and 30-second
-  heartbeat establish ownership, 90-second staleness permits replacement,
-  replacement revokes/closes the old proxy, input and output both validate the
-  current generation, and an old close cannot clear a newer attach. Attach
+- [ ] Two simultaneous attaches both connect to one provider PTY and share
+  input, output, and the most recent resize. Closing either proxy removes only
+  that attachment, `attached` remains true until the final close, and attach
   never allocates a session or dirties the workspace.
 - [ ] Every shared entry point reconciles before deciding. Live/unknown remain
   active or force-only; finished detachable work becomes

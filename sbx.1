@@ -266,6 +266,10 @@ requests a redraw but provides no historical scrollback. Ambiguous selectors,
 no live match, or an attachment failure ends the attachment without terminating
 an otherwise live session.
 .PP
+A detached terminal remains live only while its sandbox and provider runtime
+remain running. It does not survive a sandbox stop, host reboot, provider
+eviction, or provider failure.
+.PP
 .nf
 sbx attach devbox:2
 .fi

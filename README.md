@@ -149,6 +149,9 @@ The session list shows the command you requested, such as `codex resume`,
 without arguments LibreSBX added internally for a template entrypoint.
 Stopping or removing the sandbox requires the session to end first; forced
 removal terminates it.
+The live terminal survives a client disconnect only while its sandbox and
+provider runtime remain running. It does not survive a sandbox stop, host
+reboot, provider eviction, or provider failure.
 
 ### Host clipboard paste
 

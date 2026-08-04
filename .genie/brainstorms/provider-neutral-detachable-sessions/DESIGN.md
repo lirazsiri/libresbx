@@ -46,7 +46,7 @@ multi-workload contract.
 - Reattaching to noninteractive stream workloads.
 - Preserving a live process or PTY across sandbox/container stop, host reboot,
   provider eviction, or provider failure.
-- Concurrent clients attached to the same session, collaborative terminals, or
+- Higher-level collaboration controls, per-client terminal ownership, or
   force-stealing an existing attachment.
 - User-chosen session names, session migration between sandboxes/providers, or
   cross-provider aggregate inventory.
@@ -120,11 +120,12 @@ multi-target commands retain their documented behavior.
 With SELECTOR but no SESSION, the selected sandbox must have exactly one live
 detachable session. A supplied session fragment must resolve uniquely within
 that sandbox. Session ambiguity likewise reports candidates without side
-effects. Attach rejects a missing, exited, non-detachable, uncertain, or
-already-attached session. It connects to the existing PTY, forwards raw bytes
-and resize events, and returns the workload exit status if it remains attached
-until exit; a successful deliberate detach returns zero because the workload
-has not exited.
+effects. Attach rejects a missing, exited, non-detachable, or uncertain
+session. Multiple clients may connect to the existing PTY and share input,
+output, and terminal size; the most recent resize controls the PTY. The
+inventory `attached` field remains true until the final client disconnects.
+Attach returns the workload exit status if it remains attached until exit; a
+successful deliberate detach returns zero because the workload has not exited.
 
 The provider-neutral application owns this selector resolver and
 reuses it for managed `--name`, `exec`, `sync`, `attach`, `cp`, and later
@@ -294,7 +295,7 @@ next authenticated gateway operation rather than adding a scheduler.
 | 8 | Treat provider inventory as authoritative and reconcile lazily. | It supports reconnecting from another client without a drifting host registry or scheduler. |
 | 9 | Keep detached workloads active for stop/remove and autostop purposes. | Attachment loss is not process exit. |
 | 10 | Promise no historical output beyond what a provider naturally buffers. | dtach deliberately keeps no screen history while Cloudflare has a bounded ring; durable recording is a separate product. |
-| 11 | Allow only one attached client per session in v1. | Multiple sessions satisfy the stated need without input/resize contention or collaboration semantics. |
+| 11 | Preserve dtach's native multiple-client attachment semantics. | Raw clients share one PTY, including input, output, and the most recent terminal size, without adding a collaboration protocol. |
 | 12 | Snapshot remote state only at a quiescent no-writer boundary. | Concurrent session writes make per-session-completion snapshots falsely consistent. |
 | 13 | Let adapters allocate stable sandbox-local numbers, with the local adapter atomically claiming the first free number. | Numeric targets reduce typing on narrow and mobile terminals without adding user-selected names or a host registry. |
 
@@ -328,9 +329,11 @@ next authenticated gateway operation rather than adding a scheduler.
 - [ ] `sessions` table, quiet, and JSON output are deterministic, bounded,
   sanitized, selector-scoped, and show attachment state.
 - [ ] Missing/ambiguous sandbox selectors, missing session numbers,
-  already-attached sessions, noninteractive use, missing dtach, exited
+  noninteractive use, missing dtach, exited
   sessions, and uncertain liveness produce actionable failures without
   starting another workload.
+- [ ] Two simultaneous clients share one session's input, output, and terminal
+  size; one disconnect leaves it attached until the final client disconnects.
 - [ ] Bare `sbx attach` prefers exactly one CWD-associated sandbox with a live
   detachable session, otherwise exactly one such global sandbox, then requires
   exactly one live detachable session in it; ambiguity reports candidates

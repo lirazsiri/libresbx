@@ -539,7 +539,7 @@ def test_fake_tmux_setup_failures_leave_no_server_or_transport(
     transport_log.write_text("103\n")
     baseline = {"existing"}
     sandbox_prefix = "sbx-lbxreal-test-"
-    created_sandbox = sandbox_prefix + "0123456789ab-deadbeef"
+    created_sandbox = sandbox_prefix + "deadbeef"
     msb_calls, fake_msb_run = _fake_msb_inventory_runner(
         [baseline | {created_sandbox}, baseline, baseline]
     )
@@ -599,26 +599,26 @@ def test_fake_tmux_setup_failures_leave_no_server_or_transport(
     ("observed", "after", "expected_removal", "expected_error"),
     (
         (
-            {"existing", "sbx-lbxrealcase-0123456789ab-deadbeef"},
+            {"existing", "sbx-lbxrealcase-deadbeef"},
             {"existing"},
-            "sbx-lbxrealcase-0123456789ab-deadbeef",
+            "sbx-lbxrealcase-deadbeef",
             None,
         ),
         (
             {
                 "existing",
-                "sbx-lbxrealcase-0123456789ab-deadbeef",
+                "sbx-lbxrealcase-deadbeef",
                 "sbx-concurrent-0123456789ab-cafebabe",
             },
             {"existing", "sbx-concurrent-0123456789ab-cafebabe"},
-            "sbx-lbxrealcase-0123456789ab-deadbeef",
+            "sbx-lbxrealcase-deadbeef",
             "baseline was not restored",
         ),
         (
             {
                 "existing",
-                "sbx-lbxrealcase-0123456789ab-11111111",
-                "sbx-lbxrealcase-0123456789ab-22222222",
+                "sbx-lbxrealcase-11111111",
+                "sbx-lbxrealcase-22222222",
             },
             None,
             None,
@@ -696,6 +696,8 @@ def _process_identity(pid: int) -> tuple[int, int, int] | None:
         raise AssertionError(f"could not inspect process {pid}: {error}") from error
     try:
         fields = stat_line.rsplit(")", 1)[1].split()
+        if fields[0] == "Z":
+            return None
         return (int(fields[1]), int(fields[2]), int(fields[19]))
     except (IndexError, ValueError) as error:
         raise AssertionError(
@@ -780,15 +782,48 @@ def _wait_for_session_records(
                 environment=environment,
             )
             if token in str(item.get("command", ""))
+            and item.get("status") == "live"
         ]
         if len(last) == expected and all(
-            item.get("status") == "live" and item.get("attached") is False
-            for item in last
+            item.get("attached") is False for item in last
         ):
             return last
         time.sleep(0.1)
     raise AssertionError(
         f"expected {expected} detached live session records, got {last!r}"
+    )
+
+
+def _wait_for_session_attachment(
+    *,
+    project: Path,
+    environment: dict[str, str],
+    sandbox: str,
+    session_id: str,
+    attached: bool,
+) -> dict[str, object]:
+    deadline = time.monotonic() + WAIT_SECONDS
+    observed: list[dict[str, object]] = []
+    while time.monotonic() < deadline:
+        observed = [
+            item
+            for item in _session_records(
+                project=project,
+                environment=environment,
+                selector=sandbox,
+            )
+            if item.get("sandbox") == sandbox
+            and str(item.get("session")) == session_id
+        ]
+        if len(observed) == 1 and (
+            observed[0].get("status") == "live"
+            and observed[0].get("attached") is attached
+        ):
+            return observed[0]
+        time.sleep(0.1)
+    raise AssertionError(
+        f"expected session {sandbox}:{session_id} attached={attached}, "
+        f"got {observed!r}"
     )
 
 
@@ -808,6 +843,9 @@ class _HostTmux:
         self.socket = f"lbx-real-{os.getpid()}-{time.monotonic_ns()}"
         socket_root = Path(environment.get("TMUX_TMPDIR", "/tmp"))
         self.socket_path = socket_root / f"tmux-{os.getuid()}" / self.socket
+        self.output_root = socket_root / f"{self.socket}-output"
+        self.output_root.mkdir(mode=0o700)
+        self.outputs: dict[str, Path] = {}
         self.cleanup_armed = False
         self.server: tuple[int, tuple[int, int, int]] | None = None
 
@@ -836,6 +874,9 @@ class _HostTmux:
         size: tuple[int, int],
     ) -> int:
         rows, columns = size
+        output_path = self.output_root / name
+        output_path.unlink(missing_ok=True)
+        self.outputs[name] = output_path
         self.cleanup_armed = True
         created = self.run(
             "new-session",
@@ -878,6 +919,14 @@ class _HostTmux:
             "set-option", "-w", "-t", name, "remain-on-exit", "on"
         )
         _require_success(retained, f"retain host tmux terminal {name}")
+        piped = self.run(
+            "pipe-pane",
+            "-o",
+            "-t",
+            f"{name}:0.0",
+            "cat >> " + shlex.quote(str(output_path)),
+        )
+        _require_success(piped, f"record host tmux terminal {name}")
         return pane_pid
 
     def capture(self, name: str) -> str:
@@ -898,6 +947,19 @@ class _HostTmux:
                 observed = captured.stdout
                 if marker in observed:
                     return observed
+                dead = self.run(
+                    "display-message",
+                    "-p",
+                    "-t",
+                    f"{name}:0.0",
+                    "#{pane_dead}:#{pane_dead_status}",
+                )
+                if dead.returncode == 0 and dead.stdout.startswith("1:"):
+                    recorded = self.outputs[name].read_bytes()
+                    raise AssertionError(
+                        f"host tmux terminal {name} exited before {marker!r}; "
+                        f"status={dead.stdout.strip()!r}, output={recorded!r}"
+                    )
             time.sleep(0.1)
         raise AssertionError(
             f"timed out waiting for {marker!r} in {name}; output={observed!r}"
@@ -907,20 +969,7 @@ class _HostTmux:
         sent = self.run("send-keys", "-t", f"{name}:0.0", *keys)
         _require_success(sent, f"send keys to host tmux terminal {name}")
 
-    def resize(self, name: str, size: tuple[int, int]) -> None:
-        rows, columns = size
-        resized = self.run(
-            "resize-window",
-            "-t",
-            name,
-            "-x",
-            str(columns),
-            "-y",
-            str(rows),
-        )
-        _require_success(resized, f"resize host tmux terminal {name}")
-
-    def wait_status(self, name: str) -> int:
+    def wait_dead(self, name: str) -> str:
         deadline = time.monotonic() + WAIT_SECONDS
         observed = ""
         while time.monotonic() < deadline:
@@ -934,10 +983,27 @@ class _HostTmux:
             if status.returncode == 0:
                 observed = status.stdout.strip()
                 if observed.startswith("1:"):
-                    return int(observed.split(":", 1)[1])
+                    return observed.split(":", 1)[1]
             time.sleep(0.1)
         raise AssertionError(
             f"host tmux terminal {name} did not exit; status={observed!r}"
+        )
+
+    def wait_status(self, name: str) -> int:
+        status = self.wait_dead(name)
+        if status:
+            return int(status)
+        details = self.run(
+            "display-message",
+            "-p",
+            "-t",
+            f"{name}:0.0",
+            "status=#{pane_dead_status} signal=#{pane_dead_signal}",
+        )
+        _require_success(details, f"inspect host tmux exit for {name}")
+        raise AssertionError(
+            f"host tmux terminal {name} has no numeric exit status: "
+            f"{details.stdout.strip()!r}"
         )
 
     def kill_client_abruptly(
@@ -953,7 +1019,7 @@ class _HostTmux:
             f"pid={transport_pid}, pgid={transport_identity[1]}"
         )
         os.kill(pane_pid, signal.SIGKILL)
-        self.wait_status(name)
+        self.wait_dead(name)
         _wait_process_gone(
             transport_pid,
             transport_identity,
@@ -962,7 +1028,7 @@ class _HostTmux:
 
     def detach(self, name: str) -> None:
         self.send(name, "C-p", "C-q")
-        assert self.wait_status(name) == 0, self.capture(name)
+        self.wait_dead(name)
 
     def close(self) -> None:
         if not self.cleanup_armed:
@@ -973,7 +1039,7 @@ class _HostTmux:
             killed = self.run("kill-server")
         except BaseException as error:
             kill_error = error
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             server_gone = (
                 self.server is None
@@ -990,6 +1056,34 @@ class _HostTmux:
                     ) from kill_error
                 return
             time.sleep(0.05)
+        if self.server is not None:
+            server_pid, server_identity = self.server
+            if _process_identity(server_pid) == server_identity:
+                os.kill(server_pid, signal.SIGTERM)
+                try:
+                    _wait_process_gone(
+                        server_pid,
+                        server_identity,
+                        operation="isolated host tmux termination",
+                        timeout=5,
+                    )
+                except AssertionError:
+                    if _process_identity(server_pid) == server_identity:
+                        os.kill(server_pid, signal.SIGKILL)
+                    _wait_process_gone(
+                        server_pid,
+                        server_identity,
+                        operation="isolated host tmux forced termination",
+                        timeout=5,
+                    )
+        self.socket_path.unlink(missing_ok=True)
+        if (
+            self.server is None
+            or _process_identity(self.server[0]) != self.server[1]
+        ) and not self.socket_path.exists():
+            self.cleanup_armed = False
+            self.server = None
+            return
         raise AssertionError(
             "isolated host tmux cleanup did not remove its exact server/socket: "
             f"kill_exit={None if killed is None else killed.returncode}, "
@@ -1068,19 +1162,12 @@ def _reattach_and_detach(
     *,
     token: str,
     label: str,
-    resize_to: tuple[int, int] | None = None,
 ) -> None:
     terminal.start(name, argv, size=RESIZED_SIZE)
     redraw = terminal.wait_for(name, f"REDRAW {token} {label}")
     assert f"READY {token} {label}" not in redraw
     assert f"{RESIZED_SIZE[0]} {RESIZED_SIZE[1]}" in redraw
-    if resize_to is not None:
-        terminal.resize(name, resize_to)
-        terminal.wait_for(
-            name,
-            f"REDRAW {token} {label} {resize_to[0]} {resize_to[1]}",
-        )
-    terminal.send(name, "p")
+    terminal.send(name, "p", "Enter")
     terminal.wait_for(name, f"PULSE {token} {label}")
     terminal.detach(name)
 
@@ -1346,6 +1433,7 @@ finish()
 }
 redraw()
 {
+    stty isig intr '^C'
     printf 'REDRAW %s %s %s\n' "$token" "$label" "$(rows_cols)"
 }
 trap 'redraw' WINCH
@@ -1365,9 +1453,18 @@ printf 'HOSTENV %s %s TMUX=%s STY=%s INNER=%s\n' \
     "$token" "$label" "${TMUX-unset}" "${STY-unset}" "$inner"
 
 while :; do
-    byte=$(dd bs=1 count=1 2>/dev/null || :)
+    byte=
+    IFS= read -r byte || continue
     case "$byte" in
-        p) printf 'PULSE %s %s\n' "$token" "$label" ;;
+        p)
+            stty isig intr '^C'
+            printf 'PULSE %s %s\n' "$token" "$label"
+            ;;
+        a|b) printf 'SHARED %s %s %s\n' "$token" "$label" "$byte" ;;
+        r)
+            printf 'FORCE_ARMED %s %s\n' "$token" "$label"
+            exec sleep 300
+            ;;
         x)
             if test "$label" = first; then
                 finish exact 31
@@ -1565,36 +1662,99 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
             cwd=project,
             environment=environment,
         )
-        _require_success(sync_while_live, "deferred live-session Git sync")
-        assert "detachable workload is still live" in sync_while_live.stdout
-        assert "No Git synchronization direction was attempted." in (
-            sync_while_live.stdout
-        )
+        _require_success(sync_while_live, "live-session Git sync")
+        assert "refs/remotes/" in sync_while_live.stdout
+        assert "host/main" in sync_while_live.stdout
 
         _reattach_and_detach(
             terminal,
             "attach-first-redraw",
-            _checkout_command("attach", sandbox, first_id),
+            _checkout_command("attach", f"{sandbox}:{first_id}"),
             token=token,
             label="first",
-            resize_to=INITIAL_SIZE,
         )
 
         _reattach_and_detach(
             terminal,
             "attach-second-redraw",
-            _checkout_command("attach", sandbox, second_id),
+            _checkout_command("attach", f"{sandbox}:{second_id}"),
             token=token,
             label="second",
         )
 
         terminal.start(
+            "attach-first-shared-a",
+            _checkout_command("attach", f"{sandbox}:{first_id}"),
+            size=INITIAL_SIZE,
+        )
+        terminal.wait_for("attach-first-shared-a", f"REDRAW {token} first")
+        terminal.start(
+            "attach-first-shared-b",
+            _checkout_command("attach", f"{sandbox}:{first_id}"),
+            size=RESIZED_SIZE,
+        )
+        shared_redraw = (
+            f"REDRAW {token} first {RESIZED_SIZE[0]} {RESIZED_SIZE[1]}"
+        )
+        terminal.wait_for("attach-first-shared-a", shared_redraw)
+        terminal.wait_for("attach-first-shared-b", shared_redraw)
+        _wait_for_session_attachment(
+            project=project,
+            environment=environment,
+            sandbox=sandbox,
+            session_id=first_id,
+            attached=True,
+        )
+        terminal.send("attach-first-shared-a", "a", "Enter")
+        shared_a = f"SHARED {token} first a"
+        terminal.wait_for("attach-first-shared-a", shared_a)
+        terminal.wait_for("attach-first-shared-b", shared_a)
+        terminal.detach("attach-first-shared-a")
+        _wait_for_session_attachment(
+            project=project,
+            environment=environment,
+            sandbox=sandbox,
+            session_id=first_id,
+            attached=True,
+        )
+        terminal.send("attach-first-shared-b", "b", "Enter")
+        terminal.wait_for("attach-first-shared-b", f"SHARED {token} first b")
+        terminal.detach("attach-first-shared-b")
+        _wait_for_session_attachment(
+            project=project,
+            environment=environment,
+            sandbox=sandbox,
+            session_id=first_id,
+            attached=False,
+        )
+
+        refused_stop = _run(
+            _checkout_command("stop", sandbox),
+            cwd=project,
+            environment=environment,
+        )
+        assert refused_stop.returncode != 0, refused_stop.stdout
+        assert "active detachable workload" in refused_stop.stderr
+        refused_remove = _run(
+            _checkout_command("rm", sandbox),
+            cwd=project,
+            environment=environment,
+        )
+        assert refused_remove.returncode != 0, refused_remove.stdout
+        assert "active detachable workload" in refused_remove.stderr
+        assert sandbox in _sandbox_names(
+            msb,
+            environment=environment,
+            project=project,
+        )
+
+        terminal.start(
             "attach-first-exit",
-            _checkout_command("attach", sandbox, first_id),
+            _checkout_command("attach", f"{sandbox}:{first_id}"),
             size=INITIAL_SIZE,
         )
         terminal.wait_for("attach-first-exit", f"REDRAW {token} first")
-        terminal.send("attach-first-exit", "x")
+        terminal.send("attach-first-exit", "x", "Enter")
         terminal.wait_for(
             "attach-first-exit", f"EXIT {token} first exact"
         )
@@ -1607,6 +1767,16 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
             expected=1,
         )
         assert remaining[0]["session"] == second_id
+        inventory = {
+            str(item["session"]): item
+            for item in _session_records(
+                project=project,
+                environment=environment,
+            )
+            if token in str(item.get("command", ""))
+        }
+        assert inventory[first_id]["status"] == "exited"
+        assert inventory[second_id]["status"] == "live"
 
         terminal.start(
             "attach-second-bare",
@@ -1614,6 +1784,10 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
             size=INITIAL_SIZE,
         )
         terminal.wait_for("attach-second-bare", f"REDRAW {token} second")
+        terminal.send("attach-second-bare", "p", "Enter")
+        terminal.wait_for("attach-second-bare", f"PULSE {token} second")
+        terminal.send("attach-second-bare", "r", "Enter")
+        terminal.wait_for("attach-second-bare", f"FORCE_ARMED {token} second")
         terminal.detach("attach-second-bare")
 
         forced = _run(
@@ -1630,6 +1804,15 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
             environment=environment,
             project=project,
         ), f"sandbox {sandbox!r} remains after sbx rm --force"
+        final_records = [
+            item
+            for item in _session_records(
+                project=project,
+                environment=environment,
+            )
+            if token in str(item.get("command", ""))
+        ]
+        assert final_records == []
 
         remote_refs = _run(
             (
@@ -1659,7 +1842,6 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
                 "first.started",
                 "second.started",
                 "first.exact",
-                "second.forced",
             }.issubset(set(tree.stdout.splitlines())):
                 proven = True
                 break

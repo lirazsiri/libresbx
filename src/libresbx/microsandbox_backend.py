@@ -4462,7 +4462,11 @@ def _execute_lifecycle_sync(
             hooks=hooks,
             coordinated_effect=effect,
         )
-        if session_result.ordinary_busy:
+        live_only = bool(session_result.work_items) and all(
+            item.state is ReconciliationState.LIVE
+            for item in session_result.work_items
+        )
+        if session_result.ordinary_busy or live_only:
             workload = hooks.acquire_workload(name)
             try:
                 if not effect.executed:

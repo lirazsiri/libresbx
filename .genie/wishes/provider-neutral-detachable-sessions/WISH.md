@@ -113,8 +113,11 @@ multi-session boundary through its native session API.
   limits and sanitize all untrusted display data.
 - [ ] Detached sessions remain active for `ls`, stop/remove refusal, force
   termination, final sync, and autostop.
-- [ ] Missing dtach and every missing/ambiguous/exited/attached/uncertain
+- [ ] Missing dtach and every missing/ambiguous/exited/uncertain
   selector state fail actionably without starting or replaying a workload.
+- [ ] Multiple clients may attach simultaneously to one session, share raw
+  input/output and the most recent size, and keep `attached` true until the
+  final client disconnects.
 - [ ] Bare `sbx attach` prefers exactly one CWD-associated sandbox with a live
   detachable session, otherwise exactly one such global sandbox, then requires
   exactly one live detachable session in it; ambiguity lists candidates
@@ -404,7 +407,23 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 - **Status handling:** The wish remains `IN_PROGRESS`; this amendment review
   does not regress the active execution lifecycle to `APPROVED`.
 
-### Integration decision — 2026-07-30
+### Group 4 real-runtime execution - 2026-08-04
+
+- **Runtime:** Microsandbox 0.6.8 with the pinned Codex image and host tmux 3.4
+  in an isolated Microsandbox home.
+- **Evidence:** The governing scenario passed with two independently
+  detachable sessions, deliberate and abrupt disconnect, independent
+  reattach and redraw, simultaneous shared clients, exact exit status, live
+  sync, lifecycle refusal, forced termination, final Git synchronization, and
+  empty provider/session inventories after removal.
+- **Corrections from real evidence:** Explicit sync remains available beside
+  live detachable sessions, forced termination signals the recorded guest
+  workload process group rather than depending on PTY input mode, and the
+  Cloudflare plan preserves native multiple-client attachment semantics.
+- **Scope:** The wish remains `IN_PROGRESS`; this execution evidence does not
+  mark the task done or replace independent review.
+
+### Integration decision - 2026-07-30
 
 - **Decision:** The user explicitly directed that all completed wish and Group
   4 work be merged to `main`.

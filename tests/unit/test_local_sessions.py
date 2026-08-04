@@ -1808,6 +1808,8 @@ def test_guest_terminal_scripts_have_no_inner_model_or_ctrl_l_redraw():
     assert all("ctrl_l" not in script for script in scripts)
     assert all("\x0c" not in script for script in scripts)
     assert all("tmux" not in script and "screen" not in script for script in scripts)
+    assert 'printf \'%s\\n\' "$$"' in local_sessions._WORKLOAD_WRAPPER
+    assert "trap ':' INT" in local_sessions._WORKLOAD_WRAPPER
 
 
 def test_safe_session_ids_are_the_only_guest_path_and_selection_input():
@@ -1959,8 +1961,8 @@ def test_terminate_and_reconcile_report_exact_recorded_exit():
         for _sandbox, command, _limit in transport.captures
         if command[3] == "libresbx-session-terminate"
     )
-    assert '"$dtach" -p' in terminate[2]
-    assert "printf '\\003'" in terminate[2]
+    assert 'test -f "$group" && test ! -L "$group"' in terminate[2]
+    assert 'kill -INT "-$pgrp"' in terminate[2]
 
 
 def test_acknowledged_completed_sessions_do_not_exhaust_bounded_catalog():

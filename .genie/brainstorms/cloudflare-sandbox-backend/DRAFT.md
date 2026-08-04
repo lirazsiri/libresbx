@@ -161,10 +161,11 @@ Containers orchestration would duplicate the SDK.
     entry point performs this bounded pass before deciding.
     Admission preallocates stable IDs and records `starting`, one-winner
     keepalive `preparing`, then `launching`. Duplicate-token losers only
-    attach/reconcile. Gateway attachment generations, heartbeat staleness, and
-    both-direction frame checks plus old-proxy revocation enforce one client
-    even though Cloudflare permits more; simultaneous collaboration remains
-    outside the shared contract. Starting/preparing reservations cannot pass
+    attach/reconcile. Bounded attachment IDs preserve Cloudflare's native
+    multiple-client PTY behavior; each close removes only its proxy, and the
+    session remains attached until the final client leaves. Higher-level
+    collaboration control remains outside the shared contract.
+    Starting/preparing reservations cannot pass
     their launch CAS after an admission-closing stop gate is acquired.
 11. A mutating session marks the workspace dirty, but v1 performs no mandatory
     periodic scan. Every explicit stop and platform `SIGTERM` invokes one

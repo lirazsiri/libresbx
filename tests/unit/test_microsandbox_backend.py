@@ -3659,6 +3659,77 @@ def test_explicit_sync_runs_both_directions_beside_live_session():
     ]
 
 
+def test_explicit_sync_runs_beside_detached_live_session_without_host_lease():
+    session_id = SessionId("1")
+    isolated = object()
+    events = []
+
+    def run(argv, **_kwargs):
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {
+                        "status": "Running",
+                        "active_config": {
+                            "labels": {
+                                "sbx.managed": "true",
+                                "sbx.workspace-mode": "isolated-git",
+                            }
+                        },
+                    }
+                ),
+                "",
+            )
+        raise AssertionError(argv)
+
+    hooks = _session_hooks(
+        load_isolated=lambda _name, _labels: isolated,
+        session_inventory=lambda _name: ReconciliationResult(
+            (ReconciliationItem(session_id, ReconciliationState.LIVE),)
+        ),
+        try_acquire_workload_exclusive=lambda _name: (
+            events.append("probe-workload") or "exclusive"
+        ),
+        acquire_removal_admission=lambda _name: "admission",
+        acquire_workload=lambda _name: (
+            events.append("acquire-workload") or "workload"
+        ),
+        release_lock=lambda lock: events.append(f"release-{lock}"),
+        synchronize_locked=lambda _isolated: (
+            events.append("outbound") or _empty_sync_result()
+        ),
+        synchronize_inbound_locked=lambda *_args: (
+            events.append("inbound") or InboundSyncResult()
+        ),
+        run_sync_hooks_locked=lambda *_args: (
+            events.append("hooks") or SyncHooksOutcome()
+        ),
+    )
+
+    outcome = microsandbox_backend._execute_lifecycle_sync(
+        "box",
+        run=run,
+        guest_sync_run=run,
+        executable="/usr/bin/msb",
+        environment={},
+        hooks=hooks,
+    )
+
+    assert outcome.succeeded
+    assert events == [
+        "probe-workload",
+        "release-exclusive",
+        "release-admission",
+        "acquire-workload",
+        "outbound",
+        "inbound",
+        "hooks",
+        "release-workload",
+    ]
+
+
 def test_provider_exec_without_detachable_capability_keeps_existing_sync():
     syncs = []
     isolated = object()

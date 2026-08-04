@@ -118,7 +118,7 @@ the expected single-user scale. A sandbox record contains:
   ID, stable admission ID, bounded command display, kind, start time,
   exit/sync result when finished, observed state (`starting`, `preparing`,
   `launching`, `active`, `unknown`, or `ended-pending-sync`), and nullable
-  attachment claim (`generation`, state, heartbeat deadline). Live, uncertain,
+  bounded active attachment IDs and states. Live, uncertain,
   and pending-sync records together are capped by the provider-neutral
   contract at 256 per sandbox.
 
@@ -174,20 +174,12 @@ disappears from the catalog, and pending sync blocks ordinary destructive
 lifecycle completion. A deadline is diagnostic and never clears live,
 uncertain, or pending state by itself.
 
-Detachable terminals use a gateway-serialized attachment claim because the
-Cloudflare SDK itself permits multiple clients. Attach compare-and-swaps one
-live unattached entry to an `attaching` claim with a unique connection
-generation/token before proxying. Provider ready moves the matching claim to
-`attached`. The client heartbeats every 30 seconds; after 90 seconds without a
-heartbeat the gateway may atomically move the old generation to `revoked`,
-generation-gate both client-to-provider and provider-to-client frames, and
-close the old proxy/WebSocket before activating the new claim. If close
-acknowledgement is unavailable, both-direction generation checks still drop
-all old input and output. Every input, resize, and output frame is forwarded
-only while its generation remains current. Close clears only the matching
-generation; an old close cannot clear a newer attachment. This enforces the
-shared one-client contract without treating attachment as process liveness or
-workspace mutation.
+Detachable terminals preserve the provider's native multiple-client PTY
+semantics. Each proxy receives one bounded attachment ID; input, output, and
+resize frames remain scoped to that session and the most recent resize controls
+the shared PTY. Closing one proxy removes only its attachment ID. The session
+remains `attached` while any attachment ID remains, without treating
+attachment as process liveness or workspace mutation.
 
 Admission is crash-safe without replaying commands. The client supplies a
 stable idempotency token. The Coordinator transaction either returns its
@@ -238,9 +230,8 @@ uncertain unless the gateway recorded the provider terminal's ready event as
 new `terminal()` call. Force deletes any matching provider session/process
 before clearing the entry. Thus both launch crash windows yield at most one
 canonical session and never an untracked duplicate. Reattaching to an existing
-live detached/unattached `active` terminal claims a new attachment generation
-without advancing the workspace revision; an already attached/current claim
-follows the provider-neutral refusal.
+live `active` terminal opens another bounded attachment proxy without advancing
+the workspace revision.
 
 Any admitted mutating session advances the workspace revision and marks it
 dirty. V1 does not scan `/workspace` on a five-minute loop and does not require
@@ -449,8 +440,8 @@ Provider keepalive is an ordered lifecycle invariant, not a client hint. The
 first admission enables it successfully before any workload launch grant.
 `preparing`, `launching`, `active`, `unknown`, and `ended-pending-sync` records
 all keep it enabled. After live/uncertain work finishes, deferred host sync
-completes or is explicitly discarded, and attachment claims clear, the gateway
-acquires the short policy-restoration lifecycle gate. That gate blocks new
+completes or is explicitly discarded, and active attachment IDs clear, the
+gateway acquires the short policy-restoration lifecycle gate. That gate blocks new
 preparation and launch grants while a second bounded reconciliation checks the
 complete retaining-state set and the provider restore call applies the
 deployment's explicit user keepalive/autostop policy. Admission resumes only
@@ -1078,8 +1069,8 @@ rather than convert the proof to a passing skip.
 - [ ] Multiple exec and PTY sessions can run concurrently in one sandbox with
   independent shell state and a shared filesystem/process space;
   `--detachable`/`sessions`/`attach` preserve the shared selector and
-  attachment/liveness semantics, simultaneous multi-client attachment remains
-  out, every live session holds keepalive, and no single-workload lock
+  attachment/liveness semantics, simultaneous clients share the provider PTY,
+  every live session holds keepalive, and no single-workload lock
   serializes ordinary use.
 - [ ] Session admission/inventory enforce the inherited maximums of 256
   records, 1 MiB encoded inventory, 4 KiB per display field, and 256
@@ -1089,10 +1080,9 @@ rather than convert the proof to a passing skip.
   duplicate-token callers, exact custom-ID process adoption, absent-process
   uncertainty without replay, the PTY ready boundary, and fresh-host
   reconciliation.
-- [ ] Attachment tests cover two racing attaches, unique generations,
-  ready/heartbeat state, 90-second stale replacement, per-frame rejection of
-  old input and output, proxy/WebSocket revocation, and an old close arriving
-  after a newer attach; attach never adds a session or advances the workspace
+- [ ] Attachment tests cover two simultaneous clients, shared input/output and
+  resize, exact proxy close, and `attached` remaining true until the final
+  client closes; attach never adds a session or advances the workspace
   revision.
 - [ ] Parametrized tests prove `sessions`, `attach`, `sync`, `exec`, managed
   `run`, `stop`, and `rm` each perform bounded gateway/provider reconciliation
