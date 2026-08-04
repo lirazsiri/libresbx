@@ -68,10 +68,12 @@ from .git_return import (
     mask_source,
 )
 from .host_agents import (
+    BoundedOutputExceeded,
     HostAgentDependencies,
     HostAgentPayload,
     VERSION_OUTPUT_LIMIT,
     _run_with_bounded_output,
+    _validate_bounded_output,
     fallback_compatibility,
 )
 from .host_paste import (
@@ -325,6 +327,10 @@ def resolve_microsandbox_image(
                 capture_output=True,
                 text=True,
                 timeout=_IMAGE_OPERATION_TIMEOUT_SECONDS,
+            )
+        if dependencies is None or resolved.bounded_run is not None:
+            completed = _validate_bounded_output(
+                completed, _IMAGE_INSPECT_OUTPUT_LIMIT
             )
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         raise _failure(f"Could not inspect image: {error}") from error
@@ -5162,11 +5168,9 @@ def _guest_sync_operations(
                     timeout=limits.wall_seconds,
                     output_limit=limits.stderr_bytes,
                 )
-                if (
-                    len(completed.stdout) > limits.stderr_bytes
-                    or len(completed.stderr) > limits.stderr_bytes
-                ):
-                    raise GitSyncFailure("resource-limit")
+                completed = _validate_bounded_output(
+                    completed, limits.stderr_bytes
+                )
             else:
                 completed = run(
                     tuple(argv),
@@ -5178,7 +5182,7 @@ def _guest_sync_operations(
                 )
         except GitSyncFailure:
             raise
-        except subprocess.TimeoutExpired as error:
+        except (BoundedOutputExceeded, subprocess.TimeoutExpired) as error:
             raise GitSyncFailure("resource-limit") from error
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             raise GitSyncFailure("host-operation") from error
@@ -5762,6 +5766,9 @@ def _inventory_docker(
                         env=environment,
                         timeout=remaining_time,
                         output_limit=remaining_output,
+                    )
+                    completed = _validate_bounded_output(
+                        completed, remaining_output
                     )
                 else:
                     completed = run(
@@ -6625,6 +6632,13 @@ class MicrosandboxSession:
                     stdin=subprocess.DEVNULL,
                     capture_output=True,
                     timeout=15,
+                )
+            if (
+                self._use_default_bounded_probe
+                or self._bounded_probe_run is not None
+            ):
+                completed = _validate_bounded_output(
+                    completed, VERSION_OUTPUT_LIMIT
                 )
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             raise _failure(

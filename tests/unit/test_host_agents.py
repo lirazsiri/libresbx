@@ -13,6 +13,7 @@ import pytest
 
 import libresbx.host_agents as host_agents
 from libresbx.host_agents import (
+    BoundedOutputExceeded,
     HostAgentDependencies,
     HostAgentVersion,
     VERSION_OUTPUT_LIMIT,
@@ -432,31 +433,63 @@ def test_oversized_host_version_output_chooses_fallback(tmp_path, stdout, stderr
     )
 
 
-def test_host_version_probe_streams_and_caps_a_real_overflowing_child(tmp_path):
-    command = tmp_path / "codex"
-    command.write_text(
-        f"#!{sys.executable}\n"
-        "import os\n"
-        f"os.write(1, b'codex ' + b'x' * {VERSION_OUTPUT_LIMIT})\n"
-    )
-    command.chmod(0o755)
-    completed = []
+def test_host_version_probe_rejects_aggregate_output_overflow():
+    command = "/fixture/codex"
+    calls = []
 
     def bounded_run(argv, **kwargs):
-        result = _run_with_bounded_output(argv, **kwargs)
-        completed.append(result)
-        return result
+        calls.append((tuple(argv), kwargs))
+        half = kwargs["output_limit"] // 2
+        return subprocess.CompletedProcess(
+            argv,
+            0,
+            b"codex " + b"o" * (half - 6),
+            b"e" * (half + 1),
+        )
 
     assert (
         _probe_version(
             "codex",
-            str(command),
+            command,
             HostAgentDependencies(bounded_run=bounded_run),
         )
         is None
     )
-    assert len(completed) == 1
-    assert len(completed[0].stdout) == VERSION_OUTPUT_LIMIT + 1
+    assert len(calls) == 1
+
+
+def test_bounded_probe_overflow_fails_when_sigterm_handler_exits_zero(tmp_path):
+    pid_file = tmp_path / "overflow-zero-pid"
+    output_limit = 4096
+    command = (
+        sys.executable,
+        "-c",
+        "import os,pathlib,signal,time;"
+        "signal.signal(signal.SIGTERM, lambda *_: os._exit(0));"
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()));"
+        "os.write(1,b'o'*3000);"
+        "os.write(2,b'e'*3000);"
+        "time.sleep(60)",
+    )
+
+    with pytest.raises(BoundedOutputExceeded) as raised:
+        _run_with_bounded_output(
+            command,
+            timeout=5,
+            output_limit=output_limit,
+        )
+
+    pid = int(pid_file.read_text())
+    assert raised.value.cmd == command
+    assert raised.value.limit == output_limit
+    assert raised.value.returncode == 0
+    assert len(raised.value.output) + len(raised.value.stderr) == output_limit
+    assert b"o" in raised.value.output
+    assert b"e" in raised.value.stderr
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+    with pytest.raises(ChildProcessError):
+        os.waitpid(pid, os.WNOHANG)
 
 
 def test_bounded_probe_timeout_kills_and_reaps_the_real_child(tmp_path):
@@ -541,13 +574,14 @@ def test_bounded_probe_escalates_ignored_term_closes_readers_and_reaps(
     pid = None
     try:
         if trigger == "overflow":
-            completed = _run_with_bounded_output(
-                command,
-                timeout=timeout,
-                output_limit=VERSION_OUTPUT_LIMIT,
-            )
-            assert len(completed.stdout) + len(completed.stderr) == (
-                VERSION_OUTPUT_LIMIT + 1
+            with pytest.raises(BoundedOutputExceeded) as raised:
+                _run_with_bounded_output(
+                    command,
+                    timeout=timeout,
+                    output_limit=VERSION_OUTPUT_LIMIT,
+                )
+            assert len(raised.value.output) + len(raised.value.stderr) == (
+                VERSION_OUTPUT_LIMIT
             )
         else:
             with pytest.raises(subprocess.TimeoutExpired) as raised:

@@ -51,6 +51,7 @@ from libresbx.git_return import (
     try_acquire_workload_exclusive,
 )
 from libresbx.host_agents import (
+    BoundedOutputExceeded,
     HostAgentPayload,
     HostAgentVersion,
     VERSION_OUTPUT_LIMIT,
@@ -413,20 +414,22 @@ class FakeCodexRefreshProcess:
 
 
 @pytest.mark.parametrize("descriptor", [1, 2])
-def test_untrusted_probe_capture_retains_only_limit_plus_overflow_byte(descriptor):
-    completed = _run_with_bounded_output(
-        (
-            sys.executable,
-            "-c",
-            f"import os; os.write({descriptor}, b'x' * 100000)",
-        ),
-        env={},
-        timeout=5,
-        output_limit=1024,
-    )
+def test_untrusted_probe_overflow_raises_with_only_bounded_output(descriptor):
+    with pytest.raises(BoundedOutputExceeded) as raised:
+        _run_with_bounded_output(
+            (
+                sys.executable,
+                "-c",
+                f"import os; os.write({descriptor}, b'x' * 100000)",
+            ),
+            env={},
+            timeout=5,
+            output_limit=1024,
+        )
 
-    output = completed.stdout if descriptor == 1 else completed.stderr
-    assert len(output) == 1025
+    output = raised.value.output if descriptor == 1 else raised.value.stderr
+    assert len(output) == 1024
+    assert len(raised.value.output) + len(raised.value.stderr) == 1024
 
 
 def test_fresh_plan_has_distinct_persistent_name_and_identity(tmp_path):
@@ -2324,12 +2327,14 @@ def test_inventory_docker_driver_probe_bounds_untrusted_guest_output(
     assert calls[0][1]["output_limit"] == 4096
 
 
-def test_inventory_docker_driver_probe_shares_budget_between_streams(capsys):
+def test_inventory_docker_driver_probe_rejects_zero_status_aggregate_overflow(
+    capsys,
+):
     calls = []
 
     def bounded_run(argv, **kwargs):
         calls.append((tuple(argv), kwargs))
-        return subprocess.CompletedProcess(argv, 1, b"o" * 3000, b"e" * 1097)
+        return subprocess.CompletedProcess(argv, 0, b"o" * 3000, b"e" * 1097)
 
     docker = _list_managed_docker_inventory(
         bounded_run=bounded_run,
@@ -7079,6 +7084,36 @@ def test_guest_sync_operations_use_exact_production_provider_argv():
     ]
 
 
+def test_guest_sync_operations_classify_aggregate_output_overflow_as_limit(
+    monkeypatch,
+):
+    def aggregate_overflow(argv, **kwargs):
+        half = kwargs["output_limit"] // 2
+        return subprocess.CompletedProcess(
+            argv,
+            0,
+            b"o" * half,
+            b"e" * (half + 1),
+        )
+
+    monkeypatch.setattr(
+        microsandbox_backend,
+        "_run_with_bounded_output",
+        aggregate_overflow,
+    )
+    operations = _guest_sync_operations(
+        microsandbox_backend.subprocess.run,
+        "/usr/bin/msb",
+        {"HOME": "/host/home"},
+        "box",
+    )
+
+    with pytest.raises(GitSyncFailure) as caught:
+        operations.execute("/workspace/project", ("git", "status"))
+
+    assert caught.value.category == "resource-limit"
+
+
 @pytest.mark.parametrize("command", ["chmod", "rm"])
 def test_guest_sync_operations_classify_privileged_temp_failures_as_transport(
     command,
@@ -9385,6 +9420,31 @@ def test_image_pull_failure_stops_before_inspection():
 
     assert len(calls) == 1
     assert calls[0][1:3] == ("image", "pull")
+
+
+def test_image_resolution_rejects_successful_aggregate_bounded_overflow():
+    def run(argv, **_kwargs):
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    def bounded_run(argv, **kwargs):
+        half = kwargs["output_limit"] // 2
+        return subprocess.CompletedProcess(
+            argv,
+            0,
+            b"o" * half,
+            b"e" * (half + 1),
+        )
+
+    with pytest.raises(InfrastructureFailure, match="aggregate.*limit"):
+        resolve_microsandbox_image(
+            "example/image:latest",
+            executable="/usr/bin/msb",
+            environment={},
+            dependencies=MicrosandboxDependencies(
+                run=run,
+                bounded_run=bounded_run,
+            ),
+        )
 
 
 class _DockerLifecycleRunner:
@@ -12883,6 +12943,36 @@ def test_new_local_oversized_probe_output_removes_then_falls_back(tmp_path):
 
     assert outcome.exit_code == 0
     assert session.plan is fallback
+
+
+def test_guest_agent_probe_rejects_successful_aggregate_bounded_overflow(
+    tmp_path,
+):
+    local = _builtin_plan(tmp_path, "codex", local=True)
+
+    def bounded_run(argv, **kwargs):
+        half = kwargs["output_limit"] // 2
+        return subprocess.CompletedProcess(
+            argv,
+            0,
+            b"o" * half,
+            b"e" * (half + 1),
+        )
+
+    session = MicrosandboxSession(
+        local,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(
+            run=lambda *_args, **_kwargs: pytest.fail(
+                "guest probe must use the bounded runner"
+            ),
+            bounded_run=bounded_run,
+        ),
+    )
+
+    with pytest.raises(InfrastructureFailure, match="aggregate.*limit"):
+        session._probe_agent()
 
 
 def test_reused_local_probe_failure_never_removes_or_runs_npm(tmp_path):

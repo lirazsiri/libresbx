@@ -27,6 +27,56 @@ _WAIT_POLL_INTERVAL = 0.01
 VERSION_OUTPUT_LIMIT = 64 * 1024
 
 
+class BoundedOutputExceeded(subprocess.SubprocessError):
+    """One bounded subprocess exceeded its aggregate output allowance."""
+
+    def __init__(
+        self,
+        cmd: Sequence[str],
+        limit: int,
+        *,
+        returncode: int,
+        output: bytes,
+        stderr: bytes,
+    ) -> None:
+        self.cmd = tuple(cmd)
+        self.limit = limit
+        self.returncode = returncode
+        self.output = output
+        self.stderr = stderr
+        super().__init__(
+            f"command output exceeded the aggregate {limit}-byte limit"
+        )
+
+
+def _validate_bounded_output(
+    completed: subprocess.CompletedProcess[bytes],
+    output_limit: int,
+) -> subprocess.CompletedProcess[bytes]:
+    """Reject a bounded runner result that exceeds its aggregate contract."""
+
+    streams: list[bytes] = []
+    for value in (completed.stdout or b"", completed.stderr or b""):
+        if isinstance(value, bytes):
+            streams.append(value)
+        elif isinstance(value, str):
+            streams.append(value.encode("utf-8", "replace"))
+        else:
+            raise ValueError("bounded subprocess returned non-text output")
+    stdout, stderr = streams
+    if len(stdout) + len(stderr) <= output_limit:
+        return completed
+    bounded_stdout = stdout[:output_limit]
+    bounded_stderr = stderr[: max(0, output_limit - len(bounded_stdout))]
+    raise BoundedOutputExceeded(
+        completed.args,
+        output_limit,
+        returncode=completed.returncode,
+        output=bounded_stdout,
+        stderr=bounded_stderr,
+    )
+
+
 def _which(command: str, path: str | None) -> str | None:
     return shutil.which(command, path=path)
 
@@ -234,7 +284,10 @@ def _run_with_bounded_output(
             output=stdout,
             stderr=stderr,
         )
-    return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
+    return _validate_bounded_output(
+        subprocess.CompletedProcess(argv, returncode, stdout, stderr),
+        output_limit,
+    )
 
 
 @dataclass(frozen=True)
@@ -442,6 +495,7 @@ def _probe_version(
             timeout=10,
             output_limit=VERSION_OUTPUT_LIMIT,
         )
+        completed = _validate_bounded_output(completed, VERSION_OUTPUT_LIMIT)
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
     stdout = completed.stdout or b""
