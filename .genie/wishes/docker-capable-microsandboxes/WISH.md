@@ -753,6 +753,31 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   risks.
 - **Disposition:** Group A proceeds to orchestrator validation.
 
+### 2026-08-04 Group A orchestrator validation
+
+- **Scope rationale:** Group A exists to prove real KVM, OCI metadata, sparse
+  block storage, PID 1 handoff, Docker's native OverlayFS backend, stop/start,
+  explicit-init precedence, and exact cleanup. The opt-in real-host command is
+  the smallest validation that reaches those boundaries; a mock suite cannot
+  replace it.
+- **Command:** the Group A validation command was run with the four exact image
+  references, cached isolated Microsandbox home
+  `/tmp/libresbx-msb-docker-quality.AN1z6C`, firmware 5.6.1, and
+  `--capture=tee-sys`.
+- **Result:** `2 passed in 24.02s`, zero skips.
+- **Evidence log:**
+  `/tmp/libresbx-msb-docker-orchestrator-validation.log`; SHA-256
+  `b71f39ac40d32f5831fa1abf6e5679cf9f6c5d31a16550eb57459fd04e75d1f5`.
+- **Runtime:** `msb 0.6.8`; SHA-256
+  `5a6a801deea201ae27e1eb98de8886a78a82da4c90294d33191b0799ca7761c5`.
+- **Observed contract:** exact labels and manifests, sparse 50 GiB ext4 disk,
+  tmpfs-backed `/run`, native `overlayfs`, dockerd PID 1, persistent build and
+  Docker-volume data across restart, explicit tini PID 1 with later guest
+  Docker startup, successful trim evidence, and exact-owned cleanup all
+  passed. Final sandbox and volume inventories were empty.
+- **Disposition:** Group A is validated with clean functional and quality
+  reviews and may be marked done.
+
 ---
 
 ## Files to Create/Modify
