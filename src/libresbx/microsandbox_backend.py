@@ -5083,7 +5083,11 @@ def _inventory_labels(
     return labels if isinstance(labels, dict) else None
 
 
-def _format_inventory_created(value: object) -> str:
+def _format_inventory_created(
+    value: object,
+    *,
+    now: datetime | None = None,
+) -> str:
     if not isinstance(value, str):
         return "?"
     try:
@@ -5092,7 +5096,22 @@ def _format_inventory_created(value: object) -> str:
         return "?"
     if created.tzinfo is None:
         return "?"
-    return created.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+    observed_at = now or datetime.now(timezone.utc)
+    seconds = max(0, int((observed_at - created).total_seconds()))
+    if seconds < 60:
+        return "<1m"
+    minutes = seconds // 60
+    if minutes < 60:
+        return f"{minutes}m"
+    hours = minutes // 60
+    if hours < 24:
+        return f"{hours}h"
+    days = hours // 24
+    if days < 14:
+        return f"{days}d"
+    if days < 365:
+        return f"{days // 7}w"
+    return f"{days // 365}y"
 
 
 def _render_inventory_table(

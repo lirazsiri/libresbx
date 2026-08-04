@@ -14,7 +14,7 @@ import threading
 import time
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -2280,9 +2280,7 @@ def test_inventory_table_tty_style_snapshot_is_applied_after_layout(
     monkeypatch, capsys
 ):
     created_at = "2026-07-26T09:15:23.216865324+00:00"
-    created = datetime.fromisoformat(created_at).astimezone().strftime(
-        "%Y-%m-%d %H:%M:%S"
-    )
+    created = microsandbox_backend._format_inventory_created(created_at)
     records = [
         {"name": "run", "status": "Running", "created_at": created_at},
         {"name": "stop", "status": "Stopped"},
@@ -2328,6 +2326,25 @@ def test_inventory_table_tty_style_snapshot_is_applied_after_layout(
         "unknown  ?      unknown     ?\n"
         "paused   ?      Paused      ?\n"
     )
+
+
+@pytest.mark.parametrize(
+    ("age", "expected"),
+    (
+        (timedelta(seconds=59), "<1m"),
+        (timedelta(minutes=37), "37m"),
+        (timedelta(hours=9), "9h"),
+        (timedelta(days=8), "8d"),
+        (timedelta(days=35), "5w"),
+        (timedelta(days=730), "2y"),
+    ),
+)
+def test_inventory_created_uses_compact_session_age_format(age, expected):
+    now = datetime(2026, 8, 4, 12, tzinfo=timezone.utc)
+
+    assert microsandbox_backend._format_inventory_created(
+        (now - age).isoformat(), now=now
+    ) == expected
 
 
 def test_inventory_table_renders_single_record():
