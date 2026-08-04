@@ -1119,6 +1119,28 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   aggregate feature remains in progress until current-main integration and the
   final review gate succeed.
 
+### 2026-08-04 Current-main integration validation
+
+- **Rebase:** the complete feature was rebased onto local `main` at
+  `7c29f92a1f884e4386e59063b5ed941a2340b860`, which includes the independently
+  reviewed detachable-session harness fixes.
+- **Conflict resolution:** the sole content conflict retained the current
+  Docker dry-run workload-argument contract and the current-main session
+  behavior. Its focused removed-options gate passed 42 tests.
+- **Integration adjustments:** README remains within its enforced 1,800-word
+  entrypoint budget at 1,799 words. The older Claude adversarial helper now
+  maps explicit bounded-output overflow to its existing payload-free failure
+  contract while preserving the process-reaping assertion. Independent review
+  returned `SHIP`.
+- **Complete repository gate:** `make test` with the repository bootstrap
+  contract and a neutral external `TEST_VENV` passed 2,136 tests with 23
+  explicit opt-in skips in 61.13s.
+- **Real-host gate:** the final production tree is unchanged from the reviewed
+  bounded-output candidate whose pinned Microsandbox 0.6.8 Docker gate passed
+  3 tests in 71.03s with zero skips and empty final resource inventories.
+- **Disposition:** all four execution groups and the current-main integration
+  gate pass. The feature proceeds to final aggregate execution review.
+
 ---
 
 ## Files to Create/Modify
