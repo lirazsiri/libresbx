@@ -925,6 +925,33 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 - **Disposition:** Group B is validated with clean functional and quality
   reviews and may be marked done after group-lane cleanup.
 
+### 2026-08-04 Group C execution review
+
+- **Context:** execution
+- **Parent:** `b7e0a15acc1dc2d4ebfc7ed123af9f62667d34a9`
+- **Target:** `ed22a4c732b3694f76b20b9a0783130eab893a56`; tree
+  `a9d46e9228f8f27ebab09709b8d6d14575ebcdc1`.
+- **Diff SHA-256:**
+  `8eb0f5978038ebeba2de1c14fc0d936e49f239912b1ec58351ed48da5171ebd4`.
+- **Verdict:** `FIX-FIRST`
+- **HIGH:** explicit `INIT /usr/bin/dockerd` is treated as implicit Docker init
+  because readiness checks use only the effective path. Preserve explicit
+  versus inferred provenance in planning and identity, and test creation,
+  restart, and named reuse when the explicitly selected daemon is unavailable.
+- **MEDIUM:** when post-create inventory or guarded removal cannot verify
+  ownership, diagnostics retain the correct volume but may not name it.
+  Include the exact retained volume and verification guidance in both paths.
+- **Positive evidence:** exact label semantics, overrides, non-pulling dry-run,
+  pre-mutation version order, native mounts, collision refusal, bounded
+  readiness, rollback authority, safe removal order, and second-step retained
+  volume behavior passed. No ledger, supervisor, registry client, or deferred
+  machinery entered scope.
+- **Architecture evidence:** the allowlist change records an existing sessions
+  normalization owner introduced by ancestor `9e120d0a`; it does not hide new
+  Group C coupling.
+- **Supplied validation:** exact gate 1,092 passed; broader CLI 103 passed.
+- **Disposition:** Group C remains in progress for fix loop 1 of 3.
+
 ---
 
 ## Files to Create/Modify
