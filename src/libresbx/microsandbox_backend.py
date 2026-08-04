@@ -166,6 +166,8 @@ _INIT_CREATE_CLEANUP_SECONDS = 1.0
 _INIT_CREATE_POLL_SECONDS = 0.01
 _IMAGE_INSPECT_OUTPUT_LIMIT = 1024 * 1024
 _IMAGE_OPERATION_TIMEOUT_SECONDS = 1800
+_DOCKER_INVENTORY_OUTPUT_LIMIT = 4 * 1024
+_DOCKER_INVENTORY_TIMEOUT_SECONDS = 5.0
 _DOCKER_READINESS_TIMEOUT_SECONDS = 60.0
 _DOCKER_READINESS_POLL_SECONDS = 0.5
 _MICROSANDBOX_VERSION = re.compile(
@@ -3433,7 +3435,13 @@ def execute_provider_command(
     if not os.path.isabs(executable):
         raise ValueError("Microsandbox executable must be an absolute path")
 
-    run = (dependencies or MicrosandboxDependencies()).run
+    resolved_dependencies = dependencies or MicrosandboxDependencies()
+    run = resolved_dependencies.run
+    inventory_bounded_run = (
+        _run_with_bounded_output
+        if dependencies is None
+        else resolved_dependencies.bounded_run
+    )
     guest_sync_run = run
     runtime_environment = dict(os.environ if environment is None else environment)
     if current_directory is not None:
@@ -3466,6 +3474,7 @@ def execute_provider_command(
             selector=selector,
             output=list_output or "table",
             run=run,
+            bounded_run=inventory_bounded_run,
             prefix=prefix,
             environment=runtime_environment,
             hooks=inventory_hooks,
@@ -5489,6 +5498,7 @@ def _execute_inventory_list(
     selector: str | None,
     output: str,
     run,
+    bounded_run,
     prefix: Sequence[str],
     environment: Mapping[str, str],
     hooks: MicrosandboxInventoryHooks | None,
@@ -5543,6 +5553,7 @@ def _execute_inventory_list(
         _enrich_inventory_record(
             item,
             run=run,
+            bounded_run=bounded_run,
             prefix=prefix,
             environment=environment,
             hooks=hooks,
@@ -5577,6 +5588,7 @@ def _enrich_inventory_record(
     provider: Mapping[str, object],
     *,
     run,
+    bounded_run,
     prefix: Sequence[str],
     environment: Mapping[str, str],
     hooks: MicrosandboxInventoryHooks | None,
@@ -5611,6 +5623,7 @@ def _enrich_inventory_record(
         labels=labels,
         name=name,
         run=run,
+        bounded_run=bounded_run,
         prefix=prefix,
         environment=environment,
     )
@@ -5669,6 +5682,7 @@ def _inventory_docker(
     labels: Mapping[str, object] | None,
     name: str,
     run,
+    bounded_run,
     prefix: Sequence[str],
     environment: Mapping[str, str],
 ) -> _DockerInventory:
@@ -5705,37 +5719,60 @@ def _inventory_docker(
     driver = None
     if state is DockerState.AVAILABLE and status == "Running":
         for attempt in range(2):
+            argv = (
+                *prefix,
+                "exec",
+                "--quiet",
+                "--stream",
+                "--timeout",
+                "2s",
+                "--user",
+                "root",
+                name,
+                "--",
+                "docker",
+                "info",
+                "--format",
+                "{{.Driver}}",
+            )
             try:
-                completed = run(
-                    (
-                        *prefix,
-                        "exec",
-                        "--quiet",
-                        "--stream",
-                        "--timeout",
-                        "2s",
-                        "--user",
-                        "root",
-                        name,
-                        "--",
-                        "docker",
-                        "info",
-                        "--format",
-                        "{{.Driver}}",
-                    ),
-                    env=environment,
-                    stdin=subprocess.DEVNULL,
-                    check=False,
-                    capture_output=True,
-                    text=True,
-                )
+                if bounded_run is not None:
+                    completed = bounded_run(
+                        argv,
+                        env=environment,
+                        timeout=_DOCKER_INVENTORY_TIMEOUT_SECONDS,
+                        output_limit=_DOCKER_INVENTORY_OUTPUT_LIMIT,
+                    )
+                else:
+                    completed = run(
+                        argv,
+                        env=environment,
+                        stdin=subprocess.DEVNULL,
+                        check=False,
+                        capture_output=True,
+                        timeout=_DOCKER_INVENTORY_TIMEOUT_SECONDS,
+                    )
             except (OSError, ValueError, subprocess.SubprocessError):
                 completed = None
             if completed is not None and completed.returncode == 0:
-                candidate = sanitize_session_display(
-                    (completed.stdout or "").strip()
-                )
-                if candidate and "\n" not in candidate:
+                decoded = ""
+                stdout = completed.stdout or b""
+                stderr = completed.stderr or b""
+                if isinstance(stdout, str):
+                    stdout = stdout.encode("utf-8", "replace")
+                if isinstance(stderr, str):
+                    stderr = stderr.encode("utf-8", "replace")
+                if (
+                    isinstance(stdout, bytes)
+                    and isinstance(stderr, bytes)
+                    and len(stdout) <= _DOCKER_INVENTORY_OUTPUT_LIMIT
+                    and len(stderr) <= _DOCKER_INVENTORY_OUTPUT_LIMIT
+                ):
+                    decoded = stdout.decode("utf-8", "replace").strip()
+                    candidate = sanitize_session_display(decoded)
+                else:
+                    candidate = ""
+                if candidate and "\n" not in decoded and "\r" not in decoded:
                     state = DockerState.RUNNING
                     driver = candidate
                     break

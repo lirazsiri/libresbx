@@ -2199,6 +2199,118 @@ def test_inventory_inspect_config_distinguishes_unknown_from_unmanaged(
     ]
 
 
+def _managed_docker_inventory_run(argv, **_kwargs):
+    argv = tuple(argv)
+    if argv[1] == "list":
+        return subprocess.CompletedProcess(
+            argv,
+            0,
+            json.dumps(
+                [{"name": "docker-box", "status": "Running", "image": "codex"}]
+            ),
+            "",
+        )
+    assert argv[1] == "inspect"
+    return subprocess.CompletedProcess(
+        argv,
+        0,
+        json.dumps(
+            {
+                "status": "Running",
+                "active_config": {
+                    "labels": {
+                        "sbx.docker-schema": "1",
+                        "sbx.docker-effective": "on",
+                        "sbx.docker-volume": "libresbx-docker-observed",
+                    },
+                    "mounts": [
+                        {
+                            "type": "Named",
+                            "name": "libresbx-docker-observed",
+                            "guest": "/var/lib/docker",
+                            "options": {"readonly": False},
+                        }
+                    ],
+                },
+            }
+        ),
+        "",
+    )
+
+
+def _list_managed_docker_inventory(*, bounded_run, capsys):
+    execute_provider_command(
+        ("list",),
+        executable="/usr/bin/msb",
+        selector="/",
+        environment={},
+        dependencies=MicrosandboxDependencies(
+            run=_managed_docker_inventory_run,
+            bounded_run=bounded_run,
+        ),
+        inventory_hooks=MicrosandboxInventoryHooks(
+            sessions=lambda _name: 0,
+            dirty=lambda _name, _status, _labels: DirtyState.NO,
+        ),
+        list_output=ListOutput.JSON,
+    )
+    return json.loads(capsys.readouterr().out)[0]["libresbx"]["docker"]
+
+
+def test_inventory_docker_driver_probe_is_bounded_and_terminal_safe(capsys):
+    calls = []
+
+    def bounded_run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        return subprocess.CompletedProcess(argv, 0, b"overlay2\x1b[31m\n", b"")
+
+    docker = _list_managed_docker_inventory(
+        bounded_run=bounded_run,
+        capsys=capsys,
+    )
+
+    assert docker["state"] == "running"
+    assert docker["storage_driver"] == "overlay2?[31m"
+    assert "\x1b" not in docker["storage_driver"]
+    assert len(calls) == 1
+    argv, options = calls[0]
+    assert argv[-4:] == ("docker", "info", "--format", "{{.Driver}}")
+    assert options == {
+        "env": {},
+        "timeout": 5.0,
+        "output_limit": 4096,
+    }
+
+
+@pytest.mark.parametrize("trigger", ("timeout", "overflow"))
+def test_inventory_docker_driver_probe_bounds_untrusted_guest_output(
+    trigger, capsys
+):
+    calls = []
+
+    def bounded_run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        if trigger == "timeout":
+            raise subprocess.TimeoutExpired(
+                argv,
+                kwargs["timeout"],
+                output=b"partial\x1b[31m",
+                stderr=b"unsafe\nterminal",
+            )
+        return subprocess.CompletedProcess(argv, 0, b"x" * 4097, b"")
+
+    docker = _list_managed_docker_inventory(
+        bounded_run=bounded_run,
+        capsys=capsys,
+    )
+
+    assert docker["state"] == "available"
+    assert docker["storage_driver"] is None
+    assert len(calls) == 2
+    assert all(options["timeout"] == 5.0 for _argv, options in calls)
+    assert all(options["output_limit"] == 4096 for _argv, options in calls)
+
+
 def test_inventory_quiet_sanitizes_names_without_running_evidence_probes(capsys):
     records = [
         {"name": "box\n\x1b\t界e\u0301"},

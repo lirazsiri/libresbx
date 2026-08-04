@@ -1200,11 +1200,18 @@ def test_real_libresbx_default_explicit_and_no_docker_paths(
     msb_link = host_home / ".local" / "bin" / "msb"
     msb_link.parent.mkdir(parents=True)
     msb_link.symlink_to(executable)
+    explicit_init = tmp_path / "explicit-init"
+    explicit_init.write_text(
+        "#!/bin/sh\n"
+        "exec /usr/bin/tini -- /bin/sleep infinity\n"
+    )
+    explicit_init.chmod(0o700)
     template = config_home / "libresbx" / "templates" / "explicit-docker"
     template.parent.mkdir(parents=True)
     template.write_text(
         "FROM docker/sandbox-templates:claude-code-docker\n"
-        "INIT /usr/bin/dockerd\n"
+        f'COPY "{explicit_init}" /usr/local/bin/libresbx-test-init\n'
+        "INIT /usr/local/bin/libresbx-test-init\n"
     )
     environment = dict(runtime_environment)
     environment.update(
@@ -1340,43 +1347,76 @@ def test_real_libresbx_default_explicit_and_no_docker_paths(
         _sbx_success(
             environment,
             explicit_project,
-            "explicit-init Docker build and run",
+            "create explicit-init Docker-capable sandbox",
             "--new",
             "--template",
             "explicit-docker",
+            "true",
+            timeout=1800,
+        )
+        explicit_available_record, explicit_name = remember(explicit_project)
+        explicit_available = explicit_available_record["libresbx"]["docker"]
+        assert explicit_available["state"] == "available"
+        assert explicit_available["init_source"] == "explicit"
+        assert explicit_available["mount"] == "/var/lib/docker"
+        assert explicit_available["volume"] in owned_provider_volumes
+        assert explicit_available["storage_driver"] is None
+        explicit_pid_before = _pid_one_evidence(
+            executable,
+            environment,
+            explicit_name,
+            "explicit init before guest-started Docker",
+            expected_executable="/usr/bin/tini",
+        )
+
+        _sbx_success(
+            environment,
+            explicit_project,
+            "start Docker from the explicit-init guest",
+            "exec",
+            explicit_name,
+            "--",
+            "/bin/sh",
+            "-c",
+            (
+                "nohup /usr/bin/dockerd "
+                "--host=unix:///var/run/docker.sock "
+                ">/tmp/libresbx-dockerd.log 2>&1 </dev/null & "
+                "i=0; until docker info >/dev/null 2>&1; do "
+                "i=$((i+1)); test $i -lt 90 || "
+                "{ cat /tmp/libresbx-dockerd.log >&2; exit 1; }; "
+                "sleep 2; done"
+            ),
+            timeout=240,
+        )
+        explicit_record = _libresbx_record(environment, explicit_project)
+        explicit_running = explicit_record["libresbx"]["docker"]
+        assert explicit_running["state"] == "running"
+        assert explicit_running["volume"] == explicit_available["volume"]
+        assert explicit_running["mount"] == "/var/lib/docker"
+        assert explicit_record["libresbx"]["docker"]["storage_driver"] in {
+            "overlayfs",
+            "overlay2",
+        }
+        _sbx_success(
+            environment,
+            explicit_project,
+            "explicit-init Docker build and run",
+            "exec",
+            explicit_name,
+            "--",
             "/bin/sh",
             "-c",
             image_script(explicit_tag, explicit_volume, explicit_marker),
             timeout=1800,
         )
-        explicit_record, explicit_name = remember(explicit_project)
-        assert explicit_record["libresbx"]["docker"]["state"] == "running"
-        assert explicit_record["libresbx"]["docker"]["init_source"] == (
-            "explicit"
+        explicit_pid_after = _pid_one_evidence(
+            executable,
+            environment,
+            explicit_name,
+            "explicit init after guest-started Docker",
+            expected_executable="/usr/bin/tini",
         )
-        explicit_pid_before = _guest_success(
-            executable,
-            environment,
-            explicit_name,
-            "explicit init PID 1 before Docker",
-            "readlink",
-            "-f",
-            "/proc/1/exe",
-        ).stdout.strip()
-        assert explicit_pid_before == "/usr/bin/dockerd"
-        assert explicit_record["libresbx"]["docker"]["storage_driver"] in {
-            "overlayfs",
-            "overlay2",
-        }
-        explicit_pid_after = _guest_success(
-            executable,
-            environment,
-            explicit_name,
-            "explicit init PID 1 after Docker",
-            "readlink",
-            "-f",
-            "/proc/1/exe",
-        ).stdout.strip()
         assert explicit_pid_after == explicit_pid_before
 
         for sandbox, absent_tag, absent_volume in (
@@ -1487,6 +1527,7 @@ def test_real_libresbx_default_explicit_and_no_docker_paths(
             {
                 "default": default_record,
                 "default_pid_one": default_pid_one,
+                "explicit_available": explicit_available_record,
                 "explicit": explicit_record,
                 "explicit_pid_one": explicit_pid_after,
                 "disabled": disabled_record,
