@@ -724,6 +724,35 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 - **Disposition:** Group A remains in progress for its single quality fix
   loop, within the group-wide limit of 3.
 
+### 2026-08-04 Group A quality re-review
+
+- **Context:** execution quality
+- **Target:** `0400af52f890b429fb78a10e16e256497ede886d`
+- **Reviewed delta:**
+  `6105725f5a34df778c7d2980b68d1e6d440b55ad..0400af52f890b429fb78a10e16e256497ede886d`
+- **Target digests:** WISH
+  `dff7469c23febb9e22e3cd26e805390042eb9e441c7376a21d310da11b37d93e`;
+  fixture
+  `0d723031986cd82424cd9c8cebf3b0dd2a34fc0395e8ab57b088d86a257707f8`.
+- **Evidence log:**
+  `/tmp/libresbx-msb-docker-quality.AN1z6C-evidence.log`; SHA-256
+  `f387e2365c5ce8ded98fe2e7f915c1f333fe1eff94f78bd20d3bdd5678ce40f3`.
+- **Runtime:** SHA-256
+  `5a6a801deea201ae27e1eb98de8886a78a82da4c90294d33191b0799ca7761c5`.
+- **Validation:** `2 passed in 332.99s`, zero skips; owned resources and final
+  inventories empty.
+- **Read-only checks:** exact target and delta inspection, `git diff --check`,
+  AST parse with two tests, artifact hashing, and structured evidence parsing
+  passed. The reviewer did not rerun the state-mutating gate.
+- **Verdict:** `SHIP`
+- **Gaps:** none.
+- **Resolved findings:** cleanup removes only exact invocation-owned names;
+  the regression test preserves unrelated same-prefix and concurrently
+  changing resources; the active validation tees successful structured output.
+- **Residual risks:** unchanged declared mutable-image and sparse-allocation
+  risks.
+- **Disposition:** Group A proceeds to orchestrator validation.
+
 ---
 
 ## Files to Create/Modify
