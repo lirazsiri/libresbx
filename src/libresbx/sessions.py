@@ -970,11 +970,24 @@ class SessionApplication:
         current_directory: str,
     ) -> SessionConnection:
         candidates = tuple(self._sandbox_inventory())
-        sandbox = resolve_singular_sandbox(
-            candidates,
-            sandbox_selector,
-            current_directory=current_directory,
-        )
+        try:
+            sandbox = resolve_singular_sandbox(
+                candidates,
+                sandbox_selector,
+                current_directory=current_directory,
+            )
+        except SandboxResolutionError as error:
+            if (
+                sandbox_selector
+                or error.reason is not SandboxResolutionReason.AMBIGUOUS
+            ):
+                raise
+            sandbox = self._resolve_bare_attach_sandbox(
+                candidates,
+                session_selector,
+                current_directory=current_directory,
+                original_error=error,
+            )
         with self._session_scope(sandbox.name):
             reconciliation = self._scoped_reconcile_sandbox(sandbox.name)
             if not isinstance(reconciliation, ReconciliationResult):
@@ -1006,6 +1019,59 @@ class SessionApplication:
             ),
             (selected.session_id,),
         )
+
+    def _resolve_bare_attach_sandbox(
+        self,
+        candidates: Sequence[SandboxRecord],
+        session_selector: str | None,
+        *,
+        current_directory: str,
+        original_error: SandboxResolutionError,
+    ) -> SandboxRecord:
+        """Resolve an ambiguous bare attach through session-bearing sandboxes."""
+
+        inventory = tuple(candidates)
+        cwd = os.path.realpath(current_directory)
+        associated = tuple(
+            sandbox for sandbox in inventory if sandbox.launch_directory == cwd
+        )
+        scopes = (associated, inventory) if associated else (inventory,)
+        for scope in scopes:
+            matches: list[SandboxRecord] = []
+            for sandbox in scope:
+                with self._session_scope(sandbox.name):
+                    reconciliation = self._scoped_reconcile_sandbox(sandbox.name)
+                    if not isinstance(reconciliation, ReconciliationResult):
+                        raise SessionContractError(
+                            "session reconciliation returned an invalid result"
+                        )
+                    records = self._provider.list_sessions(sandbox.name).records
+                if any(record.sandbox != sandbox.name for record in records):
+                    raise SessionContractError(
+                        "provider returned a session for the wrong sandbox"
+                    )
+                if session_selector is None:
+                    matched = any(
+                        record.detachable
+                        and record.liveness is SessionLiveness.LIVE
+                        for record in records
+                    )
+                else:
+                    matched = any(
+                        record.session_id.value == session_selector
+                        for record in records
+                    )
+                if matched:
+                    matches.append(sandbox)
+            if len(matches) == 1:
+                return matches[0]
+            if len(matches) > 1:
+                raise SandboxResolutionError(
+                    SandboxResolutionReason.AMBIGUOUS,
+                    "",
+                    tuple(sandbox.name for sandbox in matches),
+                )
+        raise original_error
 
     def reconcile(
         self, sandbox_selector: str, *, current_directory: str

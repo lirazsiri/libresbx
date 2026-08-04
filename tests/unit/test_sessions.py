@@ -886,7 +886,44 @@ def test_competing_attach_is_rejected_by_atomic_provider_claim(tmp_path):
     ]
 
 
-def test_sandbox_and_session_ambiguity_never_call_attach(tmp_path):
+def test_bare_attach_uses_the_only_session_bearing_cwd_sandbox(tmp_path):
+    provider = _FakeProvider((_live("one", "1"),))
+    application = SessionApplication(
+        lambda: (
+            SandboxRecord("one", str(tmp_path)),
+            SandboxRecord("two", str(tmp_path)),
+        ),
+        provider,
+    )
+
+    connection = application.attach(
+        "", None, TERMINAL, current_directory=str(tmp_path)
+    )
+
+    assert connection.session_id == SessionId("1")
+    assert provider.events[-1] == ("attach", "one", "1")
+    assert ("list", "two") in provider.events
+
+
+def test_multiple_session_bearing_sandboxes_remain_ambiguous(tmp_path):
+    provider = _FakeProvider((_live("one", "1"), _live("two", "1")))
+    application = SessionApplication(
+        lambda: (
+            SandboxRecord("one", str(tmp_path)),
+            SandboxRecord("two", str(tmp_path)),
+        ),
+        provider,
+    )
+
+    with pytest.raises(SandboxResolutionError) as caught:
+        application.attach("", None, TERMINAL, current_directory=str(tmp_path))
+
+    assert caught.value.reason is SandboxResolutionReason.AMBIGUOUS
+    assert caught.value.candidates == ("one", "two")
+    assert all(event[0] != "attach" for event in provider.events)
+
+
+def test_one_session_bearing_sandbox_can_still_have_session_ambiguity(tmp_path):
     provider = _FakeProvider(
         (_live("one", "1"), _live("one", "2"))
     )
@@ -898,12 +935,13 @@ def test_sandbox_and_session_ambiguity_never_call_attach(tmp_path):
         provider,
     )
 
-    with pytest.raises(SandboxResolutionError):
+    with pytest.raises(SessionResolutionError):
         ambiguous_sandboxes.attach(
             "", None, TERMINAL, current_directory=str(tmp_path)
         )
-    assert provider.events == []
+    assert all(event[0] != "attach" for event in provider.events)
 
+    provider.events.clear()
     one_sandbox = SessionApplication(
         lambda: (SandboxRecord("one", str(tmp_path)),), provider
     )

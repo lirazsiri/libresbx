@@ -37,9 +37,10 @@ multi-session boundary through its native session API.
   README, manual, and support guidance.
 - Revise the approved Cloudflare plan before its execution to replace one
   active lease with bounded per-session records and quiescent durability.
-- Consolidate singular selector resolution with intentional CWD-first/global-
-  second name/fragment precedence while preserving existing-directory
-  selectors and multi-target cardinality.
+- Consolidate explicit singular selector resolution with intentional
+  CWD-first/global-second name/fragment precedence while preserving
+  existing-directory selectors and multi-target cardinality. Let bare attach
+  narrow an ambiguous scope to sandboxes that actually have matching sessions.
 
 ### OUT
 
@@ -61,7 +62,7 @@ multi-session boundary through its native session API.
 | 1 | Preserve multiple active sessions per sandbox. | Concurrent workloads are current public behavior and a demonstrated user requirement. |
 | 2 | Make detachable execution opt-in with `--detachable`. | Existing direct PTYs and users' host-tmux workflows remain unchanged. |
 | 3 | Add `sessions` and `attach` above a narrow provider session capability. | Discovery and reconnection remain stable across local and cloud implementations. |
-| 4 | Use provider-assigned sandbox-local session numbers and one shared CWD-first, global-second singular sandbox resolver; omitted attach input is an empty selector. | Sandbox scoping keeps numbers short, and shared resolution prevents command-specific selector drift. |
+| 4 | Use provider-assigned sandbox-local session numbers and one shared CWD-first, global-second singular sandbox resolver; bare attach narrows an ambiguous scope by matching sessions. | Sandbox scoping keeps numbers short, shared explicit resolution prevents drift, and session-aware bare attach avoids false sandbox ambiguity. |
 | 5 | Intercept `Ctrl-P Ctrl-Q` in the LibreSBX client. | The detach sequence is provider-neutral and no carrier-specific control byte reaches the workload. |
 | 6 | Use private dtach sockets locally with dtach detach-key scanning disabled. | dtach preserves one raw PTY without tmux windows, prefixes, status, screen emulation, or nesting behavior. |
 | 7 | Require an explicit dtach capability in the selected image. | LibreSBX must not infer a package manager or mutate a custom image without template authority. |
@@ -114,9 +115,10 @@ multi-session boundary through its native session API.
   termination, final sync, and autostop.
 - [ ] Missing dtach and every missing/ambiguous/exited/attached/uncertain
   selector state fail actionably without starting or replaying a workload.
-- [ ] Bare `sbx attach` prefers exactly one CWD-associated sandbox, otherwise
-  requires exactly one global sandbox, then requires exactly one live
-  detachable session; ambiguity lists candidates without side effects.
+- [ ] Bare `sbx attach` prefers exactly one CWD-associated sandbox with a live
+  detachable session, otherwise exactly one such global sandbox, then requires
+  exactly one live detachable session in it; ambiguity lists candidates
+  without side effects.
 - [ ] Managed `--name`, `exec`, `sync`, `attach`, `cp`, and future singular
   operations share one provider-neutral exact/fragment resolver; provider
   adapters contain no independent precedence logic.
@@ -171,9 +173,10 @@ to Microsandbox.
   every invalid option, selector, state, and bound.
 - [ ] `attach` accepts only `SELECTOR[:SESSION]`, including `:SESSION` for the
   current sandbox, and requires an exact session number when one is supplied.
-- [ ] Parser/application tests pin empty-selector CWD-first/global-second
-  resolution, exact-name preference within each scope, one-session success,
-  and side-effect-free sandbox/session ambiguity.
+- [ ] Parser/application tests pin CWD-first/global-second resolution,
+  exact-name preference within each scope, bare attach narrowing by matching
+  sessions, one-session success, and side-effect-free sandbox/session
+  ambiguity.
 - [ ] Session table columns align using their computed content widths; an empty
   table or quiet inventory emits nothing, while empty JSON emits `[]`.
 - [ ] Every human table row shows `ID`, `AGE`, `STATE`, `SANDBOX`, and

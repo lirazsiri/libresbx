@@ -101,10 +101,12 @@ sandbox name/fragment selection uses one shared resolution rule: apply
 exact-name preference and then fragment matching to sandboxes associated with
 the current launch directory; if that scope yields exactly one match, use it.
 Otherwise apply the same exact-name/fragment rule to the global provider
-inventory and require exactly one match. An empty selector therefore selects
-the only CWD sandbox, or the only global sandbox when the CWD has none.
-Ambiguity reports the relevant matching sandboxes without attaching or starting
-a workload. `SELECTOR:SESSION` chooses a numbered session directly, while
+inventory and require exactly one match. For attach, an empty selector first
+considers CWD-associated sandboxes with a matching live detachable session,
+then global session-bearing sandboxes when none exists locally, and requires
+exactly one such sandbox. Ambiguity reports the relevant matching sandboxes
+without attaching or starting a workload. `SELECTOR:SESSION` chooses a
+numbered session directly, while
 `:SESSION` applies the current-directory sandbox selection. The prototype does
 not accept the obsolete two-operand attach form.
 
@@ -285,7 +287,7 @@ next authenticated gateway operation rather than adding a scheduler.
 | 1 | Preserve multiple active workloads and sessions per sandbox. | This is an existing, heavily used LibreSBX contract. |
 | 2 | Make detachable execution opt-in with `--detachable`. | It adds capability without changing current PTY behavior or nesting users unexpectedly. |
 | 3 | Use `sessions` and `attach` as provider-neutral commands. | Users need discovery and reconnection independently of provider implementation. |
-| 4 | Use provider-assigned sandbox-local session numbers and one shared CWD-first, global-second singular sandbox resolver; a missing attach selector is empty. | Sandbox scoping keeps numbers short, and shared resolution prevents command-specific selector drift. |
+| 4 | Use provider-assigned sandbox-local session numbers and one shared CWD-first, global-second singular sandbox resolver; bare attach narrows an ambiguous scope by matching sessions. | Sandbox scoping keeps numbers short, shared explicit resolution prevents drift, and session-aware bare attach avoids false sandbox ambiguity. |
 | 5 | Intercept `Ctrl-P Ctrl-Q` in the host client. | One portable detach gesture must not depend on guest configuration or reach the application. |
 | 6 | Use one private dtach socket per local Microsandbox session with dtach input scanning disabled. | It is an off-the-shelf single-PTY carrier without tmux's window, prefix, screen, or nesting behavior. |
 | 7 | Do not install dtach implicitly into arbitrary images. | Image mutation is a trusted template decision and package managers are not universal. |
@@ -329,9 +331,9 @@ next authenticated gateway operation rather than adding a scheduler.
   already-attached sessions, noninteractive use, missing dtach, exited
   sessions, and uncertain liveness produce actionable failures without
   starting another workload.
-- [ ] Bare `sbx attach` uses the shared empty-selector rule: prefer exactly one
-  CWD-associated sandbox, otherwise require exactly one global sandbox, then
-  require exactly one live detachable session; ambiguity reports candidates
+- [ ] Bare `sbx attach` prefers exactly one CWD-associated sandbox with a live
+  detachable session, otherwise exactly one such global sandbox, then requires
+  exactly one live detachable session in it; ambiguity reports candidates
   without side effects.
 - [ ] Managed `--name`, `exec`, `sync`, `attach`, `cp`, and future singular
   operations use one provider-neutral CWD-first/global-second resolver; local

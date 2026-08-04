@@ -141,7 +141,8 @@ to detach, then use `sbx sessions` and `sbx attach` to reconnect. Detachable
 sessions keep a live terminal but no historical output while disconnected.
 Each sandbox numbers its sessions from `1`. Use `sbx attach project:2` to
 select one, or `sbx attach :2` for a sandbox associated with the current
-directory. Bare `sbx attach` works when both selections are unambiguous.
+directory. Bare `sbx attach` prefers the current directory and succeeds when
+exactly one matching sandbox has a live detachable session.
 The session list shows the command you requested, such as `codex resume`,
 without arguments LibreSBX added internally for a template entrypoint.
 Stopping or removing the sandbox requires the session to end first; forced

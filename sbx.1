@@ -248,8 +248,10 @@ sbx attach [SELECTOR[:SESSION]]
 .fi
 .PP
 Attach to one live detachable session. With no selector, LibreSBX prefers the
-only sandbox for the current directory, then the only sandbox globally. With a
-sandbox but no session number, exactly one live session must exist. Use
+current directory and selects the only matching sandbox that has a live
+detachable session, then applies the same rule globally when none exists
+locally. With a sandbox but no session number, exactly one live session must
+exist. Use
 .B SELECTOR:SESSION
 to choose a numbered session or
 .B :SESSION
