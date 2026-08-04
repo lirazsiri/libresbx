@@ -1372,6 +1372,19 @@ def test_real_libresbx_default_explicit_and_no_docker_paths(
         _sbx_success(
             environment,
             explicit_project,
+            "verify passwordless guest sudo for Docker startup",
+            "exec",
+            explicit_name,
+            "--",
+            "sudo",
+            "-n",
+            "true",
+            timeout=120,
+        )
+
+        _sbx_success(
+            environment,
+            explicit_project,
             "start Docker from the explicit-init guest",
             "exec",
             explicit_name,
@@ -1379,7 +1392,7 @@ def test_real_libresbx_default_explicit_and_no_docker_paths(
             "/bin/sh",
             "-c",
             (
-                "nohup /usr/bin/dockerd "
+                "sudo -n nohup /usr/bin/dockerd "
                 "--host=unix:///var/run/docker.sock "
                 ">/tmp/libresbx-dockerd.log 2>&1 </dev/null & "
                 "i=0; until docker info >/dev/null 2>&1; do "

@@ -61,6 +61,7 @@ def _run_with_bounded_output(
     assert process.stdout is not None
     assert process.stderr is not None
     overflow = threading.Event()
+    capture_lock = threading.Lock()
     captured = [bytearray(), bytearray()]
     readers: list[threading.Thread] = []
     reaped = False
@@ -75,17 +76,24 @@ def _run_with_bounded_output(
     def read(stream, destination: bytearray) -> None:
         while True:
             try:
-                chunk = stream.read(
-                    min(8192, output_limit + 1 - len(destination))
-                )
+                chunk = stream.read(8192)
             except (OSError, ValueError):
                 return
             if not chunk:
                 return
-            destination.extend(chunk)
-            if len(destination) > output_limit:
-                overflow.set()
-                return
+            with capture_lock:
+                remaining = output_limit + 1 - sum(map(len, captured))
+                if remaining <= 0:
+                    overflow.set()
+                    return
+                destination.extend(chunk[:remaining])
+                if sum(map(len, captured)) > output_limit:
+                    overflow.set()
+                    return
+
+    def captured_bytes() -> tuple[bytes, bytes]:
+        with capture_lock:
+            return bytes(captured[0]), bytes(captured[1])
 
     def finish_readers() -> bool:
         deadline = time.monotonic() + _READER_CLEANUP_TIMEOUT
@@ -218,14 +226,15 @@ def _run_with_bounded_output(
         raise
 
     assert returncode is not None
+    stdout, stderr = captured_bytes()
     if timed_out or not readers_finished:
-        raise subprocess.TimeoutExpired(argv, timeout)
-    if overflow.is_set():
-        captured[0] = captured[0][: output_limit + 1]
-        captured[1] = captured[1][: output_limit + 1]
-    return subprocess.CompletedProcess(
-        argv, returncode, bytes(captured[0]), bytes(captured[1])
-    )
+        raise subprocess.TimeoutExpired(
+            argv,
+            timeout,
+            output=stdout,
+            stderr=stderr,
+        )
+    return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
 
 
 @dataclass(frozen=True)

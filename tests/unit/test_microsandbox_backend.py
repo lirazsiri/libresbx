@@ -2238,7 +2238,13 @@ def _managed_docker_inventory_run(argv, **_kwargs):
     )
 
 
-def _list_managed_docker_inventory(*, bounded_run, capsys):
+def _list_managed_docker_inventory(
+    *,
+    bounded_run,
+    capsys,
+    monotonic=time.monotonic,
+    sleep=time.sleep,
+):
     execute_provider_command(
         ("list",),
         executable="/usr/bin/msb",
@@ -2247,6 +2253,8 @@ def _list_managed_docker_inventory(*, bounded_run, capsys):
         dependencies=MicrosandboxDependencies(
             run=_managed_docker_inventory_run,
             bounded_run=bounded_run,
+            monotonic=monotonic,
+            sleep=sleep,
         ),
         inventory_hooks=MicrosandboxInventoryHooks(
             sessions=lambda _name: 0,
@@ -2267,6 +2275,7 @@ def test_inventory_docker_driver_probe_is_bounded_and_terminal_safe(capsys):
     docker = _list_managed_docker_inventory(
         bounded_run=bounded_run,
         capsys=capsys,
+        monotonic=lambda: 10.0,
     )
 
     assert docker["state"] == "running"
@@ -2287,10 +2296,12 @@ def test_inventory_docker_driver_probe_bounds_untrusted_guest_output(
     trigger, capsys
 ):
     calls = []
+    clock = [0.0]
 
     def bounded_run(argv, **kwargs):
         calls.append((tuple(argv), kwargs))
         if trigger == "timeout":
+            clock[0] += kwargs["timeout"]
             raise subprocess.TimeoutExpired(
                 argv,
                 kwargs["timeout"],
@@ -2302,13 +2313,116 @@ def test_inventory_docker_driver_probe_bounds_untrusted_guest_output(
     docker = _list_managed_docker_inventory(
         bounded_run=bounded_run,
         capsys=capsys,
+        monotonic=lambda: clock[0],
+        sleep=lambda duration: clock.__setitem__(0, clock[0] + duration),
     )
 
     assert docker["state"] == "available"
     assert docker["storage_driver"] is None
-    assert len(calls) == 2
-    assert all(options["timeout"] == 5.0 for _argv, options in calls)
-    assert all(options["output_limit"] == 4096 for _argv, options in calls)
+    assert len(calls) == 1
+    assert calls[0][1]["timeout"] <= 5.0
+    assert calls[0][1]["output_limit"] == 4096
+
+
+def test_inventory_docker_driver_probe_shares_budget_between_streams(capsys):
+    calls = []
+
+    def bounded_run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        return subprocess.CompletedProcess(argv, 1, b"o" * 3000, b"e" * 1097)
+
+    docker = _list_managed_docker_inventory(
+        bounded_run=bounded_run,
+        capsys=capsys,
+        monotonic=lambda: 10.0,
+        sleep=lambda _duration: pytest.fail(
+            "combined output exhaustion must not sleep or retry"
+        ),
+    )
+
+    assert docker["state"] == "available"
+    assert docker["storage_driver"] is None
+    assert len(calls) == 1
+    assert calls[0][1]["output_limit"] == 4096
+
+
+def test_inventory_docker_driver_probe_shares_budget_across_retries(capsys):
+    calls = []
+
+    def bounded_run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        if len(calls) == 1:
+            raise subprocess.TimeoutExpired(
+                argv,
+                kwargs["timeout"],
+                output=b"o" * 1024,
+                stderr=b"e" * 1024,
+            )
+        return subprocess.CompletedProcess(argv, 0, b"overlay2\n", b"")
+
+    docker = _list_managed_docker_inventory(
+        bounded_run=bounded_run,
+        capsys=capsys,
+    )
+
+    assert docker["state"] == "running"
+    assert docker["storage_driver"] == "overlay2"
+    assert [options["output_limit"] for _argv, options in calls] == [4096, 2048]
+
+
+def test_inventory_docker_driver_probe_shares_elapsed_retry_deadline(capsys):
+    clock = [10.0]
+    calls = []
+    sleeps = []
+
+    def monotonic():
+        return clock[0]
+
+    def sleep(duration):
+        sleeps.append(duration)
+        clock[0] += duration
+
+    def bounded_run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        clock[0] += 2.0
+        return subprocess.CompletedProcess(argv, 1, b"no", b"")
+
+    docker = _list_managed_docker_inventory(
+        bounded_run=bounded_run,
+        capsys=capsys,
+        monotonic=monotonic,
+        sleep=sleep,
+    )
+
+    assert docker["state"] == "available"
+    assert docker["storage_driver"] is None
+    assert [options["timeout"] for _argv, options in calls] == [5.0, 2.75]
+    assert sleeps == [0.25]
+    assert clock[0] == 14.25
+
+
+def test_inventory_docker_driver_probe_stops_when_deadline_exhausts(capsys):
+    clock = [20.0]
+    calls = []
+    sleeps = []
+
+    def bounded_run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        clock[0] += kwargs["timeout"]
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    docker = _list_managed_docker_inventory(
+        bounded_run=bounded_run,
+        capsys=capsys,
+        monotonic=lambda: clock[0],
+        sleep=lambda duration: sleeps.append(duration),
+    )
+
+    assert docker["state"] == "available"
+    assert docker["storage_driver"] is None
+    assert len(calls) == 1
+    assert calls[0][1]["timeout"] == 5.0
+    assert sleeps == []
 
 
 def test_inventory_quiet_sanitizes_names_without_running_evidence_probes(capsys):

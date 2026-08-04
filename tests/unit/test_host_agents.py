@@ -481,6 +481,106 @@ def test_bounded_probe_timeout_kills_and_reaps_the_real_child(tmp_path):
         os.kill(pid, 0)
 
 
+@pytest.mark.parametrize("trigger", ("overflow", "timeout"))
+def test_bounded_probe_escalates_ignored_term_closes_readers_and_reaps(
+    tmp_path, monkeypatch, trigger
+):
+    pid_file = tmp_path / f"{trigger}-pid"
+    if trigger == "overflow":
+        writes = (
+            f"os.write(1, b'o' * {VERSION_OUTPUT_LIMIT // 2 + 1});"
+            f"os.write(2, b'e' * {VERSION_OUTPUT_LIMIT // 2 + 1});"
+        )
+        timeout = 5.0
+    else:
+        writes = "os.write(1,b'out');os.write(2,b'err');"
+        timeout = 0.25
+    command = (
+        sys.executable,
+        "-c",
+        "import os,pathlib,signal,time;"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN);"
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()));"
+        f"{writes}"
+        "time.sleep(60)",
+    )
+    real_popen = subprocess.Popen
+    real_killpg = os.killpg
+    tracked_streams = []
+    signals = []
+
+    class TrackedStream:
+        def __init__(self, stream):
+            self._stream = stream
+            self.closed_by_runner = False
+
+        def read(self, size):
+            return self._stream.read(size)
+
+        def close(self):
+            self.closed_by_runner = True
+            self._stream.close()
+
+    def tracked_popen(*args, **kwargs):
+        process = real_popen(*args, **kwargs)
+        assert process.stdout is not None
+        assert process.stderr is not None
+        process.stdout = TrackedStream(process.stdout)
+        process.stderr = TrackedStream(process.stderr)
+        tracked_streams.extend((process.stdout, process.stderr))
+        return process
+
+    def record_signal(process_group, signum):
+        signals.append((process_group, signum))
+        real_killpg(process_group, signum)
+
+    monkeypatch.setattr(host_agents, "_READER_CLEANUP_TIMEOUT", 0.1)
+    monkeypatch.setattr(host_agents.subprocess, "Popen", tracked_popen)
+    monkeypatch.setattr(host_agents.os, "killpg", record_signal)
+
+    pid = None
+    try:
+        if trigger == "overflow":
+            completed = _run_with_bounded_output(
+                command,
+                timeout=timeout,
+                output_limit=VERSION_OUTPUT_LIMIT,
+            )
+            assert len(completed.stdout) + len(completed.stderr) == (
+                VERSION_OUTPUT_LIMIT + 1
+            )
+        else:
+            with pytest.raises(subprocess.TimeoutExpired) as raised:
+                _run_with_bounded_output(
+                    command,
+                    timeout=timeout,
+                    output_limit=VERSION_OUTPUT_LIMIT,
+                )
+            assert raised.value.output == b"out"
+            assert raised.value.stderr == b"err"
+
+        pid = int(pid_file.read_text())
+        assert signals == [(pid, signal.SIGTERM), (pid, signal.SIGKILL)]
+        assert len(tracked_streams) == 2
+        assert all(stream.closed_by_runner for stream in tracked_streams)
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+        with pytest.raises(ChildProcessError):
+            os.waitpid(pid, os.WNOHANG)
+    finally:
+        if pid is None and pid_file.exists():
+            pid = int(pid_file.read_text())
+        if pid is not None:
+            try:
+                real_killpg(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                os.waitpid(pid, 0)
+            except ChildProcessError:
+                pass
+
+
 def test_bounded_probe_reaps_descendant_that_inherits_output_pipes(tmp_path):
     pid_file = tmp_path / "descendant-pid"
     descendant = "import time;time.sleep(60)"

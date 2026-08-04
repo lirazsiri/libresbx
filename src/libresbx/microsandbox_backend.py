@@ -3475,6 +3475,8 @@ def execute_provider_command(
             output=list_output or "table",
             run=run,
             bounded_run=inventory_bounded_run,
+            monotonic=resolved_dependencies.monotonic,
+            sleep=resolved_dependencies.sleep,
             prefix=prefix,
             environment=runtime_environment,
             hooks=inventory_hooks,
@@ -5499,6 +5501,8 @@ def _execute_inventory_list(
     output: str,
     run,
     bounded_run,
+    monotonic,
+    sleep,
     prefix: Sequence[str],
     environment: Mapping[str, str],
     hooks: MicrosandboxInventoryHooks | None,
@@ -5554,6 +5558,8 @@ def _execute_inventory_list(
             item,
             run=run,
             bounded_run=bounded_run,
+            monotonic=monotonic,
+            sleep=sleep,
             prefix=prefix,
             environment=environment,
             hooks=hooks,
@@ -5589,6 +5595,8 @@ def _enrich_inventory_record(
     *,
     run,
     bounded_run,
+    monotonic,
+    sleep,
     prefix: Sequence[str],
     environment: Mapping[str, str],
     hooks: MicrosandboxInventoryHooks | None,
@@ -5624,6 +5632,8 @@ def _enrich_inventory_record(
         name=name,
         run=run,
         bounded_run=bounded_run,
+        monotonic=monotonic,
+        sleep=sleep,
         prefix=prefix,
         environment=environment,
     )
@@ -5683,6 +5693,8 @@ def _inventory_docker(
     name: str,
     run,
     bounded_run,
+    monotonic,
+    sleep,
     prefix: Sequence[str],
     environment: Mapping[str, str],
 ) -> _DockerInventory:
@@ -5718,7 +5730,12 @@ def _inventory_docker(
     )
     driver = None
     if state is DockerState.AVAILABLE and status == "Running":
+        deadline = monotonic() + _DOCKER_INVENTORY_TIMEOUT_SECONDS
+        remaining_output = _DOCKER_INVENTORY_OUTPUT_LIMIT
         for attempt in range(2):
+            remaining_time = deadline - monotonic()
+            if remaining_time <= 0 or remaining_output <= 0:
+                break
             argv = (
                 *prefix,
                 "exec",
@@ -5735,13 +5752,16 @@ def _inventory_docker(
                 "--format",
                 "{{.Driver}}",
             )
+            completed = None
+            stdout: bytes | None = b""
+            stderr: bytes | None = b""
             try:
                 if bounded_run is not None:
                     completed = bounded_run(
                         argv,
                         env=environment,
-                        timeout=_DOCKER_INVENTORY_TIMEOUT_SECONDS,
-                        output_limit=_DOCKER_INVENTORY_OUTPUT_LIMIT,
+                        timeout=remaining_time,
+                        output_limit=remaining_output,
                     )
                 else:
                     completed = run(
@@ -5750,24 +5770,30 @@ def _inventory_docker(
                         stdin=subprocess.DEVNULL,
                         check=False,
                         capture_output=True,
-                        timeout=_DOCKER_INVENTORY_TIMEOUT_SECONDS,
+                        timeout=remaining_time,
                     )
+            except subprocess.TimeoutExpired as error:
+                stdout = error.output or b""
+                stderr = error.stderr or b""
             except (OSError, ValueError, subprocess.SubprocessError):
-                completed = None
-            if completed is not None and completed.returncode == 0:
-                decoded = ""
+                pass
+            if completed is not None:
                 stdout = completed.stdout or b""
                 stderr = completed.stderr or b""
-                if isinstance(stdout, str):
-                    stdout = stdout.encode("utf-8", "replace")
-                if isinstance(stderr, str):
-                    stderr = stderr.encode("utf-8", "replace")
-                if (
-                    isinstance(stdout, bytes)
-                    and isinstance(stderr, bytes)
-                    and len(stdout) <= _DOCKER_INVENTORY_OUTPUT_LIMIT
-                    and len(stderr) <= _DOCKER_INVENTORY_OUTPUT_LIMIT
-                ):
+            if isinstance(stdout, str):
+                stdout = stdout.encode("utf-8", "replace")
+            if isinstance(stderr, str):
+                stderr = stderr.encode("utf-8", "replace")
+            attempt_output_limit = remaining_output
+            if isinstance(stdout, bytes) and isinstance(stderr, bytes):
+                output_size = len(stdout) + len(stderr)
+                remaining_output = max(0, remaining_output - output_size)
+            else:
+                output_size = attempt_output_limit + 1
+                remaining_output = 0
+            if completed is not None and completed.returncode == 0:
+                decoded = ""
+                if output_size <= attempt_output_limit:
                     decoded = stdout.decode("utf-8", "replace").strip()
                     candidate = sanitize_session_display(decoded)
                 else:
@@ -5777,7 +5803,10 @@ def _inventory_docker(
                     driver = candidate
                     break
             if attempt == 0:
-                time.sleep(0.25)
+                remaining_time = deadline - monotonic()
+                if remaining_time <= 0 or remaining_output <= 0:
+                    break
+                sleep(min(0.25, remaining_time))
 
     digest = label(_IMAGE_MANIFEST_LABEL)
     if digest is not None and _MANIFEST_DIGEST.fullmatch(digest) is None:
