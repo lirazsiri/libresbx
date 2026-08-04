@@ -66,6 +66,9 @@ has not made an explicit PID 1 choice.
   without a nested OverlayFS upper directory. Docker 29 reports the default
   containerd snapshotter as `overlayfs`; older engines report the equivalent
   classic storage driver as `overlay2`.
+- Mount an ephemeral tmpfs at `/run` for Docker-capable sandboxes so daemon
+  PID files, sockets, and boot-scoped runtime state do not persist in the OCI
+  writable root across stop and start.
 - Add template `INIT auto` and `INIT /absolute/guest/path` support using
   Microsandbox's PID 1 handoff.
 - Treat an explicit template `INIT` as stronger than the Docker label's
@@ -119,6 +122,7 @@ has not made an explicit PID 1 choice.
 | 11 | Docker volume ownership uses no persistent LibreSBX ledger. | The invocation that creates an absent deterministic name may roll it back until handoff; afterward, only a validated managed sandbox and exact mount authorize removal. Crash-orphaned volumes are reported and never guessed safe for later automatic deletion. |
 | 12 | Local creation requires Microsandbox 0.6.8 before mutation. | The managed root-disk primitive is absent through 0.6.6, and 0.6.7 discards OCI config labels from persisted image inspection. Version 0.6.8 is the first usable floor once label preservation is included. |
 | 13 | Uncached `--dry-run` does not pull an image. | Dry-run remains non-mutating; it reports label-driven Docker resolution as pending when local image metadata is unavailable. |
+| 14 | Docker capability mounts `/run` as tmpfs. | Microsandbox otherwise persists `/run` in the OCI upper. Docker then leaves PID 1 in `/run/docker.pid`, and the relaunched daemon correctly refuses to start. Ephemeral runtime state restores the normal Linux boot contract while `/var/lib/docker` remains persistent. |
 
 ## Simplicity Case
 
@@ -168,6 +172,9 @@ has not made an explicit PID 1 choice.
   capability clearly.
 - [ ] A Docker-capable sandbox receives a unique 50 GiB sparse ext4 named disk
   at `/var/lib/docker`, and `docker-size` changes that creation-time capacity.
+- [ ] A Docker-capable sandbox mounts `/run` as tmpfs while keeping
+  `/var/lib/docker` on its persistent ext4 disk; a non-Docker sandbox receives
+  neither Docker-specific mount.
 - [ ] A newly created default Docker disk has a 50 GiB logical capacity while
   consuming substantially fewer host blocks before writes; the real-host
   proof records allocated bytes after writes and after optional prune or trim
@@ -243,7 +250,8 @@ before production behavior depends on them.
    fails if any reference differs from the planned built-in contract. These
    are the documented [Docker agent template variants](https://docs.docker.com/ai/sandboxes/customize/templates/).
 2. A disposable named disk mounted at `/var/lib/docker`, with guest evidence
-   for ext4 capacity and Docker's native `overlayfs` or `overlay2` backing.
+   for ext4 capacity and Docker's native `overlayfs` or `overlay2` backing,
+   plus an ephemeral tmpfs at `/run` for boot-scoped daemon state.
 3. A real boot with `/usr/bin/dockerd` as Microsandbox init, followed by
    `docker info`, a small image build and run, stop/start persistence, and
    managed cleanup evidence.
@@ -262,6 +270,8 @@ before production behavior depends on them.
   remains controllable through the Microsandbox agent channel.
 - [ ] Docker uses its native `overlayfs` or `overlay2` backend on the dedicated
   ext4 volume and completes a representative build and container run.
+- [ ] `/run` is tmpfs, `/var/run` resolves into it, and Docker leaves no stale
+  PID or socket state in the persistent OCI upper across stop and start.
 - [ ] Stop/start preserves Docker data, and removing the disposable sandbox
   plus named volume leaves no managed test resources.
 - [ ] A newly created 50 GiB Docker disk is sparse rather than fully allocated;
@@ -369,8 +379,8 @@ image, storage, startup, reuse, restart, failure, and removal behavior.
 2. Exact OCI-label resolution through `msb image pull` and `msb image inspect`
    for normal execution, including clear failures and an unresolved non-pulling
    dry-run state for uncached images.
-3. Root-disk and Docker-disk create arguments using native Microsandbox
-   primitives.
+3. Root-disk, Docker-disk, and Docker-specific `/run` tmpfs create arguments
+   using native Microsandbox primitives.
 4. A deterministic `libresbx-docker-<sandbox-identity>` volume name, pre-create
    absence check, exact `kind=disk,size=SIZE` attachment at
    `/var/lib/docker`, and no persistent ownership ledger.
@@ -393,7 +403,8 @@ image, storage, startup, reuse, restart, failure, and removal behavior.
 
 **Acceptance Criteria:**
 - [ ] Docker-capable creation attaches exactly one owned disk volume at
-  `/var/lib/docker`; non-capable creation attaches none.
+  `/var/lib/docker` and mounts `/run` as tmpfs; non-capable creation projects
+  neither Docker-specific mount.
 - [ ] Versions below 0.6.8 fail before any `image pull`, `volume`, `create`, or
   other mutating provider command.
 - [ ] CLI, project, global, and built-in precedence is deterministic;
@@ -449,8 +460,8 @@ proving the complete feature and preserving ordinary non-Docker behavior.
    digest, root and Docker capacities, mount location, init source, Docker
    availability, daemon state, and storage driver.
 3. README and manual documentation for configuration, image-label behavior,
-   explicit-init precedence, agent-controlled startup, physical storage
-   high-water behavior, cleanup, and security boundaries.
+   explicit-init precedence, agent-controlled startup, ephemeral `/run`,
+   physical storage high-water behavior, cleanup, and security boundaries.
 4. Opt-in real-host end-to-end coverage for default Docker, explicit-init
    stopped-to-running transition, restart persistence, isolation between two
    sandboxes, and complete removal.
@@ -472,7 +483,8 @@ proving the complete feature and preserving ordinary non-Docker behavior.
   the implicit Docker label; listing and diagnostics distinguish unavailable,
   available, and running Docker states and report the selected storage driver.
 - [ ] README, manual, help, examples, and tests agree on defaults, precedence,
-  modes, init behavior, creation-time identity, and cleanup.
+  modes, init behavior, Docker-specific mounts, creation-time identity, and
+  cleanup.
 - [ ] Focused real-host validation and the complete repository test gate pass.
 
 **Validation:**
@@ -603,8 +615,15 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   `overlay2` storage driver. The real image reported `overlayfs` on the
   dedicated ext4 disk. Active criteria accept either native OverlayFS backend
   while still rejecting `vfs`, `fuse-overlayfs`, or storage on the guest root.
-- **Disposition:** this corrects version and backend-name assumptions without
-  changing the storage architecture, authority boundary, or feature scope.
+- **Ephemeral runtime state:** the first restart proof found `/var/run` linked
+  to persistent `/run`, with `/run/docker.pid` retaining PID 1. The relaunched
+  daemon refused to start because that PID was still the new guest's PID 1.
+  Projecting Microsandbox's public tmpfs mount at `/run` restored the ordinary
+  boot-scoped runtime-directory contract. The complete build, stop/start,
+  explicit-init, agent-start, trim, and cleanup proof then passed.
+- **Disposition:** these corrections align the plan with proved runtime
+  behavior without changing the storage architecture, authority boundary, or
+  feature scope.
 
 ---
 
