@@ -952,6 +952,31 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 - **Supplied validation:** exact gate 1,092 passed; broader CLI 103 passed.
 - **Disposition:** Group C remains in progress for fix loop 1 of 3.
 
+### 2026-08-04 Group C execution re-review, fix loop 1
+
+- **Context:** execution
+- **Parent:** `5f2ae982bad274ac6e0e717a3abfab96fe47a74b`
+- **Target:** `651034b36954bc90e51b2ce220d7e053eea6ede6`; tree
+  `19c1b2845c248f88b7e40187690d01b72d8a5175`.
+- **Fix delta SHA-256:**
+  `06fed6b6b290fc084f1d5344f1a833c81d038f62820550d2384decbaadf1c3d6`.
+- **Verdict:** `SHIP`
+- **Resolved provenance:** explicit `/usr/bin/dockerd` persists through plan
+  identity, runtime labels, and dry-run output. Only inferred provenance enters
+  implicit readiness, while explicit dockerd remains successfully available
+  when stopped on creation and restart. Named reuse rejects provenance
+  collisions.
+- **Resolved diagnostics:** invocation ownership begins only after successful
+  volume creation. Inventory uncertainty and guarded-removal verification
+  failures retain resources, name the exact volume, and require sandbox
+  absence plus ownership verification before manual removal.
+- **Validation evidence:** five targeted regressions passed; broader lifecycle
+  suite 603 passed; exact Group C gate 1,097 passed.
+- **Read-only checks:** `git diff --check` and changed-Python AST parsing passed.
+- **Gaps:** none.
+- **Disposition:** Group C proceeds to quality review and exact integrated
+  validation.
+
 ---
 
 ## Files to Create/Modify
