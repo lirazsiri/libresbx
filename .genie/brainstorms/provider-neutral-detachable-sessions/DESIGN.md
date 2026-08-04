@@ -50,7 +50,7 @@ multi-workload contract.
   force-stealing an existing attachment.
 - User-chosen session names, session migration between sandboxes/providers, or
   cross-provider aggregate inventory.
-- Installing dtach into arbitrary custom images without user template consent.
+- Installing packages or otherwise modifying an image's package-managed dtach.
 - A package version bump outside release work.
 
 ## Approach
@@ -207,11 +207,12 @@ not promise per-session survival against guest state substitution and does not
 add a host registry or daemon for a capability that is not exposed as an
 independent kill command.
 
-Detachable mode probes dtach before starting the workload. Built-in agent
-images must pass a real dtach capability test. A custom image without dtach
-fails before launch with exact guidance to add dtach through its trusted
-template or omit `--detachable`; LibreSBX does not mutate arbitrary images by
-installing packages implicitly.
+Detachable mode uses `command -v dtach` before starting the workload. When it
+returns a dtach path, LibreSBX uses that executable without a separate
+capability test. When it finds none, LibreSBX copies its bundled static dtach
+executable into a private runtime directory in the sandbox. This fallback is
+part of detachable-session support for built-in and custom images. It does not
+install packages or modify an image-provided dtach.
 
 The host terminal client recognizes `Ctrl-P Ctrl-Q` before forwarding input.
 dtach's own detach character is disabled, so it never intercepts a guest
@@ -315,7 +316,7 @@ next authenticated gateway operation rather than adding a scheduler.
 | 4 | Use provider-assigned sandbox-local session numbers and one shared CWD-first, global-second singular sandbox resolver; bare attach narrows an ambiguous scope by matching sessions. | Sandbox scoping keeps numbers short, shared explicit resolution prevents drift, and session-aware bare attach avoids false sandbox ambiguity. |
 | 5 | Intercept `Ctrl-P Ctrl-Q` in the host client. | One portable detach gesture must not depend on guest configuration or reach the application. |
 | 6 | Use one private dtach socket per local Microsandbox session with dtach input scanning disabled. | It is an off-the-shelf single-PTY carrier without tmux's window, prefix, screen, or nesting behavior. |
-| 7 | Do not install dtach implicitly into arbitrary images. | Image mutation is a trusted template decision and package managers are not universal. |
+| 7 | Use an image-provided `dtach` when `command -v` finds one, otherwise use LibreSBX's bundled static fallback. | The fast path avoids an unnecessary copy, while custom images remain detachable without package installation or modification of image-owned software. |
 | 8 | Treat provider inventory as authoritative and reconcile lazily. | It supports reconnecting from another client without a drifting host registry or scheduler. |
 | 9 | Keep detached workloads active for stop/remove and autostop purposes. | Attachment loss is not process exit. |
 | 10 | Promise no historical output beyond what a provider naturally buffers. | dtach deliberately keeps no screen history while Cloudflare has a bounded ring; durable recording is a separate product. |
@@ -327,7 +328,7 @@ next authenticated gateway operation rather than adding a scheduler.
 
 | # | Risk | Severity | Mitigation |
 |---|------|----------|------------|
-| 1 | dtach is absent or incompatible in a local image. | Medium | Capability probe; supported built-ins are tested; custom images receive exact template guidance. |
+| 1 | The image does not provide dtach. | Low | Stage LibreSBX's bundled static fallback in a private runtime directory. |
 | 2 | Guest code tampers with private dtach sockets or status artifacts. | Medium | Guest is already untrusted and can kill peer processes; use restrictive paths, validate and bound all returned data, report disappearance/uncertainty, and derive no host effects from it. |
 | 3 | A detached workload exits before any client returns. | Medium | Lazy reconciliation completes deferred sync; do not claim immediate autostop or retain an output journal. |
 | 4 | Concurrent sessions modify Git state while another session exits. | High | Do not equate individual exit with quiescence or remote durability; synchronize/backup only through the existing coordinated boundary and document shared-workspace concurrency. |

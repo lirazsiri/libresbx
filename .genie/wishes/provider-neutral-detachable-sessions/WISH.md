@@ -49,7 +49,7 @@ multi-session boundary through its native session API.
   force-steal, or provider-independent scrollback.
 - A host daemon, custom PTY multiplexer, automatic command replay, cleanup
   scheduler, or cross-provider inventory.
-- Implicit package installation into arbitrary custom images.
+- Package installation or modification of image-provided dtach.
 - Live-session survival across sandbox stop, host reboot, provider eviction, or
   container failure.
 - Cloudflare adapter implementation, release/version work, or a compatibility
@@ -65,7 +65,7 @@ multi-session boundary through its native session API.
 | 4 | Use provider-assigned sandbox-local session numbers and one shared CWD-first, global-second singular sandbox resolver; bare attach narrows an ambiguous scope by matching sessions. | Sandbox scoping keeps numbers short, shared explicit resolution prevents drift, and session-aware bare attach avoids false sandbox ambiguity. |
 | 5 | Intercept `Ctrl-P Ctrl-Q` in the LibreSBX client. | The detach sequence is provider-neutral and no carrier-specific control byte reaches the workload. |
 | 6 | Use private dtach sockets locally with dtach detach-key scanning disabled. | dtach preserves one raw PTY without tmux windows, prefixes, status, screen emulation, or nesting behavior. |
-| 7 | Require an explicit dtach capability in the selected image. | LibreSBX must not infer a package manager or mutate a custom image without template authority. |
+| 7 | Use an image-provided `dtach` when `command -v` finds one, otherwise use LibreSBX's bundled static fallback. | The fast path avoids an unnecessary copy, while custom images remain detachable without package installation or modification of image-owned software. |
 | 8 | Limit one provider inventory to 256 records, 1 MiB encoded data, 4 KiB per display field, and 256 reconciliations. | Exact shared bounds make guest/provider parsing and tests deterministic at realistic single-user scale. |
 | 9 | Reconcile ended detached work lazily and never replay it. | A disconnected client cannot finish host sync or autostop, while a daemon would add disproportionate machinery. |
 | 10 | Promise a live PTY and redraw, not historical output. | dtach retains no screen history; Cloudflare's bounded replay remains a provider enhancement. |
@@ -213,11 +213,11 @@ PYTHONPATH=src python3 -m pytest tests/unit/test_sbx_compat.py tests/unit/test_s
 host daemon.
 
 **Deliverables:**
-1. Safe private guest socket layout, dtach capability probe, exact-argv/exit
+1. Safe private guest socket layout, fast dtach existence lookup, exact-argv/exit
    wrapper, session start/list/attach/terminate/reconcile operations.
 2. Raw PTY connection with resize, `SIGWINCH` redraw, client-side
    `Ctrl-P Ctrl-Q`, abrupt-disconnect handling, and dtach input scanning off.
-3. Bounded hostile guest-output tests and supported-image capability guidance.
+3. Bounded hostile guest-output tests and bundled-fallback guidance.
 
 **Acceptance Criteria:**
 - [ ] Fake-provider and transport tests run two local dtach sessions
@@ -338,7 +338,7 @@ plan preserve it.
 ```bash
 : "${LIBRESBX_TEST_MSB:?absolute Microsandbox executable required}"
 : "${LIBRESBX_TEST_MSB_HOME:?absolute isolated Microsandbox home required}"
-: "${LIBRESBX_TEST_MSB_IMAGE:?dtach-capable image reference required}"
+: "${LIBRESBX_TEST_MSB_IMAGE:?Microsandbox image reference required}"
 command -v tmux
 LIBRESBX_REAL_DETACHABLE_SESSIONS=1 \
   python3 -m pytest tests/test_real_microsandbox_sessions.py -vv
@@ -367,7 +367,7 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 | Risk | Severity | Mitigation |
 |------|----------|------------|
-| dtach is unavailable in an image. | Medium | Probe before launch; test built-ins; give exact trusted-template guidance for custom images. |
+| The image does not provide dtach. | Low | Stage LibreSBX's bundled static fallback in a private runtime directory. |
 | A TUI cannot redraw because dtach stores no screen. | Medium | Forward size and `SIGWINCH`, test supported agents, document no history. |
 | Guest code tampers with sockets/status. | Medium | Restrictive path, exact safe IDs, bounded parsing, operational uncertainty, no host effects derived from guest fields. |
 | A detached workload exits without a host client. | Medium | Lazy reconciliation and visibly pending sync; no daemon or false autostop claim. |
