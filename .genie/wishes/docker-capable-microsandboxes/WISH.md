@@ -858,6 +858,27 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 - **Disposition:** Group B remains in progress for its single quality fix
   loop, within the group-wide limit of 3.
 
+### 2026-08-04T07:39:58Z Group B quality re-review, fix loop 1
+
+- **Context:** execution quality
+- **Parent:** `fdca3661db66fa6a843f5641583697b9c27663f2`
+- **Target:** `2181144fe61cffc65f54a50ba65db3a7fcba4d57`; tree
+  `8fdb04c5cee39702eb6b1bf32710c51aa82b1de7`.
+- **Fix delta SHA-256:**
+  `4e56c4987e53e61c23e3fc9a9aceee8ac9ba2c11edba08fd3478fcb6a4be941d`.
+- **Verdict:** `FIX-FIRST`
+- **Resolved finding:** init-create output is memory bounded, diagnostics are
+  terminal safe, missing-init details remain useful, hostile and oversized
+  output is tested, and no-init templates retain inherited streaming.
+- **HIGH, new evidence:** exceptional runner exits do not guarantee that the
+  exact `msb create` process group is terminated and reaped. Ctrl-C or an
+  ignored TERM can let creation continue while cleanup begins. Protect every
+  exceptional path, bound termination escalation, and test interruption plus
+  ignored TERM.
+- **Retained validation:** focused gate 835 passed; real init gate 2 passed,
+  zero skips; runtime and evidence hashes matched; final inventory empty.
+- **Disposition:** Group B remains in progress for fix loop 2 of 3.
+
 ---
 
 ## Files to Create/Modify
