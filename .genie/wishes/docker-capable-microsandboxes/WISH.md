@@ -1059,6 +1059,33 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 - **Gaps:** none.
 - **Disposition:** Group C proceeds to orchestrator validation.
 
+### 2026-08-04 Group C orchestrator validation
+
+- **Scope rationale:** the declared Group C gate covers configuration,
+  provider lifecycle, compatibility translation, CLI contracts, dry-run, and
+  architecture. Because a quality fix also hardened the shared bounded-output
+  runner, validation was widened to its direct tests and the repository gate.
+- **Declared gate:** 1,108 tests passed in 14.34s.
+- **Affected shared-runtime gate:** `tests/unit/test_host_agents.py` and
+  `tests/test_cli.py` passed 132 tests in 3.09s.
+- **Full-gate invocation:** bare `make test` failed collection because the
+  uninstalled worktree did not expose `src/`. The corrected
+  `PYTHONPATH="$PWD/src" make test` invocation collected 2,110 tests and
+  produced 2,064 passes, 22 selected skips, and 24 failures.
+- **Baseline comparison:** six session-harness failures and eleven removed-
+  option workload cases reproduce at the exact pre-Group-C baseline. Five
+  packaging failures are the independently reproduced system setuptools
+  limitation. They are not Group C regressions.
+- **Group D debt:** the two remaining contract-parity failures are the manual
+  configuration grammar missing the new storage keys and a legacy
+  provider-error fixture still advertising `msb 0.5.3`. Group D explicitly
+  owns complete documentation parity and the final repository gate, so both
+  are mandatory inputs to that group rather than a fourth Group C fix loop.
+- **Disposition:** Group C's declared and directly affected runtime gates pass,
+  functional and quality reviews are `SHIP`, and its three-loop budget is
+  respected. Group C may be marked done after lane cleanup; Group D may not
+  complete until the recorded full-gate debt is green.
+
 ---
 
 ## Files to Create/Modify
