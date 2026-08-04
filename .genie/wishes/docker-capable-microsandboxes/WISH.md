@@ -805,6 +805,36 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 - **Disposition:** Group B remains in progress for fix loop 1 of 3 while the
   unrelated baseline validation defect is repaired separately.
 
+### 2026-08-04T07:17:03Z Group B execution re-review, fix loop 1
+
+- **Context:** execution
+- **Integration base:** `c5a2b9c80ce82b9f5a3b721c2cdcc1d072b90503`
+- **Target:** `3a553d18b44015ebb010b0ce4889d48a8d26196e`
+- **Tree:** `ae4291c1c3dcd638c4d41556a4a3a25ade1024f1`
+- **Full diff SHA-256:**
+  `a5890e05372e45264c37639943d2efbfc673c154c7ff155382582b60663072c1`.
+- **Fix delta SHA-256:**
+  `bad66406760953afc8ff5aa5b5c7271e6cbdde39a3e15e690e7d0d482cec44b1`.
+- **Fixture SHA-256:**
+  `30727406980e564022c6c89824dce3588e2831ad59e982cffae76a82291490eb`.
+- **Verdict:** `SHIP`
+- **Resolved findings:** the real fixture validates and uses the configured
+  absolute resolved runtime and home; firmware configuration is inherited;
+  cleanup targets only the exact sandbox proved absent; generic Node examples
+  make no unsupported init claim.
+- **Baseline disposition:** separately reviewed repair
+  `1b068dc2804b060c876d4de009fed5bd8a6b1805` is ancestral to the integration
+  base and remains outside Group B's diff.
+- **Real evidence:** `2 passed in 24.82s`, zero skips; log SHA-256
+  `a073d35edcec8c4a1b3376737cb5e1901e7c6be78acdce8e7bf7e46bcc42ba13`;
+  final owned inventory empty.
+- **Documentation evidence:** 44 passed.
+- **Read-only checks:** `git diff --check`, changed-Python AST parsing, and
+  hardcoded runtime and firmware path checks passed.
+- **Gaps:** none.
+- **Disposition:** Group B proceeds to quality review and exact integrated
+  validation.
+
 ---
 
 ## Files to Create/Modify
