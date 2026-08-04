@@ -923,6 +923,28 @@ def test_multiple_session_bearing_sandboxes_remain_ambiguous(tmp_path):
     assert all(event[0] != "attach" for event in provider.events)
 
 
+def test_bare_attach_with_no_sessions_does_not_report_existing_sandboxes(
+    tmp_path,
+):
+    provider = _FakeProvider(())
+    application = SessionApplication(
+        lambda: (
+            SandboxRecord("one", str(tmp_path)),
+            SandboxRecord("two", str(tmp_path)),
+        ),
+        provider,
+    )
+
+    with pytest.raises(SessionResolutionError) as caught:
+        application.attach("", None, TERMINAL, current_directory=str(tmp_path))
+
+    assert caught.value.reason is SessionResolutionReason.MISSING
+    assert str(caught.value) == "no live detachable session matches"
+    assert "one" not in str(caught.value)
+    assert "two" not in str(caught.value)
+    assert all(event[0] != "attach" for event in provider.events)
+
+
 def test_one_session_bearing_sandbox_can_still_have_session_ambiguity(tmp_path):
     provider = _FakeProvider(
         (_live("one", "1"), _live("one", "2"))

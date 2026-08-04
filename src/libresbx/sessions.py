@@ -739,9 +739,11 @@ class SessionResolutionError(SessionContractError):
                 sanitize_session_display(candidate.value)
                 for candidate in self.candidates
             )
-        super().__init__(
-            f"session selector {selector!r} is {reason.value}{detail}"
-        )
+        if selector is None and reason is SessionResolutionReason.MISSING:
+            message = "no live detachable session matches"
+        else:
+            message = f"session selector {selector!r} is {reason.value}{detail}"
+        super().__init__(message)
 
 
 def resolve_session(
@@ -1071,7 +1073,10 @@ class SessionApplication:
                     "",
                     tuple(sandbox.name for sandbox in matches),
                 )
-        raise original_error
+        raise SessionResolutionError(
+            SessionResolutionReason.MISSING,
+            session_selector,
+        ) from original_error
 
     def reconcile(
         self, sandbox_selector: str, *, current_directory: str
