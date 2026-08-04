@@ -625,6 +625,37 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   behavior without changing the storage architecture, authority boundary, or
   feature scope.
 
+### 2026-08-04T05:42:08Z Group A execution review
+
+- **Context:** execution
+- **Target:** `5d5628eb2bea74f161368c499fe785d6f8f3889e`
+- **Completed diff:** Group A plan evidence and
+  `tests/test_real_microsandbox_docker.py`
+- **Target digests:** WISH
+  `49851a97b9bca3c4e1da6229ecf9a4b5270a8c225ce2ebecccef9d33440b366d`;
+  fixture
+  `ab2a6958fce2af216b398baaf46787b7ada312acdcca9eab8b282ca7114f7215`
+- **Supplied runtime outcomes:** frozen `msb 0.6.8` binary hash
+  `5a6a801deea201ae27e1eb98de8886a78a82da4c90294d33191b0799ca7761c5`;
+  fresh empty-home run `1 passed in 321.57s`; cached evidence rerun
+  `1 passed in 21.79s`; final sandbox and volume inventories empty.
+- **Read-only checks:** exact commit and two-file Group A diff inspected;
+  `git diff --check` passed; Python AST parse passed. The reviewer did not
+  rerun the state-mutating real-host gate.
+- **Verdict:** `FIX-FIRST`
+- **HIGH:** directly prove `/var/run` resolves into tmpfs-backed `/run` before
+  stop, after restart, and under explicit init.
+- **HIGH:** retain successful manifest, allocation, driver, persistence, trim,
+  and full runtime-hash records with uncaptured or tee'd pytest output.
+- **MEDIUM:** record actual PID 1 identity for implicit dockerd and explicit
+  tini before and after the agent starts Docker.
+- **Positive evidence:** exact image and label assertions, executable dockerd,
+  native OverlayFS, sparse ext4, build/run, restart persistence, delayed guest
+  startup, zero-skip selection, and complete cleanup are enforced. No
+  supervisor, host socket, storage fallback, registry implementation, or scope
+  expansion was found.
+- **Disposition:** Group A remains in progress for fix loop 1 of 3.
+
 ---
 
 ## Files to Create/Modify
