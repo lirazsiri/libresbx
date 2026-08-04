@@ -7,6 +7,7 @@ skip is allowed only when the opt-in sentinel is absent.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -24,6 +25,9 @@ REAL_MODE = "LIBRESBX_RUN_REAL_MICROSANDBOX_DOCKER"
 MSB_EXECUTABLE = "LIBRESBX_REAL_MSB"
 MSB_HOME = "LIBRESBX_REAL_MSB_HOME"
 EXPECTED_MSB_VERSION = "msb 0.6.8"
+EXPECTED_MSB_SHA256 = (
+    "5a6a801deea201ae27e1eb98de8886a78a82da4c90294d33191b0799ca7761c5"
+)
 RESOURCE_PREFIX = "libresbx-test-"
 DOCKER_LABEL = "com.docker.sandboxes.start-docker"
 DISK_CAPACITY_BYTES = 50 * 1024**3
@@ -166,6 +170,16 @@ def _runtime_inputs() -> tuple[Path, Path, dict[str, str], dict[str, str]]:
 
     environment = dict(os.environ)
     environment["MSB_HOME"] = str(msb_home)
+    observed_sha256 = hashlib.sha256(executable.read_bytes()).hexdigest()
+    _record(
+        "microsandbox-runtime",
+        {"executable": str(executable), "sha256": observed_sha256},
+    )
+    if observed_sha256 != EXPECTED_MSB_SHA256:
+        _fail(
+            "Microsandbox runtime preflight requires exact SHA-256 "
+            f"{EXPECTED_MSB_SHA256!r}; observed {observed_sha256!r}"
+        )
     version = _run(
         [str(executable), "--version"], environment=environment, timeout=30
     )
@@ -457,6 +471,82 @@ def _wait_for_docker(
     )
 
 
+def _runtime_state_evidence(
+    executable: Path,
+    environment: Mapping[str, str],
+    sandbox: str,
+    phase: str,
+) -> dict[str, str]:
+    var_run_resolution = _guest_success(
+        executable,
+        environment,
+        sandbox,
+        f"{phase} /var/run resolution",
+        "readlink",
+        "-f",
+        "/var/run",
+    ).stdout.strip()
+    assert var_run_resolution == "/run", (
+        f"{phase}: /var/run must resolve to /run, observed {var_run_resolution!r}"
+    )
+    filesystem = _guest_success(
+        executable,
+        environment,
+        sandbox,
+        f"{phase} runtime-state filesystem type",
+        "findmnt",
+        "-n",
+        "-o",
+        "FSTYPE",
+        "--target",
+        var_run_resolution,
+    ).stdout.strip()
+    assert filesystem == "tmpfs", (
+        f"{phase}: Docker runtime state must be ephemeral, observed {filesystem!r}"
+    )
+    return {
+        "var_run_resolution": var_run_resolution,
+        "filesystem": filesystem,
+    }
+
+
+def _pid_one_evidence(
+    executable: Path,
+    environment: Mapping[str, str],
+    sandbox: str,
+    phase: str,
+    *,
+    expected_executable: str,
+) -> dict[str, object]:
+    observed_executable = _guest_success(
+        executable,
+        environment,
+        sandbox,
+        f"{phase} PID 1 executable",
+        "readlink",
+        "-f",
+        "/proc/1/exe",
+    ).stdout.strip()
+    assert observed_executable == expected_executable, (
+        f"{phase}: expected PID 1 executable {expected_executable!r}, "
+        f"observed {observed_executable!r}"
+    )
+    command_line = _guest_success(
+        executable,
+        environment,
+        sandbox,
+        f"{phase} PID 1 command line",
+        "/bin/sh",
+        "-c",
+        "tr '\\0' ' ' </proc/1/cmdline",
+    ).stdout.strip()
+    return {
+        "pid": 1,
+        "executable": observed_executable,
+        "command_line": command_line,
+    }
+
+
 def _create_sandbox(
     executable: Path,
     environment: Mapping[str, str],
@@ -599,20 +689,18 @@ def test_real_microsandbox_docker_contract_storage_and_lifecycle() -> None:
         storage_driver = _wait_for_docker(
             executable, environment, native_sandbox
         )
-        run_fstype = _guest_success(
+        native_runtime_state = _runtime_state_evidence(
             executable,
             environment,
             native_sandbox,
-            "runtime-state filesystem type",
-            "findmnt",
-            "-n",
-            "-o",
-            "FSTYPE",
-            "--target",
-            "/run",
-        ).stdout.strip()
-        assert run_fstype == "tmpfs", (
-            f"Docker runtime state must be ephemeral, observed {run_fstype!r}"
+            "before stop",
+        )
+        native_pid_one = _pid_one_evidence(
+            executable,
+            environment,
+            native_sandbox,
+            "before stop",
+            expected_executable="/usr/bin/dockerd",
         )
         fstype = _guest_success(
             executable,
@@ -675,7 +763,9 @@ def test_real_microsandbox_docker_contract_storage_and_lifecycle() -> None:
             "native-init",
             {
                 "storage_driver": storage_driver,
-                "runtime_state_filesystem": run_fstype,
+                "runtime_state": native_runtime_state,
+                "runtime_state_filesystem": native_runtime_state["filesystem"],
+                "pid_one": native_pid_one,
                 "filesystem": fstype,
                 "guest_capacity_bytes": guest_capacity,
                 "allocation_after_writes": allocation_after_writes,
@@ -712,6 +802,19 @@ def test_real_microsandbox_docker_contract_storage_and_lifecycle() -> None:
         restart_storage_driver = _wait_for_docker(
             executable, environment, native_sandbox
         )
+        restart_runtime_state = _runtime_state_evidence(
+            executable,
+            environment,
+            native_sandbox,
+            "after restart",
+        )
+        restart_pid_one = _pid_one_evidence(
+            executable,
+            environment,
+            native_sandbox,
+            "after restart",
+            expected_executable="/usr/bin/dockerd",
+        )
         persisted = _guest_success(
             executable,
             environment,
@@ -732,6 +835,8 @@ def test_real_microsandbox_docker_contract_storage_and_lifecycle() -> None:
             {
                 "exit": persisted.returncode,
                 "storage_driver": restart_storage_driver,
+                "runtime_state": restart_runtime_state,
+                "pid_one": restart_pid_one,
             },
         )
 
@@ -766,6 +871,13 @@ def test_real_microsandbox_docker_contract_storage_and_lifecycle() -> None:
             "explicit non-Docker init unexpectedly started Docker; explicit init "
             "must retain precedence"
         )
+        explicit_pid_one_before_docker = _pid_one_evidence(
+            executable,
+            environment,
+            explicit_sandbox,
+            "explicit init before guest-started Docker",
+            expected_executable="/usr/bin/tini",
+        )
         _guest_success(
             executable,
             environment,
@@ -781,6 +893,19 @@ def test_real_microsandbox_docker_contract_storage_and_lifecycle() -> None:
         )
         explicit_storage_driver = _wait_for_docker(
             executable, environment, explicit_sandbox
+        )
+        explicit_runtime_state = _runtime_state_evidence(
+            executable,
+            environment,
+            explicit_sandbox,
+            "explicit init after guest-started Docker",
+        )
+        explicit_pid_one_after_docker = _pid_one_evidence(
+            executable,
+            environment,
+            explicit_sandbox,
+            "explicit init after guest-started Docker",
+            expected_executable="/usr/bin/tini",
         )
         explicit_persistence = _guest_success(
             executable,
@@ -811,6 +936,13 @@ def test_real_microsandbox_docker_contract_storage_and_lifecycle() -> None:
                 "docker_initially_stopped_exit": initially_stopped.returncode,
                 "guest_started_docker_exit": explicit_persistence.returncode,
                 "storage_driver": explicit_storage_driver,
+                "runtime_state": explicit_runtime_state,
+                "pid_one_before_guest_started_docker": (
+                    explicit_pid_one_before_docker
+                ),
+                "pid_one_after_guest_started_docker": (
+                    explicit_pid_one_after_docker
+                ),
                 "trim_exit": trim.returncode,
                 "trim_stdout": trim.stdout,
                 "trim_stderr": trim.stderr,
