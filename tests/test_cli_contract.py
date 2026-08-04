@@ -108,6 +108,30 @@ def test_docker_storage_cli_rejects_malformed_values_before_runtime(argv):
         cli.parse_args(argv)
 
 
+@pytest.mark.parametrize("mode", ("auto", "on", "off"))
+def test_docker_mode_rejects_split_form_before_command_resolution(mode):
+    with pytest.raises(InfrastructureFailure, match=rf"--docker={mode}"):
+        cli.parse_args(("--docker", mode, "true"))
+
+
+def test_split_docker_mode_cannot_mutate_saved_configuration(
+    tmp_path, monkeypatch, capsys
+):
+    home = tmp_path / "home"
+    monkeypatch.chdir(tmp_path)
+    store = ConfigStore(str(tmp_path), home=str(home))
+
+    assert (
+        main(
+            ["--docker", "auto", "--save"],
+            environment={"HOME": str(home)},
+        )
+        == 1
+    )
+    assert not Path(store.path).exists()
+    assert "--docker=auto" in capsys.readouterr().err
+
+
 def test_manual_command_subsections_match_local_cli_contracts():
     raw_manual = (Path(__file__).parents[1] / "sbx.1").read_text().replace(
         "\\-", "-"

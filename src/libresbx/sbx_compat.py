@@ -189,7 +189,9 @@ Options that can be saved (put these before 'run'):
   -c, --cpus COUNT           Set virtual CPUs
   -m, --memory SIZE          Set memory
   --root-size SIZE           Set root disk size
-  --docker MODE              Choose on, auto, or off
+  --docker                   Set Docker mode to on
+  --docker=auto|on|off       Select the Docker mode
+  --no-docker                Set Docker mode to off
   --docker-size SIZE         Set persistent Docker disk size
   -a, --autostop             Stop after each session
   -k, --keepalive            Keep the sandbox after each session
@@ -372,6 +374,15 @@ def classify(
     """Classify argv without filesystem access or subprocess activity."""
 
     arguments = tuple(argv)
+    if (
+        arguments[:1] == ("--docker",)
+        and len(arguments) > 1
+        and arguments[1] in {"auto", "on", "off"}
+    ):
+        raise CompatibilityError(
+            "--docker does not accept a split mode; "
+            f"use --docker={arguments[1]}"
+        )
     if not arguments or _managed_global_wins(arguments[0]):
         return ManagedRequest(arguments)
 

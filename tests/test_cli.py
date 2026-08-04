@@ -163,6 +163,10 @@ class TestUsage:
         assert "Run options:" in r.stdout
         assert "Examples" in r.stdout
         assert "--template SELECTOR" in r.stdout
+        assert "--docker[=MODE] / --no-docker" in r.stdout
+        assert "Bare --docker means on" in r.stdout
+        assert "--docker=auto|on|off selects" in r.stdout
+        assert "--no-docker means off" in r.stdout
         assert "--autostop" in r.stdout
         assert "--keepalive" in r.stdout
         assert "--detachable" in r.stdout

@@ -9175,6 +9175,7 @@ class _DockerLifecycleRunner:
         fail_inventory_after_create=False,
         docker_mount_name=None,
         fail_sandbox_remove=False,
+        fail_template_prepare=False,
     ):
         self.plan = plan
         self.volume_present = volume_present
@@ -9186,6 +9187,7 @@ class _DockerLifecycleRunner:
         self.fail_inventory_after_create = fail_inventory_after_create
         self.docker_mount_name = docker_mount_name
         self.fail_sandbox_remove = fail_sandbox_remove
+        self.fail_template_prepare = fail_template_prepare
         self.calls = []
         self.workloads = 0
 
@@ -9289,6 +9291,10 @@ class _DockerLifecycleRunner:
             status = self.health.pop(0) if self.health else 0
             return subprocess.CompletedProcess(argv, status, "overlay2\n", "")
         if operation == "exec":
+            if self.fail_template_prepare:
+                return subprocess.CompletedProcess(
+                    argv, 17, "", "template failed"
+                )
             self.workloads += 1
             return subprocess.CompletedProcess(argv, 0, "", "")
         raise AssertionError(argv)
@@ -9522,6 +9528,49 @@ def test_failed_sandbox_removal_reports_safe_exact_volume_recovery_and_retry(
     with pytest.raises(InfrastructureFailure, match="Refusing to reuse or remove"):
         retry.prepare()
     assert runner.volume_present is True
+    assert not any(call[1:3] == ("volume", "rm") for call in runner.calls)
+
+
+def test_post_handoff_cleanup_failure_retains_volume_identity_for_diagnostics(
+    tmp_path,
+):
+    failed = TemplateRun("exit 17", 7)
+    plan = _plan(
+        tmp_path,
+        image="example/image:latest",
+        image_resolution=_resolved_image(
+            docker_label=DockerLabelOutcome.ENABLED
+        ),
+        template=_template(
+            tmp_path / "template",
+            runs=(failed,),
+        ),
+    )
+    runner = _DockerLifecycleRunner(
+        plan,
+        fail_sandbox_remove=True,
+        fail_template_prepare=True,
+    )
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    with pytest.raises(InfrastructureFailure) as caught:
+        session.prepare()
+
+    message = caught.value.message
+    assert "template failed" in message
+    assert plan.sandbox_name in message
+    assert plan.docker_volume_name in message
+    assert f"msb rm --force --quiet {plan.sandbox_name}" in message
+    assert "msb list --format json" in message
+    assert f"msb volume rm --quiet {plan.docker_volume_name}" in message
+    assert runner.sandbox_status == "Running"
+    assert runner.volume_present is True
+    assert session._owned_docker_volume is False
     assert not any(call[1:3] == ("volume", "rm") for call in runner.calls)
 
 

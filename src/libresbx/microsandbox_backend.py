@@ -5959,6 +5959,8 @@ class MicrosandboxSession:
         self._prepared_action: str | None = None
         self._docker_state = plan.docker_state
         self._owned_docker_volume = False
+        # Preserved after creation handoff for recovery text, never deletion.
+        self._diagnostic_docker_volume: str | None = None
         self.notices: tuple[str, ...] = ()
         self._codex_preflight = self._build_codex_preflight()
         self._claude_preflight = self._build_claude_preflight()
@@ -6517,6 +6519,11 @@ class MicrosandboxSession:
                     f"{primary}\nCleanup also failed: {cleanup_error.message}"
                 ) from primary
             raise
+        self._diagnostic_docker_volume = (
+            self.plan.docker_volume_name
+            if self._owned_docker_volume
+            else None
+        )
         self._owned_docker_volume = False
 
     @property
@@ -6552,6 +6559,7 @@ class MicrosandboxSession:
             )
         self._checked(create_argv, "create Docker volume", quiet=True)
         self._owned_docker_volume = True
+        self._diagnostic_docker_volume = None
 
     def _remove_invocation_docker_volume(self) -> None:
         argv = self.plan.docker_volume_remove_argv(self.executable)
@@ -6566,12 +6574,17 @@ class MicrosandboxSession:
                 f"creation: {error.message}"
             ) from error
         self._owned_docker_volume = False
+        self._diagnostic_docker_volume = None
 
     def _retained_docker_volume_guidance(self) -> str:
         """Describe exact recovery without widening delete authority."""
 
-        name = self.plan.docker_volume_name
-        if name is None or not self._owned_docker_volume:
+        name = (
+            self.plan.docker_volume_name
+            if self._owned_docker_volume
+            else self._diagnostic_docker_volume
+        )
+        if name is None:
             return ""
         return (
             f"Invocation-created Docker volume '{name}' was retained. "
@@ -7134,6 +7147,7 @@ class MicrosandboxSession:
                     f"Docker volume '{volume_name}' was retained: {error.message}"
                 ) from error
             self._owned_docker_volume = False
+            self._diagnostic_docker_volume = None
 
     def _validate_owned_identity(
         self, inspected: Mapping[str, object], *, operation: str

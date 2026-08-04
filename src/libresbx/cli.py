@@ -154,7 +154,7 @@ private copies; committed branches automatically return as host remote-tracking 
   -c, --cpus COUNT                  Set virtual CPUs
   -m, --memory SIZE                 Set memory
   --root-size SIZE                  Set the sparse root disk size (default 20G)
-  --docker[=MODE] / --no-docker     Enable, auto-detect, or disable Docker
+  --docker[=MODE] / --no-docker     Bare --docker means on; --docker=auto|on|off selects; --no-docker means off
   --docker-size SIZE                Set Docker storage size (default 50G)
   -a, --autostop / -k, --keepalive  Stop or keep after each session
   -g, --git-seed-mode MODE          Use fast (default) or hardened Git seed creation
@@ -338,6 +338,11 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
                 rest.pop(0), option="--root-size"
             )
         elif argument == "--docker":
+            if rest and rest[0] in {"auto", "on", "off"}:
+                mode = rest[0]
+                raise InfrastructureFailure(
+                    f"--docker does not accept a split mode; use --docker={mode}"
+                )
             docker = "on"
         elif argument.startswith("--docker="):
             docker = normalize_docker_mode(

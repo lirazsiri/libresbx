@@ -145,6 +145,12 @@ def test_docker_storage_globals_route_to_the_managed_parser(argv):
     assert classify(argv) == ManagedRequest(tuple(argv))
 
 
+@pytest.mark.parametrize("mode", ("auto", "on", "off"))
+def test_split_docker_mode_is_rejected_before_managed_parser_handoff(mode):
+    with pytest.raises(CompatibilityError, match=rf"--docker={mode}"):
+        classify(["--docker", mode, "codex"])
+
+
 def test_detachable_managed_run_normalization_is_opt_in_and_position_stable():
     assert classify(["--detachable", "codex"]) == ManagedRequest(
         ("--detachable", "codex")
@@ -862,7 +868,9 @@ def test_help_is_command_oriented_with_only_required_run_detail():
     assert "'msb create --secret'" in run_help
     assert "'msb modify --secret'" in run_help
     assert "--root-size SIZE" in run_help
-    assert "--docker MODE" in run_help
+    assert "--docker                   Set Docker mode to on" in run_help
+    assert "--docker=auto|on|off" in run_help
+    assert "--no-docker                Set Docker mode to off" in run_help
     assert "--docker-size SIZE" in run_help
 
 
