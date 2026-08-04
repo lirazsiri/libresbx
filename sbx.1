@@ -1350,8 +1350,9 @@ is independent of the subscription file.
 .PP
 Each new agent invocation uses the current host credentials. An existing
 connection keeps the credentials it started with; after credentials expire or
-change, start a new invocation and retry. OAuth isolation requires Microsandbox
-0.6.7 or newer; Codex API-key authentication requires 0.6.6 or newer.
+change, start a new invocation and retry. OAuth isolation first appeared in
+Microsandbox 0.6.7 and Codex API-key authentication first appeared in 0.6.6;
+both are included in LibreSBX's 0.6.8 minimum.
 Restricting which servers can receive a credential does not prevent a
 compromised guest from exporting it another way.
 .PP

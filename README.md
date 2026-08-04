@@ -28,8 +28,9 @@ This installs the commands and refreshes `man sbx` under `~/.local`. If you
 install the command directly with `pipx install .`, run `make install-man` as
 well.
 
-OAuth Codex and Claude sessions require Microsandbox 0.6.7 or newer. Ctrl+V
-host-file paste also requires `wl-clipboard` on Wayland or `xclip` on X11.
+LibreSBX's 0.6.8 minimum includes OAuth forwarding, introduced in Microsandbox
+0.6.7. Ctrl+V host-file paste also requires `wl-clipboard` on Wayland or
+`xclip` on X11.
 
 ## Quick start
 

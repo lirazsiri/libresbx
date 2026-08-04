@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | IN_PROGRESS |
+| **Status** | COMPLETE |
 | **Slug** | `docker-capable-microsandboxes` |
 | **Date** | 2026-08-04 |
 | **Author** | Liraz Siri |
@@ -160,51 +160,51 @@ has not made an explicit PID 1 choice.
 
 ## Success Criteria
 
-- [ ] Local sandboxes default to a 20 GiB managed root disk, and explicit
+- [x] Local sandboxes default to a 20 GiB managed root disk, and explicit
   `root-size` configuration projects an exact validated Microsandbox size.
-- [ ] Microsandbox versions below 0.6.8 fail before image pull, named-volume
+- [x] Microsandbox versions below 0.6.8 fail before image pull, named-volume
   creation, or sandbox mutation.
-- [ ] `docker auto` enables Docker only for an image whose exact OCI label is
+- [x] `docker auto` enables Docker only for an image whose exact OCI label is
   `com.docker.sandboxes.start-docker=true`; `docker on` forces capability and
   `docker off` suppresses label-driven capability.
-- [ ] Normal creation delegates pull and inspection to Microsandbox, while an
+- [x] Normal creation delegates pull and inspection to Microsandbox, while an
   uncached dry-run performs no pull and identifies unresolved automatic Docker
   capability clearly.
-- [ ] A Docker-capable sandbox receives a unique 50 GiB sparse ext4 named disk
+- [x] A Docker-capable sandbox receives a unique 50 GiB sparse ext4 named disk
   at `/var/lib/docker`, and `docker-size` changes that creation-time capacity.
-- [ ] A Docker-capable sandbox mounts `/run` as tmpfs while keeping
+- [x] A Docker-capable sandbox mounts `/run` as tmpfs while keeping
   `/var/lib/docker` on its persistent ext4 disk; a non-Docker sandbox receives
   neither Docker-specific mount.
-- [ ] A newly created default Docker disk has a 50 GiB logical capacity while
+- [x] A newly created default Docker disk has a 50 GiB logical capacity while
   consuming substantially fewer host blocks before writes; the real-host
   proof records allocated bytes after writes and after optional prune or trim
   without promising reclamation.
-- [ ] Docker reports the native `overlayfs` containerd snapshotter or classic
+- [x] Docker reports the native `overlayfs` containerd snapshotter or classic
   `overlay2` driver with `/var/lib/docker` on the dedicated ext4 filesystem
   rather than the guest root OverlayFS.
-- [ ] `INIT auto` and `INIT /absolute/path` map exactly to Microsandbox, reject
+- [x] `INIT auto` and `INIT /absolute/path` map exactly to Microsandbox, reject
   invalid or duplicate values, affect template identity, and persist across
   stop and start.
-- [ ] Without explicit `INIT`, a labeled or forced Docker sandbox starts
+- [x] Without explicit `INIT`, a labeled or forced Docker sandbox starts
   `/usr/bin/dockerd` through Microsandbox init handoff and is healthy before
   the requested workload runs.
-- [ ] With explicit `INIT`, that init remains PID 1, Docker storage remains
+- [x] With explicit `INIT`, that init remains PID 1, Docker storage remains
   attached, and a stopped Docker daemon is reported as available rather than
   treated as creation failure; the agent can subsequently start it.
-- [ ] Built-in Codex and Claude selections use Docker-enabled images by
+- [x] Built-in Codex and Claude selections use Docker-enabled images by
   default; `--no-docker` uses their non-Docker behavior without a Docker
   volume or daemon.
-- [ ] Stop and restart preserve Docker images and the selected init; managed
+- [x] Stop and restart preserve Docker images and the selected init; managed
   removal and failed-creation cleanup remove the exact owned Docker volume
   without touching unrelated volumes.
-- [ ] A crash-orphaned Docker volume without a currently validated owning
+- [x] A crash-orphaned Docker volume without a currently validated owning
   sandbox is reported but never automatically reused or removed.
-- [ ] Sandbox identity prevents silent reuse across root-size, Docker mode,
+- [x] Sandbox identity prevents silent reuse across root-size, Docker mode,
   Docker-size, init, image-manifest, or Docker-label changes.
-- [ ] Documentation explains capacity, sparse physical allocation, explicit
+- [x] Documentation explains capacity, sparse physical allocation, explicit
   init precedence, agent-controlled Docker startup, cleanup, and the absence
   of host Docker authority.
-- [ ] Focused tests and the repository aggregate test gate pass, and an opt-in
+- [x] Focused tests and the repository aggregate test gate pass, and an opt-in
   real-host test builds and runs a container before and after sandbox restart.
 
 ## Execution Strategy
@@ -262,26 +262,26 @@ before production behavior depends on them.
    sparse file consumes its full logical size at creation.
 
 **Acceptance Criteria:**
-- [ ] The Docker-enabled Codex and Claude images both expose the exact `true`
+- [x] The Docker-enabled Codex and Claude images both expose the exact `true`
   label and an executable `/usr/bin/dockerd`; both corresponding non-Docker
   variants omit the label, and all four resolved manifest identities are
   recorded.
-- [ ] Docker starts as the handoff init without a LibreSBX supervisor and
+- [x] Docker starts as the handoff init without a LibreSBX supervisor and
   remains controllable through the Microsandbox agent channel.
-- [ ] Docker uses its native `overlayfs` or `overlay2` backend on the dedicated
+- [x] Docker uses its native `overlayfs` or `overlay2` backend on the dedicated
   ext4 volume and completes a representative build and container run.
-- [ ] `/run` is tmpfs, `/var/run` resolves into it, and Docker leaves no stale
+- [x] `/run` is tmpfs, `/var/run` resolves into it, and Docker leaves no stale
   PID or socket state in the persistent OCI upper across stop and start.
-- [ ] Stop/start preserves Docker data, and removing the disposable sandbox
+- [x] Stop/start preserves Docker data, and removing the disposable sandbox
   plus named volume leaves no managed test resources.
-- [ ] A newly created 50 GiB Docker disk is sparse rather than fully allocated;
+- [x] A newly created 50 GiB Docker disk is sparse rather than fully allocated;
   host allocated bytes increase after representative writes and are recorded
   after optional prune or trim as evidence, not as a reclamation guarantee.
-- [ ] With the real-host opt-in sentinel set, a missing executable, wrong
+- [x] With the real-host opt-in sentinel set, a missing executable, wrong
   Microsandbox version, missing image reference, unavailable KVM, or other
   prerequisite fails the test instead of skipping it; the completed run has
   zero skipped cases.
-- [ ] If any required primitive fails, execution stops for plan correction
+- [x] If any required primitive fails, execution stops for plan correction
   rather than adding VFS, fuse-overlayfs, a host socket, or a custom
   supervisor as an unreviewed fallback.
 
@@ -330,16 +330,16 @@ complete capability independent of Docker.
    removes the sandbox without relying on Docker behavior.
 
 **Acceptance Criteria:**
-- [ ] Duplicate,
+- [x] Duplicate,
   relative, empty, NUL-containing, or fragment-scoped init declarations fail
   with exact source locations.
-- [ ] `INIT auto` and an absolute path render exactly once in `msb create`,
+- [x] `INIT auto` and an absolute path render exactly once in `msb create`,
   persist across stop/start, and missing init support fails clearly.
-- [ ] Effective init changes produce distinct identities; an
+- [x] Effective init changes produce distinct identities; an
   entrypoint-only change retains the existing execution-only identity contract
   unless it changes init resolution.
-- [ ] Templates without `INIT` preserve existing behavior and identity.
-- [ ] The opt-in real-host CLI path proves both `INIT auto` and an absolute
+- [x] Templates without `INIT` preserve existing behavior and identity.
+- [x] The opt-in real-host CLI path proves both `INIT auto` and an absolute
   init path across create, stop, restart, and removal; selecting the gate with
   missing prerequisites fails rather than skips.
 
@@ -402,32 +402,32 @@ image, storage, startup, reuse, restart, failure, and removal behavior.
    ownership rejection, rollback, and idempotent cleanup.
 
 **Acceptance Criteria:**
-- [ ] Docker-capable creation attaches exactly one owned disk volume at
+- [x] Docker-capable creation attaches exactly one owned disk volume at
   `/var/lib/docker` and mounts `/run` as tmpfs; non-capable creation projects
   neither Docker-specific mount.
-- [ ] Versions below 0.6.8 fail before any `image pull`, `volume`, `create`, or
+- [x] Versions below 0.6.8 fail before any `image pull`, `volume`, `create`, or
   other mutating provider command.
-- [ ] CLI, project, global, and built-in precedence is deterministic;
+- [x] CLI, project, global, and built-in precedence is deterministic;
   `--save` records only explicit choices and malformed sizes or modes fail.
-- [ ] Only exact label value `true` enables `auto`; `on` does not require the
+- [x] Only exact label value `true` enables `auto`; `on` does not require the
   label and `off` suppresses its storage and startup projection.
-- [ ] Uncached dry-run does not pull and clearly reports unresolved automatic
+- [x] Uncached dry-run does not pull and clearly reports unresolved automatic
   capability.
-- [ ] Root and Docker sizes are rendered exactly once and do not leak provider
+- [x] Root and Docker sizes are rendered exactly once and do not leak provider
   mount syntax into CLI or configuration contracts.
-- [ ] Implicit Docker startup must become healthy before workload execution;
+- [x] Implicit Docker startup must become healthy before workload execution;
   failure performs bounded cleanup of the exact volume proved created by that
   invocation and reports both primary and cleanup errors when necessary.
-- [ ] Explicit-init creation never replaces PID 1 or fails merely because
+- [x] Explicit-init creation never replaces PID 1 or fails merely because
   Docker is stopped; the status changes to `running` after the guest starts it.
-- [ ] Stop/start preserves the volume and re-establishes the appropriate
+- [x] Stop/start preserves the volume and re-establishes the appropriate
   readiness state without duplicating Docker processes.
-- [ ] Remove validates sandbox and volume ownership, removes both in safe
+- [x] Remove validates sandbox and volume ownership, removes both in safe
   order, refuses unrelated resources, and reports any retained recoverable
   volume.
-- [ ] An existing deterministic volume without a currently validated owning
+- [x] An existing deterministic volume without a currently validated owning
   sandbox is treated as a collision, never reused or removed automatically.
-- [ ] Existing non-Docker lifecycle, credential, workspace, mask, and
+- [x] Existing non-Docker lifecycle, credential, workspace, mask, and
   synchronization behavior remains covered and passing.
 
 **Validation:**
@@ -468,24 +468,24 @@ proving the complete feature and preserving ordinary non-Docker behavior.
 5. Full repository regression evidence.
 
 **Acceptance Criteria:**
-- [ ] A default built-in agent sandbox resolves the Docker label, attaches the
+- [x] A default built-in agent sandbox resolves the Docker label, attaches the
   disk, starts Docker implicitly, and successfully builds and runs a container.
-- [ ] A labeled custom template with explicit init retains that PID 1 and lets
+- [x] A labeled custom template with explicit init retains that PID 1 and lets
   the guest start Docker later against the same dedicated disk.
-- [ ] `--no-docker` creates an ordinary sandbox without Docker volume or
+- [x] `--no-docker` creates an ordinary sandbox without Docker volume or
   implicit daemon startup.
-- [ ] Two Docker-capable sandboxes have distinct daemons, volumes, and writable
+- [x] Two Docker-capable sandboxes have distinct daemons, volumes, and writable
   image stores; neither can access the host Docker daemon.
-- [ ] User-facing output distinguishes logical capacity from physical sparse
+- [x] User-facing output distinguishes logical capacity from physical sparse
   allocation and never promises automatic reclamation after deletion.
-- [ ] Dry-run and inspection identify root capacity, Docker capacity and mount,
+- [x] Dry-run and inspection identify root capacity, Docker capacity and mount,
   resolved image digest, and whether init came from an explicit template or
   the implicit Docker label; listing and diagnostics distinguish unavailable,
   available, and running Docker states and report the selected storage driver.
-- [ ] README, manual, help, examples, and tests agree on defaults, precedence,
+- [x] README, manual, help, examples, and tests agree on defaults, precedence,
   modes, init behavior, Docker-specific mounts, creation-time identity, and
   cleanup.
-- [ ] Focused real-host validation and the complete repository test gate pass.
+- [x] Focused real-host validation and the complete repository test gate pass.
 
 **Validation:**
 ```bash
@@ -511,18 +511,18 @@ this group changes built-in defaults and shared create/remove behavior.
 
 _What must be verified on dev after merge. The QA agent tests each criterion._
 
-- [ ] A fresh default Codex and Claude sandbox reports a 20 GiB root, a 50 GiB
+- [x] A fresh default Codex and Claude sandbox reports a 20 GiB root, a 50 GiB
   Docker filesystem, and Docker's native `overlayfs` or `overlay2` backend on
   the dedicated ext4 mount.
-- [ ] A representative container build that previously exceeded the 4 GiB
+- [x] A representative container build that previously exceeded the 4 GiB
   guest root completes without writing Docker layers into `/`.
-- [ ] A labeled template with explicit `INIT` boots under that init, reports
+- [x] A labeled template with explicit `INIT` boots under that init, reports
   Docker available but stopped, and permits the agent to start and use Docker.
-- [ ] Stop/start preserves images and containers; removal reclaims the managed
+- [x] Stop/start preserves images and containers; removal reclaims the managed
   sandbox and named volume while leaving unrelated volumes intact.
-- [ ] A non-Docker image under `docker auto` and a `docker off` built-in both
+- [x] A non-Docker image under `docker auto` and a `docker off` built-in both
   retain ordinary command, credential, workspace, network, and sync behavior.
-- [ ] The Cloudflare wish can resume its pinned image-build validation without
+- [x] The Cloudflare wish can resume its pinned image-build validation without
   a host Docker socket or VFS storage amplification.
 
 ---
@@ -1141,6 +1141,19 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 - **Disposition:** all four execution groups and the current-main integration
   gate pass. The feature proceeds to final aggregate execution review.
 
+### 2026-08-04 Final aggregate review
+
+- **Target:** `2f702580154cbd809c96fa2efb575406adb887fc`.
+- **Verdict:** `SHIP`, with no critical or high gaps.
+- **Independent gate:** the reviewer repeated the complete repository gate and
+  observed 2,136 passes with 23 explicit opt-in skips in 61.09s. The production
+  source and manual at that target matched the pinned real-gate tree.
+- **Audit cleanup:** the final file inventory now matches the actual feature
+  diff. README and the manual distinguish LibreSBX's 0.6.8 runtime minimum from
+  the historical Microsandbox versions that introduced credential primitives.
+- **Lifecycle:** all acceptance and QA criteria are satisfied. The wish is
+  complete and ready for local-main integration and branch archival.
+
 ---
 
 ## Files to Create/Modify
@@ -1152,17 +1165,20 @@ sbx.1
 src/libresbx/cli.py
 src/libresbx/config.py
 src/libresbx/environment_templates.py
+src/libresbx/host_agents.py
 src/libresbx/microsandbox_backend.py
 src/libresbx/sbx_compat.py
-tests/test_architecture.py
+tests/test_cli.py
 tests/test_cli_contract.py
 tests/test_docs.py
 tests/test_dry_run.py
-tests/test_packaging.py
+tests/test_real_microsandbox_claude_auth.py
 tests/test_real_microsandbox_docker.py
 tests/test_real_microsandbox_init.py
+tests/test_removed_options.py
 tests/unit/test_config.py
 tests/unit/test_environment_templates.py
+tests/unit/test_host_agents.py
 tests/unit/test_microsandbox_backend.py
 tests/unit/test_sbx_compat.py
 ```
