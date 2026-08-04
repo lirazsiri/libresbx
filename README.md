@@ -139,6 +139,8 @@ to host files.
 Add `-d` or `--detachable` to an interactive run or `exec`. Press Ctrl-P Ctrl-Q
 to detach, then use `sbx sessions` and `sbx attach` to reconnect. Detachable
 sessions keep a live terminal but no historical output while disconnected.
+Multiple terminals may attach to the same session. They share input, output,
+and terminal size, so the most recent resize controls the command.
 Each sandbox numbers its sessions from `1`. Use `sbx attach project:2` to
 select one, or `sbx attach :2` for a sandbox associated with the current
 directory. Bare `sbx attach` prefers the current directory and succeeds when

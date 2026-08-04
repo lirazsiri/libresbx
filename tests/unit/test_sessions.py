@@ -497,10 +497,6 @@ def test_multi_target_matching_retains_fragment_and_directory_cardinality(
     ("record", "reason"),
     [
         (_exited(), SessionResolutionReason.EXITED),
-        (
-            _live("box", "2", attachment=SessionAttachment.ATTACHED),
-            SessionResolutionReason.ATTACHED,
-        ),
         (_uncertain(), SessionResolutionReason.UNCERTAIN),
         (
             _live("box", "4", detachable=False),
@@ -555,14 +551,13 @@ def test_bare_attach_ambiguity_reports_only_live_detachable_candidates():
     assert str(caught.value).endswith("ambiguous: 2, 3")
 
 
-def test_bare_attach_reports_one_live_attached_candidate():
+def test_bare_attach_accepts_one_live_attached_candidate():
     record = _live("box", "1", attachment=SessionAttachment.ATTACHED)
 
-    with pytest.raises(SessionResolutionError) as caught:
+    assert (
         resolve_attachable_session((record,), sandbox="box", selector=None)
-
-    assert caught.value.reason is SessionResolutionReason.ATTACHED
-    assert caught.value.candidates == (SessionId("1"),)
+        is record
+    )
 
 
 def test_bare_attach_does_not_prefer_detached_over_live_attached_candidate():

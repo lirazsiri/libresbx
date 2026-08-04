@@ -266,20 +266,14 @@ acquire_claim || exit $?
 _ATTACH_EXISTING = rf"""
 state=$1
 session=$2
-owner=$3
-dtach=$4
+dtach=$3
 metadata="$state/$session.json"
-claim="$state/$session.claim"
 socket="$state/$session.socket"
 status="$state/$session.exit"
-{_ATTACHMENT_CLAIM_FUNCTIONS}
-trap release_claim EXIT
 trap 'exit 74' HUP INT TERM
 test -f "$metadata" || exit 70
 test ! -f "$status" || exit 71
 test -S "$socket" || exit 72
-test ! -x "$socket" || exit 73
-acquire_claim || exit $?
 "$dtach" -a "$socket" -E -z -r winch
 """.strip()
 
@@ -376,6 +370,24 @@ while test "$count" -lt 200; do
             exit 0
         fi
     fi
+    sleep 0.01
+    count=$((count + 1))
+done
+exit 72
+""".strip()
+
+_WAIT_SHARED_ATTACHMENT_READY = r"""
+state=$1
+session=$2
+metadata="$state/$session.json"
+socket="$state/$session.socket"
+status="$state/$session.exit"
+count=0
+while test "$count" -lt 200; do
+    test -f "$metadata" || exit 70
+    test ! -f "$status" || exit 71
+    test -S "$socket" || exit 72
+    test -x "$socket" && exit 0
     sleep 0.01
     count=$((count + 1))
 done
@@ -958,7 +970,7 @@ class LocalSessionConnection:
         provider: LocalDtachSessionProvider,
         sandbox: str,
         session_id: SessionId,
-        claim_owner: str,
+        claim_owner: str | None,
         endpoint: RawPtyProcess,
         terminal_client: Callable[
             [LocalSessionConnection], TerminalConnectionOutcome
@@ -1000,22 +1012,23 @@ class LocalSessionConnection:
         if self._outcome is not None:
             return self._outcome
         self._endpoint.detach()
-        try:
-            self._provider._close_failed_attachment_attempt(
-                self._sandbox,
-                self._session_id,
-                self._claim_owner,
-                None,
-                failed_start=False,
-            )
-        except LocalSessionError:
-            self._outcome = TerminalConnectionOutcome.uncertain(
-                SessionUncertainty(
-                    SessionUncertaintyReason.PROVIDER_UNAVAILABLE,
-                    "local attachment claim could not be released",
+        if self._claim_owner is not None:
+            try:
+                self._provider._close_failed_attachment_attempt(
+                    self._sandbox,
+                    self._session_id,
+                    self._claim_owner,
+                    None,
+                    failed_start=False,
                 )
-            )
-            return self._outcome
+            except LocalSessionError:
+                self._outcome = TerminalConnectionOutcome.uncertain(
+                    SessionUncertainty(
+                        SessionUncertaintyReason.PROVIDER_UNAVAILABLE,
+                        "local attachment claim could not be released",
+                    )
+                )
+                return self._outcome
         self._outcome = self._provider._connection_outcome(
             self._sandbox,
             self._session_id,
@@ -1038,16 +1051,17 @@ class LocalSessionConnection:
     def _lost_outcome(self) -> TerminalConnectionOutcome:
         if self._outcome is None:
             self._endpoint.detach()
-            try:
-                self._provider._close_failed_attachment_attempt(
-                    self._sandbox,
-                    self._session_id,
-                    self._claim_owner,
-                    None,
-                    failed_start=False,
-                )
-            except LocalSessionError:
-                pass
+            if self._claim_owner is not None:
+                try:
+                    self._provider._close_failed_attachment_attempt(
+                        self._sandbox,
+                        self._session_id,
+                        self._claim_owner,
+                        None,
+                        failed_start=False,
+                    )
+                except LocalSessionError:
+                    pass
             self._outcome = TerminalConnectionOutcome.uncertain(
                 SessionUncertainty(
                     SessionUncertaintyReason.CONNECTION_LOST,
@@ -1754,17 +1768,48 @@ class LocalDtachSessionProvider:
             73: SessionAttachConflict.ATTACHED,
         }[completed.returncode]
 
+    def _wait_until_shared_attachment_ready(
+        self,
+        sandbox: str,
+        session_id: SessionId,
+        *,
+        operation: str,
+    ) -> SessionAttachConflict | None:
+        completed = self._capture(
+            sandbox,
+            (
+                "/bin/sh",
+                "-c",
+                _WAIT_SHARED_ATTACHMENT_READY,
+                "libresbx-session-shared-ready",
+                GUEST_SESSION_DIRECTORY,
+                session_id.value,
+            ),
+            operation=operation,
+            timeout=SESSION_ATTACH_WAIT_TIMEOUT + 1.0,
+            output_limit=4096,
+            allowed_statuses=frozenset({0, 70, 71, 72}),
+        )
+        return {
+            0: None,
+            70: SessionAttachConflict.MISSING,
+            71: SessionAttachConflict.EXITED,
+            72: SessionAttachConflict.UNCERTAIN,
+        }[completed.returncode]
+
     def _close_failed_attachment_attempt(
         self,
         sandbox: str,
         session_id: SessionId,
-        owner: str,
+        owner: str | None,
         endpoint: RawPtyProcess | None,
         *,
         failed_start: bool,
     ) -> None:
         if endpoint is not None:
             endpoint.detach()
+        if owner is None:
+            return
         script = _CLEAN_FAILED_START if failed_start else _RELEASE_ATTACHMENT
         label = (
             "libresbx-session-clean"
@@ -1805,7 +1850,6 @@ class LocalDtachSessionProvider:
         if not _is_local_session_id(session_id.value):
             return SessionAttachResult.rejected(SessionAttachConflict.MISSING)
         dtach_executable = self._require_dtach(sandbox)
-        claim_owner = self._new_claim_owner()
         guest_command = (
             "/bin/sh",
             "-c",
@@ -1813,7 +1857,6 @@ class LocalDtachSessionProvider:
             "libresbx-session-attach",
             GUEST_SESSION_DIRECTORY,
             session_id.value,
-            claim_owner,
             dtach_executable,
         )
         try:
@@ -1821,28 +1864,20 @@ class LocalDtachSessionProvider:
                 sandbox, guest_command, terminal
             )
         except (OSError, ValueError, subprocess.SubprocessError) as error:
-            self._close_failed_attachment_attempt(
-                sandbox,
-                session_id,
-                claim_owner,
-                None,
-                failed_start=False,
-            )
             raise LocalSessionError(
                 "Could not open detachable terminal attachment."
             ) from error
         try:
-            readiness_conflict = self._wait_until_ready(
+            readiness_conflict = self._wait_until_shared_attachment_ready(
                 sandbox,
                 session_id,
-                claim_owner,
                 operation="attach detachable terminal",
             )
         except LocalSessionError:
             self._close_failed_attachment_attempt(
                 sandbox,
                 session_id,
-                claim_owner,
+                None,
                 endpoint,
                 failed_start=False,
             )
@@ -1851,7 +1886,7 @@ class LocalDtachSessionProvider:
             self._close_failed_attachment_attempt(
                 sandbox,
                 session_id,
-                claim_owner,
+                None,
                 endpoint,
                 failed_start=False,
             )
@@ -1861,7 +1896,7 @@ class LocalDtachSessionProvider:
                 self,
                 sandbox,
                 session_id,
-                claim_owner,
+                None,
                 endpoint,
                 self._terminal_client,
             )

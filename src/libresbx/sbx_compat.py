@@ -241,7 +241,9 @@ current sandbox. Session numbers are shown by `sbx sessions`.
 
 Use Ctrl-P Ctrl-Q to detach without terminating the workload.
 Attachments relay the live PTY and resize/redraw events, but do not provide
-historical scrollback. LibreSBX uses guest dtach directly, not tmux or screen.
+historical scrollback. Multiple terminals may attach to the same session and
+share its input, output, and terminal size. LibreSBX uses guest dtach directly,
+not tmux or screen.
 """,
     "exec": """Usage: sbx exec [OPTIONS] [SELECTOR] [--] COMMAND [ARG...]
 

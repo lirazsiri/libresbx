@@ -109,7 +109,7 @@ class SessionLiveness(str, Enum):
 
 
 class SessionAttachment(str, Enum):
-    """Whether a client is known to own the one supported attachment."""
+    """Whether at least one terminal client is known to be attached."""
 
     DETACHED = "detached"
     ATTACHED = "attached"
@@ -512,7 +512,7 @@ class SessionProvider(Protocol):
         session_id: SessionId,
         terminal: TerminalSpec,
     ) -> SessionAttachResult:
-        """Atomically claim the one attachment or return a typed conflict."""
+        """Open another terminal attachment or return a typed conflict."""
         ...
 
     def terminate_session(
@@ -799,8 +799,6 @@ def resolve_attachable_session(
         reason = SessionResolutionReason.EXITED
     elif selected.liveness is SessionLiveness.UNCERTAIN:
         reason = SessionResolutionReason.UNCERTAIN
-    elif selected.attachment is SessionAttachment.ATTACHED:
-        reason = SessionResolutionReason.ATTACHED
     else:
         return selected
     raise SessionResolutionError(reason, selector, (selected.session_id,))

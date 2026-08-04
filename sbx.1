@@ -260,6 +260,8 @@ to choose one in the current sandbox. Sandbox selectors follow
 there are no attach options or two-operand compatibility form.
 .PP
 Press Ctrl-P Ctrl-Q to detach without terminating the command. Reattachment
+from multiple terminals is supported. Attached terminals share input, output,
+and terminal size, so the most recent resize controls the command. Attaching
 requests a redraw but provides no historical scrollback. Ambiguous selectors,
 no live match, or an attachment failure ends the attachment without terminating
 an otherwise live session.

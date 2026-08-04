@@ -13,7 +13,7 @@ import termios
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Barrier, Event, Lock
@@ -63,10 +63,21 @@ TERMINAL = TerminalSpec(24, 80, "xterm-256color")
 class _FakeSession:
     document: bytes
     socket: bool = False
-    attached: bool = False
+    attachment_owners: set[str] = field(default_factory=set)
     claimed: bool = False
     claim_owner: str | None = None
     exit_status: bytes | None = None
+
+    @property
+    def attached(self) -> bool:
+        return bool(self.attachment_owners)
+
+    @attached.setter
+    def attached(self, value: bool) -> None:
+        if value:
+            self.attachment_owners.add("legacy")
+        else:
+            self.attachment_owners.clear()
 
 
 class _FakeEndpoint:
@@ -108,8 +119,8 @@ class _FakeEndpoint:
 
     def detach(self):
         self.closed = True
+        self.session.attachment_owners.discard(self.owner)
         if self.session.claim_owner == self.owner:
-            self.session.attached = False
             self.session.claimed = False
             self.session.claim_owner = None
 
@@ -260,6 +271,15 @@ class _FakeTransport:
             ):
                 return self._completed(command)
             return self._completed(command, 72)
+        if label == "libresbx-session-shared-ready":
+            session = self.sessions.get((sandbox, command[5]))
+            if session is None:
+                return self._completed(command, 70)
+            if session.exit_status is not None:
+                return self._completed(command, 71)
+            if self.attachment_ready and session.socket and session.attached:
+                return self._completed(command)
+            return self._completed(command, 72)
         if label == "libresbx-session-release":
             session = self.sessions.get((sandbox, command[5]))
             if session is not None and session.claim_owner == command[6]:
@@ -334,7 +354,11 @@ class _FakeTransport:
         command = tuple(command)
         label = command[3]
         session = self.sessions.get((sandbox, command[5]))
-        owner = command[6]
+        owner = (
+            command[6]
+            if label == "libresbx-session-start"
+            else f"attachment-{len(self.terminals)}"
+        )
         entered_dtach = False
         if session is None:
             session = _FakeSession(b"")
@@ -343,7 +367,8 @@ class _FakeTransport:
                 session.claimed = True
                 session.claim_owner = owner
                 session.socket = True
-                session.attached = self.attachment_ready
+                if self.attachment_ready:
+                    session.attachment_owners.add(owner)
                 entered_dtach = True
                 if self.immediate_exit is not None:
                     session.exit_status = f"{self.immediate_exit}\n".encode()
@@ -354,13 +379,10 @@ class _FakeTransport:
         elif label == "libresbx-session-attach":
             if (
                 session.socket
-                and not session.attached
-                and not session.claimed
                 and session.exit_status is None
             ):
-                session.claimed = True
-                session.claim_owner = owner
-                session.attached = self.attachment_ready
+                if self.attachment_ready:
+                    session.attachment_owners.add(owner)
                 entered_dtach = True
         else:
             raise AssertionError(f"unexpected terminal label: {label}")
@@ -430,12 +452,22 @@ def test_two_fake_local_dtach_sessions_attach_independently_without_msb():
     ] == [ReconciliationState.LIVE, ReconciliationState.LIVE]
     first_attach = provider.attach_terminal("box", first.session_id, TERMINAL)
     assert first_attach.connection is not None
-    assert (
-        provider.attach_terminal("box", first.session_id, TERMINAL).conflict
-        is SessionAttachConflict.ATTACHED
+    concurrent_attach = provider.attach_terminal(
+        "box", first.session_id, TERMINAL
     )
+    assert concurrent_attach.connection is not None
     first_attach.connection.write(b"first-only")
     assert first_attach.connection._endpoint.writes == [b"first-only"]
+    first_attach.connection.disconnect()
+    assert (
+        provider.list_sessions("box").records[0].attachment
+        is SessionAttachment.ATTACHED
+    )
+    concurrent_attach.connection.disconnect()
+    assert (
+        provider.list_sessions("box").records[0].attachment
+        is SessionAttachment.DETACHED
+    )
 
     second_attach = provider.attach_terminal("box", second.session_id, TERMINAL)
     assert second_attach.connection is not None
@@ -537,7 +569,7 @@ def test_acknowledging_session_reuses_first_free_suffix():
     assert replacement.session_id == SessionId("2")
 
 
-def test_guest_mkdir_claim_admits_only_one_concurrent_attachment():
+def test_concurrent_attachments_enter_the_same_dtach_session():
     transport = _FakeTransport()
     provider = _provider(transport, "2" * 32)
     started = provider.start_terminal(
@@ -558,87 +590,23 @@ def test_guest_mkdir_claim_admits_only_one_concurrent_attachment():
             )
         )
 
-    assert sum(result.connection is not None for result in results) == 1
-    assert [result.conflict for result in results].count(
-        SessionAttachConflict.ATTACHED
-    ) == 1
+    assert all(result.connection is not None for result in results)
     attempted_endpoints = transport.terminals[-2:]
-    assert (
-        sum(
-            endpoint.entered_dtach
-            for _sandbox, _command, endpoint in attempted_endpoints
-        )
-        == 1
+    assert all(
+        endpoint.entered_dtach
+        for _sandbox, _command, endpoint in attempted_endpoints
     )
-    claim_script = next(
+    attach_script = next(
         command[2]
         for _sandbox, command, _endpoint in transport.terminals
         if command[3] == "libresbx-session-attach"
     )
-    assert 'mkdir "$claim"' in claim_script
-    assert claim_script.index('mkdir "$claim"') < claim_script.index(
-        '"$dtach" -a'
-    )
+    assert 'mkdir "$claim"' not in attach_script
+    assert 'test ! -x "$socket"' not in attach_script
+    assert '"$dtach" -a' in attach_script
 
 
-def test_paused_attachment_claim_cannot_be_stolen_or_satisfy_another_owner():
-    class PausingTransport(_FakeTransport):
-        def __init__(self):
-            super().__init__()
-            self.pause_next_attach = False
-            self.claim_acquired = Event()
-            self.resume = Event()
-
-        def open_terminal(self, sandbox, command, terminal):
-            endpoint = super().open_terminal(sandbox, command, terminal)
-            if (
-                self.pause_next_attach
-                and command[3] == "libresbx-session-attach"
-                and endpoint.entered_dtach
-            ):
-                self.pause_next_attach = False
-                endpoint.session.attached = False
-                self.claim_acquired.set()
-                assert self.resume.wait(timeout=3)
-                endpoint.session.attached = True
-            return endpoint
-
-    transport = PausingTransport()
-    provider = _provider(transport, "3" * 32)
-    started = provider.start_terminal(
-        "box",
-        ("agent",),
-        TERMINAL,
-        SessionMetadata({}),
-    )
-    started.disconnect()
-    session = transport.sessions[("box", started.session_id.value)]
-    transport.pause_next_attach = True
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        first_future = executor.submit(
-            provider.attach_terminal,
-            "box",
-            started.session_id,
-            TERMINAL,
-        )
-        assert transport.claim_acquired.wait(timeout=3)
-        first_owner = session.claim_owner
-
-        competing = provider.attach_terminal("box", started.session_id, TERMINAL)
-
-        assert competing.conflict is SessionAttachConflict.ATTACHED
-        assert session.claim_owner == first_owner
-        assert not session.attached
-        assert not transport.terminals[-1][2].entered_dtach
-        transport.resume.set()
-        first = first_future.result(timeout=3)
-
-    assert first.connection is not None
-    assert first.connection._endpoint.owner == first_owner
-    assert session.attached
-
-
-def test_abandoned_claim_longer_than_control_timeout_is_never_stolen():
+def test_abandoned_start_claim_does_not_block_shared_attachments():
     transport = _FakeTransport()
     provider = _provider(transport, "4" * 32)
     started = provider.start_terminal(
@@ -650,8 +618,8 @@ def test_abandoned_claim_longer_than_control_timeout_is_never_stolen():
     session.claim_owner = "c-" + "d" * 32
 
     for _elapsed_timeout in range(3):
-        rejected = provider.attach_terminal("box", started.session_id, TERMINAL)
-        assert rejected.conflict is SessionAttachConflict.ATTACHED
+        attached = provider.attach_terminal("box", started.session_id, TERMINAL)
+        assert attached.connection is not None
         assert session.claim_owner == "c-" + "d" * 32
 
     scripts = local_sessions._START_ATTACHMENT + local_sessions._ATTACH_EXISTING
@@ -725,20 +693,20 @@ def test_tampered_owner_symlink_fails_closed_during_cleanup(tmp_path):
 
 
 def test_terminal_wrapper_owns_claim_and_dtach_in_one_shell_lifetime():
-    for script, dtach_mode in (
-        (local_sessions._START_ATTACHMENT, '"$dtach" -c'),
-        (local_sessions._ATTACH_EXISTING, '"$dtach" -a'),
-    ):
-        assert script.index('mkdir "$claim"') < script.index(dtach_mode)
-        assert "trap release_claim EXIT" in script
-        assert 'printf \'%s\\n\' "$owner" >"$claim/owner"' in script
-        assert "pid" not in script.lower()
+    script = local_sessions._START_ATTACHMENT
+    assert script.index('mkdir "$claim"') < script.index('"$dtach" -c')
+    assert "trap release_claim EXIT" in script
+    assert 'printf \'%s\\n\' "$owner" >"$claim/owner"' in script
+    assert "pid" not in script.lower()
+
+    attach_script = local_sessions._ATTACH_EXISTING
+    assert '"$dtach" -a' in attach_script
+    assert 'mkdir "$claim"' not in attach_script
+    assert "release_claim" not in attach_script
 
 
-def test_real_attach_script_admits_only_one_paused_claimant(tmp_path):
+def test_real_attach_script_admits_two_paused_clients(tmp_path):
     session_id = "s-" + "5" * 32
-    owner_one = "c-" + "1" * 32
-    owner_two = "c-" + "2" * 32
     (tmp_path / f"{session_id}.json").write_text("{}")
     socket_path = tmp_path / f"{session_id}.socket"
     session_socket = socket.socket(socket.AF_UNIX)
@@ -771,43 +739,42 @@ def test_real_attach_script_admits_only_one_paused_claimant(tmp_path):
         "libresbx-session-attach",
         str(tmp_path),
         session_id,
+        str(dtach),
     )
     first = subprocess.Popen(
-        (*argv, owner_one, str(dtach)),
+        argv,
+        env=environment,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    second = subprocess.Popen(
+        argv,
         env=environment,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
     try:
         deadline = time.monotonic() + 3
-        while not ready.exists():
+        while not entered.exists() or len(entered.read_text().splitlines()) < 2:
             assert first.poll() is None
+            assert second.poll() is None
             if time.monotonic() >= deadline:
-                pytest.fail("first attachment did not reach stub dtach")
+                pytest.fail("both attachments did not reach stub dtach")
             time.sleep(0.01)
-        claim_owner = tmp_path / f"{session_id}.claim" / "owner"
-        assert claim_owner.read_text().strip() == owner_one
-
-        second = subprocess.run(
-            (*argv, owner_two, str(dtach)),
-            env=environment,
-            check=False,
-            capture_output=True,
-            timeout=3,
-        )
-
-        assert second.returncode == 73
-        assert claim_owner.read_text().strip() == owner_one
-        assert entered.read_text().splitlines() == ["entered"]
+        assert entered.read_text().splitlines() == ["entered", "entered"]
+        assert not (tmp_path / f"{session_id}.claim").exists()
         release.write_text("continue")
         assert first.wait(timeout=3) == 0
-        assert not claim_owner.parent.exists()
+        assert second.wait(timeout=3) == 0
     finally:
         session_socket.close()
         release.touch()
         if first.poll() is None:
             first.kill()
             first.wait()
+        if second.poll() is None:
+            second.kill()
+            second.wait()
 
 
 def test_start_installs_fallback_before_metadata_and_uses_fixed_executable():
@@ -879,7 +846,7 @@ def test_system_dtach_is_preferred_without_copy_and_propagated_everywhere():
     assert [command[8] for _, command, _ in transport.terminals[:1]] == [
         "/usr/bin/dtach"
     ]
-    assert transport.terminals[1][1][7] == "/usr/bin/dtach"
+    assert transport.terminals[1][1][6] == "/usr/bin/dtach"
     terminate = next(
         command
         for _, command, _ in transport.captures
