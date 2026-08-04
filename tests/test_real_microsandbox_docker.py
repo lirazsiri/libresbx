@@ -480,6 +480,8 @@ def _create_sandbox(
         "10G",
         "--mount-named",
         f"{disk}:/var/lib/docker:kind=disk,size=50G",
+        "--tmpfs",
+        "/run",
         "--init",
         init,
         "--pull",
@@ -597,6 +599,21 @@ def test_real_microsandbox_docker_contract_storage_and_lifecycle() -> None:
         storage_driver = _wait_for_docker(
             executable, environment, native_sandbox
         )
+        run_fstype = _guest_success(
+            executable,
+            environment,
+            native_sandbox,
+            "runtime-state filesystem type",
+            "findmnt",
+            "-n",
+            "-o",
+            "FSTYPE",
+            "--target",
+            "/run",
+        ).stdout.strip()
+        assert run_fstype == "tmpfs", (
+            f"Docker runtime state must be ephemeral, observed {run_fstype!r}"
+        )
         fstype = _guest_success(
             executable,
             environment,
@@ -658,6 +675,7 @@ def test_real_microsandbox_docker_contract_storage_and_lifecycle() -> None:
             "native-init",
             {
                 "storage_driver": storage_driver,
+                "runtime_state_filesystem": run_fstype,
                 "filesystem": fstype,
                 "guest_capacity_bytes": guest_capacity,
                 "allocation_after_writes": allocation_after_writes,
