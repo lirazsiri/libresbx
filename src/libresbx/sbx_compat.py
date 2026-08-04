@@ -231,13 +231,13 @@ Options:
 
 --json and --quiet are mutually exclusive.
 """,
-    "attach": """Usage: sbx attach [SELECTOR [SESSION]]
+    "attach": """Usage: sbx attach [SELECTOR[:SESSION]]
 
 Attach to one live detachable terminal session. With no SELECTOR, prefer the
 only sandbox launched from the current directory, then the only global
 sandbox. With SELECTOR but no SESSION, exactly one live detachable session
-must exist. Supplied sandbox and session names accept exact names or unique
-fragments.
+must exist. Use SELECTOR:SESSION for a specific session, or :SESSION for the
+current sandbox. Session numbers are shown by `sbx sessions`.
 
 Use Ctrl-P Ctrl-Q to detach without terminating the workload.
 Attachments relay the live PTY and resize/redraw events, but do not provide
@@ -619,16 +619,35 @@ def _parse_attach(operands: tuple[str, ...]) -> ProviderRequest:
     flag = next((token for token in operands if token.startswith("-")), None)
     if flag is not None:
         raise _unsupported_option(
-            "attach", flag, "sbx attach [SELECTOR [SESSION]]"
+            "attach", flag, "sbx attach [SELECTOR[:SESSION]]"
         )
-    if len(operands) > 2:
-        raise CompatibilityError("attach accepts at most SELECTOR and SESSION")
+    if len(operands) > 1:
+        raise CompatibilityError(
+            "attach accepts one target; use 'sbx attach SANDBOX:SESSION'"
+        )
     if any(not token for token in operands):
         raise CompatibilityError("attach selectors must not be empty")
+    selector = operands[0] if operands else ""
+    session_selector = None
+    if operands and ":" in selector:
+        selector, separator, session_selector = selector.rpartition(":")
+        if not separator or not session_selector:
+            raise CompatibilityError(
+                "attach endpoint must be SANDBOX:SESSION or :SESSION"
+            )
+        if (
+            not session_selector.isascii()
+            or not session_selector.isdecimal()
+            or session_selector.startswith("0")
+            or int(session_selector) > 256
+        ):
+            raise CompatibilityError(
+                "attach SESSION must be a number from 1 through 256"
+            )
     return ProviderRequest(
         ("attach",),
-        selector=operands[0] if operands else "",
-        session_selector=operands[1] if len(operands) == 2 else None,
+        selector=selector,
+        session_selector=session_selector,
     )
 
 

@@ -24,7 +24,7 @@ multi-workload contract.
   for the intentional shared singular-selector precedence defined below.
 - Add opt-in `--detachable` to managed runs and interactive `exec`.
 - Add `sbx sessions [SELECTOR]` and
-  `sbx attach [SELECTOR [SESSION]]`.
+  `sbx attach [SELECTOR[:SESSION]]`.
 - Use one provider-neutral client detach sequence, `Ctrl-P Ctrl-Q`, intercepted
   before the bytes reach the guest.
 - Implement and test the first adapter on local Microsandbox using private
@@ -65,11 +65,11 @@ selected by the existing agent/shell auto-TTY rule. It cannot be saved.
 sbx [OPTIONS] --detachable [run] COMMAND...
 sbx exec --detachable [PTY OPTIONS] SELECTOR [--] COMMAND...
 sbx sessions [--json|-q|--quiet] [SELECTOR]
-sbx attach [SELECTOR [SESSION]]
+sbx attach [SELECTOR[:SESSION]]
 ```
 
-Starting a detachable workload creates a provider-assigned, sandbox-local,
-opaque session ID, prints the sandbox and session IDs to stderr once the PTY is
+Starting a detachable workload creates a provider-assigned, sandbox-local
+session number, prints the sandbox and session number to stderr once the PTY is
 ready, and attaches the current terminal. `Ctrl-P Ctrl-Q` detaches only this
 client and makes `sbx` return success; EOF, terminal closure, process death,
 and transport loss also detach without terminating the remote workload when
@@ -81,14 +81,19 @@ does not mean detach.
 and lists their provider-authoritative session inventory:
 
 ```text
-SANDBOX  SESSION  STATUS    ATTACHED  COMMAND  CREATED
-box      a13f92b8 Running   no        codex    2m ago
-box      91ce730d Running   yes       bash     8m ago
+#  STATE     COMMAND  AGE
+1  detached  codex    2m
+2  attached  bash     8m
 ```
 
 The JSON form uses bounded strings and exposes exact timestamps plus
 `sandbox`, `session`, `status`, `attached`, `command`, and `created`. Quiet
-form prints unambiguous `SANDBOX:SESSION` selectors.
+form prints unambiguous `SANDBOX:SESSION` selectors. The human form collapses
+liveness and attachment into `attached`, `detached`, `exited`, or `unknown`,
+uses a compact age, omits the repeated sandbox when every row belongs to one
+sandbox, and shows the user-requested command without template-expanded
+arguments. Multi-sandbox output uses `TARGET` values in `SANDBOX:SESSION`
+form. The table does not truncate commands to predict a terminal width.
 
 With no arguments, `attach` uses an empty sandbox selector. All singular
 sandbox name/fragment selection uses one shared resolution rule: apply
@@ -98,7 +103,9 @@ Otherwise apply the same exact-name/fragment rule to the global provider
 inventory and require exactly one match. An empty selector therefore selects
 the only CWD sandbox, or the only global sandbox when the CWD has none.
 Ambiguity reports the relevant matching sandboxes without attaching or starting
-a workload.
+a workload. `SELECTOR:SESSION` chooses a numbered session directly, while
+`:SESSION` applies the current-directory sandbox selection. The prototype does
+not accept the obsolete two-operand attach form.
 
 An explicit selector that resolves to an existing host directory retains its
 current distinct meaning: select sandboxes whose recorded launch directory is
@@ -158,12 +165,11 @@ because the filesystem is shared.
 
 ### Local Microsandbox adapter
 
-The local adapter automatically chooses short IDs from the sanitized
-executable basename, with `shell` as the fallback. The first session uses the
-unsuffixed name, then atomic provider allocation claims the first free numeric
-suffix such as `-2` or `-3`. IDs stay within 32 characters and cannot be
-selected by the user. Other providers retain their own opaque identity scheme,
-including native or gateway-preallocated Cloudflare session IDs.
+The local adapter atomically claims the first free sandbox-local number from
+`1` through `256`. A number remains the session identity for the lifetime of
+its provider record and may be reused only after that record is reconciled and
+retired. The command remains a descriptive display field, not an identifier.
+Other providers expose the same short numeric contract through their adapter.
 
 The local adapter uses one private dtach Unix-domain socket per session inside
 the existing sandbox. Commands are launched without shell interpolation through
@@ -278,7 +284,7 @@ next authenticated gateway operation rather than adding a scheduler.
 | 1 | Preserve multiple active workloads and sessions per sandbox. | This is an existing, heavily used LibreSBX contract. |
 | 2 | Make detachable execution opt-in with `--detachable`. | It adds capability without changing current PTY behavior or nesting users unexpectedly. |
 | 3 | Use `sessions` and `attach` as provider-neutral commands. | Users need discovery and reconnection independently of provider implementation. |
-| 4 | Use provider-assigned sandbox-local opaque IDs and one shared CWD-first, global-second singular sandbox resolver; a missing attach selector is empty. | Provider ownership supports local and remote identity schemes, sandbox scoping avoids a global namespace, and shared resolution prevents command-specific selector drift. |
+| 4 | Use provider-assigned sandbox-local session numbers and one shared CWD-first, global-second singular sandbox resolver; a missing attach selector is empty. | Sandbox scoping keeps numbers short, and shared resolution prevents command-specific selector drift. |
 | 5 | Intercept `Ctrl-P Ctrl-Q` in the host client. | One portable detach gesture must not depend on guest configuration or reach the application. |
 | 6 | Use one private dtach socket per local Microsandbox session with dtach input scanning disabled. | It is an off-the-shelf single-PTY carrier without tmux's window, prefix, screen, or nesting behavior. |
 | 7 | Do not install dtach implicitly into arbitrary images. | Image mutation is a trusted template decision and package managers are not universal. |
@@ -287,7 +293,7 @@ next authenticated gateway operation rather than adding a scheduler.
 | 10 | Promise no historical output beyond what a provider naturally buffers. | dtach deliberately keeps no screen history while Cloudflare has a bounded ring; durable recording is a separate product. |
 | 11 | Allow only one attached client per session in v1. | Multiple sessions satisfy the stated need without input/resize contention or collaboration semantics. |
 | 12 | Snapshot remote state only at a quiescent no-writer boundary. | Concurrent session writes make per-session-completion snapshots falsely consistent. |
-| 13 | Let the local Microsandbox adapter automatically allocate command-derived IDs using the first free numeric suffix. | Short IDs make local discovery and attach commands convenient without adding user-selected names or constraining other providers. |
+| 13 | Let adapters allocate stable sandbox-local numbers, with the local adapter atomically claiming the first free number. | Numeric targets reduce typing on narrow and mobile terminals without adding user-selected names or a host registry. |
 
 ## Risks & Assumptions
 
@@ -318,9 +324,10 @@ next authenticated gateway operation rather than adding a scheduler.
   redraw, and remote exit status work through initial attach and reattach.
 - [ ] `sessions` table, quiet, and JSON output are deterministic, bounded,
   sanitized, selector-scoped, and show attachment state.
-- [ ] Missing/ambiguous sandbox or session selectors, already-attached
-  sessions, noninteractive use, missing dtach, exited sessions, and uncertain
-  liveness produce actionable failures without starting another workload.
+- [ ] Missing/ambiguous sandbox selectors, missing session numbers,
+  already-attached sessions, noninteractive use, missing dtach, exited
+  sessions, and uncertain liveness produce actionable failures without
+  starting another workload.
 - [ ] Bare `sbx attach` uses the shared empty-selector rule: prefer exactly one
   CWD-associated sandbox, otherwise require exactly one global sandbox, then
   require exactly one live detachable session; ambiguity reports candidates

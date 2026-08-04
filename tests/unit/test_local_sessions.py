@@ -39,8 +39,10 @@ from libresbx.microsandbox_backend import (
     reconcile_detachable_sessions,
 )
 from libresbx.sessions import (
+    MAX_SESSION_FIELD_BYTES,
     MAX_SESSION_RESPONSE_BYTES,
     ReconciliationState,
+    SESSION_DISPLAY_COMMAND_METADATA,
     SessionAttachConflict,
     SessionAttachment,
     SessionContractError,
@@ -442,33 +444,18 @@ def test_two_fake_local_dtach_sessions_attach_independently_without_msb():
     assert first_attach.connection._endpoint.writes == [b"first-only"]
 
 
-@pytest.mark.parametrize(
-    ("executable", "expected"),
-    (
-        ("/bin/bash", "bash"),
-        ("/usr/local/bin/plain.Name_2-ok", "plain.Name_2-ok"),
-        ("/usr/local/bin/a  b💥c", "a-b-c"),
-        ("/usr/local/bin/...---___", "shell"),
-        ("/", "shell"),
-        ("/usr/local/bin/é漢", "shell"),
-        ("/usr/local/bin/" + "a" * 31 + "-tail", "a" * 31),
-    ),
-)
-def test_session_id_uses_bounded_sanitized_executable_basename(
-    executable,
-    expected,
-):
+@pytest.mark.parametrize("executable", ("/bin/bash", "/usr/local/bin/agent"))
+def test_session_id_is_a_sandbox_local_number(executable):
     provider = _provider(_FakeTransport(), "0" * 32)
 
     connection = provider.start_terminal(
         "box", (executable,), TERMINAL, SessionMetadata({})
     )
 
-    assert connection.session_id == SessionId(expected)
-    assert len(connection.session_id.value) <= 32
+    assert connection.session_id == SessionId("1")
 
 
-def test_same_command_sessions_use_first_free_numeric_suffix():
+def test_sessions_use_first_free_sandbox_local_numbers():
     transport = _FakeTransport()
     provider = _provider(
         transport,
@@ -485,31 +472,15 @@ def test_same_command_sessions_use_first_free_numeric_suffix():
     )
 
     assert tuple(connection.session_id.value for connection in connections) == (
-        "bash",
-        "bash-2",
-        "bash-3",
+        "1",
+        "2",
+        "3",
     )
     assert [
         command[5]
         for _sandbox, command, _limit in transport.captures
         if command[3] == "libresbx-session-init"
-    ] == ["bash", "bash", "bash-2", "bash", "bash-2", "bash-3"]
-
-
-def test_collision_suffix_keeps_session_id_within_total_length_bound():
-    provider = _provider(_FakeTransport(), "0" * 32, "1" * 32)
-    command = ("/usr/local/bin/" + "a" * 32,)
-
-    first = provider.start_terminal(
-        "box", command, TERMINAL, SessionMetadata({})
-    )
-    second = provider.start_terminal(
-        "box", command, TERMINAL, SessionMetadata({})
-    )
-
-    assert first.session_id.value == "a" * 32
-    assert second.session_id.value == "a" * 30 + "-2"
-    assert len(second.session_id.value) == 32
+    ] == ["1", "1", "2", "1", "2", "3"]
 
 
 def test_concurrent_same_command_starts_allocate_unique_session_ids():
@@ -529,14 +500,14 @@ def test_concurrent_same_command_starts_allocate_unique_session_ids():
         )
 
     assert {connection.session_id.value for connection in connections} == {
-        "bash",
-        "bash-2",
-        "bash-3",
-        "bash-4",
-        "bash-5",
-        "bash-6",
-        "bash-7",
-        "bash-8",
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
     }
 
 
@@ -561,9 +532,9 @@ def test_acknowledging_session_reuses_first_free_suffix():
         "box", ("/bin/bash",), TERMINAL, SessionMetadata({})
     )
 
-    assert first.session_id == SessionId("bash")
-    assert third.session_id == SessionId("bash-3")
-    assert replacement.session_id == SessionId("bash-2")
+    assert first.session_id == SessionId("1")
+    assert third.session_id == SessionId("3")
+    assert replacement.session_id == SessionId("2")
 
 
 def test_guest_mkdir_claim_admits_only_one_concurrent_attachment():
@@ -1673,7 +1644,7 @@ def test_start_waits_for_dtach_readiness_and_preserves_started_master_on_failure
         )
 
     assert "did not become ready" in str(not_ready.value)
-    session = transport.sessions[("box", "durable-workload")]
+    session = transport.sessions[("box", "1")]
     assert session.socket
     assert transport.terminals[0][2].closed
     assert [command[3] for _sandbox, command, _limit in transport.captures][-2:] == [
@@ -1766,6 +1737,68 @@ def test_start_preserves_exact_workload_argv_and_disables_dtach_input_scanning()
     assert document["command"].startswith("/tool with spaces")
 
 
+def test_session_metadata_keeps_user_command_separate_from_execution_argv():
+    transport = _FakeTransport()
+    provider = _provider(transport, "a" * 32)
+    execution = (
+        "codex",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "resume",
+        "x" * (MAX_SESSION_FIELD_BYTES + 1),
+    )
+
+    connection = provider.start_terminal(
+        "box",
+        execution,
+        TERMINAL,
+        SessionMetadata({SESSION_DISPLAY_COMMAND_METADATA: "codex resume"}),
+    )
+
+    _sandbox, guest_argv, _endpoint = transport.terminals[0]
+    assert guest_argv[9:] == execution
+    document = json.loads(
+        transport.sessions[("box", connection.session_id.value)].document
+    )
+    assert document["command"] == "codex resume"
+
+
+def test_display_command_boundary_is_exact_and_rejects_before_creation():
+    transport = _FakeTransport()
+    provider = _provider(transport, "a" * 32)
+    exact = "x" * MAX_SESSION_FIELD_BYTES
+
+    connection = provider.start_terminal(
+        "box", (exact,), TERMINAL, SessionMetadata({})
+    )
+
+    document = json.loads(
+        transport.sessions[("box", connection.session_id.value)].document
+    )
+    assert document["command"] == exact
+    assert provider.list_sessions("box").records[0].command == exact
+    activity = (
+        tuple(transport.sessions),
+        tuple(transport.captures),
+        tuple(transport.terminals),
+        tuple(transport.copies),
+    )
+
+    with pytest.raises(SessionContractError, match="exceeds 4096 UTF-8 bytes"):
+        provider.start_terminal(
+            "box",
+            ("x" * (MAX_SESSION_FIELD_BYTES + 1),),
+            TERMINAL,
+            SessionMetadata({}),
+        )
+
+    assert (
+        tuple(transport.sessions),
+        tuple(transport.captures),
+        tuple(transport.terminals),
+        tuple(transport.copies),
+    ) == activity
+
+
 def test_guest_terminal_scripts_have_no_inner_model_or_ctrl_l_redraw():
     scripts = (
         local_sessions._START_ATTACHMENT,
@@ -1780,11 +1813,14 @@ def test_guest_terminal_scripts_have_no_inner_model_or_ctrl_l_redraw():
 
 
 def test_safe_session_ids_are_the_only_guest_path_and_selection_input():
-    session_id = SessionId("bash-2")
+    session_id = SessionId("2")
     assert local_socket_path(session_id) == (
         f"{local_sessions.GUEST_SESSION_DIRECTORY}/{session_id}.socket"
     )
     for value in (
+        "0",
+        "257",
+        "2577",
         "a" * 33,
         "unsafe.",
         "unsafe/",
@@ -2316,14 +2352,14 @@ def test_real_initializer_converges_absent_state_and_allocates_unique_ids(
         )
 
     assert {connection.session_id.value for connection in connections} == {
-        "bash",
-        "bash-2",
+        "1",
+        "2",
     }
-    assert ("bash", 0) in transport.initializations
-    assert ("bash", 75) in transport.initializations
+    assert ("1", 0) in transport.initializations
+    assert ("1", 75) in transport.initializations
     assert all(status != 76 for _session_id, status in transport.initializations)
-    assert (state / "bash.json").is_file()
-    assert (state / "bash-2.json").is_file()
+    assert (state / "1.json").is_file()
+    assert (state / "2.json").is_file()
 
     admission = state / ".admission"
     admission.mkdir()
@@ -2334,8 +2370,8 @@ def test_real_initializer_converges_absent_state_and_allocates_unique_ids(
             local_sessions._INITIALIZE_SESSION,
             "libresbx-session-init",
             str(state),
-            "bash-3",
-            '{"session_id":"bash-3"}',
+            "3",
+            '{"session_id":"3"}',
         ),
         check=False,
         capture_output=True,
@@ -2346,7 +2382,7 @@ def test_real_initializer_converges_absent_state_and_allocates_unique_ids(
     admission.rmdir()
 
     assert not (state / ".admission").exists()
-    assert not (state / "bash-3.json").exists()
+    assert not (state / "3.json").exists()
     assert not tuple(state.glob("*.json.new"))
 
     mutation_root = tmp_path / "old-initializer"

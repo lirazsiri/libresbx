@@ -2589,7 +2589,7 @@ def test_every_session_sensitive_entrypoint_reconciles_before_its_decision(
     events = []
 
     if entrypoint in {"sessions", "attach"}:
-        session_id = SessionId("s-one")
+        session_id = SessionId("1")
         record = SessionRecord(
             sandbox="box",
             session_id=session_id,
@@ -2623,7 +2623,7 @@ def test_every_session_sensitive_entrypoint_reconciles_before_its_decision(
         else:
             application.attach(
                 "box",
-                "s-one",
+                "1",
                 TerminalSpec(24, 80, "xterm"),
                 current_directory=str(tmp_path),
             )
@@ -2738,7 +2738,7 @@ def test_every_session_sensitive_entrypoint_reconciles_before_its_decision(
 def test_final_detachable_session_syncs_once_then_rechecks_and_autostops(
     monkeypatch
 ):
-    session_id = SessionId("s-one")
+    session_id = SessionId("1")
     exit = SessionExit(CommandOutcome(exit_code=0))
     pending = ReconciliationResult(
         (
@@ -2808,11 +2808,11 @@ def test_final_detachable_session_syncs_once_then_rechecks_and_autostops(
         ("exclusive", "box"),
         ("provider", "inspect"),
         ("sync", "box", "post-run"),
-        ("reconciled", "box", "s-one"),
+        ("reconciled", "box", "1"),
         ("inventory", "box"),
-        ("acknowledged", "box", "s-one"),
+        ("acknowledged", "box", "1"),
         ("provider", "stop"),
-        ("autostopped", "box", "s-one"),
+        ("autostopped", "box", "1"),
         ("release", "exclusive"),
         ("release", "admission"),
     ]
@@ -2822,7 +2822,7 @@ def test_final_detachable_session_syncs_once_then_rechecks_and_autostops(
 def test_pending_reconciliation_never_autostops_or_replays_workload(
     failure, monkeypatch
 ):
-    session_id = SessionId("s-one")
+    session_id = SessionId("1")
     exit = SessionExit(CommandOutcome(exit_code=0))
     pending = ReconciliationResult(
         (
@@ -2832,7 +2832,7 @@ def test_pending_reconciliation_never_autostops_or_replays_workload(
         )
     )
     live = ReconciliationResult(
-        (ReconciliationItem(SessionId("s-two"), ReconciliationState.LIVE),)
+        (ReconciliationItem(SessionId("2"), ReconciliationState.LIVE),)
     )
     inventories = iter((pending, live if failure == "second-live" else pending))
     events = []
@@ -2890,7 +2890,7 @@ def test_pending_reconciliation_never_autostops_or_replays_workload(
 
 
 def test_acknowledgement_failure_never_autostops_or_loses_durable_mark():
-    session_id = SessionId("s-one")
+    session_id = SessionId("1")
     pending = ReconciliationResult(
         (
             ReconciliationItem(
@@ -2963,7 +2963,7 @@ def test_acknowledgement_failure_never_autostops_or_loses_durable_mark():
 def test_enumerated_context_finishes_cleanup_after_provider_evidence_is_gone(
     context, expected
 ):
-    session_id = SessionId("s-crash-recovery")
+    session_id = SessionId("1")
     events = []
     hooks = _session_hooks(
         session_inventory=lambda _name: (
@@ -2989,7 +2989,7 @@ def test_enumerated_context_finishes_cleanup_after_provider_evidence_is_gone(
 
 
 def test_enumerated_autostop_failure_remains_visibly_pending():
-    session_id = SessionId("s-autostop-pending")
+    session_id = SessionId("1")
     context = SessionHostContext(
         sync_required=True,
         autostop=True,
@@ -3020,7 +3020,7 @@ def test_enumerated_autostop_failure_remains_visibly_pending():
 
 
 def test_reconciled_unattended_exit_is_not_synchronized_or_replayed_again():
-    session_id = SessionId("s-one")
+    session_id = SessionId("1")
     pending = ReconciliationResult(
         (
             ReconciliationItem(
@@ -3066,7 +3066,7 @@ def test_provider_exec_syncs_with_live_session_but_blocks_uncertain_inventory(
 ):
     events = []
     isolated = object()
-    session_id = SessionId("s-blocking")
+    session_id = SessionId("1")
     result = (
         ReconciliationResult(
             (ReconciliationItem(session_id, ReconciliationState.LIVE),)
@@ -3303,7 +3303,7 @@ def test_provider_exec_rearms_recovery_after_pre_session_autostop(
     stop_calls = 0
     inventory_calls = 0
     context_present = True
-    session_id = SessionId("s-autostop")
+    session_id = SessionId("1")
     context = SessionHostContext(
         sync_required=False,
         autostop=True,
@@ -3534,7 +3534,7 @@ def test_restoration_cleanup_failure_preserves_interruption(phase):
 
 
 def test_explicit_sync_skips_both_directions_when_inventory_is_uncertain():
-    session_id = SessionId("s-blocking")
+    session_id = SessionId("1")
     result = ReconciliationResult(
         (
             ReconciliationItem(
@@ -3593,7 +3593,7 @@ def test_explicit_sync_skips_both_directions_when_inventory_is_uncertain():
 
 
 def test_explicit_sync_runs_both_directions_beside_live_session():
-    session_id = SessionId("s-live")
+    session_id = SessionId("1")
     isolated = object()
     events = []
 
@@ -3818,7 +3818,7 @@ def test_session_autostop_consumes_one_command_recovery_restoration(
 ):
     events = []
     current_status = status
-    session_id = SessionId("s-autostop")
+    session_id = SessionId("1")
     exit = SessionExit(CommandOutcome(exit_code=0))
     pending = ReconciliationResult(
         (
@@ -3899,7 +3899,7 @@ def test_session_autostop_consumes_one_command_recovery_restoration(
 
 def test_failed_session_autostop_does_not_retry_recovery_stop():
     events = []
-    session_id = SessionId("s-autostop")
+    session_id = SessionId("1")
     context = SessionHostContext(
         sync_required=False,
         autostop=True,
@@ -3947,7 +3947,7 @@ def test_session_application_recovers_stopped_local_inventory_before_use(
 ):
     events = []
     current_status = "Stopped"
-    session_id = SessionId("s-one")
+    session_id = SessionId("1")
     record = SessionRecord(
         sandbox="box",
         session_id=session_id,
@@ -4029,7 +4029,7 @@ def test_session_application_recovers_stopped_local_inventory_before_use(
     else:
         application.attach(
             "box",
-            "s-one",
+            "1",
             TerminalSpec(24, 80, "xterm"),
             current_directory=str(tmp_path),
         )
@@ -4051,8 +4051,8 @@ def test_session_application_recovers_stopped_local_inventory_before_use(
 def test_forced_rm_quiesces_every_session_before_sync_and_provider_stop(
     monkeypatch
 ):
-    first = SessionId("s-first")
-    second = SessionId("s-second")
+    first = SessionId("1")
+    second = SessionId("2")
     exit = SessionExit(CommandOutcome(signal=2))
     initial = ReconciliationResult(
         (
@@ -4129,8 +4129,8 @@ def test_forced_rm_quiesces_every_session_before_sync_and_provider_stop(
     assert events == [
         ("admission", "box"),
         ("inventory", "box"),
-        ("terminate", "box", "s-first"),
-        ("terminate", "box", "s-second"),
+        ("terminate", "box", "1"),
+        ("terminate", "box", "2"),
         ("inventory", "box"),
         ("probe", "box"),
         ("release", "probe:box"),
@@ -4220,7 +4220,7 @@ def test_forced_rm_models_ordinary_busy_separately_from_provider_uncertainty(
 def test_forced_rm_failure_transitions_never_reach_a_later_stage(
     failure, monkeypatch
 ):
-    session_id = SessionId("s-one")
+    session_id = SessionId("1")
     live = ReconciliationResult(
         (ReconciliationItem(session_id, ReconciliationState.LIVE),)
     )
@@ -6132,7 +6132,7 @@ def test_shared_coordinator_admits_ordinary_workloads_beside_live_session(
     release = threading.Event()
     effects = []
     errors = []
-    session_id = SessionId("s-live")
+    session_id = SessionId("1")
 
     def run(argv, **_kwargs):
         assert argv[1] == "inspect"

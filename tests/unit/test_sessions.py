@@ -6,8 +6,9 @@ from datetime import datetime, timezone
 
 import pytest
 
-from libresbx.cli import _emit_session_records
+from libresbx.cli import _emit_session_records, _format_session_age
 from libresbx.models import CommandOutcome
+from libresbx.sbx_compat import classify
 from libresbx.sessions import (
     MAX_RECONCILIATION_WORK_ITEMS,
     MAX_SESSION_FIELD_BYTES,
@@ -65,7 +66,7 @@ def _live(
     )
 
 
-def _exited(sandbox: str = "box", session: str = "ended") -> SessionRecord:
+def _exited(sandbox: str = "box", session: str = "1") -> SessionRecord:
     return SessionRecord(
         sandbox=sandbox,
         session_id=SessionId(session),
@@ -77,7 +78,7 @@ def _exited(sandbox: str = "box", session: str = "ended") -> SessionRecord:
     )
 
 
-def _uncertain(sandbox: str = "box", session: str = "unknown") -> SessionRecord:
+def _uncertain(sandbox: str = "box", session: str = "3") -> SessionRecord:
     return SessionRecord(
         sandbox=sandbox,
         session_id=SessionId(session),
@@ -99,8 +100,8 @@ def test_exact_contract_bounds_are_public_and_stable():
     assert MAX_RECONCILIATION_WORK_ITEMS == 256
 
 
-@pytest.mark.parametrize("value", ["a", "A0", "a.b-c_d", "z" * 4096])
-def test_session_ids_are_normalized_safe_opaque_values(value):
+@pytest.mark.parametrize("value", ["1", "2", "255", "256"])
+def test_session_ids_are_canonical_sandbox_local_numbers(value):
     assert str(SessionId(value)) == value
 
 
@@ -108,12 +109,12 @@ def test_session_ids_are_normalized_safe_opaque_values(value):
     "value",
     [
         "",
-        "-leading",
-        "has:separator",
-        "has/slash",
-        "has space",
-        "line\nbreak",
-        "é",
+        "0",
+        "01",
+        "257",
+        "-1",
+        "session",
+        "１",
         "x" * 4097,
     ],
 )
@@ -123,7 +124,7 @@ def test_invalid_session_ids_fail_at_the_provider_boundary(value):
 
 
 def test_display_field_accepts_exactly_four_kib_and_rejects_one_byte_more():
-    exact = _live("box", "id")
+    exact = _live("box", "1")
     record = SessionRecord(
         **{
             **exact.__dict__,
@@ -142,7 +143,7 @@ def test_display_field_accepts_exactly_four_kib_and_rejects_one_byte_more():
 
 
 def test_inventory_accepts_all_exact_limits():
-    records = tuple(_live("box", f"s{index}") for index in range(256))
+    records = tuple(_live("box", str(index)) for index in range(1, 257))
 
     inventory = SessionInventory(records, MAX_SESSION_RESPONSE_BYTES)
 
@@ -154,7 +155,10 @@ def test_inventory_accepts_all_exact_limits():
     ("records", "response_bytes", "message"),
     [
         (
-            tuple(_live("box", f"s{index}") for index in range(257)),
+            tuple(
+                _live("box", str(index % MAX_SESSION_RECORDS + 1))
+                for index in range(257)
+            ),
             0,
             "256 records",
         ),
@@ -207,7 +211,7 @@ def test_inventory_rejects_every_out_of_bound_shape(
 def test_invalid_record_state_combinations_are_unrepresentable(changes):
     base = {
         "sandbox": "box",
-        "session_id": SessionId("session"),
+        "session_id": SessionId("1"),
         "command": "bash",
         "created_at": NOW,
         "liveness": SessionLiveness.LIVE,
@@ -261,7 +265,7 @@ def test_reconciliation_accepts_exact_work_bound_and_preserves_pending_state():
     exit = SessionExit(CommandOutcome(exit_code=0))
     items = tuple(
         ReconciliationItem(
-            SessionId(f"s{index}"),
+            SessionId(str(index + 1)),
             ReconciliationState.PENDING,
             exit=exit,
         )
@@ -279,7 +283,10 @@ def test_reconciliation_accepts_exact_work_bound_and_preserves_pending_state():
 
 def test_reconciliation_rejects_one_work_item_over_the_bound():
     items = tuple(
-        ReconciliationItem(SessionId(f"s{index}"), ReconciliationState.LIVE)
+        ReconciliationItem(
+            SessionId(str(index % MAX_RECONCILIATION_WORK_ITEMS + 1)),
+            ReconciliationState.LIVE,
+        )
         for index in range(MAX_RECONCILIATION_WORK_ITEMS + 1)
     )
     with pytest.raises(SessionContractError, match="256 work items"):
@@ -290,15 +297,15 @@ def test_reconciliation_rejects_one_work_item_over_the_bound():
     "item",
     [
         lambda: ReconciliationItem(
-            SessionId("live"),
+            SessionId("1"),
             ReconciliationState.LIVE,
             exit=SessionExit(CommandOutcome(exit_code=0)),
         ),
         lambda: ReconciliationItem(
-            SessionId("ended"), ReconciliationState.RECONCILED
+            SessionId("2"), ReconciliationState.RECONCILED
         ),
         lambda: ReconciliationItem(
-            SessionId("unknown"), ReconciliationState.UNCERTAIN
+            SessionId("3"), ReconciliationState.UNCERTAIN
         ),
     ],
 )
@@ -312,7 +319,7 @@ def test_invalid_reconciliation_states_are_rejected(item):
     [
         lambda: SessionRecord(
             "box",
-            SessionId("ended"),
+            SessionId("1"),
             "true",
             NOW,
             SessionLiveness.EXITED,
@@ -321,7 +328,7 @@ def test_invalid_reconciliation_states_are_rejected(item):
         ),
         lambda: SessionRecord(
             "box",
-            SessionId("unknown"),
+            SessionId("2"),
             "true",
             NOW,
             SessionLiveness.UNCERTAIN,
@@ -337,12 +344,12 @@ def test_invalid_reconciliation_states_are_rejected(item):
             uncertainty=object(),
         ),
         lambda: ReconciliationItem(
-            SessionId("ended"),
+            SessionId("3"),
             ReconciliationState.RECONCILED,
             exit=object(),
         ),
         lambda: ReconciliationItem(
-            SessionId("unknown"),
+            SessionId("4"),
             ReconciliationState.UNCERTAIN,
             uncertainty=object(),
         ),
@@ -358,7 +365,7 @@ def test_nested_state_evidence_requires_explicit_contract_types(item):
     [
         lambda: SessionAttachResult(),
         lambda: SessionAttachResult(
-            connection=_FakeConnection(SessionId("claimed")),
+            connection=_FakeConnection(SessionId("1")),
             conflict=SessionAttachConflict.ATTACHED,
         ),
         lambda: SessionAttachResult(conflict="attached"),
@@ -491,12 +498,12 @@ def test_multi_target_matching_retains_fragment_and_directory_cardinality(
     [
         (_exited(), SessionResolutionReason.EXITED),
         (
-            _live("box", "attached", attachment=SessionAttachment.ATTACHED),
+            _live("box", "2", attachment=SessionAttachment.ATTACHED),
             SessionResolutionReason.ATTACHED,
         ),
         (_uncertain(), SessionResolutionReason.UNCERTAIN),
         (
-            _live("box", "ordinary", detachable=False),
+            _live("box", "4", detachable=False),
             SessionResolutionReason.NOT_DETACHABLE,
         ),
     ],
@@ -509,76 +516,76 @@ def test_attach_rejects_each_non_attachable_state(record, reason):
     assert caught.value.reason is reason
 
 
-def test_session_selection_uses_exact_preference_and_reports_ambiguity():
-    records = (_live("box", "abc"), _live("box", "abc-extra"))
+def test_session_selection_requires_an_exact_number_and_reports_ambiguity():
+    records = (_live("box", "1"), _live("box", "12"))
 
     assert resolve_attachable_session(
-        records, sandbox="box", selector="abc"
-    ).session_id == SessionId("abc")
+        records, sandbox="box", selector="1"
+    ).session_id == SessionId("1")
+    with pytest.raises(SessionResolutionError) as missing:
+        resolve_attachable_session(records, sandbox="box", selector="2")
+    assert missing.value.reason is SessionResolutionReason.MISSING
     with pytest.raises(SessionResolutionError) as caught:
         resolve_attachable_session(records, sandbox="box", selector=None)
     assert caught.value.reason is SessionResolutionReason.AMBIGUOUS
-    assert caught.value.candidates == (SessionId("abc"), SessionId("abc-extra"))
-    assert str(caught.value).endswith("ambiguous: abc, abc-extra")
+    assert caught.value.candidates == (SessionId("1"), SessionId("12"))
+    assert str(caught.value).endswith("ambiguous: 1, 12")
 
 
 def test_bare_attach_selects_only_live_detachable_candidates():
-    records = (_exited(session="ended"), _live("box", "ready"))
+    records = (_exited(session="1"), _live("box", "2"))
 
     assert resolve_attachable_session(
         records, sandbox="box", selector=None
-    ).session_id == SessionId("ready")
+    ).session_id == SessionId("2")
 
 
 def test_bare_attach_ambiguity_reports_only_live_detachable_candidates():
     records = (
-        _exited(session="ended"),
-        _live("box", "one"),
-        _live("box", "two"),
+        _exited(session="1"),
+        _live("box", "2"),
+        _live("box", "3"),
     )
 
     with pytest.raises(SessionResolutionError) as caught:
         resolve_attachable_session(records, sandbox="box", selector=None)
 
     assert caught.value.reason is SessionResolutionReason.AMBIGUOUS
-    assert caught.value.candidates == (SessionId("one"), SessionId("two"))
-    assert str(caught.value).endswith("ambiguous: one, two")
+    assert caught.value.candidates == (SessionId("2"), SessionId("3"))
+    assert str(caught.value).endswith("ambiguous: 2, 3")
 
 
 def test_bare_attach_reports_one_live_attached_candidate():
-    record = _live(
-        "box", "owned", attachment=SessionAttachment.ATTACHED
-    )
+    record = _live("box", "1", attachment=SessionAttachment.ATTACHED)
 
     with pytest.raises(SessionResolutionError) as caught:
         resolve_attachable_session((record,), sandbox="box", selector=None)
 
     assert caught.value.reason is SessionResolutionReason.ATTACHED
-    assert caught.value.candidates == (SessionId("owned"),)
+    assert caught.value.candidates == (SessionId("1"),)
 
 
 def test_bare_attach_does_not_prefer_detached_over_live_attached_candidate():
     records = (
-        _live("box", "owned", attachment=SessionAttachment.ATTACHED),
-        _live("box", "ready"),
+        _live("box", "1", attachment=SessionAttachment.ATTACHED),
+        _live("box", "2"),
     )
 
     with pytest.raises(SessionResolutionError) as caught:
         resolve_attachable_session(records, sandbox="box", selector=None)
 
     assert caught.value.reason is SessionResolutionReason.AMBIGUOUS
-    assert caught.value.candidates == (SessionId("owned"), SessionId("ready"))
+    assert caught.value.candidates == (SessionId("1"), SessionId("2"))
 
 
 @pytest.mark.parametrize(
     ("output", "expected"),
     [
-        ("quiet", "box???:safe\n"),
+        ("quiet", "box???:1\n"),
         (
             "table",
-            "SANDBOX  SESSION  STATUS  ATTACHED  COMMAND  CREATED\n"
-            "box???   safe     live    no        echo???  "
-            "2026-07-29T03:00:00+00:00\n",
+            "#  STATE     COMMAND  AGE\n"
+            "1  detached  echo???  2h\n",
         ),
     ],
 )
@@ -587,14 +594,18 @@ def test_session_text_output_sanitizes_untrusted_display_fields(
 ):
     record = SessionRecord(
         sandbox="box\n\x1b界",
-        session_id=SessionId("safe"),
+        session_id=SessionId("1"),
         command="echo\n\x1b界",
         created_at=NOW,
         liveness=SessionLiveness.LIVE,
         attachment=SessionAttachment.DETACHED,
     )
 
-    _emit_session_records((record,), output=output)
+    _emit_session_records(
+        (record,),
+        output=output,
+        now=datetime(2026, 7, 29, 5, 0, tzinfo=timezone.utc),
+    )
 
     assert capsys.readouterr().out == expected
 
@@ -603,7 +614,7 @@ def test_session_table_output_aligns_unequal_width_columns(capsys):
     records = (
         SessionRecord(
             sandbox="b",
-            session_id=SessionId("shell"),
+            session_id=SessionId("1"),
             command="echo",
             created_at=NOW,
             liveness=SessionLiveness.LIVE,
@@ -611,7 +622,7 @@ def test_session_table_output_aligns_unequal_width_columns(capsys):
         ),
         SessionRecord(
             sandbox="long-box",
-            session_id=SessionId("bash-2"),
+            session_id=SessionId("2"),
             command="python -m worker",
             created_at=NOW,
             liveness=SessionLiveness.UNCERTAIN,
@@ -622,33 +633,103 @@ def test_session_table_output_aligns_unequal_width_columns(capsys):
         ),
     )
 
-    _emit_session_records(records, output="table")
+    _emit_session_records(
+        records,
+        output="table",
+        now=datetime(2026, 7, 29, 5, 0, tzinfo=timezone.utc),
+    )
 
     lines = capsys.readouterr().out.splitlines()
     starts = tuple(lines[0].index(header) for header in (
-        "SANDBOX",
-        "SESSION",
-        "STATUS",
-        "ATTACHED",
+        "TARGET",
+        "STATE",
         "COMMAND",
-        "CREATED",
+        "AGE",
     ))
     assert tuple(lines[1][start:].split(maxsplit=1)[0] for start in starts) == (
-        "b",
-        "shell",
-        "live",
-        "no",
+        "b:1",
+        "detached",
         "echo",
-        NOW.isoformat(),
+        "2h",
     )
     assert tuple(lines[2][start:].split(maxsplit=1)[0] for start in starts) == (
-        "long-box",
-        "bash-2",
-        "uncertain",
+        "long-box:2",
         "unknown",
         "python",
-        NOW.isoformat(),
+        "2h",
     )
+
+
+def test_emitted_multi_sandbox_targets_are_accepted_attach_identities(capsys):
+    records = (_live("one", "1"), _live("two", "256"))
+
+    _emit_session_records(records, output="quiet")
+    quiet_targets = capsys.readouterr().out.splitlines()
+    _emit_session_records(records, output="table", now=NOW)
+    table_targets = [
+        line.split(maxsplit=1)[0]
+        for line in capsys.readouterr().out.splitlines()[1:]
+    ]
+
+    assert quiet_targets == table_targets == ["one:1", "two:256"]
+    requests = [classify(["attach", target]) for target in quiet_targets]
+    assert [request.selector for request in requests] == ["one", "two"]
+    assert [request.session_selector for request in requests] == ["1", "256"]
+
+
+def test_session_table_never_truncates_the_recorded_command(capsys):
+    record = SessionRecord(
+        sandbox="box",
+        session_id=SessionId("1"),
+        command="codex --dangerously-bypass-hook-trust --yolo and-more",
+        created_at=NOW,
+        liveness=SessionLiveness.LIVE,
+        attachment=SessionAttachment.ATTACHED,
+    )
+
+    _emit_session_records((record,), output="table", now=NOW)
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[1].endswith("  <1m")
+    assert record.command in lines[1]
+
+
+def test_session_json_retains_exact_lifecycle_fields_and_timestamp(capsys):
+    record = _live("box", "1", attachment=SessionAttachment.ATTACHED)
+
+    _emit_session_records((record,), output="json")
+
+    import json
+
+    assert json.loads(capsys.readouterr().out) == [
+        {
+            "sandbox": "box",
+            "session": "1",
+            "status": "live",
+            "attached": True,
+            "command": "codex",
+            "created": NOW.isoformat(),
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("seconds", "expected"),
+    (
+        (0, "<1m"),
+        (60, "1m"),
+        (3600, "1h"),
+        (86400, "1d"),
+        (14 * 86400, "2w"),
+        (364 * 86400, "52w"),
+        (365 * 86400, "1y"),
+    ),
+)
+def test_session_age_uses_compact_human_units(seconds, expected):
+    created = datetime.fromtimestamp(0, tz=timezone.utc)
+    observed = datetime.fromtimestamp(seconds, tz=timezone.utc)
+
+    assert _format_session_age(created, observed) == expected
 
 
 @pytest.mark.parametrize(
@@ -692,7 +773,7 @@ class _FakeProvider:
 
     def start_terminal(self, sandbox, command, terminal, metadata):
         self.events.append(("start", sandbox, tuple(command)))
-        return _FakeConnection(SessionId("created"))
+        return _FakeConnection(SessionId("1"))
 
     def list_sessions(self, sandbox):
         self.events.append(("list", sandbox))
@@ -717,33 +798,33 @@ class _FakeProvider:
 
 
 def test_fake_provider_runs_two_independent_session_attach_flows(tmp_path):
-    records = (_live("box", "first"), _live("box", "second"))
+    records = (_live("box", "1"), _live("box", "2"))
     provider = _FakeProvider(records)
     application = SessionApplication(
         lambda: (SandboxRecord("box", str(tmp_path)),), provider
     )
 
     first = application.attach(
-        "", "first", TERMINAL, current_directory=str(tmp_path)
+        "", "1", TERMINAL, current_directory=str(tmp_path)
     )
     second = application.attach(
-        "", "second", TERMINAL, current_directory=str(tmp_path)
+        "", "2", TERMINAL, current_directory=str(tmp_path)
     )
 
-    assert first.session_id == SessionId("first")
-    assert second.session_id == SessionId("second")
+    assert first.session_id == SessionId("1")
+    assert second.session_id == SessionId("2")
     assert provider.events == [
         ("reconcile", "box"),
         ("list", "box"),
-        ("attach", "box", "first"),
+        ("attach", "box", "1"),
         ("reconcile", "box"),
         ("list", "box"),
-        ("attach", "box", "second"),
+        ("attach", "box", "2"),
     ]
 
 
 def test_fake_provider_one_session_zero_argument_attach_succeeds(tmp_path):
-    provider = _FakeProvider((_live("box", "only"),))
+    provider = _FakeProvider((_live("box", "1"),))
     application = SessionApplication(
         lambda: (SandboxRecord("box", str(tmp_path)),), provider
     )
@@ -752,8 +833,8 @@ def test_fake_provider_one_session_zero_argument_attach_succeeds(tmp_path):
         "", None, TERMINAL, current_directory=str(tmp_path)
     )
 
-    assert connection.session_id == SessionId("only")
-    assert provider.events[-1] == ("attach", "box", "only")
+    assert connection.session_id == SessionId("1")
+    assert provider.events[-1] == ("attach", "box", "1")
 
 
 def test_competing_attach_is_rejected_by_atomic_provider_claim(tmp_path):
@@ -769,7 +850,7 @@ def test_competing_attach_is_rejected_by_atomic_provider_claim(tmp_path):
             self.claimed = True
             return SessionAttachResult.claimed(_FakeConnection(session_id))
 
-    provider = CompetingProvider((_live("box", "only"),))
+    provider = CompetingProvider((_live("box", "1"),))
     application = SessionApplication(
         lambda: (SandboxRecord("box", str(tmp_path)),), provider
     )
@@ -782,23 +863,23 @@ def test_competing_attach_is_rejected_by_atomic_provider_claim(tmp_path):
             "", None, TERMINAL, current_directory=str(tmp_path)
         )
 
-    assert first.session_id == SessionId("only")
+    assert first.session_id == SessionId("1")
     assert caught.value.reason is SessionResolutionReason.ATTACHED
-    assert caught.value.selector == "only"
-    assert str(caught.value) == "session selector 'only' is attached: only"
+    assert caught.value.selector == "1"
+    assert str(caught.value) == "session selector '1' is attached: 1"
     assert provider.events == [
         ("reconcile", "box"),
         ("list", "box"),
-        ("attach", "box", "only"),
+        ("attach", "box", "1"),
         ("reconcile", "box"),
         ("list", "box"),
-        ("attach", "box", "only"),
+        ("attach", "box", "1"),
     ]
 
 
 def test_sandbox_and_session_ambiguity_never_call_attach(tmp_path):
     provider = _FakeProvider(
-        (_live("one", "first"), _live("one", "second"))
+        (_live("one", "1"), _live("one", "2"))
     )
     ambiguous_sandboxes = SessionApplication(
         lambda: (

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from conftest import run_sandbox
-from libresbx.cli import main, parse_args
+from libresbx.cli import _requested_session_command, main, parse_args
 from libresbx.config import ConfigStore
 from libresbx.environment_templates import builtin_template
 from libresbx.errors import InfrastructureFailure
@@ -80,6 +80,42 @@ def _write_global_config(home, xdg, contents):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(contents)
     return path
+
+
+@pytest.mark.parametrize(
+    ("requested", "resolved", "template_selector", "agent", "expected"),
+    (
+        (
+            ("codex",),
+            ("codex", "--dangerously-bypass-approvals-and-sandbox"),
+            None,
+            "codex",
+            ("codex",),
+        ),
+        (
+            ("run", "codex", "resume"),
+            (
+                "codex",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "resume",
+            ),
+            None,
+            "codex",
+            ("codex", "resume"),
+        ),
+        ((), ("codex", "--internal"), "codex", "codex", ("codex",)),
+        ((), ("/bin/bash",), None, None, ("/bin/bash",)),
+    ),
+)
+def test_requested_session_command_hides_template_expansion(
+    requested, resolved, template_selector, agent, expected
+):
+    assert _requested_session_command(
+        requested,
+        resolved,
+        template_selector=template_selector,
+        agent=agent,
+    ) == expected
 
 
 def _default_template(project, home, xdg, contents="", *, project_level=False):
@@ -192,7 +228,9 @@ class TestUsage:
             "Several independent sessions may be live in one sandbox"
             in sessions
         )
-        assert "sbx attach [SELECTOR [SESSION]]" in attach
+        assert "sbx attach [SELECTOR[:SESSION]]" in attach
+        assert "SELECTOR:SESSION" in attach
+        assert ":SESSION" in attach
         assert (
             "prefer the only sandbox launched from the current directory"
             in attach

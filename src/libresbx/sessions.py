@@ -24,6 +24,7 @@ MAX_SESSION_RECORDS = 256
 MAX_SESSION_RESPONSE_BYTES = 1024 * 1024
 MAX_SESSION_FIELD_BYTES = 4 * 1024
 MAX_RECONCILIATION_WORK_ITEMS = 256
+SESSION_DISPLAY_COMMAND_METADATA = "libresbx.display-command"
 
 
 class SessionContractError(ValueError):
@@ -56,27 +57,42 @@ def sanitize_session_display(value: str) -> str:
     )
 
 
+def format_session_command(command: Sequence[str]) -> str:
+    """Format user-requested argv without losing accepted command text."""
+
+    if any(not isinstance(argument, str) for argument in command):
+        raise SessionContractError("session command arguments must be text")
+    display = " ".join(command)
+    try:
+        encoded = display.encode("utf-8")
+    except UnicodeError as error:
+        raise SessionContractError(
+            "session command must be valid UTF-8 text"
+        ) from error
+    if len(encoded) > MAX_SESSION_FIELD_BYTES:
+        raise SessionContractError(
+            f"session command exceeds {MAX_SESSION_FIELD_BYTES} UTF-8 bytes"
+        )
+    return display
+
+
 @dataclass(frozen=True, order=True)
 class SessionId:
-    """One provider-assigned opaque ID, scoped to a single sandbox."""
+    """One canonical sandbox-local session number from 1 through 256."""
 
     value: str
 
     def __post_init__(self) -> None:
         value = normalize_session_field(self.value, field="session ID")
-        if not value:
-            raise SessionContractError("session ID must not be empty")
-        if not value[0].isascii() or not value[0].isalnum():
-            raise SessionContractError(
-                "session ID must start with an ASCII letter or digit"
-            )
-        if any(
-            not character.isascii()
-            or not (character.isalnum() or character in "._-")
-            for character in value
+        if (
+            not value.isascii()
+            or not value.isdecimal()
+            or value.startswith("0")
+            or len(value) > 3
+            or int(value) > MAX_SESSION_RECORDS
         ):
             raise SessionContractError(
-                "session ID may contain only ASCII letters, digits, '.', '_', and '-'"
+                "session ID must be a canonical number from 1 through 256"
             )
         object.__setattr__(self, "value", value)
 
@@ -734,7 +750,7 @@ def resolve_session(
     sandbox: str,
     selector: str | None,
 ) -> SessionRecord:
-    """Resolve one sandbox-local exact name or unique fragment."""
+    """Resolve one sandbox-local exact session number."""
 
     inventory = tuple(record for record in records if record.sandbox == sandbox)
     fragment = "" if selector is None else normalize_session_field(
@@ -742,15 +758,11 @@ def resolve_session(
     )
     if selector is not None and not fragment:
         raise SessionResolutionError(SessionResolutionReason.MISSING, selector)
-    candidates = tuple(
-        record for record in inventory if fragment in record.session_id.value
+    candidates = (
+        tuple(record for record in inventory if record.session_id.value == fragment)
+        if fragment
+        else inventory
     )
-    if fragment:
-        exact = tuple(
-            record for record in candidates if record.session_id.value == fragment
-        )
-        if exact:
-            candidates = exact
     if len(candidates) != 1:
         reason = (
             SessionResolutionReason.MISSING

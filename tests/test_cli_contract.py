@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 import libresbx.cli as cli
+import libresbx.microsandbox_backend as microsandbox_backend
 from libresbx.cli import main
 from libresbx.config import ConfigStore
 from libresbx.errors import InfrastructureFailure, OutputStream
@@ -55,6 +56,7 @@ from libresbx.microsandbox_backend import (
 )
 from libresbx.models import CommandOutcome, SyncHooksOutcome
 from libresbx.sessions import (
+    MAX_SESSION_FIELD_BYTES,
     ReconciliationItem,
     ReconciliationResult,
     ReconciliationState,
@@ -64,6 +66,7 @@ from libresbx.sessions import (
     SessionId,
     SessionUncertainty,
     SessionUncertaintyReason,
+    TerminalSpec,
     match_sandboxes,
     resolve_singular_sandbox,
 )
@@ -274,6 +277,184 @@ def _preview_live_policy(monkeypatch):
             live_mask_error=None,
         ),
     )
+
+
+def test_oversized_detachable_command_fails_before_prepare_or_provider_start(
+    tmp_path, monkeypatch, capsys
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    policy = SimpleNamespace(isolated=False, masks=(), warning=None)
+    plan = SimpleNamespace(
+        sandbox_name="box",
+        command=("expanded-command",),
+        cwd="/home/agent",
+        identity="a" * 64,
+        secrets=(),
+    )
+    events = []
+
+    class Session:
+        notices = ()
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def prepare(self):
+            events.append("prepare")
+
+        def close(self):
+            events.append("close")
+
+    class Provider:
+        def reconcile_sessions(self, _sandbox):
+            return ReconciliationResult(())
+
+        def start_terminal(self, *args, **kwargs):
+            events.append("provider-start")
+            raise AssertionError("oversized command reached provider")
+
+    def run(argv, **_kwargs):
+        raise AssertionError(argv)
+
+    monkeypatch.setattr("libresbx.cli.plan_workspace", lambda *a, **k: policy)
+    monkeypatch.setattr("libresbx.cli.MicrosandboxPlan.build", lambda *a, **k: plan)
+    monkeypatch.setattr(
+        "libresbx.cli.select_microsandbox_plan",
+        lambda value, **kwargs: (value, False),
+    )
+    monkeypatch.setattr("libresbx.cli.MicrosandboxSession", Session)
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True)
+    monkeypatch.chdir(tmp_path)
+
+    result = main(
+        [
+            "--detachable",
+            "run",
+            "--",
+            "x" * (MAX_SESSION_FIELD_BYTES + 1),
+        ],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+        session_application=SessionApplication(lambda: (), Provider()),
+    )
+
+    assert result == 1
+    assert events == ["close"]
+    assert capsys.readouterr().err == (
+        "Cannot start detachable session: session command exceeds "
+        "4096 UTF-8 bytes.\n"
+    )
+
+
+def test_oversized_detachable_exec_fails_before_resolution_or_lifecycle(
+    tmp_path, monkeypatch, capsys
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    events = []
+
+    class Provider:
+        def reconcile_sessions(self, _sandbox):
+            events.append("reconcile")
+            return ReconciliationResult(())
+
+        def start_terminal(self, *args, **kwargs):
+            events.append("provider-start")
+            raise AssertionError("oversized exec reached provider")
+
+    def run(argv, **_kwargs):
+        events.append(tuple(argv)[1])
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(
+        cli,
+        "_provider_lifecycle_hooks",
+        lambda *args, **kwargs: object(),
+    )
+    monkeypatch.chdir(tmp_path)
+
+    result = main(
+        [
+            "exec",
+            "--detachable",
+            "-t",
+            "box",
+            "--",
+            "x" * (MAX_SESSION_FIELD_BYTES + 1),
+        ],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+        session_application=SessionApplication(lambda: (), Provider()),
+    )
+
+    assert result == 1
+    assert events == []
+    assert capsys.readouterr().err == (
+        "Cannot start detachable session: session command exceeds "
+        "4096 UTF-8 bytes.\n"
+    )
+
+
+def test_exact_bound_detachable_exec_retains_user_command_metadata(monkeypatch):
+    exact = "x" * MAX_SESSION_FIELD_BYTES
+    captured = {}
+    connection = object()
+
+    class Application:
+        def start_resolved(self, sandbox, command, terminal, metadata):
+            captured.update(
+                sandbox=sandbox,
+                command=command,
+                terminal=terminal,
+                metadata=metadata,
+            )
+            return connection
+
+    hooks = SimpleNamespace(
+        acquire_workload=lambda _sandbox: "lease",
+        release_lock=lambda _lease: None,
+    )
+    monkeypatch.setattr(
+        microsandbox_backend,
+        "_resolve_selector",
+        lambda *args, **kwargs: ((), ("box",)),
+    )
+    monkeypatch.setattr(
+        microsandbox_backend,
+        "_reconcile_detachable_sessions_with_recovery",
+        lambda *args, **kwargs: ReconciliationResult(()),
+    )
+    monkeypatch.setattr(
+        microsandbox_backend,
+        "_inspect_lifecycle_target",
+        lambda *args, **kwargs: SimpleNamespace(status="Running", labels={}),
+    )
+    monkeypatch.setattr(
+        microsandbox_backend,
+        "_require_lifecycle_oauth_admission",
+        lambda *args, **kwargs: None,
+    )
+
+    sandbox, result = microsandbox_backend.start_provider_detachable_session(
+        ("exec", "--tty", "box", "--", exact),
+        selector="box",
+        terminal=TerminalSpec(24, 80, "xterm"),
+        application=Application(),
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=_microsandbox_dependencies(
+            lambda argv, **kwargs: (_ for _ in ()).throw(AssertionError(argv))
+        ),
+        hooks=hooks,
+    )
+
+    assert (sandbox, result) == ("box", connection)
+    assert captured["command"] == (exact,)
+    assert captured["metadata"].values["libresbx.display-command"] == exact
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
@@ -4370,7 +4551,7 @@ def test_managed_existing_run_rearms_recovery_after_pre_session_autostop(
     provider_stop_calls = 0
     inventory_calls = 0
     context_present = True
-    session_id = SessionId("s-autostop")
+    session_id = SessionId("1")
     context = SessionHostContext(
         sync_required=False,
         autostop=True,
@@ -4551,7 +4732,7 @@ def test_managed_reuse_shares_live_session_but_blocks_uncertain_inventory(
     policy = SimpleNamespace(isolated=True, masks=(), warning=None)
     plan = SimpleNamespace(sandbox_name="box", identity="a" * 64, secrets=())
     events = []
-    session_id = SessionId("s-blocking")
+    session_id = SessionId("1")
     reconciliation = (
         ReconciliationResult(
             (ReconciliationItem(session_id, ReconciliationState.LIVE),)

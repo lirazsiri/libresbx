@@ -119,6 +119,7 @@ from .synchronization import run_sync_hooks
 from .sessions import (
     ReconciliationResult,
     ReconciliationState,
+    SESSION_DISPLAY_COMMAND_METADATA,
     SessionApplication,
     SessionContractError,
     SessionId,
@@ -127,6 +128,7 @@ from .sessions import (
     SessionRecord,
     TerminalConnectionState,
     TerminalSpec,
+    format_session_command,
     sanitize_session_display,
 )
 
@@ -450,6 +452,7 @@ def _emit_session_records(
     records: Sequence[SessionRecord],
     *,
     output: str,
+    now: datetime | None = None,
 ) -> None:
     if output == "json":
         import json
@@ -482,24 +485,36 @@ def _emit_session_records(
         return
     if not records:
         return
-    headers = ("SANDBOX", "SESSION", "STATUS", "ATTACHED", "COMMAND", "CREATED")
+    observed_at = now or datetime.now(timezone.utc)
+    if observed_at.tzinfo is None or observed_at.utcoffset() is None:
+        raise ValueError("session inventory clock must be timezone-aware")
+    one_sandbox = len({record.sandbox for record in records}) == 1
+    headers = (
+        ("#", "STATE", "COMMAND", "AGE")
+        if one_sandbox
+        else ("TARGET", "STATE", "COMMAND", "AGE")
+    )
     rows: list[tuple[str, ...]] = []
     for record in records:
-        attached = (
-            "yes"
-            if record.attachment.value == "attached"
-            else "no"
-            if record.attachment.value == "detached"
+        state = (
+            record.attachment.value
+            if record.liveness.value == "live"
+            else "exited"
+            if record.liveness.value == "exited"
             else "unknown"
+        )
+        session = sanitize_session_display(record.session_id.value)
+        target = (
+            session
+            if one_sandbox
+            else f"{sanitize_session_display(record.sandbox)}:{session}"
         )
         rows.append(
             (
-                sanitize_session_display(record.sandbox),
-                sanitize_session_display(record.session_id.value),
-                record.liveness.value,
-                attached,
+                target,
+                state,
                 sanitize_session_display(record.command),
-                record.created_at.isoformat(),
+                _format_session_age(record.created_at, observed_at),
             )
         )
     widths = tuple(
@@ -515,6 +530,24 @@ def _emit_session_records(
                 for index, value in enumerate(row)
             )
         )
+
+
+def _format_session_age(created_at: datetime, now: datetime) -> str:
+    seconds = max(0, int((now - created_at).total_seconds()))
+    if seconds < 60:
+        return "<1m"
+    minutes = seconds // 60
+    if minutes < 60:
+        return f"{minutes}m"
+    hours = minutes // 60
+    if hours < 24:
+        return f"{hours}h"
+    days = hours // 24
+    if days < 14:
+        return f"{days}d"
+    if days < 365:
+        return f"{days // 7}w"
+    return f"{days // 365}y"
 
 
 def _automatic_template_selector(
@@ -546,9 +579,30 @@ def _host_config_home(environment: Mapping[str, str]) -> str | None:
     return None
 
 
+def _requested_session_command(
+    requested: tuple[str, ...],
+    resolved: tuple[str, ...],
+    *,
+    template_selector: str | None,
+    agent: str | None,
+) -> tuple[str, ...]:
+    """Keep session inventory aligned with the command the user entered."""
+
+    visible = requested[1:] if requested[:1] == ("run",) else requested
+    if visible:
+        return visible
+    if agent is not None:
+        return (agent,)
+    if template_selector:
+        template_name = os.path.basename(template_selector.rstrip(os.sep))
+        return (template_name or template_selector,)
+    return resolved
+
+
 def _run_microsandbox(
     cwd: str,
     command: tuple[str, ...],
+    session_command: tuple[str, ...],
     options: ParsedOptions,
     document: ConfigDocument,
     template_selector: str | None,
@@ -801,6 +855,13 @@ def _run_microsandbox(
                     "Detachable managed execution requires a terminal.",
                     stream=OutputStream.STDERR,
                 )
+            try:
+                display_command = format_session_command(session_command)
+            except SessionContractError as error:
+                raise InfrastructureFailure(
+                    f"Cannot start detachable session: {error}.",
+                    stream=OutputStream.STDERR,
+                ) from error
             session.prepare()
             plan = getattr(session, "plan", plan)
             connection = session_application.start_resolved(
@@ -818,6 +879,7 @@ def _run_microsandbox(
                             else "false"
                         ),
                         "libresbx.cwd": plan.cwd,
+                        SESSION_DISPLAY_COMMAND_METADATA: display_command,
                     }
                 ),
             )
@@ -2084,16 +2146,22 @@ def main(
                         "session provider.",
                         stream=OutputStream.STDERR,
                     )
-                sandbox_name, connection = start_provider_detachable_session(
-                    route.argv,
-                    selector=route.selector,
-                    terminal=_terminal_spec(runtime_environment),
-                    application=effective_session_application,
-                    executable=executable,
-                    environment=runtime_environment,
-                    dependencies=microsandbox_dependencies,
-                    hooks=lifecycle_hooks,
-                )
+                try:
+                    sandbox_name, connection = start_provider_detachable_session(
+                        route.argv,
+                        selector=route.selector,
+                        terminal=_terminal_spec(runtime_environment),
+                        application=effective_session_application,
+                        executable=executable,
+                        environment=runtime_environment,
+                        dependencies=microsandbox_dependencies,
+                        hooks=lifecycle_hooks,
+                    )
+                except SessionContractError as error:
+                    raise InfrastructureFailure(
+                        f"Cannot start detachable session: {error}.",
+                        stream=OutputStream.STDERR,
+                    ) from error
                 connection_outcome = connection.wait()
                 if connection_outcome.exit is not None:
                     reconcile_detachable_sessions(
@@ -2245,9 +2313,16 @@ def main(
             resolved_command = _interactive_shell_command(
                 runtime_environment.get("SHELL")
             )
+        session_command = _requested_session_command(
+            command,
+            resolved_command,
+            template_selector=template_selector,
+            agent=agent,
+        )
         return _run_microsandbox(
             cwd,
             resolved_command,
+            session_command,
             options,
             document,
             template_selector,

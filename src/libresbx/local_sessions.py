@@ -44,6 +44,7 @@ from .sessions import (
     ReconciliationItem,
     ReconciliationResult,
     ReconciliationState,
+    SESSION_DISPLAY_COMMAND_METADATA,
     SessionAttachConflict,
     SessionAttachResult,
     SessionAttachment,
@@ -58,6 +59,7 @@ from .sessions import (
     SessionUncertaintyReason,
     TerminalConnectionOutcome,
     TerminalSpec,
+    format_session_command,
     normalize_session_field,
 )
 
@@ -72,14 +74,16 @@ SESSION_ATTACH_WAIT_TIMEOUT = 2.0
 SESSION_ARTIFACT_LIMIT = 64 * 1024
 DETACH_SEQUENCE = b"\x10\x11"
 DETACH_PREFIX_TIMEOUT = 1.0
-_MAX_SESSION_ID_LENGTH = 32
-_DISALLOWED_SESSION_ID_RUN_RE = re.compile(r"[^A-Za-z0-9._-]+")
-_SESSION_ID_EDGE_PUNCTUATION = "._-"
-_SESSION_ID_RE = re.compile(
-    r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,30}[A-Za-z0-9])?\Z"
-)
+_SESSION_ID_RE = re.compile(r"[1-9][0-9]{0,2}\Z")
 _EXIT_STATUS_RE = re.compile(rb"(?:0|[1-9][0-9]{0,2})\n?\Z")
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def _is_local_session_id(value: str) -> bool:
+    return (
+        _SESSION_ID_RE.fullmatch(value) is not None
+        and int(value) <= MAX_SESSION_RECORDS
+    )
 
 _DTACH_AVAILABILITY_LOOKUP = r"""
 payload_directory=$1
@@ -1026,19 +1030,6 @@ class LocalSessionConnection:
         return self._terminal_client(self)
 
 
-def _safe_command_display(command: Sequence[str]) -> str:
-    display = " ".join(command)
-    encoded = display.encode("utf-8")
-    if len(encoded) <= MAX_SESSION_FIELD_BYTES:
-        return display
-    shortened = encoded[: MAX_SESSION_FIELD_BYTES - 3]
-    while True:
-        try:
-            return shortened.decode("utf-8") + "..."
-        except UnicodeDecodeError:
-            shortened = shortened[:-1]
-
-
 def _parse_datetime(value: object) -> datetime:
     if not isinstance(value, str):
         raise ValueError("creation time is not text")
@@ -1333,24 +1324,9 @@ class LocalDtachSessionProvider:
         return self._install_dtach(sandbox)
 
     @staticmethod
-    def _new_session_id(command: Sequence[str], allocation: int) -> SessionId:
-        executable = posixpath.basename(command[0].rstrip("/"))
-        base = _DISALLOWED_SESSION_ID_RUN_RE.sub("-", executable)
-        base = base.strip(_SESSION_ID_EDGE_PUNCTUATION)
-        base = base[:_MAX_SESSION_ID_LENGTH].rstrip(
-            _SESSION_ID_EDGE_PUNCTUATION
-        )
-        base = base or "shell"
-        if allocation == 1:
-            value = base
-        else:
-            suffix = f"-{allocation}"
-            stem = base[: _MAX_SESSION_ID_LENGTH - len(suffix)].rstrip(
-                _SESSION_ID_EDGE_PUNCTUATION
-            )
-            value = (stem or "shell") + suffix
-        session_id = SessionId(value)
-        if _SESSION_ID_RE.fullmatch(session_id.value) is None:
+    def _new_session_id(allocation: int) -> SessionId:
+        session_id = SessionId(str(allocation))
+        if not _is_local_session_id(session_id.value):
             raise LocalSessionError(
                 "Local session ID generator returned an unsafe value."
             )
@@ -1368,7 +1344,7 @@ class LocalDtachSessionProvider:
         self,
         sandbox: str,
         session_id: SessionId,
-        command: Sequence[str],
+        display_command: str,
         metadata: SessionMetadata,
     ) -> str:
         created_at = self._now()
@@ -1379,7 +1355,7 @@ class LocalDtachSessionProvider:
                 "version": 1,
                 "session_id": session_id.value,
                 "sandbox": sandbox,
-                "command": _safe_command_display(command),
+                "command": display_command,
                 "created_at": created_at.isoformat(),
                 "metadata": dict(metadata.values),
             },
@@ -1407,6 +1383,11 @@ class LocalDtachSessionProvider:
             raise SessionContractError(
                 "local detachable terminal requires command, terminal, and metadata"
             )
+        display_command = (
+            metadata.values[SESSION_DISPLAY_COMMAND_METADATA]
+            if SESSION_DISPLAY_COMMAND_METADATA in metadata.values
+            else format_session_command(command)
+        )
         dtach_executable = self._require_dtach(sandbox)
         workload_command = tuple(command)
         working_directory = metadata.values.get("libresbx.cwd")
@@ -1426,9 +1407,9 @@ class LocalDtachSessionProvider:
         claim_owner = self._new_claim_owner()
         session_id: SessionId | None = None
         for allocation in range(1, MAX_SESSION_RECORDS + 1):
-            candidate = self._new_session_id(command, allocation)
+            candidate = self._new_session_id(allocation)
             document = self._session_document(
-                sandbox, candidate, tuple(command), metadata
+                sandbox, candidate, display_command, metadata
             )
             initialize_command = (
                 "/bin/sh",
@@ -1546,7 +1527,7 @@ class LocalDtachSessionProvider:
             raise LocalSessionError(
                 "Guest session inventory contains an unsafe session ID."
             ) from error
-        if _SESSION_ID_RE.fullmatch(session_id.value) is None:
+        if not _is_local_session_id(session_id.value):
             raise LocalSessionError(
                 "Guest session inventory contains a non-provider session ID."
             )
@@ -1691,7 +1672,7 @@ class LocalDtachSessionProvider:
             self._parse_record(sandbox, pieces[index : index + 6])
             for index in range(0, len(pieces), 6)
         ]
-        records.sort(key=lambda record: record.session_id.value)
+        records.sort(key=lambda record: int(record.session_id.value))
         return SessionInventory(tuple(records), response_bytes)
 
     def _record(
@@ -1788,7 +1769,7 @@ class LocalDtachSessionProvider:
             raise SessionContractError(
                 "local session attachment requires normalized identity and terminal"
             )
-        if _SESSION_ID_RE.fullmatch(session_id.value) is None:
+        if not _is_local_session_id(session_id.value):
             return SessionAttachResult.rejected(SessionAttachConflict.MISSING)
         dtach_executable = self._require_dtach(sandbox)
         claim_owner = self._new_claim_owner()
@@ -1895,7 +1876,7 @@ class LocalDtachSessionProvider:
     ) -> TerminalConnectionOutcome:
         if (
             not isinstance(session_id, SessionId)
-            or _SESSION_ID_RE.fullmatch(session_id.value) is None
+            or not _is_local_session_id(session_id.value)
         ):
             return TerminalConnectionOutcome.uncertain(
                 SessionUncertainty(
@@ -1974,7 +1955,7 @@ class LocalDtachSessionProvider:
     ) -> None:
         if (
             not isinstance(session_id, SessionId)
-            or _SESSION_ID_RE.fullmatch(session_id.value) is None
+            or not _is_local_session_id(session_id.value)
         ):
             raise LocalSessionError(
                 "Could not retire reconciled session; session ID is invalid."
@@ -1999,7 +1980,7 @@ def local_socket_path(session_id: SessionId) -> str:
 
     if (
         not isinstance(session_id, SessionId)
-        or _SESSION_ID_RE.fullmatch(session_id.value) is None
+        or not _is_local_session_id(session_id.value)
     ):
         raise SessionContractError("local socket path requires a generated session ID")
     return posixpath.join(

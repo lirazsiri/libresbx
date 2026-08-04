@@ -100,10 +100,10 @@ permitted by that command. Use
 .B sbx ls /
 to discover exact names.
 .PP
-Each command states whether it accepts one or multiple matches. Session names
+Each command states whether it accepts one or multiple matches. Session numbers
 used by
 .B attach
-are exact session names or unique fragments.
+must match exactly.
 .SS Reusing sandboxes
 .B run
 normally reuses the newest sandbox for the project and creates one when needed.
@@ -223,6 +223,13 @@ matches when one name is also exact. Use
 .B /
 to include all sandboxes. Several independent sessions may share one sandbox's
 files and processes while keeping separate terminals.
+.PP
+For one sandbox, the human table shows the session number, combined state,
+command, and compact age. Multi-sandbox output uses
+.B SANDBOX:SESSION
+targets. The command is the invocation requested by the user, without internal
+arguments added by a template entrypoint. Exact creation timestamps and
+separate liveness and attachment fields remain available in JSON.
 .BR \--json
 prints JSON;
 .BR \-q / \--quiet
@@ -237,16 +244,18 @@ sbx sessions /
 .fi
 .SS attach
 .nf
-sbx attach [SELECTOR [SESSION]]
+sbx attach [SELECTOR[:SESSION]]
 .fi
 .PP
 Attach to one live detachable session. With no selector, LibreSBX prefers the
 only sandbox for the current directory, then the only sandbox globally. With a
-sandbox but no session selector, exactly one live session must exist. Sandbox
-selectors follow
+sandbox but no session number, exactly one live session must exist. Use
+.B SELECTOR:SESSION
+to choose a numbered session or
+.B :SESSION
+to choose one in the current sandbox. Sandbox selectors follow
 .BR "Selecting sandboxes" ;
-session names accept exact or unique-fragment matches. There are no attach
-options.
+there are no attach options or two-operand compatibility form.
 .PP
 Press Ctrl-P Ctrl-Q to detach without terminating the command. Reattachment
 requests a redraw but provides no historical scrollback. Ambiguous selectors,
@@ -254,7 +263,7 @@ no live match, or an attachment failure ends the attachment without terminating
 an otherwise live session.
 .PP
 .nf
-sbx attach devbox shell
+sbx attach devbox:2
 .fi
 .SS exec
 .nf

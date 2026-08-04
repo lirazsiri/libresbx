@@ -86,6 +86,7 @@ from .models import (
 )
 from .sessions import (
     MAX_RECONCILIATION_WORK_ITEMS,
+    SESSION_DISPLAY_COMMAND_METADATA,
     ReconciliationItem,
     ReconciliationResult,
     ReconciliationState,
@@ -99,6 +100,7 @@ from .sessions import (
     SessionMetadata,
     TerminalConnectionOutcome,
     TerminalSpec,
+    format_session_command,
     match_sandboxes,
     normalize_sandbox_selector,
     resolve_singular_sandbox,
@@ -2926,6 +2928,7 @@ def start_provider_detachable_session(
     command = operation[separator + 1 :]
     if not command:
         raise ValueError("detachable exec operation has no command")
+    display_command = format_session_command(command)
     run = (dependencies or MicrosandboxDependencies()).run
     prefix = (executable,)
     _records, names = _resolve_selector(
@@ -2981,6 +2984,7 @@ def start_provider_detachable_session(
                     else "false"
                 ),
                 "libresbx.autostop": "false",
+                SESSION_DISPLAY_COMMAND_METADATA: display_command,
             }
         )
         return (

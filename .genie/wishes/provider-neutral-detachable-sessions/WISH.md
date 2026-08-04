@@ -61,7 +61,7 @@ multi-session boundary through its native session API.
 | 1 | Preserve multiple active sessions per sandbox. | Concurrent workloads are current public behavior and a demonstrated user requirement. |
 | 2 | Make detachable execution opt-in with `--detachable`. | Existing direct PTYs and users' host-tmux workflows remain unchanged. |
 | 3 | Add `sessions` and `attach` above a narrow provider session capability. | Discovery and reconnection remain stable across local and cloud implementations. |
-| 4 | Use provider-assigned sandbox-local opaque session IDs and one shared CWD-first, global-second singular sandbox resolver; omitted attach input is an empty selector. | Provider ownership supports local and remote identity schemes, sandbox scoping avoids a global namespace, and shared resolution prevents command-specific selector drift. |
+| 4 | Use provider-assigned sandbox-local session numbers and one shared CWD-first, global-second singular sandbox resolver; omitted attach input is an empty selector. | Sandbox scoping keeps numbers short, and shared resolution prevents command-specific selector drift. |
 | 5 | Intercept `Ctrl-P Ctrl-Q` in the LibreSBX client. | The detach sequence is provider-neutral and no carrier-specific control byte reaches the workload. |
 | 6 | Use private dtach sockets locally with dtach detach-key scanning disabled. | dtach preserves one raw PTY without tmux windows, prefixes, status, screen emulation, or nesting behavior. |
 | 7 | Require an explicit dtach capability in the selected image. | LibreSBX must not infer a package manager or mutate a custom image without template authority. |
@@ -69,7 +69,7 @@ multi-session boundary through its native session API.
 | 9 | Reconcile ended detached work lazily and never replay it. | A disconnected client cannot finish host sync or autostop, while a daemon would add disproportionate machinery. |
 | 10 | Promise a live PTY and redraw, not historical output. | dtach retains no screen history; Cloudflare's bounded replay remains a provider enhancement. |
 | 11 | Publish remote durable state only after all known writers are quiescent. | Per-session snapshots during concurrent workspace mutation would claim false consistency. |
-| 12 | Let the local Microsandbox adapter automatically allocate command-derived IDs using the first free numeric suffix. | Short IDs make local discovery and attach commands convenient without adding user-selected names or constraining other providers. |
+| 12 | Let adapters expose stable sandbox-local numbers, with local Microsandbox atomically claiming the first free number. | Numeric targets reduce typing on narrow and mobile terminals without adding user-selected names or a host registry. |
 
 ## Simplicity Case
 
@@ -169,11 +169,18 @@ to Microsandbox.
 **Acceptance Criteria:**
 - [ ] Parser and fake-provider tests cover successful multi-session flows and
   every invalid option, selector, state, and bound.
+- [ ] `attach` accepts only `SELECTOR[:SESSION]`, including `:SESSION` for the
+  current sandbox, and requires an exact session number when one is supplied.
 - [ ] Parser/application tests pin empty-selector CWD-first/global-second
   resolution, exact-name preference within each scope, one-session success,
   and side-effect-free sandbox/session ambiguity.
 - [ ] Session table columns align using their computed content widths; an empty
   table or quiet inventory emits nothing, while empty JSON emits `[]`.
+- [ ] A one-sandbox table shows `#`, `STATE`, `COMMAND`, and `AGE`; a
+  multi-sandbox table shows `TARGET`, `STATE`, `COMMAND`, and `AGE`; the command
+  is the user-requested invocation without template-expanded arguments and is
+  not truncated for terminal width; JSON retains exact lifecycle fields and
+  creation timestamps.
 - [ ] Characterization tests cover managed `--name`, `exec`, `sync`, `attach`,
   and `cp` through the same resolver, while `ls`, `stop`, and forced `rm`
   preserve their documented multi-target cardinality.
@@ -208,10 +215,9 @@ host daemon.
 **Acceptance Criteria:**
 - [ ] Fake-provider and transport tests run two local dtach sessions
   concurrently and attach them independently without a real Microsandbox.
-- [ ] Local IDs use a sanitized executable basename with a `shell` fallback,
-  stay within 32 characters, and atomically allocate the unsuffixed name then
-  the first free `-2`, `-3`, or later suffix, including concurrent starts and
-  reuse after reconciliation.
+- [ ] Local IDs atomically allocate the first free sandbox-local number from
+  `1` through `256`, including concurrent starts and reuse only after the prior
+  record is reconciled and retired.
 - [ ] Unit PTY tests prove ordinary control sequences are not interpreted by an
   inner multiplexer and only the complete detach sequence is consumed.
 - [ ] Socket names and guest metadata cannot construct host paths/argv or
@@ -340,6 +346,20 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 ---
 
 ## Review Results
+
+### Session discovery UX amendment review, 2026-08-04
+
+- **Verdict:** SHIP
+- **Reviewed base:** `4f75416db4bf935ea1730c4b78592ff3d660e9e7`
+- **Reviewer:** `/root/session_command_final_review`
+- **Evidence:** Human session output no longer fits or truncates to terminal
+  width; accepted user commands remain complete and omit template-added
+  arguments; detachable managed and exec paths reject an oversized display
+  command before session, selector, lifecycle, or provider effects. Numeric
+  session IDs, single `SELECTOR:SESSION` attach syntax, compact state and age,
+  and exact JSON fields passed independent review. Focused tests passed 836,
+  the broader unit, CLI, and docs suite passed 1818 with two known man-page
+  contract tests deselected, and final boundary regressions passed 3 tests.
 
 ### Session list UX execution review - 2026-08-03T08:41:39Z
 

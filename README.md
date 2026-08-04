@@ -79,7 +79,7 @@ directory or command, including with explicit `run`: `sbx --no-net run codex`.
 | `sbx run ...` | Run a template or arbitrary command; usually implicit |
 | `sbx ls [SELECTOR]` | List sandboxes for this directory, or use `/` for all |
 | `sbx sessions [SELECTOR]` | List detachable sessions |
-| `sbx attach [SELECTOR [SESSION]]` | Reattach a detachable session |
+| `sbx attach [SELECTOR[:SESSION]]` | Reattach a detachable session |
 | `sbx exec ...` | Run another command in an existing sandbox |
 | `sbx sync [SELECTOR] [--all] [--fetch] [--push]` | Exchange committed branches and run sync hooks |
 | `sbx stop [SELECTOR]` | Stop matching sandboxes |
@@ -139,6 +139,11 @@ to host files.
 Add `--detachable` to an interactive run or `exec`. Press Ctrl-P Ctrl-Q
 to detach, then use `sbx sessions` and `sbx attach` to reconnect. Detachable
 sessions keep a live terminal but no historical output while disconnected.
+Each sandbox numbers its sessions from `1`. Use `sbx attach project:2` to
+select one, or `sbx attach :2` for a sandbox associated with the current
+directory. Bare `sbx attach` works when both selections are unambiguous.
+The session list shows the command you requested, such as `codex resume`,
+without arguments LibreSBX added internally for a template entrypoint.
 Stopping or removing the sandbox requires the session to end first; forced
 removal terminates it.
 

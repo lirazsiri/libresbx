@@ -172,7 +172,8 @@ def test_direct_provider_argv(argv, provider):
     [
         (["attach"], "", None),
         (["attach", "box"], "box", None),
-        (["attach", "box", "terminal"], "box", "terminal"),
+        (["attach", "box:2"], "box", "2"),
+        (["attach", ":2"], "", "2"),
     ],
 )
 def test_attach_preserves_omitted_empty_selector_and_optional_session(
@@ -182,6 +183,15 @@ def test_attach_preserves_omitted_empty_selector_and_optional_session(
 
     assert request.selector == selector
     assert request.session_selector == session
+
+
+def test_attach_rejected_two_operand_form_points_to_single_target_syntax():
+    with pytest.raises(CompatibilityError) as caught:
+        classify(["attach", "box", "2"])
+
+    assert str(caught.value) == (
+        "attach accepts one target; use 'sbx attach SANDBOX:SESSION'"
+    )
 
 
 @pytest.mark.parametrize(
@@ -562,6 +572,11 @@ def test_exec_options_preserve_order_and_resolve_host_environment():
         ["sessions", ""],
         ["attach", ""],
         ["attach", "one", ""],
+        ["attach", "one:"],
+        ["attach", "one:zero"],
+        ["attach", "one:0"],
+        ["attach", "one:257"],
+        ["attach", "one", "two"],
         ["attach", "one", "two", "three"],
         ["attach", "--force"],
         ["exec", "--detach", "box", "cmd"],
