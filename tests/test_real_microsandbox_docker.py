@@ -478,7 +478,7 @@ def _create_sandbox(
         "--root-disk",
         "10G",
         "--mount-named",
-        f"{disk}:/var/lib/docker",
+        f"{disk}:/var/lib/docker:kind=disk,size=50G",
         "--init",
         init,
         "--pull",
