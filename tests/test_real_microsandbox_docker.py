@@ -432,7 +432,7 @@ def _wait_for_docker(
     sandbox: str,
     *,
     timeout: float = 180,
-) -> subprocess.CompletedProcess[str]:
+) -> str:
     deadline = time.monotonic() + timeout
     last: subprocess.CompletedProcess[str] | None = None
     while time.monotonic() < deadline:
@@ -446,11 +446,12 @@ def _wait_for_docker(
             "{{.Driver}}",
             timeout=20,
         )
-        if last.returncode == 0 and last.stdout.strip() == "overlay2":
-            return last
+        storage_driver = last.stdout.strip()
+        if last.returncode == 0 and storage_driver in {"overlayfs", "overlay2"}:
+            return storage_driver
         time.sleep(2)
     _fail(
-        f"Docker did not become ready with overlay2 in {sandbox}: "
+        f"Docker did not become ready with overlayfs or overlay2 in {sandbox}: "
         f"last_stdout={None if last is None else last.stdout!r}, "
         f"last_stderr={None if last is None else last.stderr!r}"
     )
@@ -593,7 +594,9 @@ def test_real_microsandbox_docker_contract_storage_and_lifecycle() -> None:
             "-x",
             "/usr/bin/dockerd",
         )
-        _wait_for_docker(executable, environment, native_sandbox)
+        storage_driver = _wait_for_docker(
+            executable, environment, native_sandbox
+        )
         fstype = _guest_success(
             executable,
             environment,
@@ -654,7 +657,7 @@ def test_real_microsandbox_docker_contract_storage_and_lifecycle() -> None:
         _record(
             "native-init",
             {
-                "storage_driver": "overlay2",
+                "storage_driver": storage_driver,
                 "filesystem": fstype,
                 "guest_capacity_bytes": guest_capacity,
                 "allocation_after_writes": allocation_after_writes,
@@ -688,7 +691,9 @@ def test_real_microsandbox_docker_contract_storage_and_lifecycle() -> None:
             native_sandbox,
             timeout=300,
         )
-        _wait_for_docker(executable, environment, native_sandbox)
+        restart_storage_driver = _wait_for_docker(
+            executable, environment, native_sandbox
+        )
         persisted = _guest_success(
             executable,
             environment,
@@ -704,7 +709,13 @@ def test_real_microsandbox_docker_contract_storage_and_lifecycle() -> None:
                 f"busybox:1.36 cat /data/value)\" = {marker}"
             ),
         )
-        _record("restart-persistence", {"exit": persisted.returncode})
+        _record(
+            "restart-persistence",
+            {
+                "exit": persisted.returncode,
+                "storage_driver": restart_storage_driver,
+            },
+        )
 
         _remove_sandbox(executable, environment, native_sandbox)
         _create_sandbox(
@@ -750,7 +761,9 @@ def test_real_microsandbox_docker_contract_storage_and_lifecycle() -> None:
                 ">/tmp/libresbx-dockerd.log 2>&1 </dev/null &"
             ),
         )
-        _wait_for_docker(executable, environment, explicit_sandbox)
+        explicit_storage_driver = _wait_for_docker(
+            executable, environment, explicit_sandbox
+        )
         explicit_persistence = _guest_success(
             executable,
             environment,
@@ -779,6 +792,7 @@ def test_real_microsandbox_docker_contract_storage_and_lifecycle() -> None:
             {
                 "docker_initially_stopped_exit": initially_stopped.returncode,
                 "guest_started_docker_exit": explicit_persistence.returncode,
+                "storage_driver": explicit_storage_driver,
                 "trim_exit": trim.returncode,
                 "trim_stdout": trim.stdout,
                 "trim_stderr": trim.stderr,
