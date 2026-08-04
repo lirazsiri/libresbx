@@ -584,8 +584,8 @@ def test_bare_attach_does_not_prefer_detached_over_live_attached_candidate():
         ("quiet", "box???:1\n"),
         (
             "table",
-            "#  STATE     COMMAND  AGE\n"
-            "1  detached  echo???  2h\n",
+            "TARGET    STATE     COMMAND  AGE\n"
+            "box???:1  detached  echo???  2h\n",
         ),
     ],
 )
@@ -660,7 +660,7 @@ def test_session_table_output_aligns_unequal_width_columns(capsys):
     )
 
 
-def test_emitted_multi_sandbox_targets_are_accepted_attach_identities(capsys):
+def test_emitted_targets_are_accepted_attach_identities(capsys):
     records = (_live("one", "1"), _live("two", "256"))
 
     _emit_session_records(records, output="quiet")
@@ -675,6 +675,15 @@ def test_emitted_multi_sandbox_targets_are_accepted_attach_identities(capsys):
     requests = [classify(["attach", target]) for target in quiet_targets]
     assert [request.selector for request in requests] == ["one", "two"]
     assert [request.session_selector for request in requests] == ["1", "256"]
+
+
+def test_one_sandbox_table_keeps_the_attachable_sandbox_target(capsys):
+    _emit_session_records((_live("only-box", "2"),), output="table", now=NOW)
+
+    assert capsys.readouterr().out.splitlines()[:2] == [
+        "TARGET      STATE     COMMAND  AGE",
+        "only-box:2  detached  codex    <1m",
+    ]
 
 
 def test_session_table_never_truncates_the_recorded_command(capsys):

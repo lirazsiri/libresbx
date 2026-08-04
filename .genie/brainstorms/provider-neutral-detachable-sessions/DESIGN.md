@@ -81,19 +81,19 @@ does not mean detach.
 and lists their provider-authoritative session inventory:
 
 ```text
-#  STATE     COMMAND  AGE
-1  detached  codex    2m
-2  attached  bash     8m
+TARGET     STATE     COMMAND  AGE
+box:1      detached  codex    2m
+box:2      attached  bash     8m
 ```
 
 The JSON form uses bounded strings and exposes exact timestamps plus
 `sandbox`, `session`, `status`, `attached`, `command`, and `created`. Quiet
 form prints unambiguous `SANDBOX:SESSION` selectors. The human form collapses
 liveness and attachment into `attached`, `detached`, `exited`, or `unknown`,
-uses a compact age, omits the repeated sandbox when every row belongs to one
-sandbox, and shows the user-requested command without template-expanded
-arguments. Multi-sandbox output uses `TARGET` values in `SANDBOX:SESSION`
-form. The table does not truncate commands to predict a terminal width.
+uses a compact age, and shows the user-requested command without
+template-expanded arguments. Every row uses an attachable `TARGET` value in
+`SANDBOX:SESSION` form, even when only one sandbox matches. The table does not
+truncate commands to predict a terminal width.
 
 With no arguments, `attach` uses an empty sandbox selector. All singular
 sandbox name/fragment selection uses one shared resolution rule: apply

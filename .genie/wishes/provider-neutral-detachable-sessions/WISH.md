@@ -176,11 +176,11 @@ to Microsandbox.
   and side-effect-free sandbox/session ambiguity.
 - [ ] Session table columns align using their computed content widths; an empty
   table or quiet inventory emits nothing, while empty JSON emits `[]`.
-- [ ] A one-sandbox table shows `#`, `STATE`, `COMMAND`, and `AGE`; a
-  multi-sandbox table shows `TARGET`, `STATE`, `COMMAND`, and `AGE`; the command
-  is the user-requested invocation without template-expanded arguments and is
-  not truncated for terminal width; JSON retains exact lifecycle fields and
-  creation timestamps.
+- [ ] Every human table row shows an attachable `TARGET` in
+  `SANDBOX:SESSION` form, plus `STATE`, `COMMAND`, and `AGE`, even when only one
+  sandbox matches. The command is the user-requested invocation without
+  template-expanded arguments and is not truncated for terminal width; JSON
+  retains exact lifecycle fields and creation timestamps.
 - [ ] Characterization tests cover managed `--name`, `exec`, `sync`, `attach`,
   and `cp` through the same resolver, while `ls`, `stop`, and forced `rm`
   preserve their documented multi-target cardinality.
