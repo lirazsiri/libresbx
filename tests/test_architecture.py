@@ -178,6 +178,11 @@ NORMALIZATION_OWNERS = frozenset(
         ("sessions", "normalize_sandbox_selector", "os.path.realpath"),
         ("sessions", "resolve_singular_sandbox", "os.path.realpath"),
         (
+            "sessions",
+            "SessionApplication._resolve_bare_attach_sandbox",
+            "os.path.realpath",
+        ),
+        (
             "microsandbox_backend",
             "_path_is_within",
             "os.path.commonpath",

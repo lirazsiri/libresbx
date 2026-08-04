@@ -69,7 +69,7 @@ multi-session boundary through its native session API.
 | 8 | Limit one provider inventory to 256 records, 1 MiB encoded data, 4 KiB per display field, and 256 reconciliations. | Exact shared bounds make guest/provider parsing and tests deterministic at realistic single-user scale. |
 | 9 | Reconcile ended detached work lazily and never replay it. | A disconnected client cannot finish host sync or autostop, while a daemon would add disproportionate machinery. |
 | 10 | Promise a live PTY and redraw, not historical output. | dtach retains no screen history; Cloudflare's bounded replay remains a provider enhancement. |
-| 11 | Publish remote durable state only after all known writers are quiescent. | Per-session snapshots during concurrent workspace mutation would claim false consistency. |
+| 11 | Publish remote durable state only after the exact provider writer universe is quiescent. | Per-session snapshots during concurrent workspace mutation would claim false consistency. |
 | 12 | Let adapters expose stable sandbox-local numbers, with local Microsandbox atomically claiming the first free number. | Numeric targets reduce typing on narrow and mobile terminals without adding user-selected names or a host registry. |
 
 ## Simplicity Case
@@ -229,6 +229,22 @@ host daemon.
   inner multiplexer and only the complete detach sequence is consumed.
 - [ ] Socket names and guest metadata cannot construct host paths/argv or
   select a different sandbox/session.
+- [ ] Two simultaneous attachments to one session share input, output, and the
+  latest terminal resize. Closing one client preserves the other and the
+  workload; closing the final client clears attached state without ending the
+  workload. A failed second attachment cannot detach, resize, signal, or
+  consume readiness evidence from the first.
+- [ ] Each shared-attachment readiness record binds the exact wrapper
+  PID/start time to its dtach child PID/start time, parent relationship,
+  attempt owner, session path, and argv. Successful verification removes the
+  exact attempt marker. Initialization, failed-start cleanup,
+  acknowledgement, and ID reuse cover bounded `.pgid`, `.pgid.new`,
+  `.exit.new`, and `.attach-*.ready(.new)` artifacts.
+- [ ] Force teardown rechecks the recorded workload/master tree and socket
+  device/inode. Tests prove rebind without identity substitution is rejected
+  and document the narrower same-UID boundary: substituting a second
+  conforming dtach tree plus all guest-owned identity state may redirect the
+  force signal, after which whole-sandbox teardown remains authoritative.
 
 **Validation:**
 ```bash
@@ -304,6 +320,10 @@ plan preserve it.
   plus deliberate detach, abrupt disconnect, independent reattach, redraw,
   exit status, force termination, sync, and a nested host-tmux run without
   inner-tmux artifacts.
+- [ ] Real and local-shell tests attach two clients simultaneously to one
+  session and prove shared input/output, latest-client resize, one-client-close
+  preservation, final-client attached-state clearing, and failed-second-client
+  isolation.
 - [ ] Docs distinguish live session persistence from sandbox/container
   persistence and never promise detached scrollback.
 - [ ] The Cloudflare plan passes review after removing the one-active-lease
@@ -362,6 +382,8 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 - **Boundary:** Earlier SHIP entries below document superseded content and do
   not approve this revision. Fresh independent design and plan reviews must
   record the exact content digests before execution is approved.
+- **Stamp handling:** Every approval or SHIP stamp below is superseded for the
+  current design and wish content. It remains historical evidence only.
 
 ### Session discovery UX amendment review, 2026-08-04
 

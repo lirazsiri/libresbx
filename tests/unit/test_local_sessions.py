@@ -742,7 +742,6 @@ def test_terminal_wrapper_owns_claim_and_dtach_in_one_shell_lifetime():
     assert script.index('mkdir "$claim"') < script.index('"$dtach" -c')
     assert "trap release_claim EXIT" in script
     assert 'printf \'%s\\n\' "$owner" >"$claim/owner"' in script
-    assert "pid" not in script.lower()
 
     attach_script = local_sessions._ATTACH_EXISTING
     assert '"$dtach" -a' in attach_script
@@ -790,7 +789,24 @@ def test_real_attach_script_admits_two_paused_clients(tmp_path):
             if time.monotonic() >= deadline:
                 pytest.fail("both attachments did not publish exact readiness")
             time.sleep(0.01)
-        assert all(path.read_text().split() for path in ready_paths)
+        assert all(len(path.read_text().split()) == 4 for path in ready_paths)
+        for owner in owners:
+            completed = subprocess.run(
+                (
+                    "/bin/sh",
+                    "-c",
+                    local_sessions._WAIT_SHARED_ATTACHMENT_READY,
+                    "libresbx-session-shared-ready",
+                    str(tmp_path),
+                    session_id,
+                    owner,
+                    str(dtach),
+                ),
+                check=False,
+                capture_output=True,
+                timeout=3,
+            )
+            assert completed.returncode == 72
         assert not (tmp_path / f"{session_id}.claim").exists()
     finally:
         for endpoint in endpoints:
@@ -801,6 +817,135 @@ def test_real_attach_script_admits_two_paused_clients(tmp_path):
             check=False,
             capture_output=True,
         )
+
+
+def test_real_readiness_binds_exact_wrappers_and_removes_attempt_markers(
+    tmp_path: Path,
+):
+    session_id = "1"
+    start_owner = "c-" + "1" * 32
+    attach_owner = "a-" + "2" * 32
+    substituted_owner = "a-" + "3" * 32
+    (tmp_path / f"{session_id}.json").write_text("{}")
+    dtach = local_sessions.resolve_dtach_payload()
+    start_endpoint = RawPtyProcess.start(
+        (
+            "/bin/sh",
+            "-c",
+            local_sessions._START_ATTACHMENT,
+            "libresbx-session-start",
+            str(tmp_path),
+            session_id,
+            start_owner,
+            local_sessions._WORKLOAD_WRAPPER,
+            str(dtach),
+            "sleep",
+            "30",
+        ),
+        environment=os.environ,
+        terminal=TERMINAL,
+    )
+    attach_endpoint = None
+    try:
+        deadline = time.monotonic() + 3
+        while not (tmp_path / f"{session_id}.pgid").is_file():
+            assert start_endpoint.poll() is None
+            if time.monotonic() >= deadline:
+                pytest.fail("start wrapper did not publish runtime identity")
+            time.sleep(0.01)
+        started = subprocess.run(
+            (
+                "/bin/sh",
+                "-c",
+                local_sessions._WAIT_ATTACHMENT_READY,
+                "libresbx-session-ready",
+                str(tmp_path),
+                session_id,
+                start_owner,
+                str(dtach),
+            ),
+            check=False,
+            capture_output=True,
+            timeout=3,
+        )
+        assert started.returncode == 0
+        assert not tuple(tmp_path.glob(f"{session_id}.attach-{start_owner}.*"))
+        start_endpoint.detach()
+
+        attach_endpoint = RawPtyProcess.start(
+            (
+                "/bin/sh",
+                "-c",
+                local_sessions._ATTACH_EXISTING,
+                "libresbx-session-attach",
+                str(tmp_path),
+                session_id,
+                attach_owner,
+                str(dtach),
+            ),
+            environment=os.environ,
+            terminal=TERMINAL,
+        )
+        attach_ready = tmp_path / f"{session_id}.attach-{attach_owner}.ready"
+        deadline = time.monotonic() + 3
+        while not attach_ready.is_file():
+            assert attach_endpoint.poll() is None
+            if time.monotonic() >= deadline:
+                pytest.fail("shared wrapper did not publish readiness")
+            time.sleep(0.01)
+        evidence = attach_ready.read_text()
+        assert len(evidence.split()) == 4
+
+        substituted = tmp_path / f"{session_id}.attach-{substituted_owner}.ready"
+        substituted.write_text(evidence)
+        rejected = subprocess.run(
+            (
+                "/bin/sh",
+                "-c",
+                local_sessions._WAIT_SHARED_ATTACHMENT_READY,
+                "libresbx-session-shared-ready",
+                str(tmp_path),
+                session_id,
+                substituted_owner,
+                str(dtach),
+            ),
+            check=False,
+            capture_output=True,
+            timeout=3,
+        )
+        assert rejected.returncode == 72
+        assert attach_endpoint.poll() is None
+
+        verified = subprocess.run(
+            (
+                "/bin/sh",
+                "-c",
+                local_sessions._WAIT_SHARED_ATTACHMENT_READY,
+                "libresbx-session-shared-ready",
+                str(tmp_path),
+                session_id,
+                attach_owner,
+                str(dtach),
+            ),
+            check=False,
+            capture_output=True,
+            timeout=3,
+        )
+        assert verified.returncode == 0
+        assert not attach_ready.exists()
+        assert attach_endpoint.poll() is None
+    finally:
+        if attach_endpoint is not None:
+            attach_endpoint.detach()
+        if start_endpoint.poll() is None:
+            start_endpoint.detach()
+        identity = tmp_path / f"{session_id}.pgid"
+        if identity.is_file():
+            pgrp = int(identity.read_text().split()[0])
+            try:
+                os.killpg(pgrp, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
 
 def test_start_installs_fallback_before_metadata_and_uses_fixed_executable():
@@ -2055,6 +2200,194 @@ def test_real_termination_identity_stays_bound_to_dtach_and_exact_exit(
                 pass
 
 
+def test_two_master_unlink_rebind_is_rejected_without_identity_substitution(
+    tmp_path: Path,
+):
+    (tmp_path / "1.json").write_text("{}")
+    socket_path = tmp_path / "1.socket"
+    dtach = local_sessions.resolve_dtach_payload()
+    endpoint = RawPtyProcess.start(
+        (
+            "/bin/sh",
+            "-c",
+            local_sessions._START_ATTACHMENT,
+            "libresbx-session-start",
+            str(tmp_path),
+            "1",
+            "c-" + "4" * 32,
+            local_sessions._WORKLOAD_WRAPPER,
+            str(dtach),
+            "sleep",
+            "30",
+        ),
+        environment=os.environ,
+        terminal=TERMINAL,
+    )
+    original_pgrp = original_master = None
+    try:
+        deadline = time.monotonic() + 3
+        while not (tmp_path / "1.pgid").is_file():
+            assert endpoint.poll() is None
+            if time.monotonic() >= deadline:
+                pytest.fail("original dtach identity was not published")
+            time.sleep(0.01)
+        original = (tmp_path / "1.pgid").read_text().split()
+        original_pgrp, original_master = int(original[0]), int(original[2])
+        endpoint.detach()
+        socket_path.unlink()
+        replacement = subprocess.run(
+            (str(dtach), "-n", str(socket_path), "sleep", "30"),
+            check=False,
+            capture_output=True,
+        )
+        assert replacement.returncode == 0
+
+        completed = subprocess.run(
+            (
+                "/bin/sh",
+                "-c",
+                local_sessions._TERMINATE_SESSION,
+                "libresbx-session-terminate",
+                str(tmp_path),
+                "1",
+                str(dtach),
+            ),
+            check=False,
+            capture_output=True,
+            timeout=3,
+        )
+
+        assert completed.returncode == 72
+        os.killpg(original_pgrp, 0)
+        assert socket_path.is_socket()
+    finally:
+        if socket_path.is_socket():
+            subprocess.run(
+                (str(dtach), "-p", str(socket_path)),
+                input=b"\x03",
+                check=False,
+                capture_output=True,
+            )
+        if endpoint.poll() is None:
+            endpoint.detach()
+        for pid, grouped in (
+            (original_pgrp, True),
+            (original_master, False),
+        ):
+            if pid is None:
+                continue
+            try:
+                (os.killpg if grouped else os.kill)(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def test_force_boundary_allows_conforming_guest_identity_substitution(
+    tmp_path: Path,
+):
+    """Force teardown is bounded, but guest-owned state is not authenticated."""
+
+    (tmp_path / "1.json").write_text("{}")
+    socket_path = tmp_path / "1.socket"
+    dtach = local_sessions.resolve_dtach_payload()
+    original_endpoint = RawPtyProcess.start(
+        (
+            "/bin/sh",
+            "-c",
+            local_sessions._START_ATTACHMENT,
+            "libresbx-session-start",
+            str(tmp_path),
+            "1",
+            "c-" + "5" * 32,
+            local_sessions._WORKLOAD_WRAPPER,
+            str(dtach),
+            "sleep",
+            "30",
+        ),
+        environment=os.environ,
+        terminal=TERMINAL,
+    )
+    replacement_endpoint = None
+    original_pgrp = original_master = None
+    try:
+        deadline = time.monotonic() + 3
+        while not (tmp_path / "1.pgid").is_file():
+            assert original_endpoint.poll() is None
+            if time.monotonic() >= deadline:
+                pytest.fail("original dtach identity was not published")
+            time.sleep(0.01)
+        original = (tmp_path / "1.pgid").read_text().split()
+        original_pgrp, original_master = int(original[0]), int(original[2])
+        original_endpoint.detach()
+        socket_path.unlink()
+
+        replacement_endpoint = RawPtyProcess.start(
+            (
+                str(dtach),
+                "-c",
+                str(socket_path),
+                "-E",
+                "-z",
+                "-r",
+                "winch",
+                "/bin/sh",
+                "-c",
+                local_sessions._WORKLOAD_WRAPPER,
+                "libresbx-workload",
+                str(tmp_path),
+                "1",
+                "/bin/sh",
+                "-c",
+                "trap 'exit 32' INT; while :; do sleep 1; done",
+            ),
+            environment=os.environ,
+            terminal=TERMINAL,
+        )
+        deadline = time.monotonic() + 3
+        while True:
+            replacement = (tmp_path / "1.pgid").read_text().split()
+            if int(replacement[0]) != original_pgrp:
+                break
+            assert replacement_endpoint.poll() is None
+            if time.monotonic() >= deadline:
+                pytest.fail("replacement dtach identity was not published")
+            time.sleep(0.01)
+
+        completed = subprocess.run(
+            (
+                "/bin/sh",
+                "-c",
+                local_sessions._TERMINATE_SESSION,
+                "libresbx-session-terminate",
+                str(tmp_path),
+                "1",
+                str(dtach),
+            ),
+            check=False,
+            capture_output=True,
+            timeout=3,
+        )
+
+        assert completed.returncode == 0
+        assert (tmp_path / "1.exit").read_text() == "32\n"
+        os.killpg(original_pgrp, 0)
+    finally:
+        if replacement_endpoint is not None and replacement_endpoint.poll() is None:
+            replacement_endpoint.detach()
+        if original_endpoint.poll() is None:
+            original_endpoint.detach()
+        for pid, grouped in (
+            (original_pgrp, True),
+            (original_master, False),
+        ):
+            if pid is None:
+                continue
+            try:
+                (os.killpg if grouped else os.kill)(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
 def _process_start_time(pid: int) -> int:
     return int(Path(f"/proc/{pid}/stat").read_text().split()[21])
 
@@ -2183,6 +2516,145 @@ def test_completed_acknowledgement_is_idempotent():
     provider.acknowledge_reconciled("box", connection.session_id)
 
     assert provider.list_sessions("box").records == ()
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    (
+        ".pgid",
+        ".pgid.new",
+        ".exit.new",
+        ".attach-a-" + "1" * 32 + ".ready",
+        ".attach-a-" + "1" * 32 + ".ready.new",
+    ),
+)
+def test_real_initialization_rejects_abandoned_attempt_artifacts(
+    tmp_path: Path,
+    suffix: str,
+):
+    (tmp_path / f"1{suffix}").write_text("abandoned")
+
+    completed = subprocess.run(
+        (
+            "/bin/sh",
+            "-c",
+            local_sessions._INITIALIZE_SESSION,
+            "libresbx-session-init",
+            str(tmp_path),
+            "1",
+            "{}",
+        ),
+        check=False,
+        capture_output=True,
+    )
+
+    assert completed.returncode == 75
+    assert not (tmp_path / "1.json").exists()
+
+
+def test_real_failed_start_and_acknowledgement_clean_attempt_artifacts_for_reuse(
+    tmp_path: Path,
+):
+    owner = "c-" + "2" * 32
+    (tmp_path / "1.json").write_text("{}")
+    (tmp_path / "1.json.new").write_text("partial")
+    (tmp_path / "1.exit.new").write_text("partial")
+    (tmp_path / "1.pgid").write_text("partial")
+    (tmp_path / "1.pgid.new").write_text("partial")
+    (tmp_path / f"1.attach-{owner}.ready").write_text("partial")
+    (tmp_path / f"1.attach-{owner}.ready.new").write_text("partial")
+    claim = tmp_path / "1.claim"
+    claim.mkdir()
+    (claim / "owner").write_text(owner + "\n")
+
+    cleaned = subprocess.run(
+        (
+            "/bin/sh",
+            "-c",
+            local_sessions._CLEAN_FAILED_START,
+            "libresbx-session-clean",
+            str(tmp_path),
+            "1",
+            owner,
+        ),
+        check=False,
+        capture_output=True,
+    )
+    assert cleaned.returncode == 0
+    assert not tuple(tmp_path.glob("1*"))
+
+    initialized = subprocess.run(
+        (
+            "/bin/sh",
+            "-c",
+            local_sessions._INITIALIZE_SESSION,
+            "libresbx-session-init",
+            str(tmp_path),
+            "1",
+            "{}",
+        ),
+        check=False,
+        capture_output=True,
+    )
+    assert initialized.returncode == 0
+    (tmp_path / "1.exit").write_text("0\n")
+    for index in range(3):
+        (tmp_path / f"1.attach-a-{index:032x}.ready").write_text("stale")
+        (tmp_path / f"1.attach-a-{index:032x}.ready.new").write_text("stale")
+
+    acknowledged = subprocess.run(
+        (
+            "/bin/sh",
+            "-c",
+            local_sessions._ACKNOWLEDGE_SESSION,
+            "libresbx-session-acknowledge",
+            str(tmp_path),
+            "1",
+        ),
+        check=False,
+        capture_output=True,
+    )
+    assert acknowledged.returncode == 0
+    assert not tuple(tmp_path.glob("1*"))
+
+    reused = subprocess.run(
+        (
+            "/bin/sh",
+            "-c",
+            local_sessions._INITIALIZE_SESSION,
+            "libresbx-session-init",
+            str(tmp_path),
+            "1",
+            "{}",
+        ),
+        check=False,
+        capture_output=True,
+    )
+    assert reused.returncode == 0
+
+
+def test_real_acknowledgement_refuses_unbounded_attempt_artifacts(tmp_path: Path):
+    (tmp_path / "1.json").write_text("{}")
+    (tmp_path / "1.exit").write_text("0\n")
+    for index in range(local_sessions.MAX_SESSION_ATTEMPT_ARTIFACTS + 1):
+        (tmp_path / f"1.attach-a-{index:032x}.ready").write_text("stale")
+
+    completed = subprocess.run(
+        (
+            "/bin/sh",
+            "-c",
+            local_sessions._ACKNOWLEDGE_SESSION,
+            "libresbx-session-acknowledge",
+            str(tmp_path),
+            "1",
+        ),
+        check=False,
+        capture_output=True,
+    )
+
+    assert completed.returncode == 72
+    assert (tmp_path / "1.json").is_file()
+    assert (tmp_path / "1.exit").is_file()
 
 
 def test_reconciliation_acknowledges_over_running_transport_before_autostop():

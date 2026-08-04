@@ -258,10 +258,10 @@ provider continues to use local Microsandbox authority.
   prefix or public egress.
 - [ ] In the image helper's ordinary flow, shutdown attempts carry container
   epoch, immutable shutdown generation,
-  monotonic local attempt, `explicit|platform` trigger, and
-  terminal-observation flag. Only after backup exit 0 does
+  monotonic local attempt, and `explicit|platform` trigger. The receipt carries
+  no guest-forgeable quiescence assertion. Only after backup exit 0 does
   `restic tag` add `libresbx-complete-v1`; the helper writes and fsyncs the
-  resulting snapshot ID plus attempt/trigger/terminal flag in a strict,
+  resulting snapshot ID plus attempt and trigger in a strict,
   at-most-4-KiB version-1 receipt at the exact
   `<shutdown-generation>.json` key. Explicit stop publishes it before destroy
   from the SDK command response. Platform shutdown makes no Worker callback;
@@ -542,7 +542,7 @@ minimal authoritative catalog without process or persistence implementation.
   compiled manifest is mechanically derived/validated and no environment
   variable can relabel it.
 - [ ] Catalog state contains only identity, lifecycle, fixed class, current
-  Restic snapshot/shutdown trigger/time/terminal-observation, container epoch,
+  Restic snapshot/shutdown trigger/time, container epoch,
   immutable epoch shutdown generation, workspace/durable
   revisions with dirty derived only from their inequality, KDF contract
   version, credential expiry/refresh deadline, one optional persistence job carrying
@@ -636,6 +636,13 @@ while making Cloudflare-side command state canonical across disconnects.
   input, output, and the most recent resize. Closing either proxy removes only
   that attachment, `attached` remains true until the final close, and attach
   never allocates a session or dirties the workspace.
+- [ ] Attachment admission atomically enforces 32 open attachments per session
+  and 256 per sandbox. Duplicate live tokens return the same reservation,
+  closed-token reuse returns `attachment-token-closed`, either overflow returns
+  `attachment-capacity` without a provider call, failed provider open closes
+  only its reservation, and close immediately restores both capacity counts.
+  Deterministic tests cover every boundary and prove a failed second attach
+  leaves the first client's input, output, resize, and attached state intact.
 - [ ] Every shared entry point reconciles before deciding. Live/unknown remain
   active or force-only; finished detachable work becomes
   `ended-pending-sync`; eligible sync clears it and unavailable host context
@@ -714,6 +721,12 @@ stop/remove durability truthful without a protected recovery subsystem.
    with atomic epoch/revision/session-lineage transition, explicit-stop
    pre-destroy forget/prune, and deferred platform maintenance at the next
    restore or explicit stop.
+   Define the quiescence universe as every PID/start-time identity in the
+   container namespace except PID 1 and the owning shutdown-helper process
+   tree, with attachment/control proxies outside the namespace and gated
+   credential/restore helpers unable to overlap. Scan at most 4,096 identities
+   twice 100 ms apart; any unreadable identity/ancestry, overflow, new process,
+   live process, or unknown provider result blocks Restic publication.
 3. Use the Coordinator's existing earliest-deadline alarm to rotate active
    keepalive-container credentials 48 hours before expiry without waking
    stopped sandboxes. Execute one fixed image-owned installer through the exact
@@ -776,6 +789,11 @@ stop/remove durability truthful without a protected recovery subsystem.
   force-signal survivors, and start backup only after bounded reconciliation
   verifies writer quiescence. Otherwise the prior durable revision remains
   current and the final save is reported pending.
+- [ ] Quiescence tests cover ordinary children, daemonized/reparented guest
+  processes, untracked processes, PID reuse, changing process sets, unreadable
+  stat/ancestry, the 4,096-entry overflow, exact helper-tree exclusions, and
+  every provider `unknown` outcome. No in-scope or unobservable writer permits
+  Restic to start.
 - [ ] The image retains `/sandbox` as entrypoint; its `CMD` supervisor receives
   forwarded platform `SIGTERM`, writes the shutdown marker, and keeps the
   container alive for backup. The platform path gives Restic a 13-minute hard
@@ -792,7 +810,7 @@ stop/remove durability truthful without a protected recovery subsystem.
   only after exit 0, successful `libresbx-complete-v1` tagging, returned-ID
   parsing, and epoch/shutdown-generation CAS; explicit stop also checks its
   lifecycle-job owner. Its tags record the monotonic local attempt, trigger,
-  and terminal observation. The helper then writes/fsyncs the resulting ID and
+  and trigger. The helper then writes/fsyncs the resulting ID and
   bounded metadata in the strict version-1 receipt at the exact shutdown-
   generation key. Explicit publication uses the gate-captured workspace
   revision; platform publication conservatively uses the catalog revision
@@ -907,6 +925,12 @@ npm --prefix cloudflare-gateway run bench:persistence -- \
   --output bench/results/local.json
 npm --prefix cloudflare-gateway run typecheck
 npm --prefix cloudflare-gateway run lint
+docker build --pull=false -t libresbx-cloudflare-check cloudflare-gateway
+docker run --rm --entrypoint /bin/sh libresbx-cloudflare-check -n \
+  /usr/local/libexec/libresbx-shutdown
+docker run --rm libresbx-cloudflare-check \
+  /usr/local/libexec/libresbx-image-smoke
+find cloudflare-gateway/image -type f -name '*.sh' -exec sh -n {} +
 ```
 
 **depends-on:** Group 2, Group 3
@@ -1068,6 +1092,11 @@ enforce both toolchains in CI, and record a real end-to-end Cloudflare proof.
   offline exact-R2 exception, credential rotation, optional secret
   non-disclosure, immediate remove sweep plus post-expiry final empty proof,
   and no fallback.
+- [ ] The real provider run opens two simultaneous native PTY clients on one
+  session and proves shared input/output, latest resize, one-client-close
+  preservation, final-client attached-state clearing, per-session capacity
+  rejection at 33, and sandbox capacity rejection at 257 without disturbing
+  admitted clients or advancing the workspace revision.
 - [ ] Real R2 proves the locally signed credential can list/get/put/delete its
   own prefix and receives exact `403 AccessDenied` for sibling/crafted-ID
   list/get/put/delete attempts.
@@ -1155,7 +1184,7 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 | API interception drifts or an allowed upstream reflects the secret. | High | Pin exact hosts/ports/headers, strip guest auth, validate redirects/active identity, keep secrets only in Worker storage, and document the accepted reflection limit. |
 | Restic cold restore or prune degrades after many R2 backups relative to SquashFS. | Medium | Run and publish the identical informational 1/10/100/1,000-mutation local and real-R2 matrix. V1 keeps `--max-unused unlimited`; evidence for a different architecture returns to design. |
 | Tracked live or unsupported OS-detached processes share the `--no-net` exact-R2 route. | Medium | Allow only the exact R2 endpoint, scope credentials to the same guest-owned prefix, and document that this is not process-exclusive egress but does not expand the guest's persistence authority. |
-| A long-lived TUI is active when stop or platform shutdown begins. | High | Send `SIGTERM`, wait at most five seconds, force-signal survivors, and publish only after bounded reconciliation verifies every known writer terminal. Otherwise retain the prior durable revision and report pending. |
+| A long-lived TUI is active when stop or platform shutdown begins. | High | Send `SIGTERM`, wait at most five seconds, force-signal survivors, and publish only after two bounded scans prove the exact container PID/start-time universe empty after explicit helper exclusions. Any live or unobservable identity retains the prior durable revision and reports pending. |
 | Cloudflare provides no usable shutdown signal before abrupt loss. | High | Real-test the image handler, keep local credentials current, and explicitly document reversion to the previous orderly-shutdown snapshot when no handler can run. |
 | Restoring a shutdown capture accepts stale revisions or sessions. | High | Tag and CAS by container epoch/shutdown-generation, increment epoch/revision atomically, materialize the restored bytes as durable, revoke attachments, convert old work to provider-lost pending sync, and reject stale epochs. |
 | A Coordinator reset during restore, stop, or remove strands admission or exposes a partial restore. | High | Persist lifecycle owner/phase/deadline/provider IDs, continue through the single alarm, clean unpublished targets, and idempotently finish published transitions before releasing the gate. |
@@ -1175,6 +1204,8 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 - **Boundary:** Earlier SHIP entries below document superseded revisions and do
   not approve this content. Fresh independent design and plan reviews must
   record the exact content digests before execution is approved.
+- **Stamp handling:** Every approval or SHIP stamp below is superseded for the
+  current design and wish content. It remains historical evidence only.
 
 ### Final shutdown-first plan review — 2026-07-29T10:06:09Z
 

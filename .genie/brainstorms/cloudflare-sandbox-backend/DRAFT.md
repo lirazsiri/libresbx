@@ -154,18 +154,21 @@ Containers orchestration would duplicate the SDK.
 9. The active-session map models processes and PTYs that can outlive client
    connections plus narrowly bounded ended-pending-sync results. Stop closes
    admission, revokes input, signals all tracked work, gives it five seconds,
-   force-signals survivors, and starts backup only after bounded
-   reconciliation verifies every known writer terminal. Non-quiescence retains
-   the prior durable revision and remains pending.
+   force-signals survivors, and starts backup only after two bounded scans
+   verify every container PID/start identity terminal, excluding only PID 1
+   and the owning shutdown-helper tree. Unreadable, changing, overflow, live,
+   or provider-unknown state retains the prior durable revision and remains
+   pending.
 10. Later operations reconcile each entry by querying its provider process:
     live stays active, finished detachable work becomes pending-sync, unknown
     is force-only, and a deadline alone never clears it. Every shared-contract
     entry point performs this bounded pass before deciding.
     Admission preallocates stable IDs and records `starting`, one-winner
     keepalive `preparing`, then `launching`. Duplicate-token losers only
-    attach/reconcile. Bounded attachment IDs preserve Cloudflare's native
-    multiple-client PTY behavior; each close removes only its proxy, and the
-    session remains attached until the final client leaves. Higher-level
+    attach/reconcile. Atomic attachment admission permits 32 open clients per
+    session and 256 per sandbox, with typed duplicate-token, closed-token, and
+    capacity outcomes. Each close restores capacity for only its proxy, and
+    the session remains attached until the final client leaves. Higher-level
     collaboration control remains outside the shared contract.
     Starting/preparing reservations cannot pass
     their launch CAS after an admission-closing stop gate is acquired.
@@ -296,7 +299,7 @@ provided by the Sandbox SDK.
   image-owned Restic completion protocol only after bounded reconciliation
   verifies writer quiescence. Otherwise the prior durable revision remains
   current and the final save is pending; no five-minute scan runs.
-- Shutdown trigger/time, terminal-observation flag, durable revision/snapshot,
+- Shutdown trigger/time, durable revision/snapshot,
   fixed class, credential refresh/expiry, active state, and deletion final
   sweep are inspectable; stop never skips its final backup.
 - Post-exit publication reads one exact bounded R2 receipt written only after

@@ -72,6 +72,7 @@ DTACH_COPY_TIMEOUT = 30.0
 SESSION_CONTROL_TIMEOUT = 10.0
 SESSION_ATTACH_WAIT_TIMEOUT = 2.0
 SESSION_ARTIFACT_LIMIT = 64 * 1024
+MAX_SESSION_ATTEMPT_ARTIFACTS = 256
 DETACH_SEQUENCE = b"\x10\x11"
 DETACH_PREFIX_TIMEOUT = 1.0
 _SESSION_ID_RE = re.compile(r"[1-9][0-9]{0,2}\Z")
@@ -192,7 +193,24 @@ done
 metadata="$state/$session.json"
 temporary="$state/$session.json.new"
 claim="$state/$session.claim"
-test ! -e "$metadata" && test ! -e "$temporary" && test ! -e "$claim" || exit 75
+socket="$state/$session.socket"
+status="$state/$session.exit"
+status_temporary="$state/$session.exit.new"
+group="$state/$session.pgid"
+group_temporary="$state/$session.pgid.new"
+test ! -e "$metadata" && test ! -L "$metadata" \
+    && test ! -e "$temporary" && test ! -L "$temporary" \
+    && test ! -e "$claim" && test ! -L "$claim" \
+    && test ! -e "$socket" && test ! -L "$socket" \
+    && test ! -e "$status" && test ! -L "$status" \
+    && test ! -e "$status_temporary" && test ! -L "$status_temporary" \
+    && test ! -e "$group" && test ! -L "$group" \
+    && test ! -e "$group_temporary" && test ! -L "$group_temporary" \
+    || exit 75
+for attempt in "$state/$session".attach-*.ready \
+    "$state/$session".attach-*.ready.new; do
+    test ! -e "$attempt" && test ! -L "$attempt" || exit 75
+done
 set -C
 printf '%s' "$document" >"$temporary" || exit 75
 set +C
@@ -227,10 +245,18 @@ workload_start=$parsed_start
 master=$parsed_parent
 master_stat=$(cat "/proc/$master/stat" 2>/dev/null) || exit 72
 parse_proc_stat "$master_stat" || exit 72
-test "$parsed_pid" = "$master" || exit 72
+test "$parsed_pid" = "$master" && test "$parsed_group" = "$master" \
+    && test "$parsed_session" = "$master" || exit 72
 master_start=$parsed_start
-printf '%s %s %s %s\n' \
+test -S "$socket" && test ! -L "$socket" || exit 72
+socket_identity=$(stat -Lc '%d %i' "$socket" 2>/dev/null) || exit 72
+socket_device=${socket_identity%% *}
+socket_inode=${socket_identity#* }
+test "$socket_device $socket_inode" = "$socket_identity" \
+    && test -n "$socket_device" && test -n "$socket_inode" || exit 72
+printf '%s %s %s %s %s %s\n' \
     "$$" "$workload_start" "$master" "$master_start" \
+    "$socket_device" "$socket_inode" \
     >"$group_temporary" || exit 72
 chmod 600 "$group_temporary" 2>/dev/null || :
 mv -f "$group_temporary" "$group" || exit 72
@@ -271,6 +297,142 @@ release_claim() {
 }
 """.strip()
 
+_ATTACHMENT_IDENTITY_FUNCTIONS = r"""
+parse_proc_stat() {
+    set -- $1
+    test "$#" -ge 22 || return 1
+    parsed_pid=$1
+    parsed_parent=$4
+    parsed_group=$5
+    parsed_session=$6
+    parsed_start=${22}
+}
+publish_attachment_ready() {
+    wrapper_stat=$(cat "/proc/$$/stat" 2>/dev/null) || return 1
+    parse_proc_stat "$wrapper_stat" || return 1
+    test "$parsed_pid" = "$$" || return 1
+    wrapper_start=$parsed_start
+    client_stat=$(cat "/proc/$client/stat" 2>/dev/null) || return 1
+    parse_proc_stat "$client_stat" || return 1
+    test "$parsed_pid" = "$client" && test "$parsed_parent" = "$$" || return 1
+    client_start=$parsed_start
+    umask 077
+    set -C
+    printf '%s %s %s %s\n' \
+        "$$" "$wrapper_start" "$client" "$client_start" \
+        >"$ready_temporary" || return 1
+    set +C
+    chmod 600 "$ready_temporary" 2>/dev/null || :
+    mv "$ready_temporary" "$ready" || return 1
+}
+""".strip()
+
+_VERIFY_RUNTIME_IDENTITY_FUNCTIONS = r"""
+parse_proc_stat() {
+    set -- $1
+    test "$#" -ge 22 || return 1
+    parsed_pid=$1
+    parsed_parent=$4
+    parsed_group=$5
+    parsed_session=$6
+    parsed_start=${22}
+}
+is_decimal() {
+    case "$1" in
+        ''|*[!0-9]*) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+is_positive_decimal() {
+    is_decimal "$1" && test "$1" != 0
+}
+verify_runtime_identity() {
+    test -f "$group" && test ! -L "$group" || return 1
+    IFS=' ' read -r pgrp workload_start master master_start \
+        socket_device socket_inode extra <"$group" || return 1
+    test ! -L "$group" && test -z "$extra" || return 1
+    is_positive_decimal "$pgrp" \
+        && is_positive_decimal "$workload_start" \
+        && is_positive_decimal "$master" \
+        && is_positive_decimal "$master_start" \
+        && is_decimal "$socket_device" \
+        && is_positive_decimal "$socket_inode" || return 1
+    test "$pgrp" -gt 1 || return 1
+    workload_stat=$(cat "/proc/$pgrp/stat" 2>/dev/null) || return 1
+    parse_proc_stat "$workload_stat" || return 1
+    test "$parsed_pid" = "$pgrp" && test "$parsed_parent" = "$master" \
+        && test "$parsed_group" = "$pgrp" \
+        && test "$parsed_session" = "$pgrp" \
+        && test "$parsed_start" = "$workload_start" || return 1
+    master_stat=$(cat "/proc/$master/stat" 2>/dev/null) || return 1
+    parse_proc_stat "$master_stat" || return 1
+    test "$parsed_pid" = "$master" && test "$parsed_group" = "$master" \
+        && test "$parsed_session" = "$master" \
+        && test "$parsed_start" = "$master_start" || return 1
+    test "/proc/$master/exe" -ef "$dtach" || return 1
+    master_mode=$(tr '\012\000' '\036\012' \
+        <"/proc/$master/cmdline" 2>/dev/null \
+        | sed -n '2p') || return 1
+    master_socket=$(tr '\012\000' '\036\012' \
+        <"/proc/$master/cmdline" 2>/dev/null \
+        | sed -n '3p') || return 1
+    test "$master_mode" = -c && test "$master_socket" = "$socket" || return 1
+    test -S "$socket" && test ! -L "$socket" || return 1
+    current_socket_identity=$(stat -Lc '%d %i' "$socket" 2>/dev/null) \
+        || return 1
+    test "$current_socket_identity" = "$socket_device $socket_inode" \
+        || return 1
+}
+verify_attachment_identity() {
+    test -f "$ready" && test ! -L "$ready" || return 1
+    IFS=' ' read -r wrapper wrapper_start client client_start extra \
+        <"$ready" || return 1
+    test -z "$extra" || return 1
+    is_positive_decimal "$wrapper" \
+        && is_positive_decimal "$wrapper_start" \
+        && is_positive_decimal "$client" \
+        && is_positive_decimal "$client_start" || return 1
+    wrapper_stat=$(cat "/proc/$wrapper/stat" 2>/dev/null) || return 1
+    parse_proc_stat "$wrapper_stat" || return 1
+    test "$parsed_pid" = "$wrapper" \
+        && test "$parsed_start" = "$wrapper_start" || return 1
+    test "/proc/$wrapper/exe" -ef /bin/sh || return 1
+    wrapper_label=$(tr '\012\000' '\036\012' \
+        <"/proc/$wrapper/cmdline" 2>/dev/null \
+        | sed -n '4p') || return 1
+    wrapper_state=$(tr '\012\000' '\036\012' \
+        <"/proc/$wrapper/cmdline" 2>/dev/null \
+        | sed -n '5p') || return 1
+    wrapper_session=$(tr '\012\000' '\036\012' \
+        <"/proc/$wrapper/cmdline" 2>/dev/null \
+        | sed -n '6p') || return 1
+    wrapper_owner=$(tr '\012\000' '\036\012' \
+        <"/proc/$wrapper/cmdline" 2>/dev/null \
+        | sed -n '7p') || return 1
+    wrapper_dtach=$(tr '\012\000' '\036\012' \
+        <"/proc/$wrapper/cmdline" 2>/dev/null \
+        | sed -n "${wrapper_dtach_argument}p") || return 1
+    test "$wrapper_label" = "$expected_wrapper_label" \
+        && test "$wrapper_state" = "$state" \
+        && test "$wrapper_session" = "$session" \
+        && test "$wrapper_owner" = "$owner" \
+        && test "$wrapper_dtach" = "$dtach" || return 1
+    client_stat=$(cat "/proc/$client/stat" 2>/dev/null) || return 1
+    parse_proc_stat "$client_stat" || return 1
+    test "$parsed_pid" = "$client" && test "$parsed_parent" = "$wrapper" \
+        && test "$parsed_start" = "$client_start" || return 1
+    test "/proc/$client/exe" -ef "$dtach" || return 1
+    client_mode=$(tr '\012\000' '\036\012' \
+        <"/proc/$client/cmdline" 2>/dev/null \
+        | sed -n '2p') || return 1
+    client_socket=$(tr '\012\000' '\036\012' \
+        <"/proc/$client/cmdline" 2>/dev/null \
+        | sed -n '3p') || return 1
+    test "$client_mode" = "$expected_client_mode" \
+        && test "$client_socket" = "$socket" || return 1
+}
+""".strip()
+
 _START_ATTACHMENT = rf"""
 state=$1
 session=$2
@@ -282,6 +444,7 @@ metadata="$state/$session.json"
 claim="$state/$session.claim"
 socket="$state/$session.socket"
 status="$state/$session.exit"
+group="$state/$session.pgid"
 {_ATTACHMENT_CLAIM_FUNCTIONS}
 trap release_claim EXIT
 trap 'exit 74' HUP INT TERM
@@ -303,6 +466,7 @@ status="$state/$session.exit"
 ready="$state/$session.attach-$owner.ready"
 ready_temporary="$ready.new"
 client=
+{_ATTACHMENT_IDENTITY_FUNCTIONS}
 cleanup_attach() {{
     rm -f "$ready" "$ready_temporary"
     if test -n "$client"; then
@@ -337,13 +501,7 @@ while test "$count" -lt 200; do
         client_socket=$(tr '\000' '\n' <"/proc/$client/cmdline" 2>/dev/null \
             | sed -n '3p') || exit 72
         if test "$client_mode" = -a && test "$client_socket" = "$socket"; then
-            umask 077
-            set -C
-            printf '%s %s\n' "$client" "$client_start" \
-                >"$ready_temporary" || exit 72
-            set +C
-            chmod 600 "$ready_temporary" 2>/dev/null || :
-            mv "$ready_temporary" "$ready" || exit 72
+            publish_attachment_ready || exit 72
             wait "$client"
             code=$?
             client=
@@ -379,6 +537,11 @@ owner=$3
 claim="$state/$session.claim"
 socket="$state/$session.socket"
 status="$state/$session.exit"
+status_temporary="$state/$session.exit.new"
+group="$state/$session.pgid"
+group_temporary="$state/$session.pgid.new"
+ready="$state/$session.attach-$owner.ready"
+ready_temporary="$ready.new"
 test ! -S "$socket" && test ! -f "$status" || exit 0
 if test -e "$claim" || test -L "$claim"; then
     test -d "$claim" && test ! -L "$claim" || exit 0
@@ -387,7 +550,8 @@ if test -e "$claim" || test -L "$claim"; then
     rm -f "$claim/owner"
     rmdir "$claim" 2>/dev/null || exit 0
 fi
-rm -f "$state/$session.json.new" "$state/$session.json"
+rm -f "$ready" "$ready_temporary" "$group" "$group_temporary" \
+    "$status_temporary" "$state/$session.json.new" "$state/$session.json"
 """.strip()
 
 _LIST_SESSIONS = rf"""
@@ -432,6 +596,9 @@ metadata="$state/$session.json"
 claim="$state/$session.claim"
 socket="$state/$session.socket"
 status="$state/$session.exit"
+group="$state/$session.pgid"
+dtach=$4
+{_VERIFY_RUNTIME_IDENTITY_FUNCTIONS}
 count=0
 while test "$count" -lt 200; do
     test -f "$metadata" || exit 70
@@ -450,14 +617,20 @@ while test "$count" -lt 200; do
         fi
         if test "$observed" = "$owner" \
             && test -S "$socket" && test -x "$socket"; then
-            exit 0
+            if test -f "$group" && test ! -L "$group"; then
+                verify_runtime_identity || exit 72
+                exit 0
+            fi
         fi
     fi
     sleep 0.01
     count=$((count + 1))
 done
 exit 72
-""".strip()
+""".replace(
+    "{_VERIFY_RUNTIME_IDENTITY_FUNCTIONS}",
+    _VERIFY_RUNTIME_IDENTITY_FUNCTIONS,
+).strip()
 
 _WAIT_SHARED_ATTACHMENT_READY = r"""
 state=$1
@@ -468,37 +641,31 @@ metadata="$state/$session.json"
 socket="$state/$session.socket"
 status="$state/$session.exit"
 ready="$state/$session.attach-$owner.ready"
+ready_temporary="$ready.new"
+group="$state/$session.pgid"
+expected_wrapper_label=libresbx-session-attach
+expected_client_mode=-a
+wrapper_dtach_argument=8
+{_VERIFY_RUNTIME_IDENTITY_FUNCTIONS}
 count=0
 while test "$count" -lt 200; do
     test -f "$metadata" || exit 70
     test ! -f "$status" || exit 71
     test -S "$socket" && test ! -L "$socket" || exit 72
     if test -e "$ready" || test -L "$ready"; then
-        test -f "$ready" && test ! -L "$ready" || exit 72
-        IFS=' ' read -r client client_start extra <"$ready" || exit 72
-        test -z "$extra" || exit 72
-        case "$client:$client_start" in
-            [1-9][0-9]*:[1-9][0-9]*) ;;
-            *) exit 72 ;;
-        esac
-        client_stat=$(cat "/proc/$client/stat" 2>/dev/null) || exit 72
-        set -- $client_stat
-        test "$#" -ge 22 && test "$1" = "$client" \
-            && test "${22}" = "$client_start" || exit 72
-        test "/proc/$client/exe" -ef "$dtach" || exit 72
-        client_mode=$(tr '\000' '\n' <"/proc/$client/cmdline" 2>/dev/null \
-            | sed -n '2p') || exit 72
-        client_socket=$(tr '\000' '\n' <"/proc/$client/cmdline" 2>/dev/null \
-            | sed -n '3p') || exit 72
-        test "$client_mode" = -a && test "$client_socket" = "$socket" \
-            || exit 72
+        verify_attachment_identity || exit 72
+        verify_runtime_identity || exit 72
+        rm -f "$ready" "$ready_temporary" || exit 72
         exit 0
     fi
     sleep 0.01
     count=$((count + 1))
 done
 exit 72
-""".strip()
+""".replace(
+    "{_VERIFY_RUNTIME_IDENTITY_FUNCTIONS}",
+    _VERIFY_RUNTIME_IDENTITY_FUNCTIONS,
+).strip()
 
 _TERMINATE_SESSION = r"""
 state=$1
@@ -507,33 +674,10 @@ dtach=$3
 socket="$state/$session.socket"
 status="$state/$session.exit"
 group="$state/$session.pgid"
+{_VERIFY_RUNTIME_IDENTITY_FUNCTIONS}
 test ! -f "$status" || exit 0
 test -S "$socket" && test ! -L "$socket" || exit 72
-test -f "$group" && test ! -L "$group" || exit 72
-IFS=' ' read -r pgrp workload_start master master_start extra \
-    <"$group" || exit 72
-test ! -L "$group" && test -z "$extra" || exit 72
-case "$pgrp:$workload_start:$master:$master_start" in
-    [1-9][0-9]*:[1-9][0-9]*:[1-9][0-9]*:[1-9][0-9]*) ;;
-    *) exit 72 ;;
-esac
-test "$pgrp" -gt 1 || exit 72
-workload_stat=$(cat "/proc/$pgrp/stat" 2>/dev/null) || exit 72
-set -- $workload_stat
-test "$#" -ge 22 && test "$1" = "$pgrp" \
-    && test "$4" = "$master" && test "$5" = "$pgrp" \
-    && test "$6" = "$pgrp" && test "${22}" = "$workload_start" \
-    || exit 72
-master_stat=$(cat "/proc/$master/stat" 2>/dev/null) || exit 72
-set -- $master_stat
-test "$#" -ge 22 && test "$1" = "$master" \
-    && test "${22}" = "$master_start" || exit 72
-test "/proc/$master/exe" -ef "$dtach" || exit 72
-master_mode=$(tr '\000' '\n' <"/proc/$master/cmdline" 2>/dev/null \
-    | sed -n '2p') || exit 72
-master_socket=$(tr '\000' '\n' <"/proc/$master/cmdline" 2>/dev/null \
-    | sed -n '3p') || exit 72
-test "$master_mode" = -c && test "$master_socket" = "$socket" || exit 72
+verify_runtime_identity || exit 72
 # Recheck immutable process identity immediately before the bounded effect.
 workload_stat=$(cat "/proc/$pgrp/stat" 2>/dev/null) || exit 72
 set -- $workload_stat
@@ -543,13 +687,16 @@ test "$#" -ge 22 && test "$1" = "$pgrp" \
     || exit 72
 kill -INT "-$pgrp" 2>/dev/null || exit 72
 count=0
-while test "$count" -lt 50; do
+while test "$count" -lt 200; do
     test -f "$status" && exit 0
     sleep 0.01
     count=$((count + 1))
 done
 exit 79
-""".strip()
+""".replace(
+    "{_VERIFY_RUNTIME_IDENTITY_FUNCTIONS}",
+    _VERIFY_RUNTIME_IDENTITY_FUNCTIONS,
+).strip()
 
 _ACKNOWLEDGE_SESSION = r"""
 state=$1
@@ -559,10 +706,47 @@ temporary="$state/$session.json.new"
 claim="$state/$session.claim"
 socket="$state/$session.socket"
 status="$state/$session.exit"
+status_temporary="$state/$session.exit.new"
+group="$state/$session.pgid"
+group_temporary="$state/$session.pgid.new"
 test -d "$state" && test ! -L "$state" || exit 72
 admission="$state/.admission"
 mkdir "$admission" 2>/dev/null || exit 73
 trap 'rmdir "$admission" 2>/dev/null || :' EXIT HUP INT TERM
+if test ! -e "$metadata" && test ! -L "$metadata" \
+    && test ! -e "$status" && test ! -L "$status" \
+    && test ! -e "$temporary" && test ! -L "$temporary" \
+    && test ! -e "$claim" && test ! -L "$claim" \
+    && test ! -e "$socket" && test ! -L "$socket" \
+    && test ! -e "$status_temporary" && test ! -L "$status_temporary" \
+    && test ! -e "$group" && test ! -L "$group" \
+    && test ! -e "$group_temporary" && test ! -L "$group_temporary"; then
+    found_attempt=
+    for attempt in "$state/$session".attach-*.ready \
+        "$state/$session".attach-*.ready.new; do
+        if test -e "$attempt" || test -L "$attempt"; then
+            found_attempt=1
+            break
+        fi
+    done
+    test -n "$found_attempt" || exit 0
+fi
+test ! -e "$status_temporary" && test ! -L "$status_temporary" || exit 72
+test ! -e "$group" && test ! -L "$group" || exit 72
+test ! -e "$group_temporary" && test ! -L "$group_temporary" || exit 72
+attempt_count=0
+for attempt in "$state/$session".attach-*.ready \
+    "$state/$session".attach-*.ready.new; do
+    test -e "$attempt" || test -L "$attempt" || continue
+    attempt_count=$((attempt_count + 1))
+    test "$attempt_count" -le {MAX_SESSION_ATTEMPT_ARTIFACTS} || exit 72
+    test -f "$attempt" && test ! -L "$attempt" || exit 72
+done
+for attempt in "$state/$session".attach-*.ready \
+    "$state/$session".attach-*.ready.new; do
+    test -e "$attempt" || test -L "$attempt" || continue
+    rm -f "$attempt" || exit 74
+done
 if test ! -e "$metadata" && test ! -L "$metadata" \
     && test ! -e "$status" && test ! -L "$status" \
     && test ! -e "$temporary" && test ! -L "$temporary" \
@@ -577,7 +761,10 @@ test ! -e "$claim" && test ! -L "$claim" || exit 72
 test ! -e "$socket" && test ! -L "$socket" || exit 72
 rm -f "$status" || exit 74
 rm -f "$metadata" || exit 74
-""".strip()
+""".replace(
+    "{MAX_SESSION_ATTEMPT_ARTIFACTS}",
+    str(MAX_SESSION_ATTEMPT_ARTIFACTS),
+).strip()
 
 
 class LocalSessionError(SessionContractError):
@@ -1666,6 +1853,7 @@ class LocalDtachSessionProvider:
                 sandbox,
                 session_id,
                 claim_owner,
+                dtach_executable,
                 operation="start detachable terminal",
             )
         except LocalSessionError:
@@ -1880,6 +2068,7 @@ class LocalDtachSessionProvider:
         sandbox: str,
         session_id: SessionId,
         owner: str,
+        dtach_executable: str,
         *,
         operation: str,
     ) -> SessionAttachConflict | None:
@@ -1893,6 +2082,7 @@ class LocalDtachSessionProvider:
                 GUEST_SESSION_DIRECTORY,
                 session_id.value,
                 owner,
+                dtach_executable,
             ),
             operation=operation,
             timeout=SESSION_ATTACH_WAIT_TIMEOUT + 1.0,

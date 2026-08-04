@@ -191,6 +191,20 @@ names, commands, timestamps, status, and exit files remain untrusted
 display/operational data: validate IDs, sanitize display fields, cap counts and
 bytes, and never derive host paths or host commands from guest values.
 
+The local force primitive is used only after admission closes and immediately
+before the whole sandbox is stopped or removed. It records and rechecks the
+workload PID/start time, dtach master PID/start time, parent and process-group
+relationships, executable and mode/path arguments, and the device/inode of the
+named socket before signalling. This rejects stale identities and an
+unlink/rebind that leaves the original identity record in place. It is not an
+authentication boundary against the untrusted same-UID guest: that guest can
+replace both the socket and every guest-owned identity artifact with a second
+conforming dtach tree. In that counterexample the force primitive may signal
+the substitute while the original remains alive until the immediately
+following whole-sandbox teardown. LibreSBX does not promise exact per-session
+survival against guest state substitution and does not add a host registry or
+daemon for a capability that is not exposed as an independent kill command.
+
 Detachable mode probes dtach before starting the workload. Built-in agent
 images must pass a real dtach capability test. A custom image without dtach
 fails before launch with exact guidance to add dtach through its trusted
@@ -243,7 +257,7 @@ For a later Cloudflare adapter, each provider session maps to one explicit
 Sandbox SDK session/PTY and the gateway catalog holds a bounded collection of
 session records rather than one active lease. The container remains keepalive
 while any session is active. R2 publication occurs only at a quiescent boundary
-after all known writers have ended; otherwise the prior backup remains the
+after the exact provider writer universe has ended; otherwise the prior backup remains the
 last durable revision. Reconciliation may defer that publication until the
 next authenticated gateway operation rather than adding a scheduler.
 

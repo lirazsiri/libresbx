@@ -59,6 +59,9 @@ def test_removed_option_spelling_after_separator_is_a_workload_argument(
         "#!/bin/sh\n"
         "if [ \"$1\" = --version ]; then echo 'microsandbox 0.5.3'; exit 0; fi\n"
         "if [ \"$1\" = list ]; then echo '[]'; exit 0; fi\n"
+        "if [ \"$1\" = inspect ]; then "
+        "echo '{\"status\":\"Running\",\"active_config\":{\"labels\":{}}}'; "
+        "exit 0; fi\n"
         f"printf '%s\\n' \"$@\" >> {recorder}\n",
     )
 

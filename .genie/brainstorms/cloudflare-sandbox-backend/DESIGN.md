@@ -175,11 +175,20 @@ lifecycle completion. A deadline is diagnostic and never clears live,
 uncertain, or pending state by itself.
 
 Detachable terminals preserve the provider's native multiple-client PTY
-semantics. Each proxy receives one bounded attachment ID; input, output, and
-resize frames remain scoped to that session and the most recent resize controls
-the shared PTY. Closing one proxy removes only its attachment ID. The session
-remains `attached` while any attachment ID remains, without treating
-attachment as process liveness or workspace mutation.
+semantics. The exact v1 limits are 32 open attachments per session and 256
+open attachments per sandbox. One Coordinator transaction checks both counts,
+reserves one opaque attachment ID, and records the client token before any
+provider proxy opens. A duplicate token while that attachment remains open
+returns the same reservation and never opens another proxy. A duplicate after
+close returns `attachment-token-closed`; the caller must use a new token. A
+per-session or sandbox overflow returns `attachment-capacity` with no provider
+call. Provider-open failure atomically closes the reservation and returns the
+recorded failure; it cannot disturb existing clients. Closing a proxy removes
+exactly its attachment ID and immediately restores both capacity counts.
+Input, output, and resize frames remain scoped to that session and the most
+recent resize controls the shared PTY. The session remains `attached` while
+any attachment ID remains, without treating attachment as process liveness or
+workspace mutation.
 
 Admission is crash-safe without replaying commands. The client supplies a
 stable idempotency token. The Coordinator transaction either returns its
@@ -237,7 +246,26 @@ Any admitted mutating session advances the workspace revision and marks it
 dirty. V1 does not scan `/workspace` on a five-minute loop. Persistence is
 shutdown-first: every explicit `stop` and every platform-delivered container
 `SIGTERM` attempts one final `restic backup --force` only after bounded
-reconciliation verifies that all known workspace writers are terminal.
+reconciliation verifies the exact writer universe is terminal.
+
+The writer universe is every numeric PID/start-time identity visible in the
+container PID namespace after admission closes, except PID 1, the owning
+shutdown helper, and descendants whose complete observed parent chain reaches
+that helper. Attachment proxies and Coordinator control work execute outside
+the container namespace and are not members. Credential installation and
+restore are excluded because their lifecycle gates cannot overlap shutdown;
+Restic is absent until quiescence succeeds. Workload wrappers, their children,
+daemonized or reparented guest processes, and processes missing from the
+provider session map are all writers. The helper scans at most 4,096 numeric
+PID entries and records PID plus `/proc/<pid>/stat` start time. Quiescence means
+two complete scans 100 ms apart contain no writer identity and every tracked
+provider process is terminal. A disappearing PID is terminal only when its
+exact PID/start identity is absent from the second scan. An unreadable stat or
+parent chain, an entry-count overflow, a changing or newly appearing writer,
+or provider state that is live or unknown makes observation `unknown`.
+`unknown` never starts Restic: explicit stop retains the container and prior
+durable revision; platform shutdown retains the prior durable revision and
+reports the final save pending after container loss.
 
 Explicit stop atomically acquires an admission-closing `stop-backup` gate so no
 new command or PTY can enter. It sends `SIGTERM` to every tracked session
@@ -362,13 +390,13 @@ rename.
 
 Both shutdown paths launch the checksum-pinned image-owned Restic binary with
 those local files and tag the snapshot with the container epoch, immutable
-shutdown generation, local attempt number, `explicit|platform` trigger,
-and terminal-observation flag. An exit-0 backup is not yet publishable: the
+shutdown generation, local attempt number, and `explicit|platform` trigger.
+An exit-0 backup is not yet publishable: the
 helper then runs `restic tag` to add the fixed success-only
 `libresbx-complete-v1` tag, parses the resulting snapshot ID, and writes one
 bounded version-1 receipt to the exact mounted key
 `<shutdown-generation>.json`. The receipt is at most 4 KiB and contains only
-the snapshot ID, local attempt number, trigger, and terminal-observation flag;
+the snapshot ID, local attempt number, and trigger;
 close/fsync must complete before the helper records its matching local receipt.
 In the unmodified helper flow, exit `3`, fatal error, interruption, failed tag
 completion, or failed receipt write therefore produces no publishable handoff.
@@ -419,11 +447,12 @@ durable revision to the gate-captured workspace revision. Platform
 reconciliation advances it conservatively to the catalog workspace revision
 observed when provider loss is recorded; the local marker prevents later
 workload launch in the dying epoch, while a pre-marker admitted-but-unconfirmed
-launch already made that revision uncertain. The receipt records that bounded
-reconciliation verified all known writers terminal before capture. Inventory
-therefore reports only a selected guest-owned snapshot pointer produced after
-that quiescent boundary, without asserting integrity verification or
-recoverability against that guest. If publication
+launch already made that revision uncertain. The receipt carries no redundant
+or forgeable quiescence assertion. Quiescence is an admission
+predicate enforced before Restic starts, and ordinary publication eligibility
+comes from the owning helper result plus catalog generation. Inventory reports
+only a selected guest-owned snapshot pointer without asserting integrity
+verification or recoverability against that guest. If publication
 response is lost, inventory or exact receipt reconciliation reveals the
 outcome and the client never replays a workload.
 
@@ -476,7 +505,7 @@ container epoch; advance `workspace_revision` from the pre-loss catalog value
 to a fresh monotonic revision; set `durable_revision` to that same new revision
 because the restored bytes exactly match the selected R2 snapshot; retain the
 snapshot's original capture revision, `explicit|platform` shutdown trigger,
-terminal-observation flag, and capture time as recovery lineage; revoke every
+and capture time as recovery lineage; revoke every
 attachment; clear old-epoch `starting` and
 `preparing` reservations; and move old-epoch `launching`, `active`, or
 `unknown` records to bounded `ended-pending-sync` results with a
@@ -1037,7 +1066,7 @@ rather than convert the proof to a passing skip.
 | 9 | Keepalive, fixed instance class, R2, Workers, and egress incur cost. | Medium | Keep local default, require explicit selection, expose live configuration in diagnose/inventory, document cost, and omit warm pools. |
 | 10 | Live binds and non-Git directories cannot be equivalent remotely. | Medium | Scope v1 to isolated Git workspaces and reject unsupported requests before network activity. |
 | 11 | Two or more clients run sessions in one sandbox, or race to attach one terminal, when stop begins. | Medium | Keep gateway/provider session state canonical, admit distinct sessions concurrently, generation-check attachment frames, then atomically close admission and revoke input before the bounded termination/backup sequence. |
-| 12 | A long-lived TUI is still active when explicit or platform shutdown begins. | High | Send all processes `SIGTERM`, wait no more than five seconds, force-signal survivors, and publish only after a bounded observation verifies every known writer terminal. Otherwise retain the prior durable revision and report pending. |
+| 12 | A long-lived TUI is still active when explicit or platform shutdown begins. | High | Send all processes `SIGTERM`, wait no more than five seconds, force-signal survivors, and publish only after two bounded scans prove the exact container PID/start-time universe empty after explicit helper exclusions. Any live or unobservable identity retains the prior durable revision and reports pending. |
 | 13 | Cloudflare kills the container without delivering enough usable `SIGTERM` time. | High | Install and real-test the image-owned handler, keep credentials local and current, reserve the documented 15-minute window, and explicitly state that abrupt no-signal loss can revert to the previous orderly-shutdown snapshot. |
 | 14 | A stale shutdown handler or restore accepts an older container's snapshot or session claims. | High | Tag and CAS by container epoch plus immutable shutdown generation, increment epoch/revision atomically on restore, revoke attachments, convert old work to provider-lost pending results, and reject stale epochs. |
 | 15 | A Coordinator reset during stop, restore, or remove strands an admission-closing gate or exposes a partial restore. | High | Persist every lifecycle job's owner, phase, deadline, provider IDs, and pre-operation revision; continue through the single alarm; clean up unpublished targets; and complete already-published transitions idempotently before releasing admission. |
@@ -1143,7 +1172,7 @@ rather than convert the proof to a passing skip.
 - [ ] In the image helper's ordinary flow, an exit-0 shutdown snapshot is
   tagged with container epoch,
   immutable shutdown generation, monotonic local attempt, `explicit|platform`
-  trigger, and terminal-observation flag, then receives
+  trigger, then receives
   `libresbx-complete-v1` through `restic tag` only after backup exit 0. The
   helper then writes and fsyncs the bounded version-1 receipt at the exact
   `<shutdown-generation>.json` key; only the ID in that exact handoff is
