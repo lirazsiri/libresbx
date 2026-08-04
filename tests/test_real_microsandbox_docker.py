@@ -1,8 +1,9 @@
 """Opt-in real-host proof for Microsandbox Docker primitives.
 
-This test deliberately uses only the public ``msb`` CLI. When opted in, every
-missing runtime, image, firmware, KVM, or guest prerequisite is a failure. A
-skip is allowed only when the opt-in sentinel is absent.
+The real-host test deliberately uses only the public ``msb`` CLI. When opted
+in, every missing runtime, image, firmware, KVM, or guest prerequisite is a
+failure. A skip is allowed only when the opt-in sentinel is absent. The focused
+cleanup unit proof uses fake inventories and does not require KVM.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ import subprocess
 import time
 import uuid
 from pathlib import Path
-from typing import Mapping, NoReturn
+from typing import Collection, Mapping, NoReturn
 
 import pytest
 
@@ -240,66 +241,164 @@ def _cleanup(
     executable: Path,
     environment: Mapping[str, str],
     *,
-    before: dict[str, list[object]],
+    sandbox_names: Collection[str],
+    volume_names: Collection[str],
 ) -> None:
     current = _inventory(executable, environment)
     cleanup_diagnostics: list[dict[str, object]] = []
-    for name in sorted(_resource_names(current["sandboxes"])):
-        if name.startswith(RESOURCE_PREFIX):
-            result = _msb(
-                executable,
-                environment,
-                "rm",
-                "--force",
-                "--quiet",
-                name,
-                timeout=180,
-            )
-            cleanup_diagnostics.append(
-                {
-                    "kind": "sandbox",
-                    "name": name,
-                    "exit": result.returncode,
-                    "stderr": result.stderr,
-                }
-            )
-    current = _inventory(executable, environment)
-    for name in sorted(_resource_names(current["volumes"])):
-        if name.startswith(RESOURCE_PREFIX):
-            result = _msb(
-                executable,
-                environment,
-                "volume",
-                "rm",
-                "--quiet",
-                name,
-                timeout=180,
-            )
-            cleanup_diagnostics.append(
-                {
-                    "kind": "volume",
-                    "name": name,
-                    "exit": result.returncode,
-                    "stderr": result.stderr,
-                }
-            )
-    after = _inventory(executable, environment)
-    _record("cleanup", {"operations": cleanup_diagnostics, "after": after})
-    remaining = {
-        kind: sorted(
-            name
-            for name in _resource_names(records)
-            if name.startswith(RESOURCE_PREFIX)
+    present_sandboxes = _resource_names(current["sandboxes"])
+    for name in sorted(set(sandbox_names) & present_sandboxes):
+        result = _msb(
+            executable,
+            environment,
+            "rm",
+            "--force",
+            "--quiet",
+            name,
+            timeout=180,
         )
-        for kind, records in after.items()
+        cleanup_diagnostics.append(
+            {
+                "kind": "sandbox",
+                "name": name,
+                "exit": result.returncode,
+                "stderr": result.stderr,
+            }
+        )
+    current = _inventory(executable, environment)
+    present_volumes = _resource_names(current["volumes"])
+    for name in sorted(set(volume_names) & present_volumes):
+        result = _msb(
+            executable,
+            environment,
+            "volume",
+            "rm",
+            "--quiet",
+            name,
+            timeout=180,
+        )
+        cleanup_diagnostics.append(
+            {
+                "kind": "volume",
+                "name": name,
+                "exit": result.returncode,
+                "stderr": result.stderr,
+            }
+        )
+    after = _inventory(executable, environment)
+    remaining_owned = {
+        "sandboxes": sorted(
+            set(sandbox_names) & _resource_names(after["sandboxes"])
+        ),
+        "volumes": sorted(set(volume_names) & _resource_names(after["volumes"])),
     }
-    assert not any(remaining.values()), (
-        f"real Docker proof left prefixed resources behind: {remaining!r}"
+    _record(
+        "cleanup",
+        {
+            "operations": cleanup_diagnostics,
+            "remaining_owned": remaining_owned,
+            "after": after,
+        },
     )
-    assert after == before, (
-        "real Docker proof did not restore matching sandbox and volume inventories: "
-        f"before={before!r}, after={after!r}"
+    assert not any(remaining_owned.values()), (
+        f"real Docker proof left owned resources behind: {remaining_owned!r}"
     )
+
+
+def test_cleanup_removes_only_exact_owned_resources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owned_native = f"{RESOURCE_PREFIX}this-run-native"
+    owned_explicit = f"{RESOURCE_PREFIX}this-run-explicit"
+    owned_volume = f"{RESOURCE_PREFIX}this-run-docker"
+    unrelated_sandbox = f"{RESOURCE_PREFIX}other-run-native"
+    unrelated_volume = f"{RESOURCE_PREFIX}other-run-docker"
+    concurrent_sandbox = "concurrent-sandbox"
+    concurrent_volume = "concurrent-volume"
+    departed_sandbox = "departed-sandbox"
+    departed_volume = "departed-volume"
+    after_inventory = {
+        "sandboxes": [
+            {"name": unrelated_sandbox},
+            {"name": concurrent_sandbox},
+        ],
+        "volumes": [
+            {"name": unrelated_volume},
+            {"name": concurrent_volume},
+        ],
+    }
+    inventories = iter(
+        (
+            {
+                "sandboxes": [
+                    {"name": owned_explicit},
+                    {"name": unrelated_sandbox},
+                    {"name": departed_sandbox},
+                ],
+                "volumes": [
+                    {"name": owned_volume},
+                    {"name": unrelated_volume},
+                    {"name": departed_volume},
+                ],
+            },
+            {
+                "sandboxes": [
+                    {"name": unrelated_sandbox},
+                    {"name": concurrent_sandbox},
+                ],
+                "volumes": [
+                    {"name": owned_volume},
+                    {"name": unrelated_volume},
+                ],
+            },
+            after_inventory,
+        )
+    )
+    commands: list[tuple[str, ...]] = []
+    records: list[tuple[str, object]] = []
+
+    monkeypatch.setitem(
+        globals(),
+        "_inventory",
+        lambda _executable, _environment: next(inventories),
+    )
+
+    def fake_msb(
+        _executable: Path,
+        _environment: Mapping[str, str],
+        *arguments: str,
+        timeout: float,
+    ) -> subprocess.CompletedProcess[str]:
+        del timeout
+        commands.append(arguments)
+        return subprocess.CompletedProcess(arguments, 0, "", "")
+
+    monkeypatch.setitem(globals(), "_msb", fake_msb)
+    monkeypatch.setitem(
+        globals(), "_record", lambda kind, value: records.append((kind, value))
+    )
+
+    _cleanup(
+        Path("/fake/msb"),
+        {},
+        sandbox_names=(owned_native, owned_explicit),
+        volume_names=(owned_volume,),
+    )
+
+    assert commands == [
+        ("rm", "--force", "--quiet", owned_explicit),
+        ("volume", "rm", "--quiet", owned_volume),
+    ]
+    assert len(records) == 1
+    kind, value = records[0]
+    assert kind == "cleanup"
+    assert isinstance(value, dict)
+    assert value["remaining_owned"] == {"sandboxes": [], "volumes": []}
+    assert value["after"] == after_inventory
+    assert [operation["name"] for operation in value["operations"]] == [
+        owned_explicit,
+        owned_volume,
+    ]
 
 
 def _pull_and_inspect_images(
@@ -606,20 +705,6 @@ def _remove_sandbox(
 
 def test_real_microsandbox_docker_contract_storage_and_lifecycle() -> None:
     executable, msb_home, environment, images = _runtime_inputs()
-    before = _inventory(executable, environment)
-    preexisting_prefixed = {
-        kind: sorted(
-            name
-            for name in _resource_names(records)
-            if name.startswith(RESOURCE_PREFIX)
-        )
-        for kind, records in before.items()
-    }
-    assert not any(preexisting_prefixed.values()), (
-        "isolated Microsandbox home already contains test-prefixed resources: "
-        f"{preexisting_prefixed!r}"
-    )
-
     unique = uuid.uuid4().hex[:16]
     disk = f"{RESOURCE_PREFIX}{unique}-docker"
     native_sandbox = f"{RESOURCE_PREFIX}{unique}-native"
@@ -628,6 +713,19 @@ def test_real_microsandbox_docker_contract_storage_and_lifecycle() -> None:
     proof_container = f"{RESOURCE_PREFIX}{unique}-container"
     proof_volume = f"{RESOURCE_PREFIX}{unique}-data"
     marker = f"{RESOURCE_PREFIX}{unique}-persistent"
+    owned_names = {
+        "sandboxes": {native_sandbox, explicit_sandbox},
+        "volumes": {disk},
+    }
+    before = _inventory(executable, environment)
+    preexisting_owned = {
+        kind: sorted(names & _resource_names(before[kind]))
+        for kind, names in owned_names.items()
+    }
+    assert not any(preexisting_owned.values()), (
+        "isolated Microsandbox home already contains resources owned by this "
+        f"invocation: {preexisting_owned!r}"
+    )
 
     try:
         _pull_and_inspect_images(executable, environment, images)
@@ -951,4 +1049,9 @@ def test_real_microsandbox_docker_contract_storage_and_lifecycle() -> None:
             },
         )
     finally:
-        _cleanup(executable, environment, before=before)
+        _cleanup(
+            executable,
+            environment,
+            sandbox_names=owned_names["sandboxes"],
+            volume_names=owned_names["volumes"],
+        )
