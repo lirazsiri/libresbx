@@ -647,6 +647,74 @@ def test_entrypoint_does_not_change_structural_digest(tmp_path):
     assert first_result.digest == second_result.digest
 
 
+@pytest.mark.parametrize("value", ("auto", "/sbin/init", "/opt/init system/init"))
+def test_init_is_normalized_as_structural_template_state(tmp_path, value):
+    template = write_template(tmp_path / "init-template", f'INIT "{value}"\n')
+
+    result = resolve(template)
+
+    assert result.init == value
+    assert len(result.digest) == 64
+
+
+def test_init_changes_digest_while_entrypoint_remains_execution_only(tmp_path):
+    plain = write_template(tmp_path / "plain", "RUN true\n")
+    auto = write_template(
+        tmp_path / "auto",
+        'RUN true\nINIT auto\nENTRYPOINT ["first"]\n',
+    )
+    changed_entrypoint = write_template(
+        tmp_path / "changed-entrypoint",
+        'RUN true\nINIT auto\nENTRYPOINT ["second"]\n',
+    )
+    pinned = write_template(
+        tmp_path / "pinned",
+        "RUN true\nINIT /sbin/init\n",
+    )
+
+    assert resolve(plain).digest != resolve(auto).digest
+    assert resolve(auto).digest == resolve(changed_entrypoint).digest
+    assert resolve(auto).digest != resolve(pinned).digest
+
+
+@pytest.mark.parametrize(
+    ("contents", "line", "message"),
+    [
+        ("# first\nINIT\n", 2, "requires exactly one"),
+        ('INIT ""\n', 1, "requires exactly one"),
+        ("INIT relative/init\n", 1, "absolute guest path"),
+        ("INIT /sbin/init\nINIT auto\n", 2, "at most once"),
+        ("# first\nINIT /sbin/in\x00it\n", 2, "NUL byte"),
+    ],
+)
+def test_init_validation_is_exactly_source_located(
+    tmp_path, contents, line, message
+):
+    template = write_template(tmp_path / "bad-init", contents)
+
+    with pytest.raises(InfrastructureFailure, match=message) as caught:
+        resolve(template)
+
+    assert f"{template}:{line}" in caught.value.message
+
+
+def test_init_is_rejected_at_fragment_source_location(tmp_path):
+    templates = tmp_path / "templates"
+    fragment = write_template(templates / "common", "# first\nINIT auto\n")
+    top = write_template(templates / "top", "INCLUDE common\n")
+
+    with pytest.raises(InfrastructureFailure, match="INCLUDE fragment") as caught:
+        resolve_template(
+            str(top),
+            cwd=str(tmp_path),
+            home=str(tmp_path),
+            xdg_config_home=str(tmp_path),
+            project_template_directory=str(templates),
+        )
+
+    assert f"{fragment}:2" in caught.value.message
+
+
 def test_shell_quotes_and_home_expansion(tmp_path):
     home = tmp_path / "explicit home"
     home.mkdir()

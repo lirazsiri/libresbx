@@ -281,6 +281,44 @@ def _preview_live_policy(monkeypatch):
     )
 
 
+@pytest.mark.parametrize(
+    ("contents", "line", "message"),
+    [
+        ("# first\nINIT relative/init\n", 2, "absolute guest path"),
+        ("INIT auto\nINIT /sbin/init\n", 2, "at most once"),
+    ],
+)
+def test_template_init_errors_reach_public_cli_with_exact_source_location(
+    tmp_path, monkeypatch, capsys, contents, line, message
+):
+    project = tmp_path / "project"
+    project.mkdir()
+    template = project / "bad-init"
+    template.write_text(contents)
+    called = []
+    monkeypatch.chdir(project)
+
+    result = main(
+        [
+            "--disable-git-isolation",
+            "--template",
+            "./bad-init",
+            "--dry-run",
+            "true",
+        ],
+        environment={"HOME": str(tmp_path / "home")},
+        microsandbox_dependencies=MicrosandboxDependencies(
+            run=lambda *_args, **_kwargs: called.append("provider")
+        ),
+    )
+
+    assert result == 1
+    assert called == []
+    error = capsys.readouterr().err
+    assert f"{template}:{line}" in error
+    assert message in error
+
+
 def test_oversized_detachable_command_fails_before_prepare_or_provider_start(
     tmp_path, monkeypatch, capsys
 ):

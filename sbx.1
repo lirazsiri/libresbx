@@ -851,6 +851,7 @@ Template configuration files use a small subset of Dockerfile syntax:
 .nf
 # comments and blank lines are ignored
 FROM image[:tag][@sha256:<64-hex-digit-digest>]
+INIT auto|/absolute/guest/path
 INCLUDE fragment-name
 COPY /absolute/host/path /absolute/guest/path
 RUN shell command
@@ -888,6 +889,7 @@ and
 .BR ENV ;
 .BR FROM ,
 .BR ENTRYPOINT ,
+.BR INIT ,
 and nested
 .B INCLUDE
 are rejected.
@@ -920,6 +922,21 @@ signs, inline
 characters, and trailing whitespace belong to the shell command. Every
 .B RUN
 must succeed.
+.TP
+.BI INIT " auto|/absolute/guest/path"
+Optional; may appear once in the top-level template. Hand PID 1 to an init
+provided by the selected image after Microsandbox finishes guest setup.
+.B auto
+uses a known init declared by the image or probes standard distro init paths.
+An absolute guest path pins the exact init binary. The image must contain an
+executable init at the resolved path, and this feature requires Microsandbox
+0.6.8 or newer.
+.PP
+The init selection is persistent sandbox state. Changing it creates a new
+sandbox; stopping and starting that sandbox retains the selected PID 1.
+Templates without
+.B INIT
+keep their existing identity and PID 1 behavior.
 .TP
 .BI "RUN --verbose" " shell command"
 Run the command as above, but print the instruction and stream its output to
@@ -955,6 +972,7 @@ Changing
 .B ENTRYPOINT
 does not create a new sandbox; changes to
 .BR FROM ,
+.BR INIT ,
 .BR COPY ,
 .BR RUN ,
 or
@@ -983,6 +1001,7 @@ At the default configuration location, create a template named
 .nf
 cat > ~/.config/libresbx/templates/npmdev <<'EOF'
 FROM node:22-bookworm
+INIT auto
 RUN corepack enable
 ENV NO_UPDATE_NOTIFIER=1
 ENTRYPOINT ["npm", "--version"]

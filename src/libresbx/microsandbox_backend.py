@@ -138,6 +138,7 @@ _MINIMUM_MICROSANDBOX_VERSION = (0, 5, 3)
 _SYNC_HOOK_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 6)
 _CODEX_API_KEY_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 6)
 _EXACT_HEADER_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 7)
+_INIT_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 8)
 _CODEX_OPERATION_TIMEOUT_SECONDS = 15.0
 _MICROSANDBOX_VERSION = re.compile(
     r"(?:^|\s)v?(\d+)\.(\d+)\.(\d+)([-+][0-9A-Za-z.-]+)?(?:\s|$)"
@@ -498,6 +499,7 @@ class MicrosandboxPlan:
     tty: bool
     template_selector: str | None
     template: ResolvedTemplate | None
+    init: str | None
     refresh_agent_payload: bool = False
     exact_header_secrets: tuple[MicrosandboxExactHeaderSecret, ...] = ()
 
@@ -968,6 +970,8 @@ class MicrosandboxPlan:
             ]
         if template is not None:
             identity_document["template_digest"] = template.digest
+            if template.init is not None:
+                identity_document["init"] = template.init
         if inherited_git_identity:
             identity_document["git_identity"] = hashlib.sha256(
                 json.dumps(
@@ -1024,6 +1028,7 @@ class MicrosandboxPlan:
             tty=tty,
             template_selector=template_selector,
             template=template,
+            init=template.init if template is not None else None,
             exact_header_secrets=tuple(exact_header_secrets),
         )
 
@@ -1098,6 +1103,8 @@ class MicrosandboxPlan:
             argv.extend(("--memory", self.memory))
         if not self.network:
             argv.append("--no-net")
+        if self.init is not None:
+            argv.extend(("--init", self.init))
         exact_headers = {
             (secret.name, secret.authority): secret
             for secret in self.exact_header_secrets
@@ -5537,6 +5544,14 @@ class MicrosandboxSession:
                 dependencies=MicrosandboxDependencies(run=self._run),
                 minimum_version=_EXACT_HEADER_MINIMUM_MICROSANDBOX_VERSION,
             )
+        if self.plan.init is not None:
+            _require_supported_microsandbox(
+                self.executable,
+                environment=self._environment,
+                dependencies=MicrosandboxDependencies(run=self._run),
+                minimum_version=_INIT_MINIMUM_MICROSANDBOX_VERSION,
+                minimum_requirement="Template INIT requires",
+            )
         records = self._list()
         record = next(
             (item for item in records if item.get("name") == self.plan.sandbox_name),
@@ -5926,6 +5941,7 @@ class MicrosandboxSession:
                         f"Still preparing Microsandbox '{self.plan.sandbox_name}'; "
                         "the image may be downloading or materializing"
                     ),
+                    quiet=self.plan.init is not None,
                 )
                 created = True
                 self._copy_isolated_workspace()
@@ -6897,6 +6913,8 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
                 "# entrypoint "
                 + _dry_run_quote(json.dumps(plan.template.entrypoint))
             )
+        if plan.template.init is not None:
+            template_lines.append(_dry_run_join(("INIT", plan.template.init)))
         template_lines.extend(
             _dry_run_join(("COPY", item.source, item.destination))
             for item in plan.template.copies

@@ -194,6 +194,7 @@ def _template(
     runs=(),
     environment=(),
     entrypoint=None,
+    init=None,
 ):
     return ResolvedTemplate(
         str(path),
@@ -203,6 +204,7 @@ def _template(
         tuple(runs),
         tuple(environment),
         entrypoint,
+        init,
     )
 
 
@@ -8823,6 +8825,181 @@ def test_template_identity_uses_semantic_digest_not_selector_or_source_location(
     assert first_plan.identity != mutated_plan.identity
 
 
+@pytest.mark.parametrize("init", ("auto", "/sbin/init"))
+def test_template_init_is_exactly_one_persistent_create_argument(tmp_path, init):
+    plan = _plan(tmp_path, template=_template(tmp_path / "template", init=init))
+
+    argv = plan.create_argv("/usr/bin/msb")
+
+    assert plan.init == init
+    assert argv.count("--init") == 1
+    assert argv[argv.index("--init") + 1] == init
+    assert argv.index("--init") < len(argv) - 1
+
+
+def test_effective_init_changes_identity_but_entrypoint_alone_does_not(tmp_path):
+    plain = _template(tmp_path / "plain", digest="a" * 64)
+    first_entrypoint = _template(
+        tmp_path / "first-entrypoint",
+        digest="a" * 64,
+        entrypoint=("first",),
+    )
+    second_entrypoint = _template(
+        tmp_path / "second-entrypoint",
+        digest="a" * 64,
+        entrypoint=("second",),
+    )
+    initialized = _template(
+        tmp_path / "initialized",
+        digest="a" * 64,
+        entrypoint=("second",),
+        init="auto",
+    )
+
+    plain_plan = _plan(tmp_path, template=plain)
+    first_plan = _plan(tmp_path, template=first_entrypoint)
+    second_plan = _plan(tmp_path, template=second_entrypoint)
+    initialized_plan = _plan(tmp_path, template=initialized)
+
+    assert plain_plan.identity == first_plan.identity == second_plan.identity
+    assert initialized_plan.identity != second_plan.identity
+
+
+def test_init_requires_microsandbox_0_6_8_before_inventory_or_create(tmp_path):
+    plan = _plan(
+        tmp_path,
+        template=_template(tmp_path / "template", init="auto"),
+    )
+    calls = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        calls.append(argv)
+        assert argv[1:] == ("--version",)
+        return subprocess.CompletedProcess(argv, 0, "msb 0.6.7\n", "")
+
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    with pytest.raises(
+        InfrastructureFailure,
+        match=r"Template INIT requires Microsandbox 0\.6\.8 or newer",
+    ):
+        session.prepare()
+
+    assert calls == [("/usr/bin/msb", "--version")]
+
+
+def test_native_init_create_state_survives_stop_and_start_reuse(tmp_path):
+    plan = _plan(
+        tmp_path,
+        template=_template(tmp_path / "template", init="/sbin/init"),
+    )
+    calls = []
+    status = None
+
+    def run(argv, **kwargs):
+        nonlocal status
+        argv = tuple(argv)
+        calls.append(argv)
+        operation = argv[1]
+        if operation == "--version":
+            return subprocess.CompletedProcess(argv, 0, "msb 0.6.8\n", "")
+        if operation == "list":
+            records = [] if status is None else [{"name": plan.sandbox_name}]
+            return subprocess.CompletedProcess(argv, 0, json.dumps(records), "")
+        if operation == "create":
+            status = "Running"
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if operation == "inspect":
+            config_key = "active_config" if status == "Running" else "config"
+            document = {
+                "status": status,
+                config_key: {
+                    "labels": {
+                        "sbx.managed": "true",
+                        "sbx.identity": plan.identity,
+                        "sbx.cwd": plan.cwd,
+                        "sbx.host-cwd": plan.host_cwd,
+                    }
+                },
+            }
+            return subprocess.CompletedProcess(argv, 0, json.dumps(document), "")
+        if operation == "stop":
+            status = "Stopped"
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if operation == "start":
+            status = "Running"
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        raise AssertionError(argv)
+
+    dependencies = MicrosandboxDependencies(run=run)
+    first = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=dependencies,
+    )
+    assert first.prepare() == "Created"
+    first.stop()
+    resumed = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=dependencies,
+    )
+    assert resumed.prepare() == "Reconnected to"
+
+    creates = [argv for argv in calls if argv[1] == "create"]
+    assert creates == [plan.create_argv("/usr/bin/msb")]
+    assert creates[0].count("--init") == 1
+    assert all("--init" not in argv for argv in calls if argv[1] in {"stop", "start"})
+
+
+def test_missing_guest_init_surfaces_native_create_diagnostic(tmp_path):
+    plan = _plan(
+        tmp_path,
+        template=_template(tmp_path / "template", init="/missing/init"),
+    )
+    create_attempted = False
+
+    def run(argv, **kwargs):
+        nonlocal create_attempted
+        argv = tuple(argv)
+        if argv[1] == "--version":
+            return subprocess.CompletedProcess(argv, 0, "msb 0.6.8\n", "")
+        if argv[1] == "list":
+            return subprocess.CompletedProcess(argv, 0, "[]", "")
+        if argv[1] == "create":
+            create_attempted = True
+            return subprocess.CompletedProcess(
+                argv,
+                1,
+                "",
+                "handoff init binary not found at /missing/init",
+            )
+        raise AssertionError(argv)
+
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    with pytest.raises(
+        InfrastructureFailure,
+        match="handoff init binary not found at /missing/init",
+    ):
+        session.prepare()
+
+    assert create_attempted
+
+
 def test_no_template_identity_preserves_the_pre_template_document(tmp_path):
     plan = _plan(tmp_path)
     identity_document = {
@@ -9086,6 +9263,21 @@ def test_template_dry_run_shows_preparation_entrypoint_and_redacts_values(tmp_pa
     assert rendered.count("--dangerously-bypass-approvals-and-sandbox") == 0
     assert "--dangerously-bypass-hook-trust" in rendered
     assert secret not in rendered
+
+
+@pytest.mark.parametrize("init", ("auto", "/sbin/init"))
+def test_template_dry_run_renders_init_once_in_template_and_create(tmp_path, init):
+    plan = _plan(
+        tmp_path,
+        template=_template(tmp_path / "template", init=init),
+    )
+
+    rendered = format_dry_run(plan, "/usr/bin/msb")
+
+    assert rendered.count(f"INIT {init}") == 1
+    create = rendered.split("# create-if-missing\n", 1)[1].split("\n\n", 1)[0]
+    assert create.count("--init") == 1
+    assert f"--init {init}" in create
 
 
 @pytest.mark.parametrize("agent", ["codex", "claude"])

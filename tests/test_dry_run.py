@@ -168,6 +168,36 @@ class TestKvmWorkspacePolicyDryRun:
 
 
 class TestEnvironmentTemplateDryRun:
+    @pytest.mark.parametrize("init", ("auto", "/sbin/init"))
+    def test_init_renders_once_as_template_and_native_create_state(
+        self, sandbox_bin, tmp_path, init
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        home = tmp_path / "home"
+        xdg = tmp_path / "xdg"
+        binary = home / ".local" / "bin" / "msb"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("#!/bin/sh\nexit 99\n")
+        binary.chmod(0o700)
+        template = xdg / "libresbx" / "templates" / "init-capable"
+        template.parent.mkdir(parents=True)
+        template.write_text(f"INIT {init}\n")
+
+        result = run_sandbox(
+            ["--template", "init-capable", "--dry-run", "true"],
+            cwd=project,
+            env={"HOME": str(home), "XDG_CONFIG_HOME": str(xdg)},
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.count(f"INIT {init}") == 1
+        create = result.stdout.split("# create-if-missing\n", 1)[1].split(
+            "\n\n", 1
+        )[0]
+        assert create.count("--init") == 1
+        assert f"--init {init}" in create
+
     def test_reports_quoted_template_copy_without_executing_microsandbox(
         self, sandbox_bin, tmp_path
     ):

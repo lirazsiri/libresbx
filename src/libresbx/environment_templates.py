@@ -90,6 +90,7 @@ class ResolvedTemplate:
     runs: tuple[TemplateRun, ...] = ()
     environment: tuple[tuple[str, str], ...] = ()
     entrypoint: tuple[str, ...] | None = None
+    init: str | None = None
     builtin_agent: Literal["codex", "claude"] | None = None
     agent_fallback_run: TemplateRun | None = None
     builtin_memory_copies: tuple[TemplateCopy, ...] = ()
@@ -158,7 +159,7 @@ def resolve_template(
         raise _failure(template_path, "template is not a regular file")
 
     source = _read_template(template_path, template_stat)
-    image, parsed_copies, runs, environment, entrypoint = _parse_template(
+    image, parsed_copies, runs, environment, entrypoint, init = _parse_template(
         source,
         template_path=template_path,
         home=normalized_home,
@@ -171,9 +172,16 @@ def resolve_template(
         _resolve_copy(item, template_path=template_path) for item in parsed_copies
     )
     copies = tuple(item.value for item in hashed_copies)
-    digest = _template_digest(image, hashed_copies, runs, environment)
+    digest = _template_digest(image, hashed_copies, runs, environment, init=init)
     return ResolvedTemplate(
-        template_path, image, copies, digest, runs, environment, entrypoint
+        template_path,
+        image,
+        copies,
+        digest,
+        runs,
+        environment,
+        entrypoint,
+        init,
     )
 
 
@@ -328,6 +336,7 @@ def overlay_builtin_template(
         overlay.runs,
         overlay.environment,
         overlay.entrypoint if overlay.entrypoint is not None else base.entrypoint,
+        overlay.init,
         builtin_agent=base.builtin_agent,
         agent_fallback_run=base.agent_fallback_run,
         builtin_memory_copies=base.builtin_memory_copies,
@@ -461,11 +470,12 @@ def _parse_template(
     tuple[TemplateRun, ...],
     tuple[tuple[str, str], ...],
     tuple[str, ...] | None,
+    str | None,
 ]:
     copies: list[_ParsedCopy] = []
     runs: list[TemplateRun] = []
     environment: dict[str, tuple[str, str, int]] = {}
-    image, entrypoint = _parse_source(
+    image, entrypoint, init = _parse_source(
         source,
         source_path=template_path,
         home=home,
@@ -485,6 +495,7 @@ def _parse_template(
             for name, (value, _path, _line) in environment.items()
         ),
         entrypoint,
+        init,
     )
 
 
@@ -499,9 +510,10 @@ def _parse_source(
     runs: list[TemplateRun],
     environment: dict[str, tuple[str, str, int]],
     fragment: bool,
-) -> tuple[str | None, tuple[str, ...] | None]:
+) -> tuple[str | None, tuple[str, ...] | None, str | None]:
     image: str | None = None
     entrypoint: tuple[str, ...] | None = None
+    init: str | None = None
     include_seen = False
     for line_number, line in enumerate(source.splitlines(), start=1):
         location = f"{source_path}:{line_number}"
@@ -562,6 +574,28 @@ def _parse_source(
             continue
 
         directive, *arguments = words
+        if directive == "INIT":
+            if fragment:
+                raise _failure(
+                    location, "INIT is not allowed in an INCLUDE fragment"
+                )
+            if init is not None:
+                raise _failure(location, "INIT may appear at most once")
+            if len(arguments) != 1 or not arguments[0]:
+                raise _failure(
+                    location,
+                    "INIT requires exactly one auto or absolute guest path",
+                )
+            value = arguments[0]
+            if "\x00" in value:
+                raise _failure(location, "INIT path contains a NUL byte")
+            if value != "auto" and not posixpath.isabs(value):
+                raise _failure(
+                    location,
+                    "INIT must be auto or an absolute guest path",
+                )
+            init = value
+            continue
         if directive == "INCLUDE":
             if fragment:
                 raise _failure(
@@ -633,7 +667,7 @@ def _parse_source(
             environment[name] = (value, source_path, line_number)
             continue
         raise _failure(location, f"unknown instruction: {directive}")
-    return image, entrypoint
+    return image, entrypoint, init
 
 
 def _validate_include_name(name: str, location: str) -> None:
@@ -954,6 +988,8 @@ def _template_digest(
     copies: tuple[_HashedCopy, ...],
     runs: tuple[TemplateRun, ...],
     environment: tuple[tuple[str, str], ...],
+    *,
+    init: str | None = None,
 ) -> str:
     # v4: ENTRYPOINT chooses launch argv but does not change the prepared
     # sandbox, so it is deliberately excluded from structural identity.
@@ -974,7 +1010,15 @@ def _template_digest(
     for name, value in ordered_environment:
         _frame(hasher, name.encode("ascii"))
         _frame(hasher, value.encode("utf-8"))
-    return hasher.hexdigest()
+    legacy_digest = hasher.hexdigest()
+    if init is None:
+        return legacy_digest
+
+    init_hasher = hashlib.sha256()
+    _frame(init_hasher, b"libresbx-environment-template-init-v1")
+    _frame(init_hasher, legacy_digest.encode("ascii"))
+    _frame(init_hasher, init.encode("utf-8"))
+    return init_hasher.hexdigest()
 
 
 def _frame(hasher: object, value: bytes) -> None:
