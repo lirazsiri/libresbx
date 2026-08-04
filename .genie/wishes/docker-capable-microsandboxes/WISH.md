@@ -656,6 +656,51 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   expansion was found.
 - **Disposition:** Group A remains in progress for fix loop 1 of 3.
 
+### 2026-08-04T06:02:42Z Group A execution re-review, fix loop 1
+
+- **Context:** execution
+- **Target:** `c8378ee6042565975fd84015f06c9ece85994d1b`
+- **Reviewed delta:**
+  `5d5628eb2bea74f161368c499fe785d6f8f3889e..c8378ee6042565975fd84015f06c9ece85994d1b`
+- **Target digests:** WISH
+  `5e59ac8d312f8d13d8bd2c0c456c8636e13ede183db42af6e85940fb02f790d5`;
+  fixture
+  `b4976dbbaeb537fbe690832cabd598d5f348470604f0676c231c07f43aa732c9`
+- **Runtime:** `msb 0.6.8`; SHA-256
+  `5a6a801deea201ae27e1eb98de8886a78a82da4c90294d33191b0799ca7761c5`,
+  independently matched to the reviewed binary.
+- **Run:** fresh isolated home, `1 passed in 330.74s`, zero skips;
+  sandbox and volume inventories restored to empty.
+- **Tee evidence:** `/tmp/libresbx-msb-docker-final.vHy2py-evidence.log`;
+  SHA-256
+  `4ef14d838808d234dddfdb95367659759d682ad69c3040726efbb5ef531d1461`.
+- **Resolved manifests:** Codex Docker
+  `sha256:2a5d13d41b005906a8ce27ddd6baf97f6eda37359a991e0afa225fa2dce53001`;
+  Codex non-Docker
+  `sha256:88a321b6245b6c0d928da13dd6cc7145c3c614557c1fdca8fa857fc2253f0672`;
+  Claude Docker
+  `sha256:fd14358c94c266b3e04395b33bf90195f891d3b5e922ddf6ca19763789db5d73`;
+  Claude non-Docker
+  `sha256:5bcdf86713ddaffa47f6efb2d14288798ac24feea58a4e994579dd31a7514847`.
+  Docker labels were exactly `true`; non-Docker labels were absent.
+- **Lifecycle evidence:** `/var/run` resolved to tmpfs-backed `/run` in all
+  three required phases; dockerd was PID 1 before stop and after restart; tini
+  remained PID 1 before and after agent-started Docker; native `overlayfs` and
+  persistent build, container, and volume data were recorded.
+- **Allocation evidence:** 50 GiB apparent size and 3,715,072 allocated bytes
+  at creation; 19,513,344 allocated bytes after writes; trim succeeded and its
+  resulting allocation was recorded.
+- **Read-only checks:** exact delta inspection, `git diff --check`, AST
+  parsing, binary and log hashing, and structured evidence-contract validation
+  passed. The reviewer did not rerun the state-mutating gate.
+- **Verdict:** `SHIP`
+- **Gaps:** none.
+- **Residual risks:** only the declared mutable-image and sparse-allocation
+  high-water risks remain; the run records their current identities and
+  measurements.
+- **Disposition:** prior HIGH, HIGH, and MEDIUM findings are closed. Group A
+  proceeds to quality review.
+
 ---
 
 ## Files to Create/Modify
