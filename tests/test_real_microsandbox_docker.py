@@ -657,7 +657,7 @@ def test_real_microsandbox_docker_contract_storage_and_lifecycle() -> None:
             f"docker run --name {proof_container} {proof_image}\n"
             f"docker volume create {proof_volume}\n"
             f"docker run --rm -v {proof_volume}:/data busybox:1.36 "
-            f"sh -c 'printf %s\\n {marker} > /data/value'\n"
+            f"sh -c 'echo {marker} > /data/value'\n"
         )
         build = _guest_success(
             executable,
