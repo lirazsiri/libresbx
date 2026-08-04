@@ -25,7 +25,16 @@ Preserve these contracts:
   partial, stops later hooks, and can retain earlier effects. Detached or
   surviving background work is unsupported.
 
-From the repository root, run the focused and complete checks independently:
+Bootstrap the repository-owned test environment explicitly after cloning or
+when Python or `pyproject.toml`, `setup.py`, or `requirements-test.txt`
+changes. Ordinary test runs never install or update dependencies:
+
+```bash
+make test-bootstrap
+make test
+```
+
+From the repository root, run focused and complete checks independently:
 
 ```bash
 PYTHONPATH="$PWD/src" .venv/bin/python -m pytest -q \

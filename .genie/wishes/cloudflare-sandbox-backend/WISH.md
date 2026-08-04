@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | APPROVED |
+| **Status** | REVIEW REQUIRED |
 | **Slug** | `cloudflare-sandbox-backend` |
 | **Date** | 2026-07-29 |
 | **Author** | Codex + user |
@@ -182,8 +182,9 @@ provider continues to use local Microsandbox authority.
   host sees the same sessions and attach targets without a host liveness
   shadow. The native adapter implements the integrated provider-neutral
   `--detachable`/`sessions`/`attach` contract, including unattached selection,
-  keepalive while any session is live, and exact limits of 256 records, 1 MiB
-  encoded inventory, 4 KiB per display field, and 256 reconciliations.
+  keepalive while any session is live, exact attachment caps of 32 per session
+  and 256 per sandbox, and exact inventory limits of 256 records, 1 MiB
+  encoded data, 4 KiB per display field, and 256 reconciliations.
 - [ ] Admission uses a client idempotency token and gateway-preallocated stable
   session/process IDs with `starting`, `preparing`, then `launching` states.
   The one `preparing` winner enables keepalive before the transaction entering
@@ -193,7 +194,7 @@ provider continues to use local Microsandbox authority.
   adopts the exact launched process, never replays an absent `launching`
   command, and force clears uncertain matching provider state; retries and a
   fresh host observe exactly one canonical entry. Reattaching to a live
-  live terminal opens a bounded attachment proxy without adding an entry or
+  terminal opens a bounded attachment proxy without adding an entry or
   advancing the revision. Multiple proxies share provider input, output, and
   terminal size; closing one removes only its attachment ID, and `attached`
   remains true until the final proxy closes. A `launching` PTY without a
@@ -237,6 +238,10 @@ provider continues to use local Microsandbox authority.
   headroom before Cloudflare's 15-minute `SIGKILL`. The marker is locally
   authoritative until Worker `onStop` records provider loss; `onStop` is
   post-exit reporting and never substitutes for the signal hook.
+  Before admission the gateway binds that persistent supervisor's exact PID,
+  start time, and immutable image executable. Explicit and platform shutdown
+  may exclude it from writer scans only while all three still match; any
+  replacement, unreadable identity, or executable mismatch blocks Restic.
 - [ ] The helper's runtime lock records epoch/shutdown-generation/local-attempt/
   trigger, first as `terminating` with null Restic PID and then atomically as
   `backing-up` with the spawned PID. Only the owner signals guests. Racing
@@ -273,9 +278,10 @@ provider continues to use local Microsandbox authority.
   completion tagging, failed receipt write, or failed existence check retains
   the prior pointer.
 - [ ] Explicit backup failure retains the dirty container for retry; platform
-  shutdown failure cannot retain it and remains visible. Inventory records
-  trigger, capture time, and whether all signalled processes were observed
-  terminal.
+  shutdown failure cannot retain it and remains visible. Published backup
+  inventory records only revision, snapshot ID, trigger, and capture time.
+  Terminal-process status comes only from a current lifecycle/provider
+  observation and is null or unknown after receipt-only recovery.
 - [ ] Sleep or stop followed by reuse restores the catalog's exact Restic
   snapshot or exact lost-epoch shutdown snapshot into a fresh workspace; stop
   never skips its final backup because a prior revision was durable.
@@ -305,8 +311,10 @@ provider continues to use local Microsandbox authority.
   sibling temporary file, and atomically renames it. Stopped sandboxes are not
   awakened; restore installs fresh files. Failure preserves the old complete
   file, advances fairly, and retries visibly. A same-epoch atomic rename may
-  finish during shutdown because old and new complete files authorize the same
-  prefix; a replacement epoch cannot receive the stale rotation.
+  finish during shutdown under an exact PID/start/executable/epoch exclusion
+  because old and new complete files authorize the same prefix. Admission
+  closure prevents a later installer from starting. Installer identity mismatch blocks
+  Restic, and a replacement epoch cannot receive the stale rotation.
 - [ ] The sandbox may see its derived password and temporary R2 credential, but
   may also persist or exfiltrate them, and may delete or forge its receipt to
   select any existing snapshot object in its own repository, including an
@@ -704,6 +712,11 @@ stop/remove durability truthful without a protected recovery subsystem.
    `BACKUP_BUCKET` at `/run/libresbx/receipts/`.
 2. Extend the pinned Sandbox image with a signal-forwarded `CMD` supervisor,
    shutdown marker, command/PTY wrapper, and one image-owned shutdown helper.
+   Before admission, bind the persistent supervisor's exact PID, start time,
+   and immutable executable. Exclude it from explicit/platform writer scans
+   only while all three values match. Permit at most one already-running
+   same-epoch credential installer to finish its atomic rename under the same
+   exact identity checks; admission closure prevents another from starting.
    Serialize explicit/platform races with a runtime lock carrying epoch/
    shutdown-generation/local-attempt/trigger/Restic PID so a late signal cannot
    kill an existing final backup.
@@ -722,9 +735,10 @@ stop/remove durability truthful without a protected recovery subsystem.
    pre-destroy forget/prune, and deferred platform maintenance at the next
    restore or explicit stop.
    Define the quiescence universe as every PID/start-time identity in the
-   container namespace except PID 1 and the owning shutdown-helper process
-   tree, with attachment/control proxies outside the namespace and gated
-   credential/restore helpers unable to overlap. Scan at most 4,096 identities
+   container namespace except PID 1, the exact supervisor, the owning
+   shutdown-helper process tree, and the exact already-running same-epoch
+   installer, with attachment/control proxies outside the namespace and
+   restore unable to overlap. Scan at most 4,096 identities
    twice 100 ms apart; any unreadable identity/ancestry, overflow, new process,
    live process, or unknown provider result blocks Restic publication.
 3. Use the Coordinator's existing earliest-deadline alarm to rotate active
@@ -791,14 +805,17 @@ stop/remove durability truthful without a protected recovery subsystem.
   current and the final save is reported pending.
 - [ ] Quiescence tests cover ordinary children, daemonized/reparented guest
   processes, untracked processes, PID reuse, changing process sets, unreadable
-  stat/ancestry, the 4,096-entry overflow, exact helper-tree exclusions, and
-  every provider `unknown` outcome. No in-scope or unobservable writer permits
-  Restic to start.
+  stat/ancestry, the 4,096-entry overflow, exact helper-tree, supervisor, and
+  same-epoch-installer exclusions, and every provider `unknown` outcome.
+  Supervisor or installer PID/start/executable/epoch substitution blocks
+  Restic. No in-scope or unobservable writer permits Restic to start.
 - [ ] The image retains `/sandbox` as entrypoint; its `CMD` supervisor receives
   forwarded platform `SIGTERM`, writes the shutdown marker, and keeps the
   container alive for backup. The platform path gives Restic a 13-minute hard
   deadline so publication and exit retain headroom before the documented
-  15-minute `SIGKILL`. Command/PTY wrappers reject after the marker.
+  15-minute `SIGKILL`. Command/PTY wrappers reject after the marker. Final
+  image tests exercise both explicit and platform shutdown and prove the exact
+  persistent supervisor identity is the only supervisor exclusion.
 - [ ] Under `--no-net`, general egress is denied while exact R2 egress remains
   available for the container lifetime. Tracked guests may share that route
   and their own prefix authority but cannot reach siblings.
@@ -809,8 +826,8 @@ stop/remove durability truthful without a protected recovery subsystem.
 - [ ] In the ordinary image-helper flow, a backup snapshot becomes eligible
   only after exit 0, successful `libresbx-complete-v1` tagging, returned-ID
   parsing, and epoch/shutdown-generation CAS; explicit stop also checks its
-  lifecycle-job owner. Its tags record the monotonic local attempt, trigger,
-  and trigger. The helper then writes/fsyncs the resulting ID and
+  lifecycle-job owner. Its tags record the monotonic local attempt and
+  trigger. The helper then writes/fsyncs the resulting ID and
   bounded metadata in the strict version-1 receipt at the exact shutdown-
   generation key. Explicit publication uses the gate-captured workspace
   revision; platform publication conservatively uses the catalog revision
@@ -854,7 +871,10 @@ stop/remove durability truthful without a protected recovery subsystem.
   and sending a bounded bundle on stdin to the fixed image-owned installer.
   The installer rechecks epoch, fsyncs a mode-0600 sibling temporary file, and
   atomically renames it; rotation never wakes a stopped sandbox, and restore
-  installs fresh files before admission.
+  installs fresh files before admission. A same-epoch installer already in
+  flight may complete during shutdown under its exact identity exclusion;
+  admission closure prevents another installer, and an identity/epoch mismatch
+  blocks Restic.
 - [ ] Guest visibility or modification of its own repository is accepted and
   documented, including possible persistence/exfiltration, receipt deletion or
   forgery selecting any existing own-repository snapshot object—including an

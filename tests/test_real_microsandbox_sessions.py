@@ -18,6 +18,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Callable, Mapping, NoReturn
@@ -123,20 +124,28 @@ def _runtime_inputs(
 @pytest.fixture
 def isolated_real_root(
     tmp_path_factory: pytest.TempPathFactory,
-) -> Path:
-    """One short, private root for every host-side scenario artifact."""
+) -> tuple[Path, Path]:
+    """Private scenario state plus an independently short tmux socket root."""
 
     root = tmp_path_factory.mktemp("lbx-real")
+    tmux_root = Path(tempfile.mkdtemp(prefix="lbxt-", dir="/tmp"))
     root.chmod(0o700)
-    _isolated_directories(root)
+    tmux_root.chmod(0o700)
+    _isolated_directories(root, tmux_root=tmux_root)
     try:
-        yield root
+        yield root, tmux_root
     finally:
         shutil.rmtree(root)
+        shutil.rmtree(tmux_root)
         assert not root.exists()
+        assert not tmux_root.exists()
 
 
-def _isolated_directories(root: Path) -> dict[str, Path]:
+def _isolated_directories(
+    root: Path,
+    *,
+    tmux_root: Path | None = None,
+) -> dict[str, Path]:
     directories = {
         "HOME": root / "home",
         "XDG_CONFIG_HOME": root / "xdg-config",
@@ -144,7 +153,7 @@ def _isolated_directories(root: Path) -> dict[str, Path]:
         "XDG_CACHE_HOME": root / "xdg-cache",
         "XDG_DATA_HOME": root / "xdg-data",
         "TMPDIR": root / "tmp",
-        "TMUX_TMPDIR": root / "tmux",
+        "TMUX_TMPDIR": tmux_root if tmux_root is not None else root / "tmux",
     }
     for path in directories.values():
         path.mkdir(parents=True, exist_ok=True)
@@ -156,8 +165,9 @@ def _isolated_environment(
     root: Path,
     *,
     controlled: Mapping[str, str],
+    tmux_root: Path | None = None,
 ) -> dict[str, str]:
-    directories = _isolated_directories(root)
+    directories = _isolated_directories(root, tmux_root=tmux_root)
     environment = {
         name: controlled[name]
         for name in _CONTROLLED_RUNTIME_INPUTS
@@ -268,9 +278,12 @@ def test_trusted_caller_path_resolves_absolute_tmux_for_invocation(
         tmux,
     )
 
+    short_tmux = Path(tempfile.mkdtemp(prefix="lbxt-caller-", dir="/tmp"))
+    short_tmux.chmod(0o700)
     isolated = _isolated_environment(
         tmp_path / "isolated",
         controlled=caller_environment,
+        tmux_root=short_tmux,
     )
     calls: list[tuple[str, ...]] = []
 
@@ -283,24 +296,96 @@ def test_trusted_caller_path_resolves_absolute_tmux_for_invocation(
         return subprocess.CompletedProcess(arguments, 0, "", "")
 
     monkeypatch.setattr(sys.modules[__name__], "_run", fake_run)
-    terminal = _HostTmux(
-        resolved_tmux,
-        cwd=tmp_path,
-        environment=isolated,
-    )
-    terminal.run("display-message")
-
-    assert calls == [
-        (
-            str(tmux),
-            "-f",
-            "/dev/null",
-            "-L",
-            terminal.socket,
-            "display-message",
+    try:
+        terminal = _HostTmux(
+            resolved_tmux,
+            cwd=tmp_path,
+            environment=isolated,
         )
-    ]
-    assert isolated["PATH"] == "/usr/bin:/bin"
+        terminal.run("display-message")
+
+        assert calls == [
+            (
+                str(tmux),
+                "-f",
+                "/dev/null",
+                "-L",
+                terminal.socket,
+                "display-message",
+            )
+        ]
+        assert isolated["PATH"] == "/usr/bin:/bin"
+    finally:
+        shutil.rmtree(short_tmux)
+
+
+def test_tmux_socket_root_stays_bounded_with_long_pytest_basetemp(
+    tmp_path: Path,
+) -> None:
+    long_root = tmp_path
+    for index in range(5):
+        long_root /= f"pytest-basetemp-component-{index}-" + "x" * 40
+    project = long_root / "project"
+    private_tmp = long_root / "tmp"
+    project.mkdir(parents=True)
+    private_tmp.mkdir()
+    short_tmux = Path(tempfile.mkdtemp(prefix="lbxt-regression-", dir="/tmp"))
+    short_tmux.chmod(0o700)
+    try:
+        terminal = _HostTmux(
+            Path("/fake/tmux"),
+            cwd=project,
+            environment={
+                "TMPDIR": str(private_tmp),
+                "TMUX_TMPDIR": str(short_tmux),
+            },
+        )
+        assert len(os.fsencode(terminal.socket_path)) <= 107
+        assert terminal.socket_path.is_relative_to(short_tmux)
+        assert terminal.output_root.is_relative_to(private_tmp)
+    finally:
+        shutil.rmtree(short_tmux)
+
+
+def test_tmux_rejects_overlong_socket_path_before_artifact_creation(
+    tmp_path: Path,
+) -> None:
+    long_socket_root = tmp_path / ("socket-root-" + "x" * 90)
+    output_root = tmp_path / "output"
+    long_socket_root.mkdir()
+    output_root.mkdir()
+    before = _tree_snapshot(tmp_path)
+    with pytest.raises(AssertionError, match="exceeds 107 bytes"):
+        _HostTmux(
+            Path("/fake/tmux"),
+            cwd=tmp_path,
+            environment={
+                "TMPDIR": str(output_root),
+                "TMUX_TMPDIR": str(long_socket_root),
+            },
+        )
+    assert _tree_snapshot(tmp_path) == before
+
+
+def test_tmux_wait_status_waits_for_delayed_dead_pane_status(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    terminal = object.__new__(_HostTmux)
+    observations = iter(("status= signal=", "status=31 signal="))
+    calls: list[str] = []
+
+    monkeypatch.setattr(terminal, "wait_dead", lambda name: calls.append(name))
+    monkeypatch.setattr(
+        terminal,
+        "run",
+        lambda *_arguments: subprocess.CompletedProcess(
+            (), 0, next(observations) + "\n", ""
+        ),
+    )
+
+    assert terminal.wait_status("finished") == 31
+    assert calls == ["finished"]
 
 
 def test_governing_real_evidence_opt_in_selects_case_without_skip(
@@ -338,10 +423,11 @@ def test_governing_real_evidence_opt_in_selects_case_without_skip(
 
 
 def test_isolated_environment_ignores_ambient_config_and_state(
-    isolated_real_root: Path,
+    isolated_real_root: tuple[Path, Path],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    isolated_root, tmux_root = isolated_real_root
     ambient = tmp_path / "ambient"
     ambient_config = ambient / "config"
     ambient_state = ambient / "state"
@@ -387,15 +473,16 @@ def test_isolated_environment_ignores_ambient_config_and_state(
     before = _tree_snapshot(ambient)
 
     environment = _isolated_environment(
-        isolated_real_root,
+        isolated_root,
         controlled=os.environ,
+        tmux_root=tmux_root,
     )
     home = Path(environment["HOME"])
     fake_msb = home / ".local" / "bin" / "msb"
     fake_msb.parent.mkdir(parents=True)
     fake_msb.write_text("#!/bin/sh\nexit 0\n")
     fake_msb.chmod(0o700)
-    project = isolated_real_root / "project"
+    project = isolated_root / "project"
     project.mkdir()
 
     exported = _run(
@@ -419,7 +506,10 @@ def test_isolated_environment_ignores_ambient_config_and_state(
         "TMUX_TMPDIR",
     ):
         path = Path(observed[name])
-        assert path.is_relative_to(isolated_real_root), (name, path)
+        if name == "TMUX_TMPDIR":
+            assert path == tmux_root
+        else:
+            assert path.is_relative_to(isolated_root), (name, path)
         assert stat.S_IMODE(path.stat().st_mode) == 0o700
         assert observed[name] != ambient_values[name]
     assert {
@@ -438,7 +528,7 @@ def test_isolated_environment_ignores_ambient_config_and_state(
     assert observed["GIT_CONFIG_NOSYSTEM"] == "1"
     assert observed["GIT_CONFIG_GLOBAL"] == "/dev/null"
     assert observed["GIT_CONFIG_COUNT"] == "0"
-    assert Path(observed["GIT_CEILING_DIRECTORIES"]) == isolated_real_root
+    assert Path(observed["GIT_CEILING_DIRECTORIES"]) == isolated_root
 
     dry_run = _run(
         _checkout_command("--dry-run", str(project), "true"),
@@ -464,7 +554,8 @@ def _fake_msb_inventory_runner(
     Callable[..., subprocess.CompletedProcess[str]],
 ]:
     calls: list[tuple[str, ...]] = []
-    remaining = iter(inventories)
+    assert inventories
+    remaining = list(inventories)
 
     def run(
         argv: list[str] | tuple[str, ...],
@@ -473,7 +564,8 @@ def _fake_msb_inventory_runner(
         arguments = tuple(argv)
         calls.append(arguments)
         if arguments[1] == "list":
-            records = [{"name": name} for name in sorted(next(remaining))]
+            inventory = remaining.pop(0) if len(remaining) > 1 else remaining[0]
+            records = [{"name": name} for name in sorted(inventory)]
             return subprocess.CompletedProcess(
                 arguments, 0, json.dumps(records), ""
             )
@@ -541,7 +633,7 @@ def test_fake_tmux_setup_failures_leave_no_server_or_transport(
     sandbox_prefix = "sbx-lbxreal-test-"
     created_sandbox = sandbox_prefix + "deadbeef"
     msb_calls, fake_msb_run = _fake_msb_inventory_runner(
-        [baseline | {created_sandbox}, baseline, baseline]
+        [baseline | {created_sandbox}, baseline | {created_sandbox}, baseline]
     )
 
     def fake_run(
@@ -571,8 +663,9 @@ def test_fake_tmux_setup_failures_leave_no_server_or_transport(
         terminal,
         transport_log=transport_log,
         msb=Path("/fake/msb"),
-        sandbox=None,
+        sandbox_record=None,
         baseline=baseline,
+        image_inventory=None,
         sandbox_prefix=sandbox_prefix,
         environment={},
         project=tmp_path,
@@ -638,7 +731,11 @@ def test_fake_msb_unassigned_cleanup_is_exact_and_fails_closed(
 
     baseline = {"existing"}
     prefix = "sbx-lbxrealcase-"
-    inventories = [observed] if after is None else [observed, after, after]
+    inventories = (
+        [observed]
+        if after is None
+        else [observed, observed, after, after]
+    )
     calls, fake_run = _fake_msb_inventory_runner(inventories)
     monkeypatch.setattr(sys.modules[__name__], "_run", fake_run)
     result = _restore_unassigned_sandbox_baseline(
@@ -655,6 +752,63 @@ def test_fake_msb_unassigned_cleanup_is_exact_and_fails_closed(
         assert result is None
     else:
         assert result is not None and expected_error in result
+
+
+def test_nonempty_sandbox_baseline_fails_before_any_target_operation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    image = "registry.invalid/session@sha256:" + "a" * 64
+    calls: list[tuple[str, ...]] = []
+
+    def fake_run(
+        argv: list[str] | tuple[str, ...],
+        **_kwargs: object,
+    ) -> subprocess.CompletedProcess[str]:
+        arguments = tuple(argv)
+        calls.append(arguments)
+        if arguments[1:] == ("doctor",):
+            return subprocess.CompletedProcess(arguments, 0, "healthy\n", "")
+        if arguments[1:] == ("image", "list", "--format", "json"):
+            return subprocess.CompletedProcess(
+                arguments,
+                0,
+                json.dumps(
+                    [
+                        {
+                            "reference": image,
+                            "digest": "sha256:" + "a" * 64,
+                            "architecture": "amd64",
+                            "os": "linux",
+                        }
+                    ]
+                ),
+                "",
+            )
+        assert arguments[1:] == ("list", "--format", "json")
+        return subprocess.CompletedProcess(
+            arguments,
+            0,
+            json.dumps([{"name": "unrelated-baseline"}]),
+            "",
+        )
+
+    monkeypatch.setattr(sys.modules[__name__], "_run", fake_run)
+    with pytest.raises(AssertionError, match="requires an empty isolated"):
+        _preflight(
+            Path("/fake/msb"),
+            image=image,
+            environment={"MSB_HOME": "/private/msb"},
+            project=tmp_path,
+        )
+
+    assert [call[1:] for call in calls] == [
+        ("doctor",),
+        ("image", "list", "--format", "json"),
+        ("list", "--format", "json"),
+    ]
+    forbidden = {"inspect", "start", "stop", "exec", "sync", "ack", "autostop"}
+    assert all(forbidden.isdisjoint(call[1:]) for call in calls)
 
 
 def _run(
@@ -752,8 +906,10 @@ def _session_records(
     *,
     project: Path,
     environment: dict[str, str],
-    selector: str = "/",
+    sandbox: str,
 ) -> list[dict[str, object]]:
+    selector = str(project.resolve(strict=True))
+    assert selector == str(project), (project, selector)
     result = _run(
         _checkout_command("sessions", "--json", selector),
         cwd=project,
@@ -762,13 +918,52 @@ def _session_records(
     _require_success(result, "list real detachable sessions")
     document = json.loads(result.stdout)
     assert isinstance(document, list), document
-    return [item for item in document if isinstance(item, dict)]
+    records = [item for item in document if isinstance(item, dict)]
+    assert all(item.get("sandbox") == sandbox for item in records), (
+        f"project selector {selector!r} returned a session outside attributed "
+        f"sandbox {sandbox!r}: {records!r}"
+    )
+    return records
+
+
+def test_session_inventory_uses_exact_project_and_rejects_foreign_rows(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = tmp_path.resolve()
+    calls: list[tuple[str, ...]] = []
+
+    def fake_run(
+        argv: list[str] | tuple[str, ...],
+        **_kwargs: object,
+    ) -> subprocess.CompletedProcess[str]:
+        arguments = tuple(argv)
+        calls.append(arguments)
+        return subprocess.CompletedProcess(
+            arguments,
+            0,
+            json.dumps([{"sandbox": "outside", "session": "1"}]),
+            "",
+        )
+
+    monkeypatch.setattr(sys.modules[__name__], "_run", fake_run)
+    with pytest.raises(AssertionError, match="outside attributed sandbox"):
+        _session_records(
+            project=project,
+            environment={},
+            sandbox="target",
+        )
+
+    assert calls == [
+        _checkout_command("sessions", "--json", str(project))
+    ]
 
 
 def _wait_for_session_records(
     *,
     project: Path,
     environment: dict[str, str],
+    sandbox: str,
     token: str,
     expected: int,
 ) -> list[dict[str, object]]:
@@ -780,6 +975,7 @@ def _wait_for_session_records(
             for item in _session_records(
                 project=project,
                 environment=environment,
+                sandbox=sandbox,
             )
             if token in str(item.get("command", ""))
             and item.get("status") == "live"
@@ -810,7 +1006,7 @@ def _wait_for_session_attachment(
             for item in _session_records(
                 project=project,
                 environment=environment,
-                selector=sandbox,
+                sandbox=sandbox,
             )
             if item.get("sandbox") == sandbox
             and str(item.get("session")) == session_id
@@ -843,7 +1039,13 @@ class _HostTmux:
         self.socket = f"lbx-real-{os.getpid()}-{time.monotonic_ns()}"
         socket_root = Path(environment.get("TMUX_TMPDIR", "/tmp"))
         self.socket_path = socket_root / f"tmux-{os.getuid()}" / self.socket
-        self.output_root = socket_root / f"{self.socket}-output"
+        if len(os.fsencode(self.socket_path)) > 107:
+            raise AssertionError(
+                "isolated host tmux Unix socket path exceeds 107 bytes before "
+                f"server creation: {self.socket_path}"
+            )
+        output_root = Path(environment.get("TMPDIR", str(socket_root)))
+        self.output_root = output_root / f"{self.socket}-output"
         self.output_root.mkdir(mode=0o700)
         self.outputs: dict[str, Path] = {}
         self.cleanup_armed = False
@@ -990,20 +1192,26 @@ class _HostTmux:
         )
 
     def wait_status(self, name: str) -> int:
-        status = self.wait_dead(name)
-        if status:
-            return int(status)
-        details = self.run(
-            "display-message",
-            "-p",
-            "-t",
-            f"{name}:0.0",
-            "status=#{pane_dead_status} signal=#{pane_dead_signal}",
-        )
-        _require_success(details, f"inspect host tmux exit for {name}")
+        self.wait_dead(name)
+        deadline = time.monotonic() + WAIT_SECONDS
+        observed = ""
+        while time.monotonic() < deadline:
+            details = self.run(
+                "display-message",
+                "-p",
+                "-t",
+                f"{name}:0.0",
+                "status=#{pane_dead_status} signal=#{pane_dead_signal}",
+            )
+            _require_success(details, f"inspect host tmux exit for {name}")
+            observed = details.stdout.strip()
+            status = observed.removeprefix("status=").split(" ", 1)[0]
+            if status:
+                return int(status)
+            time.sleep(0.1)
         raise AssertionError(
             f"host tmux terminal {name} has no numeric exit status: "
-            f"{details.stdout.strip()!r}"
+            f"{observed!r}"
         )
 
     def kill_client_abruptly(
@@ -1175,9 +1383,10 @@ def _reattach_and_detach(
 def _preflight(
     msb: Path,
     *,
+    image: str,
     environment: dict[str, str],
     project: Path,
-) -> set[str]:
+) -> tuple[set[str], str]:
     """Read-only checks only; this must run before any sandbox creation."""
 
     assert msb.is_absolute(), msb
@@ -1190,7 +1399,33 @@ def _preflight(
         timeout=120,
     )
     _require_success(doctor, "real Microsandbox doctor preflight")
-    return _sandbox_names(msb, environment=environment, project=project)
+    image_inventory, image_records = _image_inventory(
+        msb,
+        environment=environment,
+        project=project,
+    )
+    pinned = re.fullmatch(r".+@sha256:([0-9a-f]{64})", image)
+    assert pinned is not None, (
+        "real session image must be an exact digest-pinned reference already "
+        f"present in the isolated cache: {image!r}"
+    )
+    matching_images = [
+        item for item in image_records if item.get("reference") == image
+    ]
+    assert len(matching_images) == 1, (
+        f"exact real session image is not uniquely cached: {image!r}; "
+        f"inventory={image_records!r}"
+    )
+    image_record = matching_images[0]
+    assert image_record.get("digest") == f"sha256:{pinned.group(1)}", image_record
+    assert image_record.get("architecture") == "amd64", image_record
+    assert image_record.get("os") == "linux", image_record
+    baseline = _sandbox_names(msb, environment=environment, project=project)
+    assert baseline == set(), (
+        "real session proof requires an empty isolated Microsandbox sandbox "
+        f"baseline before any creation: {sorted(baseline)!r}"
+    )
+    return baseline, image_inventory
 
 
 def _guest_fallback_state(
@@ -1237,12 +1472,32 @@ def _guest_fallback_state(
     return state
 
 
-def _sandbox_names(
+def _image_inventory(
     msb: Path,
     *,
     environment: dict[str, str],
     project: Path,
-) -> set[str]:
+) -> tuple[str, list[dict[str, object]]]:
+    listing = _run(
+        (str(msb), "image", "list", "--format", "json"),
+        cwd=project,
+        environment=environment,
+        timeout=120,
+    )
+    _require_success(listing, "real Microsandbox cached-image preflight")
+    document = json.loads(listing.stdout)
+    assert isinstance(document, list), document
+    records = [item for item in document if isinstance(item, dict)]
+    assert len(records) == len(document), document
+    return listing.stdout, records
+
+
+def _sandbox_records(
+    msb: Path,
+    *,
+    environment: dict[str, str],
+    project: Path,
+) -> list[dict[str, object]]:
     listing = _run(
         (str(msb), "list", "--format", "json"),
         cwd=project,
@@ -1252,51 +1507,79 @@ def _sandbox_names(
     _require_success(listing, "real Microsandbox list preflight")
     document = json.loads(listing.stdout)
     assert isinstance(document, list), document
+    records = [item for item in document if isinstance(item, dict)]
+    assert len(records) == len(document), document
+    assert all(isinstance(item.get("name"), str) for item in records), records
+    return records
+
+
+def _sandbox_names(
+    msb: Path,
+    *,
+    environment: dict[str, str],
+    project: Path,
+) -> set[str]:
     return {
         str(item["name"])
-        for item in document
-        if isinstance(item, dict) and isinstance(item.get("name"), str)
+        for item in _sandbox_records(
+            msb,
+            environment=environment,
+            project=project,
+        )
     }
 
 
 def _cleanup_exact_sandbox(
     msb: Path,
-    sandbox: str | None,
+    sandbox_record: Mapping[str, object] | None,
     *,
     environment: dict[str, str],
     project: Path,
 ) -> str | None:
-    if sandbox is None:
+    if sandbox_record is None:
         return None
+    sandbox = sandbox_record.get("name")
+    if not isinstance(sandbox, str):
+        return f"retained sandbox record has no exact name: {sandbox_record!r}"
     try:
+        current_records = _sandbox_records(
+            msb,
+            environment=environment,
+            project=project,
+        )
+        current = [item for item in current_records if item.get("name") == sandbox]
+        if not current:
+            return None
+        if len(current) != 1:
+            return f"sandbox cleanup identity is ambiguous: {current!r}"
+        for field in ("name", "image", "created_at"):
+            expected = sandbox_record.get(field)
+            if expected is not None and current[0].get(field) != expected:
+                return (
+                    f"sandbox cleanup attribution changed for {field}: "
+                    f"expected={expected!r}, observed={current[0].get(field)!r}"
+                )
         removal = _run(
             (str(msb), "rm", "--force", "--quiet", sandbox),
             cwd=project,
             environment=environment,
             timeout=180,
         )
-        listing = _run(
-            (str(msb), "list", "--format", "json"),
-            cwd=project,
+        remaining = _sandbox_records(
+            msb,
             environment=environment,
-            timeout=120,
+            project=project,
         )
-    except (OSError, subprocess.SubprocessError) as error:
+    except (AssertionError, OSError, ValueError, subprocess.SubprocessError) as error:
         return f"exact-sandbox cleanup raised {error!r}"
-    if listing.returncode != 0:
-        return (
-            f"cleanup list failed after rm exit={removal.returncode}: "
-            f"{listing.stderr!r}"
-        )
-    document = json.loads(listing.stdout)
     if removal.returncode != 0:
         return (
             f"cleanup rm failed with exit={removal.returncode}: "
             f"{removal.stderr!r}"
         )
     if any(
-        isinstance(item, dict) and item.get("name") == sandbox
-        for item in document
+        item.get("name") == sandbox
+        for item in remaining
     ):
         return (
             f"sandbox {sandbox!r} remains after rm exit={removal.returncode}: "
@@ -1316,13 +1599,14 @@ def _restore_unassigned_sandbox_baseline(
     """Recover one exact test sandbox created before harness assignment."""
 
     try:
-        observed = _sandbox_names(
+        observed_records = _sandbox_records(
             msb,
             environment=environment,
             project=project,
         )
     except (AssertionError, OSError, ValueError, subprocess.SubprocessError) as error:
         return f"could not inventory unassigned sandbox cleanup: {error!r}"
+    observed = {str(item["name"]) for item in observed_records}
     added = observed - baseline
     sandbox_pattern = re.compile(re.escape(sandbox_prefix) + r"[0-9a-f]{8}")
     candidates = {
@@ -1335,9 +1619,12 @@ def _restore_unassigned_sandbox_baseline(
         )
     if len(candidates) == 1:
         candidate = next(iter(candidates))
+        candidate_record, = [
+            item for item in observed_records if item.get("name") == candidate
+        ]
         cleanup_problem = _cleanup_exact_sandbox(
             msb,
-            candidate,
+            candidate_record,
             environment=environment,
             project=project,
         )
@@ -1365,8 +1652,9 @@ def _cleanup_scenario(
     *,
     transport_log: Path,
     msb: Path,
-    sandbox: str | None,
+    sandbox_record: Mapping[str, object] | None,
     baseline: set[str],
+    image_inventory: str | None,
     sandbox_prefix: str,
     environment: dict[str, str],
     project: Path,
@@ -1383,7 +1671,7 @@ def _cleanup_scenario(
             f"host attachment transport cleanup failed: {error!r}"
         )
     try:
-        if sandbox is None:
+        if sandbox_record is None:
             sandbox_cleanup_problem = _restore_unassigned_sandbox_baseline(
                 msb,
                 baseline=baseline,
@@ -1394,7 +1682,7 @@ def _cleanup_scenario(
         else:
             sandbox_cleanup_problem = _cleanup_exact_sandbox(
                 msb,
-                sandbox,
+                sandbox_record,
                 environment=environment,
                 project=project,
             )
@@ -1402,6 +1690,29 @@ def _cleanup_scenario(
             cleanup_problems.append(sandbox_cleanup_problem)
     except BaseException as error:
         cleanup_problems.append(f"sandbox cleanup failed: {error!r}")
+    try:
+        restored = _sandbox_names(
+            msb,
+            environment=environment,
+            project=project,
+        )
+        if restored != baseline:
+            cleanup_problems.append(
+                "sandbox inventory baseline was not restored exactly: "
+                f"baseline={sorted(baseline)!r}, observed={sorted(restored)!r}"
+            )
+        if image_inventory is not None:
+            restored_images, _records = _image_inventory(
+                msb,
+                environment=environment,
+                project=project,
+            )
+            if restored_images != image_inventory:
+                cleanup_problems.append(
+                    "cached image inventory changed during real session proof"
+                )
+    except BaseException as error:
+        cleanup_problems.append(f"baseline verification failed: {error!r}")
     return "; ".join(cleanup_problems) or None
 
 
@@ -1478,16 +1789,18 @@ done
 
 
 def test_real_microsandbox_two_detachable_sessions_end_to_end(
-    isolated_real_root: Path,
+    isolated_real_root: tuple[Path, Path],
 ) -> None:
+    isolated_root, tmux_root = isolated_real_root
     msb, msb_home, image, tmux = _runtime_inputs(os.environ)
     environment = _isolated_environment(
-        isolated_real_root,
+        isolated_root,
         controlled=os.environ,
+        tmux_root=tmux_root,
     )
     test_identity = f"lbxreal{os.getpid():x}{time.monotonic_ns():x}"
     assert len(test_identity) <= 32
-    project = isolated_real_root / test_identity
+    project = isolated_root / test_identity
     sandbox_prefix = f"sbx-{test_identity}-"
     home = Path(environment["HOME"])
     project.mkdir()
@@ -1550,8 +1863,14 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
         "commit host Git fixture",
     )
 
-    baseline = _preflight(msb, environment=environment, project=project)
+    baseline, image_inventory = _preflight(
+        msb,
+        image=image,
+        environment=environment,
+        project=project,
+    )
     sandbox: str | None = None
+    sandbox_record: dict[str, object] | None = None
     terminal = _HostTmux(tmux, cwd=project, environment=environment)
     primary: BaseException | None = None
     primary_traceback = None
@@ -1565,16 +1884,26 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
             ),
             "create dtach-free real sandbox",
         )
-        created = _sandbox_names(
-            msb,
-            environment=environment,
-            project=project,
-        ) - baseline
-        assert len(created) == 1, (
+        created_records = [
+            item
+            for item in _sandbox_records(
+                msb,
+                environment=environment,
+                project=project,
+            )
+            if item.get("name") not in baseline
+        ]
+        assert len(created_records) == 1, (
             "expected exactly one isolated test sandbox after creation; "
-            f"observed {sorted(created)!r}"
+            f"observed {created_records!r}"
         )
-        sandbox = next(iter(created))
+        sandbox_record = created_records[0]
+        sandbox = str(sandbox_record["name"])
+        assert sandbox_record.get("image") == image, (
+            "created sandbox did not retain the exact preflight image identity: "
+            f"expected={image!r}, record={sandbox_record!r}"
+        )
+        assert isinstance(sandbox_record.get("created_at"), str), sandbox_record
         sandbox_pattern = re.compile(re.escape(sandbox_prefix) + r"[0-9a-f]{8}")
         assert sandbox_pattern.fullmatch(sandbox) is not None, (
             f"created sandbox {sandbox!r} does not match isolated "
@@ -1592,7 +1921,7 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
             "launch-first",
             _checkout_command(
                 "--name",
-                sandbox,
+                str(project),
                 "--detachable",
                 str(project),
                 "/bin/sh",
@@ -1609,6 +1938,7 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
         first_records = _wait_for_session_records(
             project=project,
             environment=environment,
+            sandbox=sandbox,
             token=token,
             expected=1,
         )
@@ -1625,7 +1955,7 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
 
         nested_command = _checkout_command(
             "--name",
-            sandbox,
+            str(project),
             "--detachable",
             str(project),
             "/bin/sh",
@@ -1646,6 +1976,7 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
         records = _wait_for_session_records(
             project=project,
             environment=environment,
+            sandbox=sandbox,
             token=token,
             expected=2,
         )
@@ -1658,7 +1989,7 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
         second_id = str(by_label["second"]["session"])
 
         sync_while_live = _run(
-            _checkout_command("sync", sandbox),
+            _checkout_command("sync", str(project)),
             cwd=project,
             environment=environment,
         )
@@ -1669,7 +2000,7 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
         _reattach_and_detach(
             terminal,
             "attach-first-redraw",
-            _checkout_command("attach", f"{sandbox}:{first_id}"),
+            _checkout_command("attach", f"{project}:{first_id}"),
             token=token,
             label="first",
         )
@@ -1677,20 +2008,20 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
         _reattach_and_detach(
             terminal,
             "attach-second-redraw",
-            _checkout_command("attach", f"{sandbox}:{second_id}"),
+            _checkout_command("attach", f"{project}:{second_id}"),
             token=token,
             label="second",
         )
 
         terminal.start(
             "attach-first-shared-a",
-            _checkout_command("attach", f"{sandbox}:{first_id}"),
+            _checkout_command("attach", f"{project}:{first_id}"),
             size=INITIAL_SIZE,
         )
         terminal.wait_for("attach-first-shared-a", f"REDRAW {token} first")
         terminal.start(
             "attach-first-shared-b",
-            _checkout_command("attach", f"{sandbox}:{first_id}"),
+            _checkout_command("attach", f"{project}:{first_id}"),
             size=RESIZED_SIZE,
         )
         shared_redraw = (
@@ -1729,14 +2060,14 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
         )
 
         refused_stop = _run(
-            _checkout_command("stop", sandbox),
+            _checkout_command("stop", str(project)),
             cwd=project,
             environment=environment,
         )
         assert refused_stop.returncode != 0, refused_stop.stdout
         assert "active detachable workload" in refused_stop.stderr
         refused_remove = _run(
-            _checkout_command("rm", sandbox),
+            _checkout_command("rm", str(project)),
             cwd=project,
             environment=environment,
         )
@@ -1750,7 +2081,7 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
 
         terminal.start(
             "attach-first-exit",
-            _checkout_command("attach", f"{sandbox}:{first_id}"),
+            _checkout_command("attach", f"{project}:{first_id}"),
             size=INITIAL_SIZE,
         )
         terminal.wait_for("attach-first-exit", f"REDRAW {token} first")
@@ -1763,6 +2094,7 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
         remaining = _wait_for_session_records(
             project=project,
             environment=environment,
+            sandbox=sandbox,
             token=token,
             expected=1,
         )
@@ -1772,6 +2104,7 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
             for item in _session_records(
                 project=project,
                 environment=environment,
+                sandbox=sandbox,
             )
             if token in str(item.get("command", ""))
         }
@@ -1779,19 +2112,21 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
         assert inventory[second_id]["status"] == "live"
 
         terminal.start(
-            "attach-second-bare",
-            _checkout_command("attach"),
+            "attach-second-scoped",
+            _checkout_command("attach", f"{project}:{second_id}"),
             size=INITIAL_SIZE,
         )
-        terminal.wait_for("attach-second-bare", f"REDRAW {token} second")
-        terminal.send("attach-second-bare", "p", "Enter")
-        terminal.wait_for("attach-second-bare", f"PULSE {token} second")
-        terminal.send("attach-second-bare", "r", "Enter")
-        terminal.wait_for("attach-second-bare", f"FORCE_ARMED {token} second")
-        terminal.detach("attach-second-bare")
+        terminal.wait_for("attach-second-scoped", f"REDRAW {token} second")
+        terminal.send("attach-second-scoped", "p", "Enter")
+        terminal.wait_for("attach-second-scoped", f"PULSE {token} second")
+        terminal.send("attach-second-scoped", "r", "Enter")
+        terminal.wait_for(
+            "attach-second-scoped", f"FORCE_ARMED {token} second"
+        )
+        terminal.detach("attach-second-scoped")
 
         forced = _run(
-            _checkout_command("rm", "--force", sandbox),
+            _checkout_command("rm", "--force", str(project)),
             cwd=project,
             environment=environment,
         )
@@ -1809,6 +2144,7 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
             for item in _session_records(
                 project=project,
                 environment=environment,
+                sandbox=sandbox,
             )
             if token in str(item.get("command", ""))
         ]
@@ -1846,7 +2182,7 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
                 proven = True
                 break
         assert proven, (candidates, forced.stdout, forced.stderr)
-        sandbox = None
+        sandbox_record = None
     except BaseException as error:
         primary = error
         primary_traceback = error.__traceback__
@@ -1855,8 +2191,9 @@ def test_real_microsandbox_two_detachable_sessions_end_to_end(
             terminal,
             transport_log=transport_log,
             msb=msb,
-            sandbox=sandbox,
+            sandbox_record=sandbox_record,
             baseline=baseline,
+            image_inventory=image_inventory,
             sandbox_prefix=sandbox_prefix,
             environment=environment,
             project=project,

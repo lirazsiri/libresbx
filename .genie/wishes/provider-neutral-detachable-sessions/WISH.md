@@ -244,7 +244,10 @@ host daemon.
   device/inode. Tests prove rebind without identity substitution is rejected
   and document the narrower same-UID boundary: substituting a second
   conforming dtach tree plus all guest-owned identity state may redirect the
-  force signal, after which whole-sandbox teardown remains authoritative.
+  guest-local force signal. If later forced sync/discard fails, the original
+  tree may remain alive. Effects remain inside the selected sandbox; retrying
+  force and its whole-sandbox stop/removal is recovery, not a promise of
+  per-session survival resistance against an adversarial guest.
 
 **Validation:**
 ```bash
@@ -280,7 +283,8 @@ guarantees when a workload outlives its initiating client.
 - [ ] Force first closes admission, then inventories and terminates every live
   session, observes each terminal state, completes the existing
   synchronization/discard decision, and only then stops or removes the
-  sandbox; failure tests pin each transition.
+  sandbox; failure tests pin each transition and prove that a sync/discard
+  failure can leave the sandbox and an original guest tree alive for retry.
 - [ ] An unattended exit is reconciled without replay; missing host context
   remains visibly pending without losing committed guest work.
 - [ ] Concurrent ordinary non-detachable workloads retain current behavior.
@@ -441,8 +445,20 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ### Group 4 real-runtime execution - 2026-08-04
 
-- **Runtime:** Microsandbox 0.6.8 with the pinned Codex image and host tmux 3.4
-  in an isolated Microsandbox home.
+- **Command:** `LIBRESBX_REAL_DETACHABLE_SESSIONS=1` with executable
+  `/home/z/.microsandbox/bin/msb`, a fresh private `/tmp` Microsandbox home,
+  exact cached image
+  `docker.io/docker/sandbox-templates@sha256:bcb94c5b1f817697d3cddef8ea7c2bf2b4319e09f0fe18cacde2540a105dbce4`,
+  host tmux, a short `/tmp` pytest base, and five focused harness regressions
+  deselected.
+- **Outcome:** `11 passed, 5 deselected` with zero skips in `13.55s`. The five
+  deselected regressions passed separately in the focused harness run.
+- **Isolation:** The preflight sandbox inventory was empty. The raw cached
+  image inventory SHA-256 was
+  `e5158a9f44b02dd3469d7f9219438a8860c6464e1f4c92fca5809f9fed8ffe67`
+  before and after the scenario, and the final sandbox inventory was `[]`.
+  The harness used private HOME/XDG/TMP/tmux/Git state and removed its exact
+  tmux/server/transport artifacts.
 - **Evidence:** The governing scenario passed with two independently
   detachable sessions, deliberate and abrupt disconnect, independent
   reattach and redraw, simultaneous shared clients, exact exit status, live
@@ -458,22 +474,26 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 - **Scope:** The wish remains `IN_PROGRESS`; this execution evidence does not
   mark the task done or replace independent review.
 
-### Group 4 full-gate baseline exception - 2026-08-04
+### Group 4 current full gate - 2026-08-04
 
-- **Candidate result:** The complete repository suite reported `20 failed,
-  1973 passed, 19 skipped`. The repository full gate is not passing, and this
-  result is not accepted as equivalent to a pass.
-- **Parent reproduction:** A clean archive of parent commit `e7f044a` reported
-  `26 failed, 1957 passed, 19 skipped`. Every one of the candidate's 20
-  failures reproduced there. The parent's six additional failures were
-  session-fixture cases already resolved elsewhere on this topic branch.
-- **Pre-existing failure groups:** One architecture ownership assertion, two
-  command-manual contract assertions, five packaging-environment assertions,
-  one tooling-template assertion, and eleven removed-option fake-provider
-  assertions comprise the 20 failures shared by the candidate and parent.
-- **Boundary:** No test or acceptance criterion was weakened. The full-repo
-  pass remains a future integration requirement; resolving unrelated baseline
-  failures or integrating independent fixes is outside this correction.
+- **Bootstrap behavior:** Before explicit bootstrap, `make test` failed with
+  the actionable instruction to run `make test-bootstrap` and made no test
+  environment or network request. `make test-bootstrap` installed the exact
+  committed `requirements-test.txt` versions without upgrading pip and wrote
+  the interpreter/input stamp.
+- **Offline command and outcome:** With `PIP_NO_INDEX=1` and dead HTTP/HTTPS
+  proxies, `make test` passed `2012` tests and reported `19` expected opt-in
+  skips in `64.08s`. The skips are only the separately gated real Claude,
+  Codex, Microsandbox Git/session/sync/template/tooling, and host-paste/agent
+  proofs; none is a skipped ordinary repository test.
+- **Focused evidence:** The exact selector and foreign-row, nonempty-baseline,
+  cached-image, long and overlong tmux path, delayed tmux status, bootstrap,
+  force-boundary, and Cloudflare governance regression tests passed `9`
+  tests. All `19` embedded local-session shell programs passed `/bin/sh -n`.
+- **Superseded red-gate history:** An earlier candidate run reported `20`
+  failures also present on its parent baseline. That historical result did not
+  weaken any criterion, but it is superseded by the current green offline full
+  gate above and is not the status of this revision.
 
 ### Integration decision - 2026-07-30
 

@@ -1,8 +1,11 @@
 PREFIX   ?= $(HOME)/.local
 MANDIR   ?= $(PREFIX)/share/man/man1
 TEST_VENV ?= .venv
+TEST_REQUIREMENTS ?= requirements-test.txt
+TEST_STAMP := $(TEST_VENV)/.test-environment
+TEST_INPUTS := pyproject.toml setup.py $(TEST_REQUIREMENTS)
 
-.PHONY: install install-cli install-man uninstall test
+.PHONY: install install-cli install-man uninstall test-bootstrap test
 
 install: install-cli install-man
 
@@ -18,10 +21,29 @@ uninstall:
 	pipx uninstall libresbx
 	rm -f $(MANDIR)/libresbx.1 $(MANDIR)/sbx.1
 
-$(TEST_VENV)/.test-dependencies: pyproject.toml setup.py
+test-bootstrap:
 	python3 -m venv $(TEST_VENV)
-	$(TEST_VENV)/bin/python -m pip install --disable-pip-version-check --upgrade '.[test]'
-	touch $(TEST_VENV)/.test-dependencies
+	$(TEST_VENV)/bin/python -m pip install --disable-pip-version-check --requirement $(TEST_REQUIREMENTS)
+	$(TEST_VENV)/bin/python -m pip install --disable-pip-version-check --no-build-isolation --no-deps --editable .
+	@temporary=$(TEST_STAMP).tmp; \
+	{ python3 -c 'import os, sys; print(os.path.realpath(sys.executable), sys.version, sys.implementation.cache_tag)'; \
+	  $(TEST_VENV)/bin/python -c 'import os, sys; print(os.path.realpath(sys.executable), sys.version, sys.implementation.cache_tag)'; \
+	  sha256sum $(TEST_INPUTS); } > "$$temporary"; \
+	mv "$$temporary" $(TEST_STAMP)
 
-test: $(TEST_VENV)/.test-dependencies
+test:
+	@test -x $(TEST_VENV)/bin/python -a -f $(TEST_STAMP) || { \
+		echo "Test environment is missing; run 'make test-bootstrap'." >&2; \
+		exit 2; \
+	}
+	@expected=$$({ \
+		python3 -c 'import os, sys; print(os.path.realpath(sys.executable), sys.version, sys.implementation.cache_tag)'; \
+		$(TEST_VENV)/bin/python -c 'import os, sys; print(os.path.realpath(sys.executable), sys.version, sys.implementation.cache_tag)'; \
+		sha256sum $(TEST_INPUTS); \
+	}); \
+	actual=$$(cat $(TEST_STAMP)); \
+	test "$$actual" = "$$expected" || { \
+		echo "Test environment is stale; run 'make test-bootstrap'." >&2; \
+		exit 2; \
+	}
 	PYTHONPATH=$(CURDIR)/src $(TEST_VENV)/bin/python -m pytest tests/ -q -ra

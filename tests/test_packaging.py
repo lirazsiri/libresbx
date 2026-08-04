@@ -183,6 +183,44 @@ def test_install_docs_do_not_promise_that_pipx_installs_the_manual():
     assert "pipx install --force ." in makefile
 
 
+def test_make_test_requires_explicit_bootstrap_without_network(tmp_path):
+    missing_environment = tmp_path / "missing-test-environment"
+    completed = subprocess.run(
+        ("make", "test", f"TEST_VENV={missing_environment}"),
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+
+    assert completed.returncode == 2
+    assert "run 'make test-bootstrap'" in completed.stderr
+    assert not missing_environment.exists()
+
+
+def test_test_bootstrap_is_explicit_and_exactly_constrained():
+    makefile = (REPO_ROOT / "Makefile").read_text()
+    requirements = [
+        line
+        for line in (REPO_ROOT / "requirements-test.txt").read_text().splitlines()
+        if line and not line.startswith("#")
+    ]
+
+    assert "test-bootstrap:" in makefile
+    test_recipe = makefile.split("\ntest:\n", 1)[1]
+    assert "pip install" not in test_recipe
+    assert "--upgrade" not in makefile
+    assert "Test environment is stale" in test_recipe
+    assert "requirements-test.txt" in makefile
+    assert requirements
+    for raw in requirements:
+        requirement = Requirement(raw)
+        assert len(requirement.specifier) == 1, raw
+        specifier, = requirement.specifier
+        assert specifier.operator == "==", raw
+
+
 def test_sdist_contains_rebuild_inputs_and_builds_same_platform_payload(tmp_path):
     distributions = tmp_path / "dist"
     unpacked = tmp_path / "unpacked"

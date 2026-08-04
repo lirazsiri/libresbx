@@ -200,10 +200,12 @@ unlink/rebind that leaves the original identity record in place. It is not an
 authentication boundary against the untrusted same-UID guest: that guest can
 replace both the socket and every guest-owned identity artifact with a second
 conforming dtach tree. In that counterexample the force primitive may signal
-the substitute while the original remains alive until the immediately
-following whole-sandbox teardown. LibreSBX does not promise exact per-session
-survival against guest state substitution and does not add a host registry or
-daemon for a capability that is not exposed as an independent kill command.
+the substitute. A later synchronization or discard failure can prevent the
+whole-sandbox stop/removal and leave the original tree alive. Effects remain
+inside that sandbox; retrying whole-sandbox force is recovery. LibreSBX does
+not promise per-session survival against guest state substitution and does not
+add a host registry or daemon for a capability that is not exposed as an
+independent kill command.
 
 Detachable mode probes dtach before starting the workload. Built-in agent
 images must pass a real dtach capability test. A custom image without dtach
@@ -249,9 +251,17 @@ autostop success.
 
 Plain `stop` and `rm` refuse a sandbox with any active session. Forced removal
 closes admission, terminates all provider sessions, waits for terminal state,
-then follows the existing forced synchronization/discard contract. An attached
-client is just one connection to a session; its disappearance never proves
-that the workload exited.
+then follows the existing forced synchronization/discard contract. Local force
+rechecks the recorded dtach process tree and socket before signaling, but the
+untrusted guest runs under one UID: a complete same-UID substitution of the
+tree and its guest-owned identity state can redirect that guest-local signal.
+If the later forced synchronization or discard transition fails, teardown
+stops at that failure and the original tree may remain alive. Effects never
+cross the selected sandbox. Retrying force, including its eventual
+whole-sandbox stop or removal, is the recovery path; v1 does not promise that
+an adversarial guest cannot preserve one session against a failed forced
+transition. An attached client is just one connection to a session; its
+disappearance never proves that the workload exited.
 
 For a later Cloudflare adapter, each provider session maps to one explicit
 Sandbox SDK session/PTY and the gateway catalog holds a bounded collection of

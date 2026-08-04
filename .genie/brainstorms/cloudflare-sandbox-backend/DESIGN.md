@@ -250,11 +250,25 @@ reconciliation verifies the exact writer universe is terminal.
 
 The writer universe is every numeric PID/start-time identity visible in the
 container PID namespace after admission closes, except PID 1, the owning
-shutdown helper, and descendants whose complete observed parent chain reaches
-that helper. Attachment proxies and Coordinator control work execute outside
-the container namespace and are not members. Credential installation and
-restore are excluded because their lifecycle gates cannot overlap shutdown;
-Restic is absent until quiescence succeeds. Workload wrappers, their children,
+shutdown helper and its completely observed descendants, the persistent
+image-owned `CMD` supervisor, and one already-running same-epoch credential
+installer. Before admission the gateway records the supervisor's PID, start
+time, and immutable image executable. Both quiescence scans must match all
+three values before excluding it; replacement, unreadable identity, or an
+unexpected executable makes observation `unknown`. The supervisor remains
+only to forward signals and wait for the helper in explicit and platform
+shutdown, so its identity-checked exclusion lets either path reach
+quiescence. Admission closure prevents another installer from starting. An
+installer already admitted for the current epoch may finish its bounded
+fsync-and-rename while shutdown proceeds; it is excluded only while its PID,
+start time, executable, and expected epoch all match. Old and new complete
+files authorize the same prefix, and Restic reads one complete file when it
+starts. A stale-epoch or identity-mismatched installer makes observation
+`unknown`.
+
+Attachment proxies and Coordinator control work execute outside the container
+namespace and are not members. Restore cannot overlap shutdown, and Restic is
+absent until quiescence succeeds. Workload wrappers, their children,
 daemonized or reparented guest processes, and processes missing from the
 provider session map are all writers. The helper scans at most 4,096 numeric
 PID entries and records PID plus `/proc/<pid>/stat` start time. Quiescence means
@@ -283,6 +297,10 @@ The pinned Sandbox image keeps Cloudflare's `/sandbox` entrypoint and supplies
 an image-owned `CMD` supervisor, relying on the documented signal forwarding
 contract. Cloudflare's Worker-side `onStop` hook runs only after the container
 process exits, so it may record the outcome but is never the backup trigger.
+Before admission, the supervisor reports the exact image-owned executable and
+the gateway binds that value to its PID/start identity for the exclusion
+above; a mismatch fails closed rather than treating a persistent process as
+quiescent.
 The supervisor catches the platform's container `SIGTERM`, writes
 `/run/libresbx/shutting-down`, and invokes the same image-owned shutdown
 backup helper. Every gateway-launched command and terminal enters through an
@@ -565,10 +583,11 @@ advances its deadline, failures retry with bounded backoff and visible
 degraded-durability status, and a stale epoch can never receive or publish a
 rotation. A same-epoch installer already in flight may atomically replace the
 file during shutdown; both the old and new complete files carry equivalent
-authority for that prefix, and a running Restic has already loaded its
-environment, so this is harmless. Race tests prove only that stale replacement
-epochs cannot receive a rotation and that neither ordinary alarm class nor
-another sandbox is starved.
+authority for that prefix. Under the identity-checked exclusion above, Restic
+loads one complete file after the quiescence decision while admission closure
+prevents a later installer from starting. Race tests prove stale replacement
+epochs cannot receive a rotation, an identity mismatch blocks Restic, and
+neither ordinary alarm class nor another sandbox is starved.
 
 If an admission-closing lifecycle invocation crashes or is reset, its
 persisted continuation never interprets an absent process as success. It lists
@@ -971,10 +990,14 @@ When Cloudflare is selected, human `ls` uses compact `NAME`, `STATE`, `CLASS`,
 `DURABLE`, and `ACTIVE` fields. Its JSON rows
 contain `name`, `provider`, `workspace`, `state`, `instance_class`,
 `container_epoch`, `created_at`, nullable `backup` (`revision`, `snapshot_id`,
-`shutdown_trigger`, `all_processes_terminal`, `captured_at`),
+`shutdown_trigger`, `captured_at`),
 `durable_revision`, `workspace_dirty`,
 `credential_expires_at`, `credential_refresh_at`, `active_session_count`, nullable
 `persistence_job`, nullable `lifecycle_gate`, and nullable `git_dirty`.
+The published backup record never reconstructs terminal-process authority from
+the receipt. Current final-save progress comes only from a live catalog
+lifecycle/provider observation and is null or unknown after receipt-only
+recovery.
 A bounded session-list route returns at most 256 records and 1 MiB encoded
 data, with each display field limited to 4 KiB and at most 256 provider
 reconciliations, matching the provider-neutral contract. Each record contains

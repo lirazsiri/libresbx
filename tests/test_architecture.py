@@ -118,6 +118,59 @@ def test_real_host_paste_generated_guest_source_compiles_with_errno_import():
 
     compile(source, "<real-host-paste-guest>", "exec")
     assert "\nimport errno\n" in source
+
+
+def test_detachable_force_design_states_same_uid_failure_boundary():
+    root = Path(__file__).parents[1]
+    design = (
+        root
+        / ".genie/brainstorms/provider-neutral-detachable-sessions/DESIGN.md"
+    ).read_text()
+    wish = (
+        root / ".genie/wishes/provider-neutral-detachable-sessions/WISH.md"
+    ).read_text()
+    normalized_design = " ".join(design.split())
+    normalized_wish = " ".join(wish.split())
+
+    for document in (design, wish):
+        assert "same-UID" in document
+        assert "whole-sandbox" in document
+        assert "per-session survival" in document
+        assert "original" in document and "tree alive" in document
+    assert "Effects never cross the selected sandbox" in normalized_design
+    assert "sync/discard failure" in normalized_wish
+
+
+def test_cloudflare_plan_has_quiescent_shutdown_governance():
+    root = Path(__file__).parents[1]
+    design = (
+        root / ".genie/brainstorms/cloudflare-sandbox-backend/DESIGN.md"
+    ).read_text()
+    wish = (root / ".genie/wishes/cloudflare-sandbox-backend/WISH.md").read_text()
+    normalized_design = " ".join(design.split())
+    normalized_wish = " ".join(wish.split())
+
+    assert "| **Status** | REVIEW REQUIRED |" in wish
+    assert "all_processes_terminal" not in design
+    assert "all_processes_terminal" not in wish
+    for phrase in (
+        "persistent supervisor's exact PID",
+        "same-epoch credential installer",
+        "executable mismatch blocks Restic",
+        "32 per session",
+        "256 per sandbox",
+        "Final image tests",
+    ):
+        assert phrase in normalized_wish, phrase
+    for phrase in (
+        "persistent image-owned `CMD` supervisor",
+        "PID, start time, and immutable image executable",
+        "same-epoch credential installer",
+        "null or unknown after receipt-only recovery",
+    ):
+        assert phrase in normalized_design, phrase
+    assert "trigger,\n  and trigger" not in wish
+    assert "live\n  live terminal" not in wish
 NORMALIZATION_OWNERS = frozenset(
     {
         ("config", "ConfigStore.document_identity", "os.path.expanduser"),
