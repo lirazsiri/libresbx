@@ -778,6 +778,33 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 - **Disposition:** Group A is validated with clean functional and quality
   reviews and may be marked done.
 
+### 2026-08-04T06:58:42Z Group B execution review
+
+- **Context:** execution
+- **Target:** `2f09903802a613545a93b3b83d2750fb552730f3`
+- **Parent:** `8cef8c902fbd1871af07801d51a1641fe2d59986`
+- **Tree:** `a7d329fb8ce3ded2928e018c8fd08afcd33968c5`
+- **Diff SHA-256:**
+  `724054e55984146d92cbe2abeefe13c1e9704b5948a0f89ff88e1abdd927b708`.
+- **Verdict:** `FIX-FIRST`
+- **HIGH:** the real init fixture hardcodes a runtime, firmware, and unrelated
+  home under `/home/z`. It must validate and use the WISH-defined executable
+  and isolated home so preflight and execution cannot diverge.
+- **HIGH, pre-existing baseline:** the exact focused command has 830 passes and
+  two manual-selector failures that reproduce on current main and Group A.
+  Resolve that independently or formally correct the validation contract;
+  do not fold unrelated selector documentation into Group B.
+- **MEDIUM:** README and man-page examples add `INIT auto` to
+  `node:22-bookworm` without evidence that image is init-capable. Keep the
+  generic example init-free or use the proved digest-pinned init image in a
+  separate focused example.
+- **Positive evidence:** exact parsing and source diagnostics, one native init
+  projection, identity behavior, no-init compatibility, 0.6.8 preflight,
+  native diagnostic capture, and the supplied two-case real lifecycle proof
+  passed review. No Group C Docker lifecycle behavior entered the diff.
+- **Disposition:** Group B remains in progress for fix loop 1 of 3 while the
+  unrelated baseline validation defect is repaired separately.
+
 ---
 
 ## Files to Create/Modify
