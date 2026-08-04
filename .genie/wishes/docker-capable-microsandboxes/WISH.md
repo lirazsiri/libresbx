@@ -977,6 +977,37 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 - **Disposition:** Group C proceeds to quality review and exact integrated
   validation.
 
+### 2026-08-04T09:10:43Z Group C quality review
+
+- **Context:** execution quality
+- **Review target:** `a452b2a7e6cbc2aacc111eee47f121b5b3370fe4`
+- **Production range:**
+  `b7e0a15acc1dc2d4ebfc7ed123af9f62667d34a9..651034b36954bc90e51b2ce220d7e053eea6ede6`;
+  tree `19c1b2845c248f88b7e40187690d01b72d8a5175`.
+- **Binary diff SHA-256:**
+  `dc1ff98f947b8b73b611fe0e8e367c6d36e0ab818fc9f1182a117fad832fdc62`.
+- **Verdict:** `FIX-FIRST`
+- **HIGH:** image inspection newly relies on a pre-existing bounded-output
+  helper that does not terminate and reap its exact process group on every
+  base exception. Add interruption and ignored-TERM real-process coverage.
+- **HIGH:** failed volume cleanup after interrupted creation converts
+  `KeyboardInterrupt` or `SystemExit` into an ordinary infrastructure failure.
+  Preserve the original interruption as primary while naming the exact
+  retained volume.
+- **MEDIUM:** sandbox-removal failure follows validated Docker ownership but
+  names only the sandbox. Name the retained volume and full safe manual
+  recovery sequence so retry does not collide.
+- **MEDIUM:** `sbx help run` omits `--root-size`, `--docker`, and
+  `--docker-size` even though top-level help exposes them.
+- **Positive evidence:** pre-mutation ordering, bounded OCI metadata reduction,
+  exact no-ledger volume authority, safe removal order, init provenance,
+  identity/reuse, restart, and non-Docker coverage passed. No deferred
+  subsystem or Group D scope entered.
+- **Retained validation:** exact Group C gate 1,097 passed; broader lifecycle
+  suite 603 passed.
+- **Disposition:** Group C remains in progress for its single quality fix
+  loop, within the group-wide limit of 3.
+
 ---
 
 ## Files to Create/Modify
