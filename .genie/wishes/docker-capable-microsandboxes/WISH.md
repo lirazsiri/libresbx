@@ -835,6 +835,29 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 - **Disposition:** Group B proceeds to quality review and exact integrated
   validation.
 
+### 2026-08-04T07:25:44Z Group B quality review
+
+- **Context:** execution quality
+- **Integration base:** `c5a2b9c80ce82b9f5a3b721c2cdcc1d072b90503`
+- **Target:** `f0a3a3f7dc62c0e3d25731d321e951f0eddc6095`; tree
+  `d324c8114284ac33ef8260f95e254804a134c0f3`.
+- **Production diff SHA-256:**
+  `a5890e05372e45264c37639943d2efbfc673c154c7ff155382582b60663072c1`.
+- **Verdict:** `FIX-FIRST`
+- **HIGH:** init-enabled creation selects quiet provider execution, whose
+  unbounded captured output can consume host memory and whose raw diagnostics
+  can reflect guest-controlled terminal bytes. Bound capture, render control
+  bytes safely, preserve useful missing-init diagnostics, and test oversized
+  and hostile output.
+- **Positive evidence:** exact source-located parsing, non-shell argv
+  projection, legacy identity preservation, init-specific identity, exact
+  cleanup, digest-pinned real image, documentation accuracy, and isolation
+  from Group C all passed quality review.
+- **Retained validation:** functional `SHIP`; documentation 44 passed; real
+  fixture 2 passed in 24.82s, zero skips, final owned inventory empty.
+- **Disposition:** Group B remains in progress for its single quality fix
+  loop, within the group-wide limit of 3.
+
 ---
 
 ## Files to Create/Modify
