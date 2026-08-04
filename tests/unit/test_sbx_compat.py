@@ -861,6 +861,9 @@ def test_help_is_command_oriented_with_only_required_run_detail():
     run_help = help_text("run")
     assert "'msb create --secret'" in run_help
     assert "'msb modify --secret'" in run_help
+    assert "--root-size SIZE" in run_help
+    assert "--docker MODE" in run_help
+    assert "--docker-size SIZE" in run_help
 
 
 def test_diagnose_repair_rejection_points_to_read_only_form():

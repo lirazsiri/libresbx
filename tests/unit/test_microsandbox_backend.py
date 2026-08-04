@@ -9174,6 +9174,7 @@ class _DockerLifecycleRunner:
         fail_create_after_start=False,
         fail_inventory_after_create=False,
         docker_mount_name=None,
+        fail_sandbox_remove=False,
     ):
         self.plan = plan
         self.volume_present = volume_present
@@ -9184,6 +9185,7 @@ class _DockerLifecycleRunner:
         self.fail_create_after_start = fail_create_after_start
         self.fail_inventory_after_create = fail_inventory_after_create
         self.docker_mount_name = docker_mount_name
+        self.fail_sandbox_remove = fail_sandbox_remove
         self.calls = []
         self.workloads = 0
 
@@ -9254,7 +9256,12 @@ class _DockerLifecycleRunner:
             return subprocess.CompletedProcess(argv, 0, "", "")
         if operation == "create":
             if self.interrupt_create:
-                raise KeyboardInterrupt
+                interruption = (
+                    self.interrupt_create
+                    if isinstance(self.interrupt_create, type)
+                    else KeyboardInterrupt
+                )
+                raise interruption()
             self.sandbox_status = "Running"
             if self.fail_create_after_start:
                 return subprocess.CompletedProcess(
@@ -9272,6 +9279,10 @@ class _DockerLifecycleRunner:
             self.sandbox_status = "Stopped"
             return subprocess.CompletedProcess(argv, 0, "", "")
         if operation == "rm":
+            if self.fail_sandbox_remove:
+                return subprocess.CompletedProcess(
+                    argv, 9, "", "sandbox retained"
+                )
             self.sandbox_status = None
             return subprocess.CompletedProcess(argv, 0, "", "")
         if operation == "exec" and "docker" in argv:
@@ -9366,6 +9377,34 @@ def test_interrupted_create_rolls_back_only_confirmed_invocation_volume(tmp_path
     assert [call[1:3] for call in runner.calls].count(("volume", "rm")) == 1
 
 
+@pytest.mark.parametrize("interruption", (KeyboardInterrupt, SystemExit))
+def test_interrupted_create_preserves_primary_when_owned_volume_cleanup_fails(
+    tmp_path, interruption
+):
+    plan = _docker_plan(tmp_path)
+    runner = _DockerLifecycleRunner(
+        plan,
+        interrupt_create=interruption,
+        fail_volume_remove=True,
+    )
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    with pytest.raises(interruption) as caught:
+        session.prepare()
+
+    assert isinstance(caught.value.__cause__, InfrastructureFailure)
+    assert plan.docker_volume_name in caught.value.__cause__.message
+    assert "retained" in caught.value.__cause__.message
+    assert runner.volume_present is True
+    assert runner.sandbox_status is None
+    assert [call[1:3] for call in runner.calls].count(("volume", "rm")) == 1
+
+
 def test_failed_implicit_readiness_removes_sandbox_then_owned_volume(tmp_path):
     plan = _docker_plan(tmp_path)
     runner = _DockerLifecycleRunner(plan, health=(1, 1))
@@ -9428,6 +9467,62 @@ def test_failed_volume_cleanup_reports_retained_orphan_after_sandbox_removal(
     assert "retained" in caught.value.message
     assert runner.sandbox_status is None
     assert runner.volume_present is True
+
+
+def test_failed_sandbox_removal_reports_safe_exact_volume_recovery_and_retry(
+    tmp_path,
+):
+    plan = _docker_plan(tmp_path)
+    runner = _DockerLifecycleRunner(
+        plan,
+        health=(1, 1),
+        fail_sandbox_remove=True,
+    )
+    clock = [0.0]
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(
+            run=runner,
+            monotonic=lambda: clock[0],
+            sleep=lambda _seconds: clock.__setitem__(0, 60.0),
+        ),
+    )
+
+    with pytest.raises(InfrastructureFailure) as caught:
+        session.prepare()
+
+    message = caught.value.message
+    sandbox_remove = f"msb rm --force --quiet {plan.sandbox_name}"
+    volume_remove = f"msb volume rm --quiet {plan.docker_volume_name}"
+    assert plan.sandbox_name in message
+    assert plan.docker_volume_name in message
+    assert sandbox_remove in message
+    assert "msb list --format json" in message
+    assert volume_remove in message
+    assert message.index(sandbox_remove) < message.index(
+        "msb list --format json"
+    )
+    assert message.index("msb list --format json") < message.index(
+        volume_remove
+    )
+    assert runner.sandbox_status == "Running"
+    assert runner.volume_present is True
+    assert not any(call[1:3] == ("volume", "rm") for call in runner.calls)
+
+    runner.fail_sandbox_remove = False
+    runner.sandbox_status = None
+    retry = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+    with pytest.raises(InfrastructureFailure, match="Refusing to reuse or remove"):
+        retry.prepare()
+    assert runner.volume_present is True
+    assert not any(call[1:3] == ("volume", "rm") for call in runner.calls)
 
 
 def test_explicit_init_reports_available_then_observes_guest_started_docker(

@@ -62,6 +62,9 @@ def _run_with_bounded_output(
     assert process.stderr is not None
     overflow = threading.Event()
     captured = [bytearray(), bytearray()]
+    readers: list[threading.Thread] = []
+    reaped = False
+    returncode: int | None = None
 
     def signal_group(signum: int) -> None:
         try:
@@ -84,13 +87,6 @@ def _run_with_bounded_output(
                 overflow.set()
                 return
 
-    readers = (
-        threading.Thread(target=read, args=(process.stdout, captured[0]), daemon=True),
-        threading.Thread(target=read, args=(process.stderr, captured[1]), daemon=True),
-    )
-    for reader in readers:
-        reader.start()
-
     def finish_readers() -> bool:
         deadline = time.monotonic() + _READER_CLEANUP_TIMEOUT
         for reader in readers:
@@ -100,37 +96,128 @@ def _run_with_bounded_output(
         process.stderr.close()
         return finished
 
-    deadline = time.monotonic() + timeout
-    termination_requested = False
-    timed_out = False
-    while True:
-        if overflow.is_set() and not termination_requested:
-            signal_group(signal.SIGTERM)
-            termination_requested = True
-        observed = os.waitid(
-            os.P_PID,
-            process.pid,
-            os.WEXITED | os.WNOHANG | os.WNOWAIT,
+    def leader_exited() -> bool:
+        return (
+            os.waitid(
+                os.P_PID,
+                process.pid,
+                os.WEXITED | os.WNOHANG | os.WNOWAIT,
+            )
+            is not None
         )
-        if observed is not None:
-            break
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            timed_out = True
-            break
-        time.sleep(min(_WAIT_POLL_INTERVAL, remaining))
 
-    # Popen uses a new session, so this is the only owned process group. Keep
-    # its leader unreaped as the numeric identity anchor through all signaling
-    # and bounded pipe cleanup.
-    signal_group(signal.SIGKILL)
-    readers_finished = finish_readers()
+    def group_has_live_members() -> bool:
+        """Inspect the owned group while its unreaped leader pins the PGID."""
+
+        try:
+            entries = os.scandir("/proc")
+        except OSError:
+            return True
+        with entries:
+            for entry in entries:
+                if not entry.name.isdecimal():
+                    continue
+                try:
+                    with open(f"{entry.path}/stat") as stream:
+                        stat_text = stream.read()
+                    fields = stat_text.rsplit(")", 1)[1].split()
+                    state = fields[0]
+                    process_group = int(fields[2])
+                except (IndexError, OSError, ValueError):
+                    continue
+                if process_group == process.pid and state != "Z":
+                    return True
+        return False
+
+    def wait_for_group() -> bool:
+        deadline = time.monotonic() + _READER_CLEANUP_TIMEOUT
+        while group_has_live_members():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(_WAIT_POLL_INTERVAL, remaining))
+        return True
+
+    def terminate_and_reap() -> None:
+        nonlocal reaped, returncode
+        if reaped:
+            return
+        group_finished = not group_has_live_members()
+        if not group_finished:
+            signal_group(signal.SIGTERM)
+            group_finished = wait_for_group()
+        if not group_finished:
+            signal_group(signal.SIGKILL)
+            group_finished = wait_for_group()
+        try:
+            returncode = process.wait(timeout=_READER_CLEANUP_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+            returncode = process.wait(timeout=_READER_CLEANUP_TIMEOUT)
+        reaped = True
+        if not group_finished:
+            raise subprocess.SubprocessError(
+                "bounded process group remained alive after terminate/kill"
+            )
+
     try:
-        returncode = process.wait(
-            timeout=_READER_CLEANUP_TIMEOUT if timed_out else None
+        pending_readers = (
+            threading.Thread(
+                target=read,
+                args=(process.stdout, captured[0]),
+                daemon=True,
+            ),
+            threading.Thread(
+                target=read,
+                args=(process.stderr, captured[1]),
+                daemon=True,
+            ),
         )
-    except subprocess.TimeoutExpired:
-        raise subprocess.TimeoutExpired(argv, timeout) from None
+        for reader in pending_readers:
+            reader.start()
+            readers.append(reader)
+
+        deadline = time.monotonic() + timeout
+        timed_out = False
+        while not leader_exited():
+            if overflow.is_set():
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
+                break
+            time.sleep(min(_WAIT_POLL_INTERVAL, remaining))
+
+        if overflow.is_set() or timed_out:
+            terminate_and_reap()
+        else:
+            # A new session makes this the only owned process group. Keep its
+            # leader unreaped as the PGID anchor while clearing descendants.
+            signal_group(signal.SIGKILL)
+            returncode = process.wait()
+            reaped = True
+        readers_finished = finish_readers()
+    except BaseException as primary:
+        cleanup_error: BaseException | None = None
+        try:
+            terminate_and_reap()
+        except BaseException as error:
+            cleanup_error = error
+        try:
+            finish_readers()
+        except BaseException as error:
+            if cleanup_error is None:
+                cleanup_error = error
+        if cleanup_error is not None:
+            raise primary.with_traceback(
+                primary.__traceback__
+            ) from cleanup_error
+        raise
+
+    assert returncode is not None
     if timed_out or not readers_finished:
         raise subprocess.TimeoutExpired(argv, timeout)
     if overflow.is_set():

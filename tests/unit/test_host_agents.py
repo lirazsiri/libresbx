@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import libresbx.host_agents as host_agents
 from libresbx.host_agents import (
     HostAgentDependencies,
     HostAgentVersion,
@@ -517,6 +518,71 @@ def test_bounded_probe_reaps_descendant_that_inherits_output_pipes(tmp_path):
         if time.monotonic() >= reap_deadline:
             pytest.fail("bounded probe descendant was not reaped")
         time.sleep(0.01)
+
+
+@pytest.mark.parametrize("interruption", (KeyboardInterrupt, SystemExit))
+def test_bounded_probe_escalates_ignored_term_and_reaps_before_interrupt(
+    tmp_path, monkeypatch, interruption
+):
+    pid_file = tmp_path / f"interrupted-{interruption.__name__}.pid"
+    command = (
+        sys.executable,
+        "-c",
+        "import os,pathlib,signal,time;"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN);"
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()));"
+        "time.sleep(60)",
+    )
+    real_sleep = time.sleep
+    real_killpg = os.killpg
+    sleep_calls = 0
+    signals = []
+
+    def interrupt_after_start(duration):
+        nonlocal sleep_calls
+        sleep_calls += 1
+        if sleep_calls == 1:
+            deadline = time.monotonic() + 2
+            while not pid_file.exists() and time.monotonic() < deadline:
+                real_sleep(0.01)
+            raise interruption()
+        real_sleep(duration)
+
+    def record_signal(process_group, signum):
+        signals.append((process_group, signum))
+        real_killpg(process_group, signum)
+
+    monkeypatch.setattr(host_agents, "_READER_CLEANUP_TIMEOUT", 0.1)
+    monkeypatch.setattr(host_agents.time, "sleep", interrupt_after_start)
+    monkeypatch.setattr(host_agents.os, "killpg", record_signal)
+
+    pid = None
+    try:
+        with pytest.raises(interruption):
+            _run_with_bounded_output(
+                command,
+                timeout=float("inf"),
+                output_limit=VERSION_OUTPUT_LIMIT,
+            )
+
+        pid = int(pid_file.read_text())
+        assert signals == [(pid, signal.SIGTERM), (pid, signal.SIGKILL)]
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+        with pytest.raises(ChildProcessError):
+            os.waitpid(pid, os.WNOHANG)
+    finally:
+        if pid is None and pid_file.exists():
+            pid = int(pid_file.read_text())
+        if pid is not None:
+            try:
+                real_killpg(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                os.waitpid(pid, 0)
+            except ChildProcessError:
+                pass
 
 
 def test_bounded_probe_signals_owned_group_before_reaping_leader(monkeypatch):

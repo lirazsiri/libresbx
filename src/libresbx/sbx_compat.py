@@ -188,6 +188,9 @@ Options that can be saved (put these before 'run'):
   -r, --ro-bind PATH         Bind or copy PATH read-only
   -c, --cpus COUNT           Set virtual CPUs
   -m, --memory SIZE          Set memory
+  --root-size SIZE           Set root disk size
+  --docker MODE              Choose on, auto, or off
+  --docker-size SIZE         Set persistent Docker disk size
   -a, --autostop             Stop after each session
   -k, --keepalive            Keep the sandbox after each session
   -g, --git-seed-mode MODE   Use fast or hardened Git seed creation

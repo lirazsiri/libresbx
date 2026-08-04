@@ -6509,6 +6509,10 @@ class MicrosandboxSession:
             if self._workspace_hooks is not None and cleanup_error is None:
                 self._workspace_hooks.creation_failed()
             if cleanup_error is not None:
+                if not isinstance(primary, Exception):
+                    raise primary.with_traceback(
+                        primary.__traceback__
+                    ) from cleanup_error
                 raise _failure(
                     f"{primary}\nCleanup also failed: {cleanup_error.message}"
                 ) from primary
@@ -7111,8 +7115,9 @@ class MicrosandboxSession:
         except InfrastructureFailure as error:
             raise _failure(
                 f"Automatic removal of Microsandbox '{self.plan.sandbox_name}' "
-                f"failed: {error.message} Remove it manually with "
-                f"'msb rm --force --quiet {self.plan.sandbox_name}' and retry."
+                f"failed: {error.message} Retry sandbox removal with "
+                f"'msb rm --force --quiet {self.plan.sandbox_name}'. "
+                + self._retained_docker_volume_guidance()
             ) from error
         volume_argv = self.plan.docker_volume_remove_argv(self.executable)
         volume_name = self.plan.docker_volume_name
