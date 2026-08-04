@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | IN_PROGRESS |
+| **Status** | SHIPPED |
 | **Slug** | `provider-neutral-detachable-sessions` |
 | **Date** | 2026-07-29 |
 | **Author** | Codex + user |
@@ -378,16 +378,25 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
-### Current exact-content review status - 2026-08-04
+### Final execution review - 2026-08-04
 
-- **Verdict:** REVIEW REQUIRED
-- **Reason:** Native simultaneous dtach attachment and the Cloudflare
-  quiescence dependency amend the reviewed design and plan content.
-- **Boundary:** Earlier SHIP entries below document superseded content and do
-  not approve this revision. Fresh independent design and plan reviews must
-  record the exact content digests before execution is approved.
-- **Stamp handling:** Every approval or SHIP stamp below is superseded for the
-  current design and wish content. It remains historical evidence only.
+- **Verdict:** SHIP
+- **Reviewed commit:** `0bfa368d50eee6b1cdc82d40711ba57cfb17c5dc`
+- **Reviewed design SHA-256:**
+  `0964c73ab37173b0fc655317e8dcd22a1b6681ed7f235dc7551fca869edb0874`
+- **Reviewed wish SHA-256:**
+  `760fbaa077caa3e262d106d8c41ebeed1961e153fa273b40292deb7974e57a93`
+- **Reviewer:** `/root/final_review_dtach_quality`
+- **Severity gaps:** None at HIGH or CRITICAL.
+- **Evidence:** The runtime uses an image-provided `dtach` when `command -v`
+  finds one, without a separate capability probe. Otherwise it stages the
+  bundled static fallback without installing packages or modifying
+  image-owned software. The full offline suite passed 2012 tests with 19
+  expected opt-in skips, focused fallback coverage passed 18 tests, and the
+  unchanged runtime retains the successful 11-test real Microsandbox
+  lifecycle proof.
+- **Scope:** Cloudflare adapter implementation remains explicitly outside this
+  wish's completed runtime work.
 
 ### Session discovery UX amendment review, 2026-08-04
 
