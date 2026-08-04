@@ -10,11 +10,13 @@ import re
 import secrets
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
@@ -141,6 +143,8 @@ _EXACT_HEADER_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 7)
 _INIT_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 8)
 _CODEX_OPERATION_TIMEOUT_SECONDS = 15.0
 _INIT_CREATE_OUTPUT_LIMIT = 64 * 1024
+_INIT_CREATE_CLEANUP_SECONDS = 1.0
+_INIT_CREATE_POLL_SECONDS = 0.01
 _MICROSANDBOX_VERSION = re.compile(
     r"(?:^|\s)v?(\d+)\.(\d+)\.(\d+)([-+][0-9A-Za-z.-]+)?(?:\s|$)"
 )
@@ -6624,7 +6628,7 @@ class MicrosandboxSession:
                     else child_environment
                 )
                 if bounded_output and self._use_default_bounded_probe:
-                    completed = _run_with_bounded_output(
+                    completed = _run_init_create_bounded(
                         tuple(argv),
                         env=environment,
                         timeout=timeout if timeout is not None else float("inf"),
@@ -6699,6 +6703,180 @@ def _bounded_provider_diagnostic(
     if isinstance(selected, bytes):
         selected = selected.decode("utf-8", "replace")
     return sanitize_session_display(selected.strip())
+
+
+def _run_init_create_bounded(
+    argv: Sequence[str],
+    *,
+    env: Mapping[str, str],
+    timeout: float,
+    output_limit: int,
+) -> subprocess.CompletedProcess[bytes]:
+    """Capture init-create diagnostics and reap its exact process group."""
+
+    if output_limit <= 0:
+        raise ValueError("output limit must be positive")
+    process = subprocess.Popen(
+        argv,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        bufsize=0,
+        start_new_session=True,
+    )
+    assert process.stdout is not None
+    assert process.stderr is not None
+    overflow = threading.Event()
+    captured = (bytearray(), bytearray())
+    readers: list[threading.Thread] = []
+    reaped = False
+
+    def read(stream, destination: bytearray) -> None:
+        while True:
+            try:
+                chunk = stream.read(
+                    min(8192, output_limit + 1 - len(destination))
+                )
+            except (OSError, ValueError):
+                return
+            if not chunk:
+                return
+            destination.extend(chunk)
+            if len(destination) > output_limit:
+                overflow.set()
+                return
+
+    def signal_group(signum: int) -> None:
+        try:
+            os.killpg(process.pid, signum)
+        except ProcessLookupError:
+            pass
+
+    def leader_exited() -> bool:
+        return (
+            os.waitid(
+                os.P_PID,
+                process.pid,
+                os.WEXITED | os.WNOHANG | os.WNOWAIT,
+            )
+            is not None
+        )
+
+    def group_has_live_members() -> bool:
+        """Inspect the owned group while its unreaped leader pins the PGID."""
+
+        try:
+            entries = os.scandir("/proc")
+        except OSError:
+            return True
+        with entries:
+            for entry in entries:
+                if not entry.name.isdecimal():
+                    continue
+                try:
+                    with open(f"{entry.path}/stat") as stream:
+                        stat_text = stream.read()
+                    fields = stat_text.rsplit(")", 1)[1].split()
+                    state = fields[0]
+                    process_group = int(fields[2])
+                except (IndexError, OSError, ValueError):
+                    continue
+                if process_group == process.pid and state != "Z":
+                    return True
+        return False
+
+    def wait_for_group() -> bool:
+        deadline = time.monotonic() + _INIT_CREATE_CLEANUP_SECONDS
+        while group_has_live_members():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(_INIT_CREATE_POLL_SECONDS, remaining))
+        return True
+
+    def terminate_and_reap() -> None:
+        nonlocal reaped
+        if reaped:
+            return
+        group_finished = not group_has_live_members()
+        if not group_finished:
+            signal_group(signal.SIGTERM)
+            group_finished = wait_for_group()
+        if not group_finished:
+            signal_group(signal.SIGKILL)
+            group_finished = wait_for_group()
+        try:
+            process.wait(timeout=_INIT_CREATE_CLEANUP_SECONDS)
+        except subprocess.TimeoutExpired:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+            process.wait(timeout=_INIT_CREATE_CLEANUP_SECONDS)
+        reaped = True
+        if not group_finished:
+            raise subprocess.SubprocessError(
+                "init-create process group remained alive after terminate/kill"
+            )
+
+    def finish_readers() -> None:
+        deadline = time.monotonic() + _INIT_CREATE_CLEANUP_SECONDS
+        for reader in readers:
+            reader.join(timeout=max(0.0, deadline - time.monotonic()))
+        process.stdout.close()
+        process.stderr.close()
+        if any(reader.is_alive() for reader in readers):
+            raise subprocess.SubprocessError(
+                "init-create diagnostic readers could not be cleaned up"
+            )
+
+    try:
+        pending_readers = (
+            threading.Thread(
+                target=read,
+                args=(process.stdout, captured[0]),
+                daemon=True,
+            ),
+            threading.Thread(
+                target=read,
+                args=(process.stderr, captured[1]),
+                daemon=True,
+            ),
+        )
+        for reader in pending_readers:
+            reader.start()
+            readers.append(reader)
+        deadline = time.monotonic() + timeout
+        timed_out = False
+        while not leader_exited():
+            if overflow.is_set():
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
+                break
+            time.sleep(min(_INIT_CREATE_POLL_SECONDS, remaining))
+        if overflow.is_set() or timed_out or group_has_live_members():
+            terminate_and_reap()
+        else:
+            process.wait(timeout=_INIT_CREATE_CLEANUP_SECONDS)
+            reaped = True
+        finish_readers()
+    except BaseException:
+        try:
+            terminate_and_reap()
+        finally:
+            finish_readers()
+        raise
+
+    stdout = bytes(captured[0])
+    stderr = bytes(captured[1])
+    if timed_out:
+        raise subprocess.TimeoutExpired(
+            tuple(argv), timeout, output=stdout, stderr=stderr
+        )
+    return subprocess.CompletedProcess(tuple(argv), process.returncode, stdout, stderr)
 
 
 def discover_microsandbox(

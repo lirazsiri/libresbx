@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -9108,6 +9109,97 @@ def test_create_without_init_keeps_provider_output_streaming(tmp_path):
     assert "capture_output" not in create_options
     assert "stdout" not in create_options
     assert "stderr" not in create_options
+
+
+def test_init_create_bounded_reaps_child_before_propagating_interrupt(
+    tmp_path, monkeypatch
+):
+    pid_file = tmp_path / "interrupted.pid"
+    command = (
+        sys.executable,
+        "-c",
+        "import os,pathlib,time;"
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()));"
+        "time.sleep(60)",
+    )
+    real_sleep = time.sleep
+    sleep_calls = 0
+
+    def interrupt_after_start(duration):
+        nonlocal sleep_calls
+        sleep_calls += 1
+        if sleep_calls == 1:
+            deadline = time.monotonic() + 2
+            while not pid_file.exists() and time.monotonic() < deadline:
+                real_sleep(0.01)
+            raise KeyboardInterrupt()
+        real_sleep(duration)
+
+    monkeypatch.setattr(microsandbox_backend.time, "sleep", interrupt_after_start)
+
+    with pytest.raises(KeyboardInterrupt):
+        microsandbox_backend._run_init_create_bounded(
+            command,
+            env=dict(os.environ),
+            timeout=float("inf"),
+            output_limit=128,
+        )
+
+    pid = int(pid_file.read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+    with pytest.raises(ChildProcessError):
+        os.waitpid(pid, os.WNOHANG)
+
+
+@pytest.mark.parametrize("trigger", ("overflow", "timeout"))
+def test_init_create_bounded_escalates_ignored_term_and_reaps_group(
+    tmp_path, monkeypatch, trigger
+):
+    pid_file = tmp_path / f"ignored-term-{trigger}.pid"
+    output = "os.write(1, b'x' * 4096);" if trigger == "overflow" else ""
+    command = (
+        sys.executable,
+        "-c",
+        "import os,pathlib,signal,time;"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN);"
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()));"
+        f"{output}"
+        "time.sleep(60)",
+    )
+    real_killpg = os.killpg
+    signals = []
+
+    def record_signal(process_group, signum):
+        signals.append((process_group, signum))
+        real_killpg(process_group, signum)
+
+    monkeypatch.setattr(microsandbox_backend, "_INIT_CREATE_CLEANUP_SECONDS", 0.1)
+    monkeypatch.setattr(microsandbox_backend.os, "killpg", record_signal)
+
+    if trigger == "timeout":
+        with pytest.raises(subprocess.TimeoutExpired):
+            microsandbox_backend._run_init_create_bounded(
+                command,
+                env=dict(os.environ),
+                timeout=0.5,
+                output_limit=128,
+            )
+    else:
+        completed = microsandbox_backend._run_init_create_bounded(
+            command,
+            env=dict(os.environ),
+            timeout=5,
+            output_limit=128,
+        )
+        assert len(completed.stdout) == 129
+
+    pid = int(pid_file.read_text())
+    assert signals == [(pid, signal.SIGTERM), (pid, signal.SIGKILL)]
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+    with pytest.raises(ChildProcessError):
+        os.waitpid(pid, os.WNOHANG)
 
 
 def test_no_template_identity_preserves_the_pre_template_document(tmp_path):
