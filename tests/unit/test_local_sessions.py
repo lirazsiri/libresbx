@@ -87,10 +87,12 @@ class _FakeEndpoint:
         owner: str,
         *,
         entered_dtach: bool,
+        process_status: int | None = None,
     ) -> None:
         self.session = session
         self.owner = owner
         self.entered_dtach = entered_dtach
+        self.process_status = process_status
         self.writes: list[bytes] = []
         self.resizes: list[TerminalSpec] = []
         self.signals: list[int] = []
@@ -100,7 +102,7 @@ class _FakeEndpoint:
         return -1
 
     def poll(self):
-        return None
+        return self.process_status
 
     def wait(self, timeout=None):
         return 0
@@ -147,6 +149,7 @@ class _FakeTransport:
         payload_statuses: dict[str, int] | None = None,
         winner_on_publish: bool = False,
         lookup_output: bytes | None = None,
+        failed_attach_attempts: int = 0,
     ) -> None:
         self.dtach = dtach
         self.fallback_dtach = fallback_dtach
@@ -161,6 +164,7 @@ class _FakeTransport:
         self.payload_statuses = dict(payload_statuses or {})
         self.winner_on_publish = winner_on_publish
         self.lookup_output = lookup_output
+        self.failed_attach_attempts = failed_attach_attempts
         self.sessions: dict[tuple[str, str], _FakeSession] = {}
         self.captures: list[tuple[str, tuple[str, ...], int]] = []
         self.capture_options: list[tuple[str, float, int]] = []
@@ -277,7 +281,11 @@ class _FakeTransport:
                 return self._completed(command, 70)
             if session.exit_status is not None:
                 return self._completed(command, 71)
-            if self.attachment_ready and session.socket and session.attached:
+            if (
+                self.attachment_ready
+                and session.socket
+                and command[6] in session.attachment_owners
+            ):
                 return self._completed(command)
             return self._completed(command, 72)
         if label == "libresbx-session-release":
@@ -357,7 +365,7 @@ class _FakeTransport:
         owner = (
             command[6]
             if label == "libresbx-session-start"
-            else f"attachment-{len(self.terminals)}"
+            else command[6]
         )
         entered_dtach = False
         if session is None:
@@ -381,15 +389,23 @@ class _FakeTransport:
                 session.socket
                 and session.exit_status is None
             ):
-                if self.attachment_ready:
+                if self.failed_attach_attempts:
+                    self.failed_attach_attempts -= 1
+                elif self.attachment_ready:
                     session.attachment_owners.add(owner)
-                entered_dtach = True
+                    entered_dtach = True
         else:
             raise AssertionError(f"unexpected terminal label: {label}")
         endpoint = _FakeEndpoint(
             session,
             owner,
             entered_dtach=entered_dtach,
+            process_status=(
+                1
+                if label == "libresbx-session-attach"
+                and not entered_dtach
+                else None
+            ),
         )
         endpoint.resize(terminal)
         self.terminals.append((sandbox, command, endpoint))
@@ -606,6 +622,32 @@ def test_concurrent_attachments_enter_the_same_dtach_session():
     assert '"$dtach" -a' in attach_script
 
 
+def test_second_attachment_failure_does_not_borrow_first_client_readiness():
+    transport = _FakeTransport()
+    provider = _provider(transport, "3" * 32)
+    started = provider.start_terminal(
+        "box", ("agent",), TERMINAL, SessionMetadata({})
+    )
+    started.disconnect()
+    first = provider.attach_terminal("box", started.session_id, TERMINAL)
+    assert first.connection is not None
+    transport.failed_attach_attempts = 1
+
+    second = provider.attach_terminal("box", started.session_id, TERMINAL)
+
+    assert second.conflict is SessionAttachConflict.UNCERTAIN
+    assert first.connection._endpoint.closed is False
+    record = provider.list_sessions("box").records[0]
+    assert record.attachment is SessionAttachment.ATTACHED
+    session = transport.sessions[("box", started.session_id.value)]
+    assert len(session.attachment_owners) == 1
+    first.connection.disconnect()
+    assert (
+        provider.list_sessions("box").records[0].attachment
+        is SessionAttachment.DETACHED
+    )
+
+
 def test_abandoned_start_claim_does_not_block_shared_attachments():
     transport = _FakeTransport()
     provider = _provider(transport, "4" * 32)
@@ -655,11 +697,14 @@ def test_forged_pid_like_claim_metadata_is_never_signalled(
     assert (claim / "owner").read_text().strip() == forged_owner
     control_scripts = (
         local_sessions._START_ATTACHMENT
-        + local_sessions._ATTACH_EXISTING
         + local_sessions._RELEASE_ATTACHMENT
         + local_sessions._CLEAN_FAILED_START
     )
     assert "kill " not in control_scripts
+    assert 'kill "$client"' in local_sessions._ATTACH_EXISTING
+    assert "$owner" not in local_sessions._ATTACH_EXISTING.split(
+        'kill "$client"', 1
+    )[1]
     assert "killpg" not in control_scripts
     assert "$$" not in control_scripts
 
@@ -709,72 +754,53 @@ def test_real_attach_script_admits_two_paused_clients(tmp_path):
     session_id = "s-" + "5" * 32
     (tmp_path / f"{session_id}.json").write_text("{}")
     socket_path = tmp_path / f"{session_id}.socket"
-    session_socket = socket.socket(socket.AF_UNIX)
-    session_socket.bind(str(socket_path))
-    socket_path.chmod(0o600)
-    executable_directory = tmp_path / "bin"
-    executable_directory.mkdir()
-    entered = tmp_path / "dtach-entered"
-    ready = tmp_path / "dtach-ready"
-    release = tmp_path / "dtach-release"
-    dtach = executable_directory / "dtach"
-    dtach.write_text(
-        "#!/bin/sh\n"
-        "printf 'entered\\n' >>\"$DTACH_ENTERED\"\n"
-        ": >\"$DTACH_READY\"\n"
-        "while test ! -e \"$DTACH_RELEASE\"; do sleep 0.01; done\n"
+    dtach = local_sessions.resolve_dtach_payload()
+    created = subprocess.run(
+        (str(dtach), "-n", str(socket_path), "sleep", "30"),
+        check=False,
+        capture_output=True,
     )
-    dtach.chmod(0o755)
-    environment = {
-        **os.environ,
-        "PATH": f"{executable_directory}:{os.environ.get('PATH', '')}",
-        "DTACH_ENTERED": str(entered),
-        "DTACH_READY": str(ready),
-        "DTACH_RELEASE": str(release),
-    }
-    argv = (
-        "/bin/sh",
-        "-c",
-        local_sessions._ATTACH_EXISTING,
-        "libresbx-session-attach",
-        str(tmp_path),
-        session_id,
-        str(dtach),
-    )
-    first = subprocess.Popen(
-        argv,
-        env=environment,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    second = subprocess.Popen(
-        argv,
-        env=environment,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+    assert created.returncode == 0, created.stderr
+    owners = ("a-" + "1" * 32, "a-" + "2" * 32)
+    endpoints = tuple(
+        RawPtyProcess.start(
+            (
+                "/bin/sh",
+                "-c",
+                local_sessions._ATTACH_EXISTING,
+                "libresbx-session-attach",
+                str(tmp_path),
+                session_id,
+                owner,
+                str(dtach),
+            ),
+            environment=os.environ,
+            terminal=TERMINAL,
+        )
+        for owner in owners
     )
     try:
         deadline = time.monotonic() + 3
-        while not entered.exists() or len(entered.read_text().splitlines()) < 2:
-            assert first.poll() is None
-            assert second.poll() is None
+        ready_paths = tuple(
+            tmp_path / f"{session_id}.attach-{owner}.ready"
+            for owner in owners
+        )
+        while not all(path.is_file() for path in ready_paths):
+            assert all(endpoint.poll() is None for endpoint in endpoints)
             if time.monotonic() >= deadline:
-                pytest.fail("both attachments did not reach stub dtach")
+                pytest.fail("both attachments did not publish exact readiness")
             time.sleep(0.01)
-        assert entered.read_text().splitlines() == ["entered", "entered"]
+        assert all(path.read_text().split() for path in ready_paths)
         assert not (tmp_path / f"{session_id}.claim").exists()
-        release.write_text("continue")
-        assert first.wait(timeout=3) == 0
-        assert second.wait(timeout=3) == 0
     finally:
-        session_socket.close()
-        release.touch()
-        if first.poll() is None:
-            first.kill()
-            first.wait()
-        if second.poll() is None:
-            second.kill()
-            second.wait()
+        for endpoint in endpoints:
+            endpoint.detach()
+        subprocess.run(
+            (str(dtach), "-p", str(socket_path)),
+            input=b"\x03",
+            check=False,
+            capture_output=True,
+        )
 
 
 def test_start_installs_fallback_before_metadata_and_uses_fixed_executable():
@@ -846,7 +872,7 @@ def test_system_dtach_is_preferred_without_copy_and_propagated_everywhere():
     assert [command[8] for _, command, _ in transport.terminals[:1]] == [
         "/usr/bin/dtach"
     ]
-    assert transport.terminals[1][1][6] == "/usr/bin/dtach"
+    assert transport.terminals[1][1][7] == "/usr/bin/dtach"
     terminate = next(
         command
         for _, command, _ in transport.captures
@@ -1808,7 +1834,9 @@ def test_guest_terminal_scripts_have_no_inner_model_or_ctrl_l_redraw():
     assert all("ctrl_l" not in script for script in scripts)
     assert all("\x0c" not in script for script in scripts)
     assert all("tmux" not in script and "screen" not in script for script in scripts)
-    assert 'printf \'%s\\n\' "$$"' in local_sessions._WORKLOAD_WRAPPER
+    assert '"$$" "$workload_start" "$master" "$master_start"' in (
+        local_sessions._WORKLOAD_WRAPPER
+    )
     assert "trap ':' INT" in local_sessions._WORKLOAD_WRAPPER
 
 
@@ -1963,6 +1991,164 @@ def test_terminate_and_reconcile_report_exact_recorded_exit():
     )
     assert 'test -f "$group" && test ! -L "$group"' in terminate[2]
     assert 'kill -INT "-$pgrp"' in terminate[2]
+
+
+def test_real_termination_identity_stays_bound_to_dtach_and_exact_exit(
+    tmp_path: Path,
+):
+    (tmp_path / "1.json").write_text("{}")
+    dtach = local_sessions.resolve_dtach_payload()
+    endpoint = RawPtyProcess.start(
+        (
+            "/bin/sh",
+            "-c",
+            local_sessions._START_ATTACHMENT,
+            "libresbx-session-start",
+            str(tmp_path),
+            "1",
+            "c-" + "1" * 32,
+            local_sessions._WORKLOAD_WRAPPER,
+            str(dtach),
+            "/bin/sh",
+            "-c",
+            "trap 'exit 31' INT; while :; do sleep 1; done",
+        ),
+        environment=os.environ,
+        terminal=TERMINAL,
+    )
+    try:
+        deadline = time.monotonic() + 3
+        while not (tmp_path / "1.pgid").is_file():
+            assert endpoint.poll() is None
+            if time.monotonic() >= deadline:
+                pytest.fail("dtach workload did not publish its identity")
+            time.sleep(0.01)
+        endpoint.detach()
+
+        completed = subprocess.run(
+            (
+                "/bin/sh",
+                "-c",
+                local_sessions._TERMINATE_SESSION,
+                "libresbx-session-terminate",
+                str(tmp_path),
+                "1",
+                str(dtach),
+            ),
+            check=False,
+            capture_output=True,
+            timeout=3,
+        )
+
+        assert completed.returncode == 0
+        assert (tmp_path / "1.exit").read_text() == "31\n"
+        assert not (tmp_path / "1.socket").exists()
+    finally:
+        if endpoint.poll() is None:
+            endpoint.detach()
+        identity = tmp_path / "1.pgid"
+        if identity.is_file():
+            pgrp = int(identity.read_text().split()[0])
+            try:
+                os.killpg(pgrp, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def _process_start_time(pid: int) -> int:
+    return int(Path(f"/proc/{pid}/stat").read_text().split()[21])
+
+
+@pytest.mark.parametrize(
+    "identity",
+    ("", "garbage", "1 2 3", "2 3 4 5 extra"),
+)
+def test_malformed_termination_identity_never_signals_unrelated_group(
+    tmp_path: Path,
+    identity: str,
+):
+    victim = subprocess.Popen(("setsid", "sleep", "30"))
+    session_socket = socket.socket(socket.AF_UNIX)
+    try:
+        (tmp_path / "1.json").write_text("{}")
+        session_socket.bind(str(tmp_path / "1.socket"))
+        (tmp_path / "1.pgid").write_text(identity + "\n")
+
+        completed = subprocess.run(
+            (
+                "/bin/sh",
+                "-c",
+                local_sessions._TERMINATE_SESSION,
+                "libresbx-session-terminate",
+                str(tmp_path),
+                "1",
+                "/bin/true",
+            ),
+            check=False,
+            capture_output=True,
+            timeout=2,
+        )
+
+        assert completed.returncode == 72
+        assert victim.poll() is None
+    finally:
+        session_socket.close()
+        if victim.poll() is None:
+            os.killpg(victim.pid, signal.SIGKILL)
+            victim.wait()
+
+
+@pytest.mark.parametrize(
+    "identity_kind", ("stale", "cross-session", "symlink-swap")
+)
+def test_substituted_termination_identity_never_signals_unrelated_group(
+    tmp_path: Path,
+    identity_kind: str,
+):
+    victim = subprocess.Popen(("setsid", "sleep", "30"))
+    session_socket = socket.socket(socket.AF_UNIX)
+    try:
+        (tmp_path / "1.json").write_text("{}")
+        session_socket.bind(str(tmp_path / "1.socket"))
+        parent = os.getpid()
+        identity = (
+            f"{victim.pid} {_process_start_time(victim.pid)} "
+            f"{parent} {_process_start_time(parent)}\n"
+        )
+        group = tmp_path / "1.pgid"
+        if identity_kind == "stale":
+            fields = identity.split()
+            fields[1] = str(int(fields[1]) - 1)
+            group.write_text(" ".join(fields) + "\n")
+        elif identity_kind == "cross-session":
+            group.write_text(identity)
+        else:
+            substituted = tmp_path / "2.pgid"
+            substituted.write_text(identity)
+            group.symlink_to(substituted)
+
+        completed = subprocess.run(
+            (
+                "/bin/sh",
+                "-c",
+                local_sessions._TERMINATE_SESSION,
+                "libresbx-session-terminate",
+                str(tmp_path),
+                "1",
+                "/bin/true",
+            ),
+            check=False,
+            capture_output=True,
+            timeout=2,
+        )
+
+        assert completed.returncode == 72
+        assert victim.poll() is None
+    finally:
+        session_socket.close()
+        if victim.poll() is None:
+            os.killpg(victim.pid, signal.SIGKILL)
+            victim.wait()
 
 
 def test_acknowledged_completed_sessions_do_not_exhaust_bounded_catalog():

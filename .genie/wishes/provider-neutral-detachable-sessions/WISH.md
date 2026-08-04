@@ -45,8 +45,8 @@ multi-session boundary through its native session API.
 ### OUT
 
 - Default-on detachable terminals, noninteractive attachment, user-selected
-  session names, multiple clients on one session, collaboration, force-attach,
-  complete terminal recording, or provider-independent scrollback.
+  session names, terminal recording, client naming or ownership controls,
+  force-steal, or provider-independent scrollback.
 - A host daemon, custom PTY multiplexer, automatic command replay, cleanup
   scheduler, or cross-provider inventory.
 - Implicit package installation into arbitrary custom images.
@@ -85,9 +85,10 @@ multi-session boundary through its native session API.
   parsing untrusted provider/guest results safely.
 - **Deferred until measured:** Default-on wrapping may be reconsidered only
   after both local and Cloudflare implementations ship, targeted user testing
-  prefers it, and nested-host-tmux regression tests remain clean. Shared
-  attachment, recording, naming, or force-steal require a separately approved
-  concrete user story.
+  prefers it, and nested-host-tmux regression tests remain clean. Recording,
+  client naming or ownership controls, and force-steal require a separately
+  approved concrete user story. Native shared dtach attachment is part of this
+  wish and adds no collaboration protocol.
 - **Complexity removed:** No host daemon, custom multiplexer, tmux nesting,
   output database, replay log, scheduler, global registry, background cleanup,
   or single-session admission rule.
@@ -353,6 +354,15 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 
 ## Review Results
 
+### Current exact-content review status - 2026-08-04
+
+- **Verdict:** REVIEW REQUIRED
+- **Reason:** Native simultaneous dtach attachment and the Cloudflare
+  quiescence dependency amend the reviewed design and plan content.
+- **Boundary:** Earlier SHIP entries below document superseded content and do
+  not approve this revision. Fresh independent design and plan reviews must
+  record the exact content digests before execution is approved.
+
 ### Session discovery UX amendment review, 2026-08-04
 
 - **Verdict:** SHIP
@@ -415,13 +425,33 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   detachable sessions, deliberate and abrupt disconnect, independent
   reattach and redraw, simultaneous shared clients, exact exit status, live
   sync, lifecycle refusal, forced termination, final Git synchronization, and
-  empty provider/session inventories after removal.
+  empty provider/session inventories after removal. The final focused rerun
+  passed all 11 real tests with zero skips.
 - **Corrections from real evidence:** Explicit sync remains available beside
-  live detachable sessions, forced termination signals the recorded guest
-  workload process group rather than depending on PTY input mode, and the
-  Cloudflare plan preserves native multiple-client attachment semantics.
+  live detachable sessions. Forced termination validates the workload and
+  dtach master process identities immediately before signaling the workload
+  process group. Shared attachment readiness is proved by an attempt-specific
+  live dtach client rather than the shared socket mode. The Cloudflare plan
+  preserves native multiple-client attachment semantics.
 - **Scope:** The wish remains `IN_PROGRESS`; this execution evidence does not
   mark the task done or replace independent review.
+
+### Group 4 full-gate baseline exception - 2026-08-04
+
+- **Candidate result:** The complete repository suite reported `20 failed,
+  1973 passed, 19 skipped`. The repository full gate is not passing, and this
+  result is not accepted as equivalent to a pass.
+- **Parent reproduction:** A clean archive of parent commit `e7f044a` reported
+  `26 failed, 1957 passed, 19 skipped`. Every one of the candidate's 20
+  failures reproduced there. The parent's six additional failures were
+  session-fixture cases already resolved elsewhere on this topic branch.
+- **Pre-existing failure groups:** One architecture ownership assertion, two
+  command-manual contract assertions, five packaging-environment assertions,
+  one tooling-template assertion, and eleven removed-option fake-provider
+  assertions comprise the 20 failures shared by the candidate and parent.
+- **Boundary:** No test or acceptance criterion was weakened. The full-repo
+  pass remains a future integration requirement; resolving unrelated baseline
+  failures or integrating independent fixes is outside this correction.
 
 ### Integration decision - 2026-07-30
 

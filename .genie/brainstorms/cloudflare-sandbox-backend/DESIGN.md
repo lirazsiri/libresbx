@@ -234,21 +234,20 @@ live `active` terminal opens another bounded attachment proxy without advancing
 the workspace revision.
 
 Any admitted mutating session advances the workspace revision and marks it
-dirty. V1 does not scan `/workspace` on a five-minute loop and does not require
-long-lived TUIs to exit before an eventual backup. Persistence is
+dirty. V1 does not scan `/workspace` on a five-minute loop. Persistence is
 shutdown-first: every explicit `stop` and every platform-delivered container
-`SIGTERM` starts one final `restic backup --force` as soon as a short process
-grace expires.
+`SIGTERM` attempts one final `restic backup --force` only after bounded
+reconciliation verifies that all known workspace writers are terminal.
 
 Explicit stop atomically acquires an admission-closing `stop-backup` gate so no
 new command or PTY can enter. It sends `SIGTERM` to every tracked session
 process group, waits at most five seconds, sends `SIGKILL` to remaining tracked
-groups, and allows at most one further bounded observation pass. Restic then
-starts regardless of whether every process is observed terminal. Immediate
-exits therefore yield an immediate backup; a stuck or untracked descendant can
-make the file-level capture non-atomic but can never postpone it indefinitely.
-A normal stop publishes the snapshot returned by the helper's completed
-protocol before destroying the container.
+groups, and allows at most one further bounded observation pass. Restic starts
+only if that pass verifies writer quiescence. If any tracked process remains
+live or process state is unknown, the stop retains the prior durable revision,
+reports the final save as pending, and does not publish or destroy the
+container. A normal stop publishes the snapshot returned by the helper's
+completed protocol before destroying the container.
 If backup fails, explicit stop reports failure and retains the container and
 prior snapshot for retry.
 
@@ -263,13 +262,15 @@ image-owned wrapper that refuses work after that marker. The shutdown path
 makes no application callback or control-plane call; it uses only R2 plus the
 provider-internal receipt mount. Until post-exit `onStop` updates the catalog,
 the local marker is the authoritative admission refusal inside that dying
-epoch. The helper signals all other signalable guest processes, uses the same five-second
-grace and force step, and then starts Restic without waiting for perfect
-quiescence. It reserves time for snapshot publication and exit by applying a
+epoch. The helper signals all other signalable guest processes, uses the same
+five-second grace and force step, and starts Restic only after bounded process
+reconciliation verifies writer quiescence. It reserves time for snapshot
+publication and exit by applying a
 13-minute hard Restic deadline inside Cloudflare's documented 15-minute
 `SIGKILL` boundary. Unlike explicit stop, a platform shutdown cannot retain the
-container after backup failure, so inventory reports the last known durable
-snapshot and the failed final-save attempt. The same helper accepts the
+container after backup failure or non-quiescence, so inventory retains the
+last known durable snapshot and reports the final-save attempt as pending or
+failed without publishing a replacement. The same helper accepts the
 caller's earlier explicit-stop deadline when it is shorter; no path starts a
 new attempt without leaving publication and process-exit headroom.
 
@@ -418,11 +419,11 @@ durable revision to the gate-captured workspace revision. Platform
 reconciliation advances it conservatively to the catalog workspace revision
 observed when provider loss is recorded; the local marker prevents later
 workload launch in the dying epoch, while a pre-marker admitted-but-unconfirmed
-launch already made that revision uncertain. The receipt supplies the claimed
-terminal-observation value for whether all signalled processes were terminal
-before capture. Inventory therefore reports the selected guest-owned snapshot
-pointer and whether the final capture may be non-atomic, without asserting
-integrity verification or recoverability against that guest. If publication
+launch already made that revision uncertain. The receipt records that bounded
+reconciliation verified all known writers terminal before capture. Inventory
+therefore reports only a selected guest-owned snapshot pointer produced after
+that quiescent boundary, without asserting integrity verification or
+recoverability against that guest. If publication
 response is lost, inventory or exact receipt reconciliation reveals the
 outcome and the client never replays a workload.
 
@@ -453,16 +454,18 @@ leaves the sandbox visibly running with retry guidance rather than claiming
 autostop. Stop/remove lifecycle gates override this transition only after their
 normal or forced sync/discard decision is complete.
 
-Stop always means final Restic backup; no durable-revision equality skips it.
+Stop always attempts a final quiescent Restic backup; no durable-revision
+equality skips the attempt.
 The gateway reconciles first, closes admission, revokes attachment input,
 signals tracked work, applies the five-second grace/force sequence, and starts
-backup without making observed process exit a prerequisite. Eligible Git sync
+backup only after observed writer exit is verified. Eligible Git sync
 may complete before stop; otherwise the final snapshot preserves the workspace
 for later restore and the bounded results remain visibly pending or
 recovery-uncertain. `stop --force` may immediately discard provider-neutral
-pending results, but it does not omit the backup. A failed explicit-stop
-checkpoint preserves the prior durable snapshot, reports that the latest state
-was not saved, and retains the container for retry rather than destroying the
+pending results, but it cannot publish while a writer remains live or unknown.
+A non-quiescent or failed explicit-stop checkpoint preserves the prior durable
+snapshot, reports that the latest state is pending, and retains the container
+for retry rather than destroying the
 only copy of the dirty workspace.
 Restore uses the catalog's exact snapshot ID into a fresh workspace before any
 untrusted workload starts. The target container/workspace remains unpublished
@@ -782,7 +785,7 @@ upload or sandbox acquisition.
   a security boundary. This avoids per-sandbox secret records and a SigV4 proxy
   while containing each guest to its own persistence.
 - **Shutdown-first rather than periodic scans:** Explicit stop and the platform
-  `SIGTERM` path share one five-second-grace backup helper. This is the smallest
+  `SIGTERM` path share one bounded termination-and-quiescence helper. This is the smallest
   design that protects orderly shutdown without repeatedly scanning an active
   workspace; its platform path caps Restic at 13 minutes to retain publication
   and exit headroom inside Cloudflare's 15-minute shutdown window. One bounded
@@ -812,8 +815,8 @@ upload or sandbox acquisition.
 | 4 | One deployment/key is one v1 tenant. | This avoids local owner identifiers and multi-tenant policy. |
 | 5 | The gateway owns remote inventory, active state, fixed class, and current Restic snapshot. | A host shadow database would drift and prevent use from another host. |
 | 6 | Stream one bounded conventional tar or Git artifact over RPC. | RPC removes the earlier 32 MiB file limit; chunks and delta caches are unnecessary. |
-| 7 | Keep one current Restic snapshot in a per-sandbox R2 prefix; run `restic backup --force` on every explicit stop and platform `SIGTERM`, write one bounded post-completion receipt through an exact-prefix SDK R2 binding mount, never run a mandatory five-minute loop, and benchmark against the SDK SquashFS baseline. | Orderly shutdown is the actual durability boundary; the receipt is the minimum post-exit handoff for encrypted Restic metadata, while repeated active-workspace scans add I/O without improving that path. Abrupt no-signal loss remains explicit rather than hidden. |
-| 8 | Implement concurrent native SDK sessions plus one image-owned shutdown helper. Stop closes admission, gives all guest processes five seconds after `SIGTERM`, force-signals survivors, and starts backup regardless of terminal observation; platform Restic has a 13-minute hard deadline inside Cloudflare's 15-minute window. | A stuck TUI must never prevent the only final backup, while immediate exits still produce the cleanest and fastest snapshot and publication retains bounded headroom. |
+| 7 | Keep one current Restic snapshot in a per-sandbox R2 prefix; attempt `restic backup --force` on every explicit stop and platform `SIGTERM` after verified writer quiescence, write one bounded post-completion receipt through an exact-prefix SDK R2 binding mount, never run a mandatory five-minute loop, and benchmark against the SDK SquashFS baseline. | Orderly quiescent shutdown is the actual durability boundary; the receipt is the minimum post-exit handoff for encrypted Restic metadata, while repeated active-workspace scans add I/O without improving that path. Abrupt no-signal loss remains explicit rather than hidden. |
+| 8 | Implement concurrent native SDK sessions plus one image-owned shutdown helper. Stop closes admission, gives all guest processes five seconds after `SIGTERM`, force-signals survivors, and publishes only after bounded reconciliation verifies writer quiescence; platform Restic has a 13-minute hard deadline inside Cloudflare's 15-minute window. | A snapshot must not claim a concurrent writer's state as durable. Non-quiescence retains the prior durable revision and remains visibly pending. |
 | 9 | Keep the Restic password, epoch shutdown generation, and current exact-prefix R2 credential in root-owned runtime files. The Coordinator rotates the maximum-seven-day credential 48 hours before expiry into active containers through a fixed stdin installer with atomic replacement and installs fresh values on restore. | Restic remains noninteractive during platform shutdown; TTL is a provider constraint, not an extra guest boundary, and the sandbox credential cannot self-renew. |
 | 10 | The instance class is fixed in the gateway deployment. | Cloudflare class is deployment configuration; routing classes per sandbox adds a scheduler with no v1 requirement. |
 | 11 | Support API-key forwarding only from optional Worker secrets. | It preserves the guest boundary without durable credential state; OAuth remains a separate feature. |
@@ -1026,7 +1029,7 @@ rather than convert the proof to a passing skip.
 | 1 | Cloudflare, the gateway, R2, and the authenticated network path become trusted with host source and optional API keys. | High | Make the changed boundary explicit; require user-owned HTTPS deployment/key and dedicated bucket; keep guest data untrusted. |
 | 2 | Sandbox SDK/toolchain/Restic APIs and images evolve. | High | Pin SDK/Wrangler/Node/image digest and Restic version/checksum; authenticate exact capability preflight before upload/acquisition. |
 | 3 | A response can be lost after a command or Restic snapshot publication. | High | Require inspected revision, CAS the snapshot pointer, retain the prior snapshot before publication, expose the resulting revision, and never replay a workload automatically. |
-| 4 | Interrupted shutdown backup/prune, concurrent file mutation, guest or receipt tampering, or prefix deletion can retain data or make the guest-owned repository unrestorable. | High | Close admission, give processes a bounded grace, start Restic regardless of perfect quiescence, make the ordinary helper tag/write only after exit 0, restore only the catalog or receipt-selected exact snapshot, label it guest-owned because the guest may forge selection of an existing own-repository object, and retain bounded deletion tombstones through final confirmation. |
+| 4 | Interrupted shutdown backup/prune, concurrent file mutation, guest or receipt tampering, or prefix deletion can retain data or make the guest-owned repository unrestorable. | High | Close admission, give processes a bounded grace, require verified writer quiescence before Restic publication, retain the prior durable revision while non-quiescent, make the ordinary helper tag/write only after exit 0, restore only the catalog or receipt-selected exact snapshot, label it guest-owned because the guest may forge selection of an existing own-repository object, and retain bounded deletion tombstones through final confirmation. |
 | 5 | Loss or replacement of the Restic master key makes existing repositories unrecoverable. | High | Store it as a Worker secret, derive per-sandbox keys without catalog storage, require an operator-held secure backup, and defer rotation until a designed rekey workflow is required. |
 | 6 | Credential interception can drift or an allowed upstream can reflect a secret. | High | Pin exact hosts/ports/headers; strip guest auth; validate redirects and active identity; keep secrets only in Worker secret storage; document reflection limitation. |
 | 7 | Cold Restic restore or pruning may degrade after many backups relative to SquashFS. | Medium | Record and publish identical informational local and real-R2 benchmarks at 1, 10, 100, and 1,000 mutations, including backup/restore time, transferred bytes, repository size, and retention time. V1 keeps `--max-unused unlimited`; measured need for a different architecture returns to design rather than silently changing this wish. |
@@ -1034,7 +1037,7 @@ rather than convert the proof to a passing skip.
 | 9 | Keepalive, fixed instance class, R2, Workers, and egress incur cost. | Medium | Keep local default, require explicit selection, expose live configuration in diagnose/inventory, document cost, and omit warm pools. |
 | 10 | Live binds and non-Git directories cannot be equivalent remotely. | Medium | Scope v1 to isolated Git workspaces and reject unsupported requests before network activity. |
 | 11 | Two or more clients run sessions in one sandbox, or race to attach one terminal, when stop begins. | Medium | Keep gateway/provider session state canonical, admit distinct sessions concurrently, generation-check attachment frames, then atomically close admission and revoke input before the bounded termination/backup sequence. |
-| 12 | A long-lived TUI is still active when explicit or platform shutdown begins. | High | Send all processes `SIGTERM`, wait no more than five seconds, force-signal survivors, and start `restic backup --force` regardless of terminal observation; record whether the capture may be non-atomic. |
+| 12 | A long-lived TUI is still active when explicit or platform shutdown begins. | High | Send all processes `SIGTERM`, wait no more than five seconds, force-signal survivors, and publish only after a bounded observation verifies every known writer terminal. Otherwise retain the prior durable revision and report pending. |
 | 13 | Cloudflare kills the container without delivering enough usable `SIGTERM` time. | High | Install and real-test the image-owned handler, keep credentials local and current, reserve the documented 15-minute window, and explicitly state that abrupt no-signal loss can revert to the previous orderly-shutdown snapshot. |
 | 14 | A stale shutdown handler or restore accepts an older container's snapshot or session claims. | High | Tag and CAS by container epoch plus immutable shutdown generation, increment epoch/revision atomically on restore, revoke attachments, convert old work to provider-lost pending results, and reject stale epochs. |
 | 15 | A Coordinator reset during stop, restore, or remove strands an admission-closing gate or exposes a partial restore. | High | Persist every lifecycle job's owner, phase, deadline, provider IDs, and pre-operation revision; continue through the single alarm; clean up unpublished targets; and complete already-published transitions idempotently before releasing admission. |
@@ -1111,12 +1114,12 @@ rather than convert the proof to a passing skip.
   Restic scan runs while the sandbox remains active. Documentation identifies
   abrupt no-signal container loss as reverting to the previous successful
   orderly-shutdown snapshot.
-- [ ] Explicit `stop` always runs Restic, even when the catalog revision is
-  already durable. It closes admission, sends tracked process groups
+- [ ] Explicit `stop` always attempts quiescent Restic publication, even when
+  the catalog revision is already durable. It closes admission, sends tracked process groups
   `SIGTERM`, waits at most five seconds, force-signals survivors, performs at
-  most one bounded observation, and starts `restic backup --force` regardless
-  of terminal observation. Immediate exits start backup immediately; a stuck
-  session cannot withhold it.
+  most one bounded observation, and starts `restic backup --force` only after
+  it verifies writer quiescence. A live or unknown writer retains the prior
+  durable revision, leaves the stop pending, and prevents publication.
 - [ ] The pinned image retains Cloudflare's `/sandbox` entrypoint and installs
   an image-owned `CMD` supervisor plus shutdown helper. A platform `SIGTERM`
   writes `/run/libresbx/shutting-down`, causes every command/PTY wrapper to
@@ -1332,8 +1335,10 @@ verify its content digest before running `wish`.
 <!-- genie-design-review:start -->
 ## Design Review Evidence
 
-- **Verdict:** SHIP
-- **Reviewed content SHA-256:** `0a7913f6bb546c7af4c29cbe6265f9c19dc2dcff661d4b0d2fa0189e9bd8dce4`
-- **Reviewer:** /root/cloudflare_design_review
-- **Reviewed at:** 2026-07-29T10:01:47.000Z
+- **Verdict:** REVIEW REQUIRED
+- **Reason:** Native shared attachment and verified writer quiescence amend the
+  reviewed design content.
+- **Prior review:** The 2026-07-29 SHIP digest is superseded for this revision.
+- **Required next step:** Record a fresh independent review of this exact
+  design content before treating it as approved.
 <!-- genie-design-review:end -->

@@ -154,7 +154,9 @@ Containers orchestration would duplicate the SDK.
 9. The active-session map models processes and PTYs that can outlive client
    connections plus narrowly bounded ended-pending-sync results. Stop closes
    admission, revokes input, signals all tracked work, gives it five seconds,
-   force-signals survivors, and starts backup regardless of observed exit.
+   force-signals survivors, and starts backup only after bounded
+   reconciliation verifies every known writer terminal. Non-quiescence retains
+   the prior durable revision and remains pending.
 10. Later operations reconcile each entry by querying its provider process:
     live stays active, finished detachable work becomes pending-sync, unknown
     is force-only, and a deadline alone never clears it. Every shared-contract
@@ -170,8 +172,9 @@ Containers orchestration would duplicate the SDK.
 11. A mutating session marks the workspace dirty, but v1 performs no mandatory
     periodic scan. Every explicit stop and platform `SIGTERM` invokes one
     image-owned `restic backup --force` helper after the bounded five-second
-    process grace. A stuck session may make the capture non-atomic but never
-    withholds it. The custom image retains `/sandbox` as entrypoint and uses a
+    process grace and verified writer quiescence. A live or unknown writer
+    withholds publication, retains the prior durable revision, and is reported
+    pending. The custom image retains `/sandbox` as entrypoint and uses a
     signal-forwarded `CMD` supervisor, shutdown marker, and command wrappers.
     The platform helper caps Restic at 13 minutes, leaving publication and exit
     headroom before Cloudflare's documented 15-minute `SIGKILL`; Worker
@@ -290,8 +293,9 @@ provided by the Sandbox SDK.
 - More than 32 MiB streams without a public remote or custom chunk protocol.
 - Explicit stop and platform `SIGTERM` both close/refuse admission, give guest
   processes five seconds after `SIGTERM`, force survivors, and start the
-  image-owned Restic completion protocol regardless of terminal observation;
-  no five-minute scan runs.
+  image-owned Restic completion protocol only after bounded reconciliation
+  verifies writer quiescence. Otherwise the prior durable revision remains
+  current and the final save is pending; no five-minute scan runs.
 - Shutdown trigger/time, terminal-observation flag, durable revision/snapshot,
   fixed class, credential refresh/expiry, active state, and deletion final
   sweep are inspectable; stop never skips its final backup.

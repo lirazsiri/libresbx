@@ -210,7 +210,28 @@ temporary="$state/$session.exit.new"
 group="$state/$session.pgid"
 group_temporary="$state/$session.pgid.new"
 umask 077
-printf '%s\n' "$$" >"$group_temporary" || exit 72
+parse_proc_stat() {
+    set -- $1
+    test "$#" -ge 22 || return 1
+    parsed_pid=$1
+    parsed_parent=$4
+    parsed_group=$5
+    parsed_session=$6
+    parsed_start=${22}
+}
+workload_stat=$(cat "/proc/$$/stat" 2>/dev/null) || exit 72
+parse_proc_stat "$workload_stat" || exit 72
+test "$parsed_pid" = "$$" && test "$parsed_group" = "$$" \
+    && test "$parsed_session" = "$$" || exit 72
+workload_start=$parsed_start
+master=$parsed_parent
+master_stat=$(cat "/proc/$master/stat" 2>/dev/null) || exit 72
+parse_proc_stat "$master_stat" || exit 72
+test "$parsed_pid" = "$master" || exit 72
+master_start=$parsed_start
+printf '%s %s %s %s\n' \
+    "$$" "$workload_start" "$master" "$master_start" \
+    >"$group_temporary" || exit 72
 chmod 600 "$group_temporary" 2>/dev/null || :
 mv -f "$group_temporary" "$group" || exit 72
 trap ':' INT
@@ -274,15 +295,69 @@ acquire_claim || exit $?
 _ATTACH_EXISTING = rf"""
 state=$1
 session=$2
-dtach=$3
+owner=$3
+dtach=$4
 metadata="$state/$session.json"
 socket="$state/$session.socket"
 status="$state/$session.exit"
-trap 'exit 74' HUP INT TERM
+ready="$state/$session.attach-$owner.ready"
+ready_temporary="$ready.new"
+client=
+cleanup_attach() {{
+    rm -f "$ready" "$ready_temporary"
+    if test -n "$client"; then
+        kill "$client" 2>/dev/null || :
+    fi
+}}
+trap cleanup_attach EXIT
+trap 'cleanup_attach; exit 74' HUP INT TERM
 test -f "$metadata" || exit 70
 test ! -f "$status" || exit 71
-test -S "$socket" || exit 72
-"$dtach" -a "$socket" -E -z -r winch
+test -S "$socket" && test ! -L "$socket" || exit 72
+test ! -e "$ready" && test ! -L "$ready" \
+    && test ! -e "$ready_temporary" && test ! -L "$ready_temporary" \
+    || exit 72
+exec 3<&0 4>&1 5>&2
+"$dtach" -a "$socket" -E -z -r winch <&3 >&4 2>&5 &
+client=$!
+exec 3<&- 4>&- 5>&-
+count=0
+while test "$count" -lt 200; do
+    client_stat=$(cat "/proc/$client/stat" 2>/dev/null) || break
+    set -- $client_stat
+    test "$#" -ge 22 && test "$1" = "$client" || break
+    client_start=${{22}}
+    syscall_number=
+    IFS=' ' read -r syscall_number _syscall_arguments \
+        <"/proc/$client/syscall" 2>/dev/null || :
+    if test "$syscall_number" = 23 || test "$syscall_number" = 270; then
+        test "/proc/$client/exe" -ef "$dtach" || exit 72
+        client_mode=$(tr '\000' '\n' <"/proc/$client/cmdline" 2>/dev/null \
+            | sed -n '2p') || exit 72
+        client_socket=$(tr '\000' '\n' <"/proc/$client/cmdline" 2>/dev/null \
+            | sed -n '3p') || exit 72
+        if test "$client_mode" = -a && test "$client_socket" = "$socket"; then
+            umask 077
+            set -C
+            printf '%s %s\n' "$client" "$client_start" \
+                >"$ready_temporary" || exit 72
+            set +C
+            chmod 600 "$ready_temporary" 2>/dev/null || :
+            mv "$ready_temporary" "$ready" || exit 72
+            wait "$client"
+            code=$?
+            client=
+            exit "$code"
+        fi
+    fi
+    sleep 0.01
+    count=$((count + 1))
+done
+wait "$client" 2>/dev/null
+code=$?
+client=
+test "$code" -ne 0 && exit "$code"
+exit 72
 """.strip()
 
 _RELEASE_ATTACHMENT = r"""
@@ -387,15 +462,38 @@ exit 72
 _WAIT_SHARED_ATTACHMENT_READY = r"""
 state=$1
 session=$2
+owner=$3
+dtach=$4
 metadata="$state/$session.json"
 socket="$state/$session.socket"
 status="$state/$session.exit"
+ready="$state/$session.attach-$owner.ready"
 count=0
 while test "$count" -lt 200; do
     test -f "$metadata" || exit 70
     test ! -f "$status" || exit 71
-    test -S "$socket" || exit 72
-    test -x "$socket" && exit 0
+    test -S "$socket" && test ! -L "$socket" || exit 72
+    if test -e "$ready" || test -L "$ready"; then
+        test -f "$ready" && test ! -L "$ready" || exit 72
+        IFS=' ' read -r client client_start extra <"$ready" || exit 72
+        test -z "$extra" || exit 72
+        case "$client:$client_start" in
+            [1-9][0-9]*:[1-9][0-9]*) ;;
+            *) exit 72 ;;
+        esac
+        client_stat=$(cat "/proc/$client/stat" 2>/dev/null) || exit 72
+        set -- $client_stat
+        test "$#" -ge 22 && test "$1" = "$client" \
+            && test "${22}" = "$client_start" || exit 72
+        test "/proc/$client/exe" -ef "$dtach" || exit 72
+        client_mode=$(tr '\000' '\n' <"/proc/$client/cmdline" 2>/dev/null \
+            | sed -n '2p') || exit 72
+        client_socket=$(tr '\000' '\n' <"/proc/$client/cmdline" 2>/dev/null \
+            | sed -n '3p') || exit 72
+        test "$client_mode" = -a && test "$client_socket" = "$socket" \
+            || exit 72
+        exit 0
+    fi
     sleep 0.01
     count=$((count + 1))
 done
@@ -405,18 +503,44 @@ exit 72
 _TERMINATE_SESSION = r"""
 state=$1
 session=$2
+dtach=$3
 socket="$state/$session.socket"
 status="$state/$session.exit"
 group="$state/$session.pgid"
 test ! -f "$status" || exit 0
-test -S "$socket" || exit 72
+test -S "$socket" && test ! -L "$socket" || exit 72
 test -f "$group" && test ! -L "$group" || exit 72
-pgrp=$(cat "$group" 2>/dev/null) || exit 72
-case "$pgrp" in
-    [1-9]|[1-9][0-9]*) ;;
+IFS=' ' read -r pgrp workload_start master master_start extra \
+    <"$group" || exit 72
+test ! -L "$group" && test -z "$extra" || exit 72
+case "$pgrp:$workload_start:$master:$master_start" in
+    [1-9][0-9]*:[1-9][0-9]*:[1-9][0-9]*:[1-9][0-9]*) ;;
     *) exit 72 ;;
 esac
 test "$pgrp" -gt 1 || exit 72
+workload_stat=$(cat "/proc/$pgrp/stat" 2>/dev/null) || exit 72
+set -- $workload_stat
+test "$#" -ge 22 && test "$1" = "$pgrp" \
+    && test "$4" = "$master" && test "$5" = "$pgrp" \
+    && test "$6" = "$pgrp" && test "${22}" = "$workload_start" \
+    || exit 72
+master_stat=$(cat "/proc/$master/stat" 2>/dev/null) || exit 72
+set -- $master_stat
+test "$#" -ge 22 && test "$1" = "$master" \
+    && test "${22}" = "$master_start" || exit 72
+test "/proc/$master/exe" -ef "$dtach" || exit 72
+master_mode=$(tr '\000' '\n' <"/proc/$master/cmdline" 2>/dev/null \
+    | sed -n '2p') || exit 72
+master_socket=$(tr '\000' '\n' <"/proc/$master/cmdline" 2>/dev/null \
+    | sed -n '3p') || exit 72
+test "$master_mode" = -c && test "$master_socket" = "$socket" || exit 72
+# Recheck immutable process identity immediately before the bounded effect.
+workload_stat=$(cat "/proc/$pgrp/stat" 2>/dev/null) || exit 72
+set -- $workload_stat
+test "$#" -ge 22 && test "$1" = "$pgrp" \
+    && test "$4" = "$master" && test "$5" = "$pgrp" \
+    && test "$6" = "$pgrp" && test "${22}" = "$workload_start" \
+    || exit 72
 kill -INT "-$pgrp" 2>/dev/null || exit 72
 count=0
 while test "$count" -lt 50; do
@@ -1787,6 +1911,9 @@ class LocalDtachSessionProvider:
         self,
         sandbox: str,
         session_id: SessionId,
+        owner: str,
+        dtach_executable: str,
+        endpoint: RawPtyProcess,
         *,
         operation: str,
     ) -> SessionAttachConflict | None:
@@ -1799,18 +1926,23 @@ class LocalDtachSessionProvider:
                 "libresbx-session-shared-ready",
                 GUEST_SESSION_DIRECTORY,
                 session_id.value,
+                owner,
+                dtach_executable,
             ),
             operation=operation,
             timeout=SESSION_ATTACH_WAIT_TIMEOUT + 1.0,
             output_limit=4096,
             allowed_statuses=frozenset({0, 70, 71, 72}),
         )
-        return {
+        conflict = {
             0: None,
             70: SessionAttachConflict.MISSING,
             71: SessionAttachConflict.EXITED,
             72: SessionAttachConflict.UNCERTAIN,
         }[completed.returncode]
+        if conflict is None and endpoint.poll() is not None:
+            return SessionAttachConflict.UNCERTAIN
+        return conflict
 
     def _close_failed_attachment_attempt(
         self,
@@ -1865,6 +1997,7 @@ class LocalDtachSessionProvider:
         if not _is_local_session_id(session_id.value):
             return SessionAttachResult.rejected(SessionAttachConflict.MISSING)
         dtach_executable = self._require_dtach(sandbox)
+        owner = f"a-{self._claim_token()}"
         guest_command = (
             "/bin/sh",
             "-c",
@@ -1872,6 +2005,7 @@ class LocalDtachSessionProvider:
             "libresbx-session-attach",
             GUEST_SESSION_DIRECTORY,
             session_id.value,
+            owner,
             dtach_executable,
         )
         try:
@@ -1886,6 +2020,9 @@ class LocalDtachSessionProvider:
             readiness_conflict = self._wait_until_shared_attachment_ready(
                 sandbox,
                 session_id,
+                owner,
+                dtach_executable,
+                endpoint,
                 operation="attach detachable terminal",
             )
         except LocalSessionError:
@@ -1987,7 +2124,7 @@ class LocalDtachSessionProvider:
             return TerminalConnectionOutcome.uncertain(
                 SessionUncertainty(
                     SessionUncertaintyReason.MALFORMED_STATE,
-                    "live session socket is unavailable",
+                    "live session identity could not be validated",
                 )
             )
         record = self._record(sandbox, session_id)

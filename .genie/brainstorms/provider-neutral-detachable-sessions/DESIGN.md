@@ -376,8 +376,11 @@ Cloudflare provider wish before executing it.
 <!-- genie-design-review:start -->
 ## Design Review Evidence
 
-- **Verdict:** SHIP
-- **Reviewed content SHA-256:** `a1b356c86a58f39991fcfb150eba21a02140132c06ad90e42e39e06e0d0401a9`
-- **Reviewer:** /root/design_review_session_naming_amendment
-- **Reviewed at:** 2026-08-03T08:34:42.000Z
+- **Verdict:** REVIEW REQUIRED
+- **Reason:** Native simultaneous dtach attachment and the remote quiescence
+  dependency changed the reviewed content.
+- **Prior review:** The 2026-08-03 SHIP digest covered the earlier
+  single-client design and is superseded for this revision.
+- **Required next step:** Record a fresh independent review of this exact
+  design content before treating it as approved.
 <!-- genie-design-review:end -->
