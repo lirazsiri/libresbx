@@ -244,7 +244,6 @@ the guest. Create `libresbx/templates/dev` below the configuration home:
 
 ```text
 FROM node:22-bookworm
-INIT auto
 RUN corepack enable
 ENV NO_UPDATE_NOTIFIER=1
 ENTRYPOINT ["npm", "--version"]

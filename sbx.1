@@ -1001,7 +1001,6 @@ At the default configuration location, create a template named
 .nf
 cat > ~/.config/libresbx/templates/npmdev <<'EOF'
 FROM node:22-bookworm
-INIT auto
 RUN corepack enable
 ENV NO_UPDATE_NOTIFIER=1
 ENTRYPOINT ["npm", "--version"]
