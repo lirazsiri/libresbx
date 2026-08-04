@@ -25,7 +25,10 @@ from libresbx.git_return import (
     initialize_state_layout,
     source_repository_lock,
 )
-from libresbx.host_agents import _run_with_bounded_output
+from libresbx.host_agents import (
+    BoundedOutputExceeded,
+    _run_with_bounded_output,
+)
 
 
 SOURCE_ROOT = Path(__file__).parents[1]
@@ -103,6 +106,8 @@ def _run(
         )
     except subprocess.TimeoutExpired:
         pytest.fail(f"{operation} failed: exit_category=timeout")
+    except BoundedOutputExceeded:
+        pytest.fail(f"{operation} failed: output_category=overflow")
     except OSError as error:
         pytest.fail(
             f"{operation} failed: exit_category=unavailable, "

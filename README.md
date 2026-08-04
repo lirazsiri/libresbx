@@ -2,10 +2,10 @@
 
 LibreSBX runs coding agents and ordinary commands in persistent,
 hardware-isolated [Microsandbox](https://github.com/superradcompany/microsandbox)
-microVMs. In a conventional Git worktree, the guest receives a private copy by
-default, so it can edit and commit without modifying the host checkout directly.
-After a session exits, committed branches with new work appear on the host as
-remote branches without changing its checkout or local branches.
+microVMs. In a Git worktree, the guest receives a private copy, so it can edit
+and commit without modifying the host checkout. Afterward, new committed work
+appears on the host as remote branches without changing its checkout or local
+branches.
 
 `libresbx` is also installed as a convenience alias. The examples use `sbx`.
 
@@ -28,9 +28,8 @@ This installs the commands and refreshes `man sbx` under `~/.local`. If you
 install the command directly with `pipx install .`, run `make install-man` as
 well.
 
-OAuth-backed Codex and Claude sessions require Microsandbox 0.6.7 or newer. To
-paste host files with Ctrl+V, also install `wl-clipboard` on Wayland or `xclip`
-on X11.
+OAuth Codex and Claude sessions require Microsandbox 0.6.7 or newer. Ctrl+V
+host-file paste also requires `wl-clipboard` on Wayland or `xclip` on X11.
 
 ## Quick start
 
@@ -56,7 +55,7 @@ git diff HEAD..sbx/main
 git merge sbx/main                 # only after review
 ```
 
-Other runs use the same command shape:
+More examples:
 
 ```bash
 sbx claude                         # use the built-in Claude template
@@ -88,8 +87,8 @@ directory or command, including with explicit `run`: `sbx --no-net run codex`.
 | `sbx cp SOURCE DESTINATION` | Copy a file to or from a sandbox |
 | `sbx diagnose` | Check local prerequisites (`doctor` is an alias) |
 
-Where supported, a selector can be part of a sandbox name or a directory used
-to start one. Use `sbx --help`, `sbx help COMMAND`, or `man sbx` for complete
+Selectors match a sandbox name or its starting directory. Use `sbx --help`,
+`sbx help COMMAND`, or `man sbx` for complete
 syntax, matching rules, and options.
 
 LibreSBX accepts the Docker Sandbox-style commands listed above without
