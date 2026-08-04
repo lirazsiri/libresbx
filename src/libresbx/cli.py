@@ -158,13 +158,13 @@ Run options:
 
 Invocation-only options:
   --name SELECTOR                   Select a sandbox for this managed run
-  --detachable                      Keep a terminal alive; detach with Ctrl-P Ctrl-Q
+  -d, --detachable                  Keep a terminal alive; detach with Ctrl-P Ctrl-Q
   --force                           With --name, use its stored workspace mode
   --new                             Always create a distinct fresh sandbox
   --disable-git-isolation           Live-mount the host Git worktree instead of isolating it
   --disable-credential-isolation    Live-mount Codex/Claude credentials
   -v, --verbose                     Show template preparation progress
-  -d, --dry-run                     Preview without acquiring resources
+  --dry-run                         Preview without acquiring resources
   -h, --help                        Show this help
 
 Examples:
@@ -272,7 +272,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             ro_binds.append(rest.pop(0))
         elif argument in ("--save", "-s"):
             save = True
-        elif argument in ("--dry-run", "-d"):
+        elif argument == "--dry-run":
             dry_run = True
         elif argument == "--disable-git-isolation":
             no_git_isolation = True
@@ -292,7 +292,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             autostop = False
         elif argument == "--new":
             new = True
-        elif argument == "--detachable":
+        elif argument in ("--detachable", "-d"):
             detachable = True
         elif argument == "--force":
             force = True

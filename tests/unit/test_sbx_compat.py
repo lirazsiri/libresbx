@@ -138,6 +138,9 @@ def test_detachable_managed_run_normalization_is_opt_in_and_position_stable():
     assert classify(["run", "--detachable", "codex"]) == ManagedRequest(
         ("--detachable", "run", "codex")
     )
+    assert classify(["run", "-d", "codex"]) == ManagedRequest(
+        ("--detachable", "run", "codex")
+    )
 
 
 @pytest.mark.parametrize(
@@ -422,9 +425,10 @@ def test_exec_leading_separator_explicitly_omits_selector():
     assert request.selector_optional is True
 
 
-def test_detachable_exec_requires_and_preserves_a_terminal_request():
+@pytest.mark.parametrize("option", ["-d", "--detachable"])
+def test_detachable_exec_requires_and_preserves_a_terminal_request(option):
     request = classify(
-        ["exec", "--detachable", "-t", "box", "--", "bash"]
+        ["exec", option, "-t", "box", "--", "bash"]
     )
 
     assert request.argv == ("exec", "--tty", "box", "--", "bash")
@@ -437,6 +441,7 @@ def test_detachable_exec_requires_and_preserves_a_terminal_request():
         ["exec", "--detachable", "box", "true"],
         ["exec", "--detachable", "--no-tty", "box", "bash"],
         ["exec", "--detachable", "--detachable", "-t", "box", "bash"],
+        ["exec", "-d", "--detachable", "-t", "box", "bash"],
     ],
 )
 def test_invalid_detachable_exec_states_fail_before_provider_activity(argv):
@@ -688,7 +693,7 @@ def test_known_docker_commands_are_actionably_unsupported(command):
             ["exec", "--detach", "box", "true"],
             "Docker exec option or operand '--detach' is outside LibreSBX's "
             "translation-only boundary; supported syntax: sbx exec "
-            "[-f|--force] [--detachable] [-i|--interactive] "
+            "[-f|--force] [-d|--detachable] [-i|--interactive] "
             "[-t|--tty|--no-tty] [-e ENV|--env ENV] "
             "[-w DIR|--workdir DIR] [-u USER|--user USER] [SELECTOR] [--] "
             "COMMAND [ARG...]. This form is deferred; use the Microsandbox CLI "

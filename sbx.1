@@ -297,7 +297,7 @@ or copies a named host variable;
 sets the guest directory;
 .BR \-u / \--user
 sets the guest user; and
-.B \--detachable
+.BR \-d / \--detachable
 keeps the command alive after detachment. The short terminal flags
 combine as
 .B \-it
@@ -568,7 +568,7 @@ files. Requires
 Always create a distinct fresh sandbox. Cannot be combined with
 .BR --name .
 .TP
-.B \--detachable
+.BR "\-d, " \--detachable
 Keep an interactive command alive after detaching with Ctrl-P Ctrl-Q.
 .TP
 .B \--disable\-git\-isolation
@@ -611,7 +611,7 @@ and
 .B RUN
 progress while preparing a sandbox from a template.
 .TP
-.BR "\-d, " \--dry\-run
+.B \--dry\-run
 Show the mounts, resources, template, and command without
 acquiring or modifying a sandbox.
 .SS Actions that exit immediately

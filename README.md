@@ -136,7 +136,7 @@ to host files.
 
 ### Detachable sessions
 
-Add `--detachable` to an interactive run or `exec`. Press Ctrl-P Ctrl-Q
+Add `-d` or `--detachable` to an interactive run or `exec`. Press Ctrl-P Ctrl-Q
 to detach, then use `sbx sessions` and `sbx attach` to reconnect. Detachable
 sessions keep a live terminal but no historical output while disconnected.
 Each sandbox numbers its sessions from `1`. Use `sbx attach project:2` to

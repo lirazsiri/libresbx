@@ -192,17 +192,17 @@ Options that can be saved (put these before 'run'):
 
 Options for one run (put these before 'run'):
   --name SELECTOR            Select a sandbox for this managed run
-  --detachable               Keep a terminal alive; detach with Ctrl-P Ctrl-Q
+  -d, --detachable           Keep a terminal alive; detach with Ctrl-P Ctrl-Q
   --force                    Use the named sandbox's stored workspace mode
   --new                      Always create a distinct fresh sandbox
   --disable-git-isolation    Live-mount the host Git worktree
   --disable-credential-isolation
                              Live-mount Codex/Claude credentials
   -v, --verbose              Show template preparation progress
-  -d, --dry-run              Preview without acquiring resources
+  --dry-run                  Preview without acquiring resources
 
 Docker-style position exception: --name, --force, --new, --cpus, --memory, and
---detachable may also appear immediately after 'run'.
+-d/--detachable may also appear immediately after 'run'.
 
 Add --save to save explicitly supplied options for the current project and
 exit without starting a sandbox.
@@ -260,7 +260,7 @@ Options:
   -e, --env ENV           Set NAME=VALUE or copy NAME from the host
   -w, --workdir DIR       Set the working directory
   -u, --user USER         Run as a user
-  --detachable            Keep a terminal alive; detach with Ctrl-P Ctrl-Q
+  -d, --detachable        Keep a terminal alive; detach with Ctrl-P Ctrl-Q
 
 Short flags -it and -ti may be combined.
 When stdin and stdout are terminals, claude and codex commands plus bare bash,
@@ -487,9 +487,11 @@ def _parse_run(arguments: tuple[str, ...]) -> ManagedRequest:
     normalized_globals: list[str] = []
     used_new_option = False
     while operands:
-        if operands[0] in {"--force", "--new", "--detachable"}:
+        if operands[0] in {"--force", "--new", "--detachable", "-d"}:
             option = operands.pop(0)
-            normalized_globals.append(option)
+            normalized_globals.append(
+                "--detachable" if option == "-d" else option
+            )
             used_new_option = True
             continue
         if operands[0] in {"-c", "--cpus", "-m", "--memory", "--name"}:
@@ -696,7 +698,7 @@ def _parse_exec(
             interactive = False
             tty = False
             transport_explicit = True
-        elif token == "--detachable":
+        elif token in {"--detachable", "-d"}:
             if detachable:
                 raise CompatibilityError(
                     "exec --detachable may be specified only once"
@@ -729,7 +731,7 @@ def _parse_exec(
             raise _unsupported_option(
                 "exec",
                 token,
-                "sbx exec [-f|--force] [--detachable] [-i|--interactive] "
+                "sbx exec [-f|--force] [-d|--detachable] [-i|--interactive] "
                 "[-t|--tty|--no-tty] "
                 "[-e ENV|--env ENV] [-w DIR|--workdir DIR] "
                 "[-u USER|--user USER] [SELECTOR] [--] COMMAND [ARG...]",

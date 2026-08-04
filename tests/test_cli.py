@@ -328,9 +328,21 @@ class TestUsage:
         assert options.environment == (("MODE", "test"),)
         assert options.template == "codex"
         assert options.save is True
-        assert options.dry_run is True
+        assert options.dry_run is False
+        assert options.detachable is True
         assert options.verbose is True
         assert command == ("true",)
+
+    def test_d_short_option_is_detachable_and_dry_run_is_long_only(self):
+        short, short_command = parse_args(["-d", "true"])
+        dry_run, dry_command = parse_args(["--dry-run", "true"])
+
+        assert short.detachable is True
+        assert short.dry_run is False
+        assert short_command == ("true",)
+        assert dry_run.detachable is False
+        assert dry_run.dry_run is True
+        assert dry_command == ("true",)
 
     def test_template_accepts_separate_and_equals_forms(self):
         separate, command = parse_args(
