@@ -126,25 +126,27 @@ def test_manual_command_subsections_match_local_cli_contracts():
             assert option in option_reference, (command, option)
 
     for command in ("run", "ls", "sessions", "attach", "exec", "sync", "stop"):
-        assert "selector" in sections[command].casefold() or "Managed runs" in sections[
-            command
-        ]
+        assert "selector" in sections[command].casefold() or "Reusing sandboxes" in (
+            sections[command]
+        )
     assert "selector is required" in sections["rm"].casefold()
     assert "no default sandbox" in sections["cp"].casefold()
-    assert "without changing sandbox or project state" in sections[
-        "diagnose"
-    ].casefold()
+    diagnose_prose = " ".join(sections["diagnose"].casefold().split())
+    assert (
+        "without starting, stopping, or changing a sandbox or project configuration"
+        in diagnose_prose
+    )
 
     for command, consequence in {
-        "run": "runtime failure is fatal",
-        "ls": "no trustworthy inventory",
-        "sessions": "reports the failure",
+        "run": "git synchronization can fail after the command exits",
+        "ls": "fails if it cannot list the sandboxes",
+        "sessions": "fails if it cannot list the sessions",
         "attach": "no historical scrollback",
-        "exec": "preserving the sandbox",
-        "sync": "known partial results",
-        "stop": "inspect current state before retrying",
+        "exec": "a command failure returns its status",
+        "sync": "completed branch updates remain in place and are reported",
+        "stop": "if stopping itself fails",
         "rm": "may be indefinite",
-        "cp": "rejected before copying",
+        "cp": "rejects two host paths",
         "diagnose": "returns failure",
     }.items():
         section_prose = " ".join(sections[command].casefold().split())
@@ -156,8 +158,8 @@ def test_selector_cardinality_contract_distinguishes_singular_and_multi_match():
     raw_manual = (root / "sbx.1").read_text().replace(
         "\\-", "-"
     )
-    shared_selectors = raw_manual.split(".SS Shared selectors\n", 1)[1].split(
-        "\n.SS Managed runs", 1
+    shared_selectors = raw_manual.split(".SS Selecting sandboxes\n", 1)[1].split(
+        "\n.SS Reusing sandboxes", 1
     )[0]
     shared_prose = " ".join(
         line.removeprefix(".BR ").removeprefix(".B ").strip(" ,")
@@ -182,7 +184,7 @@ def test_selector_cardinality_contract_distinguishes_singular_and_multi_match():
         for command in ("ls", "sessions", "stop")
     )
     readme_prose = " ".join(readme_command_reference.split())
-    assert "complete syntax, selector rules, and options" in readme_prose
+    assert "complete syntax, matching rules, and options" in readme_prose
     assert "prefer an exact name and otherwise require one match" not in readme_prose
     assert "use every permitted substring or directory match" not in readme_prose
 
