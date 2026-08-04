@@ -902,6 +902,29 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 - **Gaps:** none.
 - **Disposition:** Group B proceeds to orchestrator validation.
 
+### 2026-08-04 Group B orchestrator validation
+
+- **Scope rationale:** the focused gate covers trusted template parsing,
+  structural identity, exact provider argv, bounded diagnostics, CLI and
+  dry-run contracts, and process-group lifecycle regressions. The real gate is
+  additionally required because PID 1 handoff and stop/start persistence
+  cannot be established with fake providers.
+- **Focused command:** the exact Group B unit, backend, CLI-contract, and
+  dry-run command passed 838 tests in 11.59s.
+- **Real command:** a fresh isolated home, configured `msb 0.6.8`, firmware
+  5.6.1, and digest-pinned
+  `lscr.io/linuxserver/baseimage-ubuntu@sha256:ecaa091d46d431796bb153890e6af8276561a6ccfd02c44686e1b14c6b85cdd1`
+  passed both `INIT auto` and `INIT /init` cases in 25.51s with zero skips.
+- **Evidence log:** `/tmp/libresbx-init-orchestrator-validation.log`;
+  SHA-256
+  `4f0b2929b01c7c152f9ae7129a2545cf9291809959d4c8567d901a6b7e26f5a2`.
+- **Runtime:** SHA-256
+  `5a6a801deea201ae27e1eb98de8886a78a82da4c90294d33191b0799ca7761c5`.
+- **Cleanup:** final sandbox and volume inventories were empty. The verified
+  temporary runtime home was moved to trash and remains recoverable.
+- **Disposition:** Group B is validated with clean functional and quality
+  reviews and may be marked done after group-lane cleanup.
+
 ---
 
 ## Files to Create/Modify
