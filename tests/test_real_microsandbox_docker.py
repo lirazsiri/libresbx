@@ -627,7 +627,7 @@ def test_real_microsandbox_docker_contract_storage_and_lifecycle() -> None:
 
         dockerfile = (
             "FROM busybox:1.36\n"
-            f"RUN printf '%s\\n' {marker} > /proof-marker\n"
+            f"RUN echo {marker} > /proof-marker\n"
             'CMD ["cat", "/proof-marker"]\n'
         )
         build_script = (
