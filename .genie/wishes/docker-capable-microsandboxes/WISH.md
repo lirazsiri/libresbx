@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | APPROVED |
+| **Status** | IN_PROGRESS |
 | **Slug** | `docker-capable-microsandboxes` |
 | **Date** | 2026-08-04 |
 | **Author** | Liraz Siri |
@@ -62,8 +62,10 @@ has not made an explicit PID 1 choice.
   creation plan; do not implement registry authentication or manifest fetching
   in LibreSBX.
 - Attach one lifecycle-owned sparse ext4 named volume at `/var/lib/docker` for
-  each Docker-capable sandbox so Docker can use native `overlay2` without a
-  nested OverlayFS upper directory.
+  each Docker-capable sandbox so Docker can use its native OverlayFS backend
+  without a nested OverlayFS upper directory. Docker 29 reports the default
+  containerd snapshotter as `overlayfs`; older engines report the equivalent
+  classic storage driver as `overlay2`.
 - Add template `INIT auto` and `INIT /absolute/guest/path` support using
   Microsandbox's PID 1 handoff.
 - Treat an explicit template `INIT` as stronger than the Docker label's
@@ -79,7 +81,7 @@ has not made an explicit PID 1 choice.
   or inspection output.
 - Remove the Docker named volume when its owning managed sandbox is removed,
   including bounded cleanup after a failed creation.
-- Require Microsandbox 0.6.7 before any image pull, volume creation, or sandbox
+- Require Microsandbox 0.6.8 before any image pull, volume creation, or sandbox
   mutation on the local backend.
 - Add focused unit, CLI, lifecycle, documentation, and opt-in real-host tests.
 
@@ -108,14 +110,14 @@ has not made an explicit PID 1 choice.
 | 2 | Docker mode is `auto`, `on`, or `off`; `--docker` maps to `on` and `--no-docker` maps to `off`. | Capability is distinct from daemon readiness. `required` would incorrectly reject the intended agent-controlled stopped state. |
 | 3 | `auto` recognizes only the exact `com.docker.sandboxes.start-docker=true` OCI label. | The label is Docker SBX's image-directed capability contract and avoids image-name heuristics. |
 | 4 | LibreSBX uses `msb image pull` and `msb image inspect` for normal resolution. | Microsandbox already owns OCI acquisition, cache, credentials, and metadata; duplicating that boundary would violate the thin-adapter design. |
-| 5 | Docker storage is a lifecycle-owned sparse ext4 named volume mounted at `/var/lib/docker`. | Native block-backed ext4 gives Docker a valid `overlay2` backing filesystem and isolates bursty layer usage from `/`. |
+| 5 | Docker storage is a lifecycle-owned sparse ext4 named volume mounted at `/var/lib/docker`. | Native block-backed ext4 gives Docker a valid OverlayFS backing filesystem and isolates bursty layer usage from `/`. Accept Docker's `overlayfs` containerd snapshotter and the classic `overlay2` driver. |
 | 6 | Explicit template `INIT` overrides the Docker label's implicit `/usr/bin/dockerd` init. | Explicit host configuration must beat inferred image behavior while the label still requests storage and Docker capability. |
 | 7 | A labeled sandbox with explicit `INIT` may be Docker-capable but stopped. | The agent can start Docker only when a task needs it, avoiding unnecessary daemon overhead and preserving the template's PID 1 contract. |
 | 8 | A labeled sandbox without explicit `INIT` runs `/usr/bin/dockerd` through Microsandbox's init handoff. | This uses the runtime's first-class PID 1 and shutdown handling without adding a LibreSBX supervisor. |
 | 9 | `INIT` accepts only `auto` or one absolute path in the first version. | Both map directly to existing Microsandbox primitives and cover image-selected and reproducibly pinned init systems without speculative syntax. |
 | 10 | Storage and init choices participate in persistent identity. | Reusing a sandbox created with different capacity, mounts, or PID 1 behavior would violate the requested configuration. |
 | 11 | Docker volume ownership uses no persistent LibreSBX ledger. | The invocation that creates an absent deterministic name may roll it back until handoff; afterward, only a validated managed sandbox and exact mount authorize removal. Crash-orphaned volumes are reported and never guessed safe for later automatic deletion. |
-| 12 | Local creation requires Microsandbox 0.6.7 before mutation. | The managed root-disk primitive is not present through 0.6.6, so accepting the prior 0.5.3 floor would expose configuration the runtime cannot honor. |
+| 12 | Local creation requires Microsandbox 0.6.8 before mutation. | The managed root-disk primitive is absent through 0.6.6, and 0.6.7 discards OCI config labels from persisted image inspection. Version 0.6.8 is the first usable floor once label preservation is included. |
 | 13 | Uncached `--dry-run` does not pull an image. | Dry-run remains non-mutating; it reports label-driven Docker resolution as pending when local image metadata is unavailable. |
 
 ## Simplicity Case
@@ -156,7 +158,7 @@ has not made an explicit PID 1 choice.
 
 - [ ] Local sandboxes default to a 20 GiB managed root disk, and explicit
   `root-size` configuration projects an exact validated Microsandbox size.
-- [ ] Microsandbox versions below 0.6.7 fail before image pull, named-volume
+- [ ] Microsandbox versions below 0.6.8 fail before image pull, named-volume
   creation, or sandbox mutation.
 - [ ] `docker auto` enables Docker only for an image whose exact OCI label is
   `com.docker.sandboxes.start-docker=true`; `docker on` forces capability and
@@ -170,8 +172,9 @@ has not made an explicit PID 1 choice.
   consuming substantially fewer host blocks before writes; the real-host
   proof records allocated bytes after writes and after optional prune or trim
   without promising reclamation.
-- [ ] Docker reports `overlay2` with `/var/lib/docker` on the dedicated ext4
-  filesystem rather than the guest root OverlayFS.
+- [ ] Docker reports the native `overlayfs` containerd snapshotter or classic
+  `overlay2` driver with `/var/lib/docker` on the dedicated ext4 filesystem
+  rather than the guest root OverlayFS.
 - [ ] `INIT auto` and `INIT /absolute/path` map exactly to Microsandbox, reject
   invalid or duplicate values, affect template identity, and persist across
   stop and start.
@@ -203,7 +206,7 @@ has not made an explicit PID 1 choice.
 
 | Group | Agent | Complexity | Model | Description |
 |-------|-------|------------|-------|-------------|
-| A | engineer | 3: stateful runtime proof plus prior storage failure | engineer-standard / high | Prove the exact Microsandbox label, disk, init, overlay2, restart, and cleanup primitives on a disposable sandbox. |
+| A | engineer | 3: stateful runtime proof plus prior storage failure | engineer-standard / high | Prove the exact Microsandbox label, disk, init, native OverlayFS, restart, and cleanup primitives on a disposable sandbox. |
 
 ### Wave 2 (sequential, after Wave 1)
 
@@ -240,7 +243,7 @@ before production behavior depends on them.
    fails if any reference differs from the planned built-in contract. These
    are the documented [Docker agent template variants](https://docs.docker.com/ai/sandboxes/customize/templates/).
 2. A disposable named disk mounted at `/var/lib/docker`, with guest evidence
-   for ext4 capacity and Docker `overlay2` backing.
+   for ext4 capacity and Docker's native `overlayfs` or `overlay2` backing.
 3. A real boot with `/usr/bin/dockerd` as Microsandbox init, followed by
    `docker info`, a small image build and run, stop/start persistence, and
    managed cleanup evidence.
@@ -257,8 +260,8 @@ before production behavior depends on them.
   recorded.
 - [ ] Docker starts as the handoff init without a LibreSBX supervisor and
   remains controllable through the Microsandbox agent channel.
-- [ ] Docker uses `overlay2` on the dedicated ext4 volume and completes a
-  representative build and container run.
+- [ ] Docker uses its native `overlayfs` or `overlay2` backend on the dedicated
+  ext4 volume and completes a representative build and container run.
 - [ ] Stop/start preserves Docker data, and removing the disposable sandbox
   plus named volume leaves no managed test resources.
 - [ ] A newly created 50 GiB Docker disk is sparse rather than fully allocated;
@@ -274,7 +277,7 @@ before production behavior depends on them.
 
 **Validation:**
 ```bash
-test "$("$LIBRESBX_REAL_MSB" --version)" = "msb 0.6.7"
+test "$("$LIBRESBX_REAL_MSB" --version)" = "msb 0.6.8"
 test -n "$LIBRESBX_REAL_MSB_HOME"
 LIBRESBX_RUN_REAL_MICROSANDBOX_DOCKER=1 \
   LIBRESBX_REAL_CODEX_DOCKER_IMAGE=docker/sandbox-templates:codex-docker \
@@ -338,7 +341,7 @@ PYTHONPATH="$PWD/src" python3 -m pytest \
   tests/test_cli_contract.py \
   tests/test_dry_run.py -q
 
-test "$("$LIBRESBX_REAL_MSB" --version)" = "msb 0.6.7"
+test "$("$LIBRESBX_REAL_MSB" --version)" = "msb 0.6.8"
 test -n "$LIBRESBX_REAL_MSB_HOME"
 test -n "$LIBRESBX_REAL_INIT_IMAGE"
 LIBRESBX_RUN_REAL_MICROSANDBOX_INIT=1 \
@@ -360,7 +363,7 @@ the public CLI lifecycle for this independently usable feature.
 image, storage, startup, reuse, restart, failure, and removal behavior.
 
 **Deliverables:**
-1. A 0.6.7 preflight before mutation, plus `root-size`, `docker`, and
+1. A 0.6.8 preflight before mutation, plus `root-size`, `docker`, and
    `docker-size` parsing, precedence, `--save`, validation, help, and defaults
    `20G`, `auto`, and `50G`.
 2. Exact OCI-label resolution through `msb image pull` and `msb image inspect`
@@ -391,7 +394,7 @@ image, storage, startup, reuse, restart, failure, and removal behavior.
 **Acceptance Criteria:**
 - [ ] Docker-capable creation attaches exactly one owned disk volume at
   `/var/lib/docker`; non-capable creation attaches none.
-- [ ] Versions below 0.6.7 fail before any `image pull`, `volume`, `create`, or
+- [ ] Versions below 0.6.8 fail before any `image pull`, `volume`, `create`, or
   other mutating provider command.
 - [ ] CLI, project, global, and built-in precedence is deterministic;
   `--save` records only explicit choices and malformed sizes or modes fail.
@@ -497,7 +500,8 @@ this group changes built-in defaults and shared create/remove behavior.
 _What must be verified on dev after merge. The QA agent tests each criterion._
 
 - [ ] A fresh default Codex and Claude sandbox reports a 20 GiB root, a 50 GiB
-  Docker filesystem, and Docker `overlay2` on the dedicated ext4 mount.
+  Docker filesystem, and Docker's native `overlayfs` or `overlay2` backend on
+  the dedicated ext4 mount.
 - [ ] A representative container build that previously exceeded the 4 GiB
   guest root completes without writing Docker layers into `/`.
 - [ ] A labeled template with explicit `INIT` boots under that init, reports
@@ -583,6 +587,24 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 - **Questioner verdict:** `SHIP` at 2026-08-04T03:39:19Z; no new material HIGH
   or MEDIUM issue.
 - **Disposition:** approved for execution. No implementation has started.
+
+### 2026-08-04 execution evidence correction
+
+- **Microsandbox floor:** the real feasibility run proved that 0.6.7 retains
+  the required disk and init primitives but does not expose persisted OCI
+  config labels. The repaired upstream-based runtime reports 0.6.8, exposes
+  the exact capability label for both Docker-enabled images, and preserves the
+  absent-label contract for both non-Docker variants. The active minimum is
+  therefore 0.6.8.
+- **Docker storage terminology:** the official
+  [Docker containerd image-store documentation](https://docs.docker.com/engine/storage/containerd/)
+  states that Docker Engine 29 uses the containerd image store by default and
+  its OverlayFS snapshotter reports `overlayfs`, superseding the classic
+  `overlay2` storage driver. The real image reported `overlayfs` on the
+  dedicated ext4 disk. Active criteria accept either native OverlayFS backend
+  while still rejecting `vfs`, `fuse-overlayfs`, or storage on the guest root.
+- **Disposition:** this corrects version and backend-name assumptions without
+  changing the storage architecture, authority boundary, or feature scope.
 
 ---
 
