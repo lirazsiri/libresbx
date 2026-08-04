@@ -879,6 +879,29 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   zero skips; runtime and evidence hashes matched; final inventory empty.
 - **Disposition:** Group B remains in progress for fix loop 2 of 3.
 
+### 2026-08-04T07:53:16Z Group B quality re-review, fix loop 2
+
+- **Context:** execution quality
+- **Parent:** `2a3dac6cd1b221257b9aa606d684e9e623c5909d`
+- **Target:** `a60896ffbd2c90cad6795a8e286dd383275d11ab`; tree
+  `0640754d781528b209aa2c57a4c632d0857d80f0`.
+- **Fix delta SHA-256:**
+  `c566ee3c27f5154fc276985162ea508da3b18ba85118c3114e8478d32ade3fc5`.
+- **Verdict:** `SHIP`
+- **Resolved finding:** the bounded runner retains an unreaped process leader
+  as its exact process-group anchor. Base exceptions, overflow, and timeout
+  terminate the owned group with bounded TERM grace and KILL escalation, close
+  readers, and reap before returning or propagating. Real-process tests cover
+  interruption and ignored TERM without changing no-init streaming.
+- **Preserved behavior:** memory bounds, terminal-safe diagnostics, and useful
+  missing-init errors remain intact.
+- **Validation evidence:** focused gate 838 passed; real init gate 2 passed,
+  zero skips; evidence-log SHA-256
+  `fac6d40712fffaa52d2134b5ce0660b3f678cce910fe1c5e4d52df73935f63cb`;
+  final inventory empty.
+- **Gaps:** none.
+- **Disposition:** Group B proceeds to orchestrator validation.
+
 ---
 
 ## Files to Create/Modify
