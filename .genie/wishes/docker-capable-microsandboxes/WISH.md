@@ -1086,6 +1086,39 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
   respected. Group C may be marked done after lane cleanup; Group D may not
   complete until the recorded full-gate debt is green.
 
+### 2026-08-04 Group D execution, review, and validation
+
+- **Initial candidate:** `d10f2eefd02e8672ea6a12d6c1db347321751ae8`.
+- **Final candidate:** `9521e1d3a8760fe949e3e5e799eb6ad9dfe0d0b9`.
+- **Functional review:** `SHIP` after two fix loops. The public real-host proof
+  now observes an explicit non-Docker PID 1 with Docker `available`, verifies
+  passwordless guest `sudo`, starts Docker on the same dedicated disk, observes
+  `running`, and proves PID 1 remains unchanged. Inventory probes share one
+  five-second deadline and one 4 KiB stdout-and-stderr budget across retries.
+- **Execution-quality review:** `SHIP` after the third and final permitted fix
+  loop. Aggregate bounded-output overflow is an explicit failure independent
+  of a child's exit status. Central validation protects host version, OCI
+  inspection, guest synchronization, guest-agent verification, and Docker
+  inventory callers while retaining exact process-group cleanup and reaping.
+- **Pinned real-host evidence:** 3 tests passed in 71.03s against Microsandbox
+  0.6.8 binary SHA-256
+  `5a6a801deea201ae27e1eb98de8886a78a82da4c90294d33191b0799ca7761c5`.
+  The proof covered native OverlayFS, sparse ext4 storage, restart persistence,
+  built-in defaults, explicit-init guest startup, `--no-docker`, two-sandbox
+  isolation, absence of host Docker mounts, and empty final sandbox and volume
+  inventories.
+- **Focused evidence:** the final bounded-output fix passed 522 tests. The
+  exact pre-integration non-session gate passed 2,093 tests with 22 opt-in
+  skips.
+- **Full-gate baseline:** 2,097 tests passed, 23 skipped, and the only six
+  failures were unchanged detachable-session harness tests whose reviewed fix
+  was still on a separate integration lane. Local `main` subsequently received
+  that work. The Docker feature must rebase onto current `main` and pass the
+  literal repository gate before final execution review.
+- **Disposition:** Group D is ready for lane cleanup and task completion. The
+  aggregate feature remains in progress until current-main integration and the
+  final review gate succeed.
+
 ---
 
 ## Files to Create/Modify
