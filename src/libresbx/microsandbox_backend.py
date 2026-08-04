@@ -137,6 +137,7 @@ _DOCKER_REQUEST_LABEL = "sbx.docker-request"
 _DOCKER_EFFECTIVE_LABEL = "sbx.docker-effective"
 _DOCKER_SIZE_LABEL = "sbx.docker-size"
 _DOCKER_INIT_LABEL = "sbx.docker-init"
+_DOCKER_INIT_SOURCE_LABEL = "sbx.docker-init-source"
 _IMAGE_MANIFEST_LABEL = "sbx.image-manifest"
 _DOCKER_OCI_LABEL_OUTCOME = "sbx.docker-oci-label"
 _DOCKER_VOLUME_LABEL = "sbx.docker-volume"
@@ -235,6 +236,14 @@ class DockerState(str, Enum):
     UNAVAILABLE = "unavailable"
     AVAILABLE = "available"
     RUNNING = "running"
+
+
+class DockerInitSource(str, Enum):
+    """Provenance of the effective persistent init selection."""
+
+    NONE = "none"
+    INFERRED = "inferred"
+    EXPLICIT = "explicit"
 
 
 @dataclass(frozen=True)
@@ -679,6 +688,7 @@ class MicrosandboxPlan:
     template_selector: str | None
     template: ResolvedTemplate | None
     init: str | None
+    init_source: DockerInitSource
     refresh_agent_payload: bool = False
     exact_header_secrets: tuple[MicrosandboxExactHeaderSecret, ...] = ()
 
@@ -756,6 +766,13 @@ class MicrosandboxPlan:
             else _DOCKER_INIT
             if docker_capable is True
             else None
+        )
+        init_source = (
+            DockerInitSource.EXPLICIT
+            if explicit_init is not None
+            else DockerInitSource.INFERRED
+            if effective_init is not None
+            else DockerInitSource.NONE
         )
 
         canonical_cwd = canonicalize(cwd)
@@ -1130,6 +1147,7 @@ class MicrosandboxPlan:
                 "label": resolved_image.docker_label.value,
             },
             "init": effective_init,
+            "init_source": init_source.value,
             "network": network,
             "cpus": cpu_count,
             "memory": memory_size,
@@ -1267,6 +1285,7 @@ class MicrosandboxPlan:
             template_selector=template_selector,
             template=template,
             init=effective_init,
+            init_source=init_source,
             exact_header_secrets=tuple(exact_header_secrets),
         )
 
@@ -1464,7 +1483,11 @@ class MicrosandboxPlan:
 
     @property
     def uses_docker_init(self) -> bool:
-        return self.docker_capable is True and self.init == _DOCKER_INIT
+        return (
+            self.docker_capable is True
+            and self.init == _DOCKER_INIT
+            and self.init_source is DockerInitSource.INFERRED
+        )
 
     @property
     def effective_docker_mode(self) -> str:
@@ -1484,6 +1507,7 @@ class MicrosandboxPlan:
             (_DOCKER_EFFECTIVE_LABEL, self.effective_docker_mode),
             (_DOCKER_SIZE_LABEL, self.docker_size),
             (_DOCKER_INIT_LABEL, self.init or "none"),
+            (_DOCKER_INIT_SOURCE_LABEL, self.init_source.value),
             (
                 _IMAGE_MANIFEST_LABEL,
                 self.image_manifest_digest or "unresolved",
@@ -6466,7 +6490,11 @@ class MicrosandboxSession:
                         for record in self._list()
                     )
                 except InfrastructureFailure as error:
-                    cleanup_error = error
+                    cleanup_error = _failure(
+                        "Could not verify post-create sandbox inventory: "
+                        f"{error.message} "
+                        + self._retained_docker_volume_guidance()
+                    )
                     sandbox_may_exist = True
             if sandbox_may_exist and cleanup_error is None:
                 try:
@@ -6534,6 +6562,21 @@ class MicrosandboxSession:
                 f"creation: {error.message}"
             ) from error
         self._owned_docker_volume = False
+
+    def _retained_docker_volume_guidance(self) -> str:
+        """Describe exact recovery without widening delete authority."""
+
+        name = self.plan.docker_volume_name
+        if name is None or not self._owned_docker_volume:
+            return ""
+        return (
+            f"Invocation-created Docker volume '{name}' was retained. "
+            "Inspect sandbox inventory with 'msb list --format json' and verify "
+            f"whether sandbox '{self.plan.sandbox_name}' exists. Do not remove "
+            "the volume while that sandbox exists. After verifying the sandbox "
+            "is absent and the exact volume is invocation-owned, remove it "
+            f"manually with 'msb volume rm --quiet {name}'."
+        )
 
     def _probe_docker_once(self) -> bool:
         argv = self.plan.docker_probe_argv(self.executable)
@@ -7047,10 +7090,12 @@ class MicrosandboxSession:
         except InfrastructureFailure as error:
             raise _failure(
                 f"Refusing automatic removal of Microsandbox "
-                f"'{self.plan.sandbox_name}': {error.message} "
+                f"'{self.plan.sandbox_name}' because ownership and mount "
+                f"verification failed: {error.message} "
                 "Remove it manually with "
                 f"'msb rm --force --quiet {self.plan.sandbox_name}' "
-                "after verifying ownership."
+                "after verifying ownership. "
+                + self._retained_docker_volume_guidance()
             ) from error
         try:
             self._checked(
@@ -7836,6 +7881,7 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
         + _dry_run_quote(plan.image_manifest_digest or "unresolved"),
         f"# label {plan.docker_label.value}",
         "# init " + _dry_run_quote(plan.init or "none"),
+        f"# init-source {plan.init_source.value}",
     ]
     blocks.append("\n".join(docker_lines))
     volume_create = plan.docker_volume_create_argv(executable)

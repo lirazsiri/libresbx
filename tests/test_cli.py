@@ -667,6 +667,7 @@ class TestUsage:
             "sbx.docker-effective": "off",
             "sbx.docker-size": "50G",
             "sbx.docker-init": "none",
+            "sbx.docker-init-source": "none",
             "sbx.image-manifest": "sha256:" + "d" * 64,
             "sbx.docker-oci-label": "absent",
         }

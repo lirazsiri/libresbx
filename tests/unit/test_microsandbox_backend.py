@@ -8881,6 +8881,11 @@ def test_docker_capable_plan_projects_owned_storage_tmpfs_and_native_init_once(
     assert argv[argv.index("--tmpfs") + 1] == "/run"
     assert argv.count("--init") == 1
     assert argv[argv.index("--init") + 1] == "/usr/bin/dockerd"
+    assert plan.init_source.value == "inferred"
+    assert (
+        dict(plan.docker_identity_labels())["sbx.docker-init-source"]
+        == "inferred"
+    )
     assert argv.count("--pull") == 1
     assert argv[argv.index("--pull") + 1] == "never"
 
@@ -8945,6 +8950,7 @@ def test_explicit_template_init_wins_while_docker_storage_remains_available(tmp_
     argv = plan.create_argv("/usr/bin/msb")
 
     assert plan.init == "/usr/bin/tini"
+    assert plan.init_source.value == "explicit"
     assert plan.docker_state is DockerState.AVAILABLE
     assert argv[argv.index("--init") + 1] == "/usr/bin/tini"
     assert "/usr/bin/dockerd" not in argv
@@ -9165,6 +9171,9 @@ class _DockerLifecycleRunner:
         health=(0,),
         interrupt_create=False,
         fail_volume_remove=False,
+        fail_create_after_start=False,
+        fail_inventory_after_create=False,
+        docker_mount_name=None,
     ):
         self.plan = plan
         self.volume_present = volume_present
@@ -9172,6 +9181,9 @@ class _DockerLifecycleRunner:
         self.health = list(health)
         self.interrupt_create = interrupt_create
         self.fail_volume_remove = fail_volume_remove
+        self.fail_create_after_start = fail_create_after_start
+        self.fail_inventory_after_create = fail_inventory_after_create
+        self.docker_mount_name = docker_mount_name
         self.calls = []
         self.workloads = 0
 
@@ -9192,7 +9204,11 @@ class _DockerLifecycleRunner:
                 "mounts": [
                     {
                         "type": "Named",
-                        "name": self.plan.docker_volume_name,
+                        "name": (
+                            self.plan.docker_volume_name
+                            if self.docker_mount_name is None
+                            else self.docker_mount_name
+                        ),
                         "guest": "/var/lib/docker",
                         "options": {"readonly": False},
                     },
@@ -9208,6 +9224,13 @@ class _DockerLifecycleRunner:
         if operation == "--version":
             return subprocess.CompletedProcess(argv, 0, "msb 0.6.8\n", "")
         if operation == "list":
+            if (
+                self.fail_inventory_after_create
+                and self.sandbox_status is not None
+            ):
+                return subprocess.CompletedProcess(
+                    argv, 9, "", "inventory unavailable"
+                )
             records = (
                 []
                 if self.sandbox_status is None
@@ -9233,6 +9256,10 @@ class _DockerLifecycleRunner:
             if self.interrupt_create:
                 raise KeyboardInterrupt
             self.sandbox_status = "Running"
+            if self.fail_create_after_start:
+                return subprocess.CompletedProcess(
+                    argv, 9, "", "create uncertain"
+                )
             return subprocess.CompletedProcess(argv, 0, "", "")
         if operation == "inspect":
             return subprocess.CompletedProcess(
@@ -9420,6 +9447,150 @@ def test_explicit_init_reports_available_then_observes_guest_started_docker(
     session.execute()
     assert session.docker_state is DockerState.RUNNING
     assert all(call[-1] != "/usr/bin/dockerd" for call in runner.calls)
+
+
+def test_explicit_dockerd_init_creation_stays_available_when_docker_is_stopped(
+    tmp_path,
+):
+    plan = _docker_plan(tmp_path, explicit_init="/usr/bin/dockerd")
+    runner = _DockerLifecycleRunner(plan, health=(1,))
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    assert session.prepare() == "Created"
+    assert session.docker_state is DockerState.AVAILABLE
+    assert plan.init_source.value == "explicit"
+    assert (
+        dict(plan.docker_identity_labels())["sbx.docker-init-source"]
+        == "explicit"
+    )
+    assert len([call for call in runner.calls if "docker" in call]) == 1
+    assert runner.sandbox_status == "Running"
+    assert runner.volume_present is True
+
+
+def test_explicit_dockerd_init_restart_stays_available_when_docker_is_stopped(
+    tmp_path,
+):
+    plan = _docker_plan(tmp_path, explicit_init="/usr/bin/dockerd")
+    runner = _DockerLifecycleRunner(
+        plan,
+        volume_present=True,
+        sandbox_status="Crashed",
+        health=(1,),
+    )
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    assert session.prepare() == "Reconnected to"
+    assert session.docker_state is DockerState.AVAILABLE
+    assert [call[1] for call in runner.calls].count("restart") == 1
+    assert len([call for call in runner.calls if "docker" in call]) == 1
+    assert runner.sandbox_status == "Running"
+
+
+def test_named_reuse_rejects_inferred_dockerd_for_explicit_dockerd_plan(tmp_path):
+    digest = "a" * 64
+    inferred = _plan(
+        tmp_path,
+        image="example/image:latest",
+        image_resolution=_resolved_image(
+            docker_label=DockerLabelOutcome.ENABLED
+        ),
+        template=_template(tmp_path / "inferred", digest=digest),
+    )
+    explicit = _plan(
+        tmp_path,
+        image="example/image:latest",
+        image_resolution=_resolved_image(
+            docker_label=DockerLabelOutcome.ENABLED
+        ),
+        template=_template(
+            tmp_path / "explicit",
+            digest=digest,
+            init="/usr/bin/dockerd",
+        ),
+    )
+    records = [
+        {
+            "name": "shared-docker-name",
+            "created_at": "2026-08-04T12:00:00+00:00",
+        }
+    ]
+    labels = {
+        "shared-docker-name": {
+            **_managed_labels(inferred, identity=inferred.identity),
+            **dict(inferred.docker_identity_labels()),
+        }
+    }
+
+    assert explicit.identity != inferred.identity
+    with pytest.raises(InfrastructureFailure, match="different Docker"):
+        select_microsandbox_plan(
+            explicit,
+            selector="shared-docker-name",
+            executable="/usr/bin/msb",
+            environment={},
+            dependencies=_selection_dependencies(records, labels),
+        )
+
+
+def test_uncertain_post_create_inventory_names_retained_exact_docker_volume(
+    tmp_path,
+):
+    plan = _docker_plan(tmp_path)
+    runner = _DockerLifecycleRunner(
+        plan,
+        fail_create_after_start=True,
+        fail_inventory_after_create=True,
+    )
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    with pytest.raises(InfrastructureFailure) as caught:
+        session.prepare()
+
+    assert plan.docker_volume_name in caught.value.message
+    assert "inventory" in caught.value.message
+    assert plan.sandbox_name in caught.value.message
+    assert "volume rm" in caught.value.message
+    assert not any(call[1] == "rm" for call in runner.calls)
+    assert not any(call[1:3] == ("volume", "rm") for call in runner.calls)
+
+
+def test_guarded_removal_verification_names_retained_exact_docker_volume(
+    tmp_path,
+):
+    plan = _docker_plan(tmp_path)
+    runner = _DockerLifecycleRunner(plan, docker_mount_name="collision")
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    with pytest.raises(InfrastructureFailure) as caught:
+        session.prepare()
+
+    assert plan.docker_volume_name in caught.value.message
+    assert "verification" in caught.value.message
+    assert plan.sandbox_name in caught.value.message
+    assert "volume rm" in caught.value.message
+    assert not any(call[1] == "rm" for call in runner.calls)
+    assert not any(call[1:3] == ("volume", "rm") for call in runner.calls)
 
 
 @pytest.mark.parametrize("status,verb", (("Stopped", "start"), ("Crashed", "restart")))
@@ -9921,6 +10092,7 @@ def test_no_template_identity_preserves_the_pre_template_document(tmp_path):
             "label": "unresolved",
         },
         "init": None,
+        "init_source": "none",
         "network": True,
         "cpus": None,
         "memory": None,
@@ -10271,7 +10443,8 @@ def test_dry_run_uses_comment_labels_and_blank_lines_between_commands(tmp_path):
         "# create-if-missing",
         "# execute",
     ]
-    assert len(blocks[0].splitlines()) == 9
+    assert len(blocks[0].splitlines()) == 10
+    assert "# init-source none" in blocks[0]
     assert all(len(block.splitlines()) == 2 for block in blocks[1:])
 
 
