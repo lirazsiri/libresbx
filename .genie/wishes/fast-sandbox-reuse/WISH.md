@@ -781,6 +781,26 @@ The approved plan remains ready for execution.
   candidate reruns; disk exhaustion explained the remaining aggregate cascade.
 - **Fix budget:** loop 2 of 3, using the repository override.
 
+### Group 2 Execution Rereview, 2026-08-05T08:52:48Z
+
+- **Target:** `acbdb593c3db0325d5388216df8927323ce0a530`
+- **Reviewer:** `/root/review_fast_reuse_group2`
+- **Verdict:** **FIX-FIRST**
+- **Resolved:** empty pristine local-session context now avoids guest inventory;
+  trusted live, uncertain, terminal, and workload-created contexts retain the
+  required observation and mutation-boundary behavior. Autostop status
+  invalidation remains correct.
+- **HIGH gap:** guest session creation becomes durable before trusted host
+  context publication. Interruption in that interval can leave live guest work
+  with an empty host catalog, making the shortcut unsafe for later autostop.
+- **Required correction:** establish the smallest durable invariant that makes
+  pristine empty host context authoritative, or force inventory when proof is
+  absent. Cover provider-start success followed by host publication failure,
+  lease release, and subsequent autostop preserving the live session.
+- **Evidence:** 43 focused and 938 Group 2/local tests passed with two opt-in
+  skips. The contaminated aggregate did not exercise interrupted registration.
+- **Fix budget:** loop 3 of 3, using the repository override.
+
 ### Group 3 Performance Review, 2026-08-05
 
 - **Target:** `8339dbe3a7bf2c1764e15af405a85f764d5b6bad`
