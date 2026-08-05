@@ -54,7 +54,12 @@ from libresbx.microsandbox_backend import (
     SyncRuntimeState,
     render_microsandbox_sync_failure,
 )
-from libresbx.models import CommandOutcome, SyncHooksOutcome
+from libresbx.models import (
+    CommandOutcome,
+    SyncHook,
+    SyncHookOutcome,
+    SyncHooksOutcome,
+)
 from libresbx.sessions import (
     MAX_SESSION_FIELD_BYTES,
     ReconciliationItem,
@@ -826,6 +831,113 @@ def test_cli_renders_ordered_structured_hook_and_restoration_facts():
     ]
 
 
+def test_cli_renders_one_bounded_terminal_safe_hook_diagnostic():
+    hook = SyncHook(
+        name="publish",
+        executable="/hooks/publish",
+        config_path="/project/.libresbx/config.toml",
+        config_line=4,
+    )
+    hook_outcome = SyncHooksOutcome(
+        hooks=(
+            SyncHookOutcome(
+                hook=hook,
+                command=CommandOutcome(exit_code=1),
+                stdout=b"stdout must not be shown\n",
+                stderr=(
+                    b"\x1b[31mhostile earlier line\x1b[0m\n"
+                    + b"Failure: locked-operation-failed "
+                    + (b"x" * 1000)
+                ),
+            ),
+        ),
+        failure="sync hook 'publish' exited with status 1",
+        host_may_have_changed=True,
+    )
+    prepared = _LifecyclePreparationFailure(
+        _SyncHookFailure(hook_outcome),
+        runtime_restored=True,
+    )
+
+    rendered = render_microsandbox_sync_failure(
+        MicrosandboxLifecycleSyncFailure("pre-remove", prepared)
+    )
+
+    assert "Hook diagnostic: Failure: locked-operation-failed " in rendered
+    assert "stdout must not be shown" not in rendered
+    assert "hostile earlier line" not in rendered
+    assert "\x1b" not in rendered
+    diagnostic = (
+        rendered.split("Hook diagnostic: ", 1)[1]
+        .partition("\n")[0]
+        .removesuffix(".")
+    )
+    assert len(diagnostic) == 240
+
+
+def test_cli_keeps_generic_hook_failure_when_started_hook_has_no_diagnostic():
+    hook = SyncHook(
+        name="publish",
+        executable="/hooks/publish",
+        config_path="/project/.libresbx/config.toml",
+        config_line=4,
+    )
+    hook_outcome = SyncHooksOutcome(
+        hooks=(
+            SyncHookOutcome(
+                hook=hook,
+                command=CommandOutcome(exit_code=1),
+            ),
+        ),
+        failure="sync hook 'publish' exited with status 1",
+        host_may_have_changed=True,
+    )
+    prepared = _LifecyclePreparationFailure(
+        _SyncHookFailure(hook_outcome),
+        runtime_restored=True,
+    )
+
+    rendered = render_microsandbox_sync_failure(
+        MicrosandboxLifecycleSyncFailure("pre-remove", prepared)
+    )
+
+    assert rendered.splitlines() == [
+        "Synchronization hook failed: sync hook 'publish' exited with status 1. "
+        "Synchronization hook effects may have been retained.",
+        "Sandbox was not removed.",
+    ]
+
+
+def test_cli_uses_failed_hook_stdout_only_when_stderr_is_empty():
+    hook = SyncHook(
+        name="publish",
+        executable="/hooks/publish",
+        config_path="/project/.libresbx/config.toml",
+        config_line=4,
+    )
+    hook_outcome = SyncHooksOutcome(
+        hooks=(
+            SyncHookOutcome(
+                hook=hook,
+                command=CommandOutcome(exit_code=1),
+                stdout=b"Failure: stdout-only-detail\n",
+            ),
+        ),
+        failure="sync hook 'publish' exited with status 1",
+        host_may_have_changed=True,
+    )
+    prepared = _LifecyclePreparationFailure(
+        _SyncHookFailure(hook_outcome),
+        runtime_restored=True,
+    )
+
+    rendered = render_microsandbox_sync_failure(
+        MicrosandboxLifecycleSyncFailure("pre-remove", prepared)
+    )
+
+    assert "Hook diagnostic: Failure: stdout-only-detail." in rendered
+
+
 def _provider_lifecycle_failure(command):
     affected = "runtime/removal status" if command == "rm" else "runtime status"
     return (
@@ -1524,6 +1636,139 @@ def test_explicit_sync_composite_reporting_is_truthful_bounded_and_safe(
     assert "raw hostile category" not in output
     assert len(output.splitlines()) <= 5
     assert getattr(captured, "out" if stream == "err" else "err") == ""
+
+
+def test_explicit_sync_renders_one_bounded_terminal_safe_hook_diagnostic(
+    tmp_path, capsys
+):
+    state, _document, _prefix = _isolated_runtime(tmp_path)
+    hook = SyncHook(
+        name="publish",
+        executable="/hooks/publish",
+        config_path="/project/.libresbx/config.toml",
+        config_line=4,
+    )
+    outcome = MicrosandboxSyncOutcome(
+        outbound=SyncDirectionState.NOT_REQUESTED,
+        inbound=SyncDirectionState.NOT_REQUESTED,
+        runtime=SyncRuntimeState.RUNNING,
+        hook_outcome=SyncHooksOutcome(
+            hooks=(
+                SyncHookOutcome(
+                    hook=hook,
+                    command=CommandOutcome(exit_code=1),
+                    stdout=b"stdout must not be shown\n",
+                    stderr=(
+                        b"hostile earlier line\n"
+                        + b"\x1b[31mFailure:\x1b[0m locked\noperation "
+                        + (b"x" * 1000)
+                    ),
+                ),
+            ),
+            failure="sync hook 'publish' exited with status 1",
+            host_may_have_changed=True,
+        ),
+    )
+
+    cli._report_explicit_sync("box", SimpleNamespace(state=state), outcome)
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "stdout must not be shown" not in captured.err
+    assert "hostile earlier line" not in captured.err
+    assert "\x1b" not in captured.err
+    diagnostic = (
+        captured.err.split("Hook diagnostic: ", 1)[1]
+        .partition("\n")[0]
+        .removesuffix(".")
+    )
+    assert diagnostic.startswith("operation ")
+    assert len(diagnostic) == 240
+
+
+def test_explicit_sync_uses_hook_stdout_only_when_stderr_is_empty(
+    tmp_path, capsys
+):
+    state, _document, _prefix = _isolated_runtime(tmp_path)
+    hook = SyncHook(
+        name="publish",
+        executable="/hooks/publish",
+        config_path="/project/.libresbx/config.toml",
+        config_line=4,
+    )
+    outcome = MicrosandboxSyncOutcome(
+        outbound=SyncDirectionState.NOT_REQUESTED,
+        inbound=SyncDirectionState.NOT_REQUESTED,
+        runtime=SyncRuntimeState.RUNNING,
+        hook_outcome=SyncHooksOutcome(
+            hooks=(
+                SyncHookOutcome(
+                    hook=hook,
+                    command=CommandOutcome(exit_code=1),
+                    stdout=b"Failure: stdout-only detail\n",
+                ),
+            ),
+            failure="sync hook 'publish' exited with status 1",
+            host_may_have_changed=True,
+        ),
+    )
+
+    cli._report_explicit_sync("box", SimpleNamespace(state=state), outcome)
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Hook diagnostic: Failure: stdout-only detail." in captured.err
+
+
+@pytest.mark.parametrize(
+    "hook_outcome",
+    (
+        SyncHooksOutcome(
+            failure="sync hook did not start",
+            host_may_have_changed=False,
+        ),
+        SyncHooksOutcome(
+            hooks=(
+                SyncHookOutcome(
+                    hook=SyncHook(
+                        name="publish",
+                        executable="/hooks/publish",
+                        config_path="/project/.libresbx/config.toml",
+                        config_line=4,
+                    ),
+                    command=CommandOutcome(exit_code=1),
+                ),
+            ),
+            failure="sync hook 'publish' exited with status 1",
+            host_may_have_changed=True,
+        ),
+    ),
+)
+def test_explicit_sync_keeps_generic_hook_failure_without_diagnostic(
+    tmp_path, capsys, hook_outcome
+):
+    state, _document, _prefix = _isolated_runtime(tmp_path)
+    outcome = MicrosandboxSyncOutcome(
+        outbound=SyncDirectionState.NOT_REQUESTED,
+        inbound=SyncDirectionState.NOT_REQUESTED,
+        runtime=SyncRuntimeState.RUNNING,
+        hook_outcome=hook_outcome,
+    )
+
+    cli._report_explicit_sync("box", SimpleNamespace(state=state), outcome)
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    expected_state = (
+        "Synchronization hook effects may have been retained."
+        if hook_outcome.host_may_have_changed
+        else "No synchronization hook was started."
+    )
+    assert captured.err.splitlines() == [
+        "Git synchronization for box:",
+        f"Synchronization hook failed: {hook_outcome.failure}. "
+        f"{expected_state}",
+    ]
 
 
 def test_bulk_sync_failure_report_attributes_the_sandbox(tmp_path, capsys):

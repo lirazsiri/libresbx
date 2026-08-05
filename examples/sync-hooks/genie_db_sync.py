@@ -20,6 +20,7 @@ SUPPORTED_REASONS = frozenset(
 )
 MAX_DATABASE_BYTES = 256 * 1024 * 1024
 CHUNK_BYTES = 1024 * 1024
+BUSY_TIMEOUT_MS = 5000
 PathArgument = str | os.PathLike[str]
 
 
@@ -61,8 +62,11 @@ class GenieDatabaseSync:
 
         def _supports_database_sync(self, executable: PathArgument) -> bool:
             probe = (
-                '"$1" --no-interactive db sync --help 2>/dev/null '
-                "| grep -q '^Usage: genie db sync '"
+                'help=$("$1" --no-interactive db sync --help 2>/dev/null) && '
+                "printf '%s\\n' \"$help\" "
+                "| grep -q '^Usage: genie db sync ' && "
+                "printf '%s\\n' \"$help\" "
+                "| grep -q -- '--busy-timeout-ms'"
             )
             result = subprocess.run(
                 self._argv(
@@ -179,6 +183,8 @@ class GenieDatabaseSync:
                 "--no-interactive",
                 "db",
                 "sync",
+                "--busy-timeout-ms",
+                str(BUSY_TIMEOUT_MS),
                 *arguments,
             )
             result = subprocess.run(
@@ -378,6 +384,7 @@ class GenieDatabaseSync:
         if (
             support.returncode != 0
             or not support.stdout.startswith("Usage: genie db sync ")
+            or "--busy-timeout-ms" not in support.stdout
         ):
             raise HookError("host Genie does not support database sync")
         self._host_genie = executable
@@ -391,6 +398,8 @@ class GenieDatabaseSync:
             "--no-interactive",
             "db",
             "sync",
+            "--busy-timeout-ms",
+            str(BUSY_TIMEOUT_MS),
             *(os.fspath(argument) for argument in arguments),
         )
         result = subprocess.run(

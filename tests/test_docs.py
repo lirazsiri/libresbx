@@ -1,5 +1,6 @@
 """Render-gated checks for the installed manual source."""
 
+import json
 import os
 import re
 import shlex
@@ -1040,9 +1041,9 @@ def test_sync_hook_fixture_examples_are_executable_and_convergent(tmp_path):
     assert (project / ".libresbx-python-sync").read_text() == "python:sync\n"
 
 
-@pytest.mark.parametrize("guest_supports_database_sync", (True, False))
+@pytest.mark.parametrize("guest_supports_busy_timeout", (True, False))
 def test_genie_database_sync_example_is_executable_and_convergent(
-    tmp_path, guest_supports_database_sync
+    tmp_path, guest_supports_busy_timeout
 ):
     root = Path(__file__).parents[1]
     example = root / "examples" / "sync-hooks" / "genie_db_sync.py"
@@ -1061,35 +1062,53 @@ def test_genie_database_sync_example_is_executable_and_convergent(
 
     guest_execute = private / "guest-exec"
     guest_calls = private / "guest-calls"
-    unsupported_probe = (
-        ""
-        if guest_supports_database_sync
-        else (
-            'if [ "$1" = sh ] && [ "${4-}" = probe-guest-genie ] '
-            '&& [ "${5-}" = genie ]; then exit 1; fi\n'
-        )
-    )
     guest_execute.write_text(
-        "#!/bin/sh\n"
-        f"printf '%s\\n' \"$*\" >>{shlex.quote(str(guest_calls))}\n"
-        f"{unsupported_probe}"
-        'exec "$@"\n'
+        "#!/usr/bin/env python3\n"
+        "import json\n"
+        "import os\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        "\n"
+        "arguments = sys.argv[1:]\n"
+        f"with Path({str(guest_calls)!r}).open('a') as calls:\n"
+        "    print(json.dumps(arguments), file=calls)\n"
+        "environment = os.environ.copy()\n"
+        "if (\n"
+        f"    {not guest_supports_busy_timeout!r}\n"
+        "    and arguments[:2] == ['sh', '-c']\n"
+        "    and arguments[3:5] == ['probe-guest-genie', 'genie']\n"
+        "):\n"
+        "    environment['LIBRESBX_TEST_OLD_GUEST_GENIE'] = '1'\n"
+        "os.execvpe(arguments[0], arguments, environment)\n"
     )
     guest_execute.chmod(0o700)
 
     fake_genie = binaries / "genie"
     fake_genie.write_text(
         "#!/usr/bin/env python3\n"
+        "import os\n"
+        "import json\n"
         "import shutil\n"
         "import sys\n"
         "from pathlib import Path\n"
         "\n"
+        "with Path(os.environ['GENIE_CALLS']).open('a') as calls:\n"
+        "    print(json.dumps({\n"
+        "        'argv': sys.argv,\n"
+        "        'old_guest': (\n"
+        "            'LIBRESBX_TEST_OLD_GUEST_GENIE' in os.environ\n"
+        "        ),\n"
+        "    }), file=calls)\n"
         "if sys.argv[1:] == ['--no-interactive', 'db', 'sync', '--help']:\n"
         "    print('Usage: genie db sync [options] [database-a] [database-b]')\n"
+        "    if 'LIBRESBX_TEST_OLD_GUEST_GENIE' not in os.environ:\n"
+        "        print('  --busy-timeout-ms MILLISECONDS')\n"
         "    raise SystemExit(0)\n"
         "if sys.argv[1:] == ['--no-interactive', 'board']:\n"
         "    raise SystemExit(0)\n"
-        "arguments = sys.argv[4:]\n"
+        "arguments = sys.argv[sys.argv.index('sync') + 1:]\n"
+        "if arguments[:1] == ['--busy-timeout-ms']:\n"
+        "    arguments = arguments[2:]\n"
         "if '--source' in arguments:\n"
         "    source = Path(arguments[arguments.index('--source') + 1])\n"
         "    destination = Path(\n"
@@ -1114,6 +1133,7 @@ def test_genie_database_sync_example_is_executable_and_convergent(
             "LIBRESBX_SYNC_TMPDIR": str(private),
             "LIBRESBX_GUEST_EXEC": str(guest_execute),
             "XDG_STATE_HOME": str(state),
+            "GENIE_CALLS": str(private / "genie-calls"),
         }
     )
 
@@ -1143,6 +1163,8 @@ def test_genie_database_sync_example_is_executable_and_convergent(
         assert guest_database.read_bytes() == host_database.read_bytes()
 
     calls_before_unchanged_sync = guest_calls.read_text().splitlines()
+    genie_calls = private / "genie-calls"
+    genie_calls_before_unchanged_sync = genie_calls.read_text().splitlines()
     unchanged = subprocess.run(
         (sys.executable, str(example), "post-run"),
         cwd=project,
@@ -1156,8 +1178,23 @@ def test_genie_database_sync_example_is_executable_and_convergent(
     unchanged_calls = guest_calls.read_text().splitlines()[
         len(calls_before_unchanged_sync) :
     ]
-    assert len(unchanged_calls) == 1
-    assert "fingerprint-guest-genie-database" in unchanged_calls[0]
+    assert [json.loads(call) for call in unchanged_calls] == [
+        [
+            "sh",
+            "-c",
+            (
+                'set -eu; for suffix in "" "-wal"; do '
+                'candidate="$1$suffix"; if [ -f "$candidate" ]; then '
+                'sha256sum -- "$candidate" | cut -d " " -f 1; '
+                'else printf "missing\\n"; fi; done'
+            ),
+            "fingerprint-guest-genie-database",
+            str(guest_database),
+        ]
+    ]
+    assert genie_calls.read_text().splitlines() == (
+        genie_calls_before_unchanged_sync
+    )
 
     host_database.write_bytes(b"host change after cached synchronization")
     changed = subprocess.run(
@@ -1184,14 +1221,68 @@ def test_genie_database_sync_example_is_executable_and_convergent(
     assert invalid.stdout == ""
     assert invalid.stderr == "usage: genie_db_sync.py REASON\n"
 
-    guest_dialogue = guest_calls.read_text().splitlines()
+    guest_dialogue = tuple(
+        json.loads(call) for call in guest_calls.read_text().splitlines()
+    )
+    genie_dialogue = tuple(
+        json.loads(call) for call in genie_calls.read_text().splitlines()
+    )
+    database_sync_calls = tuple(
+        entry["argv"]
+        for entry in genie_dialogue
+        if "sync" in entry["argv"] and "--help" not in entry["argv"]
+    )
+    assert database_sync_calls
+    assert all(call.count("--busy-timeout-ms") == 1 for call in database_sync_calls)
+    assert all(
+        call[call.index("--busy-timeout-ms") + 1] == "5000"
+        for call in database_sync_calls
+    )
+    guest_probes = tuple(
+        call
+        for call in guest_dialogue
+        if "probe-guest-genie" in call
+    )
+    assert guest_probes
+    assert all(
+        len(call) == 5
+        and call[:2] == ["sh", "-c"]
+        and call[3] == "probe-guest-genie"
+        for call in guest_probes
+    )
+    direct_guest_probes = tuple(
+        call for call in guest_probes if call[4] == "genie"
+    )
+    cached_guest_probes = tuple(
+        call for call in guest_probes if call[4] != "genie"
+    )
+    assert len(direct_guest_probes) == 6
+    help_invocations = tuple(
+        entry
+        for entry in genie_dialogue
+        if entry["argv"][1:]
+        == ["--no-interactive", "db", "sync", "--help"]
+    )
+    assert help_invocations
+    old_guest_help = tuple(
+        entry for entry in help_invocations if entry["old_guest"]
+    )
     cache_installs = tuple(
         call for call in guest_dialogue if "cache-host-genie" in call
     )
-    if guest_supports_database_sync:
+    if guest_supports_busy_timeout:
         assert cache_installs == ()
+        assert cached_guest_probes == ()
+        assert old_guest_help == ()
     else:
         assert len(cache_installs) == 1
+        assert len(cached_guest_probes) == 6
+        assert len(old_guest_help) == 6
+        assert all(
+            entry["argv"][1:]
+            == ["--no-interactive", "db", "sync", "--help"]
+            for entry in old_guest_help
+        )
         cached_genie = (
             guest.parent
             / ".libresbx-cache"
@@ -1201,7 +1292,7 @@ def test_genie_database_sync_example_is_executable_and_convergent(
         normalizations = tuple(
             call
             for call in guest_dialogue
-            if "--no-interactive board" in call
+            if "normalize-guest-genie-database" in call
         )
         assert len(normalizations) == 6
 

@@ -2702,6 +2702,33 @@ class MicrosandboxLifecycleSyncFailure(InfrastructureFailure):
         self.restoration_failure = failure.restoration_failure
 
 
+_SYNC_HOOK_DIAGNOSTIC_DISPLAY_LIMIT = 240
+
+
+def _sync_hook_failure_diagnostic(outcome: SyncHooksOutcome) -> str | None:
+    """Select one small terminal-safe line from a failed hook's output."""
+
+    failed = next(
+        (hook for hook in reversed(outcome.hooks) if not hook.succeeded),
+        None,
+    )
+    if failed is None:
+        return None
+    selected = failed.stderr if failed.stderr else failed.stdout
+    for raw_line in reversed(selected.splitlines()):
+        diagnostic = sanitize_session_display(
+            raw_line.decode("utf-8", "replace")
+        ).strip()
+        if not diagnostic:
+            continue
+        if len(diagnostic) > _SYNC_HOOK_DIAGNOSTIC_DISPLAY_LIMIT:
+            diagnostic = (
+                diagnostic[: _SYNC_HOOK_DIAGNOSTIC_DISPLAY_LIMIT - 3] + "..."
+            )
+        return diagnostic
+    return None
+
+
 def render_microsandbox_sync_failure(
     failure: MicrosandboxLifecycleSyncFailure,
 ) -> str:
@@ -2710,6 +2737,10 @@ def render_microsandbox_sync_failure(
     context: list[str] = []
     hook_outcome = failure.hook_outcome
     if hook_outcome is not None and hook_outcome.failure is not None:
+        diagnostic = _sync_hook_failure_diagnostic(hook_outcome)
+        diagnostic_suffix = (
+            f" Hook diagnostic: {diagnostic}." if diagnostic else ""
+        )
         state = (
             "Synchronization hook effects may have been retained."
             if hook_outcome.host_may_have_changed
@@ -2718,11 +2749,12 @@ def render_microsandbox_sync_failure(
         if failure.reason == "sync":
             context.append(
                 f"Synchronization hooks failed: {hook_outcome.failure}. "
-                f"{state} Retry after repairing the hook."
+                f"{state}{diagnostic_suffix} Retry after repairing the hook."
             )
         else:
             context.append(
                 f"Synchronization hook failed: {hook_outcome.failure}. {state}"
+                f"{diagnostic_suffix}"
             )
     elif hook_outcome is not None and hook_outcome.host_may_have_changed:
         context.append(

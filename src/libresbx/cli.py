@@ -90,6 +90,7 @@ from .microsandbox_backend import (
     MicrosandboxSyncOutcome,
     MicrosandboxWorkspaceHooks,
     _CoordinatedEffect,
+    _sync_hook_failure_diagnostic,
     SyncBlockedReason,
     SyncDirectionState,
     SyncRuntimeState,
@@ -1472,6 +1473,10 @@ def _report_explicit_sync(
             ).splitlines()
         )
     elif not outcome.hook_outcome.succeeded:
+        diagnostic = _sync_hook_failure_diagnostic(outcome.hook_outcome)
+        diagnostic_suffix = (
+            f" Hook diagnostic: {diagnostic}." if diagnostic else ""
+        )
         state = (
             "Synchronization hook effects may have been retained."
             if outcome.hook_outcome.host_may_have_changed
@@ -1479,7 +1484,7 @@ def _report_explicit_sync(
         )
         lines.append(
             f"Synchronization hook failed: {outcome.hook_outcome.failure}. "
-            f"{state}"
+            f"{state}{diagnostic_suffix}"
         )
     if (
         outcome.runtime is SyncRuntimeState.UNCERTAIN
