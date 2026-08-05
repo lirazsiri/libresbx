@@ -741,6 +741,25 @@ The approved plan remains ready for execution.
   contract surface, so validation repeated both group gates after the automatic
   merge rather than relying only on their isolated branch results.
 
+### Group 2 Execution Review, 2026-08-05T08:23:24Z
+
+- **Target:** `975910fe9d0575f595fc4549c1a2d1e3a79a8638`
+- **Reviewer:** `/root/review_fast_reuse_group2`
+- **Verdict:** **FIX-FIRST**
+- **HIGH gap:** detachable-session reconciliation can autostop a sandbox after
+  selection cached `Running`, but does not invalidate that inspection. Session
+  preparation then skips restart and sends the workload to the stopped target.
+- **Required correction:** invalidate invocation facts immediately after a
+  successful final-session autostop. Add deterministic cached-running,
+  autostop, fresh-inspect, start, single-exec coverage, including local session
+  tests and the aggregate gate.
+- **Other evidence:** generation labels, narrow private atomic preparation
+  records, warm no-session exact reuse, credential sharing, and no-retry
+  same-generation failure behavior passed review. The engineer reported 807
+  required-gate, 127 auth, 138 CLI/architecture, 10 deterministic, and 2,181
+  aggregate passes.
+- **Fix budget:** loop 1 of 3, using the repository override.
+
 ### Group 3 Performance Review, 2026-08-05
 
 - **Target:** `8339dbe3a7bf2c1764e15af405a85f764d5b6bad`
