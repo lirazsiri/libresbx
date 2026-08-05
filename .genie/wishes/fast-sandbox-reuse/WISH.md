@@ -760,6 +760,27 @@ The approved plan remains ready for execution.
   aggregate passes.
 - **Fix budget:** loop 1 of 3, using the repository override.
 
+### Group 2 Execution Rereview, 2026-08-05T08:39:08Z
+
+- **Target:** `efbc171acae376cc18a5233ff13f1112b67bf60c`
+- **Reviewer:** `/root/review_fast_reuse_group2`
+- **Verdict:** **FIX-FIRST**
+- **Resolved:** successful final-session autostop invalidates cached inspection;
+  failed stop preserves facts and errors; production-provider regression proves
+  stop, fresh inspect, restart, and one workload execution.
+- **HIGH gap:** empty production local-session reconciliation performs two
+  guest inventories before and two after the workload. Skip inventory when
+  trusted host context proves no detachable session exists, share one
+  observation per unchanged boundary, and invalidate it after relevant
+  mutations.
+- **Required coverage:** production-shaped empty warm reuse must be exactly
+  version, inspect, workload exec; terminal, live, and uncertain contexts must
+  still trigger required reconciliation and race revalidation.
+- **Evidence:** 130 local-session tests and 806 Group 2 tests passed with two
+  opt-in skips. Two transient non-disk failures passed on clean baseline and
+  candidate reruns; disk exhaustion explained the remaining aggregate cascade.
+- **Fix budget:** loop 2 of 3, using the repository override.
+
 ### Group 3 Performance Review, 2026-08-05
 
 - **Target:** `8339dbe3a7bf2c1764e15af405a85f764d5b6bad`
