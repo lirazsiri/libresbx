@@ -224,9 +224,9 @@ logical sparse sizes, not current physical allocation.
 
 List sandboxes launched from the current directory by default. SELECTOR may be
 an existing directory or a sandbox name fragment; use / to list all sandboxes.
-The table reports unavailable, available, or running Docker capability and the
-storage driver when running. Enriched JSON also reports resolved image, logical
-capacities, Docker mount, init source, and unobserved physical allocation.
+Enriched JSON also reports resolved image, logical capacities, Docker mount,
+init source, and unobserved physical allocation without probing the guest
+Docker daemon.
 
 Options:
   --json          Print enriched JSON

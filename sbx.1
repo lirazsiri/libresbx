@@ -165,18 +165,11 @@ prints sanitized names only. The two output modes are mutually exclusive.
 .PP
 The default table has
 .B NAME IMAGE STATUS CREATED
-columns. Sandboxes with the current Docker identity schema add a
-.B DOCKER
-column. It reports
-.BR unavailable ,
-.BR available ,
-or
-.BR running ,
-and appends the storage driver when a running daemon reports one. Enriched
+columns. Enriched
 .B \--json
 records also report the resolved image digest, logical root and Docker
 capacities, Docker mount and volume, init source, and unobserved physical
-allocation. Status examples are:
+allocation without probing the guest Docker daemon. Status examples are:
 .TP
 .B Running
 The VM is running.

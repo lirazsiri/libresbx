@@ -168,8 +168,6 @@ _INIT_CREATE_CLEANUP_SECONDS = 1.0
 _INIT_CREATE_POLL_SECONDS = 0.01
 _IMAGE_INSPECT_OUTPUT_LIMIT = 1024 * 1024
 _IMAGE_OPERATION_TIMEOUT_SECONDS = 1800
-_DOCKER_INVENTORY_OUTPUT_LIMIT = 4 * 1024
-_DOCKER_INVENTORY_TIMEOUT_SECONDS = 5.0
 _DOCKER_READINESS_TIMEOUT_SECONDS = 60.0
 _DOCKER_READINESS_POLL_SECONDS = 0.5
 _MICROSANDBOX_VERSION = re.compile(
@@ -3447,11 +3445,6 @@ def execute_provider_command(
 
     resolved_dependencies = dependencies or MicrosandboxDependencies()
     run = resolved_dependencies.run
-    inventory_bounded_run = (
-        _run_with_bounded_output
-        if dependencies is None
-        else resolved_dependencies.bounded_run
-    )
     guest_sync_run = run
     runtime_environment = dict(os.environ if environment is None else environment)
     if current_directory is not None:
@@ -3484,9 +3477,6 @@ def execute_provider_command(
             selector=selector,
             output=list_output or "table",
             run=run,
-            bounded_run=inventory_bounded_run,
-            monotonic=resolved_dependencies.monotonic,
-            sleep=resolved_dependencies.sleep,
             prefix=prefix,
             environment=runtime_environment,
             hooks=inventory_hooks,
@@ -5479,7 +5469,6 @@ class _DockerInventory:
     mount: str | None = None
     volume: str | None = None
     init_source: str | None = None
-    storage_driver: str | None = None
     schema: bool = False
 
     def document(self) -> dict[str, object]:
@@ -5498,7 +5487,6 @@ class _DockerInventory:
                 "mount": self.mount,
                 "volume": self.volume,
                 "init_source": self.init_source,
-                "storage_driver": self.storage_driver,
             },
         }
 
@@ -5508,9 +5496,6 @@ def _execute_inventory_list(
     selector: str | None,
     output: str,
     run,
-    bounded_run,
-    monotonic,
-    sleep,
     prefix: Sequence[str],
     environment: Mapping[str, str],
     hooks: MicrosandboxInventoryHooks | None,
@@ -5571,9 +5556,6 @@ def _execute_inventory_list(
         _enrich_inventory_record(
             item,
             run=run,
-            bounded_run=bounded_run,
-            monotonic=monotonic,
-            sleep=sleep,
             prefix=prefix,
             environment=environment,
             hooks=hooks,
@@ -5608,9 +5590,6 @@ def _enrich_inventory_record(
     provider: Mapping[str, object],
     *,
     run,
-    bounded_run,
-    monotonic,
-    sleep,
     prefix: Sequence[str],
     environment: Mapping[str, str],
     hooks: MicrosandboxInventoryHooks | None,
@@ -5640,16 +5619,8 @@ def _enrich_inventory_record(
         else None
     )
     docker = _inventory_docker(
-        status=status,
         active=active,
         labels=labels,
-        name=name,
-        run=run,
-        bounded_run=bounded_run,
-        monotonic=monotonic,
-        sleep=sleep,
-        prefix=prefix,
-        environment=environment,
     )
     if hooks is not None:
         try:
@@ -5701,16 +5672,8 @@ def _inventory_inspection(
 
 def _inventory_docker(
     *,
-    status: str,
     active: Mapping[str, object] | None,
     labels: Mapping[str, object] | None,
-    name: str,
-    run,
-    bounded_run,
-    monotonic,
-    sleep,
-    prefix: Sequence[str],
-    environment: Mapping[str, str],
 ) -> _DockerInventory:
     if not isinstance(labels, dict) or labels.get(_DOCKER_SCHEMA_LABEL) != (
         _DOCKER_SCHEMA_VERSION
@@ -5742,89 +5705,6 @@ def _inventory_docker(
         if effective == "on" and mount is not None
         else DockerState.UNAVAILABLE
     )
-    driver = None
-    if state is DockerState.AVAILABLE and status == "Running":
-        deadline = monotonic() + _DOCKER_INVENTORY_TIMEOUT_SECONDS
-        remaining_output = _DOCKER_INVENTORY_OUTPUT_LIMIT
-        for attempt in range(2):
-            remaining_time = deadline - monotonic()
-            if remaining_time <= 0 or remaining_output <= 0:
-                break
-            argv = (
-                *prefix,
-                "exec",
-                "--quiet",
-                "--stream",
-                "--timeout",
-                "2s",
-                "--user",
-                "root",
-                name,
-                "--",
-                "docker",
-                "info",
-                "--format",
-                "{{.Driver}}",
-            )
-            completed = None
-            stdout: bytes | None = b""
-            stderr: bytes | None = b""
-            try:
-                if bounded_run is not None:
-                    completed = bounded_run(
-                        argv,
-                        env=environment,
-                        timeout=remaining_time,
-                        output_limit=remaining_output,
-                    )
-                    completed = _validate_bounded_output(
-                        completed, remaining_output
-                    )
-                else:
-                    completed = run(
-                        argv,
-                        env=environment,
-                        stdin=subprocess.DEVNULL,
-                        check=False,
-                        capture_output=True,
-                        timeout=remaining_time,
-                    )
-            except subprocess.TimeoutExpired as error:
-                stdout = error.output or b""
-                stderr = error.stderr or b""
-            except (OSError, ValueError, subprocess.SubprocessError):
-                pass
-            if completed is not None:
-                stdout = completed.stdout or b""
-                stderr = completed.stderr or b""
-            if isinstance(stdout, str):
-                stdout = stdout.encode("utf-8", "replace")
-            if isinstance(stderr, str):
-                stderr = stderr.encode("utf-8", "replace")
-            attempt_output_limit = remaining_output
-            if isinstance(stdout, bytes) and isinstance(stderr, bytes):
-                output_size = len(stdout) + len(stderr)
-                remaining_output = max(0, remaining_output - output_size)
-            else:
-                output_size = attempt_output_limit + 1
-                remaining_output = 0
-            if completed is not None and completed.returncode == 0:
-                decoded = ""
-                if output_size <= attempt_output_limit:
-                    decoded = stdout.decode("utf-8", "replace").strip()
-                    candidate = sanitize_session_display(decoded)
-                else:
-                    candidate = ""
-                if candidate and "\n" not in decoded and "\r" not in decoded:
-                    state = DockerState.RUNNING
-                    driver = candidate
-                    break
-            if attempt == 0:
-                remaining_time = deadline - monotonic()
-                if remaining_time <= 0 or remaining_output <= 0:
-                    break
-                sleep(min(0.25, remaining_time))
-
     digest = label(_IMAGE_MANIFEST_LABEL)
     if digest is not None and _MANIFEST_DIGEST.fullmatch(digest) is None:
         digest = None
@@ -5839,7 +5719,6 @@ def _inventory_docker(
         mount=mount,
         volume=volume if mount is not None else None,
         init_source=init_source,
-        storage_driver=driver,
         schema=True,
     )
 
@@ -5883,10 +5762,7 @@ def _render_inventory_table(
     if not records:
         return ""
 
-    show_docker = any(record.docker.schema for record in records)
     headers = ["NAME", "IMAGE", "STATUS"]
-    if show_docker:
-        headers.append("DOCKER")
     headers.append("CREATED")
     values = []
     for record in records:
@@ -5895,8 +5771,6 @@ def _render_inventory_table(
             sanitize_session_display(record.image),
             _inventory_display_status(record),
         ]
-        if show_docker:
-            row.append(_inventory_docker_status(record.docker))
         row.append(record.created)
         values.append(row)
     widths = [
@@ -5923,12 +5797,6 @@ def _render_inventory_table(
                 cells[2] = f"\x1b[2m{cells[2]}\x1b[0m"
         lines.append("  ".join(cells))
     return "\n".join(lines) + "\n"
-
-
-def _inventory_docker_status(docker: _DockerInventory) -> str:
-    if docker.storage_driver is not None:
-        return f"{docker.state.value}/{docker.storage_driver}"
-    return docker.state.value
 
 
 def _inventory_display_status(record: _InventoryRecord) -> str:

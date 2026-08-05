@@ -1305,17 +1305,14 @@ def test_real_libresbx_default_explicit_and_no_docker_paths(
         default_details = default_record.get("libresbx")
         assert isinstance(default_details, dict)
         assert default_details["root"]["logical_capacity"] == "20G"
-        assert default_details["docker"]["state"] == "running"
+        assert default_details["docker"]["state"] == "available"
         assert default_details["docker"]["logical_capacity"] == "50G"
         assert default_details["docker"]["physical_allocation"] == (
             "not-observable"
         )
         assert default_details["docker"]["mount"] == "/var/lib/docker"
         assert default_details["docker"]["init_source"] == "inferred"
-        assert default_details["docker"]["storage_driver"] in {
-            "overlayfs",
-            "overlay2",
-        }
+        assert "storage_driver" not in default_details["docker"]
         assert re.fullmatch(
             r"sha256:[0-9a-f]{64}", default_details["image_digest"]
         )
@@ -1360,7 +1357,7 @@ def test_real_libresbx_default_explicit_and_no_docker_paths(
         assert explicit_available["init_source"] == "explicit"
         assert explicit_available["mount"] == "/var/lib/docker"
         assert explicit_available["volume"] in owned_provider_volumes
-        assert explicit_available["storage_driver"] is None
+        assert "storage_driver" not in explicit_available
         explicit_pid_before = _pid_one_evidence(
             executable,
             environment,
@@ -1403,14 +1400,11 @@ def test_real_libresbx_default_explicit_and_no_docker_paths(
             timeout=240,
         )
         explicit_record = _libresbx_record(environment, explicit_project)
-        explicit_running = explicit_record["libresbx"]["docker"]
-        assert explicit_running["state"] == "running"
-        assert explicit_running["volume"] == explicit_available["volume"]
-        assert explicit_running["mount"] == "/var/lib/docker"
-        assert explicit_record["libresbx"]["docker"]["storage_driver"] in {
-            "overlayfs",
-            "overlay2",
-        }
+        explicit_after_start = explicit_record["libresbx"]["docker"]
+        assert explicit_after_start["state"] == "available"
+        assert explicit_after_start["volume"] == explicit_available["volume"]
+        assert explicit_after_start["mount"] == "/var/lib/docker"
+        assert "storage_driver" not in explicit_after_start
         _sbx_success(
             environment,
             explicit_project,

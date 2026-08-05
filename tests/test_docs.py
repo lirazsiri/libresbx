@@ -748,8 +748,9 @@ def test_docker_defaults_observability_and_storage_contract_are_in_parity():
 
     assert "Docker defaults to auto" in run_help
     assert "logical sparse sizes" in run_help
-    assert "unavailable, available, or running" in list_help
-    assert "storage driver" in list_help
+    assert "without probing the guest Docker daemon" in " ".join(
+        list_help.split()
+    )
     assert "unobserved physical allocation" in list_help
     assert "KVM, firmware, and host storage" in diagnose_help
 

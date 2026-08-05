@@ -160,7 +160,7 @@ class TestKvmWorkspacePolicyDryRun:
         assert not marker.exists()
 
 
-def test_list_observes_persisted_docker_identity_state_and_driver(
+def test_list_reports_persisted_docker_identity_without_guest_probe(
     sandbox_bin, tmp_path
 ):
     home = tmp_path / "home"
@@ -198,7 +198,7 @@ elif arguments[:1] == ["inspect"]:
         }},
     }}))
 elif arguments[:1] == ["exec"]:
-    print("overlay2")
+    raise SystemExit(92)
 else:
     raise SystemExit(91)
 """
@@ -220,13 +220,12 @@ else:
             "physical_allocation": "not-observable",
         },
         "docker": {
-            "state": "running",
+            "state": "available",
             "logical_capacity": "50G",
             "physical_allocation": "not-observable",
             "mount": "/var/lib/docker",
             "volume": "libresbx-docker-observed",
             "init_source": "inferred",
-            "storage_driver": "overlay2",
         },
     }
 
@@ -234,8 +233,8 @@ else:
         ["ls", "/"], cwd=tmp_path, env={"HOME": str(home)}
     )
     assert table.returncode == 0, table.stderr
-    assert "DOCKER" in table.stdout
-    assert "running/overlay2" in table.stdout
+    assert "DOCKER" not in table.stdout
+    assert "overlay2" not in table.stdout
 
 class TestKvmLiveWorkspacePolicyDryRun:
     def test_live_git_preview_distinguishes_active_and_skipped_absent_masks(

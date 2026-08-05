@@ -145,13 +145,13 @@ capability, while `docker off` and `--no-docker` select the non-Docker built-in
 image without that disk, `/run` tmpfs, or daemon.
 
 LibreSBX starts labeled images with Docker as the inferred init. An explicit
-template `INIT` keeps PID 1 and leaves Docker available for the guest to start
-later. Docker uses native `overlayfs` or `overlay2`; no host Docker socket or
-authority is shared. `sbx ls` reports unavailable, available, or running and
-shows the driver when observable. Its JSON and `--dry-run` capacities are
-logical. Sparse physical allocation grows with writes, may remain at a
-high-water mark after deletion, and is not automatically reclaimed. Removing
-a managed sandbox removes its exactly owned Docker disk after verification.
+template `INIT` keeps PID 1; the guest can start Docker later. Docker uses native
+`overlayfs` or `overlay2`; no host Docker authority is shared. `sbx ls --json`
+reports the configured Docker capacity, mount, volume, and init source without
+probing the guest daemon. JSON and `--dry-run` capacities are logical. Sparse
+allocation grows with writes, may remain at a high-water mark after deletion,
+and is not automatically reclaimed. Removing a managed sandbox removes its
+exactly owned Docker disk after verification.
 
 ### Detachable sessions
 
