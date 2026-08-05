@@ -1807,12 +1807,19 @@ class TestUsage:
             store.load()
 
     @pytest.mark.parametrize(
-        ("requested_mode", "selected_mode"),
+        ("requested_mode", "selected_mode", "changed_preparation"),
         (
-            (WorkspaceMode.LIVE_GIT, WorkspaceMode.ISOLATED_GIT),
-            (WorkspaceMode.ISOLATED_GIT, WorkspaceMode.LIVE_GIT),
+            (WorkspaceMode.LIVE_GIT, WorkspaceMode.ISOLATED_GIT, False),
+            (WorkspaceMode.ISOLATED_GIT, WorkspaceMode.LIVE_GIT, False),
+            (WorkspaceMode.LIVE_GIT, WorkspaceMode.ISOLATED_GIT, True),
+            (WorkspaceMode.ISOLATED_GIT, WorkspaceMode.LIVE_GIT, True),
         ),
-        ids=("live-to-isolated", "isolated-to-live"),
+        ids=(
+            "live-to-isolated-unchanged",
+            "isolated-to-live-unchanged",
+            "live-to-isolated-changed",
+            "isolated-to-live-changed",
+        ),
     )
     def test_forced_refresh_uses_selected_workspace_policy_for_plan_and_hooks(
         self,
@@ -1820,6 +1827,7 @@ class TestUsage:
         monkeypatch,
         requested_mode,
         selected_mode,
+        changed_preparation,
     ):
         project = tmp_path / "project"
         project.mkdir()
@@ -1833,8 +1841,7 @@ class TestUsage:
             WorkspaceMode.LIVE_GIT: live,
         }
         requested_policy = policies[requested_mode]
-        selected_policy = policies[selected_mode]
-        captured = {"replacement": [], "hooks": []}
+        captured = {"replacement": [], "hooks": [], "sessions": []}
 
         monkeypatch.setattr(
             cli,
@@ -1852,25 +1859,51 @@ class TestUsage:
             lambda image, **_kwargs: ResolvedMicrosandboxImage(
                 image,
                 "sha256:" + "d" * 64,
-                DockerLabelOutcome.ABSENT,
+                DockerLabelOutcome.ENABLED,
             ),
         )
 
-        def select(plan, **_kwargs):
-            return (
-                replace(
-                    plan,
-                    sandbox_name="sbx-selected",
-                    identity="a" * 64,
-                    workspace_policy=selected_policy,
-                    selected_preparation_revision="b" * 64,
+        real_select = cli.select_microsandbox_plan
+
+        def select(plan, **kwargs):
+            labels = {
+                "sbx.managed": "true",
+                "sbx.identity": "a" * 64,
+                "sbx.host-cwd": plan.host_cwd,
+                "sbx.cwd": plan.cwd,
+                "sbx.workspace-mode": selected_mode.value,
+                "sbx.reuse-schema": "1",
+                "sbx.force-reuse-identity": plan.force_reuse_identity,
+                "sbx.preparation-revision": (
+                    "b" * 64
+                    if changed_preparation
+                    else plan.preparation_revision
                 ),
-                True,
-            )
+                **dict(plan.docker_identity_labels()),
+            }
+
+            def run(argv, **_options):
+                if argv[1] == "list":
+                    document = [{"name": "sbx-selected"}]
+                elif argv[1] == "inspect":
+                    document = {
+                        "status": "Running",
+                        "active_config": {"labels": labels},
+                    }
+                else:
+                    raise AssertionError(argv)
+                return subprocess.CompletedProcess(
+                    argv, 0, json.dumps(document), ""
+                )
+
+            kwargs["dependencies"] = MicrosandboxDependencies(run=run)
+            return real_select(plan, **kwargs)
 
         monkeypatch.setattr(cli, "select_microsandbox_plan", select)
 
         def refresh(_selected, replacement, **_kwargs):
+            if not changed_preparation:
+                pytest.fail("unchanged forced refresh removed its selection")
             captured["replacement"].append(replacement.workspace_policy)
             return replace(replacement, sandbox_name="sbx-selected")
 
@@ -1895,6 +1928,7 @@ class TestUsage:
 
             def __init__(self, plan, **_kwargs):
                 self.plan = plan
+                captured["sessions"].append(plan)
 
             def execute(self):
                 return CommandOutcome(exit_code=0)
@@ -1928,10 +1962,20 @@ class TestUsage:
         )
 
         assert result == 0
-        assert captured == {
-            "replacement": [selected_policy],
-            "hooks": [selected_policy],
-        }
+        assert [policy.mode for policy in captured["hooks"]] == [selected_mode]
+        assert [policy.mode for policy in captured["replacement"]] == (
+            [selected_mode] if changed_preparation else []
+        )
+        assert len(captured["sessions"]) == 1
+        session_plan = captured["sessions"][0]
+        assert session_plan.workspace_policy is not None
+        assert session_plan.workspace_policy.mode is selected_mode
+        assert session_plan.docker_capable is True
+        assert session_plan.init == "/usr/bin/dockerd"
+        assert session_plan.image_manifest_digest == "sha256:" + "d" * 64
+        assert session_plan.selected_preparation_revision == (
+            None if changed_preparation else session_plan.preparation_revision
+        )
 
     def test_unchanged_refresh_reuses_with_current_environment_and_entrypoint(
         self, tmp_path, monkeypatch

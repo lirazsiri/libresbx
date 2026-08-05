@@ -2529,7 +2529,7 @@ def select_microsandbox_plan(
                 f"Managed sandbox {name!r} has an unknown workspace mode"
             ) from error
         selected_plan = replace(
-            plan,
+            selected_plan,
             workspace_policy=replace(
                 plan.workspace_policy,
                 mode=authoritative_mode,
