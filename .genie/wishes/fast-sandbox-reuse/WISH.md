@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | IN_PROGRESS |
+| **Status** | DRAFT |
 | **Slug** | `fast-sandbox-reuse` |
 | **Date** | 2026-08-05 |
 | **Author** | Liraz Siri |
@@ -85,6 +85,9 @@ phase before and after implementation.
   skipping fetch when only one side of the synchronization baseline matches.
 - Python import/startup optimization, Microsandbox runtime changes, Genie hook
   changes, or broad diagnostic scans on ordinary run and exec paths.
+- Recovery or migration for detachable guest sessions orphaned by development
+  builds that predate the pending-start marker. This feature is unreleased;
+  users with uncertain legacy sandboxes refresh or recreate them.
 - Version bumps, release work, remote pushes, or pull requests.
 
 ## Decisions
@@ -101,6 +104,7 @@ phase before and after implementation.
 | 8 | Keep current fetch validation and both pruning passes on every slow-path synchronization. | The untrusted guest boundary still requires validation; pruning cannot be inferred safely after any relevant ref map changes. |
 | 9 | Measure the installed CLI against direct Microsandbox on the same host and already-running sandbox, and also assert deterministic provider-call counts. | Wall-clock evidence proves user benefit while call-count tests prevent the redundant work from returning. |
 | 10 | Add a creation-unique label to every new managed sandbox and require it to match before using persisted preparation facts. | Deterministic plan identity is reused after remove/create and is not a generation identifier, especially outside isolated Git mode. |
+| 11 | Pending-start markers protect detachable sessions started by this implementation; do not add rollout state or recovery for sessions orphaned by earlier development builds. | LibreSBX is unreleased and the user explicitly accepts this edge case. A one-time legacy inventory marker would add compatibility state for behavior with no supported consumer. |
 
 ### Input partition
 
@@ -140,7 +144,8 @@ failure; users request a fresh environment with `--new` or explicit removal.
   profile after these hot-path calls are removed; a daemon or watcher requires
   evidence that bounded on-demand metadata checks remain material; Git graph
   caching requires evidence that slow-path pruning is still frequent enough to
-  matter.
+  matter. Recovery of pre-marker orphaned sessions is deferred until a released
+  version creates a real compatibility obligation.
 - **Complexity removed:** no periodic validation, cache eviction policy beyond
   disposable/versioned entries, template replay protocol, reachability cache,
   persistent service, compatibility alias, or second synchronization format.
@@ -322,6 +327,10 @@ observations needed to execute in its already-prepared target.
   explicit sandbox removal provides the documented recovery.
 - [ ] `ls`, selector ambiguity, explicit bulk lifecycle commands, and first-use
   adoption retain complete discovery behavior.
+- [ ] Pending-start state prevents interrupted session creation by this version
+  from being mistaken for an empty sandbox. Pre-marker orphan recovery and
+  upgrade migration are not implemented; uncertain development sandboxes are
+  refreshed or recreated.
 
 **Validation:**
 ```bash
@@ -828,6 +837,18 @@ The approved plan remains ready for execution.
 - **Corrective route:** obtain explicit authorization for one higher-effort
   fresh engineering and independent rereview cycle, or revise the wish.
 - **Budget:** attempts=3/3; effort_escalations=0/2; appeal=none.
+
+### User Scope Decision, 2026-08-05
+
+- **Decision:** pre-token orphan recovery is an accepted development-only edge
+  case and is now explicitly out of scope. LibreSBX is unreleased, so backwards
+  compatibility for earlier development builds is not required.
+- **Effect:** the final Group 2 blocker is superseded. Candidate `17c996b`
+  remains subject to fresh plan review and execution rereview against the
+  amended contract; no fourth compatibility fix is authorized or needed.
+- **Recovery contract:** users who distrust a legacy sandbox refresh or
+  recreate it. Pending-start protection remains required for sessions begun by
+  the current implementation.
 
 ### Group 3 Performance Review, 2026-08-05
 
