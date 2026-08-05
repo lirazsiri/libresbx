@@ -926,6 +926,23 @@ The approved plan remains ready for execution.
   diff checks passed.
 - **Quality fix budget:** resolved at loop 1 of 1.
 
+### Group 2 Integration Validation, 2026-08-05
+
+- **Integrated commit:** `d9fd151af7e40e661a5b454b574f0c4a0a27df80`
+- **Candidate:** `703a4c34942e93786d0dd4049071543bc0bd83d9`
+- **Result:** the widened backend, CLI, local-session, credential, auth-mount,
+  and Git-return gate passed 1,224 tests with two opt-in real-host skips and
+  five exact Python 3.14 process-lock/reaping deselections. Compileall and
+  aggregate diff checks passed.
+- **Environment evidence:** the unmodified Group 2 command passed 815 tests,
+  skipped two opt-in real-host nodes, and reproduced only the known active-lease
+  `/proc/locks` failure. A transient local-session cleanup race passed all three
+  parameterizations on immediate rerun and the complete widened recheck.
+- **Scope rationale:** Group 2 changed backend, CLI, credential, Git state, and
+  local/session orchestration boundaries, so integration validation covered all
+  twelve changed source and test surfaces rather than only the nominal group
+  command.
+
 ### Group 3 Performance Review, 2026-08-05
 
 - **Target:** `8339dbe3a7bf2c1764e15af405a85f764d5b6bad`
