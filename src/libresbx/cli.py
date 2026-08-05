@@ -959,6 +959,7 @@ def _run_microsandbox(
             workspace_policy = selected_policy
             assert workspace_policy is not None
             if effective_refresh:
+                requested_workspace_policy = workspace_policy
                 requested_plan = build(
                     resolved_template,
                     agent_payload,

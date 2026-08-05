@@ -42,6 +42,7 @@ from libresbx.git_return import (
     generation_sync_lock,
     GitSyncFailure,
     InboundSyncResult,
+    initialize_state_layout,
     RemoteTrackingPrefix,
     StateLayout,
     SessionHostContext,
@@ -764,6 +765,7 @@ def test_stable_selection_reuses_changed_preparation_without_refresh(tmp_path):
             **_managed_labels(plan, identity="e" * 64),
             "sbx.reuse-schema": "1",
             "sbx.reuse-identity": plan.reuse_identity,
+            "sbx.preparation-revision": plan.preparation_revision,
         }
     }
 
@@ -782,10 +784,10 @@ def test_stable_selection_reuses_changed_preparation_without_refresh(tmp_path):
     assert selected.sandbox_name == name
     assert selected.identity == "e" * 64
     assert selected.preparation_revision == plan.preparation_revision
-    assert selected.selected_preparation_revision is None
+    assert selected.selected_preparation_revision == plan.preparation_revision
 
 
-def test_new_plan_labels_stable_reuse_identity_without_prep_success_claim(tmp_path):
+def test_new_plan_labels_stable_reuse_and_planned_preparation_revision(tmp_path):
     plan = _plan(tmp_path, template=_template(tmp_path / "template"))
 
     argv = plan.create_argv("/usr/bin/msb")
@@ -794,7 +796,7 @@ def test_new_plan_labels_stable_reuse_identity_without_prep_success_claim(tmp_pa
     assert f"sbx.identity={plan.identity}" in argv
     assert f"sbx.reuse-identity={plan.reuse_identity}" in argv
     assert f"sbx.force-reuse-identity={plan.force_reuse_identity}" in argv
-    assert not any("preparation-revision" in argument for argument in argv)
+    assert f"sbx.preparation-revision={plan.preparation_revision}" in argv
 
 
 def test_named_managed_run_can_reuse_a_fresh_sandbox_by_stable_identity(tmp_path):
@@ -1262,10 +1264,10 @@ def test_exact_managed_selector_reuses_same_agent_mode_payload_mismatch(tmp_path
     assert selected.sandbox_name == "foo"
     assert selected.identity == "9" * 64
     assert selected.refresh_agent_payload is False
-    assert selected.agent_payload is None
+    assert selected.agent_payload is plan.agent_payload
 
 
-def test_selected_payload_mismatch_skips_refresh_and_probe(tmp_path):
+def test_selected_payload_mismatch_preserves_current_reuse_probe(tmp_path):
     plan = _builtin_plan(
         tmp_path,
         "codex",
@@ -1292,12 +1294,12 @@ def test_selected_payload_mismatch_skips_refresh_and_probe(tmp_path):
         ),
     )
     assert existing is True
-    assert selected.agent_payload is None
+    assert selected.agent_payload is plan.agent_payload
     refresh = selected.agent_payload_refresh_argv("/usr/bin/msb")
     probe = selected.agent_probe_argv("/usr/bin/msb")
     workload = selected.exec_argv("/usr/bin/msb")
     assert refresh is None
-    assert probe is None
+    assert probe is not None
     calls = []
 
     def run(argv, **kwargs):
@@ -1322,6 +1324,14 @@ def test_selected_payload_mismatch_skips_refresh_and_probe(tmp_path):
                 ),
                 "",
             )
+        if argv == probe:
+            assert plan.agent_payload is not None
+            return subprocess.CompletedProcess(
+                argv,
+                plan.agent_payload.version.status,
+                plan.agent_payload.version.stdout,
+                plan.agent_payload.version.stderr,
+            )
         if argv == workload:
             return subprocess.CompletedProcess(argv, 0, "", "")
         raise AssertionError(argv)
@@ -1335,7 +1345,175 @@ def test_selected_payload_mismatch_skips_refresh_and_probe(tmp_path):
 
     assert session.execute().exit_code == 0
     commands = [argv for argv, _kwargs in calls]
+    assert probe in commands
     assert workload in commands
+
+
+def test_selected_shallow_auto_docker_plan_restores_readiness_probe(tmp_path):
+    prepared = _plan(
+        tmp_path,
+        image="example/image:latest",
+        image_resolution=_resolved_image(
+            docker_label=DockerLabelOutcome.ENABLED
+        ),
+        state_layout=StateLayout(str(tmp_path / "state")),
+    )
+    shallow = _plan(
+        tmp_path,
+        image="example/image:latest",
+        state_layout=StateLayout(str(tmp_path / "state")),
+    )
+    assert shallow.docker_capable is None
+    labels = {
+        **_managed_labels(prepared, identity=prepared.identity),
+        **dict(prepared.docker_identity_labels()),
+        "sbx.reuse-schema": "1",
+        "sbx.reuse-identity": shallow.reuse_identity,
+        "sbx.preparation-revision": prepared.preparation_revision,
+    }
+
+    selected, existing = select_microsandbox_plan(
+        shallow,
+        selector=None,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=_selection_dependencies(
+            [{"name": prepared.sandbox_name}],
+            {prepared.sandbox_name: labels},
+        ),
+    )
+
+    assert existing is True
+    assert selected.docker_capable is True
+    assert selected.init == "/usr/bin/dockerd"
+    assert selected.docker_probe_argv("/usr/bin/msb") is not None
+
+
+def test_legacy_adoption_publishes_exact_selection_for_bounded_next_lookup(
+    tmp_path,
+):
+    layout = StateLayout(str(tmp_path / "state"))
+    plan = _plan(tmp_path, state_layout=layout)
+    name = "sbx-existing-legacy"
+    labels = _managed_labels(plan, identity="a" * 64)
+    records = [{"name": name, "created_at": "2026-08-05T00:00:00Z"}]
+    calls = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        calls.append(argv)
+        if argv[1] == "list":
+            return subprocess.CompletedProcess(argv, 0, json.dumps(records), "")
+        if argv[1] == "inspect" and argv[-1] == name:
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {
+                        "status": "Running",
+                        "active_config": {"labels": labels},
+                    }
+                ),
+                "",
+            )
+        raise AssertionError(argv)
+
+    dependencies = MicrosandboxDependencies(run=run)
+    first, first_existing = select_microsandbox_plan(
+        plan,
+        selector=None,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=dependencies,
+    )
+    second, second_existing = select_microsandbox_plan(
+        plan,
+        selector=None,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=dependencies,
+    )
+
+    assert first_existing is second_existing is True
+    assert first.sandbox_name == second.sandbox_name == name
+    assert calls == [
+        ("/usr/bin/msb", "list", "--format", "json"),
+        ("/usr/bin/msb", "inspect", "--format", "json", name),
+        ("/usr/bin/msb", "inspect", "--format", "json", name),
+    ]
+
+
+@pytest.mark.parametrize("record_kind", ("malformed", "mismatched"))
+def test_invalid_selection_record_falls_back_once_and_republishes(
+    tmp_path, record_kind
+):
+    layout = StateLayout(str(tmp_path / "state"))
+    plan = _plan(tmp_path, state_layout=layout)
+    initialize_state_layout(layout)
+    directory = Path(layout.root) / "selections"
+    directory.mkdir(mode=0o700)
+    record = directory / f"{plan.reuse_identity}.json"
+    if record_kind == "malformed":
+        record.write_text("{not-json")
+    else:
+        record.write_text(
+            json.dumps(
+                {
+                    "schema": 1,
+                    "reuse_identity": "f" * 64,
+                    "sandbox_name": "sbx-stale",
+                }
+            )
+        )
+    name = "sbx-adopted"
+    labels = _managed_labels(plan, identity="a" * 64)
+    calls = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        calls.append(argv)
+        if argv[1] == "list":
+            return subprocess.CompletedProcess(
+                argv, 0, json.dumps([{"name": name}]), ""
+            )
+        if argv[1] == "inspect" and argv[-1] == name:
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {
+                        "status": "Running",
+                        "active_config": {"labels": labels},
+                    }
+                ),
+                "",
+            )
+        raise AssertionError(argv)
+
+    dependencies = MicrosandboxDependencies(run=run)
+    first, first_existing = select_microsandbox_plan(
+        plan,
+        selector=None,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=dependencies,
+    )
+    second, second_existing = select_microsandbox_plan(
+        plan,
+        selector=None,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=dependencies,
+    )
+
+    assert first_existing is second_existing is True
+    assert first.sandbox_name == second.sandbox_name == name
+    assert [call[1] for call in calls] == ["list", "inspect", "inspect"]
+    assert json.loads(record.read_text()) == {
+        "reuse_identity": plan.reuse_identity,
+        "sandbox_name": name,
+        "schema": 1,
+    }
 
 
 def test_matching_custom_selection_remains_reusable(tmp_path):

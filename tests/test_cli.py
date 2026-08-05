@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from conftest import run_sandbox
+from libresbx import cli
 from libresbx.cli import (
     _configured_refresh,
     _requested_session_command,
@@ -17,11 +18,20 @@ from libresbx.cli import (
     parse_args,
 )
 from libresbx.config import ConfigDocument, ConfigStore
-from libresbx.environment_templates import builtin_template
+from libresbx.environment_templates import ResolvedTemplate, builtin_template
 from libresbx.errors import InfrastructureFailure
-from libresbx.git_return import plan_workspace as real_plan_workspace
+from libresbx.git_return import (
+    WorkspaceMode,
+    plan_workspace as real_plan_workspace,
+)
 from libresbx.host_agents import HostAgentDependencies, fallback_compatibility
-from libresbx.microsandbox_backend import MicrosandboxDependencies
+from libresbx.microsandbox_backend import (
+    DockerLabelOutcome,
+    MicrosandboxDependencies,
+    ResolvedMicrosandboxImage,
+)
+from libresbx.models import CommandOutcome
+from libresbx.sessions import ReconciliationResult
 
 
 def _microsandbox(home):
@@ -1795,6 +1805,237 @@ class TestUsage:
 
         with pytest.raises(InfrastructureFailure, match="mutually exclusive"):
             store.load()
+
+    @pytest.mark.parametrize(
+        ("requested_mode", "selected_mode"),
+        (
+            (WorkspaceMode.LIVE_GIT, WorkspaceMode.ISOLATED_GIT),
+            (WorkspaceMode.ISOLATED_GIT, WorkspaceMode.LIVE_GIT),
+        ),
+        ids=("live-to-isolated", "isolated-to-live"),
+    )
+    def test_forced_refresh_uses_selected_workspace_policy_for_plan_and_hooks(
+        self,
+        tmp_path,
+        monkeypatch,
+        requested_mode,
+        selected_mode,
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        subprocess.run(("git", "init", "-q", str(project)), check=True)
+        isolated = real_plan_workspace(str(project), preview=True)
+        live = real_plan_workspace(
+            str(project), no_git_isolation=True, preview=True
+        )
+        policies = {
+            WorkspaceMode.ISOLATED_GIT: isolated,
+            WorkspaceMode.LIVE_GIT: live,
+        }
+        requested_policy = policies[requested_mode]
+        selected_policy = policies[selected_mode]
+        captured = {"replacement": [], "hooks": []}
+
+        monkeypatch.setattr(
+            cli,
+            "plan_workspace",
+            lambda *_args, **_kwargs: requested_policy,
+        )
+        monkeypatch.setattr(
+            cli,
+            "discover_microsandbox",
+            lambda **_kwargs: "/usr/bin/msb",
+        )
+        monkeypatch.setattr(
+            cli,
+            "resolve_microsandbox_image",
+            lambda image, **_kwargs: ResolvedMicrosandboxImage(
+                image,
+                "sha256:" + "d" * 64,
+                DockerLabelOutcome.ABSENT,
+            ),
+        )
+
+        def select(plan, **_kwargs):
+            return (
+                replace(
+                    plan,
+                    sandbox_name="sbx-selected",
+                    identity="a" * 64,
+                    workspace_policy=selected_policy,
+                    selected_preparation_revision="b" * 64,
+                ),
+                True,
+            )
+
+        monkeypatch.setattr(cli, "select_microsandbox_plan", select)
+
+        def refresh(_selected, replacement, **_kwargs):
+            captured["replacement"].append(replacement.workspace_policy)
+            return replace(replacement, sandbox_name="sbx-selected")
+
+        monkeypatch.setattr(cli, "replace_microsandbox_for_refresh", refresh)
+
+        def hooks(_plan, policy, *_args, **_kwargs):
+            captured["hooks"].append(policy)
+            return None
+
+        monkeypatch.setattr(cli, "_isolated_workspace_hooks", hooks)
+        monkeypatch.setattr(
+            cli,
+            "coordinate_managed_workload",
+            lambda _name, *, workload, **_kwargs: (
+                workload(None),
+                ReconciliationResult(()),
+            ),
+        )
+
+        class FakeSession:
+            notices = ()
+
+            def __init__(self, plan, **_kwargs):
+                self.plan = plan
+
+            def execute(self):
+                return CommandOutcome(exit_code=0)
+
+            def synchronize_after_workload(self):
+                return None
+
+            def close(self):
+                return None
+
+        monkeypatch.setattr(cli, "MicrosandboxSession", FakeSession)
+        options, _command = parse_args(
+            ["--name", "sbx-selected", "--force", "--refresh", "true"]
+        )
+
+        result = cli._run_microsandbox(
+            str(project),
+            ("true",),
+            ("true",),
+            options,
+            ConfigDocument(),
+            None,
+            None,
+            None,
+            None,
+            {
+                "HOME": str(tmp_path / "home"),
+                "XDG_STATE_HOME": str(tmp_path / "state"),
+            },
+            MicrosandboxDependencies(),
+        )
+
+        assert result == 0
+        assert captured == {
+            "replacement": [selected_policy],
+            "hooks": [selected_policy],
+        }
+
+    def test_unchanged_refresh_reuses_with_current_environment_and_entrypoint(
+        self, tmp_path, monkeypatch
+    ):
+        captured = []
+        policy = real_plan_workspace(str(tmp_path), preview=True)
+        template = ResolvedTemplate(
+            str(tmp_path / "template"),
+            None,
+            (),
+            "a" * 64,
+            environment=(("MODE", "current"),),
+            entrypoint=("current-entrypoint",),
+        )
+        monkeypatch.setattr(
+            cli, "plan_workspace", lambda *_args, **_kwargs: policy
+        )
+        monkeypatch.setattr(
+            cli,
+            "discover_microsandbox",
+            lambda **_kwargs: "/usr/bin/msb",
+        )
+        monkeypatch.setattr(
+            cli,
+            "resolve_microsandbox_image",
+            lambda image, **_kwargs: ResolvedMicrosandboxImage(
+                image,
+                "sha256:" + "d" * 64,
+                DockerLabelOutcome.ABSENT,
+            ),
+        )
+
+        def select(plan, **_kwargs):
+            return (
+                replace(
+                    plan,
+                    sandbox_name="sbx-selected",
+                    selected_preparation_revision=plan.preparation_revision,
+                ),
+                True,
+            )
+
+        monkeypatch.setattr(cli, "select_microsandbox_plan", select)
+        monkeypatch.setattr(
+            cli,
+            "replace_microsandbox_for_refresh",
+            lambda *_args, **_kwargs: pytest.fail(
+                "unchanged refresh must not remove the selected sandbox"
+            ),
+        )
+        monkeypatch.setattr(
+            cli,
+            "_isolated_workspace_hooks",
+            lambda *_args, **_kwargs: None,
+        )
+        monkeypatch.setattr(
+            cli,
+            "coordinate_managed_workload",
+            lambda _name, *, workload, **_kwargs: (
+                workload(None),
+                ReconciliationResult(()),
+            ),
+        )
+
+        class FakeSession:
+            notices = ()
+
+            def __init__(self, plan, **_kwargs):
+                self.plan = plan
+                captured.append(plan)
+
+            def execute(self):
+                return CommandOutcome(exit_code=0)
+
+            def synchronize_after_workload(self):
+                return None
+
+            def close(self):
+                return None
+
+        monkeypatch.setattr(cli, "MicrosandboxSession", FakeSession)
+        options, _command = parse_args(["--refresh", "current-entrypoint"])
+
+        result = cli._run_microsandbox(
+            str(tmp_path),
+            ("current-entrypoint",),
+            ("current-entrypoint",),
+            options,
+            ConfigDocument(),
+            "dev",
+            template,
+            None,
+            None,
+            {
+                "HOME": str(tmp_path / "home"),
+                "XDG_STATE_HOME": str(tmp_path / "state"),
+            },
+            MicrosandboxDependencies(),
+        )
+
+        assert result == 0
+        assert len(captured) == 1
+        assert captured[0].command == ("current-entrypoint",)
+        assert captured[0].environment == (("MODE", "current"),)
 
     def test_kvm_config_resources_apply_without_mounting_config_in_dry_run(
         self, tmp_path, monkeypatch, capsys

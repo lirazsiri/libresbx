@@ -121,6 +121,10 @@ _REUSE_IDENTITY_LABEL = "sbx.reuse-identity"
 _FORCE_REUSE_IDENTITY_LABEL = "sbx.force-reuse-identity"
 _REUSE_SCHEMA_LABEL = "sbx.reuse-schema"
 _REUSE_SCHEMA_VERSION = "1"
+_PREPARATION_REVISION_LABEL = "sbx.preparation-revision"
+_SELECTION_RECORD_SCHEMA = 1
+_SELECTION_RECORD_LIMIT = 16 * 1024
+_SAFE_SELECTION_NAME = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,254}\Z")
 _CWD_LABEL = CWD_LABEL
 _HOST_CWD_LABEL = HOST_CWD_LABEL
 _AGENT_KIND_LABEL = "sbx.agent-kind"
@@ -1436,6 +1440,14 @@ class MicrosandboxPlan:
             "--pull",
             "never",
         ]
+        if self.preparation_revision is not None:
+            argv.extend(
+                (
+                    "--label",
+                    f"{_PREPARATION_REVISION_LABEL}="
+                    f"{self.preparation_revision}",
+                )
+            )
         for name, value in self.docker_identity_labels():
             argv.extend(("--label", f"{name}={value}"))
         if self.workspace_policy is not None:
@@ -2137,19 +2149,11 @@ def select_microsandbox_plan(
     environment: Mapping[str, str],
     dependencies: MicrosandboxDependencies | None = None,
     reconcile_session: Callable[[str], ReconciliationResult] | None = None,
+    _force_discovery: bool = False,
 ) -> tuple[MicrosandboxPlan, bool]:
     """Select one reusable managed sandbox, preferring the launch workspace."""
 
     run = (dependencies or MicrosandboxDependencies()).run
-    listed = _capture_json_command(
-        run,
-        (executable, "list", "--format", "json"),
-        environment,
-        "list sandboxes",
-    )
-    if not isinstance(listed, list) or any(not isinstance(item, dict) for item in listed):
-        raise _failure("Microsandbox list JSON is not an array of objects")
-
     normalized_selector = (
         normalize_sandbox_selector(
             selector,
@@ -2165,23 +2169,83 @@ def select_microsandbox_plan(
         and normalized_selector.value
         else None
     )
-    inspection_scope = _normalized_provider_names(
-        listed,
-        name_fragment=name_fragment,
-    )
     candidates: list[tuple[Mapping[str, object], Mapping[str, object]]] = []
-    for record, _neutral_record in inspection_scope:
-        name = record["name"]
-        inspected = _capture_json_command(
-            run,
-            (executable, "inspect", "--format", "json", name),
-            environment,
-            "inspect sandbox",
+    selection_record_used = False
+    recorded_name = (
+        _read_selection_record(plan)
+        if selector is None and not _force_discovery
+        else None
+    )
+    if recorded_name is not None:
+        try:
+            inspected = _capture_json_command(
+                run,
+                (
+                    executable,
+                    "inspect",
+                    "--format",
+                    "json",
+                    recorded_name,
+                ),
+                environment,
+                "inspect selected sandbox",
+            )
+        except InfrastructureFailure:
+            inspected = None
+        config = (
+            _inspection_config(inspected)
+            if isinstance(inspected, dict)
+            else None
         )
-        config = _inspection_config(inspected) if isinstance(inspected, dict) else None
         labels = config.get("labels") if isinstance(config, dict) else None
-        if isinstance(labels, dict) and labels.get(_MANAGED_LABEL) == "true":
-            candidates.append((record, labels))
+        if (
+            isinstance(labels, dict)
+            and labels.get(_MANAGED_LABEL) == "true"
+            and _SAFE_SELECTION_NAME.fullmatch(recorded_name) is not None
+            and all(
+                isinstance(labels.get(key), str) and labels.get(key)
+                for key in (_IDENTITY_LABEL, _CWD_LABEL, _HOST_CWD_LABEL)
+            )
+        ):
+            candidates.append(({"name": recorded_name}, labels))
+            selection_record_used = True
+        else:
+            recorded_name = None
+
+    if recorded_name is None:
+        listed = _capture_json_command(
+            run,
+            (executable, "list", "--format", "json"),
+            environment,
+            "list sandboxes",
+        )
+        if not isinstance(listed, list) or any(
+            not isinstance(item, dict) for item in listed
+        ):
+            raise _failure("Microsandbox list JSON is not an array of objects")
+        inspection_scope = _normalized_provider_names(
+            listed,
+            name_fragment=name_fragment,
+        )
+        for record, _neutral_record in inspection_scope:
+            name = record["name"]
+            inspected = _capture_json_command(
+                run,
+                (executable, "inspect", "--format", "json", name),
+                environment,
+                "inspect sandbox",
+            )
+            config = (
+                _inspection_config(inspected)
+                if isinstance(inspected, dict)
+                else None
+            )
+            labels = config.get("labels") if isinstance(config, dict) else None
+            if (
+                isinstance(labels, dict)
+                and labels.get(_MANAGED_LABEL) == "true"
+            ):
+                candidates.append((record, labels))
 
     if selector is not None:
         neutral_candidates = tuple(
@@ -2427,6 +2491,17 @@ def select_microsandbox_plan(
         selected = candidates[0]
 
     if selected is None:
+        if selection_record_used:
+            return select_microsandbox_plan(
+                plan,
+                selector=None,
+                force_workspace_mode=force_workspace_mode,
+                executable=executable,
+                environment=environment,
+                dependencies=dependencies,
+                reconcile_session=reconcile_session,
+                _force_discovery=True,
+            )
         return plan, False
 
     record, labels = selected
@@ -2440,7 +2515,7 @@ def select_microsandbox_plan(
         result = reconcile_session(name)
         if not isinstance(result, ReconciliationResult):
             raise _failure("session reconciliation returned an invalid result")
-    selected_plan = plan
+    selected_plan = _selected_runtime_plan(plan, labels)
     selected_mode = labels.get(WORKSPACE_MODE_LABEL)
     if (
         force_workspace_mode
@@ -2461,12 +2536,9 @@ def select_microsandbox_plan(
             ),
         )
     if name == selected_plan.sandbox_name and identity == selected_plan.identity:
-        return replace(
-            selected_plan,
-            agent_payload=None,
-        ), True
-    return (
-        replace(
+        result = selected_plan
+    else:
+        result = replace(
             selected_plan,
             sandbox_name=name,
             identity=identity,
@@ -2476,10 +2548,152 @@ def select_microsandbox_plan(
             workspace_parent_ownership=None,
             template=None,
             template_selector=None,
-            agent_payload=None,
-        ),
-        True,
+        )
+    if selector is None and not selection_record_used:
+        _write_selection_record(plan, name)
+    return result, True
+
+
+def _selected_runtime_plan(
+    plan: MicrosandboxPlan,
+    labels: Mapping[str, object],
+) -> MicrosandboxPlan:
+    """Restore creation-time facts needed by the existing reuse probes."""
+
+    effective = labels.get(_DOCKER_EFFECTIVE_LABEL)
+    docker_capable = (
+        True
+        if effective == "on"
+        else False
+        if effective == "off"
+        else plan.docker_capable
     )
+    stored_init = labels.get(_DOCKER_INIT_LABEL)
+    init = (
+        None
+        if stored_init == "none"
+        else stored_init
+        if isinstance(stored_init, str) and stored_init
+        else plan.init
+    )
+    stored_source = labels.get(_DOCKER_INIT_SOURCE_LABEL)
+    try:
+        init_source = DockerInitSource(stored_source)
+    except (TypeError, ValueError):
+        init_source = plan.init_source
+    stored_docker_label = labels.get(_DOCKER_OCI_LABEL_OUTCOME)
+    try:
+        docker_label = DockerLabelOutcome(stored_docker_label)
+    except (TypeError, ValueError):
+        docker_label = plan.docker_label
+    manifest = labels.get(_IMAGE_MANIFEST_LABEL)
+    image_manifest_digest = (
+        manifest
+        if isinstance(manifest, str) and _MANIFEST_DIGEST.fullmatch(manifest)
+        else plan.image_manifest_digest
+    )
+    selected_revision = labels.get(_PREPARATION_REVISION_LABEL)
+    if not (
+        isinstance(selected_revision, str)
+        and re.fullmatch(r"[0-9a-f]{64}", selected_revision)
+    ):
+        selected_revision = None
+    return replace(
+        plan,
+        docker_capable=docker_capable,
+        init=init,
+        init_source=init_source,
+        docker_label=docker_label,
+        image_manifest_digest=image_manifest_digest,
+        selected_preparation_revision=selected_revision,
+    )
+
+
+def _selection_record_path(plan: MicrosandboxPlan) -> str | None:
+    if plan.state_root is None or not re.fullmatch(
+        r"[0-9a-f]{64}", plan.reuse_identity
+    ):
+        return None
+    return os.path.join(
+        plan.state_root,
+        "selections",
+        f"{plan.reuse_identity}.json",
+    )
+
+
+def _read_selection_record(plan: MicrosandboxPlan) -> str | None:
+    path = _selection_record_path(plan)
+    if path is None:
+        return None
+    try:
+        with open(path, "rb") as stream:
+            payload = stream.read(_SELECTION_RECORD_LIMIT + 1)
+    except (OSError, ValueError):
+        return None
+    if len(payload) > _SELECTION_RECORD_LIMIT:
+        return None
+    try:
+        document = json.loads(payload)
+    except (UnicodeError, json.JSONDecodeError):
+        return None
+    if (
+        not isinstance(document, dict)
+        or set(document) != {"schema", "reuse_identity", "sandbox_name"}
+        or document.get("schema") != _SELECTION_RECORD_SCHEMA
+        or document.get("reuse_identity") != plan.reuse_identity
+    ):
+        return None
+    name = document.get("sandbox_name")
+    return (
+        name
+        if isinstance(name, str) and _SAFE_SELECTION_NAME.fullmatch(name)
+        else None
+    )
+
+
+def _write_selection_record(plan: MicrosandboxPlan, name: str) -> None:
+    path = _selection_record_path(plan)
+    if path is None or _SAFE_SELECTION_NAME.fullmatch(name) is None:
+        return
+    temporary: str | None = None
+    try:
+        initialize_state_layout(StateLayout(plan.state_root))
+        directory = os.path.dirname(path)
+        try:
+            os.mkdir(directory, 0o700)
+        except FileExistsError:
+            pass
+        metadata = os.lstat(directory)
+        if (
+            not stat.S_ISDIR(metadata.st_mode)
+            or stat.S_ISLNK(metadata.st_mode)
+            or metadata.st_uid != os.getuid()
+            or stat.S_IMODE(metadata.st_mode) & 0o077
+        ):
+            return
+        descriptor, temporary = tempfile.mkstemp(
+            prefix=".selection-", suffix=".tmp", dir=directory
+        )
+        document = {
+            "schema": _SELECTION_RECORD_SCHEMA,
+            "reuse_identity": plan.reuse_identity,
+            "sandbox_name": name,
+        }
+        with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+            json.dump(document, output, sort_keys=True, separators=(",", ":"))
+            output.write("\n")
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, path)
+        temporary = None
+    except (OSError, ValueError):
+        return
+    finally:
+        if temporary is not None:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
 
 
 def _with_selected_docker_identity(
