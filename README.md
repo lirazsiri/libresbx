@@ -116,13 +116,25 @@ independent, using more time and disk space.
 
 ### Reuse and inspect sandboxes
 
-LibreSBX normally reuses the newest sandbox for the project. Use `--new` to
-create another, `--name SELECTOR` to select a specific sandbox, or `sbx exec` to
-run another command in an existing sandbox:
+Ordinary runs reuse the newest compatible sandbox for the project, including a
+stopped sandbox. They do not implicitly refresh preparation when a template's
+image, `INIT`, `COPY`, or `RUN` input changes. Use `--refresh` to compare the
+current preparation and safely replace a stale or uncertain sandbox after its
+normal final synchronization. If preparation is already current, it is reused.
+Missing or invalid host cache entries only make this check slower; LibreSBX
+falls back to an authoritative observation.
 
-By default, the sandbox remains running after a command finishes; use
-`--autostop` to stop it. Existing sandboxes keep their original settings, so
-use `--new` when you need different settings.
+Use `--no-refresh` to override a saved refresh setting for one run. Use `--new`
+for a separate sandbox built from current inputs; explicit `--new --refresh` is
+rejected. Use `--name SELECTOR` to select a specific sandbox; refresh keeps its
+matching and safety rules. `--dry-run` previews reuse, refresh, or creation without
+changing provider or cache state. Same-generation guest damage is reported by
+the affected command and is not silently repaired; use `--new` or remove the
+sandbox when you need a clean environment. Earlier development sandboxes with
+uncertain detachable sessions are not migrated; refresh or recreate them.
+
+By default, a sandbox remains running after a command finishes; use `--autostop`
+to stop it. `sbx exec` runs another command in an existing sandbox:
 
 ```bash
 sbx --new codex
@@ -249,8 +261,11 @@ sbx --cpus 4 --memory 8G --no-net --save
 ```
 
 Command-line values override project configuration, which overrides global
-configuration. Common settings correspond to run options for networking,
-binds, CPU, memory, environment, whether sandboxes stop after commands,
+configuration. The default is no refresh. `sbx --refresh --save` or
+`sbx --no-refresh --save` writes the project choice and removes its opposite.
+Edit the global `libresbx/config` to add `refresh` or `no-refresh`; remove the
+project directive to inherit the global choice, or remove both directives to
+restore the default. Common settings also cover resources, access, environment,
 templates, and Git seed mode.
 Environment values are stored as plain text, so do not save secrets there. Use
 `man sbx` for the complete configuration grammar and precedence rules.

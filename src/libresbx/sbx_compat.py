@@ -28,6 +28,8 @@ _MANAGED_GLOBALS = {
     "--no-docker",
     "--force",
     "--new",
+    "--refresh",
+    "--no-refresh",
     "--help",
     "-h",
     "-a",
@@ -195,6 +197,8 @@ Options that can be saved (put these before 'run'):
   --docker-size SIZE         Set logical Docker capacity (default 50G)
   -a, --autostop             Stop after each session
   -k, --keepalive            Keep the sandbox after each session
+  --refresh                  Replace stale preparation after safe synchronization
+  --no-refresh               Preserve the sandbox despite configured refresh
   -g, --git-seed-mode MODE   Use fast or hardened Git seed creation
   -e, --env NAME=VALUE       Forward an environment variable
   -t, --template SELECTOR    Apply an environment template
@@ -203,18 +207,20 @@ Options for one run (put these before 'run'):
   --name SELECTOR            Select a sandbox for this managed run
   -d, --detachable           Keep a terminal alive; detach with Ctrl-P Ctrl-Q
   --force                    Use the named sandbox's stored workspace mode
-  --new                      Always create a distinct fresh sandbox
+  --new                      Create fresh; explicit --refresh is rejected
   --disable-git-isolation    Live-mount the host Git worktree
   --disable-credential-isolation
                              Live-mount Codex/Claude credentials
   -v, --verbose              Show template preparation progress
-  --dry-run                  Preview without acquiring resources
+  --dry-run                  Preview reuse, refresh, or create without writes
 
 Docker-style position exception: --name, --force, --new, --cpus, --memory, and
 -d/--detachable may also appear immediately after 'run'.
 
 Add --save to save explicitly supplied options for the current project and
-exit without starting a sandbox.
+exit without starting a sandbox. Refresh precedence is command line, project,
+global, then the no-refresh default. Saving refresh or no-refresh replaces its
+opposite in the project file.
 
 Docker defaults to auto. Built-in Codex and Claude images carry the exact
 Docker capability label; off selects their non-Docker variants. Capacities are

@@ -165,7 +165,7 @@ Run coding agents and commands in Microsandbox microVMs. Git worktrees use priva
   --docker[=MODE] / --no-docker     Bare --docker means on; --docker=auto|on|off selects; --no-docker means off
   --docker-size SIZE                Set sparse logical Docker capacity (default 50G)
   -a, --autostop / -k, --keepalive  Stop or keep after each session
-  --refresh / --no-refresh          Recreate stale preparation or preserve the existing sandbox
+  --refresh / --no-refresh          Opt into refresh (default no); suppress configured refresh
   -g, --git-seed-mode MODE          Use fast (default) or hardened Git seed creation
   -e, --env NAME=VALUE              Forward an environment variable
   -t, --template SELECTOR           Apply an environment template
@@ -174,11 +174,11 @@ Invocation-only options:
   --name SELECTOR                   Select a sandbox for this managed run
   -d, --detachable                  Keep a terminal alive; detach with Ctrl-P Ctrl-Q
   --force                           With --name, use its stored workspace mode
-  --new                             Always create a distinct fresh sandbox
+  --new                             Create fresh; explicit --refresh is incompatible
   --disable-git-isolation           Live-mount the host Git worktree instead of isolating it
   --disable-credential-isolation    Live-mount Codex/Claude credentials
   -v, --verbose                     Show template preparation progress
-  --dry-run                         Preview without acquiring resources
+  --dry-run                         Preview reuse, refresh, or create without writes
   -h, --help                        Show this help
 
 Examples:

@@ -1786,7 +1786,7 @@ def test_include_contract_is_documented_in_the_complete_reference():
     assert "COPY" in manual and "RUN" in manual and "ENV" in manual
     assert "FROM" in manual and "ENTRYPOINT" in manual
     assert "behave as if written at the" in manual
-    assert "select a new sandbox" in manual
+    assert "Preparation changes take effect on a new sandbox" in manual
     assert "comments" in manual
 
 
@@ -1847,12 +1847,12 @@ def test_public_docs_explain_implicit_run_and_sandbox_reuse():
     assert re.search(r"sbx codex[^\n]*\n\s*sbx -t codex /bin/bash", help_text)
     assert "Save project defaults without starting a sandbox" in readme
     readme_prose = " ".join(readme.split())
-    assert "normally reuses the newest sandbox for the project" in readme_prose
+    assert "Ordinary runs reuse the newest compatible sandbox" in readme_prose
     for phrase in (
         "sandbox remains running after a command finishes",
         "`--autostop` to stop it",
-        "Existing sandboxes keep their original settings",
-        "use `--new` when you need different settings",
+        "They do not implicitly refresh preparation",
+        "Use `--refresh`",
     ):
         assert phrase in readme_prose
     assert "--new" in readme
@@ -1860,6 +1860,111 @@ def test_public_docs_explain_implicit_run_and_sandbox_reuse():
     readme_template = readme.split("## Templates", 1)[1]
     assert "gitconfig" not in readme_template.casefold()
     assert "relative source" not in readme_template.casefold()
+
+
+def test_public_docs_define_explicit_refresh_and_fallback_contract():
+    root = Path(__file__).parents[1]
+    readme = (root / "README.md").read_text()
+    manual = (root / "sbx.1").read_text()
+    help_text = HELP_TEXT
+    normalized = tuple(
+        " ".join(document.replace("\\-", "-").split())
+        for document in (readme, manual)
+    )
+
+    for prose, no_implicit in zip(
+        normalized,
+        ("do not implicitly refresh preparation", "do not refresh template preparation implicitly"),
+        strict=True,
+    ):
+        for phrase in (
+            no_implicit,
+            "--refresh",
+            "--no-refresh",
+            "--new --refresh",
+            "--name",
+            "--dry-run",
+            "Missing or invalid",
+            "authoritative",
+        ):
+            assert phrase.casefold() in prose.casefold()
+
+    combined = " ".join(normalized)
+    assert (
+        "Earlier development sandboxes with uncertain detachable sessions "
+        "are not migrated"
+    ) in normalized[0]
+    assert combined.casefold().count("not migrated") == 1
+    assert "pending-start" not in combined.casefold()
+
+    for phrase in (
+        "command-line values override project configuration",
+        "project configuration, which overrides global",
+        "default is no refresh",
+        "--refresh --save",
+        "--no-refresh --save",
+        "removes its opposite",
+        "remove the project directive",
+        "remove both directives",
+    ):
+        assert phrase.casefold() in normalized[0].casefold()
+
+    for phrase in (
+        "--refresh / --no-refresh",
+        "default no",
+        "suppress configured refresh",
+        "--new",
+        "--name",
+        "--dry-run",
+        "--save",
+    ):
+        assert phrase in help_text
+
+
+def test_run_help_routes_publish_current_refresh_contract():
+    root = Path(__file__).parents[1]
+    environment = dict(os.environ)
+    environment["PYTHONPATH"] = str(root / "src")
+
+    def live(*arguments: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            (sys.executable, "-m", "libresbx.cli", *arguments),
+            cwd=root,
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    named = live("help", "run")
+    flagged = live("run", "--help")
+    assert named.returncode == flagged.returncode == 0
+    assert named.stderr == flagged.stderr == ""
+    assert named.stdout == flagged.stdout == compatibility_help_text("run")
+    prose = " ".join(named.stdout.split())
+    for phrase in (
+        "--refresh Replace stale preparation after safe synchronization",
+        "--no-refresh Preserve the sandbox despite configured refresh",
+        "--new Create fresh; explicit --refresh is rejected",
+        "--dry-run Preview reuse, refresh, or create without writes",
+        "command line, project, global, then the no-refresh default",
+        "Saving refresh or no-refresh replaces its opposite",
+    ):
+        assert phrase in prose
+
+
+def test_manual_partitions_preparation_and_invocation_template_changes():
+    manual = " ".join(
+        (Path(__file__).parents[1] / "sbx.1")
+        .read_text()
+        .replace("\\-", "-")
+        .split()
+    )
+
+    assert "Changes to .BR ENV or .B ENTRYPOINT apply to the next invocation" in manual
+    assert "without creating a sandbox" in manual
+    assert "Changes to .BR FROM , .BR INIT , .BR COPY , or .B RUN require" in manual
+    assert ".B --new or an effective .B --refresh" in manual
 
 
 def test_readme_omits_runtime_plumbing_from_the_user_guide():
@@ -1882,7 +1987,7 @@ def test_readme_is_a_bounded_reader_journey_before_reference_inventory():
     readme = (Path(__file__).parents[1] / "README.md").read_text()
     prose = " ".join(readme.split())
 
-    assert len(readme.split()) <= 1800
+    assert len(readme.split()) <= 2000
     quick_start = readme.index("## Quick start")
     review = readme.index("git diff HEAD..sbx/main")
     inventory = readme.index("## Command reference")

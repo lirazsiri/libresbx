@@ -112,6 +112,19 @@ Use
 to always create another. A reused sandbox keeps its existing settings and
 files.
 .PP
+Ordinary runs do not refresh template preparation implicitly. Use
+.B \--refresh
+to compare current preparation inputs and safely replace a stale or uncertain
+sandbox after its normal final synchronization. An already current sandbox is
+reused. Missing or invalid private host cache entries fall back to authoritative
+runtime checks; they do not change the result.
+.PP
+.B \--no\-refresh
+suppresses configured refresh for one run. Same-generation guest damage is an
+ordinary command failure and is not retried or silently repaired. Use
+.B \--new
+or remove the sandbox when a clean environment is required.
+.PP
 .BI \--name " SELECTOR"
 selects a sandbox for the run. A globally unique match works from any directory.
 If several names match, one created in the current project directory
@@ -571,6 +584,12 @@ When combined with
 .BR \--save ,
 either option saves the project setting and exits.
 .TP
+.BR \--refresh ", " \--no\-refresh
+Compare current preparation inputs and safely replace a stale sandbox, or
+suppress refresh for this run. Ordinary runs default to no refresh. With
+.BR \--save ,
+either option writes the project choice and removes its opposite.
+.TP
 .BI "\-e, \--env " "NAME=VALUE"
 Set one environment value. May be repeated.
 .TP
@@ -593,6 +612,8 @@ These options cannot be saved.
 Reconnect to an existing sandbox by full name or unique name fragment.
 Cannot be combined with
 .BR --new .
+Refresh keeps this target and all existing compatibility and guarded-removal
+rules.
 .TP
 .B \--force
 With
@@ -604,6 +625,12 @@ files. Requires
 .B \--new
 Always create a distinct fresh sandbox. Cannot be combined with
 .BR --name .
+An explicit
+.B "\--new \--refresh"
+is contradictory and rejected;
+.B "\--new \--no\-refresh"
+is an ordinary fresh create. Configured refresh is irrelevant to
+.BR \--new .
 .TP
 .BR "\-d, " \--detachable
 Keep an interactive command alive after detaching with Ctrl-P Ctrl-Q.
@@ -649,8 +676,8 @@ and
 progress while preparing a sandbox from a template.
 .TP
 .B \--dry\-run
-Show the mounts, resources, template, and command without
-acquiring or modifying a sandbox.
+Show the selected reuse, refresh, or creation plan, mounts, resources,
+template, and command without provider or cache writes.
 .SS Actions that exit immediately
 .TP
 .BR "\-s, " \--save
@@ -699,7 +726,16 @@ To set defaults for every project, edit the
 path below the configuration directory.
 .SS Precedence
 Command-line options override per-project configuration, which overrides global
-configuration. By default, the sandbox remains running after a command.
+configuration. By default, the sandbox remains running and preparation is not
+refreshed. A command-line
+.B \--no\-refresh
+overrides either configuration file; project
+.B no-refresh
+overrides global
+.BR refresh ;
+and command-line
+.B \--refresh
+overrides either negative directive.
 .SS Configuration format
 Write one setting per line. Blank lines and lines whose first non-whitespace
 character is
@@ -718,6 +754,8 @@ docker-size SIZE
 git-seed-mode MODE
 autostop
 keepalive
+refresh
+no-refresh
 env NAME=VALUE
 template SELECTOR
 sync-hook NAME /absolute/executable
@@ -766,6 +804,13 @@ Choose whether to stop the sandbox after each command. A project
 overrides a global
 .BR autostop .
 The command-line setting wins over both configuration files.
+.TP
+.BR refresh ", " no-refresh
+Opt into preparation refresh or explicitly preserve the current compatible
+sandbox. The two directives are mutually exclusive in one file. Saving either
+choice replaces the other in the project file. Remove the project directive to
+inherit the global choice; remove both project and global directives to restore
+the no-refresh default.
 .TP
 .BI env " NAME=VALUE"
 Set one environment value. May be repeated.
@@ -882,8 +927,11 @@ When present, the built-ins privately copy Codex's global
 .I ~/.codex/AGENTS.md
 or Claude Code's global
 .I ~/.claude/CLAUDE.md
-into the sandbox. Changing the copied instruction file selects a new sandbox
-with the updated copy.
+into the sandbox. Use
+.B \--new
+or an effective
+.B \--refresh
+to apply a changed instruction file to prepared sandbox state.
 .PP
 The built-ins also copy only the host's configured Git
 .B user.name
@@ -891,8 +939,12 @@ and
 .BR user.email ,
 when set. A Git worktree uses the name and email configured for that repository,
 including local overrides. Outside a Git worktree, LibreSBX uses the host's
-global name and email. Changing the host name or email selects a new sandbox;
-reusing a sandbox preserves any name or email set inside it.
+global name and email. Use
+.B \--new
+or an effective
+.B \--refresh
+to prepare changed host identity values; ordinary reuse preserves the values
+inside the sandbox.
 .SS Selecting a template
 A name is resolved in this order:
 .TP
@@ -1011,8 +1063,9 @@ are rejected.
 .PP
 The fragment's instructions behave as if written at the
 .B INCLUDE
-position. Changes to those instructions select a new sandbox, while comments
-and fragment path changes alone do not. Named
+position. Preparation changes take effect on a new sandbox or with
+.BR \--refresh ;
+comments and fragment path changes alone do not affect preparation. Named
 .B claude
 and
 .B codex
@@ -1047,8 +1100,12 @@ An absolute guest path pins the exact init binary. The image must contain an
 executable init at the resolved path, and this feature requires Microsandbox
 0.6.8 or newer.
 .PP
-The init selection is persistent sandbox state. Changing it creates a new
-sandbox; stopping and starting that sandbox retains the selected PID 1.
+The init selection is persistent sandbox state. Use
+.B \--new
+or an effective
+.B \--refresh
+to apply a changed selection. Stopping and starting the sandbox retains its
+selected PID 1.
 Templates without
 .B INIT
 keep their existing identity and PID 1 behavior.
@@ -1083,16 +1140,21 @@ With no
 .B ENTRYPOINT
 and no command, LibreSBX opens an interactive shell.
 .PP
-Changing
+Changes to
+.BR ENV
+or
 .B ENTRYPOINT
-does not create a new sandbox; changes to
+apply to the next invocation without creating a sandbox. Changes to
 .BR FROM ,
 .BR INIT ,
 .BR COPY ,
-.BR RUN ,
 or
-.B ENV
-do.
+.B RUN
+require
+.B \--new
+or an effective
+.B \--refresh
+before they affect prepared sandbox state.
 .SS Quoting and comments
 .BR FROM ,
 .BR COPY ,
@@ -1139,12 +1201,13 @@ COPY ~/projects/shared/settings.json /workspace/settings.json
 .SS Persistence and trust
 .B COPY
 creates an initial private copy. It is mutable inside the sandbox and is not
-refreshed when reconnecting. Changing the template or copied source selects a
-different sandbox.
+refreshed by ordinary reuse. Changing the template or copied source takes
+effect on a new sandbox or after
+.BR \--refresh .
 .PP
 .B RUN
 commands execute only while preparing a fresh sandbox. A completed preparation
-is reused on reconnect. Use
+is reused on reconnect unless explicit refresh finds that it is stale. Use
 .B \--dry\-run
 to inspect the selected template, copies, commands, entrypoint, and final
 argv.
