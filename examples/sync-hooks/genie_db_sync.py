@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import secrets
 import shutil
@@ -190,16 +191,51 @@ class GenieDatabaseSync:
                     f"{purpose} failed (Genie exit {result.returncode})"
                 )
 
-        def file_exists(self, path: PurePosixPath) -> bool:
-            result = subprocess.run(
-                self._argv("test", "-f", path),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
+        def database_fingerprint(self, path: PurePosixPath) -> str:
+            script = (
+                'set -eu; for suffix in "" "-wal"; do '
+                'candidate="$1$suffix"; '
+                'if [ -f "$candidate" ]; then '
+                'sha256sum -- "$candidate" | cut -d " " -f 1; '
+                'else printf "missing\\n"; fi; done'
             )
-            if result.returncode not in (0, 1):
-                raise HookError(f"guest file probe exited {result.returncode}")
-            return result.returncode == 0
+            process = subprocess.Popen(
+                self._argv(
+                    "sh",
+                    "-c",
+                    script,
+                    "fingerprint-guest-genie-database",
+                    path,
+                ),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+            assert process.stdout is not None
+            output = process.stdout.read(1025)
+            if len(output) > 1024:
+                process.kill()
+                process.wait()
+                raise HookError("guest database fingerprint output is too large")
+            returncode = process.wait()
+            process.stdout.close()
+            if returncode != 0:
+                raise HookError(
+                    f"guest database fingerprint exited {returncode}"
+                )
+            try:
+                values = output.decode("ascii").splitlines()
+            except UnicodeDecodeError as error:
+                raise HookError("guest database fingerprint is not ASCII") from error
+            if len(values) != 2 or any(
+                value != "missing"
+                and (
+                    len(value) != 64
+                    or any(character not in "0123456789abcdef" for character in value)
+                )
+                for value in values
+            ):
+                raise HookError("guest database fingerprint is invalid")
+            return ":".join(values)
 
         def export_database(
             self, source: PurePosixPath, destination: PurePosixPath
@@ -400,6 +436,56 @@ class GenieDatabaseSync:
         state.chmod(0o700)
         return state
 
+    @staticmethod
+    def _database_fingerprint(path: Path) -> str:
+        values = []
+        for candidate in (path, path.with_name(f"{path.name}-wal")):
+            if not candidate.is_file():
+                values.append("missing")
+                continue
+            digest = hashlib.sha256()
+            with candidate.open("rb") as stream:
+                while chunk := stream.read(CHUNK_BYTES):
+                    digest.update(chunk)
+            values.append(digest.hexdigest())
+        return ":".join(values)
+
+    @staticmethod
+    def _load_fingerprints(state: Path) -> tuple[str, str] | None:
+        try:
+            document = json.loads((state / "fingerprints.json").read_text())
+        except (FileNotFoundError, OSError, json.JSONDecodeError):
+            return None
+        if not isinstance(document, dict):
+            return None
+        host = document.get("host")
+        guest = document.get("guest")
+        if not isinstance(host, str) or not isinstance(guest, str):
+            return None
+        return host, guest
+
+    @staticmethod
+    def _store_fingerprints(
+        state: Path, host: str, guest: str
+    ) -> None:
+        destination = state / "fingerprints.json"
+        staging = state / f".fingerprints.new-{secrets.token_hex(8)}"
+        try:
+            staging.write_text(json.dumps({"host": host, "guest": guest}) + "\n")
+            staging.chmod(0o600)
+            os.replace(staging, destination)
+        finally:
+            staging.unlink(missing_ok=True)
+
+    def _record_fingerprints(
+        self, state: Path, host_database: Path, guest_database: PurePosixPath
+    ) -> None:
+        self._store_fingerprints(
+            state,
+            self._database_fingerprint(host_database),
+            self._guest.database_fingerprint(guest_database),
+        )
+
     def _download_guest_database(
         self,
         guest_database: PurePosixPath,
@@ -427,13 +513,22 @@ class GenieDatabaseSync:
         host_database = host_directory / "genie.db"
         guest_database = self._guest_root / ".genie" / "genie.db"
         host_exists = host_database.is_file()
-        guest_exists = self._guest.file_exists(guest_database)
+        guest_fingerprint = self._guest.database_fingerprint(guest_database)
+        guest_exists = not guest_fingerprint.startswith("missing:")
         if not host_exists and not guest_exists:
             return "nothing to sync"
 
         state = self._state_directory()
         # A stable mirror gives Genie's snapshots a stable pair identity.
         mirror = state / "guest.sqlite"
+
+        if host_exists and guest_exists:
+            current = (
+                self._database_fingerprint(host_database),
+                guest_fingerprint,
+            )
+            if self._load_fingerprints(state) == current:
+                return "already synchronized"
 
         with self._guest.scratch_directory() as scratch:
             if host_exists and not guest_exists:
@@ -443,6 +538,9 @@ class GenieDatabaseSync:
                     image,
                     guest_database,
                     scratch,
+                )
+                self._record_fingerprints(
+                    state, host_database, guest_database
                 )
                 return "copied host database to guest"
 
@@ -454,6 +552,9 @@ class GenieDatabaseSync:
 
             if not host_exists:
                 self._export_host_database(mirror, host_database)
+                self._record_fingerprints(
+                    state, host_database, guest_database
+                )
                 return "copied guest database to host"
 
             self._host_genie_sync(
@@ -470,6 +571,7 @@ class GenieDatabaseSync:
                 guest_database,
                 scratch,
             )
+            self._record_fingerprints(state, host_database, guest_database)
             return "reconciled host and guest databases"
 
 

@@ -93,9 +93,11 @@ The executable
 [Genie database synchronization example](../examples/sync-hooks/genie_db_sync.py)
 is a complete hook for reconciling a project's host and guest Genie databases
 with `genie db sync`. It handles a missing database on either side, uses
-Genie's export mode for WAL-safe copies, and reapplies the reconciled database
-to the guest at every supported reason: `sync`, `post-run`, `post-exec`,
-`pre-stop`, and `pre-remove`. The
+Genie's export mode for WAL-safe copies, and records both databases' physical
+fingerprints after a successful reconciliation. At each supported reason it
+first compares those fingerprints and skips the database round trip when
+neither side changed. The supported reasons are `sync`, `post-run`,
+`post-exec`, `pre-stop`, and `pre-remove`. The
 example owns those database, staging, snapshot, and reconciliation decisions;
 LibreSBX only supplies the synchronization boundary and guest-command
 interface.

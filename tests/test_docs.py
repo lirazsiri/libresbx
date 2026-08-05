@@ -1141,6 +1141,36 @@ def test_genie_database_sync_example_is_executable_and_convergent(
         )
         assert guest_database.read_bytes() == host_database.read_bytes()
 
+    calls_before_unchanged_sync = guest_calls.read_text().splitlines()
+    unchanged = subprocess.run(
+        (sys.executable, str(example), "post-run"),
+        cwd=project,
+        env=environment,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert unchanged.returncode == 0, (unchanged.stdout, unchanged.stderr)
+    assert unchanged.stdout == "genie-db-sync: already synchronized\n"
+    unchanged_calls = guest_calls.read_text().splitlines()[
+        len(calls_before_unchanged_sync) :
+    ]
+    assert len(unchanged_calls) == 1
+    assert "fingerprint-guest-genie-database" in unchanged_calls[0]
+
+    host_database.write_bytes(b"host change after cached synchronization")
+    changed = subprocess.run(
+        (sys.executable, str(example), "post-run"),
+        cwd=project,
+        env=environment,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert changed.returncode == 0, (changed.stdout, changed.stderr)
+    assert changed.stdout == "genie-db-sync: reconciled host and guest databases\n"
+    assert guest_database.read_bytes() == host_database.read_bytes()
+
     invalid = subprocess.run(
         (sys.executable, str(example), "unknown"),
         cwd=project,
@@ -1172,7 +1202,7 @@ def test_genie_database_sync_example_is_executable_and_convergent(
             for call in guest_dialogue
             if "--no-interactive board" in call
         )
-        assert len(normalizations) == 5
+        assert len(normalizations) == 6
 
     genie_source = example.read_text().casefold()
     assert "from libresbx" not in genie_source
