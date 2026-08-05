@@ -675,7 +675,7 @@ def test_explicit_run_forwards_postfix_paths_in_the_launch_directory(
     home = tmp_path / "home"
     captured = {}
 
-    def run_microsandbox(cwd, command, *_args):
+    def run_microsandbox(cwd, command, *_args, **_kwargs):
         captured["cwd"] = cwd
         captured["command"] = command
         return 0
@@ -699,7 +699,7 @@ def test_explicit_arbitrary_run_strips_separator_from_execution_and_inventory(
     home = tmp_path / "home"
     captured = {}
 
-    def run_microsandbox(cwd, command, session_command, *_args):
+    def run_microsandbox(cwd, command, session_command, *_args, **_kwargs):
         captured["cwd"] = cwd
         captured["command"] = command
         captured["session_command"] = session_command
@@ -716,6 +716,50 @@ def test_explicit_arbitrary_run_strips_separator_from_execution_and_inventory(
     assert result == 0
     assert captured["command"] == ("/bin/sh", "-c", "exit 0")
     assert captured["session_command"] == ("/bin/sh", "-c", "exit 0")
+
+
+def test_default_managed_resolution_defers_copy_content_until_creation(
+    tmp_path, monkeypatch
+):
+    home = tmp_path / "home"
+    cache = tmp_path / "cache"
+    source = tmp_path / "artifact"
+    source.write_text("payload")
+    template = tmp_path / "template"
+    template.write_text(f'COPY "{source}" /artifact\n')
+    captured = {}
+
+    def run_microsandbox(
+        _cwd,
+        _command,
+        _session_command,
+        _options,
+        _document,
+        _template_selector,
+        resolved_template,
+        *_args,
+        materialize_execution,
+    ):
+        captured["template"] = resolved_template
+        captured["materialize"] = materialize_execution
+        return 0
+
+    monkeypatch.setattr("libresbx.cli._run_microsandbox", run_microsandbox)
+    monkeypatch.chdir(tmp_path)
+
+    result = main(
+        ["--template", str(template), "true"],
+        environment={
+            "HOME": str(home),
+            "XDG_CACHE_HOME": str(cache),
+        },
+    )
+
+    assert result == 0
+    assert captured["template"].digest is None
+    assert captured["template"].preparation_digest is None
+    assert callable(captured["materialize"])
+    assert not cache.exists()
 
 
 def _isolated_runtime(tmp_path, *, status="Running"):

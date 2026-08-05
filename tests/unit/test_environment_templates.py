@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+import libresbx.environment_templates as environment_templates
 from libresbx.environment_templates import (
     ResolvedTemplate,
     TemplateCopy,
@@ -629,7 +630,13 @@ def test_empty_and_comment_only_templates_are_immutable_plans(tmp_path):
 
     result = resolve(template)
 
-    assert result == ResolvedTemplate(str(template), None, (), result.digest)
+    assert result == ResolvedTemplate(
+        str(template),
+        None,
+        (),
+        result.digest,
+        preparation_digest=result.preparation_digest,
+    )
     assert len(result.digest) == 64
     with pytest.raises(FrozenInstanceError):
         result.image = IMAGE
@@ -1115,8 +1122,10 @@ def test_digest_changes_with_image_destination_bytes_permissions_and_tree(tmp_pa
     baseline = resolve(template).digest
 
     child.write_text("two")
+    os.utime(child, ns=(child.stat().st_atime_ns, child.stat().st_mtime_ns + 1))
     changed_bytes = resolve(template).digest
     child.write_text("one")
+    os.utime(child, ns=(child.stat().st_atime_ns, child.stat().st_mtime_ns + 1))
     os.chmod(child, 0o700)
     changed_mode = resolve(template).digest
     os.chmod(child, 0o644)
@@ -1138,6 +1147,206 @@ def test_digest_changes_with_image_destination_bytes_permissions_and_tree(tmp_pa
             changed_image,
         }
     ) == 6
+
+
+def test_shallow_resolution_never_reads_copy_contents(tmp_path, monkeypatch):
+    source = tmp_path / "artifact"
+    source.write_text("payload")
+    template = write_template(
+        tmp_path / "template", f'COPY "{source}" /opt/artifact\n'
+    )
+    monkeypatch.setattr(
+        environment_templates,
+        "_hash_artifact",
+        lambda *_args, **_kwargs: pytest.fail("COPY content was read"),
+    )
+
+    resolved = resolve_template(
+        str(template),
+        cwd=str(tmp_path),
+        home=str(tmp_path / "home"),
+        xdg_config_home=None,
+        calculate_digest=False,
+    )
+
+    assert resolved.digest is None
+    assert resolved.preparation_digest is None
+    assert resolved.copies == (TemplateCopy(str(source), "/opt/artifact", "file"),)
+
+
+def test_artifact_cache_reuses_metadata_and_rehashes_only_changed_copy(
+    tmp_path, monkeypatch
+):
+    first_source = tmp_path / "first"
+    second_source = tmp_path / "second"
+    first_source.write_text("first")
+    second_source.write_text("second")
+    template = write_template(
+        tmp_path / "template",
+        f'COPY "{first_source}" /first\nCOPY "{second_source}" /second\n',
+    )
+    cache = tmp_path / "cache"
+    original = environment_templates._hash_artifact
+    hashed = []
+
+    def recording_hash(path, *args, **kwargs):
+        hashed.append(path)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(environment_templates, "_hash_artifact", recording_hash)
+
+    def resolve_cached():
+        return resolve_template(
+            str(template),
+            cwd=str(tmp_path),
+            home=str(tmp_path / "home"),
+            xdg_config_home=None,
+            xdg_cache_home=str(cache),
+        )
+
+    baseline = resolve_cached()
+    assert hashed == [str(first_source), str(second_source)]
+    hashed.clear()
+    unchanged = resolve_cached()
+    assert unchanged.digest == baseline.digest
+    assert hashed == []
+
+    first_source.write_text("first changed")
+    changed = resolve_cached()
+    assert changed.digest != baseline.digest
+    assert hashed == [str(first_source)]
+
+
+def test_malformed_artifact_cache_rehashes_and_republishes(tmp_path, monkeypatch):
+    source = tmp_path / "artifact"
+    source.write_text("payload")
+    template = write_template(
+        tmp_path / "template", f'COPY "{source}" /artifact\n'
+    )
+    cache = tmp_path / "cache"
+
+    def resolve_cached():
+        return resolve_template(
+            str(template),
+            cwd=str(tmp_path),
+            home=str(tmp_path / "home"),
+            xdg_config_home=None,
+            xdg_cache_home=str(cache),
+        )
+
+    expected = resolve_cached().digest
+    records = tuple((cache / "libresbx" / "template-artifacts-v1").glob("*.json"))
+    assert len(records) == 1
+    records[0].write_text("{not-json")
+    original = environment_templates._hash_artifact
+    calls = []
+
+    def recording_hash(*args, **kwargs):
+        calls.append(args[0])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(environment_templates, "_hash_artifact", recording_hash)
+    assert resolve_cached().digest == expected
+    assert calls == [str(source)]
+    assert json.loads(records[0].read_text())["digest"]
+
+
+def test_raced_cached_artifact_is_rehashed_before_use(tmp_path, monkeypatch):
+    source = tmp_path / "artifact"
+    source.write_text("first")
+    template = write_template(
+        tmp_path / "template", f'COPY "{source}" /artifact\n'
+    )
+    cache = tmp_path / "cache"
+    arguments = {
+        "cwd": str(tmp_path),
+        "home": str(tmp_path / "home"),
+        "xdg_config_home": None,
+        "xdg_cache_home": str(cache),
+    }
+    baseline = resolve_template(str(template), **arguments)
+    original_read = environment_templates._read_artifact_digest
+    raced = False
+
+    def racing_read(*args, **kwargs):
+        nonlocal raced
+        result = original_read(*args, **kwargs)
+        if result is not None and not raced:
+            raced = True
+            source.write_text("second payload")
+        return result
+
+    monkeypatch.setattr(
+        environment_templates, "_read_artifact_digest", racing_read
+    )
+    changed = resolve_template(str(template), **arguments)
+
+    assert raced is True
+    assert changed.digest != baseline.digest
+
+
+def test_failed_cache_publication_leaves_no_partial_record(tmp_path, monkeypatch):
+    source = tmp_path / "artifact"
+    source.write_text("payload")
+    template = write_template(
+        tmp_path / "template", f'COPY "{source}" /artifact\n'
+    )
+    cache = tmp_path / "cache"
+    monkeypatch.setattr(
+        environment_templates.os,
+        "replace",
+        lambda *_args: (_ for _ in ()).throw(OSError("interrupted")),
+    )
+
+    resolved = resolve_template(
+        str(template),
+        cwd=str(tmp_path),
+        home=str(tmp_path / "home"),
+        xdg_config_home=None,
+        xdg_cache_home=str(cache),
+    )
+
+    assert resolved.digest is not None
+    cache_directory = cache / "libresbx" / "template-artifacts-v1"
+    assert tuple(cache_directory.iterdir()) == ()
+
+
+def test_cache_writes_can_be_disabled_for_dry_run_resolution(tmp_path):
+    source = tmp_path / "artifact"
+    source.write_text("payload")
+    template = write_template(
+        tmp_path / "template", f'COPY "{source}" /artifact\n'
+    )
+    cache = tmp_path / "cache"
+
+    resolved = resolve_template(
+        str(template),
+        cwd=str(tmp_path),
+        home=str(tmp_path / "home"),
+        xdg_config_home=None,
+        xdg_cache_home=str(cache),
+        publish_cache=False,
+    )
+
+    assert resolved.digest is not None
+    assert not cache.exists()
+
+
+def test_environment_and_entrypoint_are_not_preparation_inputs(tmp_path):
+    template = write_template(
+        tmp_path / "template",
+        'RUN setup\nENV MODE=first\nENTRYPOINT ["first"]\n',
+    )
+    first = resolve(template)
+    template.write_text(
+        'RUN setup\nENV MODE=second\nENTRYPOINT ["second"]\n'
+    )
+    second = resolve(template)
+
+    assert first.preparation_digest == second.preparation_digest
+    assert first.digest != second.digest
+    assert first.environment != second.environment
+    assert first.entrypoint != second.entrypoint
 
 
 def test_run_preserves_exact_shell_payload_and_source_lines(tmp_path):

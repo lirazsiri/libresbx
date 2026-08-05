@@ -9,6 +9,7 @@ import posixpath
 import re
 import shlex
 import stat
+import tempfile
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
@@ -24,6 +25,8 @@ _PINNED_IMAGE = re.compile(
 )
 _HASH_CHUNK_SIZE = 1024 * 1024
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+_ARTIFACT_CACHE_SCHEMA = 1
+_ARTIFACT_CACHE_NAMESPACE = "template-artifacts-v1"
 
 BUILTIN_TEMPLATE_IMAGES = {
     "claude": "docker/sandbox-templates:claude-code-docker",
@@ -91,7 +94,7 @@ class ResolvedTemplate:
     path: str | None
     image: str | None
     copies: tuple[TemplateCopy, ...]
-    digest: str
+    digest: str | None
     runs: tuple[TemplateRun, ...] = ()
     environment: tuple[tuple[str, str], ...] = ()
     entrypoint: tuple[str, ...] | None = None
@@ -99,6 +102,7 @@ class ResolvedTemplate:
     builtin_agent: Literal["codex", "claude"] | None = None
     agent_fallback_run: TemplateRun | None = None
     builtin_memory_copies: tuple[TemplateCopy, ...] = ()
+    preparation_digest: str | None = None
 
 
 @dataclass(frozen=True)
@@ -112,7 +116,11 @@ class _ParsedCopy:
 @dataclass(frozen=True)
 class _HashedCopy:
     value: TemplateCopy
-    artifact_digest: bytes
+    artifact_digest: bytes | None
+
+
+class _MetadataUnavailable(Exception):
+    """A cheap fingerprint could not prove one stable supported tree."""
 
 
 def resolve_template(
@@ -121,7 +129,10 @@ def resolve_template(
     cwd: str,
     home: str,
     xdg_config_home: str | None,
+    xdg_cache_home: str | None = None,
     project_template_directory: str | None = None,
+    calculate_digest: bool = True,
+    publish_cache: bool = True,
 ) -> ResolvedTemplate:
     """Resolve, validate, and hash one template using only injected paths."""
 
@@ -149,6 +160,9 @@ def resolve_template(
     user_template_directory = _user_template_directory(
         normalized_home, normalized_xdg
     )
+    artifact_cache = _artifact_cache_directory(
+        normalized_home, xdg_cache_home
+    )
     template_path = _resolve_selector(
         selector,
         cwd=normalized_cwd,
@@ -174,10 +188,26 @@ def resolve_template(
     _reject_destination_conflicts(parsed_copies)
 
     hashed_copies = tuple(
-        _resolve_copy(item, template_path=template_path) for item in parsed_copies
+        _resolve_copy(
+            item,
+            template_path=template_path,
+            artifact_cache=artifact_cache,
+            calculate_digest=calculate_digest,
+            publish_cache=publish_cache,
+        )
+        for item in parsed_copies
     )
     copies = tuple(item.value for item in hashed_copies)
-    digest = _template_digest(image, hashed_copies, runs, environment, init=init)
+    digest = (
+        _template_digest(image, hashed_copies, runs, environment, init=init)
+        if calculate_digest
+        else None
+    )
+    preparation_digest = (
+        _template_preparation_digest(image, hashed_copies, runs, init=init)
+        if calculate_digest
+        else None
+    )
     return ResolvedTemplate(
         template_path,
         image,
@@ -187,6 +217,7 @@ def resolve_template(
         environment,
         entrypoint,
         init,
+        preparation_digest=preparation_digest,
     )
 
 
@@ -237,6 +268,9 @@ def builtin_template(
     *,
     home: str | None = None,
     docker: bool = True,
+    xdg_cache_home: str | None = None,
+    calculate_digest: bool = True,
+    publish_cache: bool = True,
 ) -> ResolvedTemplate | None:
     """Return the shipped default template for a known agent name, if any."""
 
@@ -256,9 +290,29 @@ def builtin_template(
     fallback_run = TemplateRun(
         f"npm install --global {package}", 1, verbose=True
     )
-    hashed_copies = _resolve_builtin_memory(name, home)
+    artifact_cache = (
+        _artifact_cache_directory(home, xdg_cache_home)
+        if home is not None and os.path.isabs(home)
+        else None
+    )
+    hashed_copies = _resolve_builtin_memory(
+        name,
+        home,
+        artifact_cache=artifact_cache,
+        calculate_digest=calculate_digest,
+        publish_cache=publish_cache,
+    )
     copies = tuple(item.value for item in hashed_copies)
-    digest = _template_digest(image, hashed_copies, (fallback_run,), ())
+    digest = (
+        _template_digest(image, hashed_copies, (fallback_run,), ())
+        if calculate_digest
+        else None
+    )
+    preparation_digest = (
+        _template_preparation_digest(image, hashed_copies, ())
+        if calculate_digest
+        else None
+    )
     return ResolvedTemplate(
         None,
         image,
@@ -270,6 +324,7 @@ def builtin_template(
         builtin_agent=name,
         agent_fallback_run=fallback_run,
         builtin_memory_copies=copies,
+        preparation_digest=preparation_digest,
     )
 
 
@@ -321,12 +376,28 @@ def codex_oauth_facade_template(
     instruction = TemplateRun(command, 0)
     hasher = hashlib.sha256()
     _frame(hasher, b"libresbx-codex-oauth-facade-v1")
-    _frame(hasher, template.digest.encode("ascii"))
-    _frame(hasher, destination.encode("utf-8"))
-    _frame(hasher, facade_json.encode("utf-8"))
+    if template.digest is None:
+        digest = None
+    else:
+        _frame(hasher, template.digest.encode("ascii"))
+        _frame(hasher, destination.encode("utf-8"))
+        _frame(hasher, facade_json.encode("utf-8"))
+        digest = hasher.hexdigest()
+    preparation_hasher = hashlib.sha256()
+    preparation_digest = None
+    if template.preparation_digest is not None:
+        _frame(preparation_hasher, b"libresbx-codex-oauth-facade-preparation-v1")
+        _frame(
+            preparation_hasher,
+            template.preparation_digest.encode("ascii"),
+        )
+        _frame(preparation_hasher, destination.encode("utf-8"))
+        _frame(preparation_hasher, facade_json.encode("utf-8"))
+        preparation_digest = preparation_hasher.hexdigest()
     return replace(
         template,
-        digest=hasher.hexdigest(),
+        digest=digest,
+        preparation_digest=preparation_digest,
         runs=(*template.runs, instruction),
     )
 
@@ -337,21 +408,53 @@ def overlay_builtin_template(
     *,
     home: str | None = None,
     docker: bool = True,
+    xdg_cache_home: str | None = None,
+    calculate_digest: bool = True,
+    publish_cache: bool = True,
 ) -> ResolvedTemplate:
     """Compose one no-FROM named template over a shipped agent template."""
 
-    base = builtin_template(name, home=home, docker=docker)
+    base = builtin_template(
+        name,
+        home=home,
+        docker=docker,
+        xdg_cache_home=xdg_cache_home,
+        calculate_digest=calculate_digest,
+        publish_cache=publish_cache,
+    )
     if base is None or overlay.image is not None:
         raise ValueError("built-in overlays require a known agent and no FROM")
     hasher = hashlib.sha256()
     _frame(hasher, b"libresbx-builtin-template-overlay-v1")
-    _frame(hasher, base.digest.encode("ascii"))
-    _frame(hasher, overlay.digest.encode("ascii"))
+    digest = None
+    if base.digest is not None and overlay.digest is not None:
+        _frame(hasher, base.digest.encode("ascii"))
+        _frame(hasher, overlay.digest.encode("ascii"))
+        digest = hasher.hexdigest()
+    preparation_hasher = hashlib.sha256()
+    preparation_digest = None
+    if (
+        base.preparation_digest is not None
+        and overlay.preparation_digest is not None
+    ):
+        _frame(
+            preparation_hasher,
+            b"libresbx-builtin-template-overlay-preparation-v1",
+        )
+        _frame(
+            preparation_hasher,
+            base.preparation_digest.encode("ascii"),
+        )
+        _frame(
+            preparation_hasher,
+            overlay.preparation_digest.encode("ascii"),
+        )
+        preparation_digest = preparation_hasher.hexdigest()
     return ResolvedTemplate(
         overlay.path,
         base.image,
         (*base.copies, *overlay.copies),
-        hasher.hexdigest(),
+        digest,
         overlay.runs,
         overlay.environment,
         overlay.entrypoint if overlay.entrypoint is not None else base.entrypoint,
@@ -359,10 +462,18 @@ def overlay_builtin_template(
         builtin_agent=base.builtin_agent,
         agent_fallback_run=base.agent_fallback_run,
         builtin_memory_copies=base.builtin_memory_copies,
+        preparation_digest=preparation_digest,
     )
 
 
-def _resolve_builtin_memory(name: str, home: str | None) -> tuple[_HashedCopy, ...]:
+def _resolve_builtin_memory(
+    name: str,
+    home: str | None,
+    *,
+    artifact_cache: str | None,
+    calculate_digest: bool,
+    publish_cache: bool,
+) -> tuple[_HashedCopy, ...]:
     if home is None or not os.path.isabs(home):
         return ()
     resolved: list[_HashedCopy] = []
@@ -374,6 +485,9 @@ def _resolve_builtin_memory(name: str, home: str | None) -> tuple[_HashedCopy, .
             _resolve_copy(
                 _ParsedCopy(source, destination, 1),
                 template_path=f"<builtin:{name}>",
+                artifact_cache=artifact_cache,
+                calculate_digest=calculate_digest,
+                publish_cache=publish_cache,
             )
         )
     return tuple(resolved)
@@ -826,7 +940,14 @@ def _guest_path_contains(parent: str, child: str) -> bool:
     return child.startswith(f"{parent.rstrip('/')}/")
 
 
-def _resolve_copy(item: _ParsedCopy, *, template_path: str) -> _HashedCopy:
+def _resolve_copy(
+    item: _ParsedCopy,
+    *,
+    template_path: str,
+    artifact_cache: str | None = None,
+    calculate_digest: bool = True,
+    publish_cache: bool = True,
+) -> _HashedCopy:
     location = f"{item.path or template_path}:{item.line}"
     source_stat = _lstat_without_symlinks(
         item.source,
@@ -842,15 +963,203 @@ def _resolve_copy(item: _ParsedCopy, *, template_path: str) -> _HashedCopy:
             location,
             f"COPY source is not a regular file or directory: {item.source}",
         )
-    artifact_digest = _hash_artifact(
-        item.source,
-        source_stat,
-        location=location,
+    artifact_digest = (
+        _artifact_digest(
+            item.source,
+            source_stat,
+            location=location,
+            cache_directory=artifact_cache,
+            publish_cache=publish_cache,
+        )
+        if calculate_digest
+        else None
     )
     return _HashedCopy(
         TemplateCopy(item.source, item.destination, kind),
         artifact_digest,
     )
+
+
+def _artifact_cache_directory(home: str, xdg_cache_home: str | None) -> str:
+    if xdg_cache_home in {None, ""}:
+        root = os.path.join(home, ".cache")
+    else:
+        try:
+            root = os.fspath(xdg_cache_home)
+        except TypeError as error:
+            raise InfrastructureFailure(
+                "Error: environment template xdg_cache_home must be an absolute path",
+                stream=OutputStream.STDERR,
+            ) from error
+        if not isinstance(root, str) or not os.path.isabs(root):
+            raise InfrastructureFailure(
+                "Error: environment template xdg_cache_home must be an absolute path",
+                stream=OutputStream.STDERR,
+            )
+    return os.path.join(root, "libresbx", _ARTIFACT_CACHE_NAMESPACE)
+
+
+def _artifact_digest(
+    path: str,
+    expected: os.stat_result,
+    *,
+    location: str,
+    cache_directory: str | None,
+    publish_cache: bool,
+) -> bytes:
+    if cache_directory is None:
+        return _hash_artifact(path, expected, location=location)
+    try:
+        fingerprint = _metadata_fingerprint(path, expected)
+    except _MetadataUnavailable:
+        return _hash_artifact(path, expected, location=location)
+    cached = _read_artifact_digest(cache_directory, path, fingerprint)
+    if cached is not None:
+        try:
+            current = os.lstat(path)
+            confirmed = _metadata_fingerprint(path, current)
+        except (OSError, _MetadataUnavailable):
+            return _hash_artifact(path, expected, location=location)
+        if confirmed == fingerprint:
+            return cached
+        expected = current
+        fingerprint = confirmed
+    digest = _hash_artifact(path, expected, location=location)
+    try:
+        current = os.lstat(path)
+        confirmed = _metadata_fingerprint(path, current)
+    except (OSError, _MetadataUnavailable):
+        return digest
+    if confirmed == fingerprint and publish_cache:
+        _write_artifact_digest(cache_directory, path, fingerprint, digest)
+    return digest
+
+
+def _metadata_fingerprint(path: str, expected: os.stat_result) -> str:
+    hasher = hashlib.sha256()
+    _frame(hasher, b"libresbx-template-artifact-metadata-v1")
+    _fingerprint_node(hasher, path, (), expected)
+    return hasher.hexdigest()
+
+
+def _fingerprint_node(
+    hasher: object,
+    path: str,
+    relative: tuple[str, ...],
+    expected: os.stat_result,
+) -> None:
+    if stat.S_ISLNK(expected.st_mode) or not (
+        stat.S_ISREG(expected.st_mode) or stat.S_ISDIR(expected.st_mode)
+    ):
+        raise _MetadataUnavailable
+    _frame(hasher, b"/".join(os.fsencode(part) for part in relative))
+    _frame(hasher, b"file" if stat.S_ISREG(expected.st_mode) else b"directory")
+    for value in _metadata_values(expected):
+        _frame(hasher, str(value).encode("ascii"))
+    if stat.S_ISDIR(expected.st_mode):
+        try:
+            with os.scandir(path) as iterator:
+                entries = sorted(iterator, key=lambda item: os.fsencode(item.name))
+        except OSError as error:
+            raise _MetadataUnavailable from error
+        _frame(hasher, len(entries).to_bytes(8, "big"))
+        for entry in entries:
+            entry_path = os.path.join(path, entry.name)
+            try:
+                observed = entry.stat(follow_symlinks=False)
+            except OSError as error:
+                raise _MetadataUnavailable from error
+            _fingerprint_node(
+                hasher,
+                entry_path,
+                (*relative, entry.name),
+                observed,
+            )
+    try:
+        after = os.lstat(path)
+    except OSError as error:
+        raise _MetadataUnavailable from error
+    if _metadata_values(expected) != _metadata_values(after):
+        raise _MetadataUnavailable
+
+
+def _metadata_values(value: os.stat_result) -> tuple[int, ...]:
+    return (
+        value.st_dev,
+        value.st_ino,
+        value.st_mode,
+        value.st_size,
+        value.st_mtime_ns,
+        value.st_ctime_ns,
+    )
+
+
+def _artifact_cache_path(cache_directory: str, source: str) -> str:
+    key = hashlib.sha256(
+        f"{_ARTIFACT_CACHE_SCHEMA}\0{source}".encode("utf-8", "surrogateescape")
+    ).hexdigest()
+    return os.path.join(cache_directory, f"{key}.json")
+
+
+def _read_artifact_digest(
+    cache_directory: str,
+    source: str,
+    fingerprint: str,
+) -> bytes | None:
+    try:
+        with open(_artifact_cache_path(cache_directory, source)) as cached:
+            document = json.load(cached)
+    except (OSError, ValueError, json.JSONDecodeError):
+        return None
+    if (
+        not isinstance(document, dict)
+        or set(document) != {"schema", "source", "fingerprint", "digest"}
+        or document.get("schema") != _ARTIFACT_CACHE_SCHEMA
+        or document.get("source") != source
+        or document.get("fingerprint") != fingerprint
+    ):
+        return None
+    digest = document.get("digest")
+    if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+        return None
+    return bytes.fromhex(digest)
+
+
+def _write_artifact_digest(
+    cache_directory: str,
+    source: str,
+    fingerprint: str,
+    digest: bytes,
+) -> None:
+    temporary: str | None = None
+    try:
+        os.makedirs(cache_directory, mode=0o700, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(
+            prefix=".artifact-",
+            suffix=".tmp",
+            dir=cache_directory,
+        )
+        document = {
+            "schema": _ARTIFACT_CACHE_SCHEMA,
+            "source": source,
+            "fingerprint": fingerprint,
+            "digest": digest.hex(),
+        }
+        with os.fdopen(descriptor, "w") as output:
+            json.dump(document, output, sort_keys=True, separators=(",", ":"))
+            output.write("\n")
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, _artifact_cache_path(cache_directory, source))
+        temporary = None
+    except OSError:
+        return
+    finally:
+        if temporary is not None:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
 
 
 def _lstat_without_symlinks(
@@ -953,6 +1262,15 @@ def _hash_node(
             entry_stat,
             location=location,
         )
+    try:
+        after = os.lstat(path)
+    except OSError as error:
+        raise _failure(
+            location,
+            f"cannot recheck COPY source directory {path}: {error.strerror or error}",
+        ) from error
+    if _metadata_values(observed) != _metadata_values(after):
+        raise _failure(location, f"COPY source changed while reading: {path}")
 
 
 def _hash_mode(hasher: object, mode: int) -> None:
@@ -1020,6 +1338,8 @@ def _template_digest(
     for item in ordered:
         _frame(hasher, item.value.destination.encode("utf-8"))
         _frame(hasher, item.value.kind.encode("ascii"))
+        if item.artifact_digest is None:
+            raise ValueError("template digest requires copied-artifact digests")
         _frame(hasher, item.artifact_digest)
     _frame(hasher, len(runs).to_bytes(8, "big"))
     for instruction in runs:
@@ -1038,6 +1358,33 @@ def _template_digest(
     _frame(init_hasher, legacy_digest.encode("ascii"))
     _frame(init_hasher, init.encode("utf-8"))
     return init_hasher.hexdigest()
+
+
+def _template_preparation_digest(
+    image: str | None,
+    copies: tuple[_HashedCopy, ...],
+    runs: tuple[TemplateRun, ...],
+    *,
+    init: str | None = None,
+) -> str:
+    """Hash only inputs installed while creating a sandbox."""
+
+    hasher = hashlib.sha256()
+    _frame(hasher, b"libresbx-environment-template-preparation-v1")
+    _frame(hasher, b"" if image is None else image.encode("utf-8"))
+    ordered = sorted(copies, key=lambda item: item.value.destination)
+    _frame(hasher, len(ordered).to_bytes(8, "big"))
+    for item in ordered:
+        if item.artifact_digest is None:
+            raise ValueError("preparation digest requires copied-artifact digests")
+        _frame(hasher, item.value.destination.encode("utf-8"))
+        _frame(hasher, item.value.kind.encode("ascii"))
+        _frame(hasher, item.artifact_digest)
+    _frame(hasher, len(runs).to_bytes(8, "big"))
+    for instruction in runs:
+        _frame(hasher, instruction.command.encode("utf-8"))
+    _frame(hasher, b"" if init is None else init.encode("utf-8"))
+    return hasher.hexdigest()
 
 
 def _frame(hasher: object, value: bytes) -> None:

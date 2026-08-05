@@ -16,7 +16,9 @@ CONFIG_FILE = "config"
 CONFIG_DIR = "libresbx"
 PROJECTS_DIR = "projects"
 TEMPLATE_FILE = "template"
-BOOLEAN_DIRECTIVES = frozenset({"no-net", "autostop", "keepalive"})
+BOOLEAN_DIRECTIVES = frozenset(
+    {"no-net", "autostop", "keepalive", "refresh", "no-refresh"}
+)
 PATH_DIRECTIVES = frozenset({"bind", "ro-bind"})
 SCALAR_DIRECTIVES = frozenset(
     {
@@ -97,6 +99,7 @@ class ConfigDocument:
     environment: tuple[tuple[str, str], ...] = ()
     template: str | None = None
     autostop: bool | None = None
+    refresh: bool | None = None
     git_seed_mode: str | None = None
     sync_hooks: tuple[SyncHook, ...] = ()
     sync_hook_sources: tuple[SyncHookSource, ...] = ()
@@ -117,6 +120,7 @@ class ConfigAmendment:
     environment: tuple[tuple[str, str], ...] = ()
     template: str | None = None
     autostop: bool | None = None
+    refresh: bool | None = None
     git_seed_mode: str | None = None
 
 
@@ -226,6 +230,8 @@ class ConfigStore:
         environment: list[tuple[str, str]] = []
         template: str | None = None
         autostop = None
+        refresh = None
+        refresh_directive: str | None = None
         git_seed_mode: str | None = None
         sync_hooks: list[SyncHook] = []
         sync_hook_sources: list[SyncHookSource] = []
@@ -300,6 +306,15 @@ class ConfigStore:
                         )
                     if directive == "no-net":
                         net = False
+                    elif directive in {"refresh", "no-refresh"}:
+                        if refresh_directive is not None:
+                            raise self._invalid(
+                                lineno,
+                                "'refresh' and 'no-refresh' are mutually exclusive",
+                                path=path,
+                            )
+                        refresh_directive = directive
+                        refresh = directive == "refresh"
                     else:
                         autostop = directive == "autostop"
                     continue
@@ -403,6 +418,7 @@ class ConfigStore:
                 environment=tuple(environment),
                 template=template,
                 autostop=autostop,
+                refresh=refresh,
                 git_seed_mode=git_seed_mode,
                 sync_hooks=tuple(sync_hooks),
                 sync_hook_sources=tuple(sync_hook_sources),
@@ -442,6 +458,7 @@ class ConfigStore:
             environment=amendment.environment,
             template=amendment.template,
             autostop=amendment.autostop,
+            refresh=amendment.refresh,
             git_seed_mode=amendment.git_seed_mode,
         )
         if amendment.template is not None:
@@ -466,6 +483,11 @@ class ConfigStore:
                     and amendment.autostop is not None
                 ):
                     continue
+                if (
+                    directive in {"refresh", "no-refresh"}
+                    and amendment.refresh is not None
+                ):
+                    continue
                 seen_booleans.add(directive)
             elif directive in SCALAR_DIRECTIVES:
                 attribute = directive.replace("-", "_")
@@ -487,6 +509,10 @@ class ConfigStore:
             kept_lines.append("autostop")
         if amendment.autostop is False and "keepalive" not in seen_booleans:
             kept_lines.append("keepalive")
+        if amendment.refresh is True:
+            kept_lines.append("refresh")
+        if amendment.refresh is False:
+            kept_lines.append("no-refresh")
         for directive in ("cpus", "memory", "root-size", "docker-size"):
             value = getattr(amendment, directive.replace("-", "_"))
             if value is not None:
@@ -589,6 +615,11 @@ def _merge_documents(
             override.autostop
             if override.autostop is not None
             else base.autostop
+        ),
+        refresh=(
+            override.refresh
+            if override.refresh is not None
+            else base.refresh
         ),
         git_seed_mode=(
             override.git_seed_mode

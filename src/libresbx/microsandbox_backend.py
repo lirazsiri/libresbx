@@ -117,6 +117,10 @@ _HARDWIRED_DEFAULT_IMAGE = "node:22-bookworm"
 EMPTY_MASK_FILE = os.path.join(os.path.dirname(__file__), "_empty")
 _IDENTITY_LABEL = "sbx.identity"
 _MANAGED_LABEL = "sbx.managed"
+_REUSE_IDENTITY_LABEL = "sbx.reuse-identity"
+_FORCE_REUSE_IDENTITY_LABEL = "sbx.force-reuse-identity"
+_REUSE_SCHEMA_LABEL = "sbx.reuse-schema"
+_REUSE_SCHEMA_VERSION = "1"
 _CWD_LABEL = CWD_LABEL
 _HOST_CWD_LABEL = HOST_CWD_LABEL
 _AGENT_KIND_LABEL = "sbx.agent-kind"
@@ -700,6 +704,11 @@ class MicrosandboxPlan:
     template: ResolvedTemplate | None
     init: str | None
     init_source: DockerInitSource
+    reuse_identity: str = ""
+    force_reuse_identity: str = ""
+    preparation_revision: str | None = None
+    selected_preparation_revision: str | None = None
+    refresh: bool = False
     refresh_agent_payload: bool = False
     reuse_existing_configuration: bool = False
     exact_header_secrets: tuple[MicrosandboxExactHeaderSecret, ...] = ()
@@ -732,6 +741,7 @@ class MicrosandboxPlan:
         workspace_policy: WorkspacePolicy | None = None,
         state_layout: StateLayout | None = None,
         disable_credential_isolation: bool = False,
+        refresh: bool = False,
         canonicalize: Callable[[str], str] = os.path.realpath,
         is_directory: Callable[[str], bool] = os.path.isdir,
         exists: Callable[[str], bool] = os.path.exists,
@@ -1232,7 +1242,7 @@ class MicrosandboxPlan:
                 {"destination": mask.destination, "kind": mask.kind.value}
                 for mask in masks
             ]
-        if template is not None:
+        if template is not None and template.digest is not None:
             identity_document["template_digest"] = template.digest
         if inherited_git_identity:
             identity_document["git_identity"] = hashlib.sha256(
@@ -1250,6 +1260,99 @@ class MicrosandboxPlan:
             identity_document, sort_keys=True, separators=(",", ":")
         ).encode()
         identity = hashlib.sha256(encoded).hexdigest()
+        reuse_document = dict(identity_document)
+        reuse_document["schema"] = "libresbx-stable-reuse-v1"
+        for mutable in (
+            "image",
+            "image_manifest_digest",
+            "init",
+            "init_source",
+            "template_digest",
+            "git_identity",
+            "claude_account_snapshot",
+            "agent_compatibility",
+        ):
+            reuse_document.pop(mutable, None)
+        reuse_document["docker"] = {
+            "requested": requested_docker_mode.value,
+            "size": normalized_docker_size,
+        }
+        template_selection = (
+            template_selector
+            if template_selector is not None
+            else f"<builtin:{builtin_agent}>"
+            if builtin_agent is not None
+            else template.path
+            if template is not None
+            else None
+        )
+        reuse_document["template_selection"] = template_selection
+        if agent_compatibility is not None:
+            reuse_document["agent_compatibility"] = {
+                "version": _AGENT_COMPATIBILITY_VERSION,
+                "kind": agent_compatibility[0],
+                "mode": agent_compatibility[1],
+            }
+        reuse_encoded = json.dumps(
+            reuse_document, sort_keys=True, separators=(",", ":")
+        ).encode()
+        reuse_identity = hashlib.sha256(reuse_encoded).hexdigest()
+        force_reuse_document = json.loads(reuse_encoded)
+        force_reuse_document.pop("cwd", None)
+        force_reuse_document.pop("masks", None)
+        force_reuse_document.pop("workspace_parent_ownership", None)
+        force_reuse_document.pop("workspace", None)
+        force_projections = force_reuse_document.get("projections")
+        if isinstance(force_projections, list) and force_projections:
+            force_reuse_document["projections"] = force_projections[1:]
+        force_reuse_identity = hashlib.sha256(
+            json.dumps(
+                force_reuse_document,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode()
+        ).hexdigest()
+        template_preparation = (
+            template.preparation_digest or template.digest
+            if template is not None
+            else "none"
+        )
+        preparation_revision = None
+        if template_preparation is not None:
+            preparation_document = {
+                "schema": "libresbx-preparation-v1",
+                "image": effective_image,
+                "image_manifest_digest": resolved_image.manifest_digest,
+                "docker_effective": (
+                    docker_capable
+                    if docker_capable is not None
+                    else "unresolved"
+                ),
+                "docker_label": resolved_image.docker_label.value,
+                "init": effective_init,
+                "init_source": init_source.value,
+                "template": template_preparation,
+                "agent_compatibility": agent_compatibility,
+                "git_identity": inherited_git_identity,
+                "claude_account_snapshot": (
+                    hashlib.sha256(
+                        json.dumps(
+                            claude_account_snapshot.document(),
+                            sort_keys=True,
+                            separators=(",", ":"),
+                        ).encode()
+                    ).hexdigest()
+                    if claude_account_snapshot is not None
+                    else None
+                ),
+            }
+            preparation_revision = hashlib.sha256(
+                json.dumps(
+                    preparation_document,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode()
+            ).hexdigest()
         project = re.sub(
             r"[^a-z0-9]+",
             "-",
@@ -1260,7 +1363,7 @@ class MicrosandboxPlan:
             cwd=workspace_cwd,
             host_cwd=canonical_cwd,
             command=tuple(command),
-            sandbox_name=f"sbx-{project}-{identity[:12]}",
+            sandbox_name=f"sbx-{project}-{reuse_identity[:12]}",
             identity=identity,
             image=effective_image,
             image_manifest_digest=resolved_image.manifest_digest,
@@ -1298,6 +1401,10 @@ class MicrosandboxPlan:
             template=template,
             init=effective_init,
             init_source=init_source,
+            reuse_identity=reuse_identity,
+            force_reuse_identity=force_reuse_identity,
+            preparation_revision=preparation_revision,
+            refresh=refresh,
             exact_header_secrets=tuple(exact_header_secrets),
         )
 
@@ -1316,6 +1423,12 @@ class MicrosandboxPlan:
             f"{_MANAGED_LABEL}=true",
             "--label",
             f"{_IDENTITY_LABEL}={self.identity}",
+            "--label",
+            f"{_REUSE_IDENTITY_LABEL}={self.reuse_identity}",
+            "--label",
+            f"{_FORCE_REUSE_IDENTITY_LABEL}={self.force_reuse_identity}",
+            "--label",
+            f"{_REUSE_SCHEMA_LABEL}={_REUSE_SCHEMA_VERSION}",
             "--label",
             f"{_CWD_LABEL}={self.cwd}",
             "--label",
@@ -2122,7 +2235,16 @@ def select_microsandbox_plan(
     if (selector is None or not reuse_selected_configuration) and (
         plan.image_manifest_digest is not None or plan.docker_capable is True
     ):
-        requested_docker_identity = dict(plan.docker_identity_labels())
+        requested_docker_identity = {
+            name: value
+            for name, value in plan.docker_identity_labels()
+            if name in {
+                _DOCKER_SCHEMA_LABEL,
+                _ROOT_SIZE_LABEL,
+                _DOCKER_REQUEST_LABEL,
+                _DOCKER_SIZE_LABEL,
+            }
+        }
         docker_candidates = [
             item
             for item in selection_scope
@@ -2132,6 +2254,12 @@ def select_microsandbox_plan(
             }
             == requested_docker_identity
         ]
+        if selector is not None and selection_scope and not docker_candidates:
+            raise _failure(
+                f"Sandbox selector {selector!r} matches a different Docker "
+                "storage policy; create a matching sandbox "
+                "or use 'sbx exec' for the selected sandbox"
+            )
         selection_scope = docker_candidates
 
     if selector is not None and reuse_selected_configuration:
@@ -2211,38 +2339,24 @@ def select_microsandbox_plan(
         item
         for item in selection_scope
         if plan.reuse_existing_configuration
-        or _agent_compatibility_labels(item[1]) == requested_agent
+        or (
+            (_agent_compatibility_labels(item[1]) or (None, None, None))[:2]
+            == (requested_agent or (None, None, None))[:2]
+        )
     ]
     if selector is not None and selection_scope and not agent_candidates:
         candidate_kind = selection_scope[0][1].get(_AGENT_KIND_LABEL)
         requested_kind = requested_agent[0] if requested_agent is not None else None
         if candidate_kind == requested_kind and requested_kind is not None:
-            if (
-                plan.agent_payload is not None
-                and plan.command
-                and plan.command[0] == requested_kind
-            ):
-                refreshed_payload = _refreshed_host_agent_payload(
-                    plan.agent_payload
-                )
-                plan = replace(
-                    plan,
-                    command=(refreshed_payload.executable, *plan.command[1:]),
-                    agent_payload=refreshed_payload,
-                    refresh_agent_payload=True,
-                )
-                agent_candidates = selection_scope
-            else:
-                raise _failure(
-                    f"Sandbox selector {selector!r} has a different "
-                    f"{requested_kind.capitalize()} toolchain snapshot; "
-                    f"{_fresh_agent_sandbox_guidance(plan)}"
-                )
-        else:
             raise _failure(
-                f"Sandbox selector {selector!r} matches a different agent "
-                f"toolchain; {_fresh_agent_sandbox_guidance(plan)}"
+                f"Sandbox selector {selector!r} has a different "
+                f"{requested_kind.capitalize()} toolchain mode; "
+                f"{_fresh_agent_sandbox_guidance(plan)}"
             )
+        raise _failure(
+            f"Sandbox selector {selector!r} matches a different agent "
+            f"toolchain; {_fresh_agent_sandbox_guidance(plan)}"
+        )
     candidates = agent_candidates
 
     requested_mode = (
@@ -2274,6 +2388,32 @@ def select_microsandbox_plan(
         )
     if mode_candidates or not force_workspace_mode:
         candidates = mode_candidates
+
+    stable_candidates = [
+        item
+        for item in candidates
+        if item[1].get(_REUSE_SCHEMA_LABEL) == _REUSE_SCHEMA_VERSION
+        and (
+            item[1].get(_REUSE_IDENTITY_LABEL) == plan.reuse_identity
+            or (
+                force_workspace_mode
+                and item[1].get(_FORCE_REUSE_IDENTITY_LABEL)
+                == plan.force_reuse_identity
+            )
+        )
+    ]
+    legacy_candidates = [
+        item for item in candidates if item[1].get(_REUSE_SCHEMA_LABEL) is None
+    ]
+    if selector is not None and candidates and not (
+        stable_candidates or legacy_candidates
+    ):
+        raise _failure(
+            f"Sandbox selector {selector!r} matches a different stable reuse "
+            "configuration; create a matching sandbox or use 'sbx exec' for "
+            "the selected sandbox"
+        )
+    candidates = stable_candidates or legacy_candidates
 
     selected: tuple[Mapping[str, object], Mapping[str, object]] | None = None
     if selector is None:
@@ -2321,7 +2461,10 @@ def select_microsandbox_plan(
             ),
         )
     if name == selected_plan.sandbox_name and identity == selected_plan.identity:
-        return selected_plan, True
+        return replace(
+            selected_plan,
+            agent_payload=None,
+        ), True
     return (
         replace(
             selected_plan,
@@ -2333,6 +2476,7 @@ def select_microsandbox_plan(
             workspace_parent_ownership=None,
             template=None,
             template_selector=None,
+            agent_payload=None,
         ),
         True,
     )
@@ -2398,6 +2542,35 @@ def _with_selected_docker_identity(
             f"Managed sandbox {plan.sandbox_name!r} has an inconsistent Docker identity"
         )
     return selected
+
+
+def replace_microsandbox_for_refresh(
+    selected: MicrosandboxPlan,
+    replacement: MicrosandboxPlan,
+    *,
+    executable: str,
+    environment: Mapping[str, str],
+    hooks: MicrosandboxLifecycleHooks,
+    dependencies: MicrosandboxDependencies | None = None,
+) -> MicrosandboxPlan:
+    """Safely remove one stale selection before recreating its exact name."""
+
+    name = selected.sandbox_name
+    outcome = _execute_lifecycle_operation(
+        "rm",
+        ("rm", name),
+        (name,),
+        force=False,
+        run=(dependencies or MicrosandboxDependencies()).run,
+        executable=executable,
+        environment=environment,
+        hooks=hooks,
+    )
+    if outcome.exit_code != 0:
+        raise _failure(
+            f"Could not replace Microsandbox {name!r} after refresh removal"
+        )
+    return replace(replacement, sandbox_name=name)
 
 
 def _agent_compatibility_labels(
@@ -7460,12 +7633,21 @@ class MicrosandboxSession:
             and labels.get(_DOCKER_SCHEMA_LABEL) is None
         ):
             return
-        expected = dict(self.plan.docker_identity_labels())
+        expected = {
+            name: value
+            for name, value in self.plan.docker_identity_labels()
+            if name in {
+                _DOCKER_SCHEMA_LABEL,
+                _ROOT_SIZE_LABEL,
+                _DOCKER_REQUEST_LABEL,
+                _DOCKER_SIZE_LABEL,
+            }
+        }
         actual = {name: labels.get(name) for name in expected}
         if actual != expected:
             raise _failure(
                 f"Microsandbox '{self.plan.sandbox_name}' has an incompatible "
-                "Docker storage or image identity. Remove it explicitly with "
+                "Docker storage policy. Remove it explicitly with "
                 "'sbx rm' after verifying ownership."
             )
 
@@ -8092,7 +8274,10 @@ def _require_supported_microsandbox(
 def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
     """Render create/bootstrap/exec intent without exposing environment values."""
 
-    blocks = []
+    blocks = [
+        "# refresh-policy\n# effective "
+        + ("refresh" if plan.refresh else "preserve-existing")
+    ]
     if plan.workspace_policy is not None:
         policy = plan.workspace_policy
         workspace_lines = [
@@ -8144,7 +8329,7 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
             "# environment-template",
             f"# selector {_dry_run_quote(selector)}",
             f"# resolved-file {_dry_run_quote(plan.template.path or '<builtin>')}",
-            f"# digest {_dry_run_quote(plan.template.digest)}",
+            f"# digest {_dry_run_quote(plan.template.digest or '<deferred>')}",
             f"# effective-image {_dry_run_quote(plan.image)}",
         ]
         if plan.template.entrypoint is not None:

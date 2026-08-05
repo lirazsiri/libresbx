@@ -3,10 +3,12 @@
 import base64
 import json
 import subprocess
+from pathlib import Path
 
 import pytest
 
 from conftest import run_sandbox
+from libresbx.config import ConfigStore
 
 
 def _git_project(path):
@@ -32,6 +34,55 @@ def _git_project(path):
 
 
 class TestKvmWorkspacePolicyDryRun:
+    def test_dry_run_reports_refresh_policy_without_writing_digest_cache(
+        self, sandbox_bin, tmp_path
+    ):
+        home = tmp_path / "home"
+        binary = home / ".local" / "bin" / "msb"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("fixture")
+        binary.chmod(0o700)
+        source = tmp_path / "artifact"
+        source.write_text("payload")
+        template = tmp_path / "template"
+        template.write_text(f'COPY "{source}" /artifact\n')
+        cache = tmp_path / "cache"
+
+        result = run_sandbox(
+            ["--refresh", "--dry-run", "--template", str(template), "true"],
+            cwd=tmp_path,
+            env={
+                "HOME": str(home),
+                "XDG_CACHE_HOME": str(cache),
+            },
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert "# refresh-policy\n# effective refresh\n" in result.stdout
+        assert not cache.exists()
+
+    def test_configured_refresh_is_irrelevant_to_new_preview(
+        self, sandbox_bin, tmp_path
+    ):
+        home = tmp_path / "home"
+        binary = home / ".local" / "bin" / "msb"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("fixture")
+        binary.chmod(0o700)
+        store = ConfigStore(str(tmp_path), home=str(home))
+        config = Path(store.path)
+        config.parent.mkdir(parents=True)
+        config.write_text("refresh\n")
+
+        result = run_sandbox(
+            ["--new", "--dry-run", "true"],
+            cwd=tmp_path,
+            env={"HOME": str(home)},
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert "# effective preserve-existing" in result.stdout
+
     @pytest.mark.parametrize(
         ("arguments", "expected_image", "expected_resolution"),
         (

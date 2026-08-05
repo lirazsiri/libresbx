@@ -84,6 +84,7 @@ from libresbx.microsandbox_backend import (
     fresh_microsandbox_plan,
     admit_microsandbox_sync_hook_driver,
     render_microsandbox_sync_failure,
+    replace_microsandbox_for_refresh,
     resolve_host_git_identity,
     resolve_microsandbox_image,
     select_microsandbox_plan,
@@ -442,6 +443,7 @@ def test_fresh_plan_has_distinct_persistent_name_and_identity(tmp_path):
     assert fresh.sandbox_name == f"{project_name}-abc123"
     assert plan_digest not in fresh.sandbox_name
     assert fresh.identity != plan.identity
+    assert fresh.reuse_identity == plan.reuse_identity
     assert fresh.host_cwd == plan.host_cwd
     assert fresh.command == plan.command
 
@@ -618,7 +620,9 @@ def test_fallback_fingerprint_covers_exact_recipe_and_effective_image(tmp_path):
     ) == 3
 
 
-def test_agent_kind_mode_and_payload_fingerprint_each_change_identity(tmp_path):
+def test_agent_kind_and_mode_change_identity_while_payload_changes_preparation(
+    tmp_path,
+):
     codex_local = _builtin_plan(tmp_path, "codex", local=True)
     codex_changed = _plan(
         tmp_path,
@@ -630,14 +634,16 @@ def test_agent_kind_mode_and_payload_fingerprint_each_change_identity(tmp_path):
     codex_fallback = _builtin_plan(tmp_path, "codex")
     claude_local = _builtin_plan(tmp_path, "claude", local=True)
 
+    assert codex_local.identity != codex_changed.identity
+    assert codex_local.reuse_identity == codex_changed.reuse_identity
+    assert codex_local.preparation_revision != codex_changed.preparation_revision
     assert len(
         {
             codex_local.identity,
-            codex_changed.identity,
             codex_fallback.identity,
             claude_local.identity,
         }
-    ) == 4
+    ) == 3
 
 
 def test_compatibility_representation_version_changes_identity(
@@ -744,7 +750,78 @@ def test_named_selection_uses_selected_docker_identity(tmp_path):
     assert selected.sandbox_name == name
     assert selected.identity == selected_identity
     assert selected.image_manifest_digest == stored.image_manifest_digest
-    assert dict(selected.docker_identity_labels()) == dict(stored.docker_identity_labels())
+    assert dict(selected.docker_identity_labels()) == dict(
+        stored.docker_identity_labels()
+    )
+
+
+def test_stable_selection_reuses_changed_preparation_without_refresh(tmp_path):
+    plan = _plan(tmp_path, template=_template(tmp_path / "template"))
+    assert plan.preparation_revision is not None
+    name = "sbx-existing"
+    labels = {
+        name: {
+            **_managed_labels(plan, identity="e" * 64),
+            "sbx.reuse-schema": "1",
+            "sbx.reuse-identity": plan.reuse_identity,
+        }
+    }
+
+    selected, existing = select_microsandbox_plan(
+        plan,
+        selector=None,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=_selection_dependencies(
+            [{"name": name, "created_at": "2026-08-05T00:00:00Z"}],
+            labels,
+        ),
+    )
+
+    assert existing is True
+    assert selected.sandbox_name == name
+    assert selected.identity == "e" * 64
+    assert selected.preparation_revision == plan.preparation_revision
+    assert selected.selected_preparation_revision is None
+
+
+def test_new_plan_labels_stable_reuse_identity_without_prep_success_claim(tmp_path):
+    plan = _plan(tmp_path, template=_template(tmp_path / "template"))
+
+    argv = plan.create_argv("/usr/bin/msb")
+
+    assert "sbx.reuse-schema=1" in argv
+    assert f"sbx.identity={plan.identity}" in argv
+    assert f"sbx.reuse-identity={plan.reuse_identity}" in argv
+    assert f"sbx.force-reuse-identity={plan.force_reuse_identity}" in argv
+    assert not any("preparation-revision" in argument for argument in argv)
+
+
+def test_named_managed_run_can_reuse_a_fresh_sandbox_by_stable_identity(tmp_path):
+    requested = _plan(tmp_path)
+    fresh = fresh_microsandbox_plan(requested, nonce="abc123")
+    labels = {
+        fresh.sandbox_name: {
+            **_managed_labels(fresh, identity=fresh.identity),
+            "sbx.reuse-schema": "1",
+            "sbx.reuse-identity": fresh.reuse_identity,
+        }
+    }
+
+    selected, existing = select_microsandbox_plan(
+        requested,
+        selector=fresh.sandbox_name,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=_selection_dependencies(
+            [{"name": fresh.sandbox_name}], labels
+        ),
+    )
+
+    assert existing is True
+    assert selected.sandbox_name == fresh.sandbox_name
+    assert selected.identity == fresh.identity
+    assert selected.reuse_identity == requested.reuse_identity
 
 
 @pytest.mark.parametrize("requested_agent", ["codex", "claude"])
@@ -766,11 +843,7 @@ def test_selection_requires_exact_builtin_agent_toolchain(
         and candidate_mode == plan.agent_compatibility[1]
         else "c" * 64
     )
-    matches = (
-        candidate_agent,
-        candidate_mode,
-        candidate_fingerprint,
-    ) == plan.agent_compatibility
+    matches = (candidate_agent, candidate_mode) == plan.agent_compatibility[:2]
     name = "sbx-candidate"
     records = [{"name": name, "created_at": "2026-07-20T10:00:00Z"}]
     labels = {
@@ -794,26 +867,8 @@ def test_selection_requires_exact_builtin_agent_toolchain(
     assert existing is matches
     assert selected.sandbox_name == (name if matches else plan.sandbox_name)
     if not matches:
-        if candidate_agent == requested_agent and requested_local:
-            selected, existing = select_microsandbox_plan(
-                plan,
-                selector=name,
-                executable="/usr/bin/msb",
-                environment={},
-                dependencies=_selection_dependencies(records, labels),
-            )
-            assert existing is True
-            assert selected.sandbox_name == name
-            assert selected.refresh_agent_payload is True
-            assert selected.agent_payload is not None
-            assert selected.command[0] == selected.agent_payload.executable
-            assert selected.agent_payload.guest_source.startswith(
-                "/opt/libresbx/refreshed-host-agents/"
-            )
-        elif candidate_agent == requested_agent:
-            expected = (
-                f"different {requested_agent.capitalize()} toolchain snapshot"
-            )
+        if candidate_agent == requested_agent:
+            expected = f"different {requested_agent.capitalize()} toolchain mode"
             with pytest.raises(InfrastructureFailure, match=expected):
                 select_microsandbox_plan(
                     plan,
@@ -863,17 +918,14 @@ def test_selection_rejects_missing_or_unknown_compatibility_version(tmp_path, ve
     assert existing is False
     assert selected is plan
 
-    selected, existing = select_microsandbox_plan(
-        plan,
-        selector=name,
-        executable="/usr/bin/msb",
-        environment={},
-        dependencies=dependencies,
-    )
-
-    assert existing is True
-    assert selected.sandbox_name == name
-    assert selected.refresh_agent_payload is True
+    with pytest.raises(InfrastructureFailure, match="different Codex toolchain mode"):
+        select_microsandbox_plan(
+            plan,
+            selector=name,
+            executable="/usr/bin/msb",
+            environment={},
+            dependencies=dependencies,
+        )
 
 
 @pytest.mark.parametrize(
@@ -1175,7 +1227,7 @@ def test_selection_rejects_claude_direct_api_key_cross_reuse_before_mutation(
         ) in str(caught.value)
 
 
-def test_exact_managed_selector_refreshes_same_agent_payload_mismatch(tmp_path):
+def test_exact_managed_selector_reuses_same_agent_mode_payload_mismatch(tmp_path):
     plan = _builtin_plan(tmp_path, "codex", local=True)
     assert plan.agent_compatibility is not None
     records = [
@@ -1209,15 +1261,11 @@ def test_exact_managed_selector_refreshes_same_agent_payload_mismatch(tmp_path):
     assert existing is True
     assert selected.sandbox_name == "foo"
     assert selected.identity == "9" * 64
-    assert selected.refresh_agent_payload is True
-    assert selected.agent_payload is not None
-    assert selected.command == (
-        selected.agent_payload.executable,
-        "prompt",
-    )
+    assert selected.refresh_agent_payload is False
+    assert selected.agent_payload is None
 
 
-def test_selected_payload_refresh_precedes_probe_and_workload(tmp_path):
+def test_selected_payload_mismatch_skips_refresh_and_probe(tmp_path):
     plan = _builtin_plan(
         tmp_path,
         "codex",
@@ -1244,12 +1292,12 @@ def test_selected_payload_refresh_precedes_probe_and_workload(tmp_path):
         ),
     )
     assert existing is True
-    assert selected.agent_payload is not None
+    assert selected.agent_payload is None
     refresh = selected.agent_payload_refresh_argv("/usr/bin/msb")
     probe = selected.agent_probe_argv("/usr/bin/msb")
     workload = selected.exec_argv("/usr/bin/msb")
-    assert refresh is not None
-    assert probe is not None
+    assert refresh is None
+    assert probe is None
     calls = []
 
     def run(argv, **kwargs):
@@ -1274,15 +1322,6 @@ def test_selected_payload_refresh_precedes_probe_and_workload(tmp_path):
                 ),
                 "",
             )
-        if argv == refresh:
-            return subprocess.CompletedProcess(argv, 0, b"", b"")
-        if argv == probe:
-            return subprocess.CompletedProcess(
-                argv,
-                selected.agent_payload.version.status,
-                selected.agent_payload.version.stdout,
-                selected.agent_payload.version.stderr,
-            )
         if argv == workload:
             return subprocess.CompletedProcess(argv, 0, "", "")
         raise AssertionError(argv)
@@ -1296,11 +1335,7 @@ def test_selected_payload_refresh_precedes_probe_and_workload(tmp_path):
 
     assert session.execute().exit_code == 0
     commands = [argv for argv, _kwargs in calls]
-    assert commands.index(refresh) < commands.index(probe) < commands.index(workload)
-    refresh_options = dict(calls)[refresh]
-    assert refresh_options["stdin"] is subprocess.DEVNULL
-    assert refresh_options["stdout"] is subprocess.DEVNULL
-    assert refresh_options["stderr"] is subprocess.DEVNULL
+    assert workload in commands
 
 
 def test_matching_custom_selection_remains_reusable(tmp_path):
@@ -1453,6 +1488,54 @@ def test_force_resolves_live_git_to_live_non_git_mismatch(tmp_path):
     assert existing is True
     assert selected.workspace_policy is not None
     assert selected.workspace_policy.mode is WorkspaceMode.LIVE_NON_GIT
+
+
+def test_force_on_labeled_sandbox_changes_only_workspace_mode(tmp_path):
+    subprocess.run(("git", "init", "-q", str(tmp_path)), check=True)
+    isolated_policy = plan_workspace(str(tmp_path))
+    live_policy = plan_workspace(str(tmp_path), no_git_isolation=True)
+    layout = StateLayout(str(tmp_path / "state"))
+    stored = _plan(
+        tmp_path, workspace_policy=isolated_policy, state_layout=layout
+    )
+    requested = _plan(
+        tmp_path, workspace_policy=live_policy, state_layout=layout
+    )
+    assert stored.force_reuse_identity == requested.force_reuse_identity
+    name = "sbx-labeled-isolated"
+    labels = {
+        name: {
+            **_managed_labels(stored, identity=stored.identity),
+            "sbx.reuse-schema": "1",
+            "sbx.reuse-identity": stored.reuse_identity,
+            "sbx.force-reuse-identity": stored.force_reuse_identity,
+            "sbx.workspace-mode": isolated_policy.mode.value,
+        }
+    }
+    dependencies = _selection_dependencies([{"name": name}], labels)
+
+    selected, existing = select_microsandbox_plan(
+        requested,
+        selector=name,
+        force_workspace_mode=True,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=dependencies,
+    )
+
+    assert existing is True
+    assert selected.workspace_policy is not None
+    assert selected.workspace_policy.mode is isolated_policy.mode
+
+    with pytest.raises(InfrastructureFailure, match="stable reuse configuration"):
+        select_microsandbox_plan(
+            replace(requested, force_reuse_identity="f" * 64),
+            selector=name,
+            force_workspace_mode=True,
+            executable="/usr/bin/msb",
+            environment={},
+            dependencies=dependencies,
+        )
 
 
 def test_unique_selector_can_select_a_sandbox_from_another_workspace(tmp_path):
@@ -4769,6 +4852,53 @@ def _raise_infrastructure_sync_failure(failure):
         raise failure
     except GitSyncFailure as cause:
         raise InfrastructureFailure(str(cause)) from cause
+
+
+def test_refresh_replacement_uses_guarded_sync_and_preserves_exact_name(tmp_path):
+    selected = replace(_plan(tmp_path), sandbox_name="box")
+    replacement = _plan(tmp_path, memory="4G")
+    events = []
+    reported = []
+    runner = LifecycleSyncRunner(events=events)
+    hooks = _sync_hooks(events, reported)
+
+    refreshed = replace_microsandbox_for_refresh(
+        selected,
+        replacement,
+        executable="/usr/bin/msb",
+        environment={},
+        hooks=hooks,
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    assert refreshed.sandbox_name == "box"
+    assert refreshed.identity == replacement.identity
+    assert events.index("outbound") < events.index("rm")
+
+
+def test_refresh_sync_failure_never_removes_selected_sandbox(tmp_path):
+    selected = replace(_plan(tmp_path), sandbox_name="box")
+    replacement = _plan(tmp_path, memory="4G")
+    events = []
+    runner = LifecycleSyncRunner(events=events)
+
+    def fail_sync(_isolated):
+        events.append("sync-failed")
+        raise InfrastructureFailure("injected final sync failure")
+
+    hooks = _sync_hooks([], [], synchronize=fail_sync)
+
+    with pytest.raises(InfrastructureFailure, match="synchronization failed"):
+        replace_microsandbox_for_refresh(
+            selected,
+            replacement,
+            executable="/usr/bin/msb",
+            environment={},
+            hooks=hooks,
+            dependencies=MicrosandboxDependencies(run=runner),
+        )
+
+    assert "rm" not in runner.events
 
 
 def test_explicit_sync_running_continuity_and_lock_held_order():
@@ -9014,7 +9144,7 @@ def test_template_image_and_file_directory_copies_are_exact_create_arguments(
     assert argv[-1] == image
 
 
-def test_template_identity_uses_semantic_digest_not_selector_or_source_location(
+def test_template_selector_is_stable_identity_and_digest_is_preparation(
     tmp_path,
 ):
     first = _template(
@@ -9040,8 +9170,11 @@ def test_template_identity_uses_semantic_digest_not_selector_or_source_location(
     mutated_plan = _plan(tmp_path, template=mutated, template_selector="first")
 
     assert first_plan.identity == equivalent_plan.identity
-    assert first_plan.sandbox_name == equivalent_plan.sandbox_name
+    assert first_plan.reuse_identity != equivalent_plan.reuse_identity
+    assert first_plan.sandbox_name != equivalent_plan.sandbox_name
     assert first_plan.identity != mutated_plan.identity
+    assert first_plan.reuse_identity == mutated_plan.reuse_identity
+    assert first_plan.preparation_revision != mutated_plan.preparation_revision
 
 
 @pytest.mark.parametrize("init", ("auto", "/sbin/init"))
@@ -9186,7 +9319,7 @@ def test_explicit_template_init_wins_while_docker_storage_remains_available(tmp_
         {"template": _template("/template", init="/sbin/init")},
     ),
 )
-def test_docker_root_manifest_label_and_effective_init_change_identity(
+def test_docker_policy_changes_identity_and_preparation_changes_revision(
     tmp_path, change
 ):
     options = {
@@ -9199,6 +9332,14 @@ def test_docker_root_manifest_label_and_effective_init_change_identity(
     baseline = _plan(tmp_path, **options)
     changed = _plan(tmp_path, **{**options, **change})
 
+    stable_change = set(change).intersection(
+        {"root_size", "docker_mode", "docker_size", "template"}
+    )
+    if stable_change:
+        assert changed.reuse_identity != baseline.reuse_identity
+    else:
+        assert changed.reuse_identity == baseline.reuse_identity
+        assert changed.preparation_revision != baseline.preparation_revision
     assert changed.identity != baseline.identity
 
 
@@ -9879,7 +10020,7 @@ def test_explicit_dockerd_init_restart_stays_available_when_docker_is_stopped(
     assert runner.sandbox_status == "Running"
 
 
-def test_named_reuse_uses_inferred_dockerd_identity_for_explicit_plan(tmp_path):
+def test_named_reuse_keeps_inferred_dockerd_until_explicit_refresh(tmp_path):
     digest = "a" * 64
     inferred = _plan(
         tmp_path,
@@ -9915,6 +10056,7 @@ def test_named_reuse_uses_inferred_dockerd_identity_for_explicit_plan(tmp_path):
     }
 
     assert explicit.identity != inferred.identity
+    assert explicit.preparation_revision != inferred.preparation_revision
     selected, existing = select_microsandbox_plan(
         explicit,
         selector="shared-docker-name",
@@ -9923,10 +10065,10 @@ def test_named_reuse_uses_inferred_dockerd_identity_for_explicit_plan(tmp_path):
         environment={},
         dependencies=_selection_dependencies(records, labels),
     )
-
     assert existing is True
     assert selected.identity == inferred.identity
     assert selected.init_source is DockerInitSource.INFERRED
+    assert selected.sandbox_name == "shared-docker-name"
 
 
 def test_uncertain_post_create_inventory_names_retained_exact_docker_volume(
@@ -10100,20 +10242,21 @@ def test_managed_rm_reports_retained_volume_after_second_step_failure(tmp_path):
         _run_managed_docker_removal(plan, volume_status=9)
 
 
-def test_effective_init_changes_identity_but_entrypoint_alone_does_not(tmp_path):
-    plain = _template(tmp_path / "plain", digest="a" * 64)
+def test_effective_init_changes_preparation_but_entrypoint_changes_neither(tmp_path):
+    template_path = tmp_path / "template"
+    plain = _template(template_path, digest="a" * 64)
     first_entrypoint = _template(
-        tmp_path / "first-entrypoint",
+        template_path,
         digest="a" * 64,
         entrypoint=("first",),
     )
     second_entrypoint = _template(
-        tmp_path / "second-entrypoint",
+        template_path,
         digest="a" * 64,
         entrypoint=("second",),
     )
     initialized = _template(
-        tmp_path / "initialized",
+        template_path,
         digest="a" * 64,
         entrypoint=("second",),
         init="auto",
@@ -10126,6 +10269,45 @@ def test_effective_init_changes_identity_but_entrypoint_alone_does_not(tmp_path)
 
     assert plain_plan.identity == first_plan.identity == second_plan.identity
     assert initialized_plan.identity != second_plan.identity
+    assert (
+        plain_plan.reuse_identity
+        == first_plan.reuse_identity
+        == second_plan.reuse_identity
+        == initialized_plan.reuse_identity
+    )
+    assert plain_plan.preparation_revision == first_plan.preparation_revision
+    assert first_plan.preparation_revision == second_plan.preparation_revision
+    assert initialized_plan.preparation_revision != second_plan.preparation_revision
+
+
+def test_template_environment_changes_invocation_without_identity_or_preparation(
+    tmp_path,
+):
+    template_path = tmp_path / "template"
+    first = _plan(
+        tmp_path,
+        template=_template(
+            template_path,
+            digest="a" * 64,
+            environment=(("MODE", "first"),),
+        ),
+        environment=(("MODE", "first"),),
+    )
+    second = _plan(
+        tmp_path,
+        template=_template(
+            template_path,
+            digest="a" * 64,
+            environment=(("MODE", "second"),),
+        ),
+        environment=(("MODE", "second"),),
+    )
+
+    assert first.identity == second.identity
+    assert first.reuse_identity == second.reuse_identity
+    assert first.preparation_revision == second.preparation_revision
+    assert first.environment == (("MODE", "first"),)
+    assert second.environment == (("MODE", "second"),)
 
 
 def test_init_requires_microsandbox_0_6_8_before_inventory_or_create(tmp_path):
@@ -10464,7 +10646,7 @@ def test_init_create_bounded_escalates_ignored_term_and_reaps_group(
         os.waitpid(pid, os.WNOHANG)
 
 
-def test_no_template_identity_preserves_the_pre_template_document(tmp_path):
+def test_no_template_retains_pre_split_identity_for_bounded_adoption(tmp_path):
     plan = _plan(tmp_path)
     identity_document = {
         "cwd": str(tmp_path),
@@ -10501,6 +10683,7 @@ def test_no_template_identity_preserves_the_pre_template_document(tmp_path):
     assert plan.template is None
     assert plan.template_selector is None
     assert plan.identity == hashlib.sha256(encoded).hexdigest()
+    assert plan.reuse_identity != plan.identity
 
 
 def test_template_destinations_reject_cwd_user_hidden_and_internal_overlaps(
@@ -10755,7 +10938,7 @@ def test_template_dry_run_renders_init_once_in_template_and_create(tmp_path, ini
 
 
 @pytest.mark.parametrize("agent", ["codex", "claude"])
-def test_builtin_git_identity_is_fingerprinted_and_redacted_in_dry_run(
+def test_builtin_git_identity_is_preparation_only_and_redacted_in_dry_run(
     tmp_path, agent
 ):
     identity = (
@@ -10775,6 +10958,8 @@ def test_builtin_git_identity_is_fingerprinted_and_redacted_in_dry_run(
     rendered = format_dry_run(plan, "/usr/bin/msb")
 
     assert plan.identity != changed.identity
+    assert plan.reuse_identity == changed.reuse_identity
+    assert plan.preparation_revision != changed.preparation_revision
     assert rendered.count("# configure-host-git-identity-after-create") == 2
     assert "/usr/bin/git config --global user.name '<redacted>'" in rendered
     assert "/usr/bin/git config --global user.email '<redacted>'" in rendered
@@ -10825,13 +11010,14 @@ def test_dry_run_uses_comment_labels_and_blank_lines_between_commands(tmp_path):
     blocks = rendered.split("\n\n")
 
     assert [block.splitlines()[0] for block in blocks] == [
+        "# refresh-policy",
         "# docker-capability",
         "# create-if-missing",
         "# execute",
     ]
-    assert len(blocks[0].splitlines()) == 10
-    assert "# init-source none" in blocks[0]
-    assert all(len(block.splitlines()) == 2 for block in blocks[1:])
+    assert len(blocks[1].splitlines()) == 10
+    assert "# init-source none" in blocks[1]
+    assert all(len(block.splitlines()) == 2 for block in (blocks[0], *blocks[2:]))
 
 
 def test_template_dry_run_quotes_diagnostics_and_precedes_exact_create_args(tmp_path):
@@ -10855,6 +11041,10 @@ def test_template_dry_run_quotes_diagnostics_and_precedes_exact_create_args(tmp_
     blocks = rendered.split("\n\n")
 
     assert blocks[0].splitlines() == [
+        "# refresh-policy",
+        "# effective preserve-existing",
+    ]
+    assert blocks[1].splitlines() == [
         "# environment-template",
         "# selector 'dev environment'",
         f"# resolved-file '{template_path}'",
@@ -10862,9 +11052,9 @@ def test_template_dry_run_quotes_diagnostics_and_precedes_exact_create_args(tmp_
         f"# effective-image {image}",
         f"COPY '{source}' '/opt/tool file'",
     ]
-    assert blocks[1].startswith("# docker-capability\n")
-    assert blocks[2].startswith("# create-if-missing\n")
-    assert f"--copy-file '{source}:/opt/tool file'" in blocks[2]
+    assert blocks[2].startswith("# docker-capability\n")
+    assert blocks[3].startswith("# create-if-missing\n")
+    assert f"--copy-file '{source}:/opt/tool file'" in blocks[3]
 
 
 def test_dry_run_escapes_controls_and_backslashes_without_forging_lines(tmp_path):

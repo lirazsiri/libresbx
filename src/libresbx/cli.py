@@ -73,7 +73,7 @@ from .git_return import (
     update_session_host_context,
     validate_guest_repository_copy,
 )
-from .host_agents import resolve_host_agent
+from .host_agents import HostAgentPayload, resolve_host_agent
 from .local_sessions import (
     LocalDtachSessionProvider,
     MicrosandboxSessionTransport,
@@ -106,6 +106,7 @@ from .microsandbox_backend import (
     reconcile_detachable_sessions,
     resolve_host_git_identity,
     resolve_microsandbox_image,
+    replace_microsandbox_for_refresh,
     select_microsandbox_plan,
     session_sandbox_inventory,
     start_provider_detachable_session,
@@ -147,8 +148,7 @@ Usage: sbx [OPTIONS] [DIRECTORY] [COMMAND [ARG...]]
 
 HELP_TEXT = USAGE_TEXT + """\
 
-Run coding agents and commands in Microsandbox microVMs. Git worktrees use
-private copies; committed branches automatically return as host remote-tracking refs.
+Run coding agents and commands in Microsandbox microVMs. Git worktrees use private copies; committed branches automatically return as host remote-tracking refs.
 
 """ + TOP_LEVEL_HELP + """Run options:
   --no-net                          Block network access
@@ -160,6 +160,7 @@ private copies; committed branches automatically return as host remote-tracking 
   --docker[=MODE] / --no-docker     Bare --docker means on; --docker=auto|on|off selects; --no-docker means off
   --docker-size SIZE                Set sparse logical Docker capacity (default 50G)
   -a, --autostop / -k, --keepalive  Stop or keep after each session
+  --refresh / --no-refresh          Recreate stale preparation or preserve the existing sandbox
   -g, --git-seed-mode MODE          Use fast (default) or hardened Git seed creation
   -e, --env NAME=VALUE              Forward an environment variable
   -t, --template SELECTOR           Apply an environment template
@@ -219,6 +220,7 @@ class ParsedOptions:
     no_git_isolation: bool = False
     disable_credential_isolation: bool = False
     autostop: bool | None = None
+    refresh: bool | None = None
     git_seed_mode: str | None = None
 
 
@@ -255,6 +257,8 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
     no_git_isolation = False
     disable_credential_isolation = False
     autostop: bool | None = None
+    refresh: bool | None = None
+    refresh_option: str | None = None
     git_seed_mode: str | None = None
     rest = list(argv)
 
@@ -304,6 +308,13 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             autostop = True
         elif argument in ("--keepalive", "-k"):
             autostop = False
+        elif argument in {"--refresh", "--no-refresh"}:
+            if refresh_option is not None and refresh_option != argument:
+                raise InfrastructureFailure(
+                    "--refresh and --no-refresh cannot be used together"
+                )
+            refresh_option = argument
+            refresh = argument == "--refresh"
         elif argument == "--new":
             new = True
         elif argument in ("--detachable", "-d"):
@@ -382,6 +393,8 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
         raise InfrastructureFailure("--force requires --name")
     if name is not None and new:
         raise InfrastructureFailure("--name and --new cannot be used together")
+    if new and refresh is True:
+        raise InfrastructureFailure("--new and --refresh cannot be used together")
 
     return (
         ParsedOptions(
@@ -407,6 +420,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
                 disable_credential_isolation
             ),
             autostop=autostop,
+            refresh=refresh,
             git_seed_mode=git_seed_mode,
         ),
         tuple(rest),
@@ -441,6 +455,14 @@ def _microsandbox_autostop(
     if options.autostop is not None:
         return options.autostop
     return document.autostop if document.autostop is not None else False
+
+
+def _configured_refresh(
+    options: ParsedOptions, document: ConfigDocument
+) -> bool:
+    if options.refresh is not None:
+        return options.refresh
+    return document.refresh if document.refresh is not None else False
 
 
 def _configured_git_seed_mode(
@@ -673,6 +695,16 @@ def _run_microsandbox(
     runtime_environment: Mapping[str, str],
     dependencies: MicrosandboxDependencies | None,
     injected_session_application: SessionApplication | None = None,
+    *,
+    materialize_execution: Callable[
+        [], tuple[
+            ResolvedTemplate | None,
+            str | None,
+            tuple[str, ...],
+            str | None,
+        ],
+    ]
+    | None = None,
 ) -> int:
     detachable_display_command: str | None = None
     if options.detachable:
@@ -694,33 +726,45 @@ def _run_microsandbox(
             f"HOME is required to {purpose}.",
             stream=OutputStream.STDERR,
         )
-    fallback_template: ResolvedTemplate | None = None
-    agent_payload = None
-    if (
-        resolved_template is not None
-        and resolved_template.builtin_agent is not None
-    ):
-        agent_payload = resolve_host_agent(
-            resolved_template.builtin_agent,
-            environment=runtime_environment,
-            dependencies=(
-                dependencies.host_agents if dependencies is not None else None
-            ),
-        )
-        fallback_run = resolved_template.agent_fallback_run
-        if fallback_run is None:
-            raise InfrastructureFailure(
-                "Invalid built-in agent fallback preparation.",
-                stream=OutputStream.STDERR,
+    def prepare_agent_template(
+        template: ResolvedTemplate | None,
+    ) -> tuple[
+        ResolvedTemplate | None,
+        ResolvedTemplate | None,
+        HostAgentPayload | None,
+    ]:
+        fallback_template: ResolvedTemplate | None = None
+        agent_payload = None
+        if template is not None and template.builtin_agent is not None:
+            agent_payload = resolve_host_agent(
+                template.builtin_agent,
+                environment=runtime_environment,
+                dependencies=(
+                    dependencies.host_agents if dependencies is not None else None
+                ),
             )
-        network_template = replace(
-            resolved_template,
-            runs=(fallback_run, *resolved_template.runs),
-        )
-        if agent_payload is not None:
-            fallback_template = network_template
-        else:
-            resolved_template = network_template
+            fallback_run = template.agent_fallback_run
+            if fallback_run is None:
+                raise InfrastructureFailure(
+                    "Invalid built-in agent fallback preparation.",
+                    stream=OutputStream.STDERR,
+                )
+            network_template = replace(
+                template,
+                runs=(fallback_run, *template.runs),
+            )
+            if agent_payload is not None:
+                fallback_template = network_template
+            else:
+                template = network_template
+        return template, fallback_template, agent_payload
+
+    resolved_template, fallback_template, agent_payload = prepare_agent_template(
+        resolved_template
+    )
+    effective_refresh = (
+        False if options.new else _configured_refresh(options, document)
+    )
 
     try:
         workspace_policy = plan_workspace(
@@ -781,6 +825,7 @@ def _run_microsandbox(
                 disable_credential_isolation=(
                     options.disable_credential_isolation
                 ),
+                refresh=effective_refresh,
             )
 
         plan = build(resolved_template, agent_payload)
@@ -834,7 +879,12 @@ def _run_microsandbox(
                 else None
             )
     plan_image = getattr(plan, "image", None)
-    if not options.dry_run and isinstance(plan_image, str):
+    image_resolution: ResolvedMicrosandboxImage | None = None
+    if (
+        not options.dry_run
+        and materialize_execution is None
+        and isinstance(plan_image, str)
+    ):
         image_resolution = resolve_microsandbox_image(
             plan_image,
             executable=executable,
@@ -890,6 +940,9 @@ def _run_microsandbox(
             notices=tuple(preview_notices),
         )
 
+    requested_plan = plan
+    requested_fallback_plan = fallback_plan
+    requested_workspace_policy = workspace_policy
     existing = False
     if not options.new:
         plan, existing = select_microsandbox_plan(
@@ -905,6 +958,85 @@ def _run_microsandbox(
         if selected_policy is not workspace_policy:
             workspace_policy = selected_policy
             assert workspace_policy is not None
+            if effective_refresh:
+                requested_plan = build(
+                    resolved_template,
+                    agent_payload,
+                    image_resolution,
+                )
+                requested_fallback_plan = (
+                    build(fallback_template, image_resolution=image_resolution)
+                    if agent_payload is not None
+                    and fallback_template is not None
+                    else None
+                )
+
+    selected_plan = plan
+    needs_materialization = not existing and materialize_execution is not None
+    if needs_materialization:
+        (
+            resolved_template,
+            image_override,
+            command,
+            agent,
+        ) = materialize_execution()
+        materialize_execution = None
+        (
+            resolved_template,
+            fallback_template,
+            agent_payload,
+        ) = prepare_agent_template(resolved_template)
+        plan = build(resolved_template, agent_payload)
+        fallback_plan = (
+            build(fallback_template)
+            if agent_payload is not None and fallback_template is not None
+            else None
+        )
+        plan_image = getattr(plan, "image", None)
+        if isinstance(plan_image, str):
+            image_resolution = resolve_microsandbox_image(
+                plan_image,
+                executable=executable,
+                environment=msb_environment,
+                dependencies=dependencies,
+            )
+            plan = build(resolved_template, agent_payload, image_resolution)
+            fallback_plan = (
+                build(fallback_template, image_resolution=image_resolution)
+                if agent_payload is not None and fallback_template is not None
+                else None
+            )
+        secret_names = {
+            name
+            for candidate in (plan, fallback_plan)
+            if candidate is not None
+            for name, _authority in getattr(candidate, "secrets", ())
+        }
+        msb_environment = {
+            name: value
+            for name, value in runtime_environment.items()
+            if name not in secret_names
+        }
+        if existing:
+            raise AssertionError("existing sandboxes must not be materialized")
+
+    if (
+        effective_refresh
+        and existing
+        and selected_plan.selected_preparation_revision
+        != requested_plan.preparation_revision
+    ):
+        plan = replace_microsandbox_for_refresh(
+            selected_plan,
+            requested_plan,
+            executable=executable,
+            environment=msb_environment,
+            hooks=lifecycle_hooks,
+            dependencies=dependencies,
+        )
+        fallback_plan = requested_fallback_plan
+        workspace_policy = requested_workspace_policy
+        existing = False
 
     if workspace_policy.masks:
         initialize_state_layout(state_layout)
@@ -2412,6 +2544,7 @@ def main(
                     environment=options.environment,
                     template=options.template,
                     autostop=options.autostop,
+                    refresh=options.refresh,
                     git_seed_mode=options.git_seed_mode,
                 )
             )
@@ -2423,26 +2556,50 @@ def main(
                 NO_ARGUMENTS_TEXT.rstrip()
             )
 
+        execution_request = command
+        effective_refresh = _configured_refresh(options, document)
+
+        def resolve_execution(
+            *, calculate_digest: bool, publish_cache: bool
+        ) -> tuple[
+            ResolvedTemplate | None,
+            str | None,
+            tuple[str, ...],
+            str | None,
+        ]:
+            values = _resolve_execution(
+                execution_request,
+                template_selector=template_selector,
+                store=store,
+                cwd=cwd,
+                home=runtime_environment.get("HOME"),
+                xdg_config_home=_host_config_home(runtime_environment),
+                xdg_cache_home=runtime_environment.get("XDG_CACHE_HOME"),
+                builtin_docker=(
+                    _configured_docker_mode(options, document) != "off"
+                ),
+                calculate_digest=calculate_digest,
+                publish_cache=publish_cache,
+            )
+            if directory_workspace and not values[2]:
+                return (
+                    values[0],
+                    values[1],
+                    _interactive_shell_command(runtime_environment.get("SHELL")),
+                    values[3],
+                )
+            return values
+
+        calculate_digest = options.dry_run or options.new or effective_refresh
         (
             resolved_template,
             image_override,
             resolved_command,
             agent,
-        ) = _resolve_execution(
-            command,
-            template_selector=template_selector,
-            store=store,
-            cwd=cwd,
-            home=runtime_environment.get("HOME"),
-            xdg_config_home=_host_config_home(runtime_environment),
-            builtin_docker=(
-                _configured_docker_mode(options, document) != "off"
-            ),
+        ) = resolve_execution(
+            calculate_digest=calculate_digest,
+            publish_cache=not options.dry_run,
         )
-        if directory_workspace and not resolved_command:
-            resolved_command = _interactive_shell_command(
-                runtime_environment.get("SHELL")
-            )
         session_command = _requested_session_command(
             command,
             resolved_command,
@@ -2462,6 +2619,14 @@ def main(
             runtime_environment,
             microsandbox_dependencies,
             session_application,
+            materialize_execution=(
+                None
+                if calculate_digest
+                else lambda: resolve_execution(
+                    calculate_digest=True,
+                    publish_cache=True,
+                )
+            ),
         )
     except InfrastructureFailure as error:
         return _write_failure(error)
@@ -2474,7 +2639,10 @@ def _lookup_named_template(
     cwd: str,
     home: str,
     xdg_config_home: str | None,
+    xdg_cache_home: str | None = None,
     builtin_docker: bool = True,
+    calculate_digest: bool = True,
+    publish_cache: bool = True,
 ) -> ResolvedTemplate | None:
     """Try the project-local template, then the global one, then built-ins."""
 
@@ -2492,13 +2660,21 @@ def _lookup_named_template(
                 cwd=cwd,
                 home=home,
                 xdg_config_home=xdg_config_home,
+                xdg_cache_home=xdg_cache_home,
                 project_template_directory=os.path.join(
                     store.project_dir, "templates"
                 ),
+                calculate_digest=calculate_digest,
+                publish_cache=publish_cache,
             )
             if template.image is None:
                 base = builtin_template(
-                    name, home=home, docker=builtin_docker
+                    name,
+                    home=home,
+                    docker=builtin_docker,
+                    xdg_cache_home=xdg_cache_home,
+                    calculate_digest=calculate_digest,
+                    publish_cache=publish_cache,
                 )
                 if base is not None and base.image is not None:
                     template = overlay_builtin_template(
@@ -2506,9 +2682,19 @@ def _lookup_named_template(
                         template,
                         home=home,
                         docker=builtin_docker,
+                        xdg_cache_home=xdg_cache_home,
+                        calculate_digest=calculate_digest,
+                        publish_cache=publish_cache,
                     )
             return template
-    return builtin_template(name, home=home, docker=builtin_docker)
+    return builtin_template(
+        name,
+        home=home,
+        docker=builtin_docker,
+        xdg_cache_home=xdg_cache_home,
+        calculate_digest=calculate_digest,
+        publish_cache=publish_cache,
+    )
 
 
 def _resolve_execution(
@@ -2519,7 +2705,10 @@ def _resolve_execution(
     cwd: str,
     home: str | None,
     xdg_config_home: str | None,
+    xdg_cache_home: str | None = None,
     builtin_docker: bool = True,
+    calculate_digest: bool = True,
+    publish_cache: bool = True,
 ) -> tuple[ResolvedTemplate | None, str | None, tuple[str, ...], str | None]:
     """Resolve (template, image override, argv, agent) for the KVM path."""
 
@@ -2543,7 +2732,10 @@ def _resolve_execution(
                 cwd=cwd,
                 home=home,
                 xdg_config_home=xdg_config_home,
+                xdg_cache_home=xdg_cache_home,
                 builtin_docker=builtin_docker,
+                calculate_digest=calculate_digest,
+                publish_cache=publish_cache,
             )
         elif home is None:
             raise InfrastructureFailure(
@@ -2574,7 +2766,10 @@ def _resolve_execution(
             cwd=cwd,
             home=home,
             xdg_config_home=xdg_config_home,
+            xdg_cache_home=xdg_cache_home,
             builtin_docker=builtin_docker,
+            calculate_digest=calculate_digest,
+            publish_cache=publish_cache,
         )
         if found is not None:
             agent = token if token in BUILTIN_TEMPLATE_ENTRYPOINTS else None
@@ -2613,9 +2808,12 @@ def _resolve_execution(
                 cwd=cwd,
                 home=home,
                 xdg_config_home=xdg_config_home,
+                xdg_cache_home=xdg_cache_home,
                 project_template_directory=os.path.join(
                     store.project_dir, "templates"
                 ),
+                calculate_digest=calculate_digest,
+                publish_cache=publish_cache,
             )
             resolved = (
                 command

@@ -10,8 +10,13 @@ from pathlib import Path
 import pytest
 
 from conftest import run_sandbox
-from libresbx.cli import _requested_session_command, main, parse_args
-from libresbx.config import ConfigStore
+from libresbx.cli import (
+    _configured_refresh,
+    _requested_session_command,
+    main,
+    parse_args,
+)
+from libresbx.config import ConfigDocument, ConfigStore
 from libresbx.environment_templates import builtin_template
 from libresbx.errors import InfrastructureFailure
 from libresbx.git_return import plan_workspace as real_plan_workspace
@@ -395,6 +400,47 @@ class TestUsage:
         assert command == ("true",)
         with pytest.raises(InfrastructureFailure, match="Unknown option"):
             parse_args(["--no-autostop", "true"])
+
+    def test_refresh_and_no_refresh_are_explicit_inverse_options(self):
+        default, _ = parse_args(["true"])
+        refresh, command = parse_args(["--refresh", "true"])
+        preserve, _ = parse_args(["--no-refresh", "true"])
+
+        assert default.refresh is None
+        assert refresh.refresh is True
+        assert preserve.refresh is False
+        assert command == ("true",)
+        with pytest.raises(InfrastructureFailure, match="cannot be used together"):
+            parse_args(["--refresh", "--no-refresh", "true"])
+        with pytest.raises(InfrastructureFailure, match="cannot be used together"):
+            parse_args(["--no-refresh", "--refresh", "true"])
+
+    def test_explicit_new_refresh_is_rejected_but_no_refresh_is_allowed(self):
+        options, command = parse_args(["--new", "--no-refresh", "true"])
+
+        assert options.new is True
+        assert options.refresh is False
+        assert command == ("true",)
+        with pytest.raises(InfrastructureFailure, match="cannot be used together"):
+            parse_args(["--new", "--refresh", "true"])
+
+    def test_new_refresh_rejection_never_reaches_provider(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        calls = []
+        monkeypatch.chdir(tmp_path)
+
+        result = main(
+            ["--new", "--refresh", "true"],
+            environment={"HOME": str(tmp_path / "home")},
+            microsandbox_dependencies=MicrosandboxDependencies(
+                run=lambda *_args, **_kwargs: calls.append("provider")
+            ),
+        )
+
+        assert result == 1
+        assert calls == []
+        assert "cannot be used together" in capsys.readouterr().out
 
     def test_name_and_new_options_are_mutually_exclusive(self):
         options, command = parse_args(["--new", "codex"])
@@ -1690,6 +1736,65 @@ class TestUsage:
         ) == 0
         assert Path(store.path).read_text() == "keepalive\n"
         assert store.load().autostop is False
+
+    def test_refresh_save_replaces_its_inverse(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        home = tmp_path / "home"
+        store = ConfigStore(str(tmp_path), home=str(home))
+        path = Path(store.path)
+        path.parent.mkdir(parents=True)
+        path.write_text("# retained\nrefresh\n")
+
+        assert main(
+            ["--no-refresh", "--save"], environment={"HOME": str(home)}
+        ) == 0
+        assert path.read_text() == "# retained\nno-refresh\n"
+        assert store.load().refresh is False
+
+        assert main(
+            ["--refresh", "--save"], environment={"HOME": str(home)}
+        ) == 0
+        assert path.read_text() == "# retained\nrefresh\n"
+        assert store.load().refresh is True
+
+    def test_refresh_configuration_precedence_and_default(self, tmp_path):
+        home = tmp_path / "home"
+        store = ConfigStore(str(tmp_path), home=str(home))
+        global_path = Path(store.global_path)
+        project_path = Path(store.path)
+        global_path.parent.mkdir(parents=True)
+        project_path.parent.mkdir(parents=True)
+
+        assert _configured_refresh(parse_args(["true"])[0], ConfigDocument()) is False
+        global_path.write_text("refresh\n")
+        assert store.load().refresh is True
+        project_path.write_text("no-refresh\n")
+        configured = store.load()
+        assert configured.refresh is False
+        assert _configured_refresh(
+            parse_args(["--refresh", "true"])[0], configured
+        ) is True
+
+        global_path.write_text("no-refresh\n")
+        project_path.write_text("refresh\n")
+        configured = store.load()
+        assert configured.refresh is True
+        assert _configured_refresh(
+            parse_args(["--no-refresh", "true"])[0], configured
+        ) is False
+
+    @pytest.mark.parametrize(
+        "contents",
+        ("refresh\nno-refresh\n", "no-refresh\nrefresh\n", "refresh\nrefresh\n"),
+    )
+    def test_config_rejects_duplicate_refresh_directives(self, tmp_path, contents):
+        store = ConfigStore(str(tmp_path), home=str(tmp_path / "home"))
+        path = Path(store.path)
+        path.parent.mkdir(parents=True)
+        path.write_text(contents)
+
+        with pytest.raises(InfrastructureFailure, match="mutually exclusive"):
+            store.load()
 
     def test_kvm_config_resources_apply_without_mounting_config_in_dry_run(
         self, tmp_path, monkeypatch, capsys
