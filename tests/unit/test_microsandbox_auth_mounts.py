@@ -1024,6 +1024,9 @@ def test_builtin_claude_oauth_plan_filters_and_privately_copies_account_metadata
 
     def observe_atomic_replace(temporary, destination):
         replace_calls.append((temporary, destination))
+        if destination != source:
+            real_replace(temporary, destination)
+            return
         assert destination == source
         assert temporary != source
         with open(source, encoding="utf-8") as stream:
@@ -1059,7 +1062,7 @@ def test_builtin_claude_oauth_plan_filters_and_privately_copies_account_metadata
     assert runner.copy_kwargs.get("stdout") is subprocess.DEVNULL
     assert runner.copy_kwargs.get("stderr") is subprocess.DEVNULL
     assert runner.copy_kwargs.get("timeout") == 30
-    assert len(replace_calls) == 1
+    assert sum(destination == source for _temporary, destination in replace_calls) == 1
     assert f"{source}:/home/agent/.claude.json" not in copy_values
     assert all(source not in argument for argument in argv)
     assert account_copy == (

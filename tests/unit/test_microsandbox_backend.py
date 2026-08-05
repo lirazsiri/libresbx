@@ -67,6 +67,7 @@ from libresbx.microsandbox_backend import (
     _inventory_display_status,
     MicrosandboxDependencies,
     MicrosandboxInventoryHooks,
+    MicrosandboxInvocationFacts,
     MicrosandboxLifecycleHooks,
     MicrosandboxLifecycleSyncFailure,
     MicrosandboxPlan,
@@ -242,6 +243,32 @@ def _managed_labels(plan, *, identity, host_cwd=None, guest_cwd=None):
         "sbx.host-cwd": host_cwd or plan.host_cwd,
         "sbx.cwd": guest_cwd or plan.cwd,
     }
+
+
+def _write_selection_state(plan, *, creation_label=None, completed=True):
+    assert plan.state_root is not None
+    initialize_state_layout(StateLayout(plan.state_root))
+    directory = Path(plan.state_root) / "selections"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    revision = plan.preparation_revision
+    assert revision is not None
+    document = {
+        "schema": 2,
+        "reuse_identity": plan.reuse_identity,
+        "sandbox_name": plan.sandbox_name,
+        "completed_preparation": (
+            {
+                "identity": plan.identity,
+                "creation_label": creation_label,
+                "preparation_revision": revision,
+            }
+            if completed
+            else None
+        ),
+    }
+    path = directory / f"{plan.reuse_identity}.json"
+    path.write_text(json.dumps(document))
+    return path
 
 
 def _payload(agent, source="/host/agent", fingerprint="f" * 64, directory=False):
@@ -789,6 +816,7 @@ def test_stable_selection_reuses_changed_preparation_without_refresh(tmp_path):
 
 def test_new_plan_labels_stable_reuse_and_planned_preparation_revision(tmp_path):
     plan = _plan(tmp_path, template=_template(tmp_path / "template"))
+    other = _plan(tmp_path, template=_template(tmp_path / "template"))
 
     argv = plan.create_argv("/usr/bin/msb")
 
@@ -797,6 +825,8 @@ def test_new_plan_labels_stable_reuse_and_planned_preparation_revision(tmp_path)
     assert f"sbx.reuse-identity={plan.reuse_identity}" in argv
     assert f"sbx.force-reuse-identity={plan.force_reuse_identity}" in argv
     assert f"sbx.preparation-revision={plan.preparation_revision}" in argv
+    assert f"sbx.creation={plan.creation_label}" in argv
+    assert plan.creation_label != other.creation_label
 
 
 def test_named_managed_run_can_reuse_a_fresh_sandbox_by_stable_identity(tmp_path):
@@ -1510,10 +1540,529 @@ def test_invalid_selection_record_falls_back_once_and_republishes(
     assert first.sandbox_name == second.sandbox_name == name
     assert [call[1] for call in calls] == ["list", "inspect", "inspect"]
     assert json.loads(record.read_text()) == {
+        "completed_preparation": None,
         "reuse_identity": plan.reuse_identity,
         "sandbox_name": name,
-        "schema": 1,
+        "schema": 2,
     }
+
+
+def test_completed_preparation_reuse_is_one_exact_status_then_workload(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    instruction = TemplateRun("echo prepare-once", 2)
+    template = _template(tmp_path / "template", runs=(instruction,))
+    created_plan = _plan(tmp_path, template=template, state_layout=layout)
+    runner = PreparationRunner(created_plan)
+    first_facts = MicrosandboxInvocationFacts()
+    first = MicrosandboxSession(
+        created_plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        facts=first_facts,
+        existing=False,
+    )
+
+    assert first.execute().exit_code == 0
+    record_path = (
+        Path(layout.root)
+        / "selections"
+        / f"{created_plan.reuse_identity}.json"
+    )
+    completed = json.loads(record_path.read_text())["completed_preparation"]
+    assert completed == {
+        "identity": created_plan.identity,
+        "creation_label": created_plan.creation_label,
+        "preparation_revision": created_plan.preparation_revision,
+    }
+
+    labels = {
+        **_managed_labels(created_plan, identity=created_plan.identity),
+        "sbx.reuse-schema": "1",
+        "sbx.reuse-identity": created_plan.reuse_identity,
+        "sbx.preparation-revision": created_plan.preparation_revision,
+        "sbx.creation": created_plan.creation_label,
+    }
+    runner.inspect_documents = [
+        {
+            "status": "Running",
+            "active_config": {"labels": labels},
+        }
+    ]
+    runner.calls.clear()
+    baseline_plan = _plan(tmp_path, template=template, state_layout=layout)
+    baseline_selected, _baseline_existing = select_microsandbox_plan(
+        baseline_plan,
+        selector=None,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+    baseline = MicrosandboxSession(
+        baseline_selected,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+    assert baseline.execute().exit_code == 0
+    baseline_operations = [call[0][1] for call in runner.calls]
+    assert baseline_operations == ["inspect", "list", "inspect", "exec"]
+
+    runner.calls.clear()
+    next_plan = _plan(tmp_path, template=template, state_layout=layout)
+    facts = MicrosandboxInvocationFacts()
+    selected, existing = select_microsandbox_plan(
+        next_plan,
+        selector=None,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        facts=facts,
+    )
+    second = MicrosandboxSession(
+        selected,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        facts=facts,
+        existing=existing,
+    )
+
+    assert second.execute().exit_code == 0
+    commands = [call[0] for call in runner.calls]
+    assert [command[1] for command in commands] == ["inspect", "exec"]
+    plan_preparation = created_plan.preparation_argv(
+        "/usr/bin/msb", instruction
+    )
+    assert plan_preparation not in commands
+
+
+def test_generation_replacement_rejects_stale_completion_and_rechecks_agent(
+    tmp_path,
+):
+    layout = StateLayout(str(tmp_path / "state"))
+    template = builtin_template("codex")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        command=("codex", "prompt"),
+        agent="codex",
+        agent_payload=_payload("codex", directory=True),
+        template=template,
+        state_layout=layout,
+    )
+    stale_creation = "a" * 32
+    current_creation = "b" * 32
+    record_path = _write_selection_state(
+        plan, creation_label=stale_creation
+    )
+    labels = {
+        **_managed_labels(plan, identity=plan.identity),
+        "sbx.reuse-schema": "1",
+        "sbx.reuse-identity": plan.reuse_identity,
+        "sbx.preparation-revision": plan.preparation_revision,
+        "sbx.creation": current_creation,
+        "sbx.agent-kind": "codex",
+        "sbx.agent-mode": "local",
+        "sbx.agent-payload": plan.agent_compatibility[2],
+        "sbx.agent-compatibility-version": "1",
+    }
+    calls = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        calls.append(argv)
+        if argv[1] == "--version":
+            return subprocess.CompletedProcess(argv, 0, "msb 0.6.8\n", "")
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {"status": "Running", "active_config": {"labels": labels}}
+                ),
+                "",
+            )
+        if argv == plan.agent_probe_argv("/usr/bin/msb"):
+            payload = plan.agent_payload
+            assert payload is not None
+            return subprocess.CompletedProcess(
+                argv,
+                payload.version.status,
+                payload.version.stdout,
+                payload.version.stderr,
+            )
+        if argv == plan.exec_argv("/usr/bin/msb"):
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        raise AssertionError(argv)
+
+    facts = MicrosandboxInvocationFacts()
+    selected, existing = select_microsandbox_plan(
+        plan,
+        selector=None,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+        facts=facts,
+    )
+    session = MicrosandboxSession(
+        selected,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+        facts=facts,
+        existing=existing,
+    )
+
+    assert session.execute().exit_code == 0
+    assert calls.count(plan.agent_probe_argv("/usr/bin/msb")) == 1
+    assert all(call[1] != "list" for call in calls)
+    assert json.loads(record_path.read_text())["completed_preparation"][
+        "creation_label"
+    ] == current_creation
+
+
+def test_matching_generation_agent_corruption_is_ordinary_workload_failure(
+    tmp_path,
+):
+    layout = StateLayout(str(tmp_path / "state"))
+    template = builtin_template("codex")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        command=("codex", "prompt"),
+        agent="codex",
+        agent_payload=_payload("codex", directory=True),
+        template=template,
+        state_layout=layout,
+    )
+    creation = "c" * 32
+    _write_selection_state(plan, creation_label=creation)
+    labels = {
+        **_managed_labels(plan, identity=plan.identity),
+        "sbx.reuse-schema": "1",
+        "sbx.reuse-identity": plan.reuse_identity,
+        "sbx.preparation-revision": plan.preparation_revision,
+        "sbx.creation": creation,
+        "sbx.agent-kind": "codex",
+        "sbx.agent-mode": "local",
+        "sbx.agent-payload": plan.agent_compatibility[2],
+        "sbx.agent-compatibility-version": "1",
+    }
+    calls = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        calls.append(argv)
+        if argv[1] == "--version":
+            return subprocess.CompletedProcess(argv, 0, "msb 0.6.8\n", "")
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {"status": "Running", "active_config": {"labels": labels}}
+                ),
+                "",
+            )
+        if argv == plan.agent_probe_argv("/usr/bin/msb"):
+            pytest.fail("matching completed preparation must not probe the agent")
+        if argv == plan.exec_argv("/usr/bin/msb"):
+            return subprocess.CompletedProcess(argv, 73, "", "missing agent")
+        raise AssertionError(argv)
+
+    facts = MicrosandboxInvocationFacts()
+    selected, existing = select_microsandbox_plan(
+        plan,
+        selector=None,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+        facts=facts,
+    )
+    outcome = MicrosandboxSession(
+        selected,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+        facts=facts,
+        existing=existing,
+    ).execute()
+
+    assert outcome.exit_code == 73
+    assert [call[1] for call in calls] == ["inspect", "exec"]
+
+
+def test_start_and_workload_invalidate_the_shared_status_fact(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    plan = _plan(
+        tmp_path,
+        template=_template(tmp_path / "template"),
+        state_layout=layout,
+    )
+    creation = "d" * 32
+    _write_selection_state(plan, creation_label=creation)
+    labels = {
+        **_managed_labels(plan, identity=plan.identity),
+        "sbx.reuse-schema": "1",
+        "sbx.reuse-identity": plan.reuse_identity,
+        "sbx.preparation-revision": plan.preparation_revision,
+        "sbx.creation": creation,
+    }
+    status = "Stopped"
+    calls = []
+
+    def run(argv, **kwargs):
+        nonlocal status
+        argv = tuple(argv)
+        calls.append(argv)
+        if argv[1] == "inspect":
+            config = "config" if status == "Stopped" else "active_config"
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps({"status": status, config: {"labels": labels}}),
+                "",
+            )
+        if argv[1] == "start":
+            status = "Running"
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv == plan.exec_argv("/usr/bin/msb"):
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        raise AssertionError(argv)
+
+    facts = MicrosandboxInvocationFacts()
+    selected, existing = select_microsandbox_plan(
+        plan,
+        selector=None,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+        facts=facts,
+    )
+    session = MicrosandboxSession(
+        selected,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+        facts=facts,
+        existing=existing,
+    )
+
+    assert session.execute().exit_code == 0
+    inspected = microsandbox_backend._inspect_lifecycle_target(
+        run,
+        "/usr/bin/msb",
+        {},
+        plan.sandbox_name,
+        facts=facts,
+    )
+    assert inspected.status == "Running"
+    assert [call[1] for call in calls] == [
+        "inspect",
+        "start",
+        "exec",
+        "inspect",
+    ]
+
+
+def test_matching_generation_docker_corruption_is_ordinary_workload_failure(
+    tmp_path,
+):
+    layout = StateLayout(str(tmp_path / "state"))
+    plan = _plan(
+        tmp_path,
+        command=("docker", "info"),
+        image="example/image:latest",
+        image_resolution=_resolved_image(
+            docker_label=DockerLabelOutcome.ENABLED
+        ),
+        state_layout=layout,
+    )
+    creation = "e" * 32
+    _write_selection_state(plan, creation_label=creation)
+    labels = {
+        **_managed_labels(plan, identity=plan.identity),
+        **dict(plan.docker_identity_labels()),
+        "sbx.reuse-schema": "1",
+        "sbx.reuse-identity": plan.reuse_identity,
+        "sbx.preparation-revision": plan.preparation_revision,
+        "sbx.creation": creation,
+    }
+    calls = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        calls.append(argv)
+        if argv[1] == "--version":
+            return subprocess.CompletedProcess(argv, 0, "msb 0.6.8\n", "")
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {"status": "Running", "active_config": {"labels": labels}}
+                ),
+                "",
+            )
+        if argv == plan.docker_probe_argv("/usr/bin/msb"):
+            pytest.fail("matching completed preparation must not probe Docker")
+        if argv == plan.exec_argv("/usr/bin/msb"):
+            return subprocess.CompletedProcess(argv, 61, "", "daemon missing")
+        raise AssertionError(argv)
+
+    facts = MicrosandboxInvocationFacts()
+    selected, existing = select_microsandbox_plan(
+        plan,
+        selector=None,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+        facts=facts,
+    )
+    outcome = MicrosandboxSession(
+        selected,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+        facts=facts,
+        existing=existing,
+    ).execute()
+
+    assert outcome.exit_code == 61
+    assert [call[1] for call in calls] == ["inspect", "--version", "exec"]
+
+
+def test_unlabeled_legacy_exact_reuse_keeps_live_agent_check(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    template = builtin_template("codex")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        command=("codex", "prompt"),
+        agent="codex",
+        agent_payload=_payload("codex", directory=True),
+        template=template,
+        state_layout=layout,
+    )
+    record_path = _write_selection_state(plan, completed=False)
+    labels = {
+        **_managed_labels(plan, identity=plan.identity),
+        "sbx.reuse-schema": "1",
+        "sbx.reuse-identity": plan.reuse_identity,
+        "sbx.preparation-revision": plan.preparation_revision,
+        "sbx.agent-kind": "codex",
+        "sbx.agent-mode": "local",
+        "sbx.agent-payload": plan.agent_compatibility[2],
+        "sbx.agent-compatibility-version": "1",
+    }
+    calls = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        calls.append(argv)
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {"status": "Running", "active_config": {"labels": labels}}
+                ),
+                "",
+            )
+        if argv == plan.agent_probe_argv("/usr/bin/msb"):
+            payload = plan.agent_payload
+            assert payload is not None
+            return subprocess.CompletedProcess(
+                argv,
+                payload.version.status,
+                payload.version.stdout,
+                payload.version.stderr,
+            )
+        if argv == plan.exec_argv("/usr/bin/msb"):
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        raise AssertionError(argv)
+
+    facts = MicrosandboxInvocationFacts()
+    selected, existing = select_microsandbox_plan(
+        plan,
+        selector=None,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+        facts=facts,
+    )
+    session = MicrosandboxSession(
+        selected,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+        facts=facts,
+        existing=existing,
+    )
+
+    assert session.execute().exit_code == 0
+    assert calls.count(plan.agent_probe_argv("/usr/bin/msb")) == 1
+    assert json.loads(record_path.read_text())["completed_preparation"] is None
+
+
+def test_preparation_failure_never_publishes_completed_state(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    instruction = TemplateRun("exit 19", 3)
+    plan = _plan(
+        tmp_path,
+        template=_template(tmp_path / "template", runs=(instruction,)),
+        state_layout=layout,
+    )
+    runner = PreparationRunner(
+        plan, fail_instruction_once=instruction.command
+    )
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        facts=MicrosandboxInvocationFacts(),
+        existing=False,
+    )
+
+    with pytest.raises(InfrastructureFailure, match="status 17"):
+        session.execute()
+
+    assert not (
+        Path(layout.root)
+        / "selections"
+        / f"{plan.reuse_identity}.json"
+    ).exists()
+
+
+def test_invocation_version_observation_is_shared_across_requirements(tmp_path):
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        return subprocess.CompletedProcess(
+            argv, 0, "msb 0.6.8\n", ""
+        )
+
+    facts = MicrosandboxInvocationFacts()
+    dependencies = MicrosandboxDependencies(run=run)
+    microsandbox_backend._require_supported_microsandbox(
+        "/usr/bin/msb",
+        environment={},
+        dependencies=dependencies,
+        minimum_version=(0, 6, 6),
+        facts=facts,
+    )
+    microsandbox_backend._require_supported_microsandbox(
+        "/usr/bin/msb",
+        environment={},
+        dependencies=dependencies,
+        minimum_version=(0, 6, 8),
+        facts=facts,
+    )
+
+    assert calls == [("/usr/bin/msb", "--version")]
 
 
 def test_matching_custom_selection_remains_reusable(tmp_path):
@@ -10131,7 +10680,7 @@ def test_post_handoff_cleanup_failure_retains_volume_identity_for_diagnostics(
     assert not any(call[1:3] == ("volume", "rm") for call in runner.calls)
 
 
-def test_explicit_init_reports_available_then_observes_guest_started_docker(
+def test_explicit_init_does_not_probe_docker_again_after_workload(
     tmp_path,
 ):
     plan = _docker_plan(tmp_path, explicit_init="/usr/bin/tini")
@@ -10146,7 +10695,8 @@ def test_explicit_init_reports_available_then_observes_guest_started_docker(
     assert session.prepare() == "Created"
     assert session.docker_state is DockerState.AVAILABLE
     session.execute()
-    assert session.docker_state is DockerState.RUNNING
+    assert session.docker_state is DockerState.AVAILABLE
+    assert len(runner.health) == 1
     assert all(call[-1] != "/usr/bin/dockerd" for call in runner.calls)
 
 
@@ -11592,6 +12142,60 @@ class CredentialReuseRunner:
         if operation == "exec":
             return subprocess.CompletedProcess(argv, 0, "", "")
         raise AssertionError(argv)
+
+
+def test_invocation_credential_input_is_loaded_once_across_plan_and_reuse(
+    tmp_path, monkeypatch
+):
+    home = tmp_path / "home"
+    _write_oauth_auth(home, access_token=_oauth_access_token(4_000_000_000))
+    template = builtin_template("codex")
+    assert template is not None
+    loads = 0
+    original = microsandbox_backend.load_codex_oauth_credentials
+
+    def load(path):
+        nonlocal loads
+        loads += 1
+        return original(path)
+
+    monkeypatch.setattr(
+        microsandbox_backend, "load_codex_oauth_credentials", load
+    )
+    facts = MicrosandboxInvocationFacts()
+    plan = _plan(
+        tmp_path,
+        command=("codex",),
+        agent="codex",
+        template=replace(template, runs=()),
+        host_environment={"HOME": str(home)},
+        facts=facts,
+    )
+    _plan(
+        tmp_path,
+        command=("codex",),
+        agent="codex",
+        template=replace(template, runs=()),
+        host_environment={"HOME": str(home)},
+        facts=facts,
+    )
+    runner = CredentialReuseRunner(plan)
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"HOME": str(home)},
+        dependencies=MicrosandboxDependencies(
+            run=runner,
+            codex_credentials=CodexCredentialDependencies(
+                wall_clock=lambda: 2_000_000_000,
+            ),
+        ),
+        facts=facts,
+        existing=True,
+    )
+
+    assert session.execute().exit_code == 0
+    assert loads == 1
 
 
 def test_codex_secret_create_uses_narrow_child_environment(tmp_path):

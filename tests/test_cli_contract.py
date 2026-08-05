@@ -6538,6 +6538,109 @@ def test_prefix_directory_drives_kvm_template_projection_identity_and_session(
     assert "./project" not in execute
 
 
+def test_warm_managed_run_calls_only_version_exact_status_and_workload(
+    tmp_path, monkeypatch
+):
+    project = tmp_path / "project"
+    home = tmp_path / "home"
+    state_home = tmp_path / "state"
+    project.mkdir()
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    _preview_live_policy(monkeypatch)
+    monkeypatch.chdir(project)
+    present = False
+    labels = {}
+    calls = []
+
+    def run(argv, **kwargs):
+        nonlocal present, labels
+        argv = tuple(argv)
+        calls.append(argv)
+        if argv[1:] == ("--version",):
+            return subprocess.CompletedProcess(argv, 0, "msb 0.6.8\n", "")
+        if argv[1:3] == ("image", "pull"):
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[1:3] == ("image", "inspect"):
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {
+                        "reference": argv[3],
+                        "digest": "sha256:" + "e" * 64,
+                        "config": {"labels": {}},
+                    }
+                ),
+                "",
+            )
+        if argv[1] == "list":
+            records = [{"name": labels["name"]}] if present else []
+            return subprocess.CompletedProcess(argv, 0, json.dumps(records), "")
+        if argv[1] == "create":
+            present = True
+            values = {
+                argv[index + 1].split("=", 1)[0]: argv[index + 1].split("=", 1)[1]
+                for index, value in enumerate(argv)
+                if value == "--label"
+            }
+            labels = {
+                **values,
+                "name": argv[argv.index("--name") + 1],
+            }
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[1] == "inspect":
+            assert argv[-1] == labels["name"]
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {
+                        "status": "Running",
+                        "active_config": {
+                            "labels": {
+                                name: value
+                                for name, value in labels.items()
+                                if name != "name"
+                            }
+                        },
+                    }
+                ),
+                "",
+            )
+        if argv[1] == "exec":
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        raise AssertionError(argv)
+
+    environment = {
+        "HOME": str(home),
+        "XDG_STATE_HOME": str(state_home),
+        "PATH": "/usr/bin:/bin",
+    }
+    dependencies = MicrosandboxDependencies(run=run)
+
+    assert main(
+        ["/bin/true"],
+        environment=environment,
+        microsandbox_dependencies=dependencies,
+    ) == 0
+    calls.clear()
+
+    assert main(
+        ["/bin/true"],
+        environment=environment,
+        microsandbox_dependencies=dependencies,
+    ) == 0
+    assert [call[1] for call in calls] == ["--version", "inspect", "exec"]
+    assert calls[1] == (
+        str(binary),
+        "inspect",
+        "--format",
+        "json",
+        labels["name"],
+    )
+
+
 def test_provider_signal_is_replayed(monkeypatch, tmp_path):
     home = tmp_path / "provider-home"
     (home / ".local" / "bin").mkdir(parents=True)

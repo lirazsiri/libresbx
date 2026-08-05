@@ -82,6 +82,7 @@ from .models import CommandOutcome, SyncHooksOutcome
 from .microsandbox_backend import (
     MicrosandboxDependencies,
     MicrosandboxInventoryHooks,
+    MicrosandboxInvocationFacts,
     MicrosandboxLifecycleHooks,
     MicrosandboxLifecycleSyncFailure,
     MicrosandboxPlan,
@@ -726,6 +727,8 @@ def _run_microsandbox(
             f"HOME is required to {purpose}.",
             stream=OutputStream.STDERR,
         )
+    facts = MicrosandboxInvocationFacts()
+
     def prepare_agent_template(
         template: ResolvedTemplate | None,
     ) -> tuple[
@@ -826,6 +829,7 @@ def _run_microsandbox(
                     options.disable_credential_isolation
                 ),
                 refresh=effective_refresh,
+                facts=facts,
             )
 
         plan = build(resolved_template, agent_payload)
@@ -855,6 +859,7 @@ def _run_microsandbox(
         environment=msb_environment,
         dependencies=dependencies,
         probe_version=not options.dry_run,
+        facts=facts,
     )
     if options.name is None and command:
         try:
@@ -912,6 +917,7 @@ def _run_microsandbox(
             state_layout,
             executable,
             runtime_environment,
+            facts=facts,
         )
     else:
         lifecycle_hooks = _provider_lifecycle_hooks(
@@ -919,6 +925,7 @@ def _run_microsandbox(
             executable,
             runtime_environment,
             dependencies,
+            facts=facts,
             session_provider=(
                 session_application.provider
                 if session_application is not None
@@ -953,6 +960,7 @@ def _run_microsandbox(
             executable=executable,
             environment=msb_environment,
             dependencies=dependencies,
+            facts=facts,
         )
         selected_policy = getattr(plan, "workspace_policy", workspace_policy)
         if selected_policy is not workspace_policy:
@@ -1034,6 +1042,7 @@ def _run_microsandbox(
             environment=msb_environment,
             hooks=lifecycle_hooks,
             dependencies=dependencies,
+            facts=facts,
         )
         fallback_plan = requested_fallback_plan
         workspace_policy = requested_workspace_policy
@@ -1080,6 +1089,9 @@ def _run_microsandbox(
         fallback_plan=fallback_plan,
         fallback_workspace_hooks=fallback_hooks,
         lifecycle_hooks=lifecycle_hooks,
+        facts=facts,
+        existing=existing,
+        persist_selection=options.name is None and not options.new,
     )
     session_closed = False
     if workspace_policy.warning:
@@ -1237,6 +1249,7 @@ def _run_microsandbox(
                 hooks=lifecycle_hooks,
                 workload=execute_managed_run,
                 coordinated_effect=autostop_effect,
+                facts=facts,
             )
             if not isinstance(coordinated_outcome, CommandOutcome):
                 raise InfrastructureFailure(
@@ -1253,6 +1266,7 @@ def _run_microsandbox(
                 environment=runtime_environment,
                 hooks=lifecycle_hooks,
                 coordinated_effect=autostop_effect,
+                facts=facts,
             )
         if autostop_effect is None or not autostop_effect.executed:
             print(
@@ -1695,6 +1709,7 @@ def _provider_lifecycle_hooks(
     runtime_environment: Mapping[str, str],
     dependencies: MicrosandboxDependencies | None = None,
     *,
+    facts: MicrosandboxInvocationFacts | None = None,
     session_provider: SessionProvider | None = None,
 ) -> MicrosandboxLifecycleHooks:
     def lock_operation(callback, sandbox_name: str):
@@ -1851,6 +1866,7 @@ def _provider_lifecycle_hooks(
                     sandbox_name=manifest.sandbox_name,
                     environment=runtime_environment,
                     dependencies=dependencies,
+                    facts=facts,
                 )
                 if document.sync_hooks
                 else None
@@ -2127,6 +2143,8 @@ def _default_session_application(
     layout: StateLayout,
     executable: str,
     runtime_environment: Mapping[str, str],
+    *,
+    facts: MicrosandboxInvocationFacts | None = None,
 ) -> tuple[SessionApplication, MicrosandboxLifecycleHooks]:
     provider = LocalDtachSessionProvider(
         MicrosandboxSessionTransport(executable, runtime_environment)
@@ -2135,6 +2153,7 @@ def _default_session_application(
         layout,
         executable,
         runtime_environment,
+        facts=facts,
         session_provider=provider,
     )
     run = subprocess.run
@@ -2146,6 +2165,7 @@ def _default_session_application(
             executable=executable,
             environment=runtime_environment,
             hooks=lifecycle_hooks,
+            facts=facts,
         )
 
     def reconcile_scoped(sandbox_name: str) -> ReconciliationResult:
@@ -2165,6 +2185,7 @@ def _default_session_application(
             executable=executable,
             environment=runtime_environment,
             hooks=lifecycle_hooks,
+            facts=facts,
         )
 
     def register(

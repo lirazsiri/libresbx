@@ -122,7 +122,8 @@ _FORCE_REUSE_IDENTITY_LABEL = "sbx.force-reuse-identity"
 _REUSE_SCHEMA_LABEL = "sbx.reuse-schema"
 _REUSE_SCHEMA_VERSION = "1"
 _PREPARATION_REVISION_LABEL = "sbx.preparation-revision"
-_SELECTION_RECORD_SCHEMA = 1
+_CREATION_LABEL = "sbx.creation"
+_SELECTION_RECORD_SCHEMA = 2
 _SELECTION_RECORD_LIMIT = 16 * 1024
 _SAFE_SELECTION_NAME = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,254}\Z")
 _CWD_LABEL = CWD_LABEL
@@ -663,6 +664,46 @@ class MicrosandboxExactHeaderSecret:
         )
 
 
+@dataclass
+class MicrosandboxInvocationFacts:
+    """Successful dynamic observations scoped to one CLI invocation.
+
+    Persisted preparation state proves only historical setup.  This context
+    owns current provider and credential observations, and callers explicitly
+    invalidate a sandbox after anything that can change its runtime state.
+    Failed observations are never cached.
+    """
+
+    _versions: dict[str, subprocess.CompletedProcess[str]] = field(
+        default_factory=dict, repr=False
+    )
+    _inventory: tuple[Mapping[str, object], ...] | None = field(
+        default=None, repr=False
+    )
+    _inspections: dict[str, Mapping[str, object]] = field(
+        default_factory=dict, repr=False
+    )
+    _selection_record: _SelectionRecord | None = field(default=None, repr=False)
+    _codex_credentials: dict[str, CodexOAuthCredentials] = field(
+        default_factory=dict, repr=False
+    )
+    _claude_credentials: dict[
+        tuple[str, str], ClaudeOAuthCredentials
+    ] = field(default_factory=dict, repr=False)
+
+    def invalidate_sandbox(self, name: str) -> None:
+        """Forget provider facts made stale by a lifecycle mutation."""
+
+        self._inspections.pop(name, None)
+        self._inventory = None
+
+    def invalidate_after_workload(self, name: str) -> None:
+        """A workload may change runtime status or replace guest resources."""
+
+        self._inspections.pop(name, None)
+        self._inventory = None
+
+
 @dataclass(frozen=True)
 class MicrosandboxPlan:
     """Complete immutable translation of one invocation to Microsandbox."""
@@ -716,6 +757,15 @@ class MicrosandboxPlan:
     refresh_agent_payload: bool = False
     reuse_existing_configuration: bool = False
     exact_header_secrets: tuple[MicrosandboxExactHeaderSecret, ...] = ()
+    creation_label: str | None = field(
+        default_factory=lambda: secrets.token_hex(16)
+    )
+    initial_codex_credentials: CodexOAuthCredentials | None = field(
+        default=None, repr=False
+    )
+    initial_claude_credentials: ClaudeOAuthCredentials | None = field(
+        default=None, repr=False
+    )
 
     @classmethod
     def build(
@@ -746,6 +796,7 @@ class MicrosandboxPlan:
         state_layout: StateLayout | None = None,
         disable_credential_isolation: bool = False,
         refresh: bool = False,
+        facts: MicrosandboxInvocationFacts | None = None,
         canonicalize: Callable[[str], str] = os.path.realpath,
         is_directory: Callable[[str], bool] = os.path.isdir,
         exists: Callable[[str], bool] = os.path.exists,
@@ -939,10 +990,12 @@ class MicrosandboxPlan:
         codex_credential_boundary: tuple[str, str, str] | None = None
         codex_auth_path: str | None = None
         codex_account_id: str | None = None
+        initial_codex_credentials: CodexOAuthCredentials | None = None
         claude_credential_boundary: tuple[str, str, str] | None = None
         claude_direct_credentials = False
         claude_credentials_path: str | None = None
         claude_profile_path: str | None = None
+        initial_claude_credentials: ClaudeOAuthCredentials | None = None
         api_key = host_values.get("OPENAI_API_KEY")
         anthropic_key = host_values.get("ANTHROPIC_API_KEY")
         forwarded_openai_key = dict(forwarded).get("OPENAI_API_KEY")
@@ -1005,7 +1058,17 @@ class MicrosandboxPlan:
                 else None
             )
             if auth_path is not None and exists(auth_path):
-                credentials = load_codex_oauth_credentials(auth_path)
+                credentials = (
+                    facts._codex_credentials.get(auth_path)
+                    if facts is not None
+                    else None
+                )
+                if credentials is None:
+                    credentials = load_codex_oauth_credentials(auth_path)
+                    if facts is not None:
+                        facts._codex_credentials[auth_path] = credentials
+                if facts is not None:
+                    initial_codex_credentials = credentials
                 destination = _agent_credential_destination("codex", effective_image)
                 if template is None:
                     raise ValueError(
@@ -1065,10 +1128,23 @@ class MicrosandboxPlan:
                         profile_path = canonicalize(
                             os.path.join(home, ".claude.json")
                         )
-                        credentials = load_claude_oauth_credentials(
-                            source,
-                            profile_path,
+                        credential_key = (source, profile_path)
+                        credentials = (
+                            facts._claude_credentials.get(credential_key)
+                            if facts is not None
+                            else None
                         )
+                        if credentials is None:
+                            credentials = load_claude_oauth_credentials(
+                                source,
+                                profile_path,
+                            )
+                            if facts is not None:
+                                facts._claude_credentials[credential_key] = (
+                                    credentials
+                                )
+                        if facts is not None:
+                            initial_claude_credentials = credentials
                         secrets.append(
                             (CLAUDE_OAUTH_SECRET_ENV, "api.anthropic.com")
                         )
@@ -1410,6 +1486,8 @@ class MicrosandboxPlan:
             preparation_revision=preparation_revision,
             refresh=refresh,
             exact_header_secrets=tuple(exact_header_secrets),
+            initial_codex_credentials=initial_codex_credentials,
+            initial_claude_credentials=initial_claude_credentials,
         )
 
     def create_argv(
@@ -1418,6 +1496,10 @@ class MicrosandboxPlan:
         *,
         runtime_labels: Sequence[tuple[str, str]] = (),
     ) -> tuple[str, ...]:
+        if self.creation_label is None or re.fullmatch(
+            r"[0-9a-f]{32}", self.creation_label
+        ) is None:
+            raise ValueError("new sandbox has no valid creation label")
         argv = [
             executable,
             "create",
@@ -1427,6 +1509,8 @@ class MicrosandboxPlan:
             f"{_MANAGED_LABEL}=true",
             "--label",
             f"{_IDENTITY_LABEL}={self.identity}",
+            "--label",
+            f"{_CREATION_LABEL}={self.creation_label}",
             "--label",
             f"{_REUSE_IDENTITY_LABEL}={self.reuse_identity}",
             "--label",
@@ -2139,6 +2223,52 @@ def session_sandbox_inventory(
     return tuple(records)
 
 
+def _invocation_inventory(
+    run,
+    executable: str,
+    environment: Mapping[str, str],
+    facts: MicrosandboxInvocationFacts,
+) -> tuple[Mapping[str, object], ...]:
+    if facts._inventory is not None:
+        return facts._inventory
+    listed = _capture_json_command(
+        run,
+        (executable, "list", "--format", "json"),
+        environment,
+        "list sandboxes",
+    )
+    if not isinstance(listed, list) or any(
+        not isinstance(item, dict) for item in listed
+    ):
+        raise _failure("Microsandbox list JSON is not an array of objects")
+    facts._inventory = tuple(listed)
+    return facts._inventory
+
+
+def _invocation_inspection(
+    run,
+    executable: str,
+    environment: Mapping[str, str],
+    name: str,
+    facts: MicrosandboxInvocationFacts,
+    *,
+    operation: str = "inspect sandbox",
+) -> Mapping[str, object]:
+    cached = facts._inspections.get(name)
+    if cached is not None:
+        return cached
+    inspected = _capture_json_command(
+        run,
+        (executable, "inspect", "--format", "json", name),
+        environment,
+        operation,
+    )
+    if not isinstance(inspected, dict):
+        raise _failure("Microsandbox inspect JSON is not an object")
+    facts._inspections[name] = inspected
+    return inspected
+
+
 def select_microsandbox_plan(
     plan: MicrosandboxPlan,
     *,
@@ -2148,12 +2278,14 @@ def select_microsandbox_plan(
     executable: str,
     environment: Mapping[str, str],
     dependencies: MicrosandboxDependencies | None = None,
+    facts: MicrosandboxInvocationFacts | None = None,
     reconcile_session: Callable[[str], ReconciliationResult] | None = None,
     _force_discovery: bool = False,
 ) -> tuple[MicrosandboxPlan, bool]:
     """Select one reusable managed sandbox, preferring the launch workspace."""
 
     run = (dependencies or MicrosandboxDependencies()).run
+    invocation_facts = facts or MicrosandboxInvocationFacts()
     normalized_selector = (
         normalize_sandbox_selector(
             selector,
@@ -2171,27 +2303,32 @@ def select_microsandbox_plan(
     )
     candidates: list[tuple[Mapping[str, object], Mapping[str, object]]] = []
     selection_record_used = False
-    recorded_name = (
+    selection_record = (
         _read_selection_record(plan)
         if selector is None and not _force_discovery
         else None
     )
-    if recorded_name is not None:
+    invocation_facts._selection_record = selection_record
+    recorded_name = (
+        selection_record.sandbox_name
+        if selection_record is not None
+        else None
+    )
+    exact_name = recorded_name
+    exact_failure: InfrastructureFailure | None = None
+    if exact_name is not None and not _force_discovery:
         try:
-            inspected = _capture_json_command(
+            inspected = _invocation_inspection(
                 run,
-                (
-                    executable,
-                    "inspect",
-                    "--format",
-                    "json",
-                    recorded_name,
-                ),
+                executable,
                 environment,
-                "inspect selected sandbox",
+                exact_name,
+                invocation_facts,
+                operation="inspect selected sandbox",
             )
-        except InfrastructureFailure:
+        except InfrastructureFailure as error:
             inspected = None
+            exact_failure = error
         config = (
             _inspection_config(inspected)
             if isinstance(inspected, dict)
@@ -2201,39 +2338,38 @@ def select_microsandbox_plan(
         if (
             isinstance(labels, dict)
             and labels.get(_MANAGED_LABEL) == "true"
-            and _SAFE_SELECTION_NAME.fullmatch(recorded_name) is not None
+            and _SAFE_SELECTION_NAME.fullmatch(exact_name) is not None
             and all(
                 isinstance(labels.get(key), str) and labels.get(key)
                 for key in (_IDENTITY_LABEL, _CWD_LABEL, _HOST_CWD_LABEL)
             )
         ):
-            candidates.append(({"name": recorded_name}, labels))
-            selection_record_used = True
-        else:
+            candidates.append(({"name": exact_name}, labels))
+            selection_record_used = recorded_name == exact_name
+        elif recorded_name is not None:
             recorded_name = None
+            invocation_facts._selection_record = None
 
-    if recorded_name is None:
-        listed = _capture_json_command(
-            run,
-            (executable, "list", "--format", "json"),
-            environment,
-            "list sandboxes",
+    if not candidates:
+        listed = _invocation_inventory(
+            run, executable, environment, invocation_facts
         )
-        if not isinstance(listed, list) or any(
-            not isinstance(item, dict) for item in listed
+        if exact_failure is not None and any(
+            record.get("name") == exact_name for record in listed
         ):
-            raise _failure("Microsandbox list JSON is not an array of objects")
+            raise exact_failure
         inspection_scope = _normalized_provider_names(
             listed,
             name_fragment=name_fragment,
         )
         for record, _neutral_record in inspection_scope:
             name = record["name"]
-            inspected = _capture_json_command(
+            inspected = _invocation_inspection(
                 run,
-                (executable, "inspect", "--format", "json", name),
+                executable,
                 environment,
-                "inspect sandbox",
+                name,
+                invocation_facts,
             )
             config = (
                 _inspection_config(inspected)
@@ -2499,6 +2635,7 @@ def select_microsandbox_plan(
                 executable=executable,
                 environment=environment,
                 dependencies=dependencies,
+                facts=invocation_facts,
                 reconcile_session=reconcile_session,
                 _force_discovery=True,
             )
@@ -2550,7 +2687,7 @@ def select_microsandbox_plan(
             template_selector=None,
         )
     if selector is None and not selection_record_used:
-        _write_selection_record(plan, name)
+        invocation_facts._selection_record = _write_selection_record(plan, name)
     return result, True
 
 
@@ -2598,6 +2735,12 @@ def _selected_runtime_plan(
         and re.fullmatch(r"[0-9a-f]{64}", selected_revision)
     ):
         selected_revision = None
+    creation_label = labels.get(_CREATION_LABEL)
+    if not (
+        isinstance(creation_label, str)
+        and re.fullmatch(r"[0-9a-f]{32}", creation_label)
+    ):
+        creation_label = None
     return replace(
         plan,
         docker_capable=docker_capable,
@@ -2606,7 +2749,62 @@ def _selected_runtime_plan(
         docker_label=docker_label,
         image_manifest_digest=image_manifest_digest,
         selected_preparation_revision=selected_revision,
+        creation_label=creation_label,
     )
+
+
+@dataclass(frozen=True)
+class _CompletedPreparationRecord:
+    identity: str
+    creation_label: str
+    preparation_revision: str
+
+    @classmethod
+    def parse(cls, document: object) -> _CompletedPreparationRecord | None:
+        if not isinstance(document, dict) or set(document) != {
+            "identity",
+            "creation_label",
+            "preparation_revision",
+        }:
+            return None
+        identity = document.get("identity")
+        creation_label = document.get("creation_label")
+        revision = document.get("preparation_revision")
+        if not (
+            isinstance(identity, str)
+            and re.fullmatch(r"[0-9a-f]{64}", identity)
+            and isinstance(creation_label, str)
+            and re.fullmatch(r"[0-9a-f]{32}", creation_label)
+            and isinstance(revision, str)
+            and re.fullmatch(r"[0-9a-f]{64}", revision)
+        ):
+            return None
+        return cls(identity, creation_label, revision)
+
+    def matches(self, plan: MicrosandboxPlan) -> bool:
+        revision = (
+            plan.selected_preparation_revision
+            if plan.selected_preparation_revision is not None
+            else plan.preparation_revision
+        )
+        return (
+            self.identity == plan.identity
+            and self.creation_label == plan.creation_label
+            and self.preparation_revision == revision
+        )
+
+    def document(self) -> dict[str, str]:
+        return {
+            "identity": self.identity,
+            "creation_label": self.creation_label,
+            "preparation_revision": self.preparation_revision,
+        }
+
+
+@dataclass(frozen=True)
+class _SelectionRecord:
+    sandbox_name: str
+    completed_preparation: _CompletedPreparationRecord | None = None
 
 
 def _selection_record_path(plan: MicrosandboxPlan) -> str | None:
@@ -2621,7 +2819,7 @@ def _selection_record_path(plan: MicrosandboxPlan) -> str | None:
     )
 
 
-def _read_selection_record(plan: MicrosandboxPlan) -> str | None:
+def _read_selection_record(plan: MicrosandboxPlan) -> _SelectionRecord | None:
     path = _selection_record_path(plan)
     if path is None:
         return None
@@ -2638,23 +2836,42 @@ def _read_selection_record(plan: MicrosandboxPlan) -> str | None:
         return None
     if (
         not isinstance(document, dict)
-        or set(document) != {"schema", "reuse_identity", "sandbox_name"}
+        or set(document)
+        != {
+            "schema",
+            "reuse_identity",
+            "sandbox_name",
+            "completed_preparation",
+        }
         or document.get("schema") != _SELECTION_RECORD_SCHEMA
         or document.get("reuse_identity") != plan.reuse_identity
     ):
         return None
     name = document.get("sandbox_name")
-    return (
-        name
-        if isinstance(name, str) and _SAFE_SELECTION_NAME.fullmatch(name)
-        else None
+    if not (
+        isinstance(name, str) and _SAFE_SELECTION_NAME.fullmatch(name)
+    ):
+        return None
+    completed_document = document.get("completed_preparation")
+    completed = (
+        None
+        if completed_document is None
+        else _CompletedPreparationRecord.parse(completed_document)
     )
+    if completed_document is not None and completed is None:
+        return None
+    return _SelectionRecord(name, completed)
 
 
-def _write_selection_record(plan: MicrosandboxPlan, name: str) -> None:
+def _write_selection_record(
+    plan: MicrosandboxPlan,
+    name: str,
+    *,
+    completed: _CompletedPreparationRecord | None = None,
+) -> _SelectionRecord | None:
     path = _selection_record_path(plan)
     if path is None or _SAFE_SELECTION_NAME.fullmatch(name) is None:
-        return
+        return None
     temporary: str | None = None
     try:
         initialize_state_layout(StateLayout(plan.state_root))
@@ -2670,7 +2887,7 @@ def _write_selection_record(plan: MicrosandboxPlan, name: str) -> None:
             or metadata.st_uid != os.getuid()
             or stat.S_IMODE(metadata.st_mode) & 0o077
         ):
-            return
+            return None
         descriptor, temporary = tempfile.mkstemp(
             prefix=".selection-", suffix=".tmp", dir=directory
         )
@@ -2678,6 +2895,9 @@ def _write_selection_record(plan: MicrosandboxPlan, name: str) -> None:
             "schema": _SELECTION_RECORD_SCHEMA,
             "reuse_identity": plan.reuse_identity,
             "sandbox_name": name,
+            "completed_preparation": (
+                completed.document() if completed is not None else None
+            ),
         }
         with os.fdopen(descriptor, "w", encoding="utf-8") as output:
             json.dump(document, output, sort_keys=True, separators=(",", ":"))
@@ -2687,13 +2907,44 @@ def _write_selection_record(plan: MicrosandboxPlan, name: str) -> None:
         os.replace(temporary, path)
         temporary = None
     except (OSError, ValueError):
-        return
+        return None
     finally:
         if temporary is not None:
             try:
                 os.unlink(temporary)
             except OSError:
                 pass
+    return _SelectionRecord(name, completed)
+
+
+def _publish_completed_preparation(
+    plan: MicrosandboxPlan,
+    facts: MicrosandboxInvocationFacts,
+) -> None:
+    revision = (
+        plan.selected_preparation_revision
+        if plan.selected_preparation_revision is not None
+        else plan.preparation_revision
+    )
+    if not (
+        isinstance(plan.creation_label, str)
+        and re.fullmatch(r"[0-9a-f]{32}", plan.creation_label)
+        and isinstance(revision, str)
+        and re.fullmatch(r"[0-9a-f]{64}", revision)
+    ):
+        return
+    completed = _CompletedPreparationRecord(
+        plan.identity,
+        plan.creation_label,
+        revision,
+    )
+    record = _write_selection_record(
+        plan,
+        plan.sandbox_name,
+        completed=completed,
+    )
+    if record is not None:
+        facts._selection_record = record
 
 
 def _with_selected_docker_identity(
@@ -2766,6 +3017,7 @@ def replace_microsandbox_for_refresh(
     environment: Mapping[str, str],
     hooks: MicrosandboxLifecycleHooks,
     dependencies: MicrosandboxDependencies | None = None,
+    facts: MicrosandboxInvocationFacts | None = None,
 ) -> MicrosandboxPlan:
     """Safely remove one stale selection before recreating its exact name."""
 
@@ -2784,6 +3036,8 @@ def replace_microsandbox_for_refresh(
         raise _failure(
             f"Could not replace Microsandbox {name!r} after refresh removal"
         )
+    if facts is not None:
+        facts.invalidate_sandbox(name)
     return replace(replacement, sandbox_name=name)
 
 
@@ -3583,6 +3837,7 @@ def _session_inventory_runtime(
     hooks: MicrosandboxLifecycleHooks,
     admission_held: bool = False,
     restore_after: Callable[[], bool] = lambda: True,
+    facts: MicrosandboxInvocationFacts | None = None,
 ):
     """Keep guest inventory reachable for one bounded provider operation."""
 
@@ -3594,7 +3849,7 @@ def _session_inventory_runtime(
     )
     try:
         inspected = _inspect_lifecycle_target(
-            run, executable, environment, name
+            run, executable, environment, name, facts=facts
         )
         recovery_verb = _LIFECYCLE_RECOVERY_VERBS.get(
             inspected.status or ""
@@ -3616,6 +3871,8 @@ def _session_inventory_runtime(
             recovery_environment,
             f"temporarily {recovery_verb} sandbox for session reconciliation",
         )
+        if facts is not None:
+            facts.invalidate_sandbox(name)
         recovery.temporarily_started = True
         try:
             yield recovery
@@ -3628,6 +3885,8 @@ def _session_inventory_runtime(
                         environment,
                         "restore stopped sandbox after failed session reconciliation",
                     )
+                    if facts is not None:
+                        facts.invalidate_sandbox(name)
                 except InfrastructureFailure as restoration:
                     if isinstance(primary, InfrastructureFailure):
                         raise _LifecyclePreparationFailure(
@@ -3645,6 +3904,8 @@ def _session_inventory_runtime(
                     environment,
                     "restore stopped sandbox after session reconciliation",
                 )
+                if facts is not None:
+                    facts.invalidate_sandbox(name)
     finally:
         if admission is not None:
             hooks.release_lock(admission)
@@ -3658,6 +3919,7 @@ def _reconcile_detachable_sessions_with_recovery(
     environment: Mapping[str, str],
     hooks: MicrosandboxLifecycleHooks,
     coordinated_effect: _CoordinatedEffect | None = None,
+    facts: MicrosandboxInvocationFacts | None = None,
 ) -> ReconciliationResult:
     """Make guest inventory reachable, reconcile, then restore stopped state."""
 
@@ -3683,6 +3945,7 @@ def _reconcile_detachable_sessions_with_recovery(
         executable=executable,
         environment=environment,
         hooks=hooks,
+        facts=facts,
     ) as recovery:
         return reconcile_detachable_sessions(
             name,
@@ -3705,6 +3968,7 @@ def coordinate_managed_workload(
     hooks: MicrosandboxLifecycleHooks,
     workload: Callable[[_SessionRecoveryState | None], object],
     coordinated_effect: _CoordinatedEffect | None = None,
+    facts: MicrosandboxInvocationFacts | None = None,
 ) -> tuple[object, ReconciliationResult]:
     """Admit one shared workload and defer terminal effects until quiescence."""
 
@@ -3717,6 +3981,7 @@ def coordinate_managed_workload(
             environment=environment,
             hooks=hooks,
             coordinated_effect=coordinated_effect,
+            facts=facts,
         )
         return value, result
 
@@ -3729,6 +3994,7 @@ def coordinate_managed_workload(
             environment=environment,
             hooks=hooks,
             admission_held=True,
+            facts=facts,
         ) as recovery:
             initial = reconcile_detachable_sessions(
                 name,
@@ -5135,6 +5401,7 @@ def _revalidate_post_workload_target(
     executable: str,
     environment: Mapping[str, str],
     hooks: MicrosandboxLifecycleHooks,
+    facts: MicrosandboxInvocationFacts | None = None,
 ) -> object | None:
     """Revalidate a post boundary while shared workload protection is held."""
 
@@ -5147,7 +5414,11 @@ def _revalidate_post_workload_target(
                 "synchronization"
             )
         refreshed = _inspect_lifecycle_target(
-            run, executable, environment, inspected.name
+            run,
+            executable,
+            environment,
+            inspected.name,
+            facts=facts,
         )
         refreshed_isolated = hooks.load_isolated(
             inspected.name, refreshed.labels
@@ -5187,6 +5458,7 @@ def _synchronize_lifecycle_target(
     environment: Mapping[str, str],
     hooks: MicrosandboxLifecycleHooks,
     require_clean: bool = False,
+    facts: MicrosandboxInvocationFacts | None = None,
 ) -> object:
     with hooks.synchronization_lock(isolated):
         (
@@ -5202,6 +5474,7 @@ def _synchronize_lifecycle_target(
             environment=environment,
             hooks=hooks,
             require_clean=require_clean,
+            facts=facts,
         )
         return result
 
@@ -5216,6 +5489,7 @@ def _synchronize_lifecycle_target_locked(
     environment: Mapping[str, str],
     hooks: MicrosandboxLifecycleHooks,
     require_clean: bool = False,
+    facts: MicrosandboxInvocationFacts | None = None,
 ) -> tuple[_InspectedSandbox, object, object]:
     coordinated: _CoordinatedSynchronization | None = None
     try:
@@ -5226,6 +5500,7 @@ def _synchronize_lifecycle_target_locked(
             executable=executable,
             environment=environment,
             hooks=hooks,
+            facts=facts,
         ) as (refreshed, current_isolated):
             if require_clean and not hooks.worktree_is_clean(current_isolated):
                 raise _DirtyWorktreeFailure(
@@ -5265,11 +5540,16 @@ def _coordinated_locked_runtime(
     executable: str,
     environment: Mapping[str, str],
     hooks: MicrosandboxLifecycleHooks,
+    facts: MicrosandboxInvocationFacts | None = None,
 ):
     """Inspect, optionally start, and restore one runtime under its sync lock."""
 
     refreshed = _inspect_lifecycle_target(
-        run, executable, environment, inspected.name
+        run,
+        executable,
+        environment,
+        inspected.name,
+        facts=facts,
     )
     current_isolated = hooks.load_isolated(inspected.name, refreshed.labels)
     if current_isolated is None:
@@ -5289,6 +5569,8 @@ def _coordinated_locked_runtime(
                 recovery_environment,
                 f"temporarily {recovery_verb} sandbox for Git synchronization",
             )
+            if facts is not None:
+                facts.invalidate_sandbox(inspected.name)
         except InfrastructureFailure as primary:
             raise _LifecyclePreparationFailure(
                 primary, runtime_restored=False
@@ -5309,6 +5591,8 @@ def _coordinated_locked_runtime(
                     environment,
                     "restore stopped sandbox after failed Git synchronization",
                 )
+                if facts is not None:
+                    facts.invalidate_sandbox(inspected.name)
             except InfrastructureFailure as cleanup:
                 if isinstance(primary, InfrastructureFailure):
                     raise _LifecyclePreparationFailure(
@@ -5331,6 +5615,8 @@ def _coordinated_locked_runtime(
                     environment,
                     "restore stopped sandbox after Git synchronization",
                 )
+                if facts is not None:
+                    facts.invalidate_sandbox(inspected.name)
             except InfrastructureFailure as primary:
                 raise _LifecyclePreparationFailure(
                     None,
@@ -5808,19 +6094,31 @@ def _provider_lifecycle_failure(command: str) -> InfrastructureFailure:
     )
 
 
-def _inspect_lifecycle_target(run, executable, environment, name) -> _InspectedSandbox:
-    completed = _run_provider_captured(
-        run,
-        (executable, "inspect", "--format", "json", name),
-        environment,
-        "inspect sandbox",
-    )
-    try:
-        document = json.loads(completed.stdout)
-    except (TypeError, json.JSONDecodeError) as error:
-        raise _failure("Microsandbox returned invalid inspect JSON") from error
-    if not isinstance(document, dict):
-        raise _failure("Microsandbox inspect JSON is not an object")
+def _inspect_lifecycle_target(
+    run,
+    executable,
+    environment,
+    name,
+    *,
+    facts: MicrosandboxInvocationFacts | None = None,
+) -> _InspectedSandbox:
+    if facts is not None:
+        document = _invocation_inspection(
+            run, executable, environment, name, facts
+        )
+    else:
+        completed = _run_provider_captured(
+            run,
+            (executable, "inspect", "--format", "json", name),
+            environment,
+            "inspect sandbox",
+        )
+        try:
+            document = json.loads(completed.stdout)
+        except (TypeError, json.JSONDecodeError) as error:
+            raise _failure("Microsandbox returned invalid inspect JSON") from error
+        if not isinstance(document, dict):
+            raise _failure("Microsandbox inspect JSON is not an object")
     active = _inspection_config(document)
     labels = active.get("labels") if isinstance(active, dict) else None
     return _InspectedSandbox(
@@ -6569,6 +6867,9 @@ class MicrosandboxSession:
         fallback_plan: MicrosandboxPlan | None = None,
         fallback_workspace_hooks: MicrosandboxWorkspaceHooks | None = None,
         lifecycle_hooks: MicrosandboxLifecycleHooks | None = None,
+        facts: MicrosandboxInvocationFacts | None = None,
+        existing: bool | None = None,
+        persist_selection: bool = True,
     ) -> None:
         if not os.path.isabs(executable):
             raise ValueError("Microsandbox executable must be an absolute path")
@@ -6609,6 +6910,9 @@ class MicrosandboxSession:
         self._fallback_plan = fallback_plan
         self._fallback_workspace_hooks = fallback_workspace_hooks
         self._lifecycle_hooks = lifecycle_hooks
+        self._facts = facts or MicrosandboxInvocationFacts()
+        self._existing_hint = existing
+        self._persist_selection = persist_selection
         self._workload_lease: object | None = None
         self._prepared_action: str | None = None
         self._docker_state = plan.docker_state
@@ -6635,6 +6939,7 @@ class MicrosandboxSession:
                 self.executable,
                 self._environment,
                 self.plan.sandbox_name,
+                facts=self._facts,
             )
             isolated = hooks.load_isolated(
                 self.plan.sandbox_name, inspected.labels
@@ -6654,6 +6959,7 @@ class MicrosandboxSession:
                 executable=self.executable,
                 environment=self._environment,
                 hooks=hooks,
+                facts=self._facts,
             )
             if current_isolated is None:
                 return None
@@ -6665,6 +6971,7 @@ class MicrosandboxSession:
                 executable=self.executable,
                 environment=self._environment,
                 hooks=hooks,
+                facts=self._facts,
             )
         finally:
             self._release_workload_lease()
@@ -6689,6 +6996,7 @@ class MicrosandboxSession:
                 self.executable,
                 environment=self._environment,
                 dependencies=MicrosandboxDependencies(run=self._run),
+                facts=self._facts,
                 minimum_version=minimum_version,
             )
         if self.plan.claude_credential_boundary is not None:
@@ -6696,6 +7004,7 @@ class MicrosandboxSession:
                 self.executable,
                 environment=self._environment,
                 dependencies=MicrosandboxDependencies(run=self._run),
+                facts=self._facts,
                 minimum_version=_EXACT_HEADER_MINIMUM_MICROSANDBOX_VERSION,
             )
         if self.plan.init is not None:
@@ -6703,14 +7012,25 @@ class MicrosandboxSession:
                 self.executable,
                 environment=self._environment,
                 dependencies=MicrosandboxDependencies(run=self._run),
+                facts=self._facts,
                 minimum_version=_INIT_MINIMUM_MICROSANDBOX_VERSION,
                 minimum_requirement="Template INIT requires",
             )
-        records = self._list()
-        record = next(
-            (item for item in records if item.get("name") == self.plan.sandbox_name),
-            None,
-        )
+        record: Mapping[str, object] | None
+        if self._existing_hint is True:
+            record = {"name": self.plan.sandbox_name}
+        elif self._existing_hint is False:
+            record = None
+        else:
+            records = self._list()
+            record = next(
+                (
+                    item
+                    for item in records
+                    if item.get("name") == self.plan.sandbox_name
+                ),
+                None,
+            )
         started_for_readiness = False
         if record is None:
             self._reconcile_codex_credentials(reuse=False)
@@ -6719,15 +7039,23 @@ class MicrosandboxSession:
             action = "Created"
         else:
             inspected = self._inspect()
+            completed = (
+                self._facts._selection_record.completed_preparation
+                if self._facts._selection_record is not None
+                else None
+            )
+            preparation_completed = (
+                completed is not None and completed.matches(self.plan)
+            )
             self._validate_owned_identity(inspected, operation="reuse")
             if not self.plan.reuse_existing_configuration:
                 self._validate_codex_credential_boundary(inspected)
                 self._validate_claude_credential_boundary(inspected)
                 self._validate_claude_direct_credentials(inspected)
                 self._validate_docker_identity(inspected)
-                if self.plan.docker_capable is True:
+                if not preparation_completed and self.plan.docker_capable is True:
                     self._validate_docker_mounts(inspected)
-                if self.plan.masks:
+                if not preparation_completed and self.plan.masks:
                     self._validate_mask_mounts(inspected)
                 if self._workspace_hooks is not None:
                     self._workspace_hooks.validate_reuse(self._runtime_labels(inspected))
@@ -6748,6 +7076,7 @@ class MicrosandboxSession:
                         self._environment
                     ),
                 )
+                self._facts.invalidate_sandbox(self.plan.sandbox_name)
                 started_for_readiness = True
             elif status != "Running":
                 raise _failure(
@@ -6755,6 +7084,7 @@ class MicrosandboxSession:
                 )
             if (
                 not self.plan.reuse_existing_configuration
+                and not preparation_completed
                 and (self.plan.masks or self.plan.docker_capable is True)
             ):
                 try:
@@ -6782,7 +7112,21 @@ class MicrosandboxSession:
             action = "Reconnected to"
 
         created = record is None
-        if self.plan.agent_probe_argv(self.executable) is not None:
+        if record is not None:
+            completed = (
+                self._facts._selection_record.completed_preparation
+                if self._facts._selection_record is not None
+                else None
+            )
+            preparation_completed = (
+                completed is not None and completed.matches(self.plan)
+            )
+        else:
+            preparation_completed = False
+        if (
+            not preparation_completed
+            and self.plan.agent_probe_argv(self.executable) is not None
+        ):
             try:
                 if not created:
                     self._refresh_agent_payload()
@@ -6835,6 +7179,8 @@ class MicrosandboxSession:
                         f"{primary.message}\nCleanup also failed: {cleanup.message}"
                     ) from primary
                 raise
+        if self._persist_selection and (created or not preparation_completed):
+            _publish_completed_preparation(self.plan, self._facts)
         self._prepared_action = action
         return action
 
@@ -6866,12 +7212,7 @@ class MicrosandboxSession:
                 env=self._environment,
                 check=False,
             )
-        if self.plan.docker_capable is True and not self.plan.uses_docker_init:
-            self._docker_state = (
-                DockerState.RUNNING
-                if self._probe_docker_once()
-                else DockerState.AVAILABLE
-            )
+        self._facts.invalidate_after_workload(self.plan.sandbox_name)
         self.notices = (
             f"{action} persistent Microsandbox '{self.plan.sandbox_name}'. "
             f"Remove it with 'msb rm --force --quiet {self.plan.sandbox_name}'.",
@@ -6920,7 +7261,16 @@ class MicrosandboxSession:
         if auth_mode != "oauth" or self._codex_preflight is None:
             raise _failure("Codex OAuth plan has no host credential preflight.")
         try:
-            credentials = self._codex_preflight.reconcile()
+            initial = self.plan.initial_codex_credentials
+            if initial is None and self.plan.codex_auth_path is not None:
+                initial = self._facts._codex_credentials.get(
+                    self.plan.codex_auth_path
+                )
+            credentials = self._codex_preflight.reconcile(initial=initial)
+            if self.plan.codex_auth_path is not None:
+                self._facts._codex_credentials[
+                    self.plan.codex_auth_path
+                ] = credentials
         except CodexCredentialFailure as error:
             raise _failure(
                 f"Could not reconcile host Codex authentication: {error}"
@@ -6962,7 +7312,20 @@ class MicrosandboxSession:
         if boundary[1] != "oauth" or self._claude_preflight is None:
             raise _failure("Claude OAuth plan has no host credential preflight.")
         try:
-            credentials = self._claude_preflight.reconcile()
+            initial = self.plan.initial_claude_credentials
+            credential_key = (
+                self.plan.claude_credentials_path,
+                self.plan.claude_profile_path,
+            )
+            if initial is None and all(credential_key):
+                initial = self._facts._claude_credentials.get(
+                    (str(credential_key[0]), str(credential_key[1]))
+                )
+            credentials = self._claude_preflight.reconcile(initial=initial)
+            if all(credential_key):
+                self._facts._claude_credentials[
+                    (str(credential_key[0]), str(credential_key[1]))
+                ] = credentials
         except ClaudeCredentialFailure as error:
             raise _failure(
                 f"Could not reconcile host Claude authentication: {error}"
@@ -7010,6 +7373,7 @@ class MicrosandboxSession:
             timeout=_CODEX_OPERATION_TIMEOUT_SECONDS,
             quiet=True,
         )
+        self._facts.invalidate_sandbox(self.plan.sandbox_name)
 
     def _probe_agent(self) -> None:
         argv = self.plan.agent_probe_argv(self.executable)
@@ -7109,6 +7473,7 @@ class MicrosandboxSession:
             try:
                 if snapshot is not None:
                     _materialize_claude_account_snapshot(self.plan, snapshot)
+                self._facts.invalidate_sandbox(self.plan.sandbox_name)
                 self._checked(
                     self.plan.create_argv(self.executable, runtime_labels=labels),
                     "create sandbox",
@@ -7791,6 +8156,7 @@ class MicrosandboxSession:
                 ),
                 "remove incomplete sandbox",
             )
+            self._facts.invalidate_sandbox(self.plan.sandbox_name)
         except InfrastructureFailure as error:
             raise _failure(
                 f"Automatic removal of Microsandbox '{self.plan.sandbox_name}' "
@@ -7945,46 +8311,33 @@ class MicrosandboxSession:
             (self.executable, "stop", "--quiet", self.plan.sandbox_name),
             "stop sandbox after session",
         )
+        self._facts.invalidate_sandbox(self.plan.sandbox_name)
 
     def _report(self, message: str) -> None:
         if self._progress is not None:
             self._progress(message)
 
     def _list(self) -> list[dict[str, object]]:
-        completed = self._capture(
-            (self.executable, "list", "--format", "json"), "list sandboxes"
+        records = _invocation_inventory(
+            self._run,
+            self.executable,
+            self._environment,
+            self._facts,
         )
-        try:
-            document = json.loads(completed.stdout)
-        except (TypeError, json.JSONDecodeError) as error:
-            raise _failure("Microsandbox returned invalid list JSON.") from error
-        if not isinstance(document, list) or not all(
-            isinstance(item, dict) for item in document
-        ):
-            raise _failure("Microsandbox list JSON has an unsupported shape.")
-        return document
+        return [dict(item) for item in records]
 
     def _inspect(self) -> dict[str, object]:
         return self._inspect_named(self.plan.sandbox_name)
 
     def _inspect_named(self, sandbox_name: str) -> dict[str, object]:
-        completed = self._capture(
-            (
-                self.executable,
-                "inspect",
-                "--format",
-                "json",
-                sandbox_name,
-            ),
-            "inspect sandbox",
+        document = _invocation_inspection(
+            self._run,
+            self.executable,
+            self._environment,
+            sandbox_name,
+            self._facts,
         )
-        try:
-            document = json.loads(completed.stdout)
-        except (TypeError, json.JSONDecodeError) as error:
-            raise _failure("Microsandbox returned invalid inspect JSON.") from error
-        if not isinstance(document, dict):
-            raise _failure("Microsandbox inspect JSON has an unsupported shape.")
-        return document
+        return dict(document)
 
     def _capture(
         self, argv: Sequence[str], operation: str
@@ -8296,6 +8649,7 @@ def discover_microsandbox(
     dependencies: MicrosandboxDependencies | None = None,
     probe_version: bool = True,
     safe_sync_provider: bool = False,
+    facts: MicrosandboxInvocationFacts | None = None,
 ) -> str:
     """Find a supported Microsandbox at a conventional absolute path."""
 
@@ -8313,6 +8667,7 @@ def discover_microsandbox(
                     environment=environment,
                     dependencies=dependencies,
                     safe_sync_provider=safe_sync_provider,
+                    facts=facts,
                 )
             return candidate
     raise _failure(
@@ -8327,6 +8682,7 @@ def admit_microsandbox_sync_hook_driver(
     sandbox_name: str,
     environment: Mapping[str, str],
     dependencies: MicrosandboxDependencies | None = None,
+    facts: MicrosandboxInvocationFacts | None = None,
 ) -> SyncHookDriverBinding:
     """Admit the proven provider before any hook temporary resource exists."""
 
@@ -8353,6 +8709,7 @@ def admit_microsandbox_sync_hook_driver(
         resolved_executable,
         environment=environment,
         dependencies=dependencies,
+        facts=facts,
         minimum_version=_SYNC_HOOK_MINIMUM_MICROSANDBOX_VERSION,
         minimum_requirement="Synchronization hooks require",
     )
@@ -8423,20 +8780,28 @@ def _require_supported_microsandbox(
     safe_sync_provider: bool = False,
     minimum_version: tuple[int, int, int] | None = None,
     minimum_requirement: str = "The credential boundary requires",
+    facts: MicrosandboxInvocationFacts | None = None,
 ) -> None:
     run = (dependencies or MicrosandboxDependencies()).run
-    try:
-        completed = run(
-            (executable, "--version"),
-            env=dict(os.environ if environment is None else environment),
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-    except (OSError, ValueError) as error:
-        if safe_sync_provider:
-            raise _failure("Git synchronization failed (provider).") from error
-        raise _failure(f"Could not determine Microsandbox version: {error}") from error
+    version_key = executable
+    completed = facts._versions.get(version_key) if facts is not None else None
+    if completed is None:
+        try:
+            completed = run(
+                (executable, "--version"),
+                env=dict(os.environ if environment is None else environment),
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+        except (OSError, ValueError) as error:
+            if safe_sync_provider:
+                raise _failure("Git synchronization failed (provider).") from error
+            raise _failure(
+                f"Could not determine Microsandbox version: {error}"
+            ) from error
+        if completed.returncode == 0 and facts is not None:
+            facts._versions[version_key] = completed
     if completed.returncode != 0:
         if safe_sync_provider:
             raise _failure("Git synchronization failed (provider).")
@@ -8601,9 +8966,13 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
             "# create-docker-volume-if-missing\n"
             + _dry_run_join(volume_create)
         )
-    blocks.append(
-        "# create-if-missing\n" + _dry_run_join(plan.create_argv(executable))
+    preview_create_argv = tuple(
+        f"{_CREATION_LABEL}=<new>"
+        if argument.startswith(f"{_CREATION_LABEL}=")
+        else argument
+        for argument in plan.create_argv(executable)
     )
+    blocks.append("# create-if-missing\n" + _dry_run_join(preview_create_argv))
     workspace_copy = plan.isolated_workspace_copy_argv(executable)
     if workspace_copy is not None:
         blocks.append(

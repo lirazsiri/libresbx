@@ -159,10 +159,16 @@ class ClaudeOAuthPreflight:
         self._refresh_lead_milliseconds = refresh_lead_milliseconds
         self._lock_timeout_seconds = lock_timeout_seconds
 
-    def reconcile(self) -> ClaudeOAuthCredentials:
+    def reconcile(
+        self, *, initial: ClaudeOAuthCredentials | None = None
+    ) -> ClaudeOAuthCredentials:
         """Return one usable canonical snapshot, refreshing once if necessary."""
 
-        before, expires_at_ms = self._load_selected()
+        before, expires_at_ms = (
+            self._validate_selected(initial)
+            if initial is not None
+            else self._load_selected()
+        )
         if not self._needs_refresh(expires_at_ms):
             return before
 
@@ -244,6 +250,15 @@ class ClaudeOAuthPreflight:
                 "host Claude authentication is invalid or insufficiently fresh; "
                 "sign in with host Claude again"
             ) from error
+        if credentials.account_identity != self._selected_account_identity:
+            raise ClaudeCredentialFailure(
+                "host Claude account changed during this invocation"
+            )
+        return credentials, credentials.expires_at_ms
+
+    def _validate_selected(
+        self, credentials: ClaudeOAuthCredentials
+    ) -> tuple[ClaudeOAuthCredentials, int]:
         if credentials.account_identity != self._selected_account_identity:
             raise ClaudeCredentialFailure(
                 "host Claude account changed during this invocation"

@@ -309,10 +309,16 @@ class CodexOAuthPreflight:
         self._refresh_lead_seconds = refresh_lead_seconds
         self._lock_timeout_seconds = lock_timeout_seconds
 
-    def reconcile(self) -> CodexOAuthCredentials:
+    def reconcile(
+        self, *, initial: CodexOAuthCredentials | None = None
+    ) -> CodexOAuthCredentials:
         """Return one usable canonical snapshot, refreshing once if necessary."""
 
-        before, expires_at = self._load_selected()
+        before, expires_at = (
+            self._validate_selected(initial)
+            if initial is not None
+            else self._load_selected()
+        )
         if not self._needs_refresh(expires_at):
             return before
 
@@ -398,6 +404,21 @@ class CodexOAuthPreflight:
             raise CodexCredentialFailure(
                 "host Codex ChatGPT account changed during this invocation"
             )
+        if expires_at is None:
+            raise CodexCredentialFailure(
+                "host Codex access-token expiry is unavailable; sign in with "
+                "host Codex again or update host Codex"
+            )
+        return credentials, expires_at
+
+    def _validate_selected(
+        self, credentials: CodexOAuthCredentials
+    ) -> tuple[CodexOAuthCredentials, float]:
+        if credentials.account_id != self._selected_account_id:
+            raise CodexCredentialFailure(
+                "host Codex ChatGPT account changed during this invocation"
+            )
+        expires_at = _access_token_expiry(credentials.access_token)
         if expires_at is None:
             raise CodexCredentialFailure(
                 "host Codex access-token expiry is unavailable; sign in with "
