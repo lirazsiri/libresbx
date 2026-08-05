@@ -640,6 +640,23 @@ The approved plan remains ready for execution.
   fixture regression; its seven other failures were outside the Group 3 diff.
 - **Fix budget:** loop 2 of 3, using the repository override.
 
+### Group 3 Execution Rereview, 2026-08-05T06:50:54Z
+
+- **Target:** `8339dbe3a7bf2c1764e15af405a85f764d5b6bad`
+- **Reviewer:** `/root/review_fast_reuse_group3`
+- **Verdict:** **SHIP**
+- **Severity-tagged gaps:** none.
+- **Resolved:** host inventory collection is byte-safe and retains bounded
+  execution and error classification; a valid non-UTF-8 host ref completes
+  synchronization and unchanged reuse. The inbound retry fixture now routes
+  the guest digest probe separately and proves first-fetch/second-probe
+  behavior. The prior ABA correction remains intact.
+- **Validation:** 957 affected tests passed with only the three unchanged
+  Python 3.14 process-reaping nodes deselected; the non-UTF-8, ABA, and retry
+  nodes passed explicitly. Aggregate validation had 2,138 passes, 23 skips,
+  three deselections, and seven failures classified outside the Group 3 diff.
+- **Fix budget:** resolved after loop 2 of 3.
+
 ---
 
 ## Files to Create/Modify
