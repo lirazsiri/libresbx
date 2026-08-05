@@ -15,6 +15,7 @@ from libresbx.git_return import (
     GuestGitTransport,
     RemoteTrackingPrefix,
     StateLayout,
+    SyncDependencies,
     SyncLimits,
     create_generation,
     direct_sync_guest_heads,
@@ -77,21 +78,46 @@ def _fake_msb(
     directory=None,
     expected_home=None,
     expected_msb_home=None,
+    command_log=None,
 ):
     tool_directory = tmp_path if directory is None else directory
     tool_directory.mkdir(parents=True, exist_ok=True)
     executable = tool_directory / "fake-msb%tool"
+    upload_log = (
+        f"open({str(command_log)!r}, 'a').write('fetch\\n')"
+        if command_log is not None
+        else "pass"
+    )
+    probe_log = (
+        f"open({str(command_log)!r}, 'a').write('probe\\n')"
+        if command_log is not None
+        else "pass"
+    )
     executable.write_text(
         "#!/usr/bin/python3\n"
         "import os, sys\n"
-        f"assert sys.argv == [sys.argv[0], 'exec', '--quiet', '--stream', "
-        f"'sbx-test', '--', '/usr/bin/git-upload-pack', {expected_guest_root!r}]\n"
         f"assert {expected_home!r} is None or os.environ.get('HOME') == "
         f"{expected_home!r}\n"
         f"assert {expected_msb_home!r} is None or os.environ.get('MSB_HOME') == "
         f"{expected_msb_home!r}\n"
-        f"os.execv('/usr/bin/git-upload-pack', "
+        "upload = [sys.argv[0], 'exec', '--quiet', '--stream', 'sbx-test', "
+        f"'--', '/usr/bin/git-upload-pack', {expected_guest_root!r}]\n"
+        "probe = [sys.argv[0], 'exec', '--no-tty', '--quiet', '--timeout', "
+        "'5s', '--env', 'GIT_OPTIONAL_LOCKS=0', '--env', "
+        "'GIT_CONFIG_NOSYSTEM=1', '--env', 'GIT_CONFIG_GLOBAL=/dev/null', "
+        "'--env', 'GIT_TERMINAL_PROMPT=0', '--env', 'LC_ALL=C', "
+        f"'--workdir', {expected_guest_root!r}, 'sbx-test', '--', 'git', "
+        f"'-C', {expected_guest_root!r}, 'for-each-ref', "
+        "'--format=%(objectname)%00%(refname)', 'refs/heads']\n"
+        "if sys.argv == upload:\n"
+        f"    {upload_log}\n"
+        f"    os.execv('/usr/bin/git-upload-pack', "
         f"['git-upload-pack', {str(guest)!r}])\n"
+        "if sys.argv == probe:\n"
+        f"    {probe_log}\n"
+        f"    os.execv('/usr/bin/git', ['git', '-C', {str(guest)!r}, "
+        "'for-each-ref', '--format=%(objectname)%00%(refname)', 'refs/heads'])\n"
+        "raise AssertionError(sys.argv)\n"
     )
     executable.chmod(0o700)
     return str(executable)
@@ -362,6 +388,123 @@ def test_generation_synchronization_accepts_long_ref_after_fetch_and_on_reuse(
     second = synchronize_generation(state, _transport(tmp_path, guest))
 
     assert not second.changed
+
+
+def test_generation_synchronization_unchanged_fast_path_uses_only_digest_probes(
+    tmp_path,
+):
+    root = _seed_repository(tmp_path)
+    state, guest = _private_state(tmp_path, root)
+    command_log = tmp_path / "msb-commands"
+    transport = GuestGitTransport(
+        _fake_msb(tmp_path, guest, command_log=command_log),
+        "sbx-test",
+        "/sandboxed-git/host",
+        python_executable=sys.executable,
+    )
+
+    first = synchronize_generation(state, transport)
+    first_commands = command_log.read_text().splitlines()
+
+    def reject_full_sync(argv, **_kwargs):
+        pytest.fail(f"unchanged synchronization ran fallback Git: {argv}")
+
+    second = synchronize_generation(
+        state,
+        transport,
+        dependencies=SyncDependencies(run=reject_full_sync),
+    )
+    second_commands = command_log.read_text().splitlines()
+
+    assert first_commands == ["fetch"]
+    assert second_commands == ["fetch", "probe"]
+    assert first.changed is False
+    assert second.changed is False
+    sync_state = Path(state.sync_state_path)
+    assert sync_state.stat().st_mode & 0o777 == 0o600
+    assert sync_state.stat().st_size < 1024
+
+
+def test_generation_synchronization_ref_map_changes_fallback_and_converge(
+    tmp_path,
+):
+    root = _seed_repository(tmp_path)
+    state, guest = _private_state(tmp_path, root)
+    command_log = tmp_path / "msb-commands"
+    transport = GuestGitTransport(
+        _fake_msb(tmp_path, guest, command_log=command_log),
+        "sbx-test",
+        "/sandboxed-git/host",
+        python_executable=sys.executable,
+    )
+    prefix = state.manifest.remote_tracking_prefix
+    destination = f"{prefix.namespace}/topic"
+
+    synchronize_generation(state, transport)
+    seed = _git(guest, "rev-parse", "HEAD")
+    (guest / "tracked").write_text("guest topic\n")
+    _git(guest, "commit", "-qam", "guest topic")
+    first_topic = _git(guest, "rev-parse", "HEAD")
+    _git(guest, "branch", "topic")
+    _git(guest, "reset", "--hard", seed)
+    created = synchronize_generation(state, transport)
+    assert DirectSyncRef(os.fsencode(destination), None, first_topic) in created.updated
+    assert _git(root, "rev-parse", destination) == first_topic
+
+    _git(guest, "checkout", "topic")
+    (guest / "tracked").write_text("moved topic\n")
+    _git(guest, "commit", "-qam", "move topic")
+    moved_topic = _git(guest, "rev-parse", "HEAD")
+    _git(guest, "checkout", "main")
+    moved = synchronize_generation(state, transport)
+    assert DirectSyncRef(
+        os.fsencode(destination), first_topic, moved_topic
+    ) in moved.updated
+
+    _git(guest, "branch", "-D", "topic")
+    removed = synchronize_generation(state, transport)
+    assert DirectSyncRef(os.fsencode(destination), moved_topic, None) in removed.removed
+    assert _git(root, "for-each-ref", "--format=%(refname)", destination) == ""
+
+    host_tree = _git(root, "rev-parse", "HEAD^{tree}")
+    host_commit = subprocess.run(
+        ("git", "-C", str(root), "commit-tree", host_tree, "-m", "host move"),
+        check=True,
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": os.environ["PATH"],
+            "HOME": str(root),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+        },
+    ).stdout.strip()
+    _git(root, "update-ref", "refs/heads/main", host_commit)
+    synchronize_generation(state, transport)
+
+    _git(root, "update-ref", destination, host_commit)
+    repaired = synchronize_generation(state, transport)
+    assert DirectSyncRef(os.fsencode(destination), host_commit, None) in repaired.removed
+    assert _git(root, "for-each-ref", "--format=%(refname)", destination) == ""
+
+    blob = subprocess.run(
+        ("git", "-C", str(guest), "hash-object", "-w", "--stdin"),
+        input="non-commit ref\n",
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    (guest / ".git" / "refs" / "heads" / "blob-ref").write_text(blob + "\n")
+    non_commit = synchronize_generation(state, transport)
+    blob_destination = f"{prefix.namespace}/blob-ref"
+    assert DirectSyncRef(os.fsencode(blob_destination), None, blob) in non_commit.updated
+    assert _git(root, "cat-file", "-t", blob_destination) == "blob"
+    unchanged = synchronize_generation(state, transport)
+    assert unchanged.changed is False
+
+    commands = command_log.read_text().splitlines()
+    assert commands.count("fetch") == 7
+    assert commands[-1] == "probe"
 
 
 def test_generation_synchronization_never_performs_seed_io(tmp_path, monkeypatch):

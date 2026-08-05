@@ -2371,6 +2371,7 @@ def test_successful_generation_sync_publishes_versioned_baseline_after_pruning(
         (),
         (),
         git_return._canonical_ref_digest(fetched),
+        git_return._canonical_ref_digest(fetched),
     )
     events = []
 
@@ -2395,8 +2396,14 @@ def test_successful_generation_sync_publishes_versioned_baseline_after_pruning(
     assert actual == result
     assert events == [("sync", False), ("publish", False)]
     assert json.loads(Path(state.sync_state_path).read_text()) == {
-        "schema_version": 1,
-        "fetched_digest": result.fetched_digest,
+        "schema_version": 2,
+        "guest_heads_digest": result.fetched_digest,
+        "host_heads_digest": git_return._canonical_ref_digest(
+            {
+                b"refs/heads/master": _git(root, "rev-parse", "refs/heads/master")
+            }
+        ),
+        "owned_namespace_digest": result.owned_digest,
     }
     assert load_sync_baseline_digest(state) == result.fetched_digest
     assert Path(state.manifest_path).read_bytes() == manifest_before
@@ -2416,7 +2423,14 @@ def test_failed_generation_sync_withholds_prior_baseline(tmp_path, monkeypatch):
         created_at="2026-07-26T00:00:00Z",
     )
     Path(state.sync_state_path).write_text(
-        json.dumps({"schema_version": 1, "fetched_digest": "c" * 64})
+        json.dumps(
+            {
+                "schema_version": 2,
+                "guest_heads_digest": "c" * 64,
+                "host_heads_digest": "d" * 64,
+                "owned_namespace_digest": "e" * 64,
+            }
+        )
     )
     Path(state.sync_state_path).chmod(0o600)
 
@@ -2452,7 +2466,14 @@ def test_sync_baseline_persistence_failure_keeps_ref_result_and_unknown_state(
         created_at="2026-07-26T00:00:00Z",
     )
     Path(state.sync_state_path).write_text(
-        json.dumps({"schema_version": 1, "fetched_digest": "d" * 64})
+        json.dumps(
+            {
+                "schema_version": 2,
+                "guest_heads_digest": "d" * 64,
+                "host_heads_digest": "e" * 64,
+                "owned_namespace_digest": "f" * 64,
+            }
+        )
     )
     Path(state.sync_state_path).chmod(0o600)
     result = DirectSyncResult(
@@ -2466,6 +2487,7 @@ def test_sync_baseline_persistence_failure_keeps_ref_result_and_unknown_state(
         ),
         (),
         "f" * 64,
+        "a" * 64,
     )
 
     def synced(*_args, **_kwargs):
@@ -2488,6 +2510,226 @@ def test_sync_baseline_persistence_failure_keeps_ref_result_and_unknown_state(
     assert actual.updated
     assert not Path(state.sync_state_path).exists()
     assert load_sync_baseline_digest(state) is None
+
+
+def _write_three_map_baseline(state, guest_digest, host_digest, owned_digest):
+    Path(state.sync_state_path).write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "guest_heads_digest": guest_digest,
+                "host_heads_digest": host_digest,
+                "owned_namespace_digest": owned_digest,
+            }
+        )
+        + "\n"
+    )
+    Path(state.sync_state_path).chmod(0o600)
+
+
+def test_generation_sync_three_map_match_skips_fetch_and_graph_cleanup(
+    tmp_path, monkeypatch
+):
+    import libresbx.git_return as git_return
+
+    root = _repository(tmp_path)
+    state = create_generation(
+        StateLayout(str(tmp_path / "state")),
+        sandbox_name="box",
+        identity="4" * 64,
+        policy=plan_workspace(str(root)),
+        created_at="2026-08-05T00:00:00Z",
+    )
+    prefix = state.manifest.remote_tracking_prefix
+    guest_refs = {os.fsencode(f"{prefix.namespace}/topic"): "a" * 40}
+    host_refs = {b"refs/heads/master": "b" * 40}
+    owned_refs = {os.fsencode(f"{prefix.namespace}/topic"): "c" * 40}
+    guest_digest = git_return._canonical_ref_digest(guest_refs)
+    host_digest = git_return._canonical_ref_digest(host_refs)
+    owned_digest = git_return._canonical_ref_digest(owned_refs)
+    _write_three_map_baseline(state, guest_digest, host_digest, owned_digest)
+    events = []
+
+    monkeypatch.setattr(
+        git_return,
+        "_probe_guest_heads_digest",
+        lambda *_args: events.append("guest-probe") or guest_digest,
+    )
+    monkeypatch.setattr(
+        git_return,
+        "_read_sync_host_ref_maps",
+        lambda *_args: events.append("host-read") or (host_refs, owned_refs),
+    )
+    monkeypatch.setattr(
+        git_return,
+        "direct_sync_guest_heads",
+        lambda *_args, **_kwargs: pytest.fail(
+            "a complete three-map match must not fetch or prune"
+        ),
+    )
+
+    result = synchronize_generation(
+        state,
+        GuestGitTransport("/usr/bin/msb", "box", state.manifest.guest_root),
+    )
+
+    assert events == ["guest-probe", "host-read"]
+    assert result == DirectSyncResult(prefix, (), (), guest_digest, owned_digest)
+    assert Path(state.sync_state_path).is_file()
+
+
+@pytest.mark.parametrize("changed_map", ("guest", "host", "owned"))
+def test_generation_sync_any_three_map_change_forces_full_sync_and_new_baseline(
+    tmp_path, monkeypatch, changed_map
+):
+    import libresbx.git_return as git_return
+
+    root = _repository(tmp_path)
+    state = create_generation(
+        StateLayout(str(tmp_path / "state")),
+        sandbox_name="box",
+        identity="5" * 64,
+        policy=plan_workspace(str(root)),
+        created_at="2026-08-05T00:00:00Z",
+    )
+    prefix = state.manifest.remote_tracking_prefix
+    name = os.fsencode(f"{prefix.namespace}/topic")
+    old_guest = git_return._canonical_ref_digest({name: "a" * 40})
+    old_host = git_return._canonical_ref_digest({b"refs/heads/master": "b" * 40})
+    old_owned = git_return._canonical_ref_digest({name: "c" * 40})
+    _write_three_map_baseline(state, old_guest, old_host, old_owned)
+    current_guest = (
+        git_return._canonical_ref_digest({name: "d" * 40})
+        if changed_map == "guest"
+        else old_guest
+    )
+    current_host_refs = {
+        b"refs/heads/master": "e" * 40 if changed_map == "host" else "b" * 40
+    }
+    current_owned_refs = {
+        name: "f" * 40 if changed_map == "owned" else "c" * 40
+    }
+    final_owned = git_return._canonical_ref_digest({name: "9" * 40})
+    synchronized = DirectSyncResult(
+        prefix,
+        (),
+        (),
+        current_guest,
+        final_owned,
+    )
+    calls = []
+
+    monkeypatch.setattr(
+        git_return, "_probe_guest_heads_digest", lambda *_args: current_guest
+    )
+    monkeypatch.setattr(
+        git_return,
+        "_read_sync_host_ref_maps",
+        lambda *_args: (current_host_refs, current_owned_refs),
+    )
+
+    def full_sync(*_args, **_kwargs):
+        calls.append("full-sync")
+        assert not Path(state.sync_state_path).exists()
+        return synchronized
+
+    monkeypatch.setattr(git_return, "direct_sync_guest_heads", full_sync)
+
+    assert synchronize_generation(
+        state,
+        GuestGitTransport("/usr/bin/msb", "box", state.manifest.guest_root),
+    ) is synchronized
+    assert calls == ["full-sync"]
+    assert json.loads(Path(state.sync_state_path).read_text()) == {
+        "schema_version": 2,
+        "guest_heads_digest": current_guest,
+        "host_heads_digest": git_return._canonical_ref_digest(current_host_refs),
+        "owned_namespace_digest": final_owned,
+    }
+
+
+def test_malformed_or_unsafe_sync_baseline_forces_full_sync(tmp_path, monkeypatch):
+    import libresbx.git_return as git_return
+
+    root = _repository(tmp_path)
+    state = create_generation(
+        StateLayout(str(tmp_path / "state")),
+        sandbox_name="box",
+        identity="6" * 64,
+        policy=plan_workspace(str(root)),
+        created_at="2026-08-05T00:00:00Z",
+    )
+    Path(state.sync_state_path).write_text('{"schema_version":2,"extra":true}\n')
+    Path(state.sync_state_path).chmod(0o644)
+    empty = git_return._canonical_ref_digest({})
+    result = DirectSyncResult(
+        state.manifest.remote_tracking_prefix, (), (), empty, empty
+    )
+    monkeypatch.setattr(
+        git_return,
+        "_probe_guest_heads_digest",
+        lambda *_args: pytest.fail("invalid state must not enable the fast path"),
+    )
+    monkeypatch.setattr(
+        git_return, "_read_sync_host_ref_maps", lambda *_args: ({}, {})
+    )
+    monkeypatch.setattr(
+        git_return, "direct_sync_guest_heads", lambda *_args, **_kwargs: result
+    )
+
+    assert synchronize_generation(
+        state,
+        GuestGitTransport("/usr/bin/msb", "box", state.manifest.guest_root),
+    ) is result
+    assert Path(state.sync_state_path).stat().st_mode & 0o777 == 0o600
+    assert load_sync_baseline_digest(state) == empty
+
+
+@pytest.mark.parametrize("failed_probe", ("guest", "host"))
+def test_generation_sync_digest_probe_failure_uses_existing_fallback(
+    tmp_path, monkeypatch, failed_probe
+):
+    import libresbx.git_return as git_return
+
+    root = _repository(tmp_path)
+    state = create_generation(
+        StateLayout(str(tmp_path / "state")),
+        sandbox_name="box",
+        identity="7" * 64,
+        policy=plan_workspace(str(root)),
+        created_at="2026-08-05T00:00:00Z",
+    )
+    empty = git_return._canonical_ref_digest({})
+    _write_three_map_baseline(state, empty, empty, empty)
+    result = DirectSyncResult(
+        state.manifest.remote_tracking_prefix, (), (), empty, empty
+    )
+    calls = []
+
+    def guest_probe(*_args):
+        if failed_probe == "guest":
+            raise GitSyncFailure("transport")
+        return empty
+
+    def host_probe(*_args):
+        if failed_probe == "host":
+            raise GitSyncFailure("host-operation")
+        return {}, {}
+
+    monkeypatch.setattr(git_return, "_probe_guest_heads_digest", guest_probe)
+    monkeypatch.setattr(git_return, "_read_sync_host_ref_maps", host_probe)
+    monkeypatch.setattr(
+        git_return,
+        "direct_sync_guest_heads",
+        lambda *_args, **_kwargs: calls.append("full-sync") or result,
+    )
+
+    assert synchronize_generation(
+        state,
+        GuestGitTransport("/usr/bin/msb", "box", state.manifest.guest_root),
+    ) is result
+    assert calls == ["full-sync"]
+    assert Path(state.sync_state_path).exists() is (failed_probe == "guest")
 
 
 @pytest.mark.parametrize(
@@ -2597,7 +2839,15 @@ def _isolated_inventory_fixture(tmp_path):
     }
     digest = git_return._canonical_ref_digest(fetched)
     Path(state.sync_state_path).write_text(
-        json.dumps({"schema_version": 1, "fetched_digest": digest}) + "\n"
+        json.dumps(
+            {
+                "schema_version": 2,
+                "guest_heads_digest": digest,
+                "host_heads_digest": "a" * 64,
+                "owned_namespace_digest": "b" * 64,
+            }
+        )
+        + "\n"
     )
     Path(state.sync_state_path).chmod(0o600)
     labels = {

@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import BinaryIO, Callable, Iterator
 
 SCHEMA_VERSION = 2
-SYNC_STATE_SCHEMA_VERSION = 1
+SYNC_STATE_SCHEMA_VERSION = 2
 SESSION_CONTEXT_SCHEMA_VERSION = 1
 LIVE_GUEST_PARENT = "/sandboxed"
 ISOLATED_GUEST_PARENT = "/sandboxed-git"
@@ -1238,6 +1238,7 @@ class DirectSyncResult:
     updated: tuple[DirectSyncRef, ...]
     removed: tuple[DirectSyncRef, ...]
     fetched_digest: str
+    owned_digest: str | None = None
 
     @property
     def changed(self) -> bool:
@@ -1245,6 +1246,26 @@ class DirectSyncResult:
 
     def __post_init__(self) -> None:
         if not _valid_digest(self.fetched_digest):
+            raise GitWorkspaceError("direct synchronization digest is invalid")
+        if self.owned_digest is not None and not _valid_digest(self.owned_digest):
+            raise GitWorkspaceError("direct synchronization digest is invalid")
+
+
+@dataclass(frozen=True)
+class _SyncBaseline:
+    guest_heads_digest: str
+    host_heads_digest: str
+    owned_namespace_digest: str
+
+    def __post_init__(self) -> None:
+        if not all(
+            _valid_digest(value)
+            for value in (
+                self.guest_heads_digest,
+                self.host_heads_digest,
+                self.owned_namespace_digest,
+            )
+        ):
             raise GitWorkspaceError("direct synchronization digest is invalid")
 
 
@@ -1444,7 +1465,13 @@ def direct_sync_guest_heads(
         for name, old_oid in sorted(before.items())
         if name not in after
     )
-    return DirectSyncResult(validated_prefix, updated, removed, fetched_digest)
+    return DirectSyncResult(
+        validated_prefix,
+        updated,
+        removed,
+        fetched_digest,
+        _canonical_ref_digest(after),
+    )
 
 
 def _canonical_ref_digest(refs: Mapping[bytes, str]) -> str:
@@ -1663,7 +1690,14 @@ def synchronize_generation(
 
 
 def load_sync_baseline_digest(state: GenerationState) -> str | None:
-    """Read the current-schema successful-sync baseline, or return unknown."""
+    """Read the guest-head digest from the successful-sync baseline."""
+
+    baseline = _load_sync_baseline(state)
+    return None if baseline is None else baseline.guest_heads_digest
+
+
+def _load_sync_baseline(state: GenerationState) -> _SyncBaseline | None:
+    """Read one strict current-schema successful-sync baseline."""
 
     try:
         _validate_state_directory_chain(
@@ -1685,12 +1719,24 @@ def load_sync_baseline_digest(state: GenerationState) -> str | None:
         return None
     if (
         not isinstance(document, dict)
-        or set(document) != {"schema_version", "fetched_digest"}
+        or set(document)
+        != {
+            "schema_version",
+            "guest_heads_digest",
+            "host_heads_digest",
+            "owned_namespace_digest",
+        }
         or document.get("schema_version") != SYNC_STATE_SCHEMA_VERSION
-        or not _valid_digest(document.get("fetched_digest"))
+        or not _valid_digest(document.get("guest_heads_digest"))
+        or not _valid_digest(document.get("host_heads_digest"))
+        or not _valid_digest(document.get("owned_namespace_digest"))
     ):
         return None
-    return document["fetched_digest"]
+    return _SyncBaseline(
+        document["guest_heads_digest"],
+        document["host_heads_digest"],
+        document["owned_namespace_digest"],
+    )
 
 
 def _invalidate_sync_state(state: GenerationState) -> None:
@@ -1701,14 +1747,16 @@ def _invalidate_sync_state(state: GenerationState) -> None:
     _fsync_directory(state.directory)
 
 
-def _publish_sync_state(state: GenerationState, fetched_digest: str) -> None:
-    if not _valid_digest(fetched_digest):
-        raise GitWorkspaceError("direct synchronization digest is invalid")
+def _publish_sync_state(state: GenerationState, baseline: _SyncBaseline) -> None:
+    if not isinstance(baseline, _SyncBaseline):
+        raise GitWorkspaceError("direct synchronization baseline is invalid")
     _atomic_json(
         state.sync_state_path,
         {
             "schema_version": SYNC_STATE_SCHEMA_VERSION,
-            "fetched_digest": fetched_digest,
+            "guest_heads_digest": baseline.guest_heads_digest,
+            "host_heads_digest": baseline.host_heads_digest,
+            "owned_namespace_digest": baseline.owned_namespace_digest,
         },
     )
     _fsync_directory(state.directory)
@@ -1818,6 +1866,44 @@ def synchronize_generation_locked(
         _validate_sync_state(state)
     except (OSError, ValueError, GitWorkspaceError) as error:
         raise GitSyncFailure("host-operation") from error
+
+    baseline = _load_sync_baseline(state)
+    guest_heads_digest: str | None = None
+    host_heads_digest: str | None = None
+    owned_namespace_digest: str | None = None
+    if baseline is not None:
+        try:
+            guest_heads_digest = _probe_guest_heads_digest(
+                state,
+                transport,
+                active_limits,
+            )
+        except GitSyncFailure:
+            pass
+    try:
+        host_heads, owned_namespace = _read_sync_host_ref_maps(
+            state.manifest.source_root,
+            state.manifest.remote_tracking_prefix,
+            active_limits,
+        )
+        host_heads_digest = _canonical_ref_digest(host_heads)
+        owned_namespace_digest = _canonical_ref_digest(owned_namespace)
+    except GitSyncFailure:
+        pass
+    if (
+        baseline is not None
+        and guest_heads_digest == baseline.guest_heads_digest
+        and host_heads_digest == baseline.host_heads_digest
+        and owned_namespace_digest == baseline.owned_namespace_digest
+    ):
+        return DirectSyncResult(
+            state.manifest.remote_tracking_prefix,
+            (),
+            (),
+            baseline.guest_heads_digest,
+            baseline.owned_namespace_digest,
+        )
+
     try:
         _invalidate_sync_state(state)
     except (OSError, ValueError, GitWorkspaceError) as error:
@@ -1830,7 +1916,15 @@ def synchronize_generation_locked(
         dependencies=deps,
     )
     try:
-        _publish_sync_state(state, result.fetched_digest)
+        if host_heads_digest is not None and result.owned_digest is not None:
+            _publish_sync_state(
+                state,
+                _SyncBaseline(
+                    result.fetched_digest,
+                    host_heads_digest,
+                    result.owned_digest,
+                ),
+            )
     except (OSError, ValueError, GitWorkspaceError):
         # Ref synchronization already succeeded. In particular, a managed
         # removal must not be denied after its final fetch solely because
@@ -2289,6 +2383,124 @@ def _classify_fetch_failure(
     ):
         return "object-check"
     return "transport"
+
+
+def _probe_guest_heads_digest(
+    state: GenerationState,
+    transport: GuestGitTransport,
+    limits: SyncLimits,
+) -> str:
+    """Read and digest the bounded guest branch advertisement once."""
+
+    operation = "inspect isolated guest branches for synchronization"
+    command = _guest_git_probe_argv(
+        transport,
+        state.manifest.guest_root,
+        (
+            "for-each-ref",
+            "--format=%(objectname)%00%(refname)",
+            "refs/heads",
+        ),
+    )
+    try:
+        completed = _run_bounded_command_bytes(
+            command,
+            _sanitized_git_environment(transport),
+            stdout_limit=limits.protocol_bytes,
+            stderr_limit=limits.stderr_bytes,
+            limits=limits,
+            operation=operation,
+        )
+    except _GitResourceLimitError as error:
+        raise GitSyncFailure("resource-limit") from error
+    except (
+        OSError,
+        ValueError,
+        GitWorkspaceError,
+        subprocess.SubprocessError,
+    ) as error:
+        raise GitSyncFailure("transport") from error
+    if completed.returncode != 0:
+        raise GitSyncFailure("transport")
+    refs = _parse_guest_heads(
+        completed.stdout,
+        state.manifest.remote_tracking_prefix,
+        state.manifest.object_format,
+        limits,
+        enforce_display_limit=False,
+    )
+    if refs is None:
+        raise GitSyncFailure("ref-transaction")
+    return _canonical_ref_digest(refs)
+
+
+def _read_sync_host_ref_maps(
+    source_root: str,
+    prefix: RemoteTrackingPrefix,
+    limits: SyncLimits,
+) -> tuple[dict[bytes, str], dict[bytes, str]]:
+    """Read ordinary host heads and the owned namespace in one bounded call."""
+
+    operation = "inspect synchronization host refs"
+    command = (
+        "git",
+        "-C",
+        source_root,
+        "for-each-ref",
+        "--format=%(objectname)%00%(refname)",
+        "refs/heads",
+        prefix.namespace,
+    )
+    try:
+        completed = _run_bounded_command_bytes(
+            command,
+            _sanitized_git_environment(),
+            stdout_limit=limits.protocol_bytes,
+            stderr_limit=limits.stderr_bytes,
+            limits=limits,
+            operation=operation,
+        )
+    except _GitResourceLimitError as error:
+        raise GitSyncFailure("resource-limit") from error
+    except (
+        OSError,
+        ValueError,
+        GitWorkspaceError,
+        subprocess.SubprocessError,
+    ) as error:
+        raise GitSyncFailure("host-operation") from error
+    if completed.returncode != 0:
+        raise GitSyncFailure("host-operation")
+
+    host_namespace = b"refs/heads/"
+    owned_namespace = os.fsencode(prefix.namespace + "/")
+    host_heads: dict[bytes, str] = {}
+    owned_refs: dict[bytes, str] = {}
+    for line in completed.stdout.splitlines():
+        try:
+            oid_bytes, name = line.split(b"\0", 1)
+            oid = oid_bytes.decode("ascii")
+        except (ValueError, UnicodeDecodeError) as error:
+            raise GitSyncFailure("ref-transaction") from error
+        if (
+            len(oid) not in {40, 64}
+            or any(character not in "0123456789abcdef" for character in oid)
+        ):
+            raise GitSyncFailure("ref-transaction")
+        if name.startswith(host_namespace):
+            if name in host_heads or not _valid_git_refname_bytes(name):
+                raise GitSyncFailure("ref-transaction")
+            host_heads[name] = oid
+        elif name.startswith(owned_namespace):
+            if name in owned_refs:
+                raise GitSyncFailure("ref-transaction")
+            _validate_direct_sync_ref(
+                name, prefix, limits, enforce_display_limit=False
+            )
+            owned_refs[name] = oid
+        else:
+            raise GitSyncFailure("ref-transaction")
+    return host_heads, owned_refs
 
 
 def _read_direct_sync_refs(
@@ -2819,6 +3031,8 @@ def _parse_guest_heads(
     prefix: RemoteTrackingPrefix,
     object_format: str,
     limits: SyncLimits,
+    *,
+    enforce_display_limit: bool = True,
 ) -> dict[bytes, str] | None:
     if object_format not in {"sha1", "sha256"}:
         return None
@@ -2840,7 +3054,9 @@ def _parse_guest_heads(
         ):
             return None
         destination = destination_namespace + source_name[len(source_namespace) :]
-        if destination in refs or len(destination) > limits.ref_name_bytes:
+        if destination in refs or (
+            enforce_display_limit and len(destination) > limits.ref_name_bytes
+        ):
             return None
         refs[destination] = oid_bytes.decode("ascii")
     return refs
