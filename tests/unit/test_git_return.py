@@ -2394,6 +2394,16 @@ def test_successful_generation_sync_publishes_versioned_baseline_after_pruning(
 
     monkeypatch.setattr(git_return, "direct_sync_guest_heads", synced)
     monkeypatch.setattr(git_return, "_atomic_json", published)
+    monkeypatch.setattr(
+        git_return,
+        "_probe_guest_heads_digest",
+        lambda *_args: pytest.fail("a missing baseline must not probe the guest"),
+    )
+    monkeypatch.setattr(
+        git_return,
+        "_read_sync_host_ref_maps",
+        lambda *_args: pytest.fail("a missing baseline must not probe host refs"),
+    )
 
     actual = synchronize_generation(
         state,
@@ -2629,12 +2639,15 @@ def test_generation_sync_any_three_map_change_forces_full_sync_and_new_baseline(
     calls = []
 
     monkeypatch.setattr(
-        git_return, "_probe_guest_heads_digest", lambda *_args: current_guest
+        git_return,
+        "_probe_guest_heads_digest",
+        lambda *_args: calls.append("guest-probe") or current_guest,
     )
     monkeypatch.setattr(
         git_return,
         "_read_sync_host_ref_maps",
-        lambda *_args: (current_host_refs, current_owned_refs),
+        lambda *_args: calls.append("host-read")
+        or (current_host_refs, current_owned_refs),
     )
 
     def full_sync(*_args, **_kwargs):
@@ -2648,7 +2661,11 @@ def test_generation_sync_any_three_map_change_forces_full_sync_and_new_baseline(
         state,
         GuestGitTransport("/usr/bin/msb", "box", state.manifest.guest_root),
     ) is synchronized
-    assert calls == ["full-sync"]
+    assert calls == (
+        ["guest-probe", "full-sync"]
+        if changed_map == "guest"
+        else ["guest-probe", "host-read", "full-sync"]
+    )
     assert json.loads(Path(state.sync_state_path).read_text()) == {
         "schema_version": 2,
         "guest_heads_digest": current_guest,
@@ -2682,9 +2699,9 @@ def test_generation_sync_host_heads_aba_after_pruning_forces_repair(
     empty_digest = git_return._canonical_ref_digest({})
     _write_three_map_baseline(
         state,
-        "d" * 64,
+        guest_digest,
         git_return._canonical_ref_digest(host_h0),
-        owned_topic_digest,
+        "e" * 64,
     )
     host_reads = iter(((host_h0, owned_topic), (host_h0, {})))
     sync_results = iter(
@@ -2756,7 +2773,9 @@ def test_malformed_or_unsafe_sync_baseline_forces_full_sync(tmp_path, monkeypatc
         lambda *_args: pytest.fail("invalid state must not enable the fast path"),
     )
     monkeypatch.setattr(
-        git_return, "_read_sync_host_ref_maps", lambda *_args: ({}, {})
+        git_return,
+        "_read_sync_host_ref_maps",
+        lambda *_args: pytest.fail("invalid state must not probe host refs"),
     )
     monkeypatch.setattr(
         git_return, "direct_sync_guest_heads", lambda *_args, **_kwargs: result
@@ -2790,14 +2809,22 @@ def test_generation_sync_digest_probe_failure_uses_existing_fallback(
         state.manifest.remote_tracking_prefix, (), (), empty, empty, empty
     )
     calls = []
+    guest_attempts = 0
+    host_attempts = 0
 
     def guest_probe(*_args):
-        if failed_probe == "guest":
+        nonlocal guest_attempts
+        guest_attempts += 1
+        calls.append("guest-probe")
+        if failed_probe == "guest" and guest_attempts == 1:
             raise GitSyncFailure("transport")
         return empty
 
     def host_probe(*_args):
-        if failed_probe == "host":
+        nonlocal host_attempts
+        host_attempts += 1
+        calls.append("host-read")
+        if failed_probe == "host" and host_attempts == 1:
             raise GitSyncFailure("host-operation")
         return {}, {}
 
@@ -2813,8 +2840,25 @@ def test_generation_sync_digest_probe_failure_uses_existing_fallback(
         state,
         GuestGitTransport("/usr/bin/msb", "box", state.manifest.guest_root),
     ) is result
-    assert calls == ["full-sync"]
-    assert Path(state.sync_state_path).exists() is (failed_probe == "guest")
+    assert Path(state.sync_state_path).is_file()
+    reused = synchronize_generation(
+        state,
+        GuestGitTransport("/usr/bin/msb", "box", state.manifest.guest_root),
+    )
+    assert reused == DirectSyncResult(
+        state.manifest.remote_tracking_prefix, (), (), empty, empty
+    )
+    assert calls == (
+        ["guest-probe", "full-sync", "guest-probe", "host-read"]
+        if failed_probe == "guest"
+        else [
+            "guest-probe",
+            "host-read",
+            "full-sync",
+            "guest-probe",
+            "host-read",
+        ]
+    )
 
 
 @pytest.mark.parametrize(

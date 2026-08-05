@@ -1891,9 +1891,6 @@ def synchronize_generation_locked(
         raise GitSyncFailure("host-operation") from error
 
     baseline = _load_sync_baseline(state)
-    guest_heads_digest: str | None = None
-    host_heads_digest: str | None = None
-    owned_namespace_digest: str | None = None
     if baseline is not None:
         try:
             guest_heads_digest = _probe_guest_heads_digest(
@@ -1902,30 +1899,31 @@ def synchronize_generation_locked(
                 active_limits,
             )
         except GitSyncFailure:
-            pass
-    try:
-        host_heads, owned_namespace = _read_sync_host_ref_maps(
-            state.manifest.source_root,
-            state.manifest.remote_tracking_prefix,
-            active_limits,
-        )
-        host_heads_digest = _canonical_ref_digest(host_heads)
-        owned_namespace_digest = _canonical_ref_digest(owned_namespace)
-    except GitSyncFailure:
-        pass
-    if (
-        baseline is not None
-        and guest_heads_digest == baseline.guest_heads_digest
-        and host_heads_digest == baseline.host_heads_digest
-        and owned_namespace_digest == baseline.owned_namespace_digest
-    ):
-        return DirectSyncResult(
-            state.manifest.remote_tracking_prefix,
-            (),
-            (),
-            baseline.guest_heads_digest,
-            baseline.owned_namespace_digest,
-        )
+            guest_heads_digest = None
+        if guest_heads_digest == baseline.guest_heads_digest:
+            try:
+                host_heads, owned_namespace = _read_sync_host_ref_maps(
+                    state.manifest.source_root,
+                    state.manifest.remote_tracking_prefix,
+                    active_limits,
+                )
+                host_heads_digest = _canonical_ref_digest(host_heads)
+                owned_namespace_digest = _canonical_ref_digest(owned_namespace)
+            except GitSyncFailure:
+                pass
+            else:
+                if (
+                    host_heads_digest == baseline.host_heads_digest
+                    and owned_namespace_digest
+                    == baseline.owned_namespace_digest
+                ):
+                    return DirectSyncResult(
+                        state.manifest.remote_tracking_prefix,
+                        (),
+                        (),
+                        baseline.guest_heads_digest,
+                        baseline.owned_namespace_digest,
+                    )
 
     try:
         _invalidate_sync_state(state)
@@ -1940,8 +1938,7 @@ def synchronize_generation_locked(
     )
     try:
         if (
-            host_heads_digest is not None
-            and result.host_heads_digest is not None
+            result.host_heads_digest is not None
             and result.owned_digest is not None
         ):
             _publish_sync_state(
