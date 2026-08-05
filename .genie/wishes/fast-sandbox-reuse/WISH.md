@@ -714,6 +714,20 @@ The approved plan remains ready for execution.
   3.14 process-reaping failures already classified outside this diff.
 - **Fix budget:** resolved at loop 3 of 3.
 
+### Group 3 Integration Validation, 2026-08-05
+
+- **Integrated commit:** `752ab4f94f08d2886b2bfb551692f330b0299d90`
+- **Candidate:** `7a80f87819a9628b2fceff5f1c2ec56afe9c1897`
+- **Result:** the widened affected gate passed with 957 tests and three exact
+  deselections. Python compilation and aggregate diff checks passed.
+- **Environment gap:** the unmodified required command passed 471 tests and
+  failed only the three byte-identical Python 3.14 process-group tests whose
+  killed descendants remain visible in `/proc`. Independent review verified
+  those helpers and tests are outside the Group 3 implementation diff.
+- **Scope rationale:** integration reached the Git synchronization core and
+  its Microsandbox retry fixture, so validation included unit, transport, CLI,
+  and backend contract coverage rather than only the nominal Group 3 list.
+
 ---
 
 ## Files to Create/Modify
