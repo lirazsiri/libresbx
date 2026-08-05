@@ -49,6 +49,7 @@ from libresbx.sessions import (
     SessionId,
     SessionLiveness,
     SessionMetadata,
+    SessionApplication,
     SessionUncertaintyReason,
     TerminalConnectionOutcome,
     TerminalSpec,
@@ -299,13 +300,15 @@ class _FakeTransport:
             if (
                 session is not None
                 and not session.socket
+                and session.exit_status is None
                 and (
                     not session.claimed
                     or session.claim_owner == command[6]
                 )
             ):
                 self.sessions.pop((sandbox, command[5]), None)
-            return self._completed(command)
+                return self._completed(command)
+            return self._completed(command, 73)
         if label == "libresbx-session-terminate":
             session = self.sessions.get((sandbox, command[5]))
             if session is None or not session.socket:
@@ -429,6 +432,109 @@ def _provider(
         now=lambda: NOW,
         terminal_client=lambda connection: connection.disconnect(),
     )
+
+
+def test_session_start_intent_transitions_after_host_context_publication():
+    transport = _FakeTransport()
+    pending = set()
+    events = []
+
+    def begin(sandbox, _metadata):
+        events.append("begin")
+        pending.add((sandbox, "intent"))
+        return "intent"
+
+    def register(sandbox, session_id, _metadata):
+        events.append(f"register:{session_id.value}")
+        assert (sandbox, "intent") in pending
+
+    def discard(sandbox, intent):
+        events.append("discard")
+        pending.remove((sandbox, intent))
+
+    application = SessionApplication(
+        lambda: (),
+        _provider(transport, "0" * 32),
+        register_session=register,
+        begin_session_start=begin,
+        discard_session_start=discard,
+    )
+
+    connection = application.start_resolved(
+        "box", ("true",), TERMINAL, SessionMetadata({})
+    )
+    connection.disconnect()
+
+    assert events == ["begin", "register:1", "discard"]
+    assert pending == set()
+
+
+def test_host_context_publication_interruption_retains_live_start_intent():
+    transport = _FakeTransport()
+    pending = set()
+
+    def begin(sandbox, _metadata):
+        pending.add((sandbox, "intent"))
+        return "intent"
+
+    def interrupted_register(_sandbox, _session_id, _metadata):
+        raise KeyboardInterrupt
+
+    application = SessionApplication(
+        lambda: (),
+        _provider(transport, "1" * 32),
+        register_session=interrupted_register,
+        begin_session_start=begin,
+        discard_session_start=lambda sandbox, intent: pending.remove(
+            (sandbox, intent)
+        ),
+    )
+
+    with pytest.raises(KeyboardInterrupt):
+        application.start_resolved(
+            "box", ("long-running",), TERMINAL, SessionMetadata({})
+        )
+
+    assert pending == {("box", "intent")}
+    inventory = application.provider.reconcile_sessions("box")
+    assert len(inventory.work_items) == 1
+    assert inventory.work_items[0].state is ReconciliationState.LIVE
+
+
+def test_failure_before_guest_session_durability_discards_start_intent():
+    provider = _provider(_FakeTransport(), "2" * 32)
+    discarded = []
+
+    with pytest.raises(SessionContractError, match="working directory"):
+        provider.start_terminal_with_intent(
+            "box",
+            ("true",),
+            TERMINAL,
+            SessionMetadata({"libresbx.cwd": "relative"}),
+            discard_intent=lambda: discarded.append(True),
+        )
+
+    assert discarded == [True]
+    assert provider.list_sessions("box").records == ()
+
+
+def test_failed_attachment_preserves_intent_when_guest_master_survives():
+    provider = _provider(
+        _FakeTransport(attachment_ready=False), "3" * 32
+    )
+    discarded = []
+
+    with pytest.raises(LocalSessionError, match="did not become ready"):
+        provider.start_terminal_with_intent(
+            "box",
+            ("long-running",),
+            TERMINAL,
+            SessionMetadata({}),
+            discard_intent=lambda: discarded.append(True),
+        )
+
+    assert discarded == []
+    assert provider.list_sessions("box").records[0].liveness is SessionLiveness.LIVE
 
 
 def test_two_fake_local_dtach_sessions_attach_independently_without_msb():

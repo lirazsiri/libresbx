@@ -54,6 +54,7 @@ from libresbx.git_return import (
     discard_generation,
     discard_session_host_context,
     discard_session_host_contexts,
+    discard_session_start_intent,
     discover_repository,
     guest_worktree_is_clean,
     initialize_state_layout,
@@ -66,6 +67,7 @@ from libresbx.git_return import (
     plan_workspace,
     recover_stale_generation,
     removal_is_pending,
+    session_context_catalog_is_nonempty,
     remote_ext_url,
     run_byte_proxy,
     source_repository_lock,
@@ -73,6 +75,7 @@ from libresbx.git_return import (
     synchronize_generation,
     synchronize_host_heads_locked,
     store_session_host_context,
+    store_session_start_intent,
     try_acquire_workload_exclusive,
     update_session_host_context,
     validate_guest_repository_copy,
@@ -1378,6 +1381,32 @@ def test_missing_session_host_context_is_ordinary_pending_state(tmp_path):
     layout = StateLayout(str(tmp_path / "state"))
 
     assert load_session_host_context(layout, "box", "s-missing") is None
+
+
+def test_session_start_intent_is_visible_but_not_a_completed_context(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    token = "a" * 32
+
+    store_session_start_intent(layout, "box", token)
+
+    assert list_session_host_contexts(layout, "box") == ()
+    assert session_context_catalog_is_nonempty(layout, "box") is True
+
+    discard_session_start_intent(layout, "box", token)
+    assert session_context_catalog_is_nonempty(layout, "box") is False
+
+
+def test_unknown_session_start_intent_fails_closed(tmp_path):
+    layout = StateLayout(str(tmp_path / "state"))
+    store_session_start_intent(layout, "box", "b" * 32)
+    path = next(Path(layout.session_contexts, "box").iterdir())
+    document = json.loads(path.read_text())
+    document["version"] = 0
+    path.write_text(json.dumps(document))
+
+    with pytest.raises(GitWorkspaceError, match="invalid identity"):
+        list_session_host_contexts(layout, "box")
+    assert session_context_catalog_is_nonempty(layout, "box") is True
 
 
 def test_completed_session_context_is_retired_individually(tmp_path):

@@ -3206,6 +3206,7 @@ class MicrosandboxLifecycleHooks:
     list_session_contexts: Callable[
         [str], tuple[tuple[SessionId, SessionHostContext], ...]
     ] | None = None
+    session_context_catalog_nonempty: Callable[[str], bool] | None = None
     mark_session_reconciled: Callable[[str, SessionId], None] | None = None
     mark_session_autostopped: Callable[[str, SessionId], None] | None = None
     acknowledge_session: Callable[[str, SessionId], None] | None = None
@@ -3567,7 +3568,11 @@ def reconcile_detachable_sessions(
             if len(listed_contexts) > MAX_RECONCILIATION_WORK_ITEMS:
                 raise _failure("session host context catalog exceeds 256 records")
             catalog = dict(listed_contexts)
-            if not catalog:
+            if (
+                not catalog
+                and hooks.session_context_catalog_nonempty is not None
+                and not hooks.session_context_catalog_nonempty(name)
+            ):
                 if (
                     coordinated_effect is not None
                     and (

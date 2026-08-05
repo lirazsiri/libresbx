@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 import shutil
 import signal
 import subprocess
@@ -51,6 +52,7 @@ from .git_return import (
     acquire_workload_lease,
     count_active_workloads,
     create_generation,
+    discard_session_start_intent,
     discard_session_host_context,
     discard_session_host_contexts,
     discard_generation,
@@ -66,9 +68,11 @@ from .git_return import (
     recover_stale_generation,
     generation_sync_lock,
     removal_is_pending,
+    session_context_catalog_is_nonempty,
     synchronize_generation_locked,
     synchronize_host_heads_locked,
     store_session_host_context,
+    store_session_start_intent,
     try_acquire_workload_exclusive,
     update_session_host_context,
     validate_guest_repository_copy,
@@ -1976,6 +1980,11 @@ def _provider_lifecycle_hooks(
             contexts.append((normalized, context))
         return tuple(contexts)
 
+    def session_context_catalog_nonempty(sandbox_name: str) -> bool:
+        return bool(
+            lock_operation(session_context_catalog_is_nonempty, sandbox_name)
+        )
+
     def session_reconciled(sandbox_name: str, session_id: SessionId) -> None:
         lock_operation(
             lambda current_layout, current_name: update_session_host_context(
@@ -2078,6 +2087,11 @@ def _provider_lifecycle_hooks(
         ),
         list_session_contexts=(
             list_session_contexts if session_provider is not None else None
+        ),
+        session_context_catalog_nonempty=(
+            session_context_catalog_nonempty
+            if session_provider is not None
+            else None
         ),
         mark_session_reconciled=(
             session_reconciled if session_provider is not None else None
@@ -2190,11 +2204,7 @@ def _default_session_application(
             facts=facts,
         )
 
-    def register(
-        sandbox_name: str,
-        session_id: SessionId,
-        metadata: SessionMetadata,
-    ) -> None:
+    def lifecycle_metadata(metadata: SessionMetadata) -> tuple[bool, bool]:
         sync_required = metadata.values.get(_SESSION_SYNC_METADATA)
         autostop = metadata.values.get(_SESSION_AUTOSTOP_METADATA)
         if sync_required not in {"true", "false"} or autostop not in {
@@ -2204,19 +2214,50 @@ def _default_session_application(
             raise SessionContractError(
                 "detachable session is missing trusted lifecycle context"
             )
+        return sync_required == "true", autostop == "true"
+
+    def register(
+        sandbox_name: str,
+        session_id: SessionId,
+        metadata: SessionMetadata,
+    ) -> None:
+        sync_required, autostop = lifecycle_metadata(metadata)
         try:
             store_session_host_context(
                 layout,
                 sandbox_name,
                 session_id.value,
                 SessionHostContext(
-                    sync_required=sync_required == "true",
-                    autostop=autostop == "true",
+                    sync_required=sync_required,
+                    autostop=autostop,
                 ),
             )
         except (OSError, ValueError, GitWorkspaceError) as error:
             raise SessionContractError(
                 f"could not retain detachable session host context: {error}"
+            ) from error
+
+    def begin_session_start(
+        sandbox_name: str, metadata: SessionMetadata
+    ) -> object:
+        lifecycle_metadata(metadata)
+        token = secrets.token_hex(16)
+        try:
+            store_session_start_intent(layout, sandbox_name, token)
+        except (OSError, ValueError, GitWorkspaceError) as error:
+            raise SessionContractError(
+                f"could not retain detachable session start intent: {error}"
+            ) from error
+        return token
+
+    def discard_session_start(sandbox_name: str, intent: object) -> None:
+        if not isinstance(intent, str):
+            raise SessionContractError("detachable session start intent is invalid")
+        try:
+            discard_session_start_intent(layout, sandbox_name, intent)
+        except (OSError, ValueError, GitWorkspaceError) as error:
+            raise SessionContractError(
+                f"could not discard detachable session start intent: {error}"
             ) from error
 
     return (
@@ -2229,6 +2270,8 @@ def _default_session_application(
             provider,
             reconcile_sandbox=reconcile,
             register_session=register,
+            begin_session_start=begin_session_start,
+            discard_session_start=discard_session_start,
             session_scope=session_scope,
             scoped_reconcile_sandbox=reconcile_scoped,
         ),

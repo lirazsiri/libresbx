@@ -666,6 +666,58 @@ def test_exact_bound_detachable_exec_retains_user_command_metadata(monkeypatch):
     assert captured["metadata"].values["libresbx.display-command"] == exact
 
 
+def test_detachable_start_publication_interruption_releases_workload_lease(
+    monkeypatch,
+):
+    events = []
+
+    class Application:
+        def start_resolved(self, _sandbox, _command, _terminal, _metadata):
+            events.append("start")
+            raise KeyboardInterrupt
+
+    hooks = SimpleNamespace(
+        acquire_workload=lambda _sandbox: events.append("acquire") or "lease",
+        release_lock=lambda lease: events.append(f"release:{lease}"),
+    )
+    monkeypatch.setattr(
+        microsandbox_backend,
+        "_resolve_selector",
+        lambda *args, **kwargs: ((), ("box",)),
+    )
+    monkeypatch.setattr(
+        microsandbox_backend,
+        "_reconcile_detachable_sessions_with_recovery",
+        lambda *args, **kwargs: ReconciliationResult(()),
+    )
+    monkeypatch.setattr(
+        microsandbox_backend,
+        "_inspect_lifecycle_target",
+        lambda *args, **kwargs: SimpleNamespace(status="Running", labels={}),
+    )
+    monkeypatch.setattr(
+        microsandbox_backend,
+        "_require_lifecycle_oauth_admission",
+        lambda *args, **kwargs: None,
+    )
+
+    with pytest.raises(KeyboardInterrupt):
+        microsandbox_backend.start_provider_detachable_session(
+            ("exec", "--tty", "box", "--", "true"),
+            selector="box",
+            terminal=TerminalSpec(24, 80, "xterm"),
+            application=Application(),
+            executable="/usr/bin/msb",
+            environment={},
+            dependencies=_microsandbox_dependencies(
+                lambda argv, **kwargs: (_ for _ in ()).throw(AssertionError(argv))
+            ),
+            hooks=hooks,
+        )
+
+    assert events == ["acquire", "start", "release:lease"]
+
+
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 @pytest.mark.parametrize("separator", [[], ["--"]])
 def test_explicit_run_forwards_postfix_paths_in_the_launch_directory(

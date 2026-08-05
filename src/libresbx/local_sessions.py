@@ -542,13 +542,13 @@ group="$state/$session.pgid"
 group_temporary="$state/$session.pgid.new"
 ready="$state/$session.attach-$owner.ready"
 ready_temporary="$ready.new"
-test ! -S "$socket" && test ! -f "$status" || exit 0
+test ! -S "$socket" && test ! -f "$status" || exit 73
 if test -e "$claim" || test -L "$claim"; then
-    test -d "$claim" && test ! -L "$claim" || exit 0
-    test -f "$claim/owner" && test ! -L "$claim/owner" || exit 0
-    test "$(cat "$claim/owner" 2>/dev/null)" = "$owner" || exit 0
+    test -d "$claim" && test ! -L "$claim" || exit 73
+    test -f "$claim/owner" && test ! -L "$claim/owner" || exit 73
+    test "$(cat "$claim/owner" 2>/dev/null)" = "$owner" || exit 73
     rm -f "$claim/owner"
-    rmdir "$claim" 2>/dev/null || exit 0
+    rmdir "$claim" 2>/dev/null || exit 73
 fi
 rm -f "$ready" "$ready_temporary" "$group" "$group_temporary" \
     "$status_temporary" "$state/$session.json.new" "$state/$session.json"
@@ -1745,6 +1745,39 @@ class LocalDtachSessionProvider:
         terminal: TerminalSpec,
         metadata: SessionMetadata,
     ) -> LocalSessionConnection:
+        return self._start_terminal_impl(
+            sandbox, command, terminal, metadata, [False]
+        )
+
+    def start_terminal_with_intent(
+        self,
+        sandbox: str,
+        command: Sequence[str],
+        terminal: TerminalSpec,
+        metadata: SessionMetadata,
+        *,
+        discard_intent: Callable[[], None],
+    ) -> LocalSessionConnection:
+        """Start while retaining host intent whenever guest durability is uncertain."""
+
+        guest_may_remain = [False]
+        try:
+            return self._start_terminal_impl(
+                sandbox, command, terminal, metadata, guest_may_remain
+            )
+        except BaseException:
+            if not guest_may_remain[0]:
+                discard_intent()
+            raise
+
+    def _start_terminal_impl(
+        self,
+        sandbox: str,
+        command: Sequence[str],
+        terminal: TerminalSpec,
+        metadata: SessionMetadata,
+        guest_may_remain: list[bool],
+    ) -> LocalSessionConnection:
         if (
             not command
             or any(not isinstance(argument, str) for argument in command)
@@ -1792,12 +1825,15 @@ class LocalDtachSessionProvider:
                 document,
             )
             for attempt in range(50):
+                guest_may_remain[0] = True
                 completed = self._capture(
                     sandbox,
                     initialize_command,
                     operation="initialize detachable session",
                     allowed_statuses=frozenset({0, 75, 77, 78}),
                 )
+                if completed.returncode != 0:
+                    guest_may_remain[0] = False
                 if completed.returncode != 78:
                     break
                 if attempt < 49:
@@ -1837,13 +1873,14 @@ class LocalDtachSessionProvider:
                 sandbox, guest_command, terminal
             )
         except (OSError, ValueError, subprocess.SubprocessError) as error:
-            self._close_failed_attachment_attempt(
+            cleaned = self._close_failed_attachment_attempt(
                 sandbox,
                 session_id,
                 claim_owner,
                 None,
                 failed_start=True,
             )
+            guest_may_remain[0] = not cleaned
             raise LocalSessionError(
                 "Could not start detachable terminal attachment."
             ) from error
@@ -1856,25 +1893,27 @@ class LocalDtachSessionProvider:
                 operation="start detachable terminal",
             )
         except LocalSessionError:
-            self._close_failed_attachment_attempt(
+            cleaned = self._close_failed_attachment_attempt(
                 sandbox,
                 session_id,
                 claim_owner,
                 endpoint,
                 failed_start=True,
             )
+            guest_may_remain[0] = not cleaned
             raise
         if (
             readiness_conflict is not None
             and readiness_conflict is not SessionAttachConflict.EXITED
         ):
-            self._close_failed_attachment_attempt(
+            cleaned = self._close_failed_attachment_attempt(
                 sandbox,
                 session_id,
                 claim_owner,
                 endpoint,
                 failed_start=True,
             )
+            guest_may_remain[0] = not cleaned
             raise LocalSessionError(
                 "Could not start detachable terminal; guest dtach attachment "
                 "did not become ready."
@@ -2141,11 +2180,11 @@ class LocalDtachSessionProvider:
         endpoint: RawPtyProcess | None,
         *,
         failed_start: bool,
-    ) -> None:
+    ) -> bool:
         if endpoint is not None:
             endpoint.detach()
         if owner is None:
-            return
+            return False
         script = _CLEAN_FAILED_START if failed_start else _RELEASE_ATTACHMENT
         label = (
             "libresbx-session-clean"
@@ -2157,7 +2196,7 @@ class LocalDtachSessionProvider:
             if failed_start
             else "release detachable session attachment"
         )
-        self._capture(
+        completed = self._capture(
             sandbox,
             (
                 "/bin/sh",
@@ -2169,7 +2208,11 @@ class LocalDtachSessionProvider:
                 owner,
             ),
             operation=operation,
+            allowed_statuses=(
+                frozenset({0, 73}) if failed_start else frozenset({0})
+            ),
         )
+        return completed.returncode == 0
 
     def attach_terminal(
         self,

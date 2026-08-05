@@ -3511,6 +3511,7 @@ def _session_hooks(**overrides):
         "removed": lambda _isolated, _result: None,
         "acknowledge_session": lambda _name, _session: None,
         "retire_session_context": lambda _name, _session: None,
+        "session_context_catalog_nonempty": lambda _name: False,
         **_unused_workload_hooks(),
     }
     values.update(overrides)
@@ -3744,6 +3745,55 @@ def test_new_trusted_session_context_after_workload_gets_fresh_inventory():
         (ReconciliationItem(session_id, ReconciliationState.LIVE),)
     )
     assert inventory_calls == 1
+
+
+def test_pending_session_start_forces_inventory_and_preserves_live_work():
+    item = ReconciliationItem(SessionId("1"), ReconciliationState.LIVE)
+    inventory_calls = 0
+
+    def inventory(_name):
+        nonlocal inventory_calls
+        inventory_calls += 1
+        return ReconciliationResult((item,))
+
+    result = reconcile_detachable_sessions(
+        "box",
+        run=lambda *_args, **_kwargs: pytest.fail("provider run is unexpected"),
+        executable="/usr/bin/msb",
+        environment={},
+        hooks=_session_hooks(
+            session_inventory=inventory,
+            list_session_contexts=lambda _name: (),
+            session_context_catalog_nonempty=lambda _name: True,
+        ),
+    )
+
+    assert result == ReconciliationResult((item,))
+    assert inventory_calls == 1
+
+
+def test_unknown_pending_start_capability_fails_safe_to_inventory():
+    inventory_calls = 0
+
+    def inventory(_name):
+        nonlocal inventory_calls
+        inventory_calls += 1
+        return ReconciliationResult(())
+
+    result = reconcile_detachable_sessions(
+        "box",
+        run=lambda *_args, **_kwargs: pytest.fail("provider run is unexpected"),
+        executable="/usr/bin/msb",
+        environment={},
+        hooks=_session_hooks(
+            session_inventory=inventory,
+            list_session_contexts=lambda _name: (),
+            session_context_catalog_nonempty=None,
+        ),
+    )
+
+    assert result == ReconciliationResult(())
+    assert inventory_calls == 2
 
 
 @pytest.mark.parametrize(

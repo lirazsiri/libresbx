@@ -46,6 +46,7 @@ HOST_CWD_LABEL = "sbx.host-cwd"
 _SAFE_REMOTE_COMMAND = re.compile(r"\A/[A-Za-z0-9_+./-]+\Z")
 _SAFE_SANDBOX_NAME = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,254}\Z")
 _SAFE_SESSION_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
+_SAFE_SESSION_START_TOKEN = re.compile(r"\A[0-9a-f]{32}\Z")
 _PROC_LOCK_RECORD = re.compile(
     rb"\A([1-9][0-9]*):[ \t]+(?:(->)[ \t]+)?"
     rb"([A-Z]+)[ \t]+([A-Z]+)[ \t]+([A-Z]+)[ \t]+(-?[0-9]+)[ \t]+"
@@ -398,6 +399,27 @@ def store_session_host_context(
     )
 
 
+def store_session_start_intent(
+    layout: StateLayout,
+    sandbox_name: str,
+    token: str,
+) -> None:
+    """Persist a bounded host intent before guest session creation begins."""
+
+    path = _session_start_intent_path(
+        layout, sandbox_name, token, create_parent=True
+    )
+    _atomic_json(
+        path,
+        {
+            "version": SESSION_CONTEXT_SCHEMA_VERSION,
+            "kind": "session-start",
+            "sandbox": sandbox_name,
+            "token": token,
+        },
+    )
+
+
 def load_session_host_context(
     layout: StateLayout,
     sandbox_name: str,
@@ -489,6 +511,11 @@ def list_session_host_contexts(
                 raise GitWorkspaceError(
                     "session host context is malformed"
                 ) from error
+            if entry.name.startswith(".pending-"):
+                _validate_session_start_intent(
+                    layout, sandbox_name, entry.name, document
+                )
+                continue
             session_id = (
                 document.get("session_id")
                 if isinstance(document, dict)
@@ -512,6 +539,43 @@ def list_session_host_contexts(
                 raise GitWorkspaceError("session host context disappeared")
             contexts.append((session_id, context))
     return tuple(contexts)
+
+
+def session_context_catalog_is_nonempty(
+    layout: StateLayout, sandbox_name: str
+) -> bool:
+    """Detect a pending intent or context added after an empty catalog read."""
+
+    if not _SAFE_SANDBOX_NAME.fullmatch(sandbox_name):
+        raise GitWorkspaceError("Microsandbox name is unsafe for host state")
+    directory = os.path.join(layout.session_contexts, sandbox_name)
+    try:
+        entries = os.scandir(directory)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    with entries:
+        for entry in entries:
+            return True
+    return False
+
+
+def discard_session_start_intent(
+    layout: StateLayout, sandbox_name: str, token: str
+) -> None:
+    """Discard exactly one completed or proven-aborted session start intent."""
+
+    path = _session_start_intent_path(
+        layout, sandbox_name, token, create_parent=False
+    )
+    try:
+        os.unlink(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    try:
+        os.rmdir(os.path.dirname(path))
+    except OSError as error:
+        if error.errno not in {errno.ENOTEMPTY, errno.ENOENT}:
+            raise
 
 
 def update_session_host_context(
@@ -618,6 +682,52 @@ def _session_context_path(
         _ensure_private_directory(directory)
     digest = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
     return os.path.join(directory, f"{digest}.json")
+
+
+def _session_start_intent_path(
+    layout: StateLayout,
+    sandbox_name: str,
+    token: str,
+    *,
+    create_parent: bool,
+) -> str:
+    if not _SAFE_SANDBOX_NAME.fullmatch(sandbox_name):
+        raise GitWorkspaceError("Microsandbox name is unsafe for host state")
+    if not isinstance(token, str) or not _SAFE_SESSION_START_TOKEN.fullmatch(token):
+        raise GitWorkspaceError("session start intent has an invalid token")
+    directory = os.path.join(layout.session_contexts, sandbox_name)
+    if create_parent:
+        initialize_state_layout(layout)
+        _ensure_private_directory(layout.session_contexts)
+        _ensure_private_directory(directory)
+    return os.path.join(directory, f".pending-{token}.json")
+
+
+def _validate_session_start_intent(
+    layout: StateLayout,
+    sandbox_name: str,
+    basename: str,
+    document: object,
+) -> None:
+    if not isinstance(document, dict):
+        raise GitWorkspaceError("session start intent is malformed")
+    token = document.get("token")
+    if not isinstance(token, str):
+        raise GitWorkspaceError("session start intent has an invalid identity")
+    expected = _session_start_intent_path(
+        layout, sandbox_name, token, create_parent=False
+    )
+    if (
+        os.path.basename(expected) != basename
+        or document
+        != {
+            "version": SESSION_CONTEXT_SCHEMA_VERSION,
+            "kind": "session-start",
+            "sandbox": sandbox_name,
+            "token": token,
+        }
+    ):
+        raise GitWorkspaceError("session start intent has an invalid identity")
 
 
 def count_active_workloads(

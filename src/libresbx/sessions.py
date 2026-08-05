@@ -849,6 +849,8 @@ class SessionApplication:
             [str, SessionId, SessionMetadata], None
         ]
         | None = None,
+        begin_session_start: Callable[[str, SessionMetadata], object] | None = None,
+        discard_session_start: Callable[[str, object], None] | None = None,
         session_scope: Callable[
             [str], AbstractContextManager[None]
         ]
@@ -866,6 +868,12 @@ class SessionApplication:
             else reconcile_sandbox
         )
         self._register_session = register_session
+        if (begin_session_start is None) != (discard_session_start is None):
+            raise SessionContractError(
+                "session start intent callbacks must be configured together"
+            )
+        self._begin_session_start = begin_session_start
+        self._discard_session_start = discard_session_start
         self._session_scope = (
             (lambda _sandbox: nullcontext())
             if session_scope is None
@@ -959,11 +967,35 @@ class SessionApplication:
             raise SessionContractError("sandbox name must not be empty")
         if not command or any(not isinstance(argument, str) for argument in command):
             raise SessionContractError("terminal start requires a command")
-        connection = self._provider.start_terminal(
-            sandbox, tuple(command), terminal, metadata
-        )
+        intent = None
+        if self._begin_session_start is not None:
+            intent = self._begin_session_start(sandbox, metadata)
+            discard_session_start = self._discard_session_start
+            assert discard_session_start is not None
+            start_with_intent = getattr(
+                self._provider, "start_terminal_with_intent", None
+            )
+            if start_with_intent is None:
+                discard_session_start(sandbox, intent)
+                raise SessionContractError(
+                    "session provider cannot preserve durable start intent"
+                )
+            connection = start_with_intent(
+                sandbox,
+                tuple(command),
+                terminal,
+                metadata,
+                discard_intent=lambda: discard_session_start(sandbox, intent),
+            )
+        else:
+            connection = self._provider.start_terminal(
+                sandbox, tuple(command), terminal, metadata
+            )
         if self._register_session is not None:
             self._register_session(sandbox, connection.session_id, metadata)
+        if self._begin_session_start is not None:
+            assert self._discard_session_start is not None
+            self._discard_session_start(sandbox, intent)
         return connection
 
     def attach(
