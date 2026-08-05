@@ -887,6 +887,28 @@ The approved plan remains ready for execution.
   aggregate had 2,189 passes, 23 skips, and 16 individually classified
   environment or deferred failures, none on pending-session behavior.
 
+### Group 2 Quality Reviews, 2026-08-05
+
+- **Target:** `17c996b678dde541f214c969281965e1a3d62088`
+- **Governing plan:** `5bfa3ded8db24e16819af862ca8cf1a794db371d`
+- **Reviewers:** `/root/perf_fast_reuse_group3` and
+  `/root/arch_fast_reuse_group3`
+- **Verdicts:** performance **SHIP**; architecture **FIX-FIRST**.
+- **Performance gaps:** none. Provider work falls from four calls to two, the
+  production sequence is version, inspect, and exec, and both trusted-host
+  empty-catalog boundaries add about 0.010 ms total.
+- **HIGH architecture gap:** an interruption after sandbox creation but before
+  or during template `RUN` can leave a labeled existing sandbox without a
+  completion record. A later invocation skips `RUN` yet publishes completion,
+  certifying preparation that was never proven.
+- **Required correction:** publish completed-preparation state only after the
+  current invocation freshly creates and fully prepares the sandbox, or another
+  path proves every stage. Existing sandboxes with absent or mismatched state
+  retain the authoritative slow path and receive no new completion marker.
+- **Required coverage:** interruption after create, following invocation,
+  retained slow path, and no false completion publication.
+- **Quality fix budget:** loop 1 of 1.
+
 ### Group 3 Performance Review, 2026-08-05
 
 - **Target:** `8339dbe3a7bf2c1764e15af405a85f764d5b6bad`
