@@ -697,6 +697,20 @@ The approved plan remains ready for execution.
   remains 0.446 ms cached versus 40.124 ms uncached.
 - **Fix budget:** loop 2 of 3, using the repository override.
 
+### Group 1 Execution Rereview, 2026-08-05T07:30:30Z
+
+- **Target:** `75b1767f621f1d103f25aef13e319a70eb642c45`
+- **Reviewer:** `/root/review_fast_reuse_group1`
+- **Verdict:** **SHIP**
+- **Severity-tagged gaps:** none.
+- **Resolved:** forced workspace-mode changes now compose onto the fully
+  restored selected plan, preserving revision, Docker, INIT, manifest, label,
+  hook, and session facts. Real selection-state tests cover both mode
+  directions, unchanged reuse, and guarded changed-preparation replacement.
+- **Validation:** 1,048 focused tests, four forced-mode regressions, three
+  architecture ownership checks, compilation, and diff checks passed.
+- **Fix budget:** resolved after loop 2 of 3.
+
 ### Group 3 Performance Review, 2026-08-05
 
 - **Target:** `8339dbe3a7bf2c1764e15af405a85f764d5b6bad`
