@@ -116,35 +116,27 @@ independent, using more time and disk space.
 
 ### Reuse and inspect sandboxes
 
-Ordinary runs reuse the newest compatible sandbox for the project, including a
-stopped sandbox. They do not implicitly refresh preparation when a template's
-image, `INIT`, `COPY`, or `RUN` input changes. Use `--refresh` to compare the
-current preparation and safely replace a stale or uncertain sandbox after its
-normal final synchronization. If preparation is already current, it is reused.
-Missing or invalid host cache entries only make this check slower; LibreSBX
-falls back to an authoritative observation.
+Ordinary runs reuse the newest compatible sandbox, including stopped ones. They
+do not implicitly refresh preparation after template image/`INIT`/`COPY`/`RUN`
+changes. Use `--refresh` to compare inputs, safely replacing stale/uncertain
+preparation after final sync. Missing or invalid cache invokes an authoritative
+check.
 
-Use `--no-refresh` to override a saved refresh setting for one run. Use `--new`
-for a separate sandbox built from current inputs; explicit `--new --refresh` is
-rejected. Use `--name SELECTOR` to select a specific sandbox; refresh keeps its
-matching and safety rules. `--dry-run` previews reuse, refresh, or creation without
-changing provider or cache state. Same-generation guest damage is reported by
-the affected command and is not silently repaired; use `--new` or remove the
-sandbox when you need a clean environment. Earlier development sandboxes with
-uncertain detachable sessions are not migrated; refresh or recreate them.
+`--no-refresh` overrides saved refresh. `--new` uses current inputs;
+`--new --refresh` is rejected. Use `--name SELECTOR` to select a specific sandbox;
+refresh retains matching/safety rules. `--dry-run` previews without writes.
+Same-generation damage is not repaired; use `--new`/removal. Earlier
+development sandboxes with uncertain detachable sessions are not migrated;
+refresh or recreate them.
 
-By default, a sandbox remains running after a command finishes; use `--autostop`
-to stop it. `sbx exec` runs another command in an existing sandbox:
+A sandbox remains running after a command finishes; use `--autostop` to stop it.
 
 ```bash
-sbx --new codex
-sbx --name 7486 codex
 sbx exec -it 7486 -- bash
 ```
 
 `sbx rm --force .` is destructive: it discards uncommitted changes in the guest
-and cannot undo changes the guest already made to host files. Final Git sync is
-attempted; a safely restored failure may lose unsynchronized commits.
+and cannot undo changes the guest already made to host files.
 
 ### Use Docker in the guest
 
@@ -253,22 +245,14 @@ security implications of exposing the host credential file.
 ## Configuration
 
 LibreSBX uses `$XDG_CONFIG_HOME` when it is an absolute path and otherwise uses
-`$HOME/.config`. Global defaults live in `libresbx/config` below that directory.
-Save project defaults without starting a sandbox:
-
-```bash
-sbx --cpus 4 --memory 8G --no-net --save
-```
+`$HOME/.config`. Global defaults live in `libresbx/config`.
+Save project defaults without starting a sandbox.
 
 Command-line values override project configuration, which overrides global
-configuration. The default is no refresh. `sbx --refresh --save` or
-`sbx --no-refresh --save` writes the project choice and removes its opposite.
-Edit the global `libresbx/config` to add `refresh` or `no-refresh`; remove the
-project directive to inherit the global choice, or remove both directives to
-restore the default. Common settings also cover resources, access, environment,
-templates, and Git seed mode.
-Environment values are stored as plain text, so do not save secrets there. Use
-`man sbx` for the complete configuration grammar and precedence rules.
+configuration; the default is no refresh. `sbx --refresh --save` or
+`sbx --no-refresh --save` sets the project choice and removes its opposite.
+Remove the project directive for global `refresh` or `no-refresh`; remove both
+directives for the default. Saved environment is plaintext; never store secrets.
 
 ## Templates
 
