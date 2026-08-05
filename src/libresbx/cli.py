@@ -1159,6 +1159,7 @@ def _run_microsandbox(
                     executable=executable,
                     environment=runtime_environment,
                     hooks=lifecycle_hooks,
+                    facts=facts,
                 )
                 return _emit_components(
                     outcome=connection_outcome.exit.outcome,
@@ -2176,6 +2177,7 @@ def _default_session_application(
             environment=runtime_environment,
             hooks=lifecycle_hooks,
             admission_held=True,
+            facts=facts,
         )
 
     def session_scope(sandbox_name: str):

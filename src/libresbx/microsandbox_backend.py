@@ -3550,6 +3550,7 @@ def reconcile_detachable_sessions(
     coordinated_effect: _CoordinatedEffect | None = None,
     retain_workload_exclusive: list[object] | None = None,
     recovery: _SessionRecoveryState | None = None,
+    facts: MicrosandboxInvocationFacts | None = None,
 ) -> ReconciliationResult:
     """Reconcile one resolved sandbox without deriving host effects from guest data."""
 
@@ -3787,6 +3788,8 @@ def reconcile_detachable_sessions(
                         environment,
                         "autostop sandbox after final detachable session",
                     )
+                    if facts is not None:
+                        facts.invalidate_sandbox(name)
                 except InfrastructureFailure as error:
                     _report_pending_session(
                         hooks,
@@ -3956,6 +3959,7 @@ def _reconcile_detachable_sessions_with_recovery(
             admission_held=True,
             coordinated_effect=coordinated_effect,
             recovery=recovery,
+            facts=facts,
         )
 
 
@@ -4004,6 +4008,7 @@ def coordinate_managed_workload(
                 hooks=hooks,
                 admission_held=True,
                 recovery=recovery,
+                facts=facts,
             )
             _require_session_workload_admission(name, hooks, initial)
             hooks.release_lock(admission)
@@ -4022,6 +4027,7 @@ def coordinate_managed_workload(
                 coordinated_effect=coordinated_effect,
                 admission_held=True,
                 recovery=recovery,
+                facts=facts,
             )
             return value, result
     finally:

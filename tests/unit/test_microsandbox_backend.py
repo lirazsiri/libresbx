@@ -58,6 +58,7 @@ from libresbx.host_agents import (
     VERSION_OUTPUT_LIMIT,
 )
 from libresbx.host_paste import HostPasteDependencies, HostPasteResult
+from libresbx.local_sessions import LocalDtachSessionProvider
 from libresbx.microsandbox_backend import (
     DockerLabelOutcome,
     DockerInitSource,
@@ -3514,6 +3515,155 @@ def _session_hooks(**overrides):
     }
     values.update(overrides)
     return MicrosandboxLifecycleHooks(**values)
+
+
+def test_terminal_autostop_invalidates_cached_selection_before_managed_run(
+    tmp_path,
+):
+    events = []
+    plan = _plan(tmp_path)
+    labels = {
+        **_managed_labels(plan, identity=plan.identity),
+        "sbx.reuse-schema": "1",
+        "sbx.reuse-identity": plan.reuse_identity,
+        "sbx.preparation-revision": plan.preparation_revision,
+        "sbx.creation": plan.creation_label,
+    }
+    current_status = "Running"
+
+    def run(argv, **_kwargs):
+        nonlocal current_status
+        operation = argv[1]
+        if operation == "list":
+            events.append("list")
+            stdout = json.dumps([{"name": plan.sandbox_name}])
+        elif operation == "inspect":
+            events.append(f"inspect:{current_status}")
+            stdout = json.dumps(
+                {
+                    "status": current_status,
+                    "active_config": (
+                        {"labels": labels}
+                        if current_status == "Running"
+                        else None
+                    ),
+                    "config": {"labels": labels},
+                }
+            )
+        else:
+            events.append(operation)
+            stdout = ""
+            if operation == "stop":
+                current_status = "Stopped"
+            elif operation == "start":
+                current_status = "Running"
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    class TerminalSessionTransport:
+        pending = True
+
+        def capture(self, sandbox, command, *, timeout, output_limit):
+            label = command[3]
+            if label == "libresbx-session-list":
+                events.append("session:list")
+                if not self.pending:
+                    stdout = b""
+                else:
+                    document = json.dumps(
+                        {
+                            "version": 1,
+                            "session_id": "1",
+                            "sandbox": sandbox,
+                            "command": "true",
+                            "created_at": "2026-08-05T00:00:00+00:00",
+                            "metadata": {},
+                        }
+                    ).encode()
+                    stdout = b"\0".join(
+                        (b"1", document, b"0", b"0", b"1", b"0")
+                    ) + b"\0"
+                return subprocess.CompletedProcess(command, 0, stdout, b"")
+            if label == "libresbx-session-acknowledge":
+                events.append("session:ack")
+                self.pending = False
+                return subprocess.CompletedProcess(command, 0, b"", b"")
+            raise AssertionError(label)
+
+    provider = LocalDtachSessionProvider(TerminalSessionTransport())
+    session_id = SessionId("1")
+    contexts = {
+        session_id: SessionHostContext(
+            sync_required=False,
+            autostop=True,
+        )
+    }
+
+    def mark_reconciled(_name, selected):
+        contexts[selected] = replace(contexts[selected], reconciled=True)
+
+    def mark_autostopped(_name, selected):
+        contexts[selected] = replace(
+            contexts[selected],
+            reconciled=True,
+            autostop_completed=True,
+        )
+
+    facts = MicrosandboxInvocationFacts()
+    selected, existing = select_microsandbox_plan(
+        plan,
+        selector=plan.sandbox_name,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+        facts=facts,
+    )
+    assert existing is True
+    hooks = _session_hooks(
+        session_inventory=provider.reconcile_sessions,
+        load_session_context=lambda _name, selected: contexts.get(selected),
+        list_session_contexts=lambda _name: tuple(contexts.items()),
+        mark_session_reconciled=mark_reconciled,
+        mark_session_autostopped=mark_autostopped,
+        acknowledge_session=provider.acknowledge_reconciled,
+        retire_session_context=lambda _name, selected: contexts.pop(
+            selected, None
+        ),
+    )
+    session = MicrosandboxSession(
+        selected,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+        lifecycle_hooks=hooks,
+        facts=facts,
+        existing=True,
+    )
+
+    outcome, reconciliation = coordinate_managed_workload(
+        selected.sandbox_name,
+        run=run,
+        executable="/usr/bin/msb",
+        environment={},
+        hooks=hooks,
+        workload=lambda _recovery: session.execute(),
+        facts=facts,
+    )
+
+    assert outcome.exit_code == 0
+    assert reconciliation == ReconciliationResult(())
+    assert events == [
+        "list",
+        "inspect:Running",
+        "session:list",
+        "session:list",
+        "session:ack",
+        "stop",
+        "inspect:Stopped",
+        "start",
+        "exec",
+        "session:list",
+        "session:list",
+    ]
 
 
 @pytest.mark.parametrize(
