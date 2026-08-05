@@ -5552,7 +5552,7 @@ def test_ls_name_selector_renders_local_colored_inventory(
     assert "SESSIONS" not in output
     assert "DIRTY" not in output
     assert "IMAGE" in output
-    assert "CREATED" in output
+    assert "AGE" in output
     assert "sbx-alpha-1" in output
     assert "sbx-beta-2" not in output
 
@@ -5587,7 +5587,7 @@ def test_ls_counts_a_real_active_workload_lease_in_status(tmp_path, capsys):
         lease.release()
 
     assert result == 0
-    assert "  Running 1  " in capsys.readouterr().out.splitlines()[1]
+    assert capsys.readouterr().out.splitlines()[1].endswith("  Running 1")
 
 
 @pytest.mark.parametrize("options", [[], ["--quiet"], ["--json"]])

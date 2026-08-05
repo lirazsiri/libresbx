@@ -806,7 +806,7 @@ def test_inventory_help_and_docs_publish_the_operational_status_contract():
     assert "Running ?" not in readme
     assert "Stopped 1" not in readme
     for phrase in (
-        "NAME IMAGE STATUS CREATED",
+        "NAME AGE IMAGE STATUS",
         "Running 1",
         "Running 1*",
         "known running command count",

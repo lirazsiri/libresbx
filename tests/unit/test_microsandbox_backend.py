@@ -2349,7 +2349,7 @@ def test_inventory_table_sanitizes_without_truncating_native_values(
     rendered = capsys.readouterr().out
     lines = rendered.splitlines()
     assert outcome.exit_code == 0
-    assert tuple(lines[0].split()) == ("NAME", "IMAGE", "STATUS", "CREATED")
+    assert tuple(lines[0].split()) == ("NAME", "AGE", "IMAGE", "STATUS")
     assert len(lines) == 3
     assert all(
         character == "\n" or "\x20" <= character <= "\x7e"
@@ -2365,7 +2365,7 @@ def test_inventory_table_tty_style_snapshot_is_applied_after_layout(
     monkeypatch, capsys
 ):
     created_at = "2026-07-26T09:15:23.216865324+00:00"
-    created = microsandbox_backend._format_inventory_created(created_at)
+    age = microsandbox_backend._format_inventory_age(created_at)
     records = [
         {"name": "run", "status": "Running", "created_at": created_at},
         {"name": "stop", "status": "Stopped"},
@@ -2405,11 +2405,11 @@ def test_inventory_table_tty_style_snapshot_is_applied_after_layout(
     )
 
     assert capsys.readouterr().out == (
-        "\x1b[36;1mNAME     IMAGE  STATUS      CREATED\x1b[0m\n"
-        f"run      ?      \x1b[32;1mRunning 1*\x1b[0m  {created}\n"
-        "stop     ?      \x1b[2mStopped   \x1b[0m  ?\n"
-        "unknown  ?      unknown     ?\n"
-        "paused   ?      Paused      ?\n"
+        "\x1b[36;1mNAME     AGE  IMAGE  STATUS\x1b[0m\n"
+        f"run      {age:<3}  ?      \x1b[32;1mRunning 1*\x1b[0m\n"
+        "stop     ?    ?      \x1b[2mStopped\x1b[0m\n"
+        "unknown  ?    ?      unknown\n"
+        "paused   ?    ?      Paused\n"
     )
 
 
@@ -2424,10 +2424,10 @@ def test_inventory_table_tty_style_snapshot_is_applied_after_layout(
         (timedelta(days=730), "2y"),
     ),
 )
-def test_inventory_created_uses_compact_session_age_format(age, expected):
+def test_inventory_uses_compact_session_age_format(age, expected):
     now = datetime(2026, 8, 4, 12, tzinfo=timezone.utc)
 
-    assert microsandbox_backend._format_inventory_created(
+    assert microsandbox_backend._format_inventory_age(
         (now - age).isoformat(), now=now
     ) == expected
 
@@ -2438,7 +2438,7 @@ def test_inventory_table_renders_single_record():
         name="box",
         status="Running",
         image="ubuntu",
-        created="2026-07-30 12:00:00",
+        age="5d",
         sessions=0,
         dirty=DirtyState.NOT_APPLICABLE,
     )
@@ -2446,8 +2446,8 @@ def test_inventory_table_renders_single_record():
     assert microsandbox_backend._render_inventory_table(
         [record], color=False
     ) == (
-        "NAME  IMAGE   STATUS   CREATED\n"
-        "box   ubuntu  Running  2026-07-30 12:00:00\n"
+        "NAME  AGE  IMAGE   STATUS\n"
+        "box   5d   ubuntu  Running\n"
     )
 
 
@@ -2469,7 +2469,7 @@ def test_inventory_status_only_counts_known_running_workloads(
         name="box",
         status=status,
         image="?",
-        created="?",
+        age="?",
         sessions=sessions,
         dirty=DirtyState.UNKNOWN,
     )
@@ -2512,7 +2512,7 @@ def test_inventory_table_is_plain_when_redirected_or_no_color(
     rendered = capsys.readouterr().out
     assert "\x1b" not in rendered
     assert re.sub(r" +", " ", rendered.splitlines()[0]) == (
-        "NAME IMAGE STATUS CREATED"
+        "NAME AGE IMAGE STATUS"
     )
 
 

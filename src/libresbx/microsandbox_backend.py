@@ -5452,7 +5452,7 @@ class _InventoryRecord:
     name: str
     status: str
     image: str
-    created: str
+    age: str
     sessions: int | None
     dirty: DirtyState
     docker: "_DockerInventory" = field(
@@ -5601,7 +5601,7 @@ def _enrich_inventory_record(
     created_value = provider.get("created_at")
     status = status_value if isinstance(status_value, str) else "unknown"
     image = image_value if isinstance(image_value, str) else "?"
-    created = _format_inventory_created(created_value)
+    age = _format_inventory_age(created_value)
     sessions: int | None = None
     dirty = DirtyState.UNKNOWN
     inspected = (
@@ -5645,7 +5645,7 @@ def _enrich_inventory_record(
             if isinstance(dirty_candidate, DirtyState):
                 dirty = dirty_candidate
     return _InventoryRecord(
-        provider, name, status, image, created, sessions, dirty, docker
+        provider, name, status, image, age, sessions, dirty, docker
     )
 
 
@@ -5723,7 +5723,7 @@ def _inventory_docker(
     )
 
 
-def _format_inventory_created(
+def _format_inventory_age(
     value: object,
     *,
     now: datetime | None = None,
@@ -5762,16 +5762,15 @@ def _render_inventory_table(
     if not records:
         return ""
 
-    headers = ["NAME", "IMAGE", "STATUS"]
-    headers.append("CREATED")
+    headers = ["NAME", "AGE", "IMAGE", "STATUS"]
     values = []
     for record in records:
         row = [
             sanitize_session_display(record.name),
+            record.age,
             sanitize_session_display(record.image),
             _inventory_display_status(record),
         ]
-        row.append(record.created)
         values.append(row)
     widths = [
         max([len(header), *(len(row[index]) for row in values)])
@@ -5792,9 +5791,9 @@ def _render_inventory_table(
         ]
         if color:
             if record.status == "Running":
-                cells[2] = f"\x1b[32;1m{cells[2]}\x1b[0m"
+                cells[3] = f"\x1b[32;1m{cells[3]}\x1b[0m"
             elif record.status == "Stopped":
-                cells[2] = f"\x1b[2m{cells[2]}\x1b[0m"
+                cells[3] = f"\x1b[2m{cells[3]}\x1b[0m"
         lines.append("  ".join(cells))
     return "\n".join(lines) + "\n"
 
