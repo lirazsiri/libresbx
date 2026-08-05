@@ -602,6 +602,25 @@ The plan is approved for execution.
 
 The approved plan remains ready for execution.
 
+### Group 3 Execution Review, 2026-08-05T06:24:36Z
+
+- **Target:** `93b0b8d1c23b7603529137c052d33cfd4c7b757d`
+- **Reviewer:** `/root/review_fast_reuse_group3`
+- **Verdict:** **FIX-FIRST**
+- **HIGH gap:** the fallback path can prune against a later host-head map but
+  publish the digest captured before synchronization. An `H0 -> H1 -> H0`
+  race can therefore make the next three-map probe match while preserving an
+  incorrectly pruned owned ref.
+- **Required correction:** publish a host-head digest corresponding to the map
+  actually used for pruning, or withhold publication when that relationship
+  cannot be established. Add deterministic race coverage without increasing
+  the unchanged fast path probe count.
+- **Evidence:** diff check passed; 320 transport and CLI tests passed; 149
+  relevant unit tests passed with three unchanged Python 3.14 process-reaping
+  nodes deselected; 11 focused baseline and fallback tests passed. The three
+  excluded test and helper blocks are byte-identical between base and target.
+- **Fix budget:** loop 1 of 3, using the repository override.
+
 ---
 
 ## Files to Create/Modify
