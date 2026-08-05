@@ -801,6 +801,34 @@ The approved plan remains ready for execution.
   skips. The contaminated aggregate did not exercise interrupted registration.
 - **Fix budget:** loop 3 of 3, using the repository override.
 
+### Group 2 Final Execution Rereview, 2026-08-05T09:22:40Z
+
+- **Target:** `17c996b678dde541f214c969281965e1a3d62088`
+- **Reviewer:** `/root/review_fast_reuse_group2`
+- **Verdict:** **BLOCKED**
+- **Resolved:** tokenized pending intent protects new LocalDtach starts across
+  host-context publication interruption, including cleanup, attachment, and
+  transition races. Pristine warm reuse remains version, inspect, and exec.
+- **HIGH gap:** pre-token sandboxes have no generation-bound rollout marker.
+  A legacy live provider session orphaned before host-context publication is
+  therefore indistinguishable from proven-empty state, so first post-upgrade
+  autostop can skip inventory and stop legitimate live work.
+- **Required correction:** make empty-skip eligibility persistent,
+  sandbox-generation-bound, and upgrade-aware. Legacy or unknown state must
+  inventory authoritatively once before establishing eligibility; verified
+  clean generations must retain the three-call warm path.
+- **Validation:** 12 focused and 730 affected tests passed. The aggregate had
+  2,189 passes, 23 skips, and 16 individually classified environment,
+  process-control, packaging, and deferred-documentation failures.
+- **Cause:** `model-capacity`. The criteria and environment are sufficient, but
+  three corrections did not close the empty-catalog upgrade boundary.
+- **New evidence:** the candidate always supplies a catalog-existence callback,
+  while missing historical state returns false and enables the shortcut for a
+  reachable pre-token orphaned session.
+- **Corrective route:** obtain explicit authorization for one higher-effort
+  fresh engineering and independent rereview cycle, or revise the wish.
+- **Budget:** attempts=3/3; effort_escalations=0/2; appeal=none.
+
 ### Group 3 Performance Review, 2026-08-05
 
 - **Target:** `8339dbe3a7bf2c1764e15af405a85f764d5b6bad`
