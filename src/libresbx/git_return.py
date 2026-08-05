@@ -1239,6 +1239,7 @@ class DirectSyncResult:
     removed: tuple[DirectSyncRef, ...]
     fetched_digest: str
     owned_digest: str | None = None
+    host_heads_digest: str | None = None
 
     @property
     def changed(self) -> bool:
@@ -1248,6 +1249,10 @@ class DirectSyncResult:
         if not _valid_digest(self.fetched_digest):
             raise GitWorkspaceError("direct synchronization digest is invalid")
         if self.owned_digest is not None and not _valid_digest(self.owned_digest):
+            raise GitWorkspaceError("direct synchronization digest is invalid")
+        if self.host_heads_digest is not None and not _valid_digest(
+            self.host_heads_digest
+        ):
             raise GitWorkspaceError("direct synchronization digest is invalid")
 
 
@@ -1430,7 +1435,7 @@ def direct_sync_guest_heads(
             source_root, validated_prefix, active_limits
         )
         fetched_digest = _canonical_ref_digest(fetched)
-        _prune_host_contained_direct_sync_refs(
+        host_heads_digest = _prune_host_contained_direct_sync_refs(
             deps,
             source_root,
             validated_prefix,
@@ -1471,6 +1476,7 @@ def direct_sync_guest_heads(
         removed,
         fetched_digest,
         _canonical_ref_digest(after),
+        host_heads_digest,
     )
 
 
@@ -1499,25 +1505,40 @@ def _prune_host_contained_direct_sync_refs(
     prefix: RemoteTrackingPrefix,
     refs: Mapping[bytes, str],
     limits: SyncLimits,
-) -> None:
+) -> str:
     """Remove guest refs whose commits are reachable from host branches."""
 
     completed = _sync_git(
         deps,
         source_root,
-        ("for-each-ref", "--format=%(objectname)", "refs/heads"),
+        (
+            "for-each-ref",
+            "--format=%(objectname)%00%(refname)",
+            "refs/heads",
+        ),
         limits,
         "inspect host branch tips",
     )
-    host_oids = set(completed.stdout.splitlines())
-    if any(
-        len(oid) not in {40, 64}
-        or any(character not in "0123456789abcdef" for character in oid)
-        for oid in host_oids
-    ):
-        raise GitSyncFailure("ref-transaction")
+    host_heads: dict[bytes, str] = {}
+    for line in completed.stdout.splitlines():
+        try:
+            oid, name_text = line.split("\0", 1)
+            name = os.fsencode(name_text)
+        except (ValueError, UnicodeEncodeError) as error:
+            raise GitSyncFailure("ref-transaction") from error
+        if (
+            len(oid) not in {40, 64}
+            or any(character not in "0123456789abcdef" for character in oid)
+            or not name.startswith(b"refs/heads/")
+            or not _valid_git_refname_bytes(name)
+            or name in host_heads
+        ):
+            raise GitSyncFailure("ref-transaction")
+        host_heads[name] = oid
+    host_heads_digest = _canonical_ref_digest(host_heads)
+    host_oids = set(host_heads.values())
     if not host_oids:
-        return
+        return host_heads_digest
     completed = _sync_git(
         deps,
         source_root,
@@ -1549,6 +1570,7 @@ def _prune_host_contained_direct_sync_refs(
         limits,
         operation="remove guest refs merged into host branches",
     )
+    return host_heads_digest
 
 
 def _prune_merged_direct_sync_refs(
@@ -1916,12 +1938,16 @@ def synchronize_generation_locked(
         dependencies=deps,
     )
     try:
-        if host_heads_digest is not None and result.owned_digest is not None:
+        if (
+            host_heads_digest is not None
+            and result.host_heads_digest is not None
+            and result.owned_digest is not None
+        ):
             _publish_sync_state(
                 state,
                 _SyncBaseline(
                     result.fetched_digest,
-                    host_heads_digest,
+                    result.host_heads_digest,
                     result.owned_digest,
                 ),
             )

@@ -2372,6 +2372,13 @@ def test_successful_generation_sync_publishes_versioned_baseline_after_pruning(
         (),
         git_return._canonical_ref_digest(fetched),
         git_return._canonical_ref_digest(fetched),
+        git_return._canonical_ref_digest(
+            {
+                b"refs/heads/master": _git(
+                    root, "rev-parse", "refs/heads/master"
+                )
+            }
+        ),
     )
     events = []
 
@@ -2488,6 +2495,7 @@ def test_sync_baseline_persistence_failure_keeps_ref_result_and_unknown_state(
         (),
         "f" * 64,
         "a" * 64,
+        "b" * 64,
     )
 
     def synced(*_args, **_kwargs):
@@ -2616,6 +2624,7 @@ def test_generation_sync_any_three_map_change_forces_full_sync_and_new_baseline(
         (),
         current_guest,
         final_owned,
+        git_return._canonical_ref_digest(current_host_refs),
     )
     calls = []
 
@@ -2648,6 +2657,82 @@ def test_generation_sync_any_three_map_change_forces_full_sync_and_new_baseline(
     }
 
 
+def test_generation_sync_host_heads_aba_after_pruning_forces_repair(
+    tmp_path, monkeypatch
+):
+    import libresbx.git_return as git_return
+
+    root = _repository(tmp_path)
+    state = create_generation(
+        StateLayout(str(tmp_path / "state")),
+        sandbox_name="box",
+        identity="7" * 64,
+        policy=plan_workspace(str(root)),
+        created_at="2026-08-05T00:00:00Z",
+    )
+    prefix = state.manifest.remote_tracking_prefix
+    name = os.fsencode(f"{prefix.namespace}/topic")
+    guest_digest = git_return._canonical_ref_digest({name: "a" * 40})
+    host_h0 = {b"refs/heads/master": "b" * 40}
+    host_h1_digest = git_return._canonical_ref_digest(
+        {b"refs/heads/master": "c" * 40}
+    )
+    owned_topic = {name: "a" * 40}
+    owned_topic_digest = git_return._canonical_ref_digest(owned_topic)
+    empty_digest = git_return._canonical_ref_digest({})
+    _write_three_map_baseline(
+        state,
+        "d" * 64,
+        git_return._canonical_ref_digest(host_h0),
+        owned_topic_digest,
+    )
+    host_reads = iter(((host_h0, owned_topic), (host_h0, {})))
+    sync_results = iter(
+        (
+            DirectSyncResult(
+                prefix,
+                (),
+                (DirectSyncRef(name, "a" * 40, None),),
+                guest_digest,
+                empty_digest,
+                host_h1_digest,
+            ),
+            DirectSyncResult(
+                prefix,
+                (DirectSyncRef(name, None, "a" * 40),),
+                (),
+                guest_digest,
+                owned_topic_digest,
+                git_return._canonical_ref_digest(host_h0),
+            ),
+        )
+    )
+    calls = []
+
+    monkeypatch.setattr(
+        git_return, "_probe_guest_heads_digest", lambda *_args: guest_digest
+    )
+    monkeypatch.setattr(
+        git_return, "_read_sync_host_ref_maps", lambda *_args: next(host_reads)
+    )
+
+    def full_sync(*_args, **_kwargs):
+        calls.append("full-sync")
+        return next(sync_results)
+
+    monkeypatch.setattr(git_return, "direct_sync_guest_heads", full_sync)
+    transport = GuestGitTransport("/usr/bin/msb", "box", state.manifest.guest_root)
+
+    synchronize_generation(state, transport)
+    repaired = synchronize_generation(state, transport)
+
+    assert calls == ["full-sync", "full-sync"]
+    assert repaired.updated == (DirectSyncRef(name, None, "a" * 40),)
+    assert json.loads(Path(state.sync_state_path).read_text())[
+        "owned_namespace_digest"
+    ] == owned_topic_digest
+
+
 def test_malformed_or_unsafe_sync_baseline_forces_full_sync(tmp_path, monkeypatch):
     import libresbx.git_return as git_return
 
@@ -2663,7 +2748,7 @@ def test_malformed_or_unsafe_sync_baseline_forces_full_sync(tmp_path, monkeypatc
     Path(state.sync_state_path).chmod(0o644)
     empty = git_return._canonical_ref_digest({})
     result = DirectSyncResult(
-        state.manifest.remote_tracking_prefix, (), (), empty, empty
+        state.manifest.remote_tracking_prefix, (), (), empty, empty, empty
     )
     monkeypatch.setattr(
         git_return,
@@ -2702,7 +2787,7 @@ def test_generation_sync_digest_probe_failure_uses_existing_fallback(
     empty = git_return._canonical_ref_digest({})
     _write_three_map_baseline(state, empty, empty, empty)
     result = DirectSyncResult(
-        state.manifest.remote_tracking_prefix, (), (), empty, empty
+        state.manifest.remote_tracking_prefix, (), (), empty, empty, empty
     )
     calls = []
 
