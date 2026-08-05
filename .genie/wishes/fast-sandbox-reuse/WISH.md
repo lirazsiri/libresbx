@@ -679,6 +679,24 @@ The approved plan remains ready for execution.
   40.124 ms uncached. The deferred manual grammar failure belongs to Group 4.
 - **Fix budget:** loop 1 of 3, using the repository override.
 
+### Group 1 Execution Rereview, 2026-08-05T07:24:31Z
+
+- **Target:** `582319c041de3437eb514b1acf5770e2072c6e89`
+- **Reviewer:** `/root/review_fast_reuse_group1`
+- **Verdict:** **FIX-FIRST**
+- **Resolved:** ordinary unchanged refresh, invocation-only reuse, current
+  agent and shallow auto-Docker probes, selected hook policy, and bounded
+  legacy adoption state now satisfy their Group 1 contracts.
+- **HIGH gap:** the forced workspace-mode branch restores selected revision,
+  Docker, INIT, manifest, and label facts, then replaces the original plan
+  instead of that restored plan. Preserve all selected facts while changing
+  only workspace policy, and cover both forced mode directions with real
+  selection labels.
+- **Evidence:** 1,046 focused tests, nine regression nodes, three architecture
+  ownership checks, compilation, and diff checks passed. Cache measurement
+  remains 0.446 ms cached versus 40.124 ms uncached.
+- **Fix budget:** loop 2 of 3, using the repository override.
+
 ### Group 3 Performance Review, 2026-08-05
 
 - **Target:** `8339dbe3a7bf2c1764e15af405a85f764d5b6bad`
