@@ -2006,6 +2006,10 @@ def session_sandbox_inventory(
                     and os.path.isabs(launch_directory)
                     else None
                 ),
+                session_runtime_active=(
+                    isinstance(inspected, dict)
+                    and inspected.get("status") == "Running"
+                ),
             )
         )
     return tuple(records)

@@ -940,6 +940,58 @@ def test_bare_attach_with_no_sessions_does_not_report_existing_sandboxes(
     assert all(event[0] != "attach" for event in provider.events)
 
 
+def test_bare_attach_does_not_probe_inactive_session_runtimes(tmp_path):
+    provider = _FakeProvider(())
+    application = SessionApplication(
+        lambda: (
+            SandboxRecord(
+                "stopped",
+                str(tmp_path),
+                session_runtime_active=False,
+            ),
+            SandboxRecord("running", str(tmp_path)),
+        ),
+        provider,
+    )
+
+    with pytest.raises(SessionResolutionError) as caught:
+        application.attach("", None, TERMINAL, current_directory=str(tmp_path))
+
+    assert caught.value.reason is SessionResolutionReason.MISSING
+    assert provider.events == [
+        ("reconcile", "running"),
+        ("list", "running"),
+    ]
+
+
+def test_explicit_attach_still_probes_an_inactive_session_runtime(tmp_path):
+    provider = _FakeProvider((_live("stopped", "1"),))
+    application = SessionApplication(
+        lambda: (
+            SandboxRecord(
+                "stopped",
+                str(tmp_path),
+                session_runtime_active=False,
+            ),
+        ),
+        provider,
+    )
+
+    connection = application.attach(
+        "stopped",
+        "1",
+        TERMINAL,
+        current_directory=str(tmp_path),
+    )
+
+    assert connection.session_id == SessionId("1")
+    assert provider.events == [
+        ("reconcile", "stopped"),
+        ("list", "stopped"),
+        ("attach", "stopped", "1"),
+    ]
+
+
 def test_one_session_bearing_sandbox_can_still_have_session_ambiguity(tmp_path):
     provider = _FakeProvider(
         (_live("one", "1"), _live("one", "2"))

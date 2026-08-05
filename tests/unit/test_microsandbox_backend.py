@@ -4358,6 +4358,49 @@ def test_session_application_recovers_stopped_local_inventory_before_use(
     assert current_status == "Stopped"
 
 
+def test_session_inventory_marks_only_running_sandboxes_active(tmp_path):
+    names = ("running", "stopped")
+
+    def run(argv, **_kwargs):
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": name} for name in names])
+        else:
+            name = argv[-1]
+            status = "Running" if name == "running" else "Stopped"
+            stdout = json.dumps(
+                {
+                    "status": status,
+                    "config": {
+                        "labels": {
+                            "sbx.managed": "true",
+                            "sbx.host-cwd": str(tmp_path),
+                        }
+                    },
+                    "active_config": (
+                        {
+                            "labels": {
+                                "sbx.managed": "true",
+                                "sbx.host-cwd": str(tmp_path),
+                            }
+                        }
+                        if status == "Running"
+                        else None
+                    ),
+                }
+            )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    records = microsandbox_backend.session_sandbox_inventory(
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    assert tuple(
+        (record.name, record.session_runtime_active) for record in records
+    ) == (("running", True), ("stopped", False))
+
+
 def test_forced_rm_quiesces_every_session_before_sync_and_provider_stop(
     monkeypatch
 ):

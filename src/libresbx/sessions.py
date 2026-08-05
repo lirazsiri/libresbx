@@ -534,6 +534,7 @@ class SandboxRecord:
 
     name: str
     launch_directory: str | None = None
+    session_runtime_active: bool = True
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -553,6 +554,10 @@ class SandboxRecord:
                 )
             object.__setattr__(
                 self, "launch_directory", os.path.realpath(directory)
+            )
+        if not isinstance(self.session_runtime_active, bool):
+            raise SessionContractError(
+                "sandbox session runtime state must be boolean"
             )
 
 
@@ -1030,12 +1035,18 @@ class SessionApplication:
     ) -> SandboxRecord:
         """Resolve an ambiguous bare attach through session-bearing sandboxes."""
 
-        inventory = tuple(candidates)
+        inventory = tuple(
+            sandbox for sandbox in candidates if sandbox.session_runtime_active
+        )
         cwd = os.path.realpath(current_directory)
         associated = tuple(
             sandbox for sandbox in inventory if sandbox.launch_directory == cwd
         )
-        scopes = (associated, inventory) if associated else (inventory,)
+        scopes = (
+            (associated, inventory)
+            if associated and associated != inventory
+            else (inventory,)
+        )
         for scope in scopes:
             matches: list[SandboxRecord] = []
             for sandbox in scope:
