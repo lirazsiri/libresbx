@@ -2931,7 +2931,7 @@ def test_sanitized_git_environment_uses_only_the_transport_state_selector(
     assert "GIT_CONFIG_VALUE_0" not in environment
 
 
-def test_host_git_idle_detection_allows_quiet_cpu_activity():
+def test_host_git_wall_limit_allows_quiet_cpu_activity():
     import libresbx.git_return as git_return
 
     result = git_return._run_bounded_command(
@@ -2952,7 +2952,31 @@ def test_host_git_idle_detection_allows_quiet_cpu_activity():
     assert result.stdout == ""
 
 
-def test_host_git_idle_detection_kills_the_whole_inactive_process_group(tmp_path):
+def test_successful_host_git_command_does_not_scan_all_processes(monkeypatch):
+    import libresbx.git_return as git_return
+
+    original_scandir = os.scandir
+
+    def guarded_scandir(path):
+        if os.fspath(path) == "/proc":
+            raise AssertionError("successful host Git command scanned all processes")
+        return original_scandir(path)
+
+    monkeypatch.setattr(git_return.os, "scandir", guarded_scandir)
+
+    result = git_return._run_bounded_command(
+        (sys.executable, "-c", "pass"),
+        {"PATH": os.environ["PATH"]},
+        stdout_limit=1024,
+        stderr_limit=1024,
+        limits=SyncLimits(wall_seconds=2.0),
+        operation="run successful Git process",
+    )
+
+    assert result.returncode == 0
+
+
+def test_host_git_wall_limit_kills_the_whole_inactive_process_group(tmp_path):
     import libresbx.git_return as git_return
 
     child_pid = tmp_path / "child.pid"
@@ -2963,13 +2987,13 @@ def test_host_git_idle_detection_kills_the_whole_inactive_process_group(tmp_path
         "time.sleep(5)"
     )
 
-    with pytest.raises(GitWorkspaceError, match="idle-time limit"):
+    with pytest.raises(GitWorkspaceError, match="wall-time limit"):
         git_return._run_bounded_command(
             (sys.executable, "-c", script),
             {"PATH": os.environ["PATH"]},
             stdout_limit=1024,
             stderr_limit=1024,
-            limits=SyncLimits(idle_seconds=0.2, wall_seconds=2.0),
+            limits=SyncLimits(idle_seconds=0.1, wall_seconds=0.2),
             operation="run inactive Git process group",
         )
 
@@ -2980,7 +3004,7 @@ def test_host_git_idle_detection_kills_the_whole_inactive_process_group(tmp_path
     assert not Path(f"/proc/{descendant}").exists()
 
 
-def test_host_git_waits_for_real_pipe_hup_after_leader_exits_and_kills_descendant(
+def test_host_git_waits_for_real_pipe_hup_until_wall_limit_and_kills_descendant(
     tmp_path,
 ):
     import libresbx.git_return as git_return
@@ -2992,13 +3016,13 @@ def test_host_git_waits_for_real_pipe_hup_after_leader_exits_and_kills_descendan
         f"pathlib.Path({str(child_pid)!r}).write_text(str(child.pid))"
     )
 
-    with pytest.raises(GitWorkspaceError, match="idle-time limit"):
+    with pytest.raises(GitWorkspaceError, match="wall-time limit"):
         git_return._run_bounded_command(
             (sys.executable, "-c", script),
             {"PATH": os.environ["PATH"]},
             stdout_limit=1024,
             stderr_limit=1024,
-            limits=SyncLimits(idle_seconds=0.2, wall_seconds=2.0),
+            limits=SyncLimits(idle_seconds=0.1, wall_seconds=0.2),
             operation="run exited leader with inherited pipes",
         )
 
@@ -3024,13 +3048,13 @@ def test_exited_leader_descendant_ignoring_sigterm_is_escalated_and_gone(tmp_pat
         f"subprocess.Popen([sys.executable, '-c', {child_script!r}])"
     )
 
-    with pytest.raises(GitWorkspaceError, match="idle-time limit"):
+    with pytest.raises(GitWorkspaceError, match="wall-time limit"):
         git_return._run_bounded_command(
             (sys.executable, "-c", leader_script),
             {"PATH": os.environ["PATH"]},
             stdout_limit=1024,
             stderr_limit=1024,
-            limits=SyncLimits(idle_seconds=0.3, wall_seconds=3.0),
+            limits=SyncLimits(idle_seconds=0.1, wall_seconds=0.3),
             operation="run exited leader with SIGTERM-ignoring descendant",
         )
 

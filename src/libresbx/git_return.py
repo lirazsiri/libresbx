@@ -2460,12 +2460,6 @@ def _run_bounded_command_bytes(
         os.set_blocking(descriptor, False)
         selector.register(descriptor, select.POLLIN | select.POLLHUP | select.POLLERR)
     started = time.monotonic()
-    last_activity = started
-    activity = _process_group_activity(
-        group_identity.process_group, group_identity.session
-    )
-    if activity is None:
-        activity = ()
     try:
         while descriptors:
             now = time.monotonic()
@@ -2473,16 +2467,6 @@ def _run_bounded_command_bytes(
             if remaining <= 0:
                 raise _GitResourceLimitError(
                     f"{operation} exceeded its wall-time limit"
-                )
-            current_activity = _process_group_activity(
-                group_identity.process_group, group_identity.session
-            )
-            if current_activity is not None and current_activity != activity:
-                activity = current_activity
-                last_activity = now
-            if now - last_activity > limits.idle_seconds:
-                raise _GitResourceLimitError(
-                    f"{operation} exceeded its idle-time limit"
                 )
             events = selector.poll(min(int(remaining * 1000), 100))
             for descriptor, event in events:
@@ -3169,46 +3153,6 @@ def _capture_process_group_identity(
         _terminate_process_group(child)
         raise GitWorkspaceError("host Git child did not enter its own process group")
     return _ProcessGroupIdentity(process_group, session, start_time, pipe_inodes)
-
-
-def _process_group_activity(
-    process_group: int, session: int
-) -> tuple[tuple[object, ...], ...] | None:
-    """Return Linux process-group CPU/I/O activity without mistaking quiet for idle."""
-
-    try:
-        entries = os.scandir("/proc")
-    except OSError:
-        return None
-    activity: list[tuple[object, ...]] = []
-    with entries:
-        for entry in entries:
-            if not entry.name.isdigit():
-                continue
-            try:
-                fields = _read_process_stat(int(entry.name))
-                if int(fields[2]) != process_group or int(fields[3]) != session:
-                    continue
-                io_values: dict[str, int] = {}
-                for line in Path(entry.path, "io").read_text().splitlines():
-                    key, value = line.split(":", 1)
-                    if key in {"rchar", "wchar", "read_bytes", "write_bytes"}:
-                        io_values[key] = int(value.strip())
-                activity.append(
-                    (
-                        int(entry.name),
-                        fields[0],
-                        int(fields[7]),
-                        int(fields[9]),
-                        int(fields[11]),
-                        int(fields[12]),
-                        int(fields[19]),
-                        *(io_values.get(key, 0) for key in sorted(io_values)),
-                    )
-                )
-            except (FileNotFoundError, PermissionError, OSError, ValueError, IndexError):
-                continue
-    return tuple(sorted(activity)) or None
 
 
 def _verified_non_zombie_group_members(
