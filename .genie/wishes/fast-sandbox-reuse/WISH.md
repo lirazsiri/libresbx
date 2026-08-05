@@ -711,6 +711,24 @@ The approved plan remains ready for execution.
   architecture ownership checks, compilation, and diff checks passed.
 - **Fix budget:** resolved after loop 2 of 3.
 
+### Group 1 Quality Reviews, 2026-08-05
+
+- **Target:** `75b1767f621f1d103f25aef13e319a70eb642c45`
+- **Reviewers:** `/root/perf_fast_reuse_group3` and
+  `/root/arch_fast_reuse_group3`
+- **Verdicts:** performance **SHIP**; architecture and quality **SHIP**.
+- **Severity-tagged gaps:** no CRITICAL, HIGH, or MEDIUM gaps. One LOW
+  architecture note records that future plan fields must be classified across
+  stable, forced, preparation, and invocation identities.
+- **Performance evidence:** default reuse performs no COPY content reads,
+  adopted selection becomes exact-name lookup, and state fallbacks are bounded.
+  The engineer's seven-COPY cache ratio was 1.11 percent; independent read-only
+  samples confirmed metadata-hit work remains materially below full hashing.
+- **Architecture evidence:** state records are narrow versioned optimization
+  hints with bounded private atomic storage; guarded replacement, module
+  ownership, trust boundaries, and current readiness behavior remain intact.
+  No Group 2 completed-preparation state or broader subsystem was introduced.
+
 ### Group 3 Performance Review, 2026-08-05
 
 - **Target:** `8339dbe3a7bf2c1764e15af405a85f764d5b6bad`
