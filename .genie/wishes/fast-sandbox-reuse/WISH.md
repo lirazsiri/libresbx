@@ -697,6 +697,23 @@ The approved plan remains ready for execution.
   median. Live guest and installed CLI timing remains in Group 4.
 - **Fix budget:** loop 3 of 3, using the repository override.
 
+### Group 3 Performance Rereview, 2026-08-05
+
+- **Target:** `7a80f87819a9628b2fceff5f1c2ec56afe9c1897`
+- **Reviewer:** `/root/perf_fast_reuse_group3`
+- **Advisory verdict:** **SHIP**
+- **Severity-tagged gaps:** none.
+- **Resolved:** authoritative fallback always publishes its returned three-map
+  baseline. Missing or invalid baselines and failed or mismatched guest probes
+  skip impossible host comparisons, while a possible complete match remains
+  exactly one guest probe followed by one host probe.
+- **Measured evidence:** the read-only host probe warm median was 1.964 ms,
+  compared with 1.985 ms before the fix; baseline parsing plus two digests had
+  a 12.464 us median. The affected 957-test gate and eight focused fallback,
+  byte-safe, ABA, and retry nodes passed apart from the three unchanged Python
+  3.14 process-reaping failures already classified outside this diff.
+- **Fix budget:** resolved at loop 3 of 3.
+
 ---
 
 ## Files to Create/Modify
