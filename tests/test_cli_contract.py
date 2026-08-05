@@ -41,7 +41,9 @@ from libresbx.git_return import (
     acquire_workload_lease,
     create_generation,
     plan_workspace as real_plan_workspace,
+    store_session_host_context,
 )
+from libresbx.local_sessions import LocalDtachSessionProvider
 from libresbx.microsandbox_backend import (
     _LifecyclePreparationFailure,
     _SyncHookFailure,
@@ -5096,7 +5098,7 @@ def test_managed_run_keeps_running_by_default(tmp_path, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("autostop_failure", (False, True))
-def test_managed_existing_run_reconciles_pre_and_post_in_one_recovery(
+def test_managed_existing_run_skips_empty_inventory_in_one_recovery(
     tmp_path, monkeypatch, autostop_failure
 ):
     home = tmp_path / "home"
@@ -5181,8 +5183,9 @@ def test_managed_existing_run_reconciles_pre_and_post_in_one_recovery(
     assert events.count("start") == 1
     assert events.count("autostop") == 1
     assert events.count("recovery-stop") == 0
-    assert events.index("inventory") < events.index("workload-admit")
-    assert events.index("execute") < len(events) - 1 - events[::-1].index("inventory")
+    assert "inventory" not in events
+    assert events.index("start") < events.index("workload-admit")
+    assert events.index("execute") < events.index("autostop")
 
 
 @pytest.mark.parametrize(
@@ -5339,7 +5342,7 @@ def test_managed_existing_run_rearms_recovery_after_pre_session_autostop(
         ),
         list_session_contexts=lambda _name: (
             ((session_id, context),)
-            if evidence == "context-only" and context_present
+            if context_present
             else ()
         ),
         mark_session_reconciled=lambda *_args: None,
@@ -5470,10 +5473,17 @@ def test_managed_reuse_shares_live_session_but_blocks_uncertain_inventory(
     monkeypatch.setattr("libresbx.cli.MicrosandboxSession", Session)
     monkeypatch.setattr("libresbx.cli._isolated_workspace_hooks", hooks)
     monkeypatch.chdir(tmp_path)
+    environment = {"HOME": str(home)}
+    store_session_host_context(
+        StateLayout.from_environment(environment),
+        "box",
+        session_id.value,
+        SessionHostContext(sync_required=False, autostop=False),
+    )
 
     outcome = main(
         ["--autostop", "true"],
-        environment={"HOME": str(home)},
+        environment=environment,
         microsandbox_dependencies=_microsandbox_dependencies(run),
         session_application=SessionApplication(lambda: (), Provider()),
     )
@@ -6619,10 +6629,22 @@ def test_warm_managed_run_calls_only_version_exact_status_and_workload(
     }
     dependencies = MicrosandboxDependencies(run=run)
 
+    class EmptyLocalSessionTransport:
+        def capture(self, *_args, **_kwargs):
+            raise AssertionError(
+                "empty trusted session context must skip guest inventory"
+            )
+
+    session_application = SessionApplication(
+        lambda: (),
+        LocalDtachSessionProvider(EmptyLocalSessionTransport()),
+    )
+
     assert main(
         ["/bin/true"],
         environment=environment,
         microsandbox_dependencies=dependencies,
+        session_application=session_application,
     ) == 0
     calls.clear()
 
@@ -6630,6 +6652,7 @@ def test_warm_managed_run_calls_only_version_exact_status_and_workload(
         ["/bin/true"],
         environment=environment,
         microsandbox_dependencies=dependencies,
+        session_application=session_application,
     ) == 0
     assert [call[1] for call in calls] == ["--version", "inspect", "exec"]
     assert calls[1] == (

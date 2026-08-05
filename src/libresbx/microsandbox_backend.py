@@ -3561,6 +3561,26 @@ def reconcile_detachable_sessions(
     try:
         if not admission_held:
             admission = hooks.acquire_removal_admission(name)
+        catalog: dict[SessionId, SessionHostContext] = {}
+        if hooks.list_session_contexts is not None:
+            listed_contexts = hooks.list_session_contexts(name)
+            if len(listed_contexts) > MAX_RECONCILIATION_WORK_ITEMS:
+                raise _failure("session host context catalog exceeds 256 records")
+            catalog = dict(listed_contexts)
+            if not catalog:
+                if (
+                    coordinated_effect is not None
+                    and (
+                        coordinated_effect.consumes_runtime
+                        or coordinated_effect.requires_workload_exclusive
+                    )
+                ):
+                    workload_exclusive = hooks.try_acquire_workload_exclusive(name)
+                    if workload_exclusive is None:
+                        return ReconciliationResult((), ordinary_busy=True)
+                if coordinated_effect is not None:
+                    coordinated_effect.run(recovery)
+                return ReconciliationResult(())
         result = hooks.session_inventory(name)
         if not isinstance(result, ReconciliationResult):
             raise _failure("session provider returned an invalid reconciliation result")
@@ -3580,12 +3600,6 @@ def reconcile_detachable_sessions(
             if item.state
             in {ReconciliationState.PENDING, ReconciliationState.RECONCILED}
         )
-        catalog: dict[SessionId, SessionHostContext] = {}
-        if hooks.list_session_contexts is not None:
-            listed_contexts = hooks.list_session_contexts(name)
-            if len(listed_contexts) > MAX_RECONCILIATION_WORK_ITEMS:
-                raise _failure("session host context catalog exceeds 256 records")
-            catalog = dict(listed_contexts)
         if not terminal and not catalog:
             second = hooks.session_inventory(name)
             if not isinstance(second, ReconciliationResult):

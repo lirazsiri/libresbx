@@ -3661,9 +3661,89 @@ def test_terminal_autostop_invalidates_cached_selection_before_managed_run(
         "inspect:Stopped",
         "start",
         "exec",
-        "session:list",
-        "session:list",
     ]
+
+
+@pytest.mark.parametrize(
+    "item",
+    (
+        ReconciliationItem(SessionId("1"), ReconciliationState.LIVE),
+        ReconciliationItem(
+            SessionId("1"),
+            ReconciliationState.UNCERTAIN,
+            uncertainty=SessionUncertainty(
+                SessionUncertaintyReason.MALFORMED_STATE,
+                "injected uncertainty",
+            ),
+        ),
+    ),
+)
+def test_trusted_session_context_requires_live_or_uncertain_inventory(item):
+    inventory_calls = 0
+
+    def inventory(_name):
+        nonlocal inventory_calls
+        inventory_calls += 1
+        return ReconciliationResult((item,))
+
+    context = SessionHostContext(sync_required=False, autostop=False)
+    result = reconcile_detachable_sessions(
+        "box",
+        run=lambda *_args, **_kwargs: pytest.fail("provider run is unexpected"),
+        executable="/usr/bin/msb",
+        environment={},
+        hooks=_session_hooks(
+            session_inventory=inventory,
+            list_session_contexts=lambda _name: ((item.session_id, context),),
+        ),
+    )
+
+    assert result == ReconciliationResult((item,))
+    assert inventory_calls == 1
+
+
+def test_new_trusted_session_context_after_workload_gets_fresh_inventory():
+    session_id = SessionId("1")
+    context = SessionHostContext(sync_required=False, autostop=False)
+    contexts = {}
+    inventory_calls = 0
+
+    def inventory(_name):
+        nonlocal inventory_calls
+        inventory_calls += 1
+        return ReconciliationResult(
+            (ReconciliationItem(session_id, ReconciliationState.LIVE),)
+        )
+
+    hooks = _session_hooks(
+        session_inventory=inventory,
+        list_session_contexts=lambda _name: tuple(contexts.items()),
+    )
+    facts = MicrosandboxInvocationFacts()
+    facts._inspections["box"] = {
+        "status": "Running",
+        "active_config": {"labels": {}},
+    }
+
+    def workload(_recovery):
+        contexts[session_id] = context
+        return "executed"
+
+    value, result = coordinate_managed_workload(
+        "box",
+        run=lambda *_args, **_kwargs: pytest.fail("provider run is unexpected"),
+        executable="/usr/bin/msb",
+        environment={},
+        hooks=hooks,
+        workload=workload,
+        facts=facts,
+    )
+
+    assert value == "executed"
+    assert result == ReconciliationResult(
+        (ReconciliationItem(session_id, ReconciliationState.LIVE),)
+    )
+    assert inventory_calls == 1
 
 
 @pytest.mark.parametrize(
@@ -4456,7 +4536,7 @@ def test_provider_exec_rearms_recovery_after_pre_session_autostop(
         session_inventory=inventory,
         list_session_contexts=lambda _name: (
             ((session_id, context),)
-            if evidence == "context-only" and context_present
+            if context_present
             else ()
         ),
         load_session_context=lambda _name, _session: (
