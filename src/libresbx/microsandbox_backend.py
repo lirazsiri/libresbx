@@ -2732,7 +2732,9 @@ def render_microsandbox_sync_failure(
     elif failure.primary_safe_message is not None:
         context.append(failure.primary_safe_message)
 
-    if failure.reason in {"pre-stop", "pre-remove"}:
+    if failure.reason == "pre-remove" and failure.runtime_restored:
+        context.append("Sandbox was not removed.")
+    elif failure.reason in {"pre-stop", "pre-remove"}:
         assert failure.command is not None
         if failure.runtime_restored:
             consequence = (
@@ -4145,7 +4147,7 @@ def _execute_prepared_lifecycle_operation(
         else ()
     )
 
-    synchronized: list[tuple[_InspectedSandbox, object, object]] = []
+    synchronized: list[tuple[_InspectedSandbox, object, object | None]] = []
     with ExitStack() as locks:
         for name in sorted(targets):
             _inspected, isolated = targets[name]
@@ -4170,7 +4172,22 @@ def _execute_prepared_lifecycle_operation(
                     require_clean=command == "rm" and not force,
                 )
             except MicrosandboxLifecycleSyncFailure as error:
-                raise _pre_lifecycle_failure(command, error) from error
+                if command != "rm" or not force or not error.runtime_restored:
+                    raise _pre_lifecycle_failure(command, error) from error
+                warning = (
+                    error.primary_safe_message
+                    or "Git synchronization failed."
+                )
+                sandbox = sanitize_session_display(inspected.name)
+                print(
+                    f"Sandbox '{sandbox}': {warning}\n"
+                    "Continuing forced removal; some changes may not have "
+                    "synchronized.",
+                    file=sys.stderr,
+                )
+                refreshed = inspected
+                current_isolated = isolated
+                result = None
             except InfrastructureFailure as error:
                 raise _pre_lifecycle_failure(
                     command,
@@ -4203,7 +4220,7 @@ def _execute_synchronized_lifecycle_transition(
     command: str,
     operation: tuple[str, ...],
     names: tuple[str, ...],
-    synchronized: list[tuple[_InspectedSandbox, object, object]],
+    synchronized: list[tuple[_InspectedSandbox, object, object | None]],
     *,
     inspected_targets: list[_InspectedSandbox],
     managed_targets: set[str],

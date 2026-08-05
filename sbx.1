@@ -416,7 +416,9 @@ multiple matches are rejected rather than narrowed to the exact name.
 discards uncommitted guest changes, blocks new commands, stops active ones,
 explicitly terminates live detachable sessions, waits for synchronization and
 cleanup, and performs final Git synchronization before deletion. Use both
-options when both conditions apply.
+options when both conditions apply. If final synchronization fails but the
+sandbox is safely ready for removal, forced removal continues. Unsynchronized
+committed and uncommitted guest work may be lost.
 .PP
 Each
 .B run
@@ -1207,7 +1209,9 @@ Before removal, commit any work you want to keep. LibreSBX refuses to remove a
 sandbox with uncommitted Git changes unless you use
 .B sbx rm --force SELECTOR
 to discard them. Ignored files do not affect this check. If fetching branches
-fails, the sandbox keeps running and is not removed.
+fails, ordinary removal leaves the sandbox in place. Forced removal continues
+when the sandbox is safely ready for removal, so unsynchronized committed and
+uncommitted guest work may be lost.
 .PP
 The automatic fetch described above only brings branches from the sandbox to
 the host. By default, the explicit

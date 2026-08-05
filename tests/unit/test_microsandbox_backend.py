@@ -5881,13 +5881,17 @@ def test_destructive_hook_failure_blocks_provider_mutation(command):
     assert captured.value.restoration_failure is None
     rendered = render_microsandbox_sync_failure(captured.value)
     assert "Synchronization hook failed" in rendered
-    assert f"Managed {command} failed before the requested operation" in rendered
+    if command == "rm":
+        assert rendered.endswith("Sandbox was not removed.")
+    else:
+        assert "Managed stop failed before the requested operation" in rendered
     provider_operations = [call[1] for call in runner.calls]
     assert provider_operations.count(command) == 0
     assert events.index("outbound") < events.index("lock-exit")
 
 
-def test_hook_failure_with_restoration_uncertainty_prevents_removal():
+@pytest.mark.parametrize("force", [False, True])
+def test_hook_failure_with_restoration_uncertainty_prevents_removal(force):
     events = []
     runner = LifecycleSyncRunner(
         status="Stopped",
@@ -5909,7 +5913,7 @@ def test_hook_failure_with_restoration_uncertainty_prevents_removal():
 
     with pytest.raises(MicrosandboxLifecycleSyncFailure) as captured:
         execute_provider_command(
-            ("rm",),
+            ("rm", "--force") if force else ("rm",),
             executable="/usr/bin/msb",
             selector="box",
             environment={},
@@ -6147,12 +6151,16 @@ def test_recreated_generation_is_rejected_before_sync_provider_or_cleanup():
     assert events == [("lock", "old")]
 
 
-def test_rm_cleanup_receives_the_under_lock_validated_generation():
+@pytest.mark.parametrize("force", [False, True])
+def test_rm_cleanup_receives_successful_sync_result_and_validated_generation(
+    force,
+):
     initial = object()
     validated = object()
     loads = iter((initial, validated))
     synchronized = []
     removed = []
+    sync_result = _empty_sync_result()
 
     @contextmanager
     def lock(value):
@@ -6170,20 +6178,21 @@ def test_rm_cleanup_receives_the_under_lock_validated_generation():
         ),
         synchronize_locked=lambda value: (
             synchronized.append(value)
-            or _empty_sync_result()
+            or sync_result
         ),
         synchronize_inbound_locked=lambda *_args: InboundSyncResult(),
         report_sync=lambda *_args: None,
         report_explicit_sync=lambda *_args: None,
         report_stale_snapshot=lambda *_args: None,
-        removed=lambda value, _result: removed.append(value),
+        removed=lambda value, result: removed.append((value, result)),
         **_unused_workload_hooks(),
     )
 
     outcome = execute_provider_command(
-        ("rm",),
+        ("rm", "--force") if force else ("rm",),
         executable="/usr/bin/msb",
         selector="box",
+        selector_force=force,
         environment={},
         dependencies=MicrosandboxDependencies(run=runner),
         lifecycle_hooks=hooks,
@@ -6191,7 +6200,7 @@ def test_rm_cleanup_receives_the_under_lock_validated_generation():
 
     assert outcome.exit_code == 0
     assert synchronized == [validated]
-    assert removed == [validated]
+    assert removed == [(validated, sync_result)]
 
 
 def test_execute_provider_command_uses_distinct_sync_reporters():

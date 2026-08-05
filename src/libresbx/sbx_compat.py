@@ -339,12 +339,14 @@ Removal refuses isolated workspaces with uncommitted Git changes and sandboxes
 with active LibreSBX workloads, including live detachable sessions. Use --all
 to remove every sandbox matched by SELECTOR. Use --force to discard uncommitted
 Git changes, stop and wait for active workloads, and explicitly terminate live
-detachable sessions.
+detachable sessions. Forced removal still attempts final Git synchronization.
+If synchronization fails but the sandbox is safely ready for removal, removal
+continues; unsynchronized committed and uncommitted guest work may be lost.
 
 Options:
       --all       Remove every sandbox matched by SELECTOR
-  -f, --force     Discard uncommitted Git changes; stop and wait for active
-                  workloads, explicitly terminating live detachable sessions
+  -f, --force     Best-effort final sync; discard guest changes, stop and wait
+                  for workloads, and terminate live detachable sessions
 """,
     "cp": """Usage: sbx cp SOURCE DESTINATION
 

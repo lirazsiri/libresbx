@@ -1733,7 +1733,7 @@ def _provider_lifecycle_hooks(
 
     def removed(isolated: object, value: object) -> None:
         assert isinstance(isolated, _IsolatedLifecycle)
-        assert isinstance(value, DirectSyncResult)
+        assert value is None or isinstance(value, DirectSyncResult)
         try:
             discard_generation(isolated.state, layout)
         except (OSError, ValueError, GitWorkspaceError) as error:

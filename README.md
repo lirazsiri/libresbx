@@ -130,10 +130,9 @@ sbx --name 7486 codex
 sbx exec -it 7486 -- bash
 ```
 
-When finished, remove the sandbox with `sbx rm .`. Removal preserves commits
-already returned to the host. `sbx rm --force .` is destructive: it discards
-uncommitted changes in the guest and cannot undo changes the guest already made
-to host files.
+`sbx rm --force .` is destructive: it discards uncommitted changes in the guest
+and cannot undo changes the guest already made to host files. Final Git sync is
+attempted; a safely restored failure may lose unsynchronized commits.
 
 ### Use Docker in the guest
 

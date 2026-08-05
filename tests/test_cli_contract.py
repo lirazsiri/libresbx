@@ -212,6 +212,23 @@ def test_manual_command_subsections_match_local_cli_contracts():
         assert consequence in section_prose, (command, consequence)
 
 
+def test_rm_help_and_manual_describe_best_effort_forced_sync():
+    help_prose = " ".join(compatibility_help_text("rm").split())
+    assert "Forced removal still attempts final Git synchronization" in help_prose
+    assert "removal continues" in help_prose
+    assert "unsynchronized committed and uncommitted guest work may be lost" in (
+        help_prose
+    )
+
+    manual_prose = " ".join(
+        (Path(__file__).parents[1] / "sbx.1").read_text().split()
+    )
+    assert "forced removal continues" in manual_prose.casefold()
+    assert "unsynchronized committed and uncommitted guest work may be lost" in (
+        manual_prose.casefold()
+    )
+
+
 def test_selector_cardinality_contract_distinguishes_singular_and_multi_match():
     root = Path(__file__).parents[1]
     raw_manual = (root / "sbx.1").read_text().replace(
@@ -766,6 +783,11 @@ def _named_isolated_state(tmp_path, state, name):
 
 
 def _pre_lifecycle_failure(command, category, *, restored=True):
+    if command == "rm" and restored:
+        return (
+            f"Git synchronization failed ({category}).\n"
+            "Sandbox was not removed."
+        )
     consequence = (
         "Isolated state was preserved and the original sandbox runtime state "
         "was retained or restored; repair the failure and retry."
@@ -3589,8 +3611,8 @@ def test_managed_rm_refuses_dirty_isolated_worktree_without_force(
     )
 
 
-def test_managed_rm_force_skips_dirty_check_but_still_synchronizes(
-    tmp_path, monkeypatch
+def test_managed_rm_force_continues_after_resource_limited_sync(
+    tmp_path, monkeypatch, capsys
 ):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
@@ -3598,6 +3620,7 @@ def test_managed_rm_force_skips_dirty_check_but_still_synchronizes(
     state, document, _prefix = _isolated_runtime(tmp_path)
     calls = []
     discarded = []
+    sync_calls = 0
 
     def run(argv, **kwargs):
         calls.append(tuple(argv))
@@ -3611,10 +3634,12 @@ def test_managed_rm_force_skips_dirty_check_but_still_synchronizes(
         "libresbx.cli.guest_worktree_is_clean",
         lambda *a, **k: pytest.fail("forced removal checked worktree cleanliness"),
     )
-    monkeypatch.setattr(
-        "libresbx.cli.synchronize_generation_locked",
-        lambda *a, **k: _unchanged_sync(),
-    )
+    def synchronize(*_args, **_kwargs):
+        nonlocal sync_calls
+        sync_calls += 1
+        raise GitSyncFailure("resource-limit")
+
+    monkeypatch.setattr("libresbx.cli.synchronize_generation_locked", synchronize)
     monkeypatch.setattr(
         "libresbx.cli.discard_generation",
         lambda *args: discarded.append(args),
@@ -3630,7 +3655,12 @@ def test_managed_rm_force_skips_dirty_check_but_still_synchronizes(
         (str(binary), "stop", "box"),
         (str(binary), "rm", "--force", "box"),
     ]
+    assert sync_calls == 1
     assert discarded
+    assert capsys.readouterr().err == (
+        "Sandbox 'box': Git synchronization failed (resource limit).\n"
+        "Continuing forced removal; some changes may not have synchronized.\n"
+    )
 
 
 @pytest.mark.parametrize("status", ["Running", "Stopped"])
@@ -3932,9 +3962,8 @@ def test_multi_target_provider_failure_reports_runtime_state_as_uncertain(
     assert capsys.readouterr().err.strip() == _provider_lifecycle_failure(command)
 
 
-@pytest.mark.parametrize("command", ["stop", "rm"])
-def test_multi_target_second_sync_failure_never_attempts_provider_operation(
-    tmp_path, monkeypatch, capsys, command
+def test_multi_target_second_sync_failure_never_attempts_stop(
+    tmp_path, monkeypatch, capsys
 ):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
@@ -3971,27 +4000,135 @@ def test_multi_target_second_sync_failure_never_attempts_provider_operation(
     monkeypatch.setattr("libresbx.cli.synchronize_generation_locked", synchronize)
 
     assert main(
-        [
-            command,
-            *(
-                ["--all", "--force"]
-                if command == "rm"
-                else []
-            ),
-            "box",
-        ],
+        ["stop", "box"],
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(run),
     ) == 1
 
     assert sync_calls == 2
     assert not any(
-        call[1] == command
+        call[1] == "stop"
         for call in calls
     )
     assert capsys.readouterr().err.strip() == _pre_lifecycle_failure(
-        command, "transport"
+        "stop", "transport"
     )
+
+
+def test_forced_multi_target_rm_continues_after_one_restored_sync_failure(
+    tmp_path, monkeypatch, capsys
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    state, document, _prefix = _isolated_runtime(tmp_path, status="Stopped")
+    states = {
+        name: _named_isolated_state(tmp_path, state, name)
+        for name in ("box-a", "box-b")
+    }
+    calls = []
+    synchronized = []
+    discarded = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": "box-a"}, {"name": "box-b"}])
+        elif argv[1] == "inspect":
+            stdout = json.dumps(document)
+        else:
+            stdout = ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    def synchronize(current, *_args, **_kwargs):
+        name = current.manifest.sandbox_name
+        synchronized.append(name)
+        if name == "box-b":
+            raise GitSyncFailure("resource-limit")
+        return _unchanged_sync()
+
+    monkeypatch.setattr(
+        "libresbx.cli.load_runtime_generation",
+        lambda _layout, *, sandbox_name, labels: states[sandbox_name],
+    )
+    monkeypatch.setattr("libresbx.cli.synchronize_generation_locked", synchronize)
+    monkeypatch.setattr(
+        "libresbx.cli.discard_generation",
+        lambda current, _layout: discarded.append(current.manifest.sandbox_name),
+    )
+
+    assert main(
+        ["rm", "--all", "--force", "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    ) == 0
+
+    assert synchronized == ["box-a", "box-b"]
+    assert discarded == ["box-a", "box-b"]
+    assert (str(binary), "rm", "--force", "box-a", "box-b") in calls
+    assert capsys.readouterr().err == (
+        "Sandbox 'box-b': Git synchronization failed (resource limit).\n"
+        "Continuing forced removal; some changes may not have synchronized.\n"
+    )
+
+
+def test_forced_multi_target_rm_blocks_after_unrestored_sync_failure(
+    tmp_path, monkeypatch, capsys
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    state, document, _prefix = _isolated_runtime(tmp_path, status="Stopped")
+    states = {
+        name: _named_isolated_state(tmp_path, state, name)
+        for name in ("box-a", "box-b")
+    }
+    calls = []
+    synchronized = []
+    discarded = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": "box-a"}, {"name": "box-b"}])
+        elif argv[1] == "inspect":
+            stdout = json.dumps(document)
+        else:
+            stdout = ""
+        if argv[1:] == ("stop", "box-b"):
+            return subprocess.CompletedProcess(argv, 91, "", "restore failed")
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    def synchronize(current, *_args, **_kwargs):
+        name = current.manifest.sandbox_name
+        synchronized.append(name)
+        if name == "box-b":
+            raise GitSyncFailure("resource-limit")
+        return _unchanged_sync()
+
+    monkeypatch.setattr(
+        "libresbx.cli.load_runtime_generation",
+        lambda _layout, *, sandbox_name, labels: states[sandbox_name],
+    )
+    monkeypatch.setattr("libresbx.cli.synchronize_generation_locked", synchronize)
+    monkeypatch.setattr(
+        "libresbx.cli.discard_generation",
+        lambda current, _layout: discarded.append(current.manifest.sandbox_name),
+    )
+
+    assert main(
+        ["rm", "--all", "--force", "box"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    ) == 1
+
+    assert synchronized == ["box-a", "box-b"]
+    assert discarded == []
+    assert not any(call[1] == "rm" for call in calls)
+    assert (str(binary), "stop", "box-b") in calls
+    error = capsys.readouterr().err
+    assert "sandbox runtime restoration failed" in error
+    assert "Continuing forced removal" not in error
 
 
 def test_successful_pre_stop_sync_does_not_stop_originally_stopped_target_twice(
