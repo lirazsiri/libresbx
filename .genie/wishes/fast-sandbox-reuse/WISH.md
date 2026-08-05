@@ -621,6 +621,25 @@ The approved plan remains ready for execution.
   excluded test and helper blocks are byte-identical between base and target.
 - **Fix budget:** loop 1 of 3, using the repository override.
 
+### Group 3 Execution Rereview, 2026-08-05T06:41:08Z
+
+- **Target:** `0827fbdff8b85076f0c8d0b53e00b92fdd47f0e9`
+- **Reviewer:** `/root/review_fast_reuse_group3`
+- **Verdict:** **FIX-FIRST**
+- **Resolved:** fallback publication now records the host-head map actually
+  used for pruning, and deterministic `H0 -> H1 -> H0` coverage proves repair
+  on the next synchronization without adding an unchanged-path command.
+- **HIGH gap:** host-contained pruning now reads ref names through strict UTF-8
+  text decoding, so a valid non-UTF-8 host branch name fails synchronization.
+  Use the bounded byte-safe command path and add transport coverage.
+- **HIGH gap:** the existing real-Git inbound retry fixture sends the new guest
+  digest probe to upload-pack, causing an extra fallback fetch. Route probe and
+  transport arguments separately and assert first-fetch/second-probe behavior.
+- **Evidence:** the required suite had 470 passes plus the three unchanged
+  Python 3.14 process-reaping failures. The aggregate gate exposed the retry
+  fixture regression; its seven other failures were outside the Group 3 diff.
+- **Fix budget:** loop 2 of 3, using the repository override.
+
 ---
 
 ## Files to Create/Modify
