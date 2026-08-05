@@ -729,6 +729,18 @@ The approved plan remains ready for execution.
   ownership, trust boundaries, and current readiness behavior remain intact.
   No Group 2 completed-preparation state or broader subsystem was introduced.
 
+### Group 1 Integration Validation, 2026-08-05
+
+- **Integrated commit:** `5e4c8da9261cfd8d53c81c7eb70b3270a74ca9e5`
+- **Candidate:** `75b1767f621f1d103f25aef13e319a70eb642c45`
+- **Result:** all 1,048 Group 1 tests passed on the integration tree. The
+  widened cross-group Git, CLI, and backend gate passed 969 tests with only the
+  three previously classified Python 3.14 process-reaping nodes deselected.
+  Compileall and aggregate diff checks passed.
+- **Scope rationale:** Groups 1 and 3 both touched the Microsandbox backend
+  contract surface, so validation repeated both group gates after the automatic
+  merge rather than relying only on their isolated branch results.
+
 ### Group 3 Performance Review, 2026-08-05
 
 - **Target:** `8339dbe3a7bf2c1764e15af405a85f764d5b6bad`
