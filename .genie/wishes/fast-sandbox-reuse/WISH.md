@@ -909,6 +909,23 @@ The approved plan remains ready for execution.
   retained slow path, and no false completion publication.
 - **Quality fix budget:** loop 1 of 1.
 
+### Group 2 Quality Rereview, 2026-08-05
+
+- **Target:** `703a4c34942e93786d0dd4049071543bc0bd83d9`
+- **Reviewer:** `/root/arch_fast_reuse_group3`
+- **Verdict:** **SHIP**
+- **Severity-tagged gaps:** none.
+- **Resolved:** completed-preparation state publishes only after a fresh sandbox
+  is created and all preparation stages succeed. Existing sandboxes with absent
+  or mismatched evidence retain live readiness checks and receive no marker.
+  Interrupted template `RUN` remains uncertified; marker-write failure cannot
+  become in-memory success.
+- **Validation:** six direct and twenty affected preparation, warm-path, and
+  pending-session nodes passed; the affected gate had 814 passes and two opt-in
+  skips with two separately reproduced transient nodes deselected. Compile and
+  diff checks passed.
+- **Quality fix budget:** resolved at loop 1 of 1.
+
 ### Group 3 Performance Review, 2026-08-05
 
 - **Target:** `8339dbe3a7bf2c1764e15af405a85f764d5b6bad`
