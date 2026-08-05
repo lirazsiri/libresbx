@@ -654,7 +654,6 @@ while test "$count" -lt 200; do
     test -S "$socket" && test ! -L "$socket" || exit 72
     if test -e "$ready" || test -L "$ready"; then
         verify_attachment_identity || exit 72
-        verify_runtime_identity || exit 72
         rm -f "$ready" "$ready_temporary" || exit 72
         exit 0
     fi

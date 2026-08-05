@@ -749,7 +749,9 @@ def test_terminal_wrapper_owns_claim_and_dtach_in_one_shell_lifetime():
     assert "release_claim" not in attach_script
 
 
-def test_real_attach_script_admits_two_paused_clients(tmp_path):
+def test_real_attach_script_admits_two_paused_clients_without_runtime_identity(
+    tmp_path: Path,
+):
     session_id = "s-" + "5" * 32
     (tmp_path / f"{session_id}.json").write_text("{}")
     socket_path = tmp_path / f"{session_id}.socket"
@@ -789,6 +791,7 @@ def test_real_attach_script_admits_two_paused_clients(tmp_path):
             if time.monotonic() >= deadline:
                 pytest.fail("both attachments did not publish exact readiness")
             time.sleep(0.01)
+        assert not (tmp_path / f"{session_id}.pgid").exists()
         assert all(len(path.read_text().split()) == 4 for path in ready_paths)
         for owner in owners:
             completed = subprocess.run(
@@ -806,7 +809,10 @@ def test_real_attach_script_admits_two_paused_clients(tmp_path):
                 capture_output=True,
                 timeout=3,
             )
-            assert completed.returncode == 72
+            assert completed.returncode == 0
+            assert not (
+                tmp_path / f"{session_id}.attach-{owner}.ready"
+            ).exists()
         assert not (tmp_path / f"{session_id}.claim").exists()
     finally:
         for endpoint in endpoints:
