@@ -7204,7 +7204,7 @@ class MicrosandboxSession:
                         f"{primary.message}\nCleanup also failed: {cleanup.message}"
                     ) from primary
                 raise
-        if self._persist_selection and (created or not preparation_completed):
+        if self._persist_selection and created:
             _publish_completed_preparation(self.plan, self._facts)
         self._prepared_action = action
         return action

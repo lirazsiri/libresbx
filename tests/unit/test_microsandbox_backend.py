@@ -1720,7 +1720,7 @@ def test_generation_replacement_rejects_stale_completion_and_rechecks_agent(
     assert all(call[1] != "list" for call in calls)
     assert json.loads(record_path.read_text())["completed_preparation"][
         "creation_label"
-    ] == current_creation
+    ] == stale_creation
 
 
 def test_matching_generation_agent_corruption_is_ordinary_workload_failure(
@@ -2030,6 +2030,101 @@ def test_preparation_failure_never_publishes_completed_state(tmp_path):
     with pytest.raises(InfrastructureFailure, match="status 17"):
         session.execute()
 
+    assert not (
+        Path(layout.root)
+        / "selections"
+        / f"{plan.reuse_identity}.json"
+    ).exists()
+
+
+def test_interrupted_template_preparation_is_not_certified_on_reconnect(
+    tmp_path,
+):
+    layout = StateLayout(str(tmp_path / "state"))
+    instruction = TemplateRun("echo interrupted", 3)
+    template = builtin_template("codex")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        agent="codex",
+        agent_payload=_payload("codex", directory=True),
+        template=replace(template, runs=(instruction,)),
+        state_layout=layout,
+    )
+    runner = PreparationRunner(
+        plan, interrupt_instruction_once=instruction.command
+    )
+    record_path = (
+        Path(layout.root)
+        / "selections"
+        / f"{plan.reuse_identity}.json"
+    )
+
+    with pytest.raises(KeyboardInterrupt):
+        MicrosandboxSession(
+            plan,
+            executable="/usr/bin/msb",
+            host_environment={},
+            dependencies=MicrosandboxDependencies(run=runner),
+            facts=MicrosandboxInvocationFacts(),
+            existing=False,
+        ).prepare()
+
+    assert runner.present is True
+    assert not record_path.exists()
+    first_call_count = len(runner.calls)
+
+    assert MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        facts=MicrosandboxInvocationFacts(),
+        existing=True,
+    ).prepare() == "Reconnected to"
+
+    retry_commands = [call[0] for call in runner.calls[first_call_count:]]
+    assert plan.agent_probe_argv("/usr/bin/msb") in retry_commands
+    assert plan.preparation_argv("/usr/bin/msb", instruction) not in retry_commands
+    assert not record_path.exists()
+
+
+def test_fresh_completion_write_failure_is_not_cached_as_success(
+    tmp_path, monkeypatch
+):
+    layout = StateLayout(str(tmp_path / "state"))
+    instruction = TemplateRun("echo prepared", 3)
+    plan = _plan(
+        tmp_path,
+        template=_template(tmp_path / "template", runs=(instruction,)),
+        state_layout=layout,
+    )
+    runner = PreparationRunner(plan)
+    facts = MicrosandboxInvocationFacts()
+
+    def fail_write(selected, name, *, completed=None):
+        assert selected is plan
+        assert name == plan.sandbox_name
+        assert completed is not None
+        assert plan.preparation_argv("/usr/bin/msb", instruction) in [
+            call[0] for call in runner.calls
+        ]
+        return None
+
+    monkeypatch.setattr(
+        microsandbox_backend, "_write_selection_record", fail_write
+    )
+
+    assert MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        facts=facts,
+        existing=False,
+    ).prepare() == "Created"
+
+    assert facts._selection_record is None
     assert not (
         Path(layout.root)
         / "selections"
@@ -13675,6 +13770,7 @@ class PreparationRunner:
         status="Running",
         inspect_documents=None,
         fail_instruction_once=None,
+        interrupt_instruction_once=None,
         rm_returncode=0,
         readiness_response=None,
     ):
@@ -13683,6 +13779,7 @@ class PreparationRunner:
         self.ready = ready
         self.status = status
         self.fail_instruction_once = fail_instruction_once
+        self.interrupt_instruction_once = interrupt_instruction_once
         self.rm_returncode = rm_returncode
         self.readiness_response = readiness_response
         self.calls = []
@@ -13729,8 +13826,21 @@ class PreparationRunner:
             return subprocess.CompletedProcess(argv, 0, "", "")
         if operation == "exec":
             command = argv[-1]
-            if "--version" in argv and kwargs.get("capture_output"):
-                return subprocess.CompletedProcess(argv, 0, "codex 0.144.5", "")
+            if (
+                self.interrupt_instruction_once is not None
+                and command == self.interrupt_instruction_once
+            ):
+                self.interrupt_instruction_once = None
+                raise KeyboardInterrupt
+            if argv == self.plan.agent_probe_argv("/usr/bin/msb"):
+                payload = self.plan.agent_payload
+                assert payload is not None
+                return subprocess.CompletedProcess(
+                    argv,
+                    payload.version.status,
+                    payload.version.stdout,
+                    payload.version.stderr,
+                )
             if (
                 self.fail_instruction_once is not None
                 and command == self.fail_instruction_once
