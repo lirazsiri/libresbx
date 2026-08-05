@@ -657,6 +657,46 @@ The approved plan remains ready for execution.
   three deselections, and seven failures classified outside the Group 3 diff.
 - **Fix budget:** resolved after loop 2 of 3.
 
+### Group 1 Execution Review, 2026-08-05T07:00:41Z
+
+- **Target:** `c2fcb651a541b1ec6faf13d45d862b8774d3230a`
+- **Reviewer:** `/root/review_fast_reuse_group1`
+- **Verdict:** **FIX-FIRST**
+- **HIGH gap:** selected preparation revision is never populated, so an
+  unchanged `--refresh` always replaces the sandbox. Populate authoritative
+  Group 1 revision evidence and test unchanged plus invocation-only changes.
+- **HIGH gap:** existing reuse suppresses agent and Docker readiness behavior
+  before Group 2's creation label and completed-preparation evidence exist.
+  Restore the current probes and defer that atomic behavior change to Group 2.
+- **HIGH gap:** forced named refresh rebuilds the plan with the selected stored
+  workspace policy but constructs hooks from the caller's earlier policy. Use
+  the selected policy consistently and cover both forced mode directions.
+- **HIGH gap:** legacy adoption still performs full discovery every invocation
+  because no bounded selection record is persisted. Implement the approved
+  one-time adoption state without pulling in Group 2 preparation facts.
+- **Evidence:** 1,039 focused tests, compileall, diff check, and architecture
+  ownership gate passed. Seven-COPY cached resolution measured 0.446 ms versus
+  40.124 ms uncached. The deferred manual grammar failure belongs to Group 4.
+- **Fix budget:** loop 1 of 3, using the repository override.
+
+### Group 3 Performance Review, 2026-08-05
+
+- **Target:** `8339dbe3a7bf2c1764e15af405a85f764d5b6bad`
+- **Reviewer:** `/root/perf_fast_reuse_group3`
+- **Advisory verdict:** **FIX-FIRST**
+- **MEDIUM gap:** a failed preliminary host probe suppresses baseline
+  publication even after the authoritative fetch and both pruning passes
+  succeed, so the next unchanged invocation repeats the full path. Publish the
+  baseline solely from the successful authoritative result.
+- **LOW gap:** the host comparison runs when no valid baseline exists or the
+  guest probe already failed or mismatched. Only run it while a fast-path match
+  remains possible.
+- **Measured evidence:** the complete match performs one bounded guest probe
+  and one combined host probe. A 21-run read-only host probe had a 1.985 ms warm
+  median; 10,000 baseline parse and two-digest iterations had a 12.555 us
+  median. Live guest and installed CLI timing remains in Group 4.
+- **Fix budget:** loop 3 of 3, using the repository override.
+
 ---
 
 ## Files to Create/Modify
