@@ -5590,7 +5590,10 @@ def test_ls_counts_a_real_active_workload_lease_in_status(tmp_path, capsys):
     assert "  Running 1  " in capsys.readouterr().out.splitlines()[1]
 
 
-def test_ls_directory_selector_uses_native_label_filter(tmp_path, capsys):
+@pytest.mark.parametrize("options", [[], ["--quiet"], ["--json"]])
+def test_ls_directory_selector_inspects_full_provider_inventory(
+    options, tmp_path, capsys
+):
     project = tmp_path / "project"
     project.mkdir()
     home = tmp_path / "home"
@@ -5601,52 +5604,45 @@ def test_ls_directory_selector_uses_native_label_filter(tmp_path, capsys):
     def run(argv, **kwargs):
         argv = tuple(argv)
         calls.append((argv, kwargs))
-        stdout = (
-            json.dumps([{"name": "box", "status": "Stopped"}])
-            if argv[1] == "list"
-            else json.dumps(
-                {"status": "Stopped", "config": {"labels": {}}}
+        if argv[1] == "list":
+            records = [
+                {"name": "indexed", "status": "Running"},
+                {"name": "legacy", "status": "Running"},
+                {"name": "elsewhere", "status": "Running"},
+                {"name": "unmanaged", "status": "Running"},
+            ]
+            if "--label" in argv:
+                records = records[:1]
+            stdout = json.dumps(records)
+        else:
+            labels = {
+                "sbx.managed": "false" if argv[-1] == "unmanaged" else "true",
+                "sbx.host-cwd": (
+                    str(tmp_path)
+                    if argv[-1] == "elsewhere"
+                    else str(project / ".." / "project")
+                    if argv[-1] == "legacy"
+                    else str(project)
+                ),
+            }
+            stdout = json.dumps(
+                {"status": "Running", "active_config": {"labels": labels}}
             )
-        )
         return subprocess.CompletedProcess(argv, 0, stdout, "")
 
     result = main(
-        ["ls", str(project)],
+        ["ls", *options, str(project)],
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(run),
     )
 
     assert result == 0
-    assert calls == [
-        (
-            (
-                str(binary),
-                "list",
-                "--format",
-                "json",
-                "--label",
-                "sbx.managed=true",
-                "--label",
-                f"sbx.host-cwd={project}",
-            ),
-            {
-                "env": {"HOME": str(home)},
-                "check": False,
-                "capture_output": True,
-                "text": True,
-            },
-        ),
-        (
-            (str(binary), "inspect", "--format", "json", "box"),
-            {
-                "env": {"HOME": str(home)},
-                "check": False,
-                "capture_output": True,
-                "text": True,
-            },
-        ),
-    ]
-    assert "NAME" in capsys.readouterr().out
+    assert calls[0][0] == (str(binary), "list", "--format", "json")
+    output = capsys.readouterr().out
+    assert "indexed" in output
+    assert "legacy" in output
+    assert "elsewhere" not in output
+    assert "unmanaged" not in output
 
 
 def test_ls_empty_directory_inventory_prints_nothing(tmp_path, capsys):
@@ -5669,7 +5665,7 @@ def test_ls_empty_directory_inventory_prints_nothing(tmp_path, capsys):
     assert capsys.readouterr().out == ""
 
 
-def test_ls_without_selector_uses_current_directory_label(
+def test_ls_without_selector_inspects_current_directory(
     tmp_path, monkeypatch, capsys
 ):
     project = tmp_path / "project"
@@ -5686,7 +5682,15 @@ def test_ls_without_selector_uses_current_directory_label(
             json.dumps([{"name": "box", "status": "Running"}])
             if argv[1] == "list"
             else json.dumps(
-                {"status": "Running", "active_config": {"labels": {}}}
+                {
+                    "status": "Running",
+                    "active_config": {
+                        "labels": {
+                            "sbx.managed": "true",
+                            "sbx.host-cwd": str(project),
+                        }
+                    },
+                }
             )
         )
         return subprocess.CompletedProcess(argv, 0, stdout, "")
@@ -5700,16 +5704,7 @@ def test_ls_without_selector_uses_current_directory_label(
 
     assert result == 0
     assert calls[0] == (
-        (
-            str(binary),
-            "list",
-            "--format",
-            "json",
-            "--label",
-            "sbx.managed=true",
-            "--label",
-            f"sbx.host-cwd={project}",
-        ),
+        (str(binary), "list", "--format", "json"),
         {
             "env": {"HOME": str(home)},
             "check": False,

@@ -5519,38 +5519,44 @@ def _execute_inventory_list(
         raise ValueError("invalid LibreSBX list output mode")
     list_argv = [*prefix, "list", "--format", "json"]
     name_fragment: str | None = None
+    directory_matches: set[str] | None = None
     if selector not in {None, "/"}:
         if os.path.isdir(selector):
-            list_argv.extend(
-                (
-                    "--label",
-                    f"{_MANAGED_LABEL}=true",
-                    "--label",
-                    f"{_HOST_CWD_LABEL}={selector}",
-                )
+            document, matched_names = _resolve_selector(
+                run,
+                prefix,
+                environment,
+                selector,
+                current_directory=os.getcwd(),
             )
+            directory_matches = set(matched_names)
         else:
             name_fragment = selector
 
-    listed = _run_provider_captured(
-        run,
-        tuple(list_argv),
-        environment,
-        "list sandboxes",
-    )
-    try:
-        document = json.loads(listed.stdout)
-    except (TypeError, json.JSONDecodeError) as error:
-        raise _failure("Microsandbox returned invalid list JSON") from error
-    if not isinstance(document, list) or any(
-        not isinstance(item, dict) for item in document
-    ):
-        raise _failure("Microsandbox list JSON is not an array of objects")
+    if directory_matches is None:
+        listed = _run_provider_captured(
+            run,
+            tuple(list_argv),
+            environment,
+            "list sandboxes",
+        )
+        try:
+            document = json.loads(listed.stdout)
+        except (TypeError, json.JSONDecodeError) as error:
+            raise _failure("Microsandbox returned invalid list JSON") from error
+        if not isinstance(document, list) or any(
+            not isinstance(item, dict) for item in document
+        ):
+            raise _failure("Microsandbox list JSON is not an array of objects")
 
     records = [
         item
         for item in document
         if _valid_inventory_name(item.get("name"))
+        and (
+            directory_matches is None
+            or item["name"] in directory_matches
+        )
         and (
             name_fragment is None
             or name_fragment in item["name"]
