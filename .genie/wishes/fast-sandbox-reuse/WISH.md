@@ -867,6 +867,26 @@ The approved plan remains ready for execution.
 - **Outcome:** the amended plan is approved to govern fresh Group 2 execution
   rereview. Candidate `17c996b` was not reviewed by this plan reviewer.
 
+### Group 2 Simplified-Contract Execution Rereview, 2026-08-05T10:31:51Z
+
+- **Implementation:** `17c996b678dde541f214c969281965e1a3d62088`
+- **Base:** `62ae6f0139e3ff1b26189ecb1913549c6804b2e6`
+- **Governing plan:** `5bfa3ded8db24e16819af862ca8cf1a794db371d`
+- **Reviewer:** `/root/review_fast_reuse_group2_simplified`
+- **Verdict:** **SHIP**
+- **Severity-tagged gaps:** none.
+- **Evidence:** warm production reuse is version, exact inspect, and workload
+  exec; preparation state is generation/revision-bound; lifecycle mutations
+  invalidate affected facts; mutable agent and Docker health is not persisted;
+  same-generation corruption fails without retry; and current LocalDtach starts
+  retain pending intent whenever guest durability may remain. Group 1 and 3
+  contracts remain intact. Pre-marker migration is excluded by the approved
+  contract and was not treated as a gap.
+- **Validation:** 12 focused and 730 affected tests passed; broader syntax,
+  diff, and 452-test evidence passed apart from known Python 3.14 behavior. The
+  aggregate had 2,189 passes, 23 skips, and 16 individually classified
+  environment or deferred failures, none on pending-session behavior.
+
 ### Group 3 Performance Review, 2026-08-05
 
 - **Target:** `8339dbe3a7bf2c1764e15af405a85f764d5b6bad`
