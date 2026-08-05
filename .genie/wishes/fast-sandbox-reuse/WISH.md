@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | DRAFT |
+| **Status** | APPROVED |
 | **Slug** | `fast-sandbox-reuse` |
 | **Date** | 2026-08-05 |
 | **Author** | Liraz Siri |
@@ -849,6 +849,23 @@ The approved plan remains ready for execution.
 - **Recovery contract:** users who distrust a legacy sandbox refresh or
   recreate it. Pending-start protection remains required for sessions begun by
   the current implementation.
+
+### Simplified Plan Rereview, 2026-08-05T10:22:09Z
+
+- **Target:** `d7e168019edcd44b007f8734388e93dc66e3967f`
+- **Content SHA-256:**
+  `ba83f516dc637c46f9c3bf428017f670da59b6f383eb21c8f81d2777ef59dd9d`
+- **Reviewer:** `/root/review_fast_reuse_simplified_plan`
+- **Verdict:** **SHIP**
+- **Severity-tagged gaps:** none.
+- **Evidence:** Scope OUT, Decision 11, Simplicity Case, Group 2 acceptance,
+  and the user decision consistently exclude pre-marker recovery while keeping
+  current-version pending-start protection mandatory and testable. Remaining
+  legacy references concern sandbox selection or preparation rather than
+  session recovery. The simplification matches the unreleased `0.12.0`
+  compatibility policy; structure and diff checks passed.
+- **Outcome:** the amended plan is approved to govern fresh Group 2 execution
+  rereview. Candidate `17c996b` was not reviewed by this plan reviewer.
 
 ### Group 3 Performance Review, 2026-08-05
 
