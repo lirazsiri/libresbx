@@ -3569,11 +3569,6 @@ def discover_repository(
         if entry.startswith("160000 "):
             raise GitWorkspaceError("submodules/gitlink index entries are unsupported")
 
-    _git(
-        deps,
-        root,
-        ("fsck", "--full", "--strict", "--no-dangling", "--no-reflogs"),
-    )
     return GitRepository(
         root=root,
         launch_relative_cwd=relative_cwd,

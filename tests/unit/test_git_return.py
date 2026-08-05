@@ -27,6 +27,7 @@ from libresbx.git_return import (
     IDENTITY_LABEL,
     MANAGED_LABEL,
     WORKSPACE_MODE_LABEL,
+    GitDependencies,
     GitWorkspaceError,
     GitSyncFailure,
     GitSeedMode,
@@ -1749,6 +1750,22 @@ def test_unborn_repository_has_no_seed_roots(tmp_path):
     assert repository.seed_heads == ()
     assert repository.head_oid is None
     assert repository.seed_roots == ()
+
+
+def test_repository_discovery_does_not_run_full_integrity_scan(tmp_path):
+    root = _repository(tmp_path)
+    commands = []
+
+    def record(command, **options):
+        commands.append(tuple(command))
+        return subprocess.run(command, **options)
+
+    repository = discover_repository(
+        str(root), dependencies=GitDependencies(run=record)
+    )
+
+    assert repository is not None
+    assert not any("fsck" in command for command in commands)
 
 
 @pytest.mark.parametrize("name", ["alternates", "http-alternates"])
