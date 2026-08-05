@@ -274,6 +274,54 @@ def test_generation_synchronization_uses_persisted_direct_prefix(tmp_path):
     ) == ""
 
 
+def test_generation_sync_reuses_with_non_utf8_host_head(tmp_path):
+    root = _seed_repository(tmp_path)
+    seed = _git(root, "rev-parse", "refs/heads/main")
+    state, guest = _private_state(tmp_path, root)
+    raw_host_head = b"refs/heads/raw-\xff"
+    subprocess.run(
+        (
+            b"git",
+            b"-C",
+            os.fsencode(root),
+            b"update-ref",
+            raw_host_head,
+            seed.encode("ascii"),
+        ),
+        check=True,
+        capture_output=True,
+    )
+    command_log = tmp_path / "guest-commands"
+    transport = GuestGitTransport(
+        _fake_msb(tmp_path, guest, command_log=command_log),
+        "sbx-test",
+        state.manifest.guest_root,
+        python_executable=sys.executable,
+    )
+
+    first = synchronize_generation(state, transport)
+    second = synchronize_generation(state, transport)
+
+    assert not first.changed
+    assert not second.changed
+    assert command_log.read_text().splitlines() == ["fetch", "probe"]
+    assert (
+        subprocess.run(
+            (
+                b"git",
+                b"-C",
+                os.fsencode(root),
+                b"show-ref",
+                b"--verify",
+                raw_host_head,
+            ),
+            check=False,
+            capture_output=True,
+        ).returncode
+        == 0
+    )
+
+
 def test_direct_sync_omits_differently_named_ref_at_host_branch_tip(tmp_path):
     root = _seed_repository(tmp_path)
     seed = _git(root, "rev-parse", "refs/heads/main")

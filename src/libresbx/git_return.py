@@ -1518,13 +1518,14 @@ def _prune_host_contained_direct_sync_refs(
         ),
         limits,
         "inspect host branch tips",
+        text=False,
     )
     host_heads: dict[bytes, str] = {}
     for line in completed.stdout.splitlines():
         try:
-            oid, name_text = line.split("\0", 1)
-            name = os.fsencode(name_text)
-        except (ValueError, UnicodeEncodeError) as error:
+            oid_bytes, name = line.split(b"\0", 1)
+            oid = oid_bytes.decode("ascii")
+        except (ValueError, UnicodeDecodeError) as error:
             raise GitSyncFailure("ref-transaction") from error
         if (
             len(oid) not in {40, 64}
@@ -2292,15 +2293,25 @@ def _sync_git(
     stdout_limit: int | None = None,
     failure_category: str = "host-operation",
     transport: GuestGitTransport | None = None,
-) -> subprocess.CompletedProcess[str]:
+    text: bool = True,
+) -> subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes]:
     environment = _sanitized_git_environment(transport)
     command = ("git", "-C", cwd, *arguments)
     effective_stdout_limit = (
         limits.protocol_bytes if stdout_limit is None else stdout_limit
     )
     try:
-        if deps.run is subprocess.run:
+        if deps.run is subprocess.run and text:
             completed = _run_bounded_command(
+                command,
+                environment,
+                stdout_limit=effective_stdout_limit,
+                stderr_limit=limits.stderr_bytes,
+                limits=limits,
+                operation=operation,
+            )
+        elif deps.run is subprocess.run:
+            completed = _run_bounded_command_bytes(
                 command,
                 environment,
                 stdout_limit=effective_stdout_limit,
@@ -2314,7 +2325,7 @@ def _sync_git(
                 env=environment,
                 check=False,
                 capture_output=True,
-                text=True,
+                text=text,
                 timeout=limits.wall_seconds,
             )
     except GitSyncFailure:
@@ -2330,11 +2341,13 @@ def _sync_git(
         raise GitSyncFailure(category) from error
     except (ValueError, subprocess.SubprocessError) as error:
         raise GitSyncFailure("host-operation") from error
-    stdout = completed.stdout or ""
-    stderr = completed.stderr or ""
-    if len(stdout.encode("utf-8", "replace")) > effective_stdout_limit:
+    stdout = completed.stdout or ("" if text else b"")
+    stderr = completed.stderr or ("" if text else b"")
+    stdout_bytes = stdout.encode("utf-8", "replace") if text else stdout
+    stderr_bytes = stderr.encode("utf-8", "replace") if text else stderr
+    if len(stdout_bytes) > effective_stdout_limit:
         raise GitSyncFailure("resource-limit")
-    if len(stderr.encode("utf-8", "replace")) > limits.stderr_bytes:
+    if len(stderr_bytes) > limits.stderr_bytes:
         raise GitSyncFailure("resource-limit")
     if completed.returncode not in allowed:
         category = (

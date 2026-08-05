@@ -5473,12 +5473,24 @@ def test_real_git_inbound_retry_preserves_outbound_and_converges(tmp_path):
     git(root, "commit", "-qm", "host branch")
     host_main = git(root, "rev-parse", "refs/heads/main")
 
-    outbound_marker = tmp_path / "outbound-attempts"
+    outbound_log = tmp_path / "outbound-commands"
     fake_msb = tmp_path / "msb"
     fake_msb.write_text(
-        "#!/bin/sh\n"
-        f"printf x >>'{outbound_marker}'\n"
-        f"exec /usr/bin/git-upload-pack '{guest}'\n"
+        "#!/usr/bin/python3\n"
+        "import os, pathlib, sys\n"
+        f"log = pathlib.Path({str(outbound_log)!r})\n"
+        "command = sys.argv[sys.argv.index('--') + 1:]\n"
+        "if command[0] == '/usr/bin/git-upload-pack':\n"
+        "    log.open('a').write('fetch\\n')\n"
+        f"    os.execv('/usr/bin/git-upload-pack', "
+        f"['git-upload-pack', {str(guest)!r}])\n"
+        "if command[:2] == ['git', '-C'] and command[3:] == "
+        "['for-each-ref', '--format=%(objectname)%00%(refname)', "
+        "'refs/heads']:\n"
+        "    log.open('a').write('probe\\n')\n"
+        f"    os.execv('/usr/bin/git', ['git', '-C', {str(guest)!r}, "
+        "*command[3:]])\n"
+        "raise AssertionError(sys.argv)\n"
     )
     fake_msb.chmod(0o755)
     labels = {
@@ -5562,7 +5574,7 @@ def test_real_git_inbound_retry_preserves_outbound_and_converges(tmp_path):
     published = f"{state.manifest.remote_tracking_prefix.namespace}/guest-topic"
     assert first.exit_code == 1
     assert inbound_attempts == 1
-    assert outbound_marker.read_text() == "x"
+    assert outbound_log.read_text().splitlines() == ["fetch"]
     assert git(root, "rev-parse", published) == guest_topic
     assert (
         git(
@@ -5586,7 +5598,7 @@ def test_real_git_inbound_retry_preserves_outbound_and_converges(tmp_path):
 
     assert second.exit_code == 0
     assert inbound_attempts == 2
-    assert outbound_marker.read_text() == "xx"
+    assert outbound_log.read_text().splitlines() == ["fetch", "probe"]
     assert git(root, "rev-parse", published) == guest_topic
     assert git(guest, "rev-parse", "refs/remotes/host/main") == host_main
     assert (
