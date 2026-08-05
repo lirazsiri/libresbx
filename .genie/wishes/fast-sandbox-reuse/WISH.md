@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | APPROVED |
+| **Status** | IN_PROGRESS |
 | **Slug** | `fast-sandbox-reuse` |
 | **Date** | 2026-08-05 |
 | **Author** | Liraz Siri |
