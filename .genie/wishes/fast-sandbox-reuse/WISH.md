@@ -992,6 +992,50 @@ The approved plan remains ready for execution.
   its Microsandbox retry fixture, so validation included unit, transport, CLI,
   and backend contract coverage rather than only the nominal Group 3 list.
 
+### Group 4 Execution and Quality Reviews, 2026-08-05
+
+- **Candidate:** `2e807958bbc6eaf3a10245a5bddec742a408fde2`
+- **Reviewers:** `/root/review_fast_reuse_group4`,
+  `/root/review_fast_reuse_group4_perf`, and
+  `/root/review_fast_reuse_group4_dx`
+- **Implementation verdict:** **SHIP** with no severity-tagged code,
+  performance-methodology, or DX gaps.
+- **Evidence contract:** every candidate timing sample requires the exact
+  production provider and host-Git sequence, rejects unclassified lifecycle,
+  readiness, synchronization, and pruning work, and retains raw durations and
+  combined event traces in mandatory JSON. The benchmark uses a labeled,
+  completed-preparation generation, immutable recorded baseline and candidate
+  artifacts, twenty samples per series, exact cache contents, and the approved
+  even-sized median.
+- **User contract:** README, manual, top-level help, and both run-help routes
+  agree that preparation is stable by default and refresh is explicit. The
+  earlier-development session edge is one short compatibility note and has no
+  migration path, per the user scope decision.
+- **Fix loops:** three of three used. The first corrected help, manual, scope,
+  lifecycle evidence, and benchmark methodology. The second made candidate
+  traces exhaustive. The third reduced only README wording to satisfy the
+  packaged-entrypoint bound; independent DX rereview returned **SHIP**.
+
+### Group 4 Integration Validation and External Block, 2026-08-05
+
+- **Integrated commits:** `1b08295` and `d12bd07`
+- **Candidates:** `2e807958bbc6eaf3a10245a5bddec742a408fde2`
+  and `40278c6512c094d254fd2ec57c037b042c8bc613`
+- **Actionable aggregate:** 2,198 tests passed, 29 opt-in tests skipped, and
+  twelve exact known environment or Python 3.14 failures were deselected. The
+  unmodified aggregate produced the same twelve failures plus the README size
+  failure; the README fix passed its packaging assertion and the documentation
+  suite, and the actionable aggregate then passed cleanly.
+- **Real gate behavior:** with `LIBRESBX_REAL_REUSE=1`, all six required nodes
+  error rather than skip because `LIBRESBX_TEST_MSB` is absent.
+- **External blocker:** `msb`, `MSB_HOME`, and the mandated local source checkout
+  `/home/z/src/microsandbox` are unavailable. The six real lifecycle nodes,
+  twenty-sample installed-artifact medians, and latency thresholds therefore
+  remain unexecuted. No package-manager or downloaded Microsandbox substitute
+  was installed.
+- **Disposition:** implementation and evidence-harness quality are approved,
+  but Group 4 remains blocked on real-backend evidence and is not marked done.
+
 ---
 
 ## Files to Create/Modify
