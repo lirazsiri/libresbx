@@ -103,6 +103,7 @@ class ResolvedTemplate:
     agent_fallback_run: TemplateRun | None = None
     builtin_memory_copies: tuple[TemplateCopy, ...] = ()
     preparation_digest: str | None = None
+    init_arguments: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -178,7 +179,7 @@ def resolve_template(
         raise _failure(template_path, "template is not a regular file")
 
     source = _read_template(template_path, template_stat)
-    image, parsed_copies, runs, environment, entrypoint, init = _parse_template(
+    image, parsed_copies, runs, environment, entrypoint, init, init_arguments = _parse_template(
         source,
         template_path=template_path,
         home=normalized_home,
@@ -199,12 +200,18 @@ def resolve_template(
     )
     copies = tuple(item.value for item in hashed_copies)
     digest = (
-        _template_digest(image, hashed_copies, runs, environment, init=init)
+        _template_digest(
+            image, hashed_copies, runs, environment,
+            init=init, init_arguments=init_arguments,
+        )
         if calculate_digest
         else None
     )
     preparation_digest = (
-        _template_preparation_digest(image, hashed_copies, runs, init=init)
+        _template_preparation_digest(
+            image, hashed_copies, runs,
+            init=init, init_arguments=init_arguments,
+        )
         if calculate_digest
         else None
     )
@@ -218,6 +225,7 @@ def resolve_template(
         entrypoint,
         init,
         preparation_digest=preparation_digest,
+        init_arguments=init_arguments,
     )
 
 
@@ -463,6 +471,7 @@ def overlay_builtin_template(
         agent_fallback_run=base.agent_fallback_run,
         builtin_memory_copies=base.builtin_memory_copies,
         preparation_digest=preparation_digest,
+        init_arguments=overlay.init_arguments,
     )
 
 
@@ -604,11 +613,12 @@ def _parse_template(
     tuple[tuple[str, str], ...],
     tuple[str, ...] | None,
     str | None,
+    tuple[str, ...],
 ]:
     copies: list[_ParsedCopy] = []
     runs: list[TemplateRun] = []
     environment: dict[str, tuple[str, str, int]] = {}
-    image, entrypoint, init = _parse_source(
+    image, entrypoint, init, init_arguments = _parse_source(
         source,
         source_path=template_path,
         home=home,
@@ -629,6 +639,7 @@ def _parse_template(
         ),
         entrypoint,
         init,
+        init_arguments,
     )
 
 
@@ -643,10 +654,11 @@ def _parse_source(
     runs: list[TemplateRun],
     environment: dict[str, tuple[str, str, int]],
     fragment: bool,
-) -> tuple[str | None, tuple[str, ...] | None, str | None]:
+) -> tuple[str | None, tuple[str, ...] | None, str | None, tuple[str, ...]]:
     image: str | None = None
     entrypoint: tuple[str, ...] | None = None
     init: str | None = None
+    init_arguments: tuple[str, ...] = ()
     include_seen = False
     for line_number, line in enumerate(source.splitlines(), start=1):
         location = f"{source_path}:{line_number}"
@@ -714,10 +726,10 @@ def _parse_source(
                 )
             if init is not None:
                 raise _failure(location, "INIT may appear at most once")
-            if len(arguments) != 1 or not arguments[0]:
+            if not arguments or not arguments[0]:
                 raise _failure(
                     location,
-                    "INIT requires exactly one auto or absolute guest path",
+                    "INIT requires an auto or absolute guest path",
                 )
             value = arguments[0]
             if "\x00" in value:
@@ -728,6 +740,9 @@ def _parse_source(
                     "INIT must be auto or an absolute guest path",
                 )
             init = value
+            if any("\x00" in argument for argument in arguments[1:]):
+                raise _failure(location, "INIT argument contains a NUL byte")
+            init_arguments = tuple(arguments[1:])
             continue
         if directive == "INCLUDE":
             if fragment:
@@ -800,7 +815,7 @@ def _parse_source(
             environment[name] = (value, source_path, line_number)
             continue
         raise _failure(location, f"unknown instruction: {directive}")
-    return image, entrypoint, init
+    return image, entrypoint, init, init_arguments
 
 
 def _validate_include_name(name: str, location: str) -> None:
@@ -1327,6 +1342,7 @@ def _template_digest(
     environment: tuple[tuple[str, str], ...],
     *,
     init: str | None = None,
+    init_arguments: tuple[str, ...] = (),
 ) -> str:
     # v4: ENTRYPOINT chooses launch argv but does not change the prepared
     # sandbox, so it is deliberately excluded from structural identity.
@@ -1357,6 +1373,8 @@ def _template_digest(
     _frame(init_hasher, b"libresbx-environment-template-init-v1")
     _frame(init_hasher, legacy_digest.encode("ascii"))
     _frame(init_hasher, init.encode("utf-8"))
+    for argument in init_arguments:
+        _frame(init_hasher, argument.encode("utf-8"))
     return init_hasher.hexdigest()
 
 
@@ -1366,6 +1384,7 @@ def _template_preparation_digest(
     runs: tuple[TemplateRun, ...],
     *,
     init: str | None = None,
+    init_arguments: tuple[str, ...] = (),
 ) -> str:
     """Hash only inputs installed while creating a sandbox."""
 
@@ -1384,6 +1403,8 @@ def _template_preparation_digest(
     for instruction in runs:
         _frame(hasher, instruction.command.encode("utf-8"))
     _frame(hasher, b"" if init is None else init.encode("utf-8"))
+    for argument in init_arguments:
+        _frame(hasher, argument.encode("utf-8"))
     return hasher.hexdigest()
 
 

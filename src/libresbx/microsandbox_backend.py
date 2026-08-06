@@ -149,13 +149,15 @@ _DOCKER_REQUEST_LABEL = "sbx.docker-request"
 _DOCKER_EFFECTIVE_LABEL = "sbx.docker-effective"
 _DOCKER_SIZE_LABEL = "sbx.docker-size"
 _DOCKER_INIT_LABEL = "sbx.docker-init"
+_DOCKER_INIT_ARGUMENTS_LABEL = "sbx.docker-init-arguments"
 _DOCKER_INIT_SOURCE_LABEL = "sbx.docker-init-source"
 _IMAGE_MANIFEST_LABEL = "sbx.image-manifest"
 _DOCKER_OCI_LABEL_OUTCOME = "sbx.docker-oci-label"
 _DOCKER_VOLUME_LABEL = "sbx.docker-volume"
-_DOCKER_SCHEMA_VERSION = "1"
+_DOCKER_SCHEMA_VERSION = "2"
 _DOCKER_IMAGE_LABEL = "com.docker.sandboxes.start-docker"
 _DOCKER_INIT = "/usr/bin/dockerd"
+_DOCKER_INIT_ARGUMENTS: tuple[str, ...] = ()
 _DOCKER_DATA_PATH = "/var/lib/docker"
 _DOCKER_RUNTIME_PATH = "/run"
 _DEFAULT_ROOT_SIZE = "20G"
@@ -757,6 +759,7 @@ class MicrosandboxPlan:
     template: ResolvedTemplate | None
     init: str | None
     init_source: DockerInitSource
+    init_arguments: tuple[str, ...] = ()
     reuse_identity: str = ""
     force_reuse_identity: str = ""
     preparation_revision: str | None = None
@@ -845,12 +848,22 @@ class MicrosandboxPlan:
             else False
         )
         explicit_init = template.init if template is not None else None
+        explicit_init_arguments = (
+            template.init_arguments if template is not None else ()
+        )
         effective_init = (
             explicit_init
             if explicit_init is not None
             else _DOCKER_INIT
             if docker_capable is True
             else None
+        )
+        effective_init_arguments = (
+            explicit_init_arguments
+            if explicit_init is not None
+            else _DOCKER_INIT_ARGUMENTS
+            if docker_capable is True
+            else ()
         )
         init_source = (
             DockerInitSource.EXPLICIT
@@ -1293,6 +1306,8 @@ class MicrosandboxPlan:
                 for name, authority in secrets
             ],
         }
+        if effective_init_arguments:
+            identity_document["init_arguments"] = effective_init_arguments
         if claude_account_snapshot is not None:
             snapshot_document = json.dumps(
                 claude_account_snapshot.document(),
@@ -1355,6 +1370,7 @@ class MicrosandboxPlan:
             "image_manifest_digest",
             "init",
             "init_source",
+            "init_arguments",
             "template_digest",
             "git_identity",
             "claude_account_snapshot",
@@ -1418,6 +1434,7 @@ class MicrosandboxPlan:
                 ),
                 "docker_label": resolved_image.docker_label.value,
                 "init": effective_init,
+                "init_arguments": effective_init_arguments,
                 "init_source": init_source.value,
                 "template": template_preparation,
                 "agent_compatibility": agent_compatibility,
@@ -1489,6 +1506,7 @@ class MicrosandboxPlan:
             template=template,
             init=effective_init,
             init_source=init_source,
+            init_arguments=effective_init_arguments,
             reuse_identity=reuse_identity,
             force_reuse_identity=force_reuse_identity,
             preparation_revision=preparation_revision,
@@ -1596,6 +1614,8 @@ class MicrosandboxPlan:
             argv.extend(("--init", self.init))
             if posixpath.basename(self.init) == "tini":
                 argv.extend(("--init-arg", "-s"))
+            for argument in self.init_arguments:
+                argv.extend(("--init-arg", argument))
         exact_headers = {
             (secret.name, secret.authority): secret
             for secret in self.exact_header_secrets
@@ -1717,6 +1737,7 @@ class MicrosandboxPlan:
         return (
             self.docker_capable is True
             and self.init == _DOCKER_INIT
+            and self.init_arguments == _DOCKER_INIT_ARGUMENTS
             and self.init_source is DockerInitSource.INFERRED
         )
 
@@ -1738,6 +1759,10 @@ class MicrosandboxPlan:
             (_DOCKER_EFFECTIVE_LABEL, self.effective_docker_mode),
             (_DOCKER_SIZE_LABEL, self.docker_size),
             (_DOCKER_INIT_LABEL, self.init or "none"),
+            (
+                _DOCKER_INIT_ARGUMENTS_LABEL,
+                json.dumps(self.init_arguments, separators=(",", ":")),
+            ),
             (_DOCKER_INIT_SOURCE_LABEL, self.init_source.value),
             (
                 _IMAGE_MANIFEST_LABEL,
@@ -2723,6 +2748,17 @@ def _selected_runtime_plan(
         if isinstance(stored_init, str) and stored_init
         else plan.init
     )
+    stored_init_arguments = labels.get(_DOCKER_INIT_ARGUMENTS_LABEL)
+    try:
+        decoded_init_arguments = json.loads(stored_init_arguments)
+    except (TypeError, json.JSONDecodeError):
+        decoded_init_arguments = None
+    init_arguments = (
+        tuple(decoded_init_arguments)
+        if isinstance(decoded_init_arguments, list)
+        and all(isinstance(argument, str) and "\x00" not in argument for argument in decoded_init_arguments)
+        else plan.init_arguments
+    )
     stored_source = labels.get(_DOCKER_INIT_SOURCE_LABEL)
     try:
         init_source = DockerInitSource(stored_source)
@@ -2755,6 +2791,7 @@ def _selected_runtime_plan(
         plan,
         docker_capable=docker_capable,
         init=init,
+        init_arguments=init_arguments,
         init_source=init_source,
         docker_label=docker_label,
         image_manifest_digest=image_manifest_digest,
@@ -2993,7 +3030,17 @@ def _with_selected_docker_identity(
             f"Managed sandbox {plan.sandbox_name!r} has an invalid Docker identity"
         )
     init = required(_DOCKER_INIT_LABEL)
+    init_arguments_value = required(_DOCKER_INIT_ARGUMENTS_LABEL)
     try:
+        init_arguments = json.loads(init_arguments_value)
+        if not (
+            isinstance(init_arguments, list)
+            and all(
+                isinstance(argument, str) and "\x00" not in argument
+                for argument in init_arguments
+            )
+        ):
+            raise ValueError("invalid init arguments")
         selected = replace(
             plan,
             identity=identity,
@@ -3002,6 +3049,7 @@ def _with_selected_docker_identity(
             docker_capable=docker_capable,
             docker_size=required(_DOCKER_SIZE_LABEL),
             init=None if init == "none" else init,
+            init_arguments=tuple(init_arguments),
             init_source=DockerInitSource(required(_DOCKER_INIT_SOURCE_LABEL)),
             image_manifest_digest=None if manifest == "unresolved" else manifest,
             docker_label=DockerLabelOutcome(required(_DOCKER_OCI_LABEL_OUTCOME)),
@@ -6552,9 +6600,10 @@ def _inventory_docker(
     active: Mapping[str, object] | None,
     labels: Mapping[str, object] | None,
 ) -> _DockerInventory:
-    if not isinstance(labels, dict) or labels.get(_DOCKER_SCHEMA_LABEL) != (
-        _DOCKER_SCHEMA_VERSION
-    ):
+    if not isinstance(labels, dict) or labels.get(_DOCKER_SCHEMA_LABEL) not in {
+        "1",
+        _DOCKER_SCHEMA_VERSION,
+    }:
         return _DockerInventory()
 
     def label(key: str) -> str | None:

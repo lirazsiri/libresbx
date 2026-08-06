@@ -1417,6 +1417,7 @@ def test_selected_shallow_auto_docker_plan_restores_readiness_probe(tmp_path):
     assert existing is True
     assert selected.docker_capable is True
     assert selected.init == "/usr/bin/dockerd"
+    assert selected.init_arguments == ()
     assert selected.docker_probe_argv("/usr/bin/msb") is not None
 
 
@@ -10291,6 +10292,27 @@ def test_template_init_is_exactly_one_persistent_create_argument(tmp_path, init)
     assert argv.index("--init") < len(argv) - 1
 
 
+def test_template_init_arguments_are_persistent_create_arguments(tmp_path):
+    plan = _plan(
+        tmp_path,
+        template=replace(
+            _template(tmp_path / "template", init="/usr/bin/tini"),
+            init_arguments=("--", "/usr/bin/dockerd"),
+        ),
+    )
+
+    argv = plan.create_argv("/usr/bin/msb")
+
+    assert plan.init_arguments == ("--", "/usr/bin/dockerd")
+    assert argv[argv.index("--init") + 1] == "/usr/bin/tini"
+    assert argv.count("--init-arg") == 3
+    assert tuple(
+        argv[index + 1]
+        for index, value in enumerate(argv)
+        if value == "--init-arg"
+    ) == ("-s", "--", "/usr/bin/dockerd")
+
+
 def test_template_init_tini_gets_subreaper_flag(tmp_path):
     plan = _plan(
         tmp_path,
@@ -10345,6 +10367,7 @@ def test_docker_capable_plan_projects_owned_storage_tmpfs_and_native_init_once(
     assert argv[argv.index("--tmpfs") + 1] == "/run"
     assert argv.count("--init") == 1
     assert argv[argv.index("--init") + 1] == "/usr/bin/dockerd"
+    assert "--init-arg" not in argv
     assert plan.init_source.value == "inferred"
     assert (
         dict(plan.docker_identity_labels())["sbx.docker-init-source"]

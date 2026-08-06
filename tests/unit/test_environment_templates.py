@@ -654,13 +654,22 @@ def test_entrypoint_does_not_change_structural_digest(tmp_path):
     assert first_result.digest == second_result.digest
 
 
-@pytest.mark.parametrize("value", ("auto", "/sbin/init", "/opt/init system/init"))
-def test_init_is_normalized_as_structural_template_state(tmp_path, value):
-    template = write_template(tmp_path / "init-template", f'INIT "{value}"\n')
+@pytest.mark.parametrize(
+    ("contents", "path", "arguments"),
+    (
+        ('INIT "auto"\n', "auto", ()),
+        ('INIT "/sbin/init"\n', "/sbin/init", ()),
+        ('INIT "/opt/init system/init"\n', "/opt/init system/init", ()),
+        ('INIT /usr/bin/tini -- /usr/bin/dockerd\n', "/usr/bin/tini", ("--", "/usr/bin/dockerd")),
+    ),
+)
+def test_init_is_normalized_as_structural_template_state(tmp_path, contents, path, arguments):
+    template = write_template(tmp_path / "init-template", contents)
 
     result = resolve(template)
 
-    assert result.init == value
+    assert result.init == path
+    assert result.init_arguments == arguments
     assert len(result.digest) == 64
 
 
@@ -687,11 +696,12 @@ def test_init_changes_digest_while_entrypoint_remains_execution_only(tmp_path):
 @pytest.mark.parametrize(
     ("contents", "line", "message"),
     [
-        ("# first\nINIT\n", 2, "requires exactly one"),
-        ('INIT ""\n', 1, "requires exactly one"),
+        ("# first\nINIT\n", 2, "requires an"),
+        ('INIT ""\n', 1, "requires an"),
         ("INIT relative/init\n", 1, "absolute guest path"),
         ("INIT /sbin/init\nINIT auto\n", 2, "at most once"),
         ("# first\nINIT /sbin/in\x00it\n", 2, "NUL byte"),
+        ("INIT /usr/bin/tini -- \x00\n", 1, "argument contains a NUL byte"),
     ],
 )
 def test_init_validation_is_exactly_source_located(

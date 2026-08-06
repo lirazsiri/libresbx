@@ -147,8 +147,9 @@ separate sparse 50G disk at `/var/lib/docker`. `docker auto` follows the exact
 capability, while `docker off` and `--no-docker` select the non-Docker built-in
 image without that disk, `/run` tmpfs, or daemon.
 
-LibreSBX starts labeled images with Docker as the inferred init. An explicit
-template `INIT` keeps PID 1; the guest can start Docker later. Docker uses native
+LibreSBX starts labeled images with Docker as the inferred init. Use an explicit
+template `INIT /usr/bin/tini -- /usr/bin/dockerd` when the selected image
+intentionally provides Tini and needs it to be PID 1. Docker uses native
 `overlayfs` or `overlay2`; no host Docker authority is shared. `sbx ls --json`
 reports the configured Docker capacity, mount, volume, and init source without
 probing the guest daemon. JSON and `--dry-run` capacities are logical. Sparse
@@ -281,11 +282,12 @@ built-in `claude` and `codex` templates. A `claude` or `codex` template without
 `FROM` extends the built-in template. Adding `FROM` replaces the built-in image
 and setup.
 
-Use `INIT auto` when the selected image provides a standard init, or pin an
-absolute guest path such as `INIT /usr/bin/dockerd`. LibreSBX passes it to
-Microsandbox as persistent sandbox state, so the same PID 1 is restored when a
-sandbox is stopped and started again. Templates without `INIT` keep the usual
-Microsandbox agent as PID 1.
+Use `INIT auto` when the selected image provides a standard init, pin an
+absolute guest path, or provide its arguments, for example
+`INIT /usr/bin/tini -- /usr/bin/dockerd`. LibreSBX passes the complete command
+to Microsandbox as persistent sandbox state, so the same PID 1 and arguments
+are restored when a sandbox is stopped and started again. Templates without
+`INIT` keep the usual Microsandbox agent as PID 1.
 
 Templates are trusted host configuration. `COPY` can disclose host files, and
 `RUN` executes with the sandbox's configured workspace, network, and
