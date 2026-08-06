@@ -715,17 +715,14 @@ def test_entrypoint_does_not_change_structural_digest(tmp_path):
         ('INIT /usr/bin/tini -- /usr/bin/dockerd\n', "/usr/bin/tini", ("--", "/usr/bin/dockerd")),
     ),
 )
-def test_init_is_normalized_as_structural_template_state(tmp_path, contents, path, arguments):
+def test_init_is_not_a_template_instruction(tmp_path, contents, path, arguments):
     template = write_template(tmp_path / "init-template", contents)
 
-    result = resolve(template)
-
-    assert result.init == path
-    assert result.init_arguments == arguments
-    assert len(result.digest) == 64
+    with pytest.raises(InfrastructureFailure, match="unknown instruction: INIT"):
+        resolve(template)
 
 
-def test_init_changes_digest_while_entrypoint_remains_execution_only(tmp_path):
+def test_init_is_rejected_regardless_of_other_template_instructions(tmp_path):
     plain = write_template(tmp_path / "plain", "RUN true\n")
     auto = write_template(
         tmp_path / "auto",
@@ -740,28 +737,31 @@ def test_init_changes_digest_while_entrypoint_remains_execution_only(tmp_path):
         "RUN true\nINIT /sbin/init\n",
     )
 
-    assert resolve(plain).digest != resolve(auto).digest
-    assert resolve(auto).digest == resolve(changed_entrypoint).digest
-    assert resolve(auto).digest != resolve(pinned).digest
+    assert resolve(plain).digest
+    for template in (auto, changed_entrypoint, pinned):
+        with pytest.raises(
+            InfrastructureFailure, match="unknown instruction: INIT"
+        ):
+            resolve(template)
 
 
 @pytest.mark.parametrize(
-    ("contents", "line", "message"),
+    ("contents", "line"),
     [
-        ("# first\nINIT\n", 2, "requires an"),
-        ('INIT ""\n', 1, "requires an"),
-        ("INIT relative/init\n", 1, "absolute guest path"),
-        ("INIT /sbin/init\nINIT auto\n", 2, "at most once"),
-        ("# first\nINIT /sbin/in\x00it\n", 2, "NUL byte"),
-        ("INIT /usr/bin/tini -- \x00\n", 1, "argument contains a NUL byte"),
+        ("# first\nINIT\n", 2),
+        ('INIT ""\n', 1),
+        ("INIT relative/init\n", 1),
+        ("INIT /sbin/init\nINIT auto\n", 1),
+        ("# first\nINIT /sbin/in\x00it\n", 2),
+        ("INIT /usr/bin/tini -- \x00\n", 1),
     ],
 )
-def test_init_validation_is_exactly_source_located(
-    tmp_path, contents, line, message
-):
+def test_removed_init_is_exactly_source_located(tmp_path, contents, line):
     template = write_template(tmp_path / "bad-init", contents)
 
-    with pytest.raises(InfrastructureFailure, match=message) as caught:
+    with pytest.raises(
+        InfrastructureFailure, match="unknown instruction: INIT"
+    ) as caught:
         resolve(template)
 
     assert f"{template}:{line}" in caught.value.message
@@ -772,7 +772,9 @@ def test_init_is_rejected_at_fragment_source_location(tmp_path):
     fragment = write_template(templates / "common", "# first\nINIT auto\n")
     top = write_template(templates / "top", "INCLUDE common\n")
 
-    with pytest.raises(InfrastructureFailure, match="INCLUDE fragment") as caught:
+    with pytest.raises(
+        InfrastructureFailure, match="unknown instruction: INIT"
+    ) as caught:
         resolve_template(
             str(top),
             cwd=str(tmp_path),

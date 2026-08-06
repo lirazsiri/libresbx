@@ -156,8 +156,6 @@ _DOCKER_OCI_LABEL_OUTCOME = "sbx.docker-oci-label"
 _DOCKER_VOLUME_LABEL = "sbx.docker-volume"
 _DOCKER_SCHEMA_VERSION = "2"
 _DOCKER_IMAGE_LABEL = "com.docker.sandboxes.start-docker"
-_DOCKER_INIT = "/usr/bin/dockerd"
-_DOCKER_INIT_ARGUMENTS: tuple[str, ...] = ()
 _DOCKER_DATA_PATH = "/var/lib/docker"
 _DOCKER_RUNTIME_PATH = "/run"
 _DEFAULT_ROOT_SIZE = "20G"
@@ -179,8 +177,6 @@ _INIT_CREATE_CLEANUP_SECONDS = 1.0
 _INIT_CREATE_POLL_SECONDS = 0.01
 _IMAGE_INSPECT_OUTPUT_LIMIT = 1024 * 1024
 _IMAGE_OPERATION_TIMEOUT_SECONDS = 1800
-_DOCKER_READINESS_TIMEOUT_SECONDS = 60.0
-_DOCKER_READINESS_POLL_SECONDS = 0.5
 _MICROSANDBOX_VERSION = re.compile(
     r"(?:^|\s)v?(\d+)\.(\d+)\.(\d+)([-+][0-9A-Za-z.-]+)?(?:\s|$)"
 )
@@ -848,31 +844,11 @@ class MicrosandboxPlan:
             if resolved_image.docker_label is DockerLabelOutcome.UNRESOLVED
             else False
         )
-        explicit_init = template.init if template is not None else None
-        explicit_init_arguments = (
-            template.init_arguments if template is not None else ()
-        )
-        effective_init = (
-            explicit_init
-            if explicit_init is not None
-            else _DOCKER_INIT
-            if docker_capable is True
-            else None
-        )
-        effective_init_arguments = (
-            explicit_init_arguments
-            if explicit_init is not None
-            else _DOCKER_INIT_ARGUMENTS
-            if docker_capable is True
-            else ()
-        )
-        init_source = (
-            DockerInitSource.EXPLICIT
-            if explicit_init is not None
-            else DockerInitSource.INFERRED
-            if effective_init is not None
-            else DockerInitSource.NONE
-        )
+        # Docker capability provisions storage only. It must never replace the
+        # image's OCI CMD with a daemon or otherwise change image startup.
+        effective_init = None
+        effective_init_arguments: tuple[str, ...] = ()
+        init_source = DockerInitSource.NONE
 
         canonical_cwd = canonicalize(cwd)
         if not os.path.isabs(canonical_cwd) or not exists(canonical_cwd):
@@ -1626,8 +1602,6 @@ class MicrosandboxPlan:
             argv.extend(("--net-rule", f"allow@host:tcp:{port}"))
         if self.init is not None:
             argv.extend(("--init", self.init))
-            if posixpath.basename(self.init) == "tini":
-                argv.extend(("--init-arg", "-s"))
             for argument in self.init_arguments:
                 argv.extend(("--init-arg", argument))
         exact_headers = {
@@ -1744,15 +1718,6 @@ class MicrosandboxPlan:
             DockerState.AVAILABLE
             if self.docker_capable is True
             else DockerState.UNAVAILABLE
-        )
-
-    @property
-    def uses_docker_init(self) -> bool:
-        return (
-            self.docker_capable is True
-            and self.init == _DOCKER_INIT
-            and self.init_arguments == _DOCKER_INIT_ARGUMENTS
-            and self.init_source is DockerInitSource.INFERRED
         )
 
     @property
@@ -7133,7 +7098,7 @@ class MicrosandboxSession:
                 dependencies=MicrosandboxDependencies(run=self._run),
                 facts=self._facts,
                 minimum_version=_INIT_MINIMUM_MICROSANDBOX_VERSION,
-                minimum_requirement="Template INIT requires",
+                minimum_requirement="Sandbox init requires",
             )
         record: Mapping[str, object] | None
         if self._existing_hint is True:
@@ -7769,25 +7734,11 @@ class MicrosandboxSession:
         if self.plan.docker_capable is not True:
             self._docker_state = DockerState.UNAVAILABLE
             return
-        if not self.plan.uses_docker_init:
-            self._docker_state = (
-                DockerState.RUNNING
-                if self._probe_docker_once()
-                else DockerState.AVAILABLE
-            )
-            return
-        deadline = self._monotonic() + _DOCKER_READINESS_TIMEOUT_SECONDS
-        while True:
-            if self._probe_docker_once():
-                self._docker_state = DockerState.RUNNING
-                return
-            remaining = deadline - self._monotonic()
-            if remaining <= 0:
-                self._docker_state = DockerState.AVAILABLE
-                raise _failure(
-                    "Docker did not become healthy before the workload."
-                )
-            self._sleep(min(_DOCKER_READINESS_POLL_SECONDS, remaining))
+        self._docker_state = (
+            DockerState.RUNNING
+            if self._probe_docker_once()
+            else DockerState.AVAILABLE
+        )
 
     def _copy_isolated_workspace(self) -> None:
         """Install the private workspace without pre-boot ext4 inode limits."""
@@ -9037,8 +8988,6 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
                 "# entrypoint "
                 + _dry_run_quote(json.dumps(plan.template.entrypoint))
             )
-        if plan.template.init is not None:
-            template_lines.append(_dry_run_join(("INIT", plan.template.init)))
         template_lines.extend(
             _dry_run_join(("ALLOW_HOST_TCP", str(port)))
             for port in plan.template.host_tcp_ports

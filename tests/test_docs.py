@@ -742,9 +742,9 @@ def test_docker_defaults_observability_and_storage_contract_are_in_parity():
         assert phrase.casefold() in combined.casefold(), phrase
     for mode in ("docker auto", "docker on", "docker off", "--no-docker"):
         assert mode.casefold() in combined.casefold(), mode
-    assert "explicit template" in combined
-    assert "always takes precedence" in combined
-    assert "guest agent can start it later" in combined
+    assert "does not start a daemon" in combined
+    assert "ENTRYPOINT" in combined
+    assert "CMD" in combined
     assert "exactly owned Docker disk" in combined
 
     assert "Docker defaults to auto" in run_help
@@ -1963,7 +1963,10 @@ def test_manual_partitions_preparation_and_invocation_template_changes():
 
     assert "Changes to .BR ENV or .B ENTRYPOINT apply to the next invocation" in manual
     assert "without creating a sandbox" in manual
-    assert "Changes to .BR FROM , .BR INIT , .BR COPY , or .B RUN require" in manual
+    assert (
+        "Changes to .BR FROM , .BR ALLOW_HOST_TCP , .BR COPY , or .B RUN require"
+        in manual
+    )
     assert ".B --new or an effective .B --refresh" in manual
 
 

@@ -99,12 +99,10 @@ class ResolvedTemplate:
     environment: tuple[tuple[str, str], ...] = ()
     entrypoint: tuple[str, ...] | None = None
     command: tuple[str, ...] | None = None
-    init: str | None = None
     builtin_agent: Literal["codex", "claude"] | None = None
     agent_fallback_run: TemplateRun | None = None
     builtin_memory_copies: tuple[TemplateCopy, ...] = ()
     preparation_digest: str | None = None
-    init_arguments: tuple[str, ...] = ()
     host_tcp_ports: tuple[int, ...] = ()
 
 
@@ -188,8 +186,6 @@ def resolve_template(
         environment,
         entrypoint,
         command,
-        init,
-        init_arguments,
         host_tcp_ports,
     ) = _parse_template(
         source,
@@ -214,8 +210,6 @@ def resolve_template(
     digest = (
         _template_digest(
             image, hashed_copies, runs, environment,
-            init=init,
-            init_arguments=init_arguments,
             host_tcp_ports=host_tcp_ports,
         )
         if calculate_digest
@@ -224,8 +218,6 @@ def resolve_template(
     preparation_digest = (
         _template_preparation_digest(
             image, hashed_copies, runs,
-            init=init,
-            init_arguments=init_arguments,
             host_tcp_ports=host_tcp_ports,
         )
         if calculate_digest
@@ -240,9 +232,7 @@ def resolve_template(
         environment,
         entrypoint,
         command,
-        init,
         preparation_digest=preparation_digest,
-        init_arguments=init_arguments,
         host_tcp_ports=host_tcp_ports,
     )
 
@@ -484,12 +474,10 @@ def overlay_builtin_template(
         overlay.environment,
         overlay.entrypoint if overlay.entrypoint is not None else base.entrypoint,
         overlay.command if overlay.command is not None else base.command,
-        overlay.init,
         builtin_agent=base.builtin_agent,
         agent_fallback_run=base.agent_fallback_run,
         builtin_memory_copies=base.builtin_memory_copies,
         preparation_digest=preparation_digest,
-        init_arguments=overlay.init_arguments,
         host_tcp_ports=overlay.host_tcp_ports,
     )
 
@@ -632,15 +620,13 @@ def _parse_template(
     tuple[tuple[str, str], ...],
     tuple[str, ...] | None,
     tuple[str, ...] | None,
-    str | None,
-    tuple[str, ...],
     tuple[int, ...],
 ]:
     copies: list[_ParsedCopy] = []
     runs: list[TemplateRun] = []
     environment: dict[str, tuple[str, str, int]] = {}
     host_tcp_ports: set[int] = set()
-    image, entrypoint, command, init, init_arguments = _parse_source(
+    image, entrypoint, command = _parse_source(
         source,
         source_path=template_path,
         home=home,
@@ -662,8 +648,6 @@ def _parse_template(
         ),
         entrypoint,
         command,
-        init,
-        init_arguments,
         tuple(sorted(host_tcp_ports)),
     )
 
@@ -684,14 +668,10 @@ def _parse_source(
     str | None,
     tuple[str, ...] | None,
     tuple[str, ...] | None,
-    str | None,
-    tuple[str, ...],
 ]:
     image: str | None = None
     entrypoint: tuple[str, ...] | None = None
     command: tuple[str, ...] | None = None
-    init: str | None = None
-    init_arguments: tuple[str, ...] = ()
     include_seen = False
     for line_number, line in enumerate(source.splitlines(), start=1):
         location = f"{source_path}:{line_number}"
@@ -761,31 +741,6 @@ def _parse_source(
             continue
 
         directive, *arguments = words
-        if directive == "INIT":
-            if fragment:
-                raise _failure(
-                    location, "INIT is not allowed in an INCLUDE fragment"
-                )
-            if init is not None:
-                raise _failure(location, "INIT may appear at most once")
-            if not arguments or not arguments[0]:
-                raise _failure(
-                    location,
-                    "INIT requires an auto or absolute guest path",
-                )
-            value = arguments[0]
-            if "\x00" in value:
-                raise _failure(location, "INIT path contains a NUL byte")
-            if value != "auto" and not posixpath.isabs(value):
-                raise _failure(
-                    location,
-                    "INIT must be auto or an absolute guest path",
-                )
-            init = value
-            if any("\x00" in argument for argument in arguments[1:]):
-                raise _failure(location, "INIT argument contains a NUL byte")
-            init_arguments = tuple(arguments[1:])
-            continue
         if directive == "INCLUDE":
             if fragment:
                 raise _failure(
@@ -877,7 +832,7 @@ def _parse_source(
             environment[name] = (value, source_path, line_number)
             continue
         raise _failure(location, f"unknown instruction: {directive}")
-    return image, entrypoint, command, init, init_arguments
+    return image, entrypoint, command
 
 
 def _validate_include_name(name: str, location: str) -> None:
@@ -1403,8 +1358,6 @@ def _template_digest(
     runs: tuple[TemplateRun, ...],
     environment: tuple[tuple[str, str], ...],
     *,
-    init: str | None = None,
-    init_arguments: tuple[str, ...] = (),
     host_tcp_ports: tuple[int, ...] = (),
 ) -> str:
     # v4: ENTRYPOINT chooses launch argv but does not change the prepared
@@ -1436,16 +1389,7 @@ def _template_digest(
         for port in host_tcp_ports:
             _frame(host_network_hasher, str(port).encode("ascii"))
         legacy_digest = host_network_hasher.hexdigest()
-    if init is None:
-        return legacy_digest
-
-    init_hasher = hashlib.sha256()
-    _frame(init_hasher, b"libresbx-environment-template-init-v1")
-    _frame(init_hasher, legacy_digest.encode("ascii"))
-    _frame(init_hasher, init.encode("utf-8"))
-    for argument in init_arguments:
-        _frame(init_hasher, argument.encode("utf-8"))
-    return init_hasher.hexdigest()
+    return legacy_digest
 
 
 def _template_preparation_digest(
@@ -1453,8 +1397,6 @@ def _template_preparation_digest(
     copies: tuple[_HashedCopy, ...],
     runs: tuple[TemplateRun, ...],
     *,
-    init: str | None = None,
-    init_arguments: tuple[str, ...] = (),
     host_tcp_ports: tuple[int, ...] = (),
 ) -> str:
     """Hash only inputs installed while creating a sandbox."""
@@ -1473,9 +1415,6 @@ def _template_preparation_digest(
     _frame(hasher, len(runs).to_bytes(8, "big"))
     for instruction in runs:
         _frame(hasher, instruction.command.encode("utf-8"))
-    _frame(hasher, b"" if init is None else init.encode("utf-8"))
-    for argument in init_arguments:
-        _frame(hasher, argument.encode("utf-8"))
     legacy_digest = hasher.hexdigest()
     if not host_tcp_ports:
         return legacy_digest

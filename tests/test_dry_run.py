@@ -358,7 +358,7 @@ class TestKvmLiveWorkspacePolicyDryRun:
 
 class TestEnvironmentTemplateDryRun:
     @pytest.mark.parametrize("init", ("auto", "/sbin/init"))
-    def test_init_renders_once_as_template_and_native_create_state(
+    def test_init_is_rejected_before_microsandbox_runs(
         self, sandbox_bin, tmp_path, init
     ):
         project = tmp_path / "project"
@@ -379,13 +379,8 @@ class TestEnvironmentTemplateDryRun:
             env={"HOME": str(home), "XDG_CONFIG_HOME": str(xdg)},
         )
 
-        assert result.returncode == 0, result.stderr
-        assert result.stdout.count(f"INIT {init}") == 1
-        create = result.stdout.split("# create-if-missing\n", 1)[1].split(
-            "\n\n", 1
-        )[0]
-        assert create.count("--init") == 1
-        assert f"--init {init}" in create
+        assert result.returncode == 1
+        assert "unknown instruction: INIT" in result.stderr
 
     def test_reports_quoted_template_copy_without_executing_microsandbox(
         self, sandbox_bin, tmp_path

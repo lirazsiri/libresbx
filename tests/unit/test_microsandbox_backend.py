@@ -206,8 +206,10 @@ def _template(
     runs=(),
     environment=(),
     entrypoint=None,
+    command=None,
     init=None,
 ):
+    del init
     return ResolvedTemplate(
         str(path),
         image,
@@ -216,7 +218,7 @@ def _template(
         tuple(runs),
         tuple(environment),
         entrypoint,
-        init,
+        command,
     )
 
 
@@ -1416,7 +1418,7 @@ def test_selected_shallow_auto_docker_plan_restores_readiness_probe(tmp_path):
 
     assert existing is True
     assert selected.docker_capable is True
-    assert selected.init == "/usr/bin/dockerd"
+    assert selected.init is None
     assert selected.init_arguments == ()
     assert selected.docker_probe_argv("/usr/bin/msb") is not None
 
@@ -1932,7 +1934,7 @@ def test_matching_generation_docker_corruption_is_ordinary_workload_failure(
     ).execute()
 
     assert outcome.exit_code == 61
-    assert [call[1] for call in calls] == ["inspect", "--version", "exec"]
+    assert [call[1] for call in calls] == ["inspect", "exec"]
 
 
 def test_unlabeled_legacy_exact_reuse_keeps_live_agent_check(tmp_path):
@@ -10367,7 +10369,7 @@ def _resolved_image(*, docker_label=DockerLabelOutcome.ABSENT, digest="d" * 64):
     )
 
 
-def test_docker_capable_plan_projects_owned_storage_tmpfs_and_native_init_once(
+def test_docker_capable_plan_projects_owned_storage_without_command_override(
     tmp_path,
 ):
     plan = _plan(
@@ -10395,13 +10397,12 @@ def test_docker_capable_plan_projects_owned_storage_tmpfs_and_native_init_once(
     )
     assert argv.count("--tmpfs") == 1
     assert argv[argv.index("--tmpfs") + 1] == "/run"
-    assert argv.count("--init") == 1
-    assert argv[argv.index("--init") + 1] == "/usr/bin/dockerd"
-    assert "--init-arg" not in argv
-    assert plan.init_source.value == "inferred"
+    assert "--init" not in argv
+    assert "/usr/bin/dockerd" not in argv
+    assert plan.init_source.value == "none"
     assert (
         dict(plan.docker_identity_labels())["sbx.docker-init-source"]
-        == "inferred"
+        == "none"
     )
     assert argv.count("--pull") == 1
     assert argv[argv.index("--pull") + 1] == "never"
@@ -10449,7 +10450,7 @@ def test_requested_docker_mode_and_exact_label_control_projection(
     assert plan.docker_capable is capable
     assert ("--mount-named" in argv) is capable
     assert ("--tmpfs" in argv) is capable
-    assert ("/usr/bin/dockerd" in argv) is capable
+    assert "/usr/bin/dockerd" not in argv
 
 
 def test_explicit_template_init_wins_while_docker_storage_remains_available(tmp_path):

@@ -885,14 +885,12 @@ as tmpfs, and
 .B /var/run
 resolves into it, so daemon sockets and PID files are boot-scoped.
 .PP
-The image label infers
-.B /usr/bin/dockerd
-as PID 1. An explicit template
-.B INIT
-always takes precedence. In that case Docker is available but may be stopped;
-the guest agent can start it later without changing PID 1. Stopping and
-starting a sandbox preserves images, containers, and volumes on its dedicated
-disk.
+Docker enablement does not start a daemon or change the selected image's
+.B ENTRYPOINT
+or
+.BR CMD .
+The image or guest-side command controls daemon startup. Stopping and starting a
+sandbox preserves images, containers, and volumes on its dedicated disk.
 .PP
 Logical capacity is not current host use. New disks are sparse, physical
 allocation grows as Docker writes, and deleted guest data may leave allocation
@@ -1018,7 +1016,6 @@ Template configuration files use a small subset of Dockerfile syntax:
 .nf
 # comments and blank lines are ignored
 FROM image[:tag][@sha256:<64-hex-digit-digest>]
-INIT auto|/absolute/guest/path
 INCLUDE fragment-name
 ALLOW_HOST_TCP port
 COPY /absolute/host/path /absolute/guest/path
@@ -1058,7 +1055,6 @@ and
 .BR ENV ;
 .BR FROM ,
 .BR ENTRYPOINT ,
-.BR INIT ,
 and nested
 .B INCLUDE
 are rejected.
@@ -1106,26 +1102,6 @@ signs, inline
 characters, and trailing whitespace belong to the shell command. Every
 .B RUN
 must succeed.
-.TP
-.BI INIT " auto|/absolute/guest/path"
-Optional; may appear once in the top-level template. Hand PID 1 to an init
-provided by the selected image after Microsandbox finishes guest setup.
-.B auto
-uses a known init declared by the image or probes standard distro init paths.
-An absolute guest path pins the exact init binary. The image must contain an
-executable init at the resolved path, and this feature requires Microsandbox
-0.6.8 or newer.
-.PP
-The init selection is persistent sandbox state. Use
-.B \--new
-or an effective
-.B \--refresh
-to apply a changed selection. Stopping and starting the sandbox retains its
-selected PID 1.
-Templates without
-.B INIT
-keep their existing identity and PID 1 behavior.
-.TP
 .BI "RUN --verbose" " shell command"
 Run the command as above, but print the instruction and stream its output to
 host standard error while it runs. This per-instruction option does not require
@@ -1162,7 +1138,6 @@ or
 .B ENTRYPOINT
 apply to the next invocation without creating a sandbox. Changes to
 .BR FROM ,
-.BR INIT ,
 .BR ALLOW_HOST_TCP ,
 .BR COPY ,
 or

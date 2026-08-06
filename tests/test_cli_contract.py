@@ -453,8 +453,8 @@ def _preview_live_policy(monkeypatch):
 @pytest.mark.parametrize(
     ("contents", "line", "message"),
     [
-        ("# first\nINIT relative/init\n", 2, "absolute guest path"),
-        ("INIT auto\nINIT /sbin/init\n", 2, "at most once"),
+        ("# first\nINIT relative/init\n", 2, "unknown instruction: INIT"),
+        ("INIT auto\nINIT /sbin/init\n", 1, "unknown instruction: INIT"),
     ],
 )
 def test_template_init_errors_reach_public_cli_with_exact_source_location(

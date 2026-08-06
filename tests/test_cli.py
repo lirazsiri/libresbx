@@ -26,6 +26,7 @@ from libresbx.git_return import (
 )
 from libresbx.host_agents import HostAgentDependencies, fallback_compatibility
 from libresbx.microsandbox_backend import (
+    DockerInitSource,
     DockerLabelOutcome,
     MicrosandboxDependencies,
     ResolvedMicrosandboxImage,
@@ -1990,7 +1991,8 @@ class TestUsage:
         assert session_plan.workspace_policy is not None
         assert session_plan.workspace_policy.mode is selected_mode
         assert session_plan.docker_capable is True
-        assert session_plan.init == "/usr/bin/dockerd"
+        assert session_plan.init is None
+        assert session_plan.init_source is DockerInitSource.NONE
         assert session_plan.image_manifest_digest == "sha256:" + "d" * 64
         assert session_plan.selected_preparation_revision == (
             "b" * 64 if changed_preparation else session_plan.preparation_revision

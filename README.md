@@ -117,7 +117,7 @@ independent, using more time and disk space.
 ### Reuse and inspect sandboxes
 
 Ordinary runs reuse the newest compatible sandbox, including stopped ones. They
-do not implicitly refresh preparation after template image/`INIT`/`COPY`/`RUN`
+do not implicitly refresh preparation after template image/`COPY`/`RUN`
 changes. Use `--refresh` to compare inputs, safely replacing stale/uncertain
 preparation after final sync. Missing or invalid cache invokes an authoritative
 check.
@@ -146,14 +146,13 @@ default. Each new sandbox has a sparse 20G root and, when Docker is enabled, a
 separate sparse 50G disk at `/var/lib/docker`. `docker auto` follows the exact
 `com.docker.sandboxes.start-docker=true` image label; `docker on` forces the
 capability, while `docker off` and `--no-docker` select the non-Docker built-in
-image without that disk, `/run` tmpfs, or daemon.
+image without that disk or `/run` tmpfs.
 
-LibreSBX starts labeled images with Docker as the inferred init. Use an explicit
-template `INIT /usr/bin/tini -- /usr/bin/dockerd` when the selected image
-intentionally provides Tini and needs it to be PID 1. Docker uses native
-`overlayfs` or `overlay2`; no host Docker authority is shared. `sbx ls --json`
-reports the configured Docker capacity, mount, volume, and init source without
-probing the guest daemon. JSON and `--dry-run` capacities are logical. Sparse
+Docker enablement never starts a daemon or changes the image's `ENTRYPOINT` or
+`CMD`. The selected image or guest-side command controls daemon startup. Docker
+uses native `overlayfs` or `overlay2`; no host Docker authority is shared. `sbx
+ls --json` reports the configured Docker capacity and mount without probing the
+guest daemon. JSON and `--dry-run` capacities are logical. Sparse
 allocation grows with writes, may remain at a high-water mark after deletion,
 and is not automatically reclaimed. Removing a managed sandbox removes its
 exactly owned Docker disk after verification.
@@ -282,13 +281,6 @@ Project templates take precedence over global templates, followed by the
 built-in `claude` and `codex` templates. A `claude` or `codex` template without
 `FROM` extends the built-in template. Adding `FROM` replaces the built-in image
 and setup.
-
-Use `INIT auto` when the selected image provides a standard init, pin an
-absolute guest path, or provide its arguments, for example
-`INIT /usr/bin/tini -- /usr/bin/dockerd`. LibreSBX passes the complete command
-to Microsandbox as persistent sandbox state, so the same PID 1 and arguments
-are restored when a sandbox is stopped and started again. Templates without
-`INIT` keep the usual Microsandbox agent as PID 1.
 
 Templates are trusted host configuration. `COPY` can disclose host files, and
 `RUN` executes with the sandbox's configured workspace, network, and
