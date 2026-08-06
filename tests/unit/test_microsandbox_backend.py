@@ -10228,9 +10228,9 @@ def test_template_host_tcp_port_is_a_narrow_persistent_network_rule(tmp_path):
     assert plan.host_tcp_ports == (8093,)
     assert ("--net", "public") in tuple(zip(argv, argv[1:]))
     assert ("--net-rule", "allow@host:tcp:8093") in tuple(zip(argv, argv[1:]))
-    assert "HOST_TCP 8093" in dry_run
+    assert "ALLOW_HOST_TCP 8093" in dry_run
     assert plan.sandbox_name != without_host_access.sandbox_name
-    with pytest.raises(ValueError, match="HOST_TCP requires network access"):
+    with pytest.raises(ValueError, match="ALLOW_HOST_TCP requires network access"):
         _plan(tmp_path, template=template, network=False)
 
 

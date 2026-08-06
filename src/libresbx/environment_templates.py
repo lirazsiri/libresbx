@@ -818,17 +818,23 @@ def _parse_source(
                 fragment=True,
             )
             continue
-        if directive == "HOST_TCP":
+        if directive == "ALLOW_HOST_TCP":
             if len(arguments) != 1:
-                raise _failure(location, "HOST_TCP requires exactly one TCP port")
+                raise _failure(
+                    location, "ALLOW_HOST_TCP requires exactly one TCP port"
+                )
             try:
                 port = int(arguments[0], 10)
             except ValueError as error:
-                raise _failure(location, "HOST_TCP port must be an integer") from error
+                raise _failure(
+                    location, "ALLOW_HOST_TCP port must be an integer"
+                ) from error
             if not 1 <= port <= 65535:
-                raise _failure(location, "HOST_TCP port must be between 1 and 65535")
+                raise _failure(
+                    location, "ALLOW_HOST_TCP port must be between 1 and 65535"
+                )
             if port in host_tcp_ports:
-                raise _failure(location, f"HOST_TCP duplicates port {port}")
+                raise _failure(location, f"ALLOW_HOST_TCP duplicates port {port}")
             host_tcp_ports.add(port)
             continue
         if directive == "FROM":

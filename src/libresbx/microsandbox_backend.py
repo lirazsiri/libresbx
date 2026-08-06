@@ -988,7 +988,7 @@ class MicrosandboxPlan:
         forwarded = _validate_environment(environment)
         host_tcp_ports = template.host_tcp_ports if template is not None else ()
         if host_tcp_ports and not network:
-            raise ValueError("template HOST_TCP requires network access")
+            raise ValueError("template ALLOW_HOST_TCP requires network access")
         if agent is not None and not network:
             raise ValueError(
                 f"{agent} requires network access for authentication and model access"
@@ -9040,7 +9040,7 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
         if plan.template.init is not None:
             template_lines.append(_dry_run_join(("INIT", plan.template.init)))
         template_lines.extend(
-            _dry_run_join(("HOST_TCP", str(port)))
+            _dry_run_join(("ALLOW_HOST_TCP", str(port)))
             for port in plan.template.host_tcp_ports
         )
         template_lines.extend(

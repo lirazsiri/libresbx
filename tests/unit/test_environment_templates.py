@@ -247,7 +247,7 @@ def test_user_template_never_claims_builtin_provenance(tmp_path):
 def test_builtin_overlay_inherits_agent_fallback_and_keeps_custom_setup(tmp_path):
     template = write_template(
         tmp_path / "codex",
-        'RUN echo custom\nHOST_TCP 8093\nENV CUSTOM=yes\nENTRYPOINT ["codex", "--custom"]\n',
+        'RUN echo custom\nALLOW_HOST_TCP 8093\nENV CUSTOM=yes\nENTRYPOINT ["codex", "--custom"]\n',
     )
     resolved = resolve(template)
 
@@ -414,7 +414,7 @@ def test_host_tcp_composes_from_fragments_and_changes_template_identity(tmp_path
     project_templates = tmp_path / "project-templates"
     top = write_template(tmp_path / "top", "INCLUDE common\n")
     fragment = write_template(
-        xdg / "libresbx" / "templates" / "common", "HOST_TCP 8093\n"
+        xdg / "libresbx" / "templates" / "common", "ALLOW_HOST_TCP 8093\n"
     )
 
     with_host_access = resolve_with_fragments(
@@ -440,11 +440,14 @@ def test_host_tcp_composes_from_fragments_and_changes_template_identity(tmp_path
 @pytest.mark.parametrize(
     ("contents", "message"),
     [
-        ("HOST_TCP\n", "requires exactly one"),
-        ("HOST_TCP ssh\n", "must be an integer"),
-        ("HOST_TCP 0\n", "between 1 and 65535"),
-        ("HOST_TCP 65536\n", "between 1 and 65535"),
-        ("HOST_TCP 8093\nHOST_TCP 8093\n", "duplicates port 8093"),
+        ("ALLOW_HOST_TCP\n", "requires exactly one"),
+        ("ALLOW_HOST_TCP ssh\n", "must be an integer"),
+        ("ALLOW_HOST_TCP 0\n", "between 1 and 65535"),
+        ("ALLOW_HOST_TCP 65536\n", "between 1 and 65535"),
+        (
+            "ALLOW_HOST_TCP 8093\nALLOW_HOST_TCP 8093\n",
+            "duplicates port 8093",
+        ),
     ],
 )
 def test_host_tcp_rejects_invalid_or_duplicate_ports(tmp_path, contents, message):
