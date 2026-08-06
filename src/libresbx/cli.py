@@ -1203,6 +1203,10 @@ def _run_microsandbox(
                 session.prepare()
                 recovery.rearm_restoration()
             outcome = session.execute()
+            if recovery is not None:
+                # The temporary start now serves this ordinary workload. Keep the
+                # sandbox running unless a coordinated autostop consumes it.
+                recovery.consume_restoration()
             plan = getattr(session, "plan", plan)
             if getattr(session, "removal_is_pending", lambda: False)():
                 print(

@@ -5247,11 +5247,11 @@ def test_managed_existing_run_skips_empty_inventory_in_one_recovery(
 @pytest.mark.parametrize("evidence", ("context-only", "provider-record"))
 @pytest.mark.parametrize("managed_autostop", (False, True))
 @pytest.mark.parametrize(
-    ("stop_failure", "expected_execs", "expected_status"),
+    ("stop_failure", "expected_execs"),
     (
-        (None, 1, "Stopped"),
-        ("pre", 0, "Running"),
-        ("post", 1, "Running"),
+        (None, 1),
+        ("pre", 0),
+        ("post", 1),
     ),
 )
 def test_managed_existing_run_rearms_recovery_after_pre_session_autostop(
@@ -5263,7 +5263,6 @@ def test_managed_existing_run_rearms_recovery_after_pre_session_autostop(
     managed_autostop,
     stop_failure,
     expected_execs,
-    expected_status,
 ):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
@@ -5424,7 +5423,10 @@ def test_managed_existing_run_rearms_recovery_after_pre_session_autostop(
         session_application=SessionApplication(lambda: (), Provider()),
     )
 
-    assert outcome == (1 if stop_failure is not None else 0)
+    expected_failure = stop_failure == "pre" or (
+        stop_failure == "post" and managed_autostop
+    )
+    assert outcome == (1 if expected_failure else 0)
     assert events[1] == initial_recovery
     assert events.count(initial_recovery) == 1
     assert events.count("execute") == expected_execs
@@ -5439,10 +5441,10 @@ def test_managed_existing_run_rearms_recovery_after_pre_session_autostop(
     assert events.count("managed-stop") == (
         1 if managed_autostop and stop_failure != "pre" else 0
     )
-    assert events.count("post-recovery-stop") == (
-        1 if not managed_autostop and stop_failure != "pre" else 0
+    assert events.count("post-recovery-stop") == 0
+    assert current_status == (
+        "Stopped" if managed_autostop and stop_failure is None else "Running"
     )
-    assert current_status == expected_status
 
 
 @pytest.mark.parametrize("state", ("live", "uncertain"))
