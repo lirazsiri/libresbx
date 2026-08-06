@@ -4299,6 +4299,12 @@ def execute_provider_command(
         singular = command in {"exec", "copy"} or (
             command == "sync" and not selector_all
         )
+        # An opaque stop selector identifies one sandbox.  Directory selectors
+        # deliberately retain their established batch behavior, so a project
+        # can stop every sandbox launched from that directory.
+        prefer_associated_stop = command == "stop" and not os.path.isdir(selector)
+        if prefer_associated_stop:
+            singular = True
         try:
             _records, names = _resolve_selector(
                 run,
@@ -4312,34 +4318,49 @@ def execute_provider_command(
             )
         except SandboxResolutionError as error:
             if (
-                command == "exec"
-                and selector_optional
-                and not selector_was_omitted
-                and error.reason is SandboxResolutionReason.MISSING
+                prefer_associated_stop
+                and error.reason is SandboxResolutionReason.AMBIGUOUS
             ):
-                names = []
-            elif error.reason is SandboxResolutionReason.MISSING:
-                guidance = (
-                    "; run 'sbx ls /', then retry with an exact name"
-                    if command == "sync"
-                    else ""
+                # Keep legacy batch stops when the opaque selector has no
+                # unique sandbox associated with this directory.
+                _records, names = _resolve_selector(
+                    run,
+                    prefix,
+                    runtime_environment,
+                    selector,
+                    singular=False,
+                    current_directory=os.getcwd(),
                 )
-                raise _failure(
-                    f"No sandboxes match selector {selector!r}{guidance}"
-                ) from error
             else:
-                joined = ", ".join(
-                    sanitize_session_display(name) for name in error.candidates
-                )
-                if command == "sync":
+                if (
+                    command == "exec"
+                    and selector_optional
+                    and not selector_was_omitted
+                    and error.reason is SandboxResolutionReason.MISSING
+                ):
+                    names = []
+                elif error.reason is SandboxResolutionReason.MISSING:
+                    guidance = (
+                        "; run 'sbx ls /', then retry with an exact name"
+                        if command == "sync"
+                        else ""
+                    )
                     raise _failure(
-                        f"Selector {selector!r} matches {len(error.candidates)} "
-                        f"sandboxes: {joined}; run 'sbx ls /', then retry with "
-                        "an exact name"
+                        f"No sandboxes match selector {selector!r}{guidance}"
                     ) from error
-                raise _failure(
-                    f"Sandbox selector {selector!r} is ambiguous: {joined}"
-                ) from error
+                else:
+                    joined = ", ".join(
+                        sanitize_session_display(name) for name in error.candidates
+                    )
+                    if command == "sync":
+                        raise _failure(
+                            f"Selector {selector!r} matches {len(error.candidates)} "
+                            f"sandboxes: {joined}; run 'sbx ls /', then retry with "
+                            "an exact name"
+                        ) from error
+                    raise _failure(
+                        f"Sandbox selector {selector!r} is ambiguous: {joined}"
+                    ) from error
         names = list(dict.fromkeys(names))
         if (
             command == "exec"

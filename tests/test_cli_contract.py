@@ -6322,6 +6322,51 @@ def test_directory_selector_stops_every_sandbox_launched_there(tmp_path, monkeyp
     assert calls[-1] == (str(binary), "stop", "one", "two")
 
 
+def test_opaque_stop_selector_prefers_current_directory_sandbox(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    project.mkdir()
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    calls = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        calls.append(argv)
+        if argv[1] == "list":
+            stdout = json.dumps(
+                [{"name": "sbx-project-35b6"}, {"name": "sbx-other-35b6"}]
+            )
+        elif argv[1] == "inspect":
+            cwd = str(project) if argv[-1] == "sbx-project-35b6" else str(tmp_path)
+            stdout = json.dumps(
+                {
+                    "active_config": {
+                        "labels": {
+                            "sbx.managed": "true",
+                            "sbx.workspace-mode": "live-non-git",
+                            "sbx.identity": "a" * 64,
+                            "sbx.cwd": cwd,
+                            "sbx.host-cwd": cwd,
+                        }
+                    }
+                }
+            )
+        else:
+            stdout = ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.chdir(project)
+    result = main(
+        ["stop", "35b6"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    )
+
+    assert result == 0
+    assert calls[-1] == (str(binary), "stop", "sbx-project-35b6")
+
+
 def test_stop_without_selector_stops_current_directory_sandboxes(
     tmp_path, monkeypatch
 ):
