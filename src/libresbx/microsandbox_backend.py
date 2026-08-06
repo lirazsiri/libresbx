@@ -6712,11 +6712,7 @@ def _resolve_selector(
     named = [item for item in records if isinstance(item.get("name"), str)]
     if selector == "/" and not singular:
         return records, [item["name"] for item in named]
-    if (
-        singular
-        and current_directory is not None
-        and not os.path.isdir(selector)
-    ):
+    if current_directory is not None and not os.path.isdir(selector):
         global_matches = [
             item["name"] for item in named if selector in item["name"]
         ]

@@ -6438,6 +6438,59 @@ def test_rm_rejects_ambiguous_name_without_all(tmp_path, capsys, options):
     assert "use --all" in capsys.readouterr().err
 
 
+def test_rm_prefers_current_directory_match_when_ambiguous_without_all(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    project.mkdir()
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    binary = _executable(home / ".local" / "bin" / "msb")
+    calls = []
+    local_name = "sbx-libresbx-35b6903b7301"
+    global_names = (
+        local_name,
+        "sbx-compliance-ac19fb2335b6",
+    )
+    cwd_filter = f"{HOST_CWD_LABEL}={project}"
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        if argv[1] == "list":
+            if "--label" in argv:
+                if f"{MANAGED_LABEL}=true" in argv and cwd_filter in argv:
+                    return subprocess.CompletedProcess(
+                        argv, 0, json.dumps([{"name": local_name}]), ""
+                    )
+                return subprocess.CompletedProcess(argv, 0, json.dumps([]), "")
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps([{"name": name} for name in global_names]),
+                "",
+            )
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps({"status": "Stopped", "active_config": {"labels": {}}}),
+                "",
+            )
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.chdir(project)
+    assert main(
+        ["rm", "35b6"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    ) == 0
+
+    assert (str(binary), "rm", local_name) in calls
+    assert any(
+        call[:5] == (str(binary), "list", "--format", "json", "--label")
+        and call[5:] == ("sbx.managed=true", "--label", cwd_filter)
+        for call in calls
+    )
+
+
 def test_rm_all_root_selector_removes_all_sandboxes(tmp_path):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
