@@ -98,6 +98,7 @@ class ResolvedTemplate:
     runs: tuple[TemplateRun, ...] = ()
     environment: tuple[tuple[str, str], ...] = ()
     entrypoint: tuple[str, ...] | None = None
+    command: tuple[str, ...] | None = None
     init: str | None = None
     builtin_agent: Literal["codex", "claude"] | None = None
     agent_fallback_run: TemplateRun | None = None
@@ -179,7 +180,7 @@ def resolve_template(
         raise _failure(template_path, "template is not a regular file")
 
     source = _read_template(template_path, template_stat)
-    image, parsed_copies, runs, environment, entrypoint, init, init_arguments = _parse_template(
+    image, parsed_copies, runs, environment, entrypoint, command, init, init_arguments = _parse_template(
         source,
         template_path=template_path,
         home=normalized_home,
@@ -223,6 +224,7 @@ def resolve_template(
         runs,
         environment,
         entrypoint,
+        command,
         init,
         preparation_digest=preparation_digest,
         init_arguments=init_arguments,
@@ -290,7 +292,7 @@ def builtin_template(
     image = images.get(name)
     if image is None:
         return None
-    entrypoint = BUILTIN_TEMPLATE_ENTRYPOINTS[name]
+    command = BUILTIN_TEMPLATE_ENTRYPOINTS[name]
     package = {
         "claude": "@anthropic-ai/claude-code@latest",
         "codex": "@openai/codex@latest",
@@ -328,7 +330,7 @@ def builtin_template(
         digest,
         (),
         (),
-        entrypoint,
+        command,
         builtin_agent=name,
         agent_fallback_run=fallback_run,
         builtin_memory_copies=copies,
@@ -466,6 +468,7 @@ def overlay_builtin_template(
         overlay.runs,
         overlay.environment,
         overlay.entrypoint if overlay.entrypoint is not None else base.entrypoint,
+        overlay.command if overlay.command is not None else base.command,
         overlay.init,
         builtin_agent=base.builtin_agent,
         agent_fallback_run=base.agent_fallback_run,
@@ -612,13 +615,14 @@ def _parse_template(
     tuple[TemplateRun, ...],
     tuple[tuple[str, str], ...],
     tuple[str, ...] | None,
+    tuple[str, ...] | None,
     str | None,
     tuple[str, ...],
 ]:
     copies: list[_ParsedCopy] = []
     runs: list[TemplateRun] = []
     environment: dict[str, tuple[str, str, int]] = {}
-    image, entrypoint, init, init_arguments = _parse_source(
+    image, entrypoint, command, init, init_arguments = _parse_source(
         source,
         source_path=template_path,
         home=home,
@@ -638,6 +642,7 @@ def _parse_template(
             for name, (value, _path, _line) in environment.items()
         ),
         entrypoint,
+        command,
         init,
         init_arguments,
     )
@@ -654,9 +659,16 @@ def _parse_source(
     runs: list[TemplateRun],
     environment: dict[str, tuple[str, str, int]],
     fragment: bool,
-) -> tuple[str | None, tuple[str, ...] | None, str | None, tuple[str, ...]]:
+) -> tuple[
+    str | None,
+    tuple[str, ...] | None,
+    tuple[str, ...] | None,
+    str | None,
+    tuple[str, ...],
+]:
     image: str | None = None
     entrypoint: tuple[str, ...] | None = None
+    command: tuple[str, ...] | None = None
     init: str | None = None
     init_arguments: tuple[str, ...] = ()
     include_seen = False
@@ -710,6 +722,15 @@ def _parse_source(
             if entrypoint is not None:
                 raise _failure(location, "ENTRYPOINT may appear at most once")
             entrypoint = _parse_entrypoint(leading_stripped[10:], location)
+            continue
+        if leading_stripped.startswith("CMD") and (
+            len(leading_stripped) == 3 or leading_stripped[3].isspace()
+        ):
+            if fragment:
+                raise _failure(location, "CMD is not allowed in an INCLUDE fragment")
+            if command is not None:
+                raise _failure(location, "CMD may appear at most once")
+            command = _parse_entrypoint(leading_stripped[3:], location)
             continue
         try:
             words = shlex.split(line, comments=True, posix=True)
@@ -815,7 +836,7 @@ def _parse_source(
             environment[name] = (value, source_path, line_number)
             continue
         raise _failure(location, f"unknown instruction: {directive}")
-    return image, entrypoint, init, init_arguments
+    return image, entrypoint, command, init, init_arguments
 
 
 def _validate_include_name(name: str, location: str) -> None:

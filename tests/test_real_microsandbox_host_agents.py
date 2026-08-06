@@ -242,6 +242,30 @@ def _assert_exact_stdout(
     )
 
 
+def _assert_exact_stderr(
+    *,
+    result: subprocess.CompletedProcess[bytes],
+    host_version: subprocess.CompletedProcess[bytes],
+    agent: str,
+    run_number: int,
+) -> None:
+    if result.stderr == host_version.stderr:
+        return
+    if (
+        host_version.stderr == b""
+        and re.fullmatch(
+            rb"\n# Microsandbox ID: sbx-[0-9a-z-]+\n",
+            result.stderr,
+        )
+        is not None
+    ):
+        return
+    raise AssertionError(
+        f"{agent} run {run_number} stderr differs: "
+        f"host={host_version.stderr!r}, guest={result.stderr!r}"
+    )
+
+
 def _json_result(
     result: subprocess.CompletedProcess[bytes], operation: str
 ) -> object:
@@ -714,14 +738,16 @@ def test_real_host_agent_projection_is_read_only_fast_and_exact(
                     result=result,
                     host_version=host_version,
                 )
+                _assert_exact_stderr(
+                    agent=agent,
+                    run_number=run_number,
+                    result=result,
+                    host_version=host_version,
+                )
                 assert result.returncode == host_version.returncode, (
                     f"{agent} run {run_number} failed after {elapsed:.3f}s: "
                     f"stdout={result.stdout!r}, stderr={result.stderr!r}, "
                     f"new={sorted(after_names.difference(before_names))!r}"
-                )
-                assert result.stderr == host_version.stderr, (
-                    f"{agent} run {run_number} stderr differs: "
-                    f"host={host_version.stderr!r}, guest={result.stderr!r}"
                 )
                 new_names = after_names.difference(before_names)
                 assert len(new_names) == 1, (

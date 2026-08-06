@@ -2797,6 +2797,22 @@ def _resolve_execution(
     """Resolve (template, image override, argv, agent) for the KVM path."""
 
     explicit_command = False
+
+    def _compose_runtime_command(
+        template: ResolvedTemplate, override: tuple[str, ...]
+    ) -> tuple[str, ...]:
+        if override:
+            if template.entrypoint is not None:
+                return template.entrypoint + override
+            return override
+        if template.entrypoint is not None and template.command is not None:
+            return template.entrypoint + template.command
+        if template.entrypoint is not None:
+            return template.entrypoint
+        if template.command is not None:
+            return template.command
+        return ()
+
     if command and command[0] == "run":
         command = command[1:]
         if command[:1] == ("--",):
@@ -2833,11 +2849,9 @@ def _resolve_execution(
             and template_selector in BUILTIN_TEMPLATE_ENTRYPOINTS
             else None
         )
-        if command:
-            return template, image_override, command, agent
-        if template is not None and template.entrypoint is not None:
-            return template, image_override, template.entrypoint, agent
-        return template, image_override, (), agent
+        if template is not None:
+            return template, image_override, _compose_runtime_command(template, command), agent
+        return template, image_override, command, agent
 
     if command:
         token, *rest = command
@@ -2876,8 +2890,8 @@ def _resolve_execution(
                         for index, argument in enumerate(rest)
                         if index >= separator or argument not in permissive
                     ]
-                return found, None, (*found.entrypoint, *rest), agent
-            return found, None, tuple(rest), agent
+            command_suffix = _compose_runtime_command(found, tuple(rest))
+            return found, None, command_suffix, agent
 
     if home is not None:
         default_selector = _automatic_template_selector(
@@ -2900,9 +2914,7 @@ def _resolve_execution(
                 publish_cache=publish_cache,
             )
             resolved = (
-                command
-                if explicit_command
-                else default_template.entrypoint or command
+                command if explicit_command else _compose_runtime_command(default_template, command)
             )
             return default_template, None, resolved, None
 
