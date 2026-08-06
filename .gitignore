@@ -8,6 +8,7 @@ src/*.egg-info/
 __pycache__/
 *.pyc
 *.pyo
+uv.lock
 
 # pytest
 .pytest_cache/
