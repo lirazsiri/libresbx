@@ -737,6 +737,7 @@ class MicrosandboxPlan:
     workspace_policy: WorkspacePolicy | None
     state_root: str | None
     network: bool
+    host_tcp_ports: tuple[int, ...]
     cpus: int | None
     memory: str | None
     environment: tuple[tuple[str, str], ...]
@@ -985,6 +986,9 @@ class MicrosandboxPlan:
             if memory_size is None:
                 memory_size = _agent_default_memory()
         forwarded = _validate_environment(environment)
+        host_tcp_ports = template.host_tcp_ports if template is not None else ()
+        if host_tcp_ports and not network:
+            raise ValueError("template HOST_TCP requires network access")
         if agent is not None and not network:
             raise ValueError(
                 f"{agent} requires network access for authentication and model access"
@@ -1306,6 +1310,8 @@ class MicrosandboxPlan:
                 for name, authority in secrets
             ],
         }
+        if host_tcp_ports:
+            identity_document["host_tcp_ports"] = host_tcp_ports
         if effective_init_arguments:
             identity_document["init_arguments"] = effective_init_arguments
         if claude_account_snapshot is not None:
@@ -1484,6 +1490,7 @@ class MicrosandboxPlan:
             workspace_policy=workspace_policy,
             state_root=state_layout.root if state_layout is not None else None,
             network=network,
+            host_tcp_ports=host_tcp_ports,
             cpus=cpu_count,
             memory=memory_size,
             environment=forwarded,
@@ -1610,6 +1617,13 @@ class MicrosandboxPlan:
         argv.extend(("--root-disk", self.root_size))
         if not self.network:
             argv.append("--no-net")
+        elif self.host_tcp_ports:
+            # Microsandbox switches to an explicit allowlist when a raw rule is
+            # supplied. Re-declare LibreSBX's normal public profile so a
+            # template host exception does not remove an agent's model access.
+            argv.extend(("--net", "public"))
+        for port in self.host_tcp_ports:
+            argv.extend(("--net-rule", f"allow@host:tcp:{port}"))
         if self.init is not None:
             argv.extend(("--init", self.init))
             if posixpath.basename(self.init) == "tini":
@@ -9025,6 +9039,10 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
             )
         if plan.template.init is not None:
             template_lines.append(_dry_run_join(("INIT", plan.template.init)))
+        template_lines.extend(
+            _dry_run_join(("HOST_TCP", str(port)))
+            for port in plan.template.host_tcp_ports
+        )
         template_lines.extend(
             _dry_run_join(("COPY", item.source, item.destination))
             for item in plan.template.copies

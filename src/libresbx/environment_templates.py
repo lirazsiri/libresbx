@@ -105,6 +105,7 @@ class ResolvedTemplate:
     builtin_memory_copies: tuple[TemplateCopy, ...] = ()
     preparation_digest: str | None = None
     init_arguments: tuple[str, ...] = ()
+    host_tcp_ports: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -180,7 +181,17 @@ def resolve_template(
         raise _failure(template_path, "template is not a regular file")
 
     source = _read_template(template_path, template_stat)
-    image, parsed_copies, runs, environment, entrypoint, command, init, init_arguments = _parse_template(
+    (
+        image,
+        parsed_copies,
+        runs,
+        environment,
+        entrypoint,
+        command,
+        init,
+        init_arguments,
+        host_tcp_ports,
+    ) = _parse_template(
         source,
         template_path=template_path,
         home=normalized_home,
@@ -203,7 +214,9 @@ def resolve_template(
     digest = (
         _template_digest(
             image, hashed_copies, runs, environment,
-            init=init, init_arguments=init_arguments,
+            init=init,
+            init_arguments=init_arguments,
+            host_tcp_ports=host_tcp_ports,
         )
         if calculate_digest
         else None
@@ -211,7 +224,9 @@ def resolve_template(
     preparation_digest = (
         _template_preparation_digest(
             image, hashed_copies, runs,
-            init=init, init_arguments=init_arguments,
+            init=init,
+            init_arguments=init_arguments,
+            host_tcp_ports=host_tcp_ports,
         )
         if calculate_digest
         else None
@@ -228,6 +243,7 @@ def resolve_template(
         init,
         preparation_digest=preparation_digest,
         init_arguments=init_arguments,
+        host_tcp_ports=host_tcp_ports,
     )
 
 
@@ -474,6 +490,7 @@ def overlay_builtin_template(
         builtin_memory_copies=base.builtin_memory_copies,
         preparation_digest=preparation_digest,
         init_arguments=overlay.init_arguments,
+        host_tcp_ports=overlay.host_tcp_ports,
     )
 
 
@@ -617,10 +634,12 @@ def _parse_template(
     tuple[str, ...] | None,
     str | None,
     tuple[str, ...],
+    tuple[int, ...],
 ]:
     copies: list[_ParsedCopy] = []
     runs: list[TemplateRun] = []
     environment: dict[str, tuple[str, str, int]] = {}
+    host_tcp_ports: set[int] = set()
     image, entrypoint, command, init, init_arguments = _parse_source(
         source,
         source_path=template_path,
@@ -630,6 +649,7 @@ def _parse_template(
         copies=copies,
         runs=runs,
         environment=environment,
+        host_tcp_ports=host_tcp_ports,
         fragment=False,
     )
     return (
@@ -644,6 +664,7 @@ def _parse_template(
         command,
         init,
         init_arguments,
+        tuple(sorted(host_tcp_ports)),
     )
 
 
@@ -657,6 +678,7 @@ def _parse_source(
     copies: list[_ParsedCopy],
     runs: list[TemplateRun],
     environment: dict[str, tuple[str, str, int]],
+    host_tcp_ports: set[int],
     fragment: bool,
 ) -> tuple[
     str | None,
@@ -792,8 +814,22 @@ def _parse_source(
                 copies=copies,
                 runs=runs,
                 environment=environment,
+                host_tcp_ports=host_tcp_ports,
                 fragment=True,
             )
+            continue
+        if directive == "HOST_TCP":
+            if len(arguments) != 1:
+                raise _failure(location, "HOST_TCP requires exactly one TCP port")
+            try:
+                port = int(arguments[0], 10)
+            except ValueError as error:
+                raise _failure(location, "HOST_TCP port must be an integer") from error
+            if not 1 <= port <= 65535:
+                raise _failure(location, "HOST_TCP port must be between 1 and 65535")
+            if port in host_tcp_ports:
+                raise _failure(location, f"HOST_TCP duplicates port {port}")
+            host_tcp_ports.add(port)
             continue
         if directive == "FROM":
             if fragment:
@@ -1363,6 +1399,7 @@ def _template_digest(
     *,
     init: str | None = None,
     init_arguments: tuple[str, ...] = (),
+    host_tcp_ports: tuple[int, ...] = (),
 ) -> str:
     # v4: ENTRYPOINT chooses launch argv but does not change the prepared
     # sandbox, so it is deliberately excluded from structural identity.
@@ -1386,6 +1423,13 @@ def _template_digest(
         _frame(hasher, name.encode("ascii"))
         _frame(hasher, value.encode("utf-8"))
     legacy_digest = hasher.hexdigest()
+    if host_tcp_ports:
+        host_network_hasher = hashlib.sha256()
+        _frame(host_network_hasher, b"libresbx-environment-template-host-tcp-v1")
+        _frame(host_network_hasher, legacy_digest.encode("ascii"))
+        for port in host_tcp_ports:
+            _frame(host_network_hasher, str(port).encode("ascii"))
+        legacy_digest = host_network_hasher.hexdigest()
     if init is None:
         return legacy_digest
 
@@ -1405,6 +1449,7 @@ def _template_preparation_digest(
     *,
     init: str | None = None,
     init_arguments: tuple[str, ...] = (),
+    host_tcp_ports: tuple[int, ...] = (),
 ) -> str:
     """Hash only inputs installed while creating a sandbox."""
 
@@ -1425,7 +1470,15 @@ def _template_preparation_digest(
     _frame(hasher, b"" if init is None else init.encode("utf-8"))
     for argument in init_arguments:
         _frame(hasher, argument.encode("utf-8"))
-    return hasher.hexdigest()
+    legacy_digest = hasher.hexdigest()
+    if not host_tcp_ports:
+        return legacy_digest
+    host_network_hasher = hashlib.sha256()
+    _frame(host_network_hasher, b"libresbx-template-preparation-host-tcp-v1")
+    _frame(host_network_hasher, legacy_digest.encode("ascii"))
+    for port in host_tcp_ports:
+        _frame(host_network_hasher, str(port).encode("ascii"))
+    return host_network_hasher.hexdigest()
 
 
 def _frame(hasher: object, value: bytes) -> None:

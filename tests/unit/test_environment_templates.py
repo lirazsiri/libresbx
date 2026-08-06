@@ -247,7 +247,7 @@ def test_user_template_never_claims_builtin_provenance(tmp_path):
 def test_builtin_overlay_inherits_agent_fallback_and_keeps_custom_setup(tmp_path):
     template = write_template(
         tmp_path / "codex",
-        'RUN echo custom\nENV CUSTOM=yes\nENTRYPOINT ["codex", "--custom"]\n',
+        'RUN echo custom\nHOST_TCP 8093\nENV CUSTOM=yes\nENTRYPOINT ["codex", "--custom"]\n',
     )
     resolved = resolve(template)
 
@@ -260,6 +260,7 @@ def test_builtin_overlay_inherits_agent_fallback_and_keeps_custom_setup(tmp_path
     assert overlay.agent_fallback_run == base.agent_fallback_run
     assert overlay.builtin_memory_copies == ()
     assert overlay.runs == (TemplateRun("echo custom", 1),)
+    assert overlay.host_tcp_ports == (8093,)
     assert overlay.environment == (("CUSTOM", "yes"),)
     assert overlay.entrypoint == ("codex", "--custom")
     assert overlay.digest not in {base.digest, resolved.digest}
@@ -405,6 +406,52 @@ def test_include_composes_copy_run_and_environment_at_parse_time(tmp_path):
     assert result.runs[1].path == str(fragment)
     assert result.runs[1].line == 2
     assert result.environment == (("SHARED", "yes"), ("TOP", "yes"))
+
+
+def test_host_tcp_composes_from_fragments_and_changes_template_identity(tmp_path):
+    home = tmp_path / "home"
+    xdg = tmp_path / "xdg"
+    project_templates = tmp_path / "project-templates"
+    top = write_template(tmp_path / "top", "INCLUDE common\n")
+    fragment = write_template(
+        xdg / "libresbx" / "templates" / "common", "HOST_TCP 8093\n"
+    )
+
+    with_host_access = resolve_with_fragments(
+        top,
+        cwd=tmp_path,
+        home=home,
+        xdg=xdg,
+        project_templates=project_templates,
+    )
+    fragment.write_text("# no host access\n")
+    without_host_access = resolve_with_fragments(
+        top,
+        cwd=tmp_path,
+        home=home,
+        xdg=xdg,
+        project_templates=project_templates,
+    )
+
+    assert with_host_access.host_tcp_ports == (8093,)
+    assert with_host_access.digest != without_host_access.digest
+
+
+@pytest.mark.parametrize(
+    ("contents", "message"),
+    [
+        ("HOST_TCP\n", "requires exactly one"),
+        ("HOST_TCP ssh\n", "must be an integer"),
+        ("HOST_TCP 0\n", "between 1 and 65535"),
+        ("HOST_TCP 65536\n", "between 1 and 65535"),
+        ("HOST_TCP 8093\nHOST_TCP 8093\n", "duplicates port 8093"),
+    ],
+)
+def test_host_tcp_rejects_invalid_or_duplicate_ports(tmp_path, contents, message):
+    template = write_template(tmp_path / "broken", contents)
+
+    with pytest.raises(InfrastructureFailure, match=message):
+        resolve(template)
 
 
 @pytest.mark.parametrize("directive", ["FROM ubuntu:latest", 'ENTRYPOINT ["tool"]'])

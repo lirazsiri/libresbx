@@ -10218,6 +10218,22 @@ def test_equivalent_inputs_reuse_identity_and_policy_changes_do_not(tmp_path):
     assert first.sandbox_name != offline.sandbox_name
 
 
+def test_template_host_tcp_port_is_a_narrow_persistent_network_rule(tmp_path):
+    template = replace(_template(tmp_path / "template"), host_tcp_ports=(8093,))
+    plan = _plan(tmp_path, template=template)
+    without_host_access = _plan(tmp_path)
+    argv = plan.create_argv("/usr/bin/msb")
+    dry_run = format_dry_run(plan, "/usr/bin/msb")
+
+    assert plan.host_tcp_ports == (8093,)
+    assert ("--net", "public") in tuple(zip(argv, argv[1:]))
+    assert ("--net-rule", "allow@host:tcp:8093") in tuple(zip(argv, argv[1:]))
+    assert "HOST_TCP 8093" in dry_run
+    assert plan.sandbox_name != without_host_access.sandbox_name
+    with pytest.raises(ValueError, match="HOST_TCP requires network access"):
+        _plan(tmp_path, template=template, network=False)
+
+
 def test_plan_accepts_image_tags_and_rejects_read_only_overlap(tmp_path):
     child = tmp_path / "child"
     child.mkdir()

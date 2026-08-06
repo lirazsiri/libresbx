@@ -1020,6 +1020,7 @@ Template configuration files use a small subset of Dockerfile syntax:
 FROM image[:tag][@sha256:<64-hex-digit-digest>]
 INIT auto|/absolute/guest/path
 INCLUDE fragment-name
+HOST_TCP port
 COPY /absolute/host/path /absolute/guest/path
 RUN shell command
 RUN --verbose shell command
@@ -1052,6 +1053,7 @@ from the project templates directory, then from
 Built-in templates are not fragments. A fragment may contain only
 .BR COPY ,
 .BR RUN ,
+.BR HOST_TCP ,
 and
 .BR ENV ;
 .BR FROM ,
@@ -1072,6 +1074,20 @@ and
 templates that include a fragment still extend the built-in template when they
 omit
 .BR FROM .
+.TP
+.BI HOST_TCP " port"
+Optional; repeatable. Allow sandbox egress only to the Microsandbox host
+gateway on this TCP port. Use the gateway hostname
+.B host.microsandbox.internal
+from the sandbox. This does not allow other host ports or private-network
+destinations. The port must be an integer from 1 through 65535, and network
+access must remain enabled.
+.PP
+Host TCP access is persistent sandbox network state. Use
+.B \--new
+or an effective
+.B \--refresh
+to apply a changed port selection.
 .TP
 .BI COPY " /host/source /absolute/guest/path"
 Optional; repeatable. Copy one regular file or directory into the sandbox.
@@ -1147,6 +1163,7 @@ or
 apply to the next invocation without creating a sandbox. Changes to
 .BR FROM ,
 .BR INIT ,
+.BR HOST_TCP ,
 .BR COPY ,
 or
 .B RUN
