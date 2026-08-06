@@ -59,6 +59,7 @@ from libresbx.host_agents import (
 from libresbx.host_paste import HostPasteDependencies, HostPasteResult
 from libresbx.microsandbox_backend import (
     DockerLabelOutcome,
+    DockerInitSource,
     DockerMode,
     DockerState,
     _InventoryRecord,
@@ -703,6 +704,46 @@ def test_default_selection_reuses_newest_sandbox_for_current_workspace(tmp_path)
     assert existing is True
     assert selected.sandbox_name == "sbx-project-new222"
     assert selected.identity == "2" * 64
+
+
+def test_named_selection_uses_selected_docker_identity(tmp_path):
+    plan = replace(
+        _plan(tmp_path),
+        image_manifest_digest="sha256:" + "1" * 64,
+        docker_label=DockerLabelOutcome.ENABLED,
+        docker_mode=DockerMode.ON,
+        docker_capable=True,
+        init="/usr/bin/dockerd",
+        init_source=DockerInitSource.INFERRED,
+    )
+    name = "sbx-existing"
+    selected_identity = "9" * 64
+    stored = replace(
+        plan,
+        identity=selected_identity,
+        image_manifest_digest="sha256:" + "2" * 64,
+    )
+    labels = {
+        **_managed_labels(stored, identity=selected_identity),
+        **dict(stored.docker_identity_labels()),
+    }
+
+    selected, existing = select_microsandbox_plan(
+        plan,
+        selector=name,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=_selection_dependencies(
+            [{"name": name, "created_at": "2026-07-20T10:00:00Z"}],
+            {name: labels},
+        ),
+    )
+
+    assert existing is True
+    assert selected.sandbox_name == name
+    assert selected.identity == selected_identity
+    assert selected.image_manifest_digest == stored.image_manifest_digest
+    assert dict(selected.docker_identity_labels()) == dict(stored.docker_identity_labels())
 
 
 @pytest.mark.parametrize("requested_agent", ["codex", "claude"])
@@ -9825,7 +9866,7 @@ def test_explicit_dockerd_init_restart_stays_available_when_docker_is_stopped(
     assert runner.sandbox_status == "Running"
 
 
-def test_named_reuse_rejects_inferred_dockerd_for_explicit_dockerd_plan(tmp_path):
+def test_named_reuse_uses_inferred_dockerd_identity_for_explicit_plan(tmp_path):
     digest = "a" * 64
     inferred = _plan(
         tmp_path,
@@ -9861,14 +9902,17 @@ def test_named_reuse_rejects_inferred_dockerd_for_explicit_dockerd_plan(tmp_path
     }
 
     assert explicit.identity != inferred.identity
-    with pytest.raises(InfrastructureFailure, match="different Docker"):
-        select_microsandbox_plan(
-            explicit,
-            selector="shared-docker-name",
-            executable="/usr/bin/msb",
-            environment={},
-            dependencies=_selection_dependencies(records, labels),
-        )
+    selected, existing = select_microsandbox_plan(
+        explicit,
+        selector="shared-docker-name",
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=_selection_dependencies(records, labels),
+    )
+
+    assert existing is True
+    assert selected.identity == inferred.identity
+    assert selected.init_source is DockerInitSource.INFERRED
 
 
 def test_uncertain_post_create_inventory_names_retained_exact_docker_volume(

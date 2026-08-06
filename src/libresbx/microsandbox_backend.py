@@ -2117,7 +2117,9 @@ def select_microsandbox_plan(
     else:
         selection_scope = candidates
 
-    if plan.image_manifest_digest is not None or plan.docker_capable is True:
+    if selector is None and (
+        plan.image_manifest_digest is not None or plan.docker_capable is True
+    ):
         requested_docker_identity = dict(plan.docker_identity_labels())
         docker_candidates = [
             item
@@ -2128,13 +2130,20 @@ def select_microsandbox_plan(
             }
             == requested_docker_identity
         ]
-        if selector is not None and selection_scope and not docker_candidates:
-            raise _failure(
-                f"Sandbox selector {selector!r} matches a different Docker "
-                "storage, init, or image identity; create a matching sandbox "
-                "or use 'sbx exec' for the selected sandbox"
-            )
         selection_scope = docker_candidates
+
+    if selector is not None:
+        if len(selection_scope) != 1:
+            raise _failure(f"Sandbox selector {selector!r} is ambiguous")
+        selected_labels = selection_scope[0][1]
+        selected_identity = selected_labels.get(_IDENTITY_LABEL)
+        if not isinstance(selected_identity, str) or not selected_identity:
+            raise _failure(
+                f"Managed sandbox {selector!r} has incomplete identity labels"
+            )
+        plan = _with_selected_docker_identity(
+            plan, selected_labels, identity=selected_identity
+        )
 
     requested_boundary = plan.codex_credential_boundary
     boundary_candidates = [
@@ -2311,6 +2320,68 @@ def select_microsandbox_plan(
         ),
         True,
     )
+
+
+def _with_selected_docker_identity(
+    plan: MicrosandboxPlan,
+    labels: Mapping[str, object],
+    *,
+    identity: str,
+) -> MicrosandboxPlan:
+    """Use a named sandbox's recorded Docker identity for reuse.
+
+    An explicit selector is an instruction to reuse that managed sandbox. Its
+    Docker volume, image digest, and init are therefore authoritative, while
+    credential-boundary and agent compatibility checks remain separate.
+    """
+
+    if labels.get(_DOCKER_SCHEMA_LABEL) != _DOCKER_SCHEMA_VERSION:
+        return plan
+
+    def required(name: str) -> str:
+        value = labels.get(name)
+        if not isinstance(value, str) or not value:
+            raise _failure(
+                f"Managed sandbox {plan.sandbox_name!r} has incomplete Docker identity labels"
+            )
+        return value
+
+    effective = required(_DOCKER_EFFECTIVE_LABEL)
+    docker_capable = {"on": True, "off": False, "unresolved": None}.get(effective)
+    if effective not in {"on", "off", "unresolved"}:
+        raise _failure(
+            f"Managed sandbox {plan.sandbox_name!r} has an invalid Docker identity"
+        )
+    manifest = required(_IMAGE_MANIFEST_LABEL)
+    if manifest != "unresolved" and _MANIFEST_DIGEST.fullmatch(manifest) is None:
+        raise _failure(
+            f"Managed sandbox {plan.sandbox_name!r} has an invalid Docker identity"
+        )
+    init = required(_DOCKER_INIT_LABEL)
+    try:
+        selected = replace(
+            plan,
+            identity=identity,
+            root_size=required(_ROOT_SIZE_LABEL),
+            docker_mode=DockerMode(required(_DOCKER_REQUEST_LABEL)),
+            docker_capable=docker_capable,
+            docker_size=required(_DOCKER_SIZE_LABEL),
+            init=None if init == "none" else init,
+            init_source=DockerInitSource(required(_DOCKER_INIT_SOURCE_LABEL)),
+            image_manifest_digest=None if manifest == "unresolved" else manifest,
+            docker_label=DockerLabelOutcome(required(_DOCKER_OCI_LABEL_OUTCOME)),
+        )
+    except ValueError as error:
+        raise _failure(
+            f"Managed sandbox {plan.sandbox_name!r} has an invalid Docker identity"
+        ) from error
+    expected = dict(selected.docker_identity_labels())
+    actual = {name: labels.get(name) for name in expected}
+    if actual != expected:
+        raise _failure(
+            f"Managed sandbox {plan.sandbox_name!r} has an inconsistent Docker identity"
+        )
+    return selected
 
 
 def _agent_compatibility_labels(
