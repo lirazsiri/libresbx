@@ -133,6 +133,8 @@ from .sessions import (
     SessionRecord,
     TerminalConnectionState,
     TerminalSpec,
+    SandboxResolutionError,
+    resolve_singular_sandbox,
     format_session_command,
     sanitize_session_display,
 )
@@ -809,6 +811,28 @@ def _run_microsandbox(
         dependencies=dependencies,
         probe_version=not options.dry_run,
     )
+    if options.name is None and len(command) > 1:
+        try:
+            selected = resolve_singular_sandbox(
+                session_sandbox_inventory(
+                    executable=executable,
+                    environment=msb_environment,
+                    dependencies=dependencies,
+                ),
+                command[0],
+                current_directory=cwd,
+            )
+        except SandboxResolutionError:
+            pass
+        else:
+            options = replace(options, name=selected.name)
+            command = command[1:]
+            plan = build(resolved_template, agent_payload)
+            fallback_plan = (
+                build(fallback_template)
+                if agent_payload is not None and fallback_template is not None
+                else None
+            )
     plan_image = getattr(plan, "image", None)
     if not options.dry_run and isinstance(plan_image, str):
         image_resolution = resolve_microsandbox_image(
