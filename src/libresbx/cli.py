@@ -2871,7 +2871,7 @@ def _resolve_execution(
         )
         if found is not None:
             agent = token if token in BUILTIN_TEMPLATE_ENTRYPOINTS else None
-            if found.entrypoint is not None:
+            if found.command is not None or found.entrypoint is not None:
                 permissive = (
                     {
                         "codex": {
@@ -2883,7 +2883,8 @@ def _resolve_execution(
                     if agent is not None
                     else set()
                 )
-                if permissive.intersection(found.entrypoint):
+                defaults = tuple(found.command or ()) + tuple(found.entrypoint or ())
+                if permissive.intersection(defaults):
                     separator = rest.index("--") if "--" in rest else len(rest)
                     rest = [
                         argument
