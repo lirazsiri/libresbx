@@ -1594,6 +1594,8 @@ class MicrosandboxPlan:
             argv.append("--no-net")
         if self.init is not None:
             argv.extend(("--init", self.init))
+            if posixpath.basename(self.init) == "tini":
+                argv.extend(("--init-arg", "-s"))
         exact_headers = {
             (secret.name, secret.authority): secret
             for secret in self.exact_header_secrets

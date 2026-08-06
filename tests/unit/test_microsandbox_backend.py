@@ -10291,6 +10291,22 @@ def test_template_init_is_exactly_one_persistent_create_argument(tmp_path, init)
     assert argv.index("--init") < len(argv) - 1
 
 
+def test_template_init_tini_gets_subreaper_flag(tmp_path):
+    plan = _plan(
+        tmp_path,
+        template=_template(tmp_path / "template", init="/usr/bin/tini"),
+    )
+
+    argv = plan.create_argv("/usr/bin/msb")
+
+    assert argv.count("--init") == 1
+    init_index = argv.index("--init")
+    assert argv[init_index + 1] == "/usr/bin/tini"
+    assert "--init-arg" in argv
+    init_arg_index = argv.index("--init-arg", init_index)
+    assert argv[init_arg_index + 1] == "-s"
+
+
 def _resolved_image(*, docker_label=DockerLabelOutcome.ABSENT, digest="d" * 64):
     return ResolvedMicrosandboxImage(
         reference="example/image:latest",
