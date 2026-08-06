@@ -811,7 +811,7 @@ def _run_microsandbox(
         dependencies=dependencies,
         probe_version=not options.dry_run,
     )
-    if options.name is None and len(command) > 1:
+    if options.name is None and command:
         try:
             selected = resolve_singular_sandbox(
                 session_sandbox_inventory(
