@@ -629,7 +629,11 @@ class TestEnvironmentTemplateDryRun:
         if command:
             assert result.stdout.rstrip().endswith("claude auth status")
         else:
-            assert "# entrypoint" in result.stdout
+            assert "# entrypoint" not in result.stdout
+            assert result.stdout.rstrip().endswith(
+                "claude --dangerously-skip-permissions --settings "
+                "'{\"skipDangerousModePermissionPrompt\":true}'"
+            )
         assert not marker.exists()
 
 

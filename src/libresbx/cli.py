@@ -2799,11 +2799,16 @@ def _resolve_execution(
     explicit_command = False
 
     def _compose_runtime_command(
-        template: ResolvedTemplate, override: tuple[str, ...]
+        template: ResolvedTemplate,
+        override: tuple[str, ...],
+        *,
+        append_builtin_command: bool = False,
     ) -> tuple[str, ...]:
         if override:
             if template.entrypoint is not None:
                 return template.entrypoint + override
+            if append_builtin_command and template.command is not None:
+                return template.command + override
             return override
         if template.entrypoint is not None and template.command is not None:
             return template.entrypoint + template.command
@@ -2883,7 +2888,11 @@ def _resolve_execution(
                     if agent is not None
                     else set()
                 )
-                defaults = tuple(found.command or ()) + tuple(found.entrypoint or ())
+                defaults = (
+                    found.entrypoint
+                    if found.entrypoint is not None
+                    else tuple(found.command or ())
+                )
                 if permissive.intersection(defaults):
                     separator = rest.index("--") if "--" in rest else len(rest)
                     rest = [
@@ -2891,7 +2900,9 @@ def _resolve_execution(
                         for index, argument in enumerate(rest)
                         if index >= separator or argument not in permissive
                     ]
-            command_suffix = _compose_runtime_command(found, tuple(rest))
+            command_suffix = _compose_runtime_command(
+                found, tuple(rest), append_builtin_command=True
+            )
             return found, None, command_suffix, agent
 
     if home is not None:

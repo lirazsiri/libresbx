@@ -324,13 +324,12 @@ def builtin_template(
         else None
     )
     return ResolvedTemplate(
-        None,
-        image,
-        copies,
-        digest,
-        (),
-        (),
-        command,
+        path=None,
+        image=image,
+        copies=copies,
+        digest=digest,
+        entrypoint=None,
+        command=command,
         builtin_agent=name,
         agent_fallback_run=fallback_run,
         builtin_memory_copies=copies,

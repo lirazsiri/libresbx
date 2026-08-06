@@ -30,7 +30,8 @@ def test_builtin_agent_templates_update_clis_to_latest_with_verbose_output():
     claude = builtin_template("claude")
 
     assert codex is not None
-    assert codex.entrypoint == (
+    assert codex.entrypoint is None
+    assert codex.command == (
         "codex",
         "--dangerously-bypass-approvals-and-sandbox",
     )
@@ -40,7 +41,8 @@ def test_builtin_agent_templates_update_clis_to_latest_with_verbose_output():
         "npm install --global @openai/codex@latest", 1, verbose=True
     )
     assert claude is not None
-    assert claude.entrypoint == (
+    assert claude.entrypoint is None
+    assert claude.command == (
         "claude",
         "--dangerously-skip-permissions",
         "--settings",

@@ -991,6 +991,33 @@ class TestUsage:
         assert "--dangerously-bypass-hook-trust" in execute
         assert execute.rstrip().endswith(" resume")
 
+    def test_custom_codex_command_replaces_builtin_command(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        home = tmp_path / "home"
+        xdg = tmp_path / "xdg"
+        _microsandbox(home)
+        _named_template(
+            xdg,
+            "codex",
+            'CMD ["codex", "--dangerously-bypass-hook-trust", "--yolo"]\n',
+        )
+        monkeypatch.chdir(tmp_path)
+
+        assert main(
+            ["--dry-run", "codex", "--yolo", "--model", "gpt-5"],
+            environment={"HOME": str(home), "XDG_CONFIG_HOME": str(xdg)},
+        ) == 0
+        execute = capsys.readouterr().out.split("# execute\n", 1)[1]
+
+        assert shlex.split(execute)[-5:] == [
+            "codex",
+            "--dangerously-bypass-hook-trust",
+            "--yolo",
+            "--model",
+            "gpt-5",
+        ]
+
     def test_template_environment_precedence_reaches_kvm_exec(
         self, tmp_path, monkeypatch
     ):
