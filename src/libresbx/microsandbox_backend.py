@@ -701,6 +701,7 @@ class MicrosandboxPlan:
     init: str | None
     init_source: DockerInitSource
     refresh_agent_payload: bool = False
+    reuse_existing_configuration: bool = False
     exact_header_secrets: tuple[MicrosandboxExactHeaderSecret, ...] = ()
 
     @classmethod
@@ -2018,6 +2019,7 @@ def select_microsandbox_plan(
     *,
     selector: str | None,
     force_workspace_mode: bool = False,
+    reuse_selected_configuration: bool = False,
     executable: str,
     environment: Mapping[str, str],
     dependencies: MicrosandboxDependencies | None = None,
@@ -2117,7 +2119,7 @@ def select_microsandbox_plan(
     else:
         selection_scope = candidates
 
-    if selector is None and (
+    if (selector is None or not reuse_selected_configuration) and (
         plan.image_manifest_digest is not None or plan.docker_capable is True
     ):
         requested_docker_identity = dict(plan.docker_identity_labels())
@@ -2132,7 +2134,7 @@ def select_microsandbox_plan(
         ]
         selection_scope = docker_candidates
 
-    if selector is not None:
+    if selector is not None and reuse_selected_configuration:
         if len(selection_scope) != 1:
             raise _failure(f"Sandbox selector {selector!r} is ambiguous")
         selected_labels = selection_scope[0][1]
@@ -2144,12 +2146,17 @@ def select_microsandbox_plan(
         plan = _with_selected_docker_identity(
             plan, selected_labels, identity=selected_identity
         )
+        plan = replace(plan, reuse_existing_configuration=True)
 
-    requested_boundary = plan.codex_credential_boundary
+    if plan.reuse_existing_configuration:
+        requested_boundary = None
+    else:
+        requested_boundary = plan.codex_credential_boundary
     boundary_candidates = [
         item
         for item in selection_scope
-        if _codex_credential_boundary_labels(item[1]) == requested_boundary
+        if plan.reuse_existing_configuration
+        or _codex_credential_boundary_labels(item[1]) == requested_boundary
     ]
     if selector is not None and selection_scope and not boundary_candidates:
         raise _failure(
@@ -2159,11 +2166,14 @@ def select_microsandbox_plan(
         )
     selection_scope = boundary_candidates
 
-    requested_claude_boundary = plan.claude_credential_boundary
+    requested_claude_boundary = (
+        None if plan.reuse_existing_configuration else plan.claude_credential_boundary
+    )
     claude_boundary_candidates = [
         item
         for item in selection_scope
-        if _claude_credential_boundary_labels(item[1])
+        if plan.reuse_existing_configuration
+        or _claude_credential_boundary_labels(item[1])
         == requested_claude_boundary
     ]
     if (
@@ -2178,11 +2188,14 @@ def select_microsandbox_plan(
         )
     selection_scope = claude_boundary_candidates
 
-    requested_claude_direct = plan.claude_direct_credentials
+    requested_claude_direct = (
+        False if plan.reuse_existing_configuration else plan.claude_direct_credentials
+    )
     claude_direct_candidates = [
         item
         for item in selection_scope
-        if _claude_direct_credentials_label(item[1])
+        if plan.reuse_existing_configuration
+        or _claude_direct_credentials_label(item[1])
         == requested_claude_direct
     ]
     if selector is not None and selection_scope and not claude_direct_candidates:
@@ -2193,11 +2206,12 @@ def select_microsandbox_plan(
         )
     selection_scope = claude_direct_candidates
 
-    requested_agent = plan.agent_compatibility
+    requested_agent = None if plan.reuse_existing_configuration else plan.agent_compatibility
     agent_candidates = [
         item
         for item in selection_scope
-        if _agent_compatibility_labels(item[1]) == requested_agent
+        if plan.reuse_existing_configuration
+        or _agent_compatibility_labels(item[1]) == requested_agent
     ]
     if selector is not None and selection_scope and not agent_candidates:
         candidate_kind = selection_scope[0][1].get(_AGENT_KIND_LABEL)
@@ -2236,6 +2250,8 @@ def select_microsandbox_plan(
         if plan.workspace_policy is not None
         else None
     )
+    if plan.reuse_existing_configuration:
+        requested_mode = None
     mode_candidates = [
         item
         for item in candidates
@@ -6317,19 +6333,21 @@ class MicrosandboxSession:
         else:
             inspected = self._inspect()
             self._validate_owned_identity(inspected, operation="reuse")
-            self._validate_codex_credential_boundary(inspected)
-            self._validate_claude_credential_boundary(inspected)
-            self._validate_claude_direct_credentials(inspected)
-            self._validate_docker_identity(inspected)
-            if self.plan.docker_capable is True:
-                self._validate_docker_mounts(inspected)
-            if self.plan.masks:
-                self._validate_mask_mounts(inspected)
-            if self._workspace_hooks is not None:
-                self._workspace_hooks.validate_reuse(self._runtime_labels(inspected))
+            if not self.plan.reuse_existing_configuration:
+                self._validate_codex_credential_boundary(inspected)
+                self._validate_claude_credential_boundary(inspected)
+                self._validate_claude_direct_credentials(inspected)
+                self._validate_docker_identity(inspected)
+                if self.plan.docker_capable is True:
+                    self._validate_docker_mounts(inspected)
+                if self.plan.masks:
+                    self._validate_mask_mounts(inspected)
+                if self._workspace_hooks is not None:
+                    self._workspace_hooks.validate_reuse(self._runtime_labels(inspected))
             status = inspected.get("status")
-            self._reconcile_codex_credentials(reuse=True)
-            self._reconcile_claude_credentials(reuse=True)
+            if not self.plan.reuse_existing_configuration:
+                self._reconcile_codex_credentials(reuse=True)
+                self._reconcile_claude_credentials(reuse=True)
             recovery_verb = _LIFECYCLE_RECOVERY_VERBS.get(status or "")
             if recovery_verb is not None:
                 verbed = "Starting" if recovery_verb == "start" else "Restarting"
@@ -6348,7 +6366,10 @@ class MicrosandboxSession:
                 raise _failure(
                     f"Microsandbox '{self.plan.sandbox_name}' is {status!r}, not running."
                 )
-            if self.plan.masks or self.plan.docker_capable is True:
+            if (
+                not self.plan.reuse_existing_configuration
+                and (self.plan.masks or self.plan.docker_capable is True)
+            ):
                 try:
                     if self.plan.masks:
                         self._validate_mask_readiness()

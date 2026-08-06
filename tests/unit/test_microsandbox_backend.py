@@ -731,6 +731,7 @@ def test_named_selection_uses_selected_docker_identity(tmp_path):
     selected, existing = select_microsandbox_plan(
         plan,
         selector=name,
+        reuse_selected_configuration=True,
         executable="/usr/bin/msb",
         environment={},
         dependencies=_selection_dependencies(
@@ -9905,6 +9906,7 @@ def test_named_reuse_uses_inferred_dockerd_identity_for_explicit_plan(tmp_path):
     selected, existing = select_microsandbox_plan(
         explicit,
         selector="shared-docker-name",
+        reuse_selected_configuration=True,
         executable="/usr/bin/msb",
         environment={},
         dependencies=_selection_dependencies(records, labels),

@@ -872,6 +872,7 @@ def _run_microsandbox(
             plan,
             selector=options.name,
             force_workspace_mode=options.force,
+            reuse_selected_configuration=options.name is not None,
             executable=executable,
             environment=msb_environment,
             dependencies=dependencies,
