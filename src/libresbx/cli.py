@@ -110,6 +110,7 @@ from .microsandbox_backend import (
     _session_inventory_runtime,
     reconcile_detachable_sessions,
     resolve_host_git_identity,
+    resolve_host_command,
     resolve_microsandbox_image,
     replace_microsandbox_for_refresh,
     select_microsandbox_plan,
@@ -865,7 +866,17 @@ def _run_microsandbox(
         probe_version=not options.dry_run,
         facts=facts,
     )
-    if options.name is None and command:
+    implicit_command = (
+        resolve_host_command(command[0], environment=runtime_environment)
+        if command
+        else None
+    )
+    if (
+        not options.dry_run
+        and options.name is None
+        and command
+        and implicit_command is None
+    ):
         try:
             selected = resolve_singular_sandbox(
                 session_sandbox_inventory(
@@ -876,7 +887,7 @@ def _run_microsandbox(
                 command[0],
                 current_directory=cwd,
             )
-        except SandboxResolutionError:
+        except (InfrastructureFailure, SandboxResolutionError):
             pass
         else:
             options = replace(options, name=selected.name)
@@ -960,7 +971,9 @@ def _run_microsandbox(
             plan,
             selector=options.name,
             force_workspace_mode=options.force,
-            reuse_selected_configuration=options.name is not None,
+            reuse_selected_configuration=(
+                options.name is not None and not effective_refresh
+            ),
             executable=executable,
             environment=msb_environment,
             dependencies=dependencies,

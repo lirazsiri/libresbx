@@ -225,6 +225,14 @@ def default_image(environment: Mapping[str, str] | None = None) -> str:
     return values.get("SBX_DEFAULT_IMAGE") or _HARDWIRED_DEFAULT_IMAGE
 
 
+def resolve_host_command(
+    command: str, *, environment: Mapping[str, str]
+) -> str | None:
+    """Resolve an ordinary host command without making the CLI own discovery."""
+
+    return shutil.which(command, path=environment.get("PATH", os.defpath))
+
+
 class DockerMode(str, Enum):
     """One requested Docker capability policy."""
 
@@ -7097,8 +7105,10 @@ class MicrosandboxSession:
                 self._checked(
                     (self.executable, recovery_verb, "--quiet", self.plan.sandbox_name),
                     f"{recovery_verb} sandbox",
-                    child_environment=self.plan.secret_child_environment(
+                    child_environment=(
                         self._environment
+                        if self.plan.reuse_existing_configuration
+                        else self.plan.secret_child_environment(self._environment)
                     ),
                 )
                 self._facts.invalidate_sandbox(self.plan.sandbox_name)
