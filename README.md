@@ -124,7 +124,8 @@ check.
 
 `--no-refresh` overrides saved refresh. `--new` uses current inputs;
 `--new --refresh` is rejected. Use `--name SELECTOR` to select a specific sandbox;
-refresh retains matching/safety rules. `--dry-run` previews without writes.
+it always resumes that sandbox with its recorded configuration, even when
+refresh is configured. `--dry-run` previews without writes.
 Same-generation damage is not repaired; use `--new`/removal. Earlier
 development sandboxes with uncertain detachable sessions are not migrated;
 refresh or recreate them.

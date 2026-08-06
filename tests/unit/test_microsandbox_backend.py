@@ -2361,6 +2361,20 @@ def test_force_on_labeled_sandbox_changes_only_workspace_mode(tmp_path):
             dependencies=dependencies,
         )
 
+    selected, existing = select_microsandbox_plan(
+        replace(requested, force_reuse_identity="f" * 64),
+        selector=name,
+        force_workspace_mode=True,
+        reuse_selected_configuration=True,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=dependencies,
+    )
+
+    assert existing is True
+    assert selected.workspace_policy is not None
+    assert selected.workspace_policy.mode is isolated_policy.mode
+
 
 def test_unique_selector_can_select_a_sandbox_from_another_workspace(tmp_path):
     plan = _plan(tmp_path)

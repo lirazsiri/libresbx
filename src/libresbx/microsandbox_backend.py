@@ -2624,22 +2624,26 @@ def select_microsandbox_plan(
     if mode_candidates or not force_workspace_mode:
         candidates = mode_candidates
 
-    stable_candidates = [
-        item
-        for item in candidates
-        if item[1].get(_REUSE_SCHEMA_LABEL) == _REUSE_SCHEMA_VERSION
-        and (
-            item[1].get(_REUSE_IDENTITY_LABEL) == plan.reuse_identity
-            or (
-                force_workspace_mode
-                and item[1].get(_FORCE_REUSE_IDENTITY_LABEL)
-                == plan.force_reuse_identity
+    if reuse_selected_configuration:
+        stable_candidates = candidates
+        legacy_candidates = []
+    else:
+        stable_candidates = [
+            item
+            for item in candidates
+            if item[1].get(_REUSE_SCHEMA_LABEL) == _REUSE_SCHEMA_VERSION
+            and (
+                item[1].get(_REUSE_IDENTITY_LABEL) == plan.reuse_identity
+                or (
+                    force_workspace_mode
+                    and item[1].get(_FORCE_REUSE_IDENTITY_LABEL)
+                    == plan.force_reuse_identity
+                )
             )
-        )
-    ]
-    legacy_candidates = [
-        item for item in candidates if item[1].get(_REUSE_SCHEMA_LABEL) is None
-    ]
+        ]
+        legacy_candidates = [
+            item for item in candidates if item[1].get(_REUSE_SCHEMA_LABEL) is None
+        ]
     if selector is not None and candidates and not (
         stable_candidates or legacy_candidates
     ):

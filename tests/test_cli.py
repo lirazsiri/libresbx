@@ -1844,7 +1844,7 @@ class TestUsage:
             "isolated-to-live-changed",
         ),
     )
-    def test_forced_refresh_uses_selected_workspace_policy_for_plan_and_hooks(
+    def test_named_selection_uses_selected_workspace_policy_for_plan_and_hooks(
         self,
         tmp_path,
         monkeypatch,
@@ -1889,6 +1889,7 @@ class TestUsage:
         real_select = cli.select_microsandbox_plan
 
         def select(plan, **kwargs):
+            stored = replace(plan, identity="a" * 64)
             labels = {
                 "sbx.managed": "true",
                 "sbx.identity": "a" * 64,
@@ -1902,7 +1903,7 @@ class TestUsage:
                     if changed_preparation
                     else plan.preparation_revision
                 ),
-                **dict(plan.docker_identity_labels()),
+                **dict(stored.docker_identity_labels()),
             }
 
             def run(argv, **_options):
@@ -1924,11 +1925,8 @@ class TestUsage:
 
         monkeypatch.setattr(cli, "select_microsandbox_plan", select)
 
-        def refresh(_selected, replacement, **_kwargs):
-            if not changed_preparation:
-                pytest.fail("unchanged forced refresh removed its selection")
-            captured["replacement"].append(replacement.workspace_policy)
-            return replace(replacement, sandbox_name="sbx-selected")
+        def refresh(*_args, **_kwargs):
+            pytest.fail("named selection must not replace its selected sandbox")
 
         monkeypatch.setattr(cli, "replace_microsandbox_for_refresh", refresh)
 
@@ -1986,9 +1984,7 @@ class TestUsage:
 
         assert result == 0
         assert [policy.mode for policy in captured["hooks"]] == [selected_mode]
-        assert [policy.mode for policy in captured["replacement"]] == (
-            [selected_mode] if changed_preparation else []
-        )
+        assert captured["replacement"] == []
         assert len(captured["sessions"]) == 1
         session_plan = captured["sessions"][0]
         assert session_plan.workspace_policy is not None
@@ -1997,7 +1993,7 @@ class TestUsage:
         assert session_plan.init == "/usr/bin/dockerd"
         assert session_plan.image_manifest_digest == "sha256:" + "d" * 64
         assert session_plan.selected_preparation_revision == (
-            None if changed_preparation else session_plan.preparation_revision
+            "b" * 64 if changed_preparation else session_plan.preparation_revision
         )
 
     def test_unchanged_refresh_reuses_with_current_environment_and_entrypoint(

@@ -971,9 +971,7 @@ def _run_microsandbox(
             plan,
             selector=options.name,
             force_workspace_mode=options.force,
-            reuse_selected_configuration=(
-                options.name is not None and not effective_refresh
-            ),
+            reuse_selected_configuration=options.name is not None,
             executable=executable,
             environment=msb_environment,
             dependencies=dependencies,
@@ -1047,7 +1045,8 @@ def _run_microsandbox(
             raise AssertionError("existing sandboxes must not be materialized")
 
     if (
-        effective_refresh
+        options.name is None
+        and effective_refresh
         and existing
         and selected_plan.selected_preparation_revision
         != requested_plan.preparation_revision
