@@ -146,8 +146,10 @@ their own disk inside the sandbox. Custom templates get Docker automatically
 when their image carries the `com.docker.sandboxes.start-docker=true` label;
 use `docker on`/`docker off` or `--no-docker` to choose explicitly.
 
-Docker state lives on the sandbox's own storage, so it survives a stop and
-start. See `man sbx` for capacity, storage, and observability details.
+LibreSBX starts Docker for you automatically when the sandbox is created or
+resumed. Docker state lives on the sandbox's own storage, so it survives a
+stop and start. See `man sbx` for capacity, storage, and observability
+details.
 
 ### Detachable sessions
 

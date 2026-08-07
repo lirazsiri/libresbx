@@ -846,16 +846,20 @@ Docker works inside the sandbox with no setup: the built-in
 .B codex
 and
 .B claude
-templates come Docker-enabled, each on its own disk so container storage
-never competes with your project files. Docker state persists across a stop
-and start like the rest of the sandbox, and it stays wholly inside the
-microVM: LibreSBX never mounts your host's Docker socket or shares host
-images, containers, or volumes.
+templates select
+.B docker/sandbox-templates:codex-docker
+and
+.BR docker/sandbox-templates:claude-code-docker ,
+each Docker-enabled on its own disk so container storage never competes with
+your project files. Docker starts automatically, its state persists across a
+stop and start like the rest of the sandbox, and it stays wholly inside the
+microVM: LibreSBX does not mount the host Docker socket or grant access to
+host Docker images, containers, volumes, or daemon authority.
 .PP
 With the default
 .B docker auto
-mode, LibreSBX enables Docker for a custom image only when it carries the OCI
-label
+mode, LibreSBX enables Docker for a custom image only when it carries the
+exact OCI label
 .BR com.docker.sandboxes.start-docker=true .
 .B docker on
 forces Docker for another image;
@@ -866,20 +870,32 @@ selects the non-Docker built-in image instead, with no Docker disk.
 .PP
 Every sandbox has a sparse root disk (default
 .BR 20G ).
-A Docker-capable sandbox also gets its own sparse disk (default
+A Docker-capable sandbox also gets its own exactly owned Docker disk (default
 .BR 50G )
 mounted at
-.BR /var/lib/docker .
-Enabling Docker never starts a daemon or changes the selected image's
-.B ENTRYPOINT
+.BR /var/lib/docker ,
+using Docker's native
+.B overlayfs
 or
-.BR CMD ;
-the image or your command controls daemon startup.
+.B overlay2
+storage driver. LibreSBX also mounts
+.B /run
+as tmpfs, so daemon PID and socket files are boot-scoped rather than stale
+after a restart.
+.PP
+LibreSBX starts Docker for you: on creation and after a stop, it starts
+.B dockerd
+in the background and waits for it to answer before handing control to your
+session. A start attempt that fails, for example a mislabeled image with no
+.BR dockerd ,
+leaves Docker capable but stopped rather than failing the sandbox; start it
+yourself in the guest afterward.
 .PP
 Disk capacity is logical, not current host use: sparse disks grow as Docker
-writes to them and are not automatically reclaimed after deletion. Removing a
-sandbox also removes its Docker disk, but only after confirming it is exactly
-that sandbox's own mount, so unrelated volumes are never touched.
+writes to them, may remain at a high-water mark after deletion, and LibreSBX
+does not promise automatic reclamation. Removing a sandbox also removes its
+exactly owned Docker disk, but only after confirming it is exactly that
+sandbox's own mount, so unrelated volumes are never touched.
 .PP
 Use
 .B sbx ls

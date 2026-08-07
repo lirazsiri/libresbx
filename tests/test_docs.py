@@ -742,7 +742,7 @@ def test_docker_defaults_observability_and_storage_contract_are_in_parity():
         assert phrase.casefold() in combined.casefold(), phrase
     for mode in ("docker auto", "docker on", "docker off", "--no-docker"):
         assert mode.casefold() in combined.casefold(), mode
-    assert "does not start a daemon" in combined
+    assert "starts Docker" in combined
     assert "ENTRYPOINT" in combined
     assert "CMD" in combined
     assert "exactly owned Docker disk" in combined

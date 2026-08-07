@@ -159,6 +159,40 @@ _DOCKER_SCHEMA_VERSION = "2"
 _DOCKER_IMAGE_LABEL = "com.docker.sandboxes.start-docker"
 _DOCKER_DATA_PATH = "/var/lib/docker"
 _DOCKER_RUNTIME_PATH = "/run"
+_DOCKER_DAEMON_PATH = "/usr/bin/dockerd"
+_DOCKER_START_LOCK_PATH = "/run/libresbx-dockerd.lock"
+_DOCKER_START_LOG_PATH = "/run/libresbx-dockerd.log"
+_DOCKER_START_POLL_ATTEMPTS = 20
+_DOCKER_START_LOG_TAIL_LINES = 20
+_DOCKER_START_GUEST_TIMEOUT_SECONDS = 30
+_DOCKER_START_HOST_TIMEOUT_SECONDS = 40.0
+# Never PID 1: dockerd is backgrounded as an ordinary child through the exec
+# channel, then reparented to whatever the guest already uses as init. That
+# init already has to reap arbitrary orphaned processes for any workload;
+# this adds no new reaping requirement, unlike handing dockerd PID 1 itself
+# (no SIGCHLD loop for reparented orphans, no default PID-1 signal handling).
+_DOCKER_START_SCRIPT = f"""\
+docker info >/dev/null 2>&1 && exit 0
+if [ ! -x {_DOCKER_DAEMON_PATH} ]; then
+    echo "labeled Docker-capable image has no executable {_DOCKER_DAEMON_PATH}" >&2
+    exit 1
+fi
+if command -v flock >/dev/null 2>&1; then
+    exec 9>{_DOCKER_START_LOCK_PATH}
+    flock 9
+fi
+docker info >/dev/null 2>&1 && exit 0
+nohup {_DOCKER_DAEMON_PATH} >{_DOCKER_START_LOG_PATH} 2>&1 &
+i=0
+while [ "$i" -lt {_DOCKER_START_POLL_ATTEMPTS} ]; do
+    docker info >/dev/null 2>&1 && exit 0
+    i=$((i + 1))
+    sleep 1
+done
+echo "dockerd did not become ready within {_DOCKER_START_POLL_ATTEMPTS}s; last log lines:" >&2
+tail -n {_DOCKER_START_LOG_TAIL_LINES} {_DOCKER_START_LOG_PATH} >&2 2>/dev/null || true
+exit 1
+"""
 _DEFAULT_ROOT_SIZE = "20G"
 _DEFAULT_DOCKER_SIZE = "50G"
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
@@ -1794,6 +1828,32 @@ class MicrosandboxPlan:
             "info",
             "--format",
             "{{.Driver}}",
+        )
+
+    def docker_start_argv(self, executable: str) -> tuple[str, ...] | None:
+        """Best-effort dockerd startup argv; never overrides guest PID 1.
+
+        Runs an idempotent guest script through the ordinary exec channel:
+        it no-ops if Docker is already reachable (an image's own entrypoint
+        may already have started it), otherwise backgrounds dockerd and
+        polls until it answers. A missing lock utility degrades to an
+        unlocked start rather than failing outright.
+        """
+
+        if self.docker_capable is not True:
+            return None
+        return (
+            executable,
+            "exec",
+            "--quiet",
+            "--stream",
+            "--timeout",
+            f"{_DOCKER_START_GUEST_TIMEOUT_SECONDS}s",
+            self.sandbox_name,
+            "--",
+            "sh",
+            "-c",
+            _DOCKER_START_SCRIPT,
         )
 
     def secret_child_environment(
@@ -7758,14 +7818,78 @@ class MicrosandboxSession:
             return False
         return completed.returncode == 0
 
+    def _start_docker_daemon(self) -> None:
+        """Best-effort dockerd startup; never fails sandbox creation.
+
+        dockerd is started through the same bounded exec channel as the
+        readiness probe, never as PID 1: the guest script backgrounds it and
+        polls until it answers. A start failure (missing binary, daemon
+        crash, timeout) is reported and left as capable-but-stopped rather
+        than raised, since some labeled images expect the guest agent to
+        start Docker itself later.
+        """
+
+        argv = self.plan.docker_start_argv(self.executable)
+        if argv is None:
+            return
+        try:
+            if self._use_default_bounded_probe:
+                completed = _run_with_bounded_output(
+                    argv,
+                    env=self._environment,
+                    timeout=_DOCKER_START_HOST_TIMEOUT_SECONDS,
+                    output_limit=VERSION_OUTPUT_LIMIT,
+                )
+            elif self._bounded_probe_run is not None:
+                completed = self._bounded_probe_run(
+                    argv,
+                    env=self._environment,
+                    timeout=_DOCKER_START_HOST_TIMEOUT_SECONDS,
+                    output_limit=VERSION_OUTPUT_LIMIT,
+                )
+            else:
+                completed = self._run(
+                    argv,
+                    env=self._environment,
+                    check=False,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    timeout=_DOCKER_START_HOST_TIMEOUT_SECONDS,
+                )
+            if self._use_default_bounded_probe or self._bounded_probe_run is not None:
+                completed = _validate_bounded_output(completed, VERSION_OUTPUT_LIMIT)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            self._report(
+                f"Warning: could not start Docker in "
+                f"'{self.plan.sandbox_name}': {error}. Docker remains "
+                "available but stopped; start it manually in the guest."
+            )
+            return
+        if completed.returncode == 0:
+            return
+        stderr = completed.stderr or b""
+        stdout = completed.stdout or b""
+        raw = stderr if stderr else stdout
+        detail = sanitize_session_display(
+            (raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw).strip()
+        )
+        self._report(
+            f"Warning: Docker did not start automatically in "
+            f"'{self.plan.sandbox_name}'"
+            + (f": {detail}" if detail else ".")
+            + " Docker remains available but stopped; start it manually in the guest."
+        )
+
     def _establish_docker_readiness(self) -> None:
         if self.plan.docker_capable is not True:
             self._docker_state = DockerState.UNAVAILABLE
             return
+        running = self._probe_docker_once()
+        if not running:
+            self._start_docker_daemon()
+            running = self._probe_docker_once()
         self._docker_state = (
-            DockerState.RUNNING
-            if self._probe_docker_once()
-            else DockerState.AVAILABLE
+            DockerState.RUNNING if running else DockerState.AVAILABLE
         )
 
     def _copy_isolated_workspace(self) -> None:

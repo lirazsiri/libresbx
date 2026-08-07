@@ -10551,6 +10551,46 @@ def test_non_docker_plan_has_root_disk_but_no_docker_mount_tmpfs_or_init(tmp_pat
     assert "--init" not in argv
 
 
+def test_docker_start_argv_backgrounds_dockerd_without_taking_pid_1(tmp_path):
+    plan = _plan(
+        tmp_path,
+        image="example/image:latest",
+        image_resolution=_resolved_image(docker_label=DockerLabelOutcome.ENABLED),
+        docker_mode="auto",
+    )
+
+    argv = plan.docker_start_argv("/usr/bin/msb")
+
+    assert argv is not None
+    assert argv[:7] == (
+        "/usr/bin/msb",
+        "exec",
+        "--quiet",
+        "--stream",
+        "--timeout",
+        "30s",
+        plan.sandbox_name,
+    )
+    assert argv[7:9] == ("--", "sh")
+    assert argv[9] == "-c"
+    script = argv[10]
+    assert "/usr/bin/dockerd" in script
+    assert "docker info" in script
+    # Never PID 1: this is an ordinary exec call, not a create-time --init.
+    assert "--init" not in plan.create_argv("/usr/bin/msb")
+
+
+def test_non_docker_plan_has_no_docker_start_argv(tmp_path):
+    plan = _plan(
+        tmp_path,
+        image="example/image:latest",
+        image_resolution=_resolved_image(),
+        docker_mode="auto",
+    )
+
+    assert plan.docker_start_argv("/usr/bin/msb") is None
+
+
 @pytest.mark.parametrize(
     ("mode", "label", "capable"),
     (
@@ -10852,6 +10892,7 @@ class _DockerLifecycleRunner:
         docker_mount_name=None,
         fail_sandbox_remove=False,
         fail_template_prepare=False,
+        fail_docker_start=False,
     ):
         self.plan = plan
         self.volume_present = volume_present
@@ -10864,6 +10905,7 @@ class _DockerLifecycleRunner:
         self.docker_mount_name = docker_mount_name
         self.fail_sandbox_remove = fail_sandbox_remove
         self.fail_template_prepare = fail_template_prepare
+        self.fail_docker_start = fail_docker_start
         self.calls = []
         self.workloads = 0
 
@@ -10962,6 +11004,12 @@ class _DockerLifecycleRunner:
                     argv, 9, "", "sandbox retained"
                 )
             self.sandbox_status = None
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv == self.plan.docker_start_argv("/usr/bin/msb"):
+            if self.fail_docker_start:
+                return subprocess.CompletedProcess(
+                    argv, 1, "", "dockerd did not become ready"
+                )
             return subprocess.CompletedProcess(argv, 0, "", "")
         if operation == "exec" and "docker" in argv:
             status = self.health.pop(0) if self.health else 0
@@ -11250,30 +11298,8 @@ def test_post_handoff_cleanup_failure_retains_volume_identity_for_diagnostics(
     assert not any(call[1:3] == ("volume", "rm") for call in runner.calls)
 
 
-def test_explicit_init_does_not_probe_docker_again_after_workload(
-    tmp_path,
-):
-    plan = _docker_plan(tmp_path, explicit_init="/usr/bin/tini")
-    runner = _DockerLifecycleRunner(plan, health=(1, 0))
-    session = MicrosandboxSession(
-        plan,
-        executable="/usr/bin/msb",
-        host_environment={},
-        dependencies=MicrosandboxDependencies(run=runner),
-    )
-
-    assert session.prepare() == "Created"
-    assert session.docker_state is DockerState.AVAILABLE
-    session.execute()
-    assert session.docker_state is DockerState.AVAILABLE
-    assert len(runner.health) == 1
-    assert all(call[-1] != "/usr/bin/dockerd" for call in runner.calls)
-
-
-def test_explicit_dockerd_init_creation_stays_available_when_docker_is_stopped(
-    tmp_path,
-):
-    plan = _docker_plan(tmp_path, explicit_init="/usr/bin/dockerd")
+def test_docker_readiness_does_not_reprobe_after_workload(tmp_path):
+    plan = _docker_plan(tmp_path)
     runner = _DockerLifecycleRunner(plan, health=(1,))
     session = MicrosandboxSession(
         plan,
@@ -11283,26 +11309,82 @@ def test_explicit_dockerd_init_creation_stays_available_when_docker_is_stopped(
     )
 
     assert session.prepare() == "Created"
-    assert session.docker_state is DockerState.AVAILABLE
-    assert plan.init_source.value == "explicit"
-    assert (
-        dict(plan.docker_identity_labels())["sbx.docker-init-source"]
-        == "explicit"
+    assert session.docker_state is DockerState.RUNNING
+    calls_after_prepare = len(runner.calls)
+    session.execute()
+    assert session.docker_state is DockerState.RUNNING
+    assert len(runner.calls) == calls_after_prepare + 1
+
+
+def test_automatic_docker_start_never_takes_pid_1(tmp_path):
+    plan = _docker_plan(tmp_path)
+    runner = _DockerLifecycleRunner(plan, health=(1,))
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
     )
-    assert len([call for call in runner.calls if "docker" in call]) == 1
+
+    assert session.prepare() == "Created"
+    assert session.docker_state is DockerState.RUNNING
+    assert runner.calls.count(plan.docker_start_argv("/usr/bin/msb")) == 1
+    create_call = next(call for call in runner.calls if call[1] == "create")
+    assert "--init" not in create_call
+
+
+def test_failed_automatic_docker_start_stays_available_without_failing_creation(
+    tmp_path,
+):
+    plan = _docker_plan(tmp_path)
+    runner = _DockerLifecycleRunner(
+        plan, health=(1, 1), fail_docker_start=True
+    )
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    assert session.prepare() == "Created"
+    assert session.docker_state is DockerState.AVAILABLE
+    assert runner.calls.count(plan.docker_start_argv("/usr/bin/msb")) == 1
     assert runner.sandbox_status == "Running"
     assert runner.volume_present is True
 
 
-def test_explicit_dockerd_init_restart_stays_available_when_docker_is_stopped(
-    tmp_path,
-):
-    plan = _docker_plan(tmp_path, explicit_init="/usr/bin/dockerd")
+def test_failed_automatic_docker_start_reports_a_warning(tmp_path):
+    plan = _docker_plan(tmp_path)
+    runner = _DockerLifecycleRunner(
+        plan, health=(1, 1), fail_docker_start=True
+    )
+    progress = []
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        progress=progress.append,
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    assert session.prepare() == "Created"
+
+    assert any(
+        "Docker did not start automatically" in message
+        and plan.sandbox_name in message
+        for message in progress
+    )
+
+
+def test_failed_automatic_docker_start_on_restart_stays_available(tmp_path):
+    plan = _docker_plan(tmp_path)
     runner = _DockerLifecycleRunner(
         plan,
         volume_present=True,
         sandbox_status="Crashed",
-        health=(1,),
+        health=(1, 1),
+        fail_docker_start=True,
     )
     session = MicrosandboxSession(
         plan,
@@ -11314,7 +11396,7 @@ def test_explicit_dockerd_init_restart_stays_available_when_docker_is_stopped(
     assert session.prepare() == "Reconnected to"
     assert session.docker_state is DockerState.AVAILABLE
     assert [call[1] for call in runner.calls].count("restart") == 1
-    assert len([call for call in runner.calls if "docker" in call]) == 1
+    assert runner.calls.count(plan.docker_start_argv("/usr/bin/msb")) == 1
     assert runner.sandbox_status == "Running"
 
 
