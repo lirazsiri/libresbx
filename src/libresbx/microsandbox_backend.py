@@ -794,6 +794,8 @@ class MicrosandboxPlan:
     init_arguments: tuple[str, ...] = ()
     reuse_identity: str = ""
     force_reuse_identity: str = ""
+    docker_reuse_identities: tuple[str, ...] = ()
+    docker_force_reuse_identities: tuple[str, ...] = ()
     preparation_revision: str | None = None
     selected_preparation_revision: str | None = None
     refresh: bool = False
@@ -1414,25 +1416,50 @@ class MicrosandboxPlan:
                 "kind": agent_compatibility[0],
                 "mode": agent_compatibility[1],
             }
-        reuse_encoded = json.dumps(
-            reuse_document, sort_keys=True, separators=(",", ":")
-        ).encode()
-        reuse_identity = hashlib.sha256(reuse_encoded).hexdigest()
-        force_reuse_document = json.loads(reuse_encoded)
-        force_reuse_document.pop("cwd", None)
-        force_reuse_document.pop("masks", None)
-        force_reuse_document.pop("workspace_parent_ownership", None)
-        force_reuse_document.pop("workspace", None)
-        force_projections = force_reuse_document.get("projections")
-        if isinstance(force_projections, list) and force_projections:
-            force_reuse_document["projections"] = force_projections[1:]
-        force_reuse_identity = hashlib.sha256(
-            json.dumps(
-                force_reuse_document,
-                sort_keys=True,
-                separators=(",", ":"),
+        def reuse_fingerprints(docker_request: DockerMode) -> tuple[str, str]:
+            candidate = dict(reuse_document)
+            candidate["docker"] = {
+                "requested": docker_request.value,
+                "size": normalized_docker_size,
+            }
+            reuse_encoded = json.dumps(
+                candidate, sort_keys=True, separators=(",", ":")
             ).encode()
-        ).hexdigest()
+            reuse_fingerprint = hashlib.sha256(reuse_encoded).hexdigest()
+            force_reuse_document = json.loads(reuse_encoded)
+            force_reuse_document.pop("cwd", None)
+            force_reuse_document.pop("masks", None)
+            force_reuse_document.pop("workspace_parent_ownership", None)
+            force_reuse_document.pop("workspace", None)
+            force_projections = force_reuse_document.get("projections")
+            if isinstance(force_projections, list) and force_projections:
+                force_reuse_document["projections"] = force_projections[1:]
+            force_reuse_fingerprint = hashlib.sha256(
+                json.dumps(
+                    force_reuse_document,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode()
+            ).hexdigest()
+            return reuse_fingerprint, force_reuse_fingerprint
+
+        docker_requests = (requested_docker_mode,)
+        if docker_capable is True and requested_docker_mode in {
+            DockerMode.AUTO,
+            DockerMode.ON,
+        }:
+            docker_requests = (DockerMode.AUTO, DockerMode.ON)
+        fingerprints = tuple(
+            reuse_fingerprints(request) for request in docker_requests
+        )
+        requested_fingerprint = reuse_fingerprints(requested_docker_mode)
+        reuse_identity, force_reuse_identity = requested_fingerprint
+        docker_reuse_identities = tuple(
+            fingerprint for fingerprint, _force_fingerprint in fingerprints
+        )
+        docker_force_reuse_identities = tuple(
+            force_fingerprint for _fingerprint, force_fingerprint in fingerprints
+        )
         template_preparation = (
             template.preparation_digest or template.digest
             if template is not None
@@ -1527,6 +1554,8 @@ class MicrosandboxPlan:
             init_arguments=effective_init_arguments,
             reuse_identity=reuse_identity,
             force_reuse_identity=force_reuse_identity,
+            docker_reuse_identities=docker_reuse_identities,
+            docker_force_reuse_identities=docker_force_reuse_identities,
             preparation_revision=preparation_revision,
             refresh=refresh,
             exact_header_secrets=tuple(exact_header_secrets),
@@ -1849,6 +1878,8 @@ class MicrosandboxPlan:
             "--stream",
             "--timeout",
             f"{_DOCKER_START_GUEST_TIMEOUT_SECONDS}s",
+            "--user",
+            "root",
             self.sandbox_name,
             "--",
             "sh",
@@ -2551,7 +2582,7 @@ def select_microsandbox_plan(
             if name in {
                 _DOCKER_SCHEMA_LABEL,
                 _ROOT_SIZE_LABEL,
-                _DOCKER_REQUEST_LABEL,
+                _DOCKER_EFFECTIVE_LABEL,
                 _DOCKER_SIZE_LABEL,
             }
         }
@@ -2730,16 +2761,27 @@ def select_microsandbox_plan(
         stable_candidates = candidates
         legacy_candidates = []
     else:
+        reuse_identities = (
+            plan.docker_reuse_identities
+            if plan.reuse_identity in plan.docker_reuse_identities
+            else (plan.reuse_identity,)
+        )
+        force_reuse_identities = (
+            plan.docker_force_reuse_identities
+            if plan.force_reuse_identity in plan.docker_force_reuse_identities
+            else (plan.force_reuse_identity,)
+        )
         stable_candidates = [
             item
             for item in candidates
             if item[1].get(_REUSE_SCHEMA_LABEL) == _REUSE_SCHEMA_VERSION
             and (
-                item[1].get(_REUSE_IDENTITY_LABEL) == plan.reuse_identity
+                item[1].get(_REUSE_IDENTITY_LABEL)
+                in reuse_identities
                 or (
                     force_workspace_mode
                     and item[1].get(_FORCE_REUSE_IDENTITY_LABEL)
-                    == plan.force_reuse_identity
+                    in force_reuse_identities
                 )
             )
         ]
@@ -7293,13 +7335,16 @@ class MicrosandboxSession:
                 )
             if (
                 not self.plan.reuse_existing_configuration
-                and not preparation_completed
-                and (self.plan.masks or self.plan.docker_capable is True)
+                and (
+                    self.plan.docker_capable is True
+                    or (not preparation_completed and self.plan.masks)
+                )
             ):
                 try:
-                    if self.plan.masks:
+                    if not preparation_completed and self.plan.masks:
                         self._validate_mask_readiness()
-                    self._establish_docker_readiness()
+                    if self.plan.docker_capable is True:
+                        self._establish_docker_readiness()
                 except InfrastructureFailure as primary:
                     if started_for_readiness:
                         try:
@@ -8478,7 +8523,7 @@ class MicrosandboxSession:
             if name in {
                 _DOCKER_SCHEMA_LABEL,
                 _ROOT_SIZE_LABEL,
-                _DOCKER_REQUEST_LABEL,
+                _DOCKER_EFFECTIVE_LABEL,
                 _DOCKER_SIZE_LABEL,
             }
         }

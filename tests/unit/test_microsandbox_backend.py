@@ -10611,18 +10611,20 @@ def test_docker_start_argv_backgrounds_dockerd_without_taking_pid_1(tmp_path):
     argv = plan.docker_start_argv("/usr/bin/msb")
 
     assert argv is not None
-    assert argv[:7] == (
+    assert argv[:9] == (
         "/usr/bin/msb",
         "exec",
         "--quiet",
         "--stream",
         "--timeout",
         "30s",
+        "--user",
+        "root",
         plan.sandbox_name,
     )
-    assert argv[7:9] == ("--", "sh")
-    assert argv[9] == "-c"
-    script = argv[10]
+    assert argv[9:11] == ("--", "sh")
+    assert argv[11] == "-c"
+    script = argv[12]
     assert "/usr/bin/dockerd" in script
     assert "docker info" in script
     # Never PID 1: this is an ordinary exec call, not a create-time --init.
@@ -10778,6 +10780,51 @@ def test_default_reuse_requires_exact_docker_storage_and_manifest_identity(
 
     assert existing is True
     assert selected.sandbox_name == requested.sandbox_name
+
+
+def test_default_reuse_equates_auto_and_on_when_both_enable_docker(tmp_path):
+    automatic = _plan(
+        tmp_path,
+        image="example/image:latest",
+        image_resolution=_resolved_image(
+            docker_label=DockerLabelOutcome.ENABLED
+        ),
+        docker_mode="auto",
+    )
+    explicit = _plan(
+        tmp_path,
+        image="example/image:latest",
+        image_resolution=_resolved_image(
+            docker_label=DockerLabelOutcome.ENABLED
+        ),
+        docker_mode="on",
+    )
+    labels = {
+        automatic.sandbox_name: {
+            **_managed_labels(automatic, identity=automatic.identity),
+            **dict(automatic.docker_identity_labels()),
+            "sbx.reuse-schema": "1",
+            "sbx.reuse-identity": automatic.reuse_identity,
+        }
+    }
+
+    selected, existing = select_microsandbox_plan(
+        explicit,
+        selector=None,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=_selection_dependencies(
+            [{"name": automatic.sandbox_name}], labels
+        ),
+    )
+
+    assert automatic.reuse_identity != explicit.reuse_identity
+    assert set(automatic.docker_reuse_identities) == set(
+        explicit.docker_reuse_identities
+    )
+    assert existing is True
+    assert selected.sandbox_name == automatic.sandbox_name
+    assert selected.identity == automatic.identity
 
 
 @pytest.mark.parametrize(
@@ -11380,6 +11427,37 @@ def test_automatic_docker_start_never_takes_pid_1(tmp_path):
     assert runner.calls.count(plan.docker_start_argv("/usr/bin/msb")) == 1
     create_call = next(call for call in runner.calls if call[1] == "create")
     assert "--init" not in create_call
+
+
+def test_completed_docker_reuse_restarts_a_stopped_daemon(tmp_path):
+    plan = _docker_plan(tmp_path)
+    runner = _DockerLifecycleRunner(
+        plan,
+        volume_present=True,
+        sandbox_status="Running",
+        health=(1, 0),
+    )
+    facts = MicrosandboxInvocationFacts()
+    facts._selection_record = microsandbox_backend._SelectionRecord(
+        plan.sandbox_name,
+        microsandbox_backend._CompletedPreparationRecord(
+            plan.identity,
+            plan.creation_label,
+            plan.preparation_revision,
+        ),
+    )
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        facts=facts,
+        existing=True,
+    )
+
+    assert session.prepare() == "Reconnected to"
+    assert session.docker_state is DockerState.RUNNING
+    assert runner.calls.count(plan.docker_start_argv("/usr/bin/msb")) == 1
 
 
 def test_failed_automatic_docker_start_stays_available_without_failing_creation(
