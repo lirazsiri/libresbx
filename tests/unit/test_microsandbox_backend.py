@@ -96,6 +96,7 @@ from libresbx.microsandbox_backend import (
     _run_with_bounded_output,
 )
 from libresbx.models import CommandOutcome, ProjectionMode, SyncHooksOutcome
+from test_host_agents import _dependencies, _elf
 from libresbx.sbx_compat import ListOutput
 from libresbx.sessions import (
     ReconciliationItem,
@@ -1380,6 +1381,130 @@ def test_selected_payload_mismatch_preserves_current_reuse_probe(tmp_path):
     commands = [argv for argv, _kwargs in calls]
     assert probe in commands
     assert workload in commands
+
+
+def test_selector_reconnect_reconstructs_local_agent_payload_for_probe(
+    tmp_path,
+):
+    """A bare `sbx <selector>` reconnect must still verify the host agent.
+
+    Regression: selecting an existing sandbox by selector alone never
+    re-resolved a host-agent payload (no template/agent was re-specified on
+    the command line), so `agent_probe_argv` stayed `None` and the readiness
+    probe that would catch a stale or missing host-agent mount never ran —
+    the guest's persisted script failed with a raw, unhelpful shell error
+    instead.
+    """
+    plan = _plan(tmp_path, command=())
+    name = "sbx-fb69-existing"
+    host_binary = _elf(tmp_path / "host-codex")
+    labels = {
+        **_managed_labels(plan, identity="a" * 64),
+        "sbx.agent-kind": "codex",
+        "sbx.agent-mode": "local",
+        "sbx.agent-payload": "recorded-fingerprint",
+        "sbx.agent-compatibility-version": "1",
+    }
+
+    selected, existing = select_microsandbox_plan(
+        plan,
+        selector=name,
+        reuse_selected_configuration=True,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=MicrosandboxDependencies(
+            run=_selection_dependencies([{"name": name}], {name: labels}).run,
+            host_agents=_dependencies(host_binary),
+        ),
+    )
+
+    assert existing is True
+    assert selected.agent == "codex"
+    assert selected.agent_payload is not None
+    assert selected.agent_payload.source == str(host_binary)
+    assert selected.agent_probe_argv("/usr/bin/msb") is not None
+
+
+def test_stopped_selector_reconnect_probe_failure_restores_stopped_without_exec(
+    tmp_path,
+):
+    """A broken host-agent mount on reconnect must fail cleanly, not silently.
+
+    Regression companion to the reconstruction test above: once the probe
+    runs and fails (mirroring the guest's `exec: ... not found` when a
+    reconnect leaves a stale or missing host-agent mount), the existing,
+    already-tested non-destructive recovery must apply — the sandbox is
+    restored to `Stopped` and a clear `InfrastructureFailure` is raised,
+    never a raw exec attempt and never sandbox removal.
+    """
+    plan = _plan(tmp_path, command=("codex",))
+    name = "sbx-fb69-existing"
+    host_binary = _elf(tmp_path / "host-codex")
+    labels = {
+        **_managed_labels(plan, identity="a" * 64),
+        "sbx.agent-kind": "codex",
+        "sbx.agent-mode": "local",
+        "sbx.agent-payload": "recorded-fingerprint",
+        "sbx.agent-compatibility-version": "1",
+    }
+    status = "Stopped"
+    calls = []
+
+    def run(argv, **kwargs):
+        nonlocal status
+        argv = tuple(argv)
+        calls.append(argv)
+        if argv[1] == "list":
+            return subprocess.CompletedProcess(
+                argv, 0, json.dumps([{"name": name}]), ""
+            )
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {"status": status, "active_config": {"labels": labels}}
+                ),
+                "",
+            )
+        if argv[1] == "start":
+            status = "Running"
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[1] == "stop":
+            status = "Stopped"
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        # The agent readiness probe: emulate the guest-side failure a stale
+        # or missing host-agent mount produces after reconnect.
+        return subprocess.CompletedProcess(
+            argv, 127, b"", b"exec: .../codex: not found\n"
+        )
+
+    dependencies = MicrosandboxDependencies(
+        run=run, host_agents=_dependencies(host_binary)
+    )
+    selected, existing = select_microsandbox_plan(
+        plan,
+        selector=name,
+        reuse_selected_configuration=True,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=dependencies,
+    )
+    assert existing is True
+
+    session = MicrosandboxSession(
+        selected,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=dependencies,
+    )
+
+    with pytest.raises(InfrastructureFailure, match="codex"):
+        session.execute()
+
+    assert status == "Stopped"
+    assert not any(argv[1] == "rm" for argv in calls)
+    assert selected.exec_argv("/usr/bin/msb") not in calls
 
 
 def test_selected_shallow_auto_docker_plan_restores_readiness_probe(tmp_path):

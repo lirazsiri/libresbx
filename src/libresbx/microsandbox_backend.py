@@ -75,6 +75,7 @@ from .host_agents import (
     _run_with_bounded_output,
     _validate_bounded_output,
     fallback_compatibility,
+    resolve_host_agent,
 )
 from .host_paste import (
     HostPasteDependencies,
@@ -2489,6 +2490,33 @@ def select_microsandbox_plan(
             plan, selected_labels, identity=selected_identity
         )
         plan = replace(plan, reuse_existing_configuration=True)
+        if plan.agent_payload is None:
+            # A selector-only reconnect (no template/agent re-specified on the
+            # command line) never resolves a host-agent payload through the
+            # ordinary template path. Without one, `agent_probe_argv` stays
+            # None and the existing readiness probe that would catch a stale
+            # or missing host-agent mount never runs. Reconstruct it from the
+            # sandbox's own recorded identity so that probe (and its existing,
+            # non-destructive stopped-sandbox recovery) applies here too.
+            recorded_kind = selected_labels.get(_AGENT_KIND_LABEL)
+            recorded_mode = selected_labels.get(_AGENT_MODE_LABEL)
+            if recorded_mode == "local" and recorded_kind in {"codex", "claude"}:
+                payload = resolve_host_agent(
+                    recorded_kind,
+                    environment=environment,
+                    dependencies=(
+                        dependencies.host_agents
+                        if dependencies is not None
+                        else None
+                    ),
+                )
+                if payload is not None:
+                    plan = replace(
+                        plan,
+                        agent=recorded_kind,
+                        agent_payload=payload,
+                        agent_compatibility=payload.compatibility,
+                    )
 
     if plan.reuse_existing_configuration:
         requested_boundary = None
