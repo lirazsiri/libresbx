@@ -2649,6 +2649,7 @@ def main(
             str | None,
             tuple[str, ...],
             str | None,
+            str | None,
         ]:
             values = _resolve_execution(
                 execution_request,
@@ -2670,6 +2671,7 @@ def main(
                     values[1],
                     _interactive_shell_command(runtime_environment.get("SHELL")),
                     values[3],
+                    values[4],
                 )
             return values
 
@@ -2679,14 +2681,24 @@ def main(
             image_override,
             resolved_command,
             agent,
+            resolved_selector,
         ) = resolve_execution(
             calculate_digest=calculate_digest,
             publish_cache=not options.dry_run,
         )
+        # Keep bare `sbx codex` and explicit `sbx -t codex` computing the same
+        # reuse identity for the same effective template selection. Do not
+        # feed this back into `template_selector` itself: `resolve_execution`
+        # closes over it, and a later lazy re-resolution (materialize_execution)
+        # must keep taking the same bare-positional-argument branch it took
+        # here, or the stripped command argv gets recomposed incorrectly.
+        effective_template_selector = (
+            resolved_selector if resolved_selector is not None else template_selector
+        )
         session_command = _requested_session_command(
             command,
             resolved_command,
-            template_selector=template_selector,
+            template_selector=effective_template_selector,
             agent=agent,
         )
         return _run_microsandbox(
@@ -2695,7 +2707,7 @@ def main(
             session_command,
             options,
             document,
-            template_selector,
+            effective_template_selector,
             resolved_template,
             image_override,
             agent,
@@ -2708,7 +2720,7 @@ def main(
                 else lambda: resolve_execution(
                     calculate_digest=True,
                     publish_cache=True,
-                )
+                )[:4]
             ),
         )
     except InfrastructureFailure as error:
@@ -2792,8 +2804,17 @@ def _resolve_execution(
     builtin_docker: bool = True,
     calculate_digest: bool = True,
     publish_cache: bool = True,
-) -> tuple[ResolvedTemplate | None, str | None, tuple[str, ...], str | None]:
-    """Resolve (template, image override, argv, agent) for the KVM path."""
+) -> tuple[
+    ResolvedTemplate | None, str | None, tuple[str, ...], str | None, str | None
+]:
+    """Resolve (template, image override, argv, agent, selector) for the KVM path.
+
+    The returned selector is the effective template selector this call used
+    to resolve the template, including one implied by a bare positional
+    argument (e.g. ``codex``) — so the caller can feed it back into identity
+    computation and match what an equivalent explicit ``-t`` selection would
+    produce.
+    """
 
     explicit_command = False
 
@@ -2854,8 +2875,14 @@ def _resolve_execution(
             else None
         )
         if template is not None:
-            return template, image_override, _compose_runtime_command(template, command), agent
-        return template, image_override, command, agent
+            return (
+                template,
+                image_override,
+                _compose_runtime_command(template, command),
+                agent,
+                template_selector,
+            )
+        return template, image_override, command, agent, template_selector
 
     if command:
         token, *rest = command
@@ -2902,7 +2929,7 @@ def _resolve_execution(
             command_suffix = _compose_runtime_command(
                 found, tuple(rest), append_builtin_command=True
             )
-            return found, None, command_suffix, agent
+            return found, None, command_suffix, agent, token
 
     if home is not None:
         default_selector = _automatic_template_selector(
@@ -2927,9 +2954,9 @@ def _resolve_execution(
             resolved = (
                 command if explicit_command else _compose_runtime_command(default_template, command)
             )
-            return default_template, None, resolved, None
+            return default_template, None, resolved, None, None
 
-    return None, None, command, None
+    return None, None, command, None, None
 
 
 def _interactive_shell_command(host_shell: str | None) -> tuple[str, ...]:

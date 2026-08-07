@@ -2,6 +2,7 @@
 
 import base64
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -134,6 +135,41 @@ class TestKvmWorkspacePolicyDryRun:
         assert " image pull " not in result.stdout
         assert "logical-capacity" in result.stdout
         assert "physical-allocation=unobserved" in result.stdout
+
+    def test_bare_and_explicit_builtin_selector_agree_on_sandbox_identity(
+        self, sandbox_bin, tmp_path
+    ):
+        """A bare positional agent name must reuse the same sandbox as -t.
+
+        Regression: `sbx codex` followed by `sbx -t codex /bin/bash` computed
+        different sandbox names for the same logical sandbox, so the second
+        invocation could not detect the first as reusable and instead
+        collided with its still-owned Docker volume on creation.
+        """
+        home = tmp_path / "home"
+        binary = home / ".local" / "bin" / "msb"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("fixture")
+        binary.chmod(0o700)
+
+        bare = run_sandbox(
+            ["--dry-run", "codex"],
+            cwd=tmp_path,
+            env={"HOME": str(home)},
+        )
+        explicit = run_sandbox(
+            ["--dry-run", "-t", "codex", "/bin/bash"],
+            cwd=tmp_path,
+            env={"HOME": str(home)},
+        )
+
+        assert bare.returncode == 0, bare.stderr
+        assert explicit.returncode == 0, explicit.stderr
+        bare_name = re.search(r"--name (\S+)", bare.stdout)
+        explicit_name = re.search(r"--name (\S+)", explicit.stdout)
+        assert bare_name is not None, bare.stdout
+        assert explicit_name is not None, explicit.stdout
+        assert bare_name.group(1) == explicit_name.group(1)
 
     def test_new_preview_uses_project_and_nonce_without_plan_digest(
         self, sandbox_bin, tmp_path
