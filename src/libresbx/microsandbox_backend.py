@@ -2344,6 +2344,41 @@ def _invocation_inspection(
     return inspected
 
 
+def recorded_agent_kind(
+    name: str,
+    *,
+    executable: str,
+    environment: Mapping[str, str],
+    dependencies: MicrosandboxDependencies | None = None,
+    facts: MicrosandboxInvocationFacts | None = None,
+) -> str | None:
+    """Return one existing sandbox's recorded sbx.agent-kind label, if any.
+
+    Lets a bare selector-only reconnect (no template/agent re-specified on
+    the command line) re-derive which built-in agent to relaunch from the
+    sandbox's own recorded identity, the same source select_microsandbox_plan
+    already trusts to reconstruct the host-agent payload.
+    """
+
+    run = (dependencies or MicrosandboxDependencies()).run
+    invocation_facts = facts or MicrosandboxInvocationFacts()
+    try:
+        inspected = _invocation_inspection(
+            run,
+            executable,
+            environment,
+            name,
+            invocation_facts,
+            operation="inspect selected sandbox",
+        )
+    except InfrastructureFailure:
+        return None
+    config = _inspection_config(inspected) if isinstance(inspected, dict) else None
+    labels = config.get("labels") if isinstance(config, dict) else None
+    kind = labels.get(_AGENT_KIND_LABEL) if isinstance(labels, dict) else None
+    return kind if isinstance(kind, str) and kind else None
+
+
 def select_microsandbox_plan(
     plan: MicrosandboxPlan,
     *,

@@ -86,6 +86,7 @@ from libresbx.microsandbox_backend import (
     format_dry_run,
     fresh_microsandbox_plan,
     admit_microsandbox_sync_hook_driver,
+    recorded_agent_kind,
     render_microsandbox_sync_failure,
     replace_microsandbox_for_refresh,
     resolve_host_git_identity,
@@ -1381,6 +1382,54 @@ def test_selected_payload_mismatch_preserves_current_reuse_probe(tmp_path):
     commands = [argv for argv, _kwargs in calls]
     assert probe in commands
     assert workload in commands
+
+
+def test_recorded_agent_kind_reads_the_managed_label(tmp_path):
+    name = "sbx-fb69-existing"
+    plan = _plan(tmp_path, command=())
+    labels = {
+        **_managed_labels(plan, identity="a" * 64),
+        "sbx.agent-kind": "codex",
+        "sbx.agent-mode": "local",
+    }
+
+    kind = recorded_agent_kind(
+        name,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=_selection_dependencies([{"name": name}], {name: labels}),
+    )
+
+    assert kind == "codex"
+
+
+def test_recorded_agent_kind_is_none_without_the_label(tmp_path):
+    name = "sbx-fb69-existing"
+    plan = _plan(tmp_path, command=())
+    labels = _managed_labels(plan, identity="a" * 64)
+
+    kind = recorded_agent_kind(
+        name,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=_selection_dependencies([{"name": name}], {name: labels}),
+    )
+
+    assert kind is None
+
+
+def test_recorded_agent_kind_is_none_when_inspection_fails(tmp_path):
+    def run(argv, **_kwargs):
+        return subprocess.CompletedProcess(argv, 1, "", "sandbox not found")
+
+    kind = recorded_agent_kind(
+        "sbx-missing",
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+    )
+
+    assert kind is None
 
 
 def test_selector_reconnect_reconstructs_local_agent_payload_for_probe(

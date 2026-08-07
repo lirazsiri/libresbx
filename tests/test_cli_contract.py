@@ -793,6 +793,7 @@ def test_default_managed_resolution_defers_copy_content_until_creation(
         resolved_template,
         *_args,
         materialize_execution,
+        **_kwargs,
     ):
         captured["template"] = resolved_template
         captured["materialize"] = materialize_execution

@@ -32,7 +32,7 @@ from libresbx.microsandbox_backend import (
     ResolvedMicrosandboxImage,
 )
 from libresbx.models import CommandOutcome
-from libresbx.sessions import ReconciliationResult
+from libresbx.sessions import ReconciliationResult, SandboxRecord
 
 
 def _microsandbox(home):
@@ -1981,6 +1981,7 @@ class TestUsage:
                 "XDG_STATE_HOME": str(tmp_path / "state"),
             },
             MicrosandboxDependencies(),
+            store=ConfigStore(str(project), home=str(tmp_path / "home")),
         )
 
         assert result == 0
@@ -2095,12 +2096,131 @@ class TestUsage:
                 "XDG_STATE_HOME": str(tmp_path / "state"),
             },
             MicrosandboxDependencies(),
+            store=ConfigStore(str(tmp_path), home=str(tmp_path / "home")),
         )
 
         assert result == 0
         assert len(captured) == 1
         assert captured[0].command == ("current-entrypoint",)
         assert captured[0].environment == (("MODE", "current"),)
+
+    def test_bare_selector_reconnect_reconstructs_custom_template_command(
+        self, tmp_path, monkeypatch
+    ):
+        """A bare `sbx <fragment>` reconnect must relaunch with the same CMD
+        an explicit `sbx codex` would have used, custom overlay included.
+
+        Regression: reconnecting to an existing sandbox by selector fragment
+        alone (no template/agent re-specified on the command line) left
+        `plan.command` empty, since the CLI never learns what to relaunch
+        until the selector is resolved against live sandboxes mid-flight.
+        `exec_argv` then omits `-- <command>` entirely, so the guest falls
+        back to the image's own baked-in default CMD, silently dropping any
+        custom CMD/ENTRYPOINT override (e.g. a hook-trust bypass flag)
+        declared in the user's own template.
+        """
+        home = tmp_path / "home"
+        project = tmp_path / "project"
+        project.mkdir(parents=True)
+        _named_template(
+            home / ".config",
+            "codex",
+            'CMD ["codex", "--dangerously-bypass-hook-trust"]\n',
+        )
+        store = _store(project, home)
+        policy = real_plan_workspace(str(project), preview=True)
+        captured = []
+
+        monkeypatch.setattr(
+            cli, "plan_workspace", lambda *_args, **_kwargs: policy
+        )
+        monkeypatch.setattr(
+            cli, "discover_microsandbox", lambda **_kwargs: "/usr/bin/msb"
+        )
+        monkeypatch.setattr(
+            cli,
+            "resolve_microsandbox_image",
+            lambda image, **_kwargs: ResolvedMicrosandboxImage(
+                image, "sha256:" + "d" * 64, DockerLabelOutcome.ABSENT
+            ),
+        )
+        monkeypatch.setattr(
+            cli,
+            "session_sandbox_inventory",
+            lambda **_kwargs: (
+                SandboxRecord(
+                    "sbx-project-dbd164655e4b", launch_directory=str(project)
+                ),
+            ),
+        )
+        monkeypatch.setattr(
+            cli,
+            "recorded_agent_kind",
+            lambda name, **_kwargs: "codex" if "dbd1" in name else None,
+        )
+        monkeypatch.setattr(
+            cli,
+            "select_microsandbox_plan",
+            lambda plan, **_kwargs: (
+                replace(plan, sandbox_name="sbx-project-dbd164655e4b"),
+                True,
+            ),
+        )
+        monkeypatch.setattr(
+            cli, "_isolated_workspace_hooks", lambda *_args, **_kwargs: None
+        )
+        monkeypatch.setattr(
+            cli,
+            "coordinate_managed_workload",
+            lambda _name, *, workload, **_kwargs: (
+                workload(None),
+                ReconciliationResult(()),
+            ),
+        )
+
+        class FakeSession:
+            notices = ()
+
+            def __init__(self, plan, **_kwargs):
+                captured.append(plan)
+
+            def execute(self):
+                return CommandOutcome(exit_code=0)
+
+            def synchronize_after_workload(self):
+                return None
+
+            def close(self):
+                return None
+
+        monkeypatch.setattr(cli, "MicrosandboxSession", FakeSession)
+        options, _command = parse_args(["dbd1"])
+
+        result = cli._run_microsandbox(
+            str(project),
+            ("dbd1",),
+            ("dbd1",),
+            options,
+            ConfigDocument(),
+            None,
+            None,
+            None,
+            None,
+            {
+                "HOME": str(home),
+                "PATH": "",
+                "XDG_STATE_HOME": str(tmp_path / "state"),
+            },
+            MicrosandboxDependencies(),
+            store=store,
+        )
+
+        assert result == 0
+        assert len(captured) == 1
+        assert captured[0].command == (
+            "codex",
+            "--dangerously-bypass-hook-trust",
+        )
 
     def test_kvm_config_resources_apply_without_mounting_config_in_dry_run(
         self, tmp_path, monkeypatch, capsys

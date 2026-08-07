@@ -109,6 +109,7 @@ from .microsandbox_backend import (
     _reconcile_detachable_sessions_with_recovery,
     _session_inventory_runtime,
     reconcile_detachable_sessions,
+    recorded_agent_kind,
     resolve_host_git_identity,
     resolve_host_command,
     resolve_microsandbox_image,
@@ -702,6 +703,7 @@ def _run_microsandbox(
     dependencies: MicrosandboxDependencies | None,
     injected_session_application: SessionApplication | None = None,
     *,
+    store: ConfigStore,
     materialize_execution: Callable[
         [], tuple[
             ResolvedTemplate | None,
@@ -892,6 +894,56 @@ def _run_microsandbox(
         else:
             options = replace(options, name=selected.name)
             command = command[1:]
+            if not command and resolved_template is None:
+                # A bare selector-only reconnect (no template/agent
+                # re-specified on the command line) never re-resolves what
+                # to launch. Without this, `plan.command` stays empty,
+                # `exec_argv` omits `-- <command>` entirely, and the guest
+                # falls back to the sandbox's own baked-in image default —
+                # silently dropping every custom CMD/ENTRYPOINT override
+                # (e.g. hook-trust or approvals bypass flags). Re-derive it
+                # from the sandbox's own recorded sbx.agent-kind label, the
+                # same source select_microsandbox_plan already trusts to
+                # reconstruct the host-agent payload below.
+                reconnect_kind = recorded_agent_kind(
+                    selected.name,
+                    executable=executable,
+                    environment=msb_environment,
+                    dependencies=dependencies,
+                    facts=facts,
+                )
+                if reconnect_kind is not None:
+                    reconnect_template = _lookup_named_template(
+                        reconnect_kind,
+                        store=store,
+                        cwd=cwd,
+                        home=home,
+                        xdg_config_home=_host_config_home(runtime_environment),
+                        xdg_cache_home=runtime_environment.get("XDG_CACHE_HOME"),
+                        builtin_docker=(
+                            _configured_docker_mode(options, document) != "off"
+                        ),
+                        calculate_digest=True,
+                        publish_cache=True,
+                    )
+                    if reconnect_template is not None and (
+                        reconnect_template.command is not None
+                        or reconnect_template.entrypoint is not None
+                    ):
+                        resolved_template = reconnect_template
+                        image_override = None
+                        template_selector = reconnect_kind
+                        agent = (
+                            reconnect_kind
+                            if reconnect_kind in BUILTIN_TEMPLATE_ENTRYPOINTS
+                            else None
+                        )
+                        command = (reconnect_template.entrypoint or ()) + (
+                            reconnect_template.command or ()
+                        )
+                        resolved_template, fallback_template, agent_payload = (
+                            prepare_agent_template(resolved_template)
+                        )
             plan = build(resolved_template, agent_payload)
             fallback_plan = (
                 build(fallback_template)
@@ -2714,6 +2766,7 @@ def main(
             runtime_environment,
             microsandbox_dependencies,
             session_application,
+            store=store,
             materialize_execution=(
                 None
                 if calculate_digest
