@@ -264,28 +264,25 @@ sbx sessions /
 sbx attach [SELECTOR[:SESSION]]
 .fi
 .PP
-Attach to one live detachable session. With no selector, LibreSBX prefers the
-current directory and selects the only matching sandbox that has a live
-detachable session, then applies the same rule globally when none exists
-locally. With a sandbox but no session number, exactly one live session must
-exist. Use
-.B SELECTOR:SESSION
-to choose a numbered session or
+Reconnect to a live detachable session and pick up where you left off. With
+no selector, LibreSBX prefers the current directory and attaches its only
+live session, falling back to the only live session anywhere when none
+exists locally. If a sandbox has more than one live session, add a session
+number:
+.BR SELECTOR:SESSION ,
+or
 .B :SESSION
-to choose one in the current sandbox. Sandbox selectors follow
-.BR "Selecting sandboxes" ;
-there are no attach options or two-operand compatibility form.
+for one in the current sandbox. Sandbox selectors follow
+.BR "Selecting sandboxes" .
 .PP
-Press Ctrl-P Ctrl-Q to detach without terminating the command. Reattachment
-from multiple terminals is supported. Attached terminals share input, output,
-and terminal size, so the most recent resize controls the command. Attaching
-requests a redraw but provides no historical scrollback. Ambiguous selectors,
-no live match, or an attachment failure ends the attachment without terminating
-an otherwise live session.
+Press Ctrl-P Ctrl-Q to detach again without stopping the command. Multiple
+terminals can attach at once; they share input, output, and size, and the
+most recent resize wins. Attaching redraws the screen but does not replay
+output from while you were away. An ambiguous selector or a failed
+attachment leaves the session running untouched.
 .PP
-A detached terminal remains live only while its sandbox and provider runtime
-remain running. It does not survive a sandbox stop, host reboot, provider
-eviction, or provider failure.
+A session stays alive only as long as its sandbox keeps running; it does not
+survive a sandbox stop, host reboot, or provider restart.
 .PP
 .nf
 sbx attach devbox:2
@@ -845,69 +842,53 @@ Do not store bearer tokens in configuration. Values set with
 .B env
 are passed to commands in the sandbox.
 .SH DOCKER CAPABILITY
-The built-in
+Docker works inside the sandbox with no setup: the built-in
 .B codex
 and
 .B claude
-templates select
-.B docker/sandbox-templates:codex-docker
-and
-.BR docker/sandbox-templates:claude-code-docker .
+templates come Docker-enabled, each on its own disk so container storage
+never competes with your project files. Docker state persists across a stop
+and start like the rest of the sandbox, and it stays wholly inside the
+microVM: LibreSBX never mounts your host's Docker socket or shares host
+images, containers, or volumes.
+.PP
 With the default
 .B docker auto
-mode, LibreSBX enables Docker only when image inspection finds the exact OCI
+mode, LibreSBX enables Docker for a custom image only when it carries the OCI
 label
 .BR com.docker.sandboxes.start-docker=true .
 .B docker on
-forces the capability for another image.
+forces Docker for another image;
 .B docker off
 or
 .B \--no-docker
-selects the corresponding non-Docker built-in image and creates no Docker
-disk,
-.B /run
-tmpfs, or implicit daemon.
+selects the non-Docker built-in image instead, with no Docker disk.
 .PP
-Every sandbox has a sparse root disk with a default logical capacity of
-.BR 20G .
-A Docker-capable sandbox also has an exactly owned sparse disk with a default
-logical capacity of
-.BR 50G ,
+Every sandbox has a sparse root disk (default
+.BR 20G ).
+A Docker-capable sandbox also gets its own sparse disk (default
+.BR 50G )
 mounted at
 .BR /var/lib/docker .
-Docker uses its native
-.B overlayfs
-or
-.B overlay2
-storage driver on that disk. LibreSBX mounts
-.B /run
-as tmpfs, and
-.B /var/run
-resolves into it, so daemon sockets and PID files are boot-scoped.
-.PP
-Docker enablement does not start a daemon or change the selected image's
+Enabling Docker never starts a daemon or changes the selected image's
 .B ENTRYPOINT
 or
-.BR CMD .
-The image or guest-side command controls daemon startup. Stopping and starting a
-sandbox preserves images, containers, and volumes on its dedicated disk.
+.BR CMD ;
+the image or your command controls daemon startup.
 .PP
-Logical capacity is not current host use. New disks are sparse, physical
-allocation grows as Docker writes, and deleted guest data may leave allocation
-at a high-water mark. LibreSBX does not promise automatic reclamation. Removing
-a managed sandbox verifies its exact Docker mount before removing its exactly
-owned Docker disk; unrelated volumes are never cleanup candidates.
+Disk capacity is logical, not current host use: sparse disks grow as Docker
+writes to them and are not automatically reclaimed after deletion. Removing a
+sandbox also removes its Docker disk, but only after confirming it is exactly
+that sandbox's own mount, so unrelated volumes are never touched.
 .PP
-Docker runs wholly inside the microVM. LibreSBX does not mount the host Docker
-socket or grant access to host Docker images, containers, volumes, or daemon
-authority. Use
+Use
 .B sbx ls
-for observed Docker state and driver,
+to see observed Docker state,
 .B sbx ls --json
-for persistent capacity and identity evidence, and
+for capacity and identity details, and
 .B sbx diagnose
-for read-only KVM, firmware, and host prerequisite checks. Docker-capable
-operation requires Microsandbox 0.6.8 or newer.
+to check host prerequisites. Docker capability requires Microsandbox 0.6.8 or
+newer.
 .SH TEMPLATES
 A template is a named, Dockerfile-like sandbox recipe: which image to boot,
 what to copy or run while preparing it, and what to run by default.
