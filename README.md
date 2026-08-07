@@ -141,40 +141,24 @@ and cannot undo changes the guest already made to host files.
 
 ### Use Docker in the guest
 
-The built-in Codex and Claude templates use Docker-enabled image variants by
-default. Each new sandbox has a sparse 20G root and, when Docker is enabled, a
-separate sparse 50G disk at `/var/lib/docker`. `docker auto` follows the exact
-`com.docker.sandboxes.start-docker=true` image label; `docker on` forces the
-capability, while `docker off` and `--no-docker` select the non-Docker built-in
-image without that disk or `/run` tmpfs.
+The built-in Codex and Claude templates come Docker-enabled by default, on
+their own disk inside the sandbox. Custom templates get Docker automatically
+when their image carries the `com.docker.sandboxes.start-docker=true` label;
+use `docker on`/`docker off` or `--no-docker` to choose explicitly.
 
-Docker enablement never starts a daemon or changes the image's `ENTRYPOINT` or
-`CMD`. The selected image or guest-side command controls daemon startup. Docker
-uses native `overlayfs` or `overlay2`; no host Docker authority is shared. `sbx
-ls --json` reports the configured Docker capacity and mount without probing the
-guest daemon. JSON and `--dry-run` capacities are logical. Sparse
-allocation grows with writes, may remain at a high-water mark after deletion,
-and is not automatically reclaimed. Removing a managed sandbox removes its
-exactly owned Docker disk after verification.
+Docker state lives on the sandbox's own storage, so it survives a stop and
+start. See `man sbx` for capacity, storage, and observability details.
 
 ### Detachable sessions
 
-Add `-d` or `--detachable` to an interactive run or `exec`. Press Ctrl-P Ctrl-Q
-to detach, then use `sbx sessions` and `sbx attach` to reconnect. Detachable
-sessions keep a live terminal but no historical output while disconnected.
-Multiple terminals may attach to the same session. They share input, output,
-and terminal size, so the most recent resize controls the command.
-Each sandbox numbers its sessions from `1`. Use `sbx attach project:2` to
-select one, or `sbx attach :2` for a sandbox associated with the current
-directory. Bare `sbx attach` prefers the current directory and succeeds when
-exactly one matching sandbox has a live detachable session.
-The session list shows the command you requested, such as `codex resume`,
-without arguments LibreSBX added internally for a template entrypoint.
-Stopping or removing the sandbox requires the session to end first; forced
-removal terminates it.
-The live terminal survives a client disconnect only while its sandbox and
-provider runtime remain running. It does not survive a sandbox stop, host
-reboot, provider eviction, or provider failure.
+Add `-d` or `--detachable` to an interactive run or `exec` to keep it going
+after you disconnect. Press Ctrl-P Ctrl-Q to detach, then reconnect anytime
+with `sbx attach` (list what's running with `sbx sessions` first). Multiple
+terminals can attach to the same session at once, but there's no historical
+output while disconnected, only what happens after you reattach.
+
+A detached session stays alive as long as its sandbox keeps running; stopping
+or removing the sandbox ends it.
 
 ### Host clipboard paste
 
@@ -264,10 +248,10 @@ the guest. Create `libresbx/templates/dev` below the configuration home:
 FROM node:22-bookworm
 RUN corepack enable
 ENV NO_UPDATE_NOTIFIER=1
-ENTRYPOINT ["npm", "--version"]
+CMD ["npm", "--version"]
 ```
 
-Preview, run, override the entrypoint, or save the selection for the current
+Preview, run, override the command, or save the selection for the current
 project:
 
 ```bash
@@ -276,6 +260,10 @@ sbx dev
 sbx --template dev /bin/sh
 sbx --template dev --save
 ```
+
+`CMD` sets the default command, replaced by one you supply. `ENTRYPOINT` is
+for the rarer case of a fixed launch prefix that always runs first, such as an
+init wrapper.
 
 Project templates take precedence over global templates, followed by the
 built-in `claude` and `codex` templates. A `claude` or `codex` template without

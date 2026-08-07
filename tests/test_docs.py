@@ -1961,7 +1961,10 @@ def test_manual_partitions_preparation_and_invocation_template_changes():
         .split()
     )
 
-    assert "Changes to .BR ENV or .B ENTRYPOINT apply to the next invocation" in manual
+    assert (
+        "Changes to .BR ENV , .BR ENTRYPOINT , or .B CMD apply to the next "
+        "invocation" in manual
+    )
     assert "without creating a sandbox" in manual
     assert (
         "Changes to .BR FROM , .BR ALLOW_HOST_TCP , .BR COPY , or .B RUN require"
