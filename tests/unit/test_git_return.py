@@ -2344,14 +2344,16 @@ def test_reuse_rejects_manifest_derivation_tampering(tmp_path):
         )
 
 
-def test_stale_generation_recovery_requires_absent_runtime_labels(tmp_path):
+def test_stale_generation_recovery_uses_stored_identity(tmp_path):
     root = _repository(tmp_path)
     policy = plan_workspace(str(root))
     layout = StateLayout(str(tmp_path / "state"))
+    old_identity = "d" * 64
+    new_identity = "e" * 64
     state = create_generation(
         layout,
         sandbox_name="box",
-        identity="d" * 64,
+        identity=old_identity,
         policy=policy,
         created_at="2026-07-18T00:00:00Z",
     )
@@ -2360,18 +2362,38 @@ def test_stale_generation_recovery_requires_absent_runtime_labels(tmp_path):
         recover_stale_generation(
             layout,
             sandbox_name="box",
-            identity="d" * 64,
+            identity=new_identity,
+            policy=policy,
+            runtime_labels=({IDENTITY_LABEL: old_identity},),
+        )
+    assert Path(state.directory).is_dir()
+
+    with pytest.raises(GitWorkspaceError, match="matching labeled sandbox"):
+        recover_stale_generation(
+            layout,
+            sandbox_name="box",
+            identity=new_identity,
             policy=policy,
             runtime_labels=({GENERATION_LABEL: state.manifest.generation},),
+        )
+    assert Path(state.directory).is_dir()
+
+    with pytest.raises(GitWorkspaceError, match="does not match this launch"):
+        recover_stale_generation(
+            layout,
+            sandbox_name="box",
+            identity=new_identity,
+            policy=replace(policy, guest_root="/workspace/unrelated"),
+            runtime_labels=(),
         )
     assert Path(state.directory).is_dir()
 
     recover_stale_generation(
         layout,
         sandbox_name="box",
-        identity="d" * 64,
+        identity=new_identity,
         policy=policy,
-        runtime_labels=(),
+        runtime_labels=({IDENTITY_LABEL: new_identity},),
     )
     assert not Path(state.directory).exists()
     assert Path(state.directory).parent == Path(layout.sandboxes)

@@ -1039,6 +1039,22 @@ def load_generation(
         dependencies=dependencies,
         validate_seed=validate_seed,
     )
+    _validate_generation_launch(
+        state,
+        sandbox_name=sandbox_name,
+        identity=identity,
+        policy=policy,
+    )
+    return state
+
+
+def _validate_generation_launch(
+    state: GenerationState,
+    *,
+    sandbox_name: str,
+    identity: str,
+    policy: WorkspacePolicy,
+) -> None:
     manifest = state.manifest
     expected = {
         "sandbox_name": sandbox_name,
@@ -1066,7 +1082,6 @@ def load_generation(
     }
     if actual != expected:
         raise GitWorkspaceError("isolated generation manifest does not match this launch")
-    return state
 
 
 def load_runtime_generation(
@@ -1166,15 +1181,16 @@ def _load_generation_at(
     layout: StateLayout,
     *,
     sandbox_name: str,
-    identity: str,
+    identity: str | None,
     generation: str | None,
     dependencies: GitDependencies | None,
     validate_seed: bool,
 ) -> GenerationState:
     directory = _sandbox_state_directory(layout, sandbox_name)
-    legacy = os.path.join(layout.sandboxes, identity)
-    if legacy != directory and os.path.lexists(legacy):
-        raise GitWorkspaceError("legacy isolated generation layout is unsupported")
+    if identity is not None:
+        legacy = os.path.join(layout.sandboxes, identity)
+        if legacy != directory and os.path.lexists(legacy):
+            raise GitWorkspaceError("legacy isolated generation layout is unsupported")
     if not os.path.lexists(directory):
         raise MissingGenerationState("isolated sandbox has no host state")
     _validate_state_directory_chain(layout, directory)
@@ -1192,6 +1208,15 @@ def _load_generation_at(
     manifest = _manifest_from_document(document)
     if not _valid_token(manifest.generation):
         raise GitWorkspaceError("isolated generation manifest has invalid tokens")
+    if identity is None:
+        if len(manifest.identity) != 64 or any(
+            character not in "0123456789abcdef" for character in manifest.identity
+        ):
+            raise GitWorkspaceError("isolated generation manifest has invalid identity")
+        identity = manifest.identity
+        legacy = os.path.join(layout.sandboxes, identity)
+        if legacy != directory and os.path.lexists(legacy):
+            raise GitWorkspaceError("legacy isolated generation layout is unsupported")
     if (
         manifest.sandbox_name != sandbox_name
         or manifest.identity != identity
@@ -1238,15 +1263,22 @@ def recover_stale_generation(
         identity_directory
     ):
         return
-    state = load_generation(
+    state = _load_generation_at(
         layout,
         sandbox_name=sandbox_name,
-        identity=identity,
-        policy=policy,
+        identity=None,
+        generation=None,
         dependencies=dependencies,
+        validate_seed=True,
+    )
+    _validate_generation_launch(
+        state,
+        sandbox_name=sandbox_name,
+        identity=state.manifest.identity,
+        policy=policy,
     )
     if any(
-        labels.get("sbx.identity") == identity
+        labels.get(IDENTITY_LABEL) == state.manifest.identity
         or labels.get(GENERATION_LABEL) == state.manifest.generation
         for labels in runtime_labels
     ):
