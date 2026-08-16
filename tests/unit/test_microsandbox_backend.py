@@ -926,6 +926,46 @@ def test_selection_requires_exact_builtin_agent_toolchain(
                 )
 
 
+def test_default_directory_selection_uses_requested_agent_to_disambiguate(
+    tmp_path,
+):
+    requested = _builtin_plan(tmp_path, "claude")
+    other = _builtin_plan(tmp_path, "codex")
+    names = ("sbx-project-codex", "sbx-project-claude")
+    records = [
+        {"name": name, "created_at": f"2026-08-16T00:00:0{index}Z"}
+        for index, name in enumerate(names)
+    ]
+
+    def labels(plan, identity):
+        assert plan.agent_compatibility is not None
+        return {
+            **_managed_labels(plan, identity=identity),
+            "sbx.agent-kind": plan.agent_compatibility[0],
+            "sbx.agent-mode": plan.agent_compatibility[1],
+            "sbx.agent-payload": plan.agent_compatibility[2],
+            "sbx.agent-compatibility-version": "1",
+        }
+
+    selected, existing = select_microsandbox_plan(
+        requested,
+        selector=None,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=_selection_dependencies(
+            records,
+            {
+                names[0]: labels(other, "1" * 64),
+                names[1]: labels(requested, "2" * 64),
+            },
+        ),
+    )
+
+    assert existing is True
+    assert selected.sandbox_name == names[1]
+    assert selected.identity == "2" * 64
+
+
 @pytest.mark.parametrize("version", [None, "", "0", "2"])
 def test_selection_rejects_missing_or_unknown_compatibility_version(tmp_path, version):
     plan = _builtin_plan(tmp_path, "codex", local=True)

@@ -2281,30 +2281,27 @@ def session_sandbox_inventory(
     executable: str,
     environment: Mapping[str, str],
     dependencies: MicrosandboxDependencies | None = None,
+    facts: MicrosandboxInvocationFacts | None = None,
 ) -> tuple[SandboxRecord, ...]:
     """Return managed sandbox identities needed by provider-neutral selection."""
 
     run = (dependencies or MicrosandboxDependencies()).run
-    listed = _capture_json_command(
-        run,
-        (executable, "list", "--format", "json"),
-        environment,
-        "list sandboxes",
+    invocation_facts = facts or MicrosandboxInvocationFacts()
+    listed = _invocation_inventory(
+        run, executable, environment, invocation_facts
     )
-    if not isinstance(listed, list) or any(
-        not isinstance(item, dict) for item in listed
-    ):
-        raise _failure("Microsandbox list JSON is not an array of objects")
     records: list[SandboxRecord] = []
     for item in listed:
         name = item.get("name")
         if not isinstance(name, str):
             continue
-        inspected = _capture_json_command(
+        inspected = _invocation_inspection(
             run,
-            (executable, "inspect", "--format", "json", name),
+            executable,
             environment,
-            "inspect sandbox",
+            name,
+            invocation_facts,
+            operation="inspect sandbox",
         )
         active = _inspection_config(inspected) if isinstance(inspected, dict) else None
         labels = active.get("labels") if isinstance(active, dict) else None

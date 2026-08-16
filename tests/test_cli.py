@@ -2222,6 +2222,176 @@ class TestUsage:
             "--dangerously-bypass-hook-trust",
         )
 
+    @pytest.mark.parametrize(
+        ("records", "expected_selector", "expected_existing"),
+        (
+            ((), None, False),
+            (("sbx-project-existing",), "sbx-project-existing", True),
+        ),
+        ids=("no-associated-sandbox-creates", "one-associated-sandbox-reuses"),
+    )
+    def test_directory_run_selects_only_associated_sandbox_before_reuse_filtering(
+        self,
+        tmp_path,
+        monkeypatch,
+        records,
+        expected_selector,
+        expected_existing,
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        home = tmp_path / "home"
+        policy = real_plan_workspace(str(project), preview=True)
+        captured = {}
+
+        monkeypatch.setattr(
+            cli, "plan_workspace", lambda *_args, **_kwargs: policy
+        )
+        monkeypatch.setattr(
+            cli, "discover_microsandbox", lambda **_kwargs: "/usr/bin/msb"
+        )
+        monkeypatch.setattr(
+            cli,
+            "resolve_microsandbox_image",
+            lambda image, **_kwargs: ResolvedMicrosandboxImage(
+                image, "sha256:" + "d" * 64, DockerLabelOutcome.ABSENT
+            ),
+        )
+        monkeypatch.setattr(
+            cli,
+            "session_sandbox_inventory",
+            lambda **_kwargs: tuple(
+                SandboxRecord(name, launch_directory=str(project))
+                for name in records
+            ),
+        )
+
+        def select(plan, **kwargs):
+            captured["selector"] = kwargs["selector"]
+            captured["reuse_selected_configuration"] = kwargs[
+                "reuse_selected_configuration"
+            ]
+            if kwargs["selector"] is None:
+                return plan, False
+            return replace(plan, sandbox_name=kwargs["selector"]), True
+
+        monkeypatch.setattr(cli, "select_microsandbox_plan", select)
+        monkeypatch.setattr(
+            cli, "_isolated_workspace_hooks", lambda *_args, **_kwargs: None
+        )
+        monkeypatch.setattr(
+            cli,
+            "coordinate_managed_workload",
+            lambda _name, *, workload, **_kwargs: (
+                workload(None),
+                ReconciliationResult(()),
+            ),
+        )
+
+        class FakeSession:
+            notices = ()
+
+            def __init__(self, plan, **kwargs):
+                captured["plan"] = plan
+                captured["existing"] = kwargs["existing"]
+
+            def execute(self):
+                return CommandOutcome(exit_code=0)
+
+            def synchronize_after_workload(self):
+                return None
+
+            def close(self):
+                return None
+
+        monkeypatch.setattr(cli, "MicrosandboxSession", FakeSession)
+        options, _command = parse_args(["/bin/true"])
+
+        result = cli._run_microsandbox(
+            str(project),
+            ("/bin/true",),
+            ("/bin/true",),
+            options,
+            ConfigDocument(),
+            None,
+            None,
+            None,
+            None,
+            {
+                "HOME": str(home),
+                "XDG_STATE_HOME": str(tmp_path / "state"),
+            },
+            MicrosandboxDependencies(),
+            store=ConfigStore(str(project), home=str(home)),
+            directory_selector=True,
+        )
+
+        assert result == 0
+        assert captured["selector"] == expected_selector
+        assert captured["reuse_selected_configuration"] is expected_existing
+        assert captured["existing"] is expected_existing
+        assert captured["plan"].command == ("/bin/true",)
+
+    def test_directory_run_rejects_multiple_associated_sandboxes(
+        self, tmp_path, monkeypatch
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        home = tmp_path / "home"
+        policy = real_plan_workspace(str(project), preview=True)
+
+        monkeypatch.setattr(
+            cli, "plan_workspace", lambda *_args, **_kwargs: policy
+        )
+        monkeypatch.setattr(
+            cli, "discover_microsandbox", lambda **_kwargs: "/usr/bin/msb"
+        )
+        monkeypatch.setattr(
+            cli,
+            "resolve_microsandbox_image",
+            lambda image, **_kwargs: ResolvedMicrosandboxImage(
+                image, "sha256:" + "d" * 64, DockerLabelOutcome.ABSENT
+            ),
+        )
+        monkeypatch.setattr(
+            cli,
+            "session_sandbox_inventory",
+            lambda **_kwargs: tuple(
+                SandboxRecord(name, launch_directory=str(project))
+                for name in ("sbx-project-one", "sbx-project-two")
+            ),
+        )
+        monkeypatch.setattr(
+            cli,
+            "select_microsandbox_plan",
+            lambda *_args, **_kwargs: pytest.fail(
+                "ambiguous directory must fail before reuse filtering"
+            ),
+        )
+        options, _command = parse_args(["/bin/true"])
+
+        with pytest.raises(InfrastructureFailure, match="ambiguous") as caught:
+            cli._run_microsandbox(
+                str(project),
+                ("/bin/true",),
+                ("/bin/true",),
+                options,
+                ConfigDocument(),
+                None,
+                None,
+                None,
+                None,
+                {
+                    "HOME": str(home),
+                    "XDG_STATE_HOME": str(tmp_path / "state"),
+                },
+                MicrosandboxDependencies(),
+                store=ConfigStore(str(project), home=str(home)),
+                directory_selector=True,
+            )
+
+        assert "sbx-project-one, sbx-project-two" in str(caught.value)
+
     def test_kvm_config_resources_apply_without_mounting_config_in_dry_run(
         self, tmp_path, monkeypatch, capsys
     ):

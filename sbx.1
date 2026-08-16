@@ -61,6 +61,14 @@ directory. Otherwise it uses the current directory. The directory also
 determines the project configuration and sandbox reuse. The remaining arguments
 are the command and its arguments.
 .PP
+An unqualified directory reuses its only associated sandbox and creates one
+when none exists. Several associated sandboxes are ambiguous. A requested or
+configured template narrows those sandboxes by compatible configuration first;
+for example,
+.B sbx ./project claude
+reuses the compatible Claude sandbox when the directory also has a Codex
+sandbox.
+.PP
 When a directory is provided without a command, its configured template
 entrypoint runs. If none is configured, LibreSBX opens
 .B $SHELL

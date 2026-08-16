@@ -74,6 +74,9 @@ To run a command, use `sbx [DIRECTORY] [COMMAND [ARG...]]`. The
 `run` command is normally implicit, and `codex` and `claude` are built-in
 template names, not additional top-level commands. Put run options before the
 directory or command, including with explicit `run`: `sbx --no-net run codex`.
+An unqualified directory reuses its only sandbox, creates one when none exists,
+and reports ambiguity when several exist. A template such as `claude` or
+`codex` narrows multiple sandboxes from that directory before selection.
 
 | Command | Task |
 |---|---|

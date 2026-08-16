@@ -142,6 +142,7 @@ from .sessions import (
     TerminalConnectionState,
     TerminalSpec,
     SandboxResolutionError,
+    SandboxResolutionReason,
     resolve_singular_sandbox,
     format_session_command,
     sanitize_session_display,
@@ -704,6 +705,7 @@ def _run_microsandbox(
     injected_session_application: SessionApplication | None = None,
     *,
     store: ConfigStore,
+    directory_selector: bool = False,
     materialize_execution: Callable[
         [], tuple[
             ResolvedTemplate | None,
@@ -873,6 +875,38 @@ def _run_microsandbox(
         if command
         else None
     )
+    if (
+        not options.dry_run
+        and not options.new
+        and options.name is None
+        and directory_selector
+        and resolved_template is None
+        and template_selector is None
+        and image_override is None
+    ):
+        try:
+            selected = resolve_singular_sandbox(
+                session_sandbox_inventory(
+                    executable=executable,
+                    environment=msb_environment,
+                    dependencies=dependencies,
+                    facts=facts,
+                ),
+                cwd,
+                current_directory=cwd,
+            )
+        except SandboxResolutionError as error:
+            if error.reason is not SandboxResolutionReason.MISSING:
+                joined = ", ".join(
+                    sanitize_session_display(name)
+                    for name in error.candidates
+                )
+                raise InfrastructureFailure(
+                    f"Sandbox selector {cwd!r} is ambiguous: {joined}",
+                    stream=OutputStream.STDERR,
+                ) from error
+        else:
+            options = replace(options, name=selected.name)
     if (
         not options.dry_run
         and options.name is None
@@ -2767,6 +2801,7 @@ def main(
             microsandbox_dependencies,
             session_application,
             store=store,
+            directory_selector=directory_workspace,
             materialize_execution=(
                 None
                 if calculate_digest
