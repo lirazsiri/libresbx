@@ -57,6 +57,17 @@ def test_builtin_agent_templates_update_clis_to_latest_with_verbose_output():
     )
 
 
+@pytest.mark.parametrize("agent", ("claude", "codex"))
+def test_builtin_vnc_templates_share_the_browser_image_and_agent_contract(agent):
+    template = builtin_template(agent, docker=False, vnc=True)
+
+    assert template is not None
+    assert template.image == "ghcr.io/liraz/vncsbx:proof-of-concept"
+    assert template.builtin_agent == agent
+    assert template.command == environment_templates.BUILTIN_TEMPLATE_ENTRYPOINTS[agent]
+    assert template.published_tcp_ports == ((6901, 6901),)
+
+
 @pytest.mark.parametrize(
     ("agent", "relative_source", "destination"),
     [

@@ -102,6 +102,17 @@ def test_docker_storage_cli_values_are_normalized_without_runtime_work(
 
 
 @pytest.mark.parametrize(
+    ("argv", "expected"),
+    ((("--vnc", "true"), True), (("--no-vnc", "true"), False)),
+)
+def test_vnc_cli_values_are_parsed_without_runtime_work(argv, expected):
+    options, command = cli.parse_args(argv)
+
+    assert options.vnc is expected
+    assert command == ("true",)
+
+
+@pytest.mark.parametrize(
     "argv",
     (
         ("--root-size", "0G", "true"),
@@ -137,6 +148,18 @@ def test_split_docker_mode_cannot_mutate_saved_configuration(
     )
     assert not Path(store.path).exists()
     assert "--docker=auto" in capsys.readouterr().err
+
+
+def test_vnc_choice_round_trips_through_cli_save(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    monkeypatch.chdir(tmp_path)
+    store = ConfigStore(str(tmp_path), home=str(home))
+
+    assert main(["--vnc", "--save"], environment={"HOME": str(home)}) == 0
+    assert Path(store.path).read_text() == "vnc\n"
+
+    assert main(["--no-vnc", "--save"], environment={"HOME": str(home)}) == 0
+    assert Path(store.path).read_text() == "no-vnc\n"
 
 
 def test_manual_command_subsections_match_local_cli_contracts():

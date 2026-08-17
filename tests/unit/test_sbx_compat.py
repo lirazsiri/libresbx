@@ -139,6 +139,8 @@ def test_run_new_is_translated_as_a_managed_global():
         ["--docker=auto", "codex"],
         ["--no-docker", "codex"],
         ["--docker-size", "50G", "codex"],
+        ["--vnc", "codex"],
+        ["--no-vnc", "codex"],
     ),
 )
 def test_docker_storage_globals_route_to_the_managed_parser(argv):
@@ -872,6 +874,8 @@ def test_help_is_command_oriented_with_only_required_run_detail():
     assert "--docker=auto|on|off" in run_help
     assert "--no-docker                Set Docker mode to off" in run_help
     assert "--docker-size SIZE" in run_help
+    assert "--vnc                      Use the browser takeover environment" in run_help
+    assert "--no-vnc" in run_help
 
 
 def test_diagnose_repair_rejection_points_to_read_only_form():

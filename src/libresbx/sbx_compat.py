@@ -26,6 +26,8 @@ _MANAGED_GLOBALS = {
     "--disable-credential-isolation",
     "--docker",
     "--no-docker",
+    "--vnc",
+    "--no-vnc",
     "--force",
     "--new",
     "--refresh",
@@ -195,6 +197,8 @@ Options that can be saved (put these before 'run'):
   --docker=auto|on|off       Select the Docker mode
   --no-docker                Set Docker mode to off
   --docker-size SIZE         Set logical Docker capacity (default 50G)
+  --vnc                      Use the browser takeover environment
+  --no-vnc                   Suppress a configured browser takeover environment
   -a, --autostop             Stop after each session
   -k, --keepalive            Keep the sandbox after each session
   --refresh                  Replace stale preparation after safe synchronization

@@ -10450,6 +10450,24 @@ def test_template_host_tcp_port_is_a_narrow_persistent_network_rule(tmp_path):
         _plan(tmp_path, template=template, network=False)
 
 
+def test_template_published_tcp_port_is_loopback_only_and_part_of_identity(tmp_path):
+    template = replace(
+        _template(tmp_path / "template"),
+        published_tcp_ports=((6901, 6901),),
+    )
+    plan = _plan(tmp_path, template=template)
+    without_published_port = _plan(tmp_path)
+    argv = plan.create_argv("/usr/bin/msb")
+    dry_run = format_dry_run(plan, "/usr/bin/msb")
+
+    assert plan.published_tcp_ports == ((6901, 6901),)
+    assert ("--port", "127.0.0.1:6901:6901") in tuple(zip(argv, argv[1:]))
+    assert "PUBLISH_TCP 6901 6901" in dry_run
+    assert plan.sandbox_name != without_published_port.sandbox_name
+    with pytest.raises(ValueError, match="published TCP ports require network access"):
+        _plan(tmp_path, template=template, network=False)
+
+
 def test_plan_accepts_image_tags_and_rejects_read_only_overlap(tmp_path):
     child = tmp_path / "child"
     child.mkdir()
@@ -14304,11 +14322,13 @@ def test_session_creates_agent_sandbox_and_preserves_workload_exit(tmp_path):
     )
     runner = FakeRunner(plan, exit_code=23)
     progress = []
+    ready = []
     session = MicrosandboxSession(
         plan,
         executable="/usr/bin/msb",
         host_environment={},
         progress=progress.append,
+        ready=ready.append,
         dependencies=MicrosandboxDependencies(run=runner),
     )
 
@@ -14318,6 +14338,7 @@ def test_session_creates_agent_sandbox_and_preserves_workload_exit(tmp_path):
     assert outcome.exit_code == 23
     assert any(command[1] == "create" for command in commands)
     assert commands[-1] == plan.exec_argv("/usr/bin/msb")
+    assert ready == [plan]
     assert progress == [
         f"Creating persistent Microsandbox '{plan.sandbox_name}'. "
         "First run may take a while.",

@@ -36,6 +36,11 @@ BUILTIN_NON_DOCKER_TEMPLATE_IMAGES = {
     "claude": "docker/sandbox-templates:claude-code",
     "codex": "docker/sandbox-templates:codex",
 }
+BUILTIN_VNC_TEMPLATE_IMAGES = {
+    "claude": "ghcr.io/liraz/vncsbx:proof-of-concept",
+    "codex": "ghcr.io/liraz/vncsbx:proof-of-concept",
+}
+BUILTIN_VNC_PUBLISHED_PORTS = ((6901, 6901),)
 BUILTIN_TEMPLATE_ENTRYPOINTS: dict[str, tuple[str, ...]] = {
     "claude": (
         "claude",
@@ -57,6 +62,7 @@ _BUILTIN_TEMPLATE_MEMORIES: dict[str, tuple[tuple[str, str], ...]] = {
 __all__ = [
     "BUILTIN_TEMPLATE_IMAGES",
     "BUILTIN_NON_DOCKER_TEMPLATE_IMAGES",
+    "BUILTIN_VNC_TEMPLATE_IMAGES",
     "ResolvedTemplate",
     "TemplateCopy",
     "TemplateRun",
@@ -104,6 +110,7 @@ class ResolvedTemplate:
     builtin_memory_copies: tuple[TemplateCopy, ...] = ()
     preparation_digest: str | None = None
     host_tcp_ports: tuple[int, ...] = ()
+    published_tcp_ports: tuple[tuple[int, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -284,17 +291,19 @@ def builtin_template(
     *,
     home: str | None = None,
     docker: bool = True,
+    vnc: bool = False,
     xdg_cache_home: str | None = None,
     calculate_digest: bool = True,
     publish_cache: bool = True,
 ) -> ResolvedTemplate | None:
     """Return the shipped default template for a known agent name, if any."""
 
-    images = (
-        BUILTIN_TEMPLATE_IMAGES
-        if docker
-        else BUILTIN_NON_DOCKER_TEMPLATE_IMAGES
-    )
+    if vnc:
+        images = BUILTIN_VNC_TEMPLATE_IMAGES
+    elif docker:
+        images = BUILTIN_TEMPLATE_IMAGES
+    else:
+        images = BUILTIN_NON_DOCKER_TEMPLATE_IMAGES
     image = images.get(name)
     if image is None:
         return None
@@ -340,6 +349,7 @@ def builtin_template(
         agent_fallback_run=fallback_run,
         builtin_memory_copies=copies,
         preparation_digest=preparation_digest,
+        published_tcp_ports=(BUILTIN_VNC_PUBLISHED_PORTS if vnc else ()),
     )
 
 
@@ -423,6 +433,7 @@ def overlay_builtin_template(
     *,
     home: str | None = None,
     docker: bool = True,
+    vnc: bool = False,
     xdg_cache_home: str | None = None,
     calculate_digest: bool = True,
     publish_cache: bool = True,
@@ -433,6 +444,7 @@ def overlay_builtin_template(
         name,
         home=home,
         docker=docker,
+        vnc=vnc,
         xdg_cache_home=xdg_cache_home,
         calculate_digest=calculate_digest,
         publish_cache=publish_cache,
@@ -479,6 +491,10 @@ def overlay_builtin_template(
         builtin_memory_copies=base.builtin_memory_copies,
         preparation_digest=preparation_digest,
         host_tcp_ports=overlay.host_tcp_ports,
+        published_tcp_ports=(
+            *base.published_tcp_ports,
+            *overlay.published_tcp_ports,
+        ),
     )
 
 

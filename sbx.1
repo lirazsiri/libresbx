@@ -1,4 +1,4 @@
-.TH LIBRESBX 1 "2026-07-26" "LibreSBX 0.12.0" "User Commands"
+.TH LIBRESBX 1 "2026-08-17" "LibreSBX 0.12.0" "User Commands"
 .SH NAME
 libresbx, sbx \- run coding agents and commands in isolated sandboxes
 .SH SYNOPSIS
@@ -577,6 +577,10 @@ Set Docker mode to
 Set the sparse logical Docker capacity. The default is
 .BR 50G .
 .TP
+.BR \--vnc ", " \--no\-vnc
+Use the browser takeover environment, or suppress a configured VNC setting.
+VNC mode selects its own image and takes precedence over Docker mode.
+.TP
 .BR "\-a, \--autostop" ", " "\-k, \--keepalive"
 Choose whether to stop the reusable sandbox after a command.
 .B \--autostop
@@ -756,6 +760,8 @@ memory SIZE
 root-size SIZE
 docker auto|on|off
 docker-size SIZE
+vnc
+no-vnc
 git-seed-mode MODE
 autostop
 keepalive
@@ -793,6 +799,10 @@ Choose Docker capability mode. The default is
 .BI docker-size " SIZE"
 Set the sparse logical Docker capacity. The default is
 .BR 50G .
+.TP
+.BR vnc ", " no-vnc
+Use the browser takeover environment or explicitly select the ordinary agent
+environment. Saving either choice replaces the other in the project file.
 .TP
 .BI git-seed-mode " MODE"
 Choose
@@ -913,6 +923,33 @@ for capacity and identity details, and
 .B sbx diagnose
 to check host prerequisites. Docker capability requires Microsandbox 0.6.8 or
 newer.
+.SS VNC browser takeover
+Add
+.B \--vnc
+to a built-in
+.B claude
+or
+.B codex
+run to select the shared browser environment. After the sandbox is ready,
+LibreSBX prints the takeover URL
+.BR http://127.0.0.1:6901 .
+The image includes Chrome, Openbox, and KasmVNC. Chrome DevTools Protocol is
+available to software inside the guest at
+.BR 127.0.0.1:9222 .
+.PP
+This proof of concept publishes host port 6901 on loopback. Its VNC server has
+no password, so do not proxy it to an untrusted network without an authenticated
+gateway. The fixed host port permits one running VNC sandbox at a time. A
+remote sandbox driver must expose guest port 6901 through its authenticated
+session endpoint.
+.PP
+VNC mode selects
+.B ghcr.io/liraz/vncsbx:proof-of-concept
+for both built-in agents and takes precedence over Docker mode. If Docker and
+VNC are both requested explicitly, LibreSBX warns and does not prepare Docker
+storage. Use
+.B \--no-vnc
+to suppress a saved VNC setting.
 .SH TEMPLATES
 A template is a named, Dockerfile-like sandbox recipe: which image to boot,
 what to copy or run while preparing it, and what to run by default.

@@ -65,6 +65,7 @@ sbx python3 -m pytest -q            # run an ordinary command
 sbx path/to/project codex           # choose another project directory
 sbx --no-net npm test               # disable guest networking for one run
 sbx --no-docker codex               # use the smaller non-Docker agent image
+sbx --vnc claude                     # open the agent's browser desktop for takeover
 sbx --dry-run command arg           # preview without starting anything
 ```
 
@@ -153,6 +154,24 @@ LibreSBX starts Docker for you automatically when the sandbox is created or
 resumed. Docker state lives on the sandbox's own storage, so it survives a
 stop and start. See `man sbx` for capacity, storage, and observability
 details.
+
+### Take over the browser desktop
+
+Add `--vnc` to a built-in Claude or Codex run to select the shared browser
+environment. LibreSBX prints a takeover link at
+<http://127.0.0.1:6901> after the sandbox is ready. The image includes Chrome,
+Openbox, KasmVNC, and a Chrome DevTools Protocol endpoint at
+`127.0.0.1:9222` inside the guest, while retaining the normal coding-agent
+command and credential handling.
+
+The proof of concept publishes only host loopback port 6901 and the VNC server
+has no password. Keep it on loopback. The fixed host port permits one running
+VNC sandbox at a time. Remote sandbox drivers must expose the guest port through
+their authenticated session endpoint.
+
+VNC mode selects its own image and takes precedence over Docker mode. If both
+are requested explicitly, LibreSBX warns and does not prepare Docker storage.
+Use `--no-vnc` to override a saved `vnc` setting.
 
 ### Detachable sessions
 

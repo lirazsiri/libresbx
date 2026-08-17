@@ -17,7 +17,15 @@ CONFIG_DIR = "libresbx"
 PROJECTS_DIR = "projects"
 TEMPLATE_FILE = "template"
 BOOLEAN_DIRECTIVES = frozenset(
-    {"no-net", "autostop", "keepalive", "refresh", "no-refresh"}
+    {
+        "no-net",
+        "autostop",
+        "keepalive",
+        "refresh",
+        "no-refresh",
+        "vnc",
+        "no-vnc",
+    }
 )
 PATH_DIRECTIVES = frozenset({"bind", "ro-bind"})
 SCALAR_DIRECTIVES = frozenset(
@@ -96,6 +104,7 @@ class ConfigDocument:
     root_size: str | None = None
     docker: str | None = None
     docker_size: str | None = None
+    vnc: bool | None = None
     environment: tuple[tuple[str, str], ...] = ()
     template: str | None = None
     autostop: bool | None = None
@@ -117,6 +126,7 @@ class ConfigAmendment:
     root_size: str | None = None
     docker: str | None = None
     docker_size: str | None = None
+    vnc: bool | None = None
     environment: tuple[tuple[str, str], ...] = ()
     template: str | None = None
     autostop: bool | None = None
@@ -227,6 +237,7 @@ class ConfigStore:
         root_size: str | None = None
         docker: str | None = None
         docker_size: str | None = None
+        vnc: bool | None = None
         environment: list[tuple[str, str]] = []
         template: str | None = None
         autostop = None
@@ -315,6 +326,8 @@ class ConfigStore:
                             )
                         refresh_directive = directive
                         refresh = directive == "refresh"
+                    elif directive in {"vnc", "no-vnc"}:
+                        vnc = directive == "vnc"
                     else:
                         autostop = directive == "autostop"
                     continue
@@ -415,6 +428,7 @@ class ConfigStore:
                 root_size=root_size,
                 docker=docker,
                 docker_size=docker_size,
+                vnc=vnc,
                 environment=tuple(environment),
                 template=template,
                 autostop=autostop,
@@ -455,6 +469,7 @@ class ConfigStore:
             root_size=normalized_root_size,
             docker=normalized_docker,
             docker_size=normalized_docker_size,
+            vnc=amendment.vnc,
             environment=amendment.environment,
             template=amendment.template,
             autostop=amendment.autostop,
@@ -488,6 +503,11 @@ class ConfigStore:
                     and amendment.refresh is not None
                 ):
                     continue
+                if (
+                    directive in {"vnc", "no-vnc"}
+                    and amendment.vnc is not None
+                ):
+                    continue
                 seen_booleans.add(directive)
             elif directive in SCALAR_DIRECTIVES:
                 attribute = directive.replace("-", "_")
@@ -513,6 +533,10 @@ class ConfigStore:
             kept_lines.append("refresh")
         if amendment.refresh is False:
             kept_lines.append("no-refresh")
+        if amendment.vnc is True:
+            kept_lines.append("vnc")
+        if amendment.vnc is False:
+            kept_lines.append("no-vnc")
         for directive in ("cpus", "memory", "root-size", "docker-size"):
             value = getattr(amendment, directive.replace("-", "_"))
             if value is not None:
@@ -609,6 +633,7 @@ def _merge_documents(
             if override.docker_size is not None
             else base.docker_size
         ),
+        vnc=override.vnc if override.vnc is not None else base.vnc,
         environment=(*base.environment, *override.environment),
         template=override.template if override.template is not None else base.template,
         autostop=(

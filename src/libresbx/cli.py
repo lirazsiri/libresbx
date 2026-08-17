@@ -167,6 +167,7 @@ Run coding agents and commands in Microsandbox microVMs. Git worktrees use priva
   --root-size SIZE                  Set sparse logical root capacity (default 20G)
   --docker[=MODE] / --no-docker     Bare --docker means on; --docker=auto|on|off selects; --no-docker means off
   --docker-size SIZE                Set sparse logical Docker capacity (default 50G)
+  --vnc / --no-vnc                  Use or suppress the browser takeover environment
   -a, --autostop / -k, --keepalive  Stop or keep after each session
   --refresh / --no-refresh          Opt into refresh (default no); suppress configured refresh
   -g, --git-seed-mode MODE          Use fast (default) or hardened Git seed creation
@@ -187,7 +188,6 @@ Invocation-only options:
 Examples:
   sbx codex                       Run Codex in the current directory
   sbx -t codex /bin/bash          Run a shell in the Codex template
-  sbx path/to/project             Open a shell in path/to/project
 Lifecycle: CLI > project config > global config > default keepalive; global file is libresbx/config under absolute $XDG_CONFIG_HOME, otherwise $HOME/.config.
 """
 
@@ -218,6 +218,7 @@ class ParsedOptions:
     root_size: str | None = None
     docker: str | None = None
     docker_size: str | None = None
+    vnc: bool | None = None
     name: str | None = None
     detachable: bool = False
     force: bool = False
@@ -255,6 +256,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
     root_size: str | None = None
     docker: str | None = None
     docker_size: str | None = None
+    vnc: bool | None = None
     name: str | None = None
     detachable = False
     force = False
@@ -372,6 +374,10 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             )
         elif argument == "--no-docker":
             docker = "off"
+        elif argument == "--vnc":
+            vnc = True
+        elif argument == "--no-vnc":
+            vnc = False
         elif argument.startswith("--docker-size="):
             docker_size = normalize_storage_size(
                 argument.split("=", 1)[1], option="--docker-size"
@@ -416,6 +422,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             root_size=root_size,
             docker=docker,
             docker_size=docker_size,
+            vnc=vnc,
             name=name,
             detachable=detachable,
             force=force,
@@ -491,6 +498,20 @@ def _configured_docker_mode(
     return options.docker or document.docker or "auto"
 
 
+def _configured_vnc(options: ParsedOptions, document: ConfigDocument) -> bool:
+    if options.vnc is not None:
+        return options.vnc
+    return document.vnc if document.vnc is not None else False
+
+
+def _effective_docker_mode(
+    options: ParsedOptions, document: ConfigDocument
+) -> str:
+    return "off" if _configured_vnc(options, document) else _configured_docker_mode(
+        options, document
+    )
+
+
 def _configured_docker_size(
     options: ParsedOptions, document: ConfigDocument
 ) -> str:
@@ -503,6 +524,17 @@ def _write_verbose_progress(message: str) -> None:
     print(f"# {message.removeprefix('# ')}", file=sys.stderr, flush=True)
     if message.startswith("Executing command in Microsandbox"):
         print(file=sys.stderr, flush=True)
+
+
+def _write_vnc_takeover(plan: MicrosandboxPlan) -> None:
+    if not plan.published_tcp_ports:
+        return
+    host_port, _guest_port = plan.published_tcp_ports[0]
+    print(
+        f"# VNC takeover: http://127.0.0.1:{host_port}",
+        file=sys.stderr,
+        flush=True,
+    )
 
 
 def _write_failure(error: InfrastructureFailure) -> int:
@@ -815,7 +847,7 @@ def _run_microsandbox(
                 cpus=options.cpus if options.cpus is not None else document.cpus,
                 memory=options.memory if options.memory is not None else document.memory,
                 root_size=_configured_root_size(options, document),
-                docker_mode=_configured_docker_mode(options, document),
+                docker_mode=_effective_docker_mode(options, document),
                 docker_size=_configured_docker_size(options, document),
                 environment=(
                     *(template.environment if template else ()),
@@ -955,8 +987,9 @@ def _run_microsandbox(
                         xdg_config_home=_host_config_home(runtime_environment),
                         xdg_cache_home=runtime_environment.get("XDG_CACHE_HOME"),
                         builtin_docker=(
-                            _configured_docker_mode(options, document) != "off"
+                            _effective_docker_mode(options, document) != "off"
                         ),
+                        builtin_vnc=_configured_vnc(options, document),
                         calculate_digest=True,
                         publish_cache=True,
                     )
@@ -1184,6 +1217,11 @@ def _run_microsandbox(
         executable=executable,
         host_environment=msb_environment,
         progress=_write_verbose_progress if options.verbose else None,
+        ready=(
+            _write_vnc_takeover
+            if _configured_vnc(options, document)
+            else None
+        ),
         progress_interval=None if sys.stderr.isatty() else 10.0,
         verbose=options.verbose,
         dependencies=dependencies,
@@ -1220,6 +1258,8 @@ def _run_microsandbox(
             assert detachable_display_command is not None
             session.prepare()
             plan = getattr(session, "plan", plan)
+            if _configured_vnc(options, document):
+                _write_vnc_takeover(plan)
             connection = session_application.start_resolved(
                 plan.sandbox_name,
                 plan.command,
@@ -2672,6 +2712,19 @@ def main(
                 stream=OutputStream.STDERR,
             ) from error
         document = store.load()
+        requested_docker_mode = (
+            options.docker if options.docker is not None else document.docker
+        )
+        if (
+            _configured_vnc(options, document)
+            and requested_docker_mode in {"auto", "on"}
+        ):
+            print(
+                "warning: VNC mode takes precedence over the explicit Docker "
+                "mode; no Docker volume will be prepared. Docker can be installed "
+                "inside the sandbox if needed.",
+                file=sys.stderr,
+            )
         template_selector = (
             options.template if options.template is not None else document.template
         )
@@ -2710,6 +2763,7 @@ def main(
                     root_size=options.root_size,
                     docker=options.docker,
                     docker_size=options.docker_size,
+                    vnc=options.vnc,
                     environment=options.environment,
                     template=options.template,
                     autostop=options.autostop,
@@ -2746,8 +2800,9 @@ def main(
                 xdg_config_home=_host_config_home(runtime_environment),
                 xdg_cache_home=runtime_environment.get("XDG_CACHE_HOME"),
                 builtin_docker=(
-                    _configured_docker_mode(options, document) != "off"
+                    _effective_docker_mode(options, document) != "off"
                 ),
+                builtin_vnc=_configured_vnc(options, document),
                 calculate_digest=calculate_digest,
                 publish_cache=publish_cache,
             )
@@ -2772,6 +2827,14 @@ def main(
             calculate_digest=calculate_digest,
             publish_cache=not options.dry_run,
         )
+        if _configured_vnc(options, document) and (
+            resolved_template is None
+            or not resolved_template.published_tcp_ports
+        ):
+            raise InfrastructureFailure(
+                "--vnc requires the built-in Claude or Codex template.",
+                stream=OutputStream.STDERR,
+            )
         # Keep bare `sbx codex` and explicit `sbx -t codex` computing the same
         # reuse identity for the same effective template selection. Do not
         # feed this back into `template_selector` itself: `resolve_execution`
@@ -2824,6 +2887,7 @@ def _lookup_named_template(
     xdg_config_home: str | None,
     xdg_cache_home: str | None = None,
     builtin_docker: bool = True,
+    builtin_vnc: bool = False,
     calculate_digest: bool = True,
     publish_cache: bool = True,
 ) -> ResolvedTemplate | None:
@@ -2855,6 +2919,7 @@ def _lookup_named_template(
                     name,
                     home=home,
                     docker=builtin_docker,
+                    vnc=builtin_vnc,
                     xdg_cache_home=xdg_cache_home,
                     calculate_digest=calculate_digest,
                     publish_cache=publish_cache,
@@ -2865,6 +2930,7 @@ def _lookup_named_template(
                         template,
                         home=home,
                         docker=builtin_docker,
+                        vnc=builtin_vnc,
                         xdg_cache_home=xdg_cache_home,
                         calculate_digest=calculate_digest,
                         publish_cache=publish_cache,
@@ -2874,6 +2940,7 @@ def _lookup_named_template(
         name,
         home=home,
         docker=builtin_docker,
+        vnc=builtin_vnc,
         xdg_cache_home=xdg_cache_home,
         calculate_digest=calculate_digest,
         publish_cache=publish_cache,
@@ -2890,6 +2957,7 @@ def _resolve_execution(
     xdg_config_home: str | None,
     xdg_cache_home: str | None = None,
     builtin_docker: bool = True,
+    builtin_vnc: bool = False,
     calculate_digest: bool = True,
     publish_cache: bool = True,
 ) -> tuple[
@@ -2947,6 +3015,7 @@ def _resolve_execution(
                 xdg_config_home=xdg_config_home,
                 xdg_cache_home=xdg_cache_home,
                 builtin_docker=builtin_docker,
+                builtin_vnc=builtin_vnc,
                 calculate_digest=calculate_digest,
                 publish_cache=publish_cache,
             )
@@ -2985,6 +3054,7 @@ def _resolve_execution(
             xdg_config_home=xdg_config_home,
             xdg_cache_home=xdg_cache_home,
             builtin_docker=builtin_docker,
+            builtin_vnc=builtin_vnc,
             calculate_digest=calculate_digest,
             publish_cache=publish_cache,
         )

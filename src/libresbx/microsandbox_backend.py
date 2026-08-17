@@ -43,6 +43,7 @@ from .claude_credentials import (
 from .environment_templates import (
     BUILTIN_NON_DOCKER_TEMPLATE_IMAGES,
     BUILTIN_TEMPLATE_IMAGES,
+    BUILTIN_VNC_TEMPLATE_IMAGES,
     ResolvedTemplate,
     TemplateRun,
     codex_oauth_facade_template,
@@ -642,6 +643,7 @@ def _agent_credential_destination(agent: str, effective_image: str) -> str:
         in {
             *BUILTIN_TEMPLATE_IMAGES.values(),
             *BUILTIN_NON_DOCKER_TEMPLATE_IMAGES.values(),
+            *BUILTIN_VNC_TEMPLATE_IMAGES.values(),
         }
         else _DEFAULT_AGENT_HOME
     )
@@ -769,6 +771,7 @@ class MicrosandboxPlan:
     state_root: str | None
     network: bool
     host_tcp_ports: tuple[int, ...]
+    published_tcp_ports: tuple[tuple[int, int], ...]
     cpus: int | None
     memory: str | None
     environment: tuple[tuple[str, str], ...]
@@ -1000,8 +1003,25 @@ class MicrosandboxPlan:
                 memory_size = _agent_default_memory()
         forwarded = _validate_environment(environment)
         host_tcp_ports = template.host_tcp_ports if template is not None else ()
+        published_tcp_ports = (
+            template.published_tcp_ports if template is not None else ()
+        )
+        published_hosts: set[int] = set()
+        for host_port, guest_port in published_tcp_ports:
+            if not all(
+                isinstance(port, int)
+                and not isinstance(port, bool)
+                and 0 < port < 65536
+                for port in (host_port, guest_port)
+            ):
+                raise ValueError("published TCP ports must be integers from 1 to 65535")
+            if host_port in published_hosts:
+                raise ValueError("published TCP host ports must be unique")
+            published_hosts.add(host_port)
         if host_tcp_ports and not network:
             raise ValueError("template ALLOW_HOST_TCP requires network access")
+        if published_tcp_ports and not network:
+            raise ValueError("published TCP ports require network access")
         if agent is not None and not network:
             raise ValueError(
                 f"{agent} requires network access for authentication and model access"
@@ -1325,6 +1345,8 @@ class MicrosandboxPlan:
         }
         if host_tcp_ports:
             identity_document["host_tcp_ports"] = host_tcp_ports
+        if published_tcp_ports:
+            identity_document["published_tcp_ports"] = published_tcp_ports
         if effective_init_arguments:
             identity_document["init_arguments"] = effective_init_arguments
         if claude_account_snapshot is not None:
@@ -1529,6 +1551,7 @@ class MicrosandboxPlan:
             state_root=state_layout.root if state_layout is not None else None,
             network=network,
             host_tcp_ports=host_tcp_ports,
+            published_tcp_ports=published_tcp_ports,
             cpus=cpu_count,
             memory=memory_size,
             environment=forwarded,
@@ -1664,6 +1687,10 @@ class MicrosandboxPlan:
             argv.extend(("--net", "public"))
         for port in self.host_tcp_ports:
             argv.extend(("--net-rule", f"allow@host:tcp:{port}"))
+        for host_port, guest_port in self.published_tcp_ports:
+            argv.extend(
+                ("--port", f"127.0.0.1:{host_port}:{guest_port}")
+            )
         if self.init is not None:
             argv.extend(("--init", self.init))
             for argument in self.init_arguments:
@@ -1928,6 +1955,7 @@ class MicrosandboxPlan:
             in {
                 BUILTIN_TEMPLATE_IMAGES.get(self.agent),
                 BUILTIN_NON_DOCKER_TEMPLATE_IMAGES.get(self.agent),
+                BUILTIN_VNC_TEMPLATE_IMAGES.get(self.agent),
             }
             and not projection.directory
             and projection.destination
@@ -1955,6 +1983,7 @@ class MicrosandboxPlan:
             in {
                 BUILTIN_TEMPLATE_IMAGES.get(self.agent),
                 BUILTIN_NON_DOCKER_TEMPLATE_IMAGES.get(self.agent),
+                BUILTIN_VNC_TEMPLATE_IMAGES.get(self.agent),
             }
             and projection.mode is ProjectionMode.READ_ONLY
             and any(
@@ -7106,6 +7135,7 @@ class MicrosandboxSession:
         executable: str,
         host_environment: Mapping[str, str],
         progress: Callable[[str], None] | None = None,
+        ready: Callable[[MicrosandboxPlan], None] | None = None,
         progress_interval: float | None = None,
         verbose: bool = False,
         dependencies: MicrosandboxDependencies | None = None,
@@ -7150,6 +7180,7 @@ class MicrosandboxSession:
         self._monotonic = resolved_dependencies.monotonic
         self._sleep = resolved_dependencies.sleep
         self._progress = progress
+        self._ready = ready
         self._progress_interval = progress_interval
         self._verbose = verbose
         self._workspace_hooks = workspace_hooks
@@ -7437,6 +7468,8 @@ class MicrosandboxSession:
 
     def execute(self) -> CommandOutcome:
         action = self.prepare()
+        if self._ready is not None:
+            self._ready(self.plan)
         self._report(f"Executing command in Microsandbox '{self.plan.sandbox_name}'.")
         exec_argv = self.plan.exec_argv(self.executable)
         if _uses_host_paste_pty(self.plan):
@@ -9220,6 +9253,10 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
         template_lines.extend(
             _dry_run_join(("ALLOW_HOST_TCP", str(port)))
             for port in plan.template.host_tcp_ports
+        )
+        template_lines.extend(
+            _dry_run_join(("PUBLISH_TCP", str(host), str(guest)))
+            for host, guest in plan.template.published_tcp_ports
         )
         template_lines.extend(
             _dry_run_join(("COPY", item.source, item.destination))

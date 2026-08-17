@@ -136,6 +136,41 @@ class TestKvmWorkspacePolicyDryRun:
         assert "logical-capacity" in result.stdout
         assert "physical-allocation=unobserved" in result.stdout
 
+    @pytest.mark.parametrize("agent", ("claude", "codex"))
+    def test_vnc_preview_selects_shared_image_port_and_overrides_docker(
+        self, sandbox_bin, tmp_path, agent
+    ):
+        home = tmp_path / "home"
+        binary = home / ".local" / "bin" / "msb"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("fixture")
+        binary.chmod(0o700)
+
+        result = run_sandbox(
+            ["--dry-run", "--docker", "--vnc", agent],
+            cwd=tmp_path,
+            env={"HOME": str(home)},
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert "# effective-image ghcr.io/liraz/vncsbx:proof-of-concept" in result.stdout
+        assert "PUBLISH_TCP 6901 6901" in result.stdout
+        assert "--port 127.0.0.1:6901:6901" in result.stdout
+        assert "# requested off" in result.stdout
+        assert "no Docker volume will be prepared" in result.stderr
+
+    def test_vnc_requires_a_builtin_agent_template(self, sandbox_bin, tmp_path):
+        home = tmp_path / "home"
+
+        result = run_sandbox(
+            ["--dry-run", "--vnc", "true"],
+            cwd=tmp_path,
+            env={"HOME": str(home)},
+        )
+
+        assert result.returncode == 1
+        assert "--vnc requires the built-in Claude or Codex template" in result.stderr
+
     def test_bare_and_explicit_builtin_selector_agree_on_sandbox_identity(
         self, sandbox_bin, tmp_path
     ):

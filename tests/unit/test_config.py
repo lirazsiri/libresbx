@@ -476,3 +476,20 @@ def test_docker_storage_amendment_replaces_only_explicit_values(tmp_path):
 
     store.amend(ConfigAmendment(root_size="20G", docker_size="50G"))
     assert path.read_text() == "docker on\nroot-size 20G\ndocker-size 50G\n"
+
+
+def test_vnc_configuration_can_be_saved_overridden_and_inherited(tmp_path):
+    store = store_for(tmp_path, tmp_path)
+    global_path = Path(store.global_path)
+    global_path.parent.mkdir(parents=True)
+    global_path.write_text("vnc\n")
+
+    assert store.load().vnc is True
+
+    store.amend(ConfigAmendment(vnc=False))
+    assert Path(store.path).read_text() == "no-vnc\n"
+    assert store.load().vnc is False
+
+    store.amend(ConfigAmendment(vnc=True))
+    assert Path(store.path).read_text() == "vnc\n"
+    assert store.load().vnc is True
