@@ -41,6 +41,18 @@ BUILTIN_VNC_TEMPLATE_IMAGES = {
     "codex": "ghcr.io/liraz/vncsbx:proof-of-concept",
 }
 BUILTIN_VNC_PUBLISHED_PORTS = ((6901, 6901),)
+_BUILTIN_VNC_INIT = "/usr/bin/tini"
+_BUILTIN_VNC_INIT_ARGUMENTS = (
+    "--",
+    "/usr/sbin/runuser",
+    "-u",
+    "agent",
+    "--",
+    "env",
+    "HOME=/home/agent",
+    "USER=agent",
+    "vncsbx-start",
+)
 BUILTIN_TEMPLATE_ENTRYPOINTS: dict[str, tuple[str, ...]] = {
     "claude": (
         "claude",
@@ -111,6 +123,8 @@ class ResolvedTemplate:
     preparation_digest: str | None = None
     host_tcp_ports: tuple[int, ...] = ()
     published_tcp_ports: tuple[tuple[int, int], ...] = ()
+    init: str | None = None
+    init_arguments: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -350,6 +364,8 @@ def builtin_template(
         builtin_memory_copies=copies,
         preparation_digest=preparation_digest,
         published_tcp_ports=(BUILTIN_VNC_PUBLISHED_PORTS if vnc else ()),
+        init=(_BUILTIN_VNC_INIT if vnc else None),
+        init_arguments=(_BUILTIN_VNC_INIT_ARGUMENTS if vnc else ()),
     )
 
 
@@ -495,6 +511,8 @@ def overlay_builtin_template(
             *base.published_tcp_ports,
             *overlay.published_tcp_ports,
         ),
+        init=base.init,
+        init_arguments=base.init_arguments,
     )
 
 

@@ -884,11 +884,40 @@ class MicrosandboxPlan:
             if resolved_image.docker_label is DockerLabelOutcome.UNRESOLVED
             else False
         )
-        # Docker capability provisions storage only. It must never replace the
-        # image's OCI CMD with a daemon or otherwise change image startup.
-        effective_init = None
-        effective_init_arguments: tuple[str, ...] = ()
-        init_source = DockerInitSource.NONE
+        # Docker capability provisions storage only. A built-in template may
+        # still declare the image service that must own PID 1 independently.
+        explicit_init = template.init if template is not None else None
+        explicit_init_arguments = (
+            template.init_arguments if template is not None else ()
+        )
+        if explicit_init is not None:
+            if (
+                not isinstance(explicit_init, str)
+                or "\x00" in explicit_init
+                or (
+                    explicit_init != "auto"
+                    and not posixpath.isabs(explicit_init)
+                )
+            ):
+                raise ValueError(
+                    "template init must be auto or an absolute guest path"
+                )
+            if any(
+                not isinstance(argument, str) or "\x00" in argument
+                for argument in explicit_init_arguments
+            ):
+                raise ValueError(
+                    "template init arguments must be strings without NUL bytes"
+                )
+            effective_init = explicit_init
+            effective_init_arguments = explicit_init_arguments
+            init_source = DockerInitSource.EXPLICIT
+        else:
+            if explicit_init_arguments:
+                raise ValueError("template init arguments require an init")
+            effective_init = None
+            effective_init_arguments = ()
+            init_source = DockerInitSource.NONE
 
         canonical_cwd = canonicalize(cwd)
         if not os.path.isabs(canonical_cwd) or not exists(canonical_cwd):
@@ -1409,15 +1438,19 @@ class MicrosandboxPlan:
         for mutable in (
             "image",
             "image_manifest_digest",
-            "init",
-            "init_source",
-            "init_arguments",
             "template_digest",
             "git_identity",
             "claude_account_snapshot",
             "agent_compatibility",
         ):
             reuse_document.pop(mutable, None)
+        if effective_init is None:
+            for absent_init_field in (
+                "init",
+                "init_source",
+                "init_arguments",
+            ):
+                reuse_document.pop(absent_init_field, None)
         reuse_document["docker"] = {
             "requested": requested_docker_mode.value,
             "size": normalized_docker_size,
@@ -1693,6 +1726,8 @@ class MicrosandboxPlan:
             )
         if self.init is not None:
             argv.extend(("--init", self.init))
+            if posixpath.basename(self.init) == "tini":
+                argv.extend(("--init-arg", "-s"))
             for argument in self.init_arguments:
                 argv.extend(("--init-arg", argument))
         exact_headers = {

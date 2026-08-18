@@ -156,6 +156,9 @@ class TestKvmWorkspacePolicyDryRun:
         assert "# effective-image ghcr.io/liraz/vncsbx:proof-of-concept" in result.stdout
         assert "PUBLISH_TCP 6901 6901" in result.stdout
         assert "--port 127.0.0.1:6901:6901" in result.stdout
+        assert "--init /usr/bin/tini" in result.stdout
+        assert "--init-arg -s" in result.stdout
+        assert "--init-arg vncsbx-start" in result.stdout
         assert "# requested off" in result.stdout
         assert "no Docker volume will be prepared" in result.stderr
 

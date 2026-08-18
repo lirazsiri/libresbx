@@ -211,7 +211,6 @@ def _template(
     command=None,
     init=None,
 ):
-    del init
     return ResolvedTemplate(
         str(path),
         image,
@@ -221,6 +220,7 @@ def _template(
         tuple(environment),
         entrypoint,
         command,
+        init=init,
     )
 
 
@@ -10593,6 +10593,31 @@ def test_template_init_tini_gets_subreaper_flag(tmp_path):
     assert argv[init_arg_index + 1] == "-s"
 
 
+def test_internal_init_and_arguments_are_stable_reuse_boundaries(tmp_path):
+    plain = _template(tmp_path / "template", digest="a" * 64)
+    initialized = replace(plain, init="/usr/bin/tini")
+    configured = replace(initialized, init_arguments=("--", "service"))
+
+    plain_plan = _plan(tmp_path, template=plain)
+    initialized_plan = _plan(tmp_path, template=initialized)
+    configured_plan = _plan(tmp_path, template=configured)
+
+    assert len(
+        {
+            plain_plan.reuse_identity,
+            initialized_plan.reuse_identity,
+            configured_plan.reuse_identity,
+        }
+    ) == 3
+    assert len(
+        {
+            plain_plan.sandbox_name,
+            initialized_plan.sandbox_name,
+            configured_plan.sandbox_name,
+        }
+    ) == 3
+
+
 def _resolved_image(*, docker_label=DockerLabelOutcome.ABSENT, digest="d" * 64):
     return ResolvedMicrosandboxImage(
         reference="example/image:latest",
@@ -11807,7 +11832,9 @@ def test_managed_rm_reports_retained_volume_after_second_step_failure(tmp_path):
         _run_managed_docker_removal(plan, volume_status=9)
 
 
-def test_effective_init_changes_preparation_but_entrypoint_changes_neither(tmp_path):
+def test_effective_init_changes_reuse_and_preparation_but_entrypoint_changes_neither(
+    tmp_path,
+):
     template_path = tmp_path / "template"
     plain = _template(template_path, digest="a" * 64)
     first_entrypoint = _template(
@@ -11838,8 +11865,8 @@ def test_effective_init_changes_preparation_but_entrypoint_changes_neither(tmp_p
         plain_plan.reuse_identity
         == first_plan.reuse_identity
         == second_plan.reuse_identity
-        == initialized_plan.reuse_identity
     )
+    assert initialized_plan.reuse_identity != second_plan.reuse_identity
     assert plain_plan.preparation_revision == first_plan.preparation_revision
     assert first_plan.preparation_revision == second_plan.preparation_revision
     assert initialized_plan.preparation_revision != second_plan.preparation_revision
@@ -11897,7 +11924,7 @@ def test_init_requires_microsandbox_0_6_8_before_inventory_or_create(tmp_path):
 
     with pytest.raises(
         InfrastructureFailure,
-        match=r"Template INIT requires Microsandbox 0\.6\.8 or newer",
+        match=r"Sandbox init requires Microsandbox 0\.6\.8 or newer",
     ):
         session.prepare()
 
@@ -12488,7 +12515,7 @@ def test_template_dry_run_shows_preparation_entrypoint_and_redacts_values(tmp_pa
 
 
 @pytest.mark.parametrize("init", ("auto", "/sbin/init"))
-def test_template_dry_run_renders_init_once_in_template_and_create(tmp_path, init):
+def test_internal_init_dry_run_renders_plan_and_create_once(tmp_path, init):
     plan = _plan(
         tmp_path,
         template=_template(tmp_path / "template", init=init),
@@ -12496,7 +12523,8 @@ def test_template_dry_run_renders_init_once_in_template_and_create(tmp_path, ini
 
     rendered = format_dry_run(plan, "/usr/bin/msb")
 
-    assert rendered.count(f"INIT {init}") == 1
+    assert f"# init {init}" in rendered
+    assert f"INIT {init}" not in rendered
     create = rendered.split("# create-if-missing\n", 1)[1].split("\n\n", 1)[0]
     assert create.count("--init") == 1
     assert f"--init {init}" in create

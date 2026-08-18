@@ -66,6 +66,18 @@ def test_builtin_vnc_templates_share_the_browser_image_and_agent_contract(agent)
     assert template.builtin_agent == agent
     assert template.command == environment_templates.BUILTIN_TEMPLATE_ENTRYPOINTS[agent]
     assert template.published_tcp_ports == ((6901, 6901),)
+    assert template.init == "/usr/bin/tini"
+    assert template.init_arguments == (
+        "--",
+        "/usr/sbin/runuser",
+        "-u",
+        "agent",
+        "--",
+        "env",
+        "HOME=/home/agent",
+        "USER=agent",
+        "vncsbx-start",
+    )
 
 
 @pytest.mark.parametrize(
