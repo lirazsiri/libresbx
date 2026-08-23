@@ -16,7 +16,8 @@
 LibreSBX will add a `sbx ports` command that publishes and unpublishes sticky
 TCP mappings through Microsandbox's existing `msb ssh serve --stdio`
 transport. A small detached LibreSBX helper will preserve each resolved host
-port while its sandbox is stopped, restore the forward when that sandbox
+port in desired state while its sandbox is stopped, restore the forward on
+that exact port when that sandbox
 restarts, and remove the desired mapping on unpublish, confirmed sandbox
 absence, or successful `sbx rm`, without changing Microsandbox or installing a
 system service.
@@ -31,8 +32,8 @@ stops.
 
 ## Direct-Wish Rationale
 
-The released `msb ssh serve --stdio` transport, bounded host-only helper and
-reservation surface, explicit rejection of service-manager alternatives, and
+The released `msb ssh serve --stdio` transport, bounded host-only helper,
+explicit rejection of service-manager alternatives, and
 executable publish, stop/restart restoration, removal, and unpublish criteria
 make this plan testable without a separate brainstorm.
 
@@ -60,27 +61,39 @@ make this plan testable without a separate brainstorm.
   the sandbox is running, the helper owns an OpenSSH local forward whose
   `ProxyCommand` is the discovered absolute
   `msb ssh serve SANDBOX --stdio` invocation. While it is stopped, the same
-  helper remains alive in `waiting`, reserves every concrete host listener
-  with ordinary bound sockets, periodically inspects sandbox status without
-  invoking `msb ssh serve`, and restores the exact listeners when the sandbox
-  becomes running. Confirmed sandbox absence retires the helper and desired
-  state.
+  helper remains alive in `waiting` without holding a listener, periodically
+  inspects sandbox status without invoking `msb ssh serve`, and attempts the
+  exact listeners when the sandbox becomes running. An unavailable exact port
+  reports `conflict`, retains desired state, and retries without reallocating.
 - Generate one dedicated LibreSBX Ed25519 forwarding key in trusted host state
   and authorize its public half through the idempotent public
   `msb ssh authorize --file` command. This intentionally mutates the selected
   `MSB_HOME` authorized-keys data through its public CLI, while leaving
   Microsandbox source and runtime code untouched. Use one isolated known-hosts
-  file and a deterministic `HostKeyAlias` derived from the managed sandbox
-  identity. Retain its host-key entry across stop and restart, and remove that
-  entry on confirmed absence or successful `sbx rm`.
-- Store desired mapping state, its permanently resolved host port, and worker
-  PID plus `/proc` start time under the existing LibreSBX state root. Make
-  exact republishing idempotent, retain conflicts for retry, clean stale worker
-  records, and serialize mutation per sandbox.
-- Integrate successful `sbx rm` with forwarding cleanup so it terminates that
-  sandbox's workers in every status, releases listeners or reservations,
-  removes desired state, and removes its host-key alias. A failed removal
-  retains all desired mappings and their lifecycle behavior.
+  file and deterministic `HostKeyAlias` entries scoped by the canonical
+  provider namespace and sandbox incarnation. Retain an entry across stop and
+  restart only while that incarnation remains unchanged.
+- Accept only LibreSBX-managed sandboxes whose inspected active labels contain
+  `sbx.managed=true`, a validated 64-lowercase-hex `sbx.identity`, and a
+  validated 32-lowercase-hex `sbx.creation`. Define the mapping owner as a
+  collision-safe digest of the canonical effective `MSB_HOME`, exact sandbox
+  name, validated identity, and creation label. Namespace every desired-state,
+  worker, lock, key, and known-hosts lookup by that owner. Recompute and compare
+  it before every reconnect. A creation mismatch is replacement: quiesce and
+  retire the old desired mapping and trust entry without invoking
+  `msb ssh serve` for the replacement.
+- Store authoritative desired mapping state and its permanently resolved host
+  port separately from the replaceable worker lease containing PID and
+  `/proc` start time. Make exact republishing idempotent, retain conflicts for
+  retry, clean stale leases without deleting desired mappings, and serialize
+  mutation per owner.
+- Integrate managed `sbx stop` and `sbx rm` with forwarding coordination. Set
+  an authoritative quiesce marker and drain the owned SSH child before the
+  provider lifecycle call. Stop success retains desired mappings in `waiting`;
+  stop failure clears quiesce and resumes. Removal success retires mappings,
+  trust, and workers; removal failure clears quiesce and resumes. A cleanup
+  failure after successful removal leaves a terminal tombstone that can be
+  reconciled later and can never reconnect.
 - Cover selector behavior, spec parsing, state concurrency, worker lifecycle,
   reconnect behavior, CLI output, help, README, man page, packaging, and a real
   Microsandbox end-to-end publish/stop/restart/unpublish and removal flow.
@@ -93,8 +106,9 @@ make this plan testable without a separate brainstorm.
   carry datagrams; those protocol suffixes fail before any host process starts.
 - A systemd unit, launch service, root service, always-running global daemon,
   dependency on `autossh`, or a new host package installation.
-- Persistence across host reboot or user logout. The retained helper and state
-  cover the current user session only.
+- Persistence across host reboot or user logout. Desired configuration remains
+  on disk, but unattended helper resurrection requires a later LibreSBX ports,
+  run, start, or reuse lifecycle invocation in the same user session.
 - Retaining mappings after confirmed sandbox absence or successful removal, or
   transferring mappings to a newly created sandbox that reuses an old name.
 - Creation-time port configuration, `msb create --port` integration,
@@ -107,15 +121,17 @@ make this plan testable without a separate brainstorm.
 | # | Decision | Rationale |
 |---|----------|-----------|
 | 1 | Use `msb ssh serve --stdio` through OpenSSH local forwarding. | It is the released Microsandbox interface already proven to carry host-to-guest TCP connections, so LibreSBX does not need a proxy protocol or Microsandbox patch. |
-| 2 | Run one detached LibreSBX supervisor per desired mapping. | A per-mapping worker needs no global daemon or control socket. It can own one SSH child while running, reserve its listeners while stopped, and exit when that mapping is unpublished or its sandbox is confirmed absent. The extra process per mapping is smaller than a shared mutable service. |
-| 3 | Persist desired mapping state with worker PID and `/proc` start time in the existing state root. | Listing, restart restoration, unpublish, and `rm` cleanup need the exact resolved mapping and enough evidence to identify its worker without signaling a reused PID. Random tokens, executable checks, UID checks, and a new database do not protect an additional boundary here. |
-| 4 | Keep stopped-sandbox mappings in a waiting worker and remove them only on explicit or confirmed terminal events. | Sticky mappings are the user-facing contract. Status inspection avoids calling `msb ssh serve` while stopped; unpublish, confirmed absence, and successful `sbx rm` are the events that retire desired state. Failed `sbx rm` is not terminal and retains the mapping. |
-| 5 | Resolve an omitted host port once, then preserve that exact port with ordinary socket reservations while waiting. | The resolved port is part of mapping identity and must not silently change across restart. Bound reservations prevent ordinary competing binds while the sandbox is stopped. The helper closes them immediately before OpenSSH binds, uses `ExitOnForwardFailure`, and reports `conflict` while retaining and retrying the same desired mapping if the bounded handoff race loses. |
+| 2 | Run one detached LibreSBX supervisor per desired mapping. | A per-mapping worker needs no global daemon or control socket. It owns at most one SSH child while running and holds no listener while stopped. Bounded measurements must precede any future shared-worker design. |
+| 3 | Separate authoritative desired mapping state from a replaceable worker lease. | Listing, restoration, and exact unpublish depend on the desired record, not a process. PID plus `/proc` start time prevents signaling a reused PID. A dead or stale lease is removed and replaced without deleting desired configuration. |
+| 4 | Keep stopped-sandbox mappings in `waiting` and remove them only on explicit or confirmed terminal events. | Sticky mappings preserve the exact resolved port without monopolizing it while stopped. Unpublish, confirmed absence, successful `sbx rm`, and sandbox-incarnation replacement retire desired state. Failed `sbx rm` retains it. |
+| 5 | Resolve an omitted host port once and never reallocate it after initial publish succeeds. | The resolved port is permanent mapping identity. No socket is held in `waiting`. If OpenSSH cannot restore the exact bind, the helper reports `conflict`, retains desired state, and retries that port after it becomes available. |
 | 6 | Represent each requested mapping as one logical mapping with an ordered concrete-listener array. | One `tcp` request can require both `127.0.0.1` and `::1`; explicit expansion makes atomic readiness, release, and output testable without pretending they are separate user mappings. |
 | 7 | Add ports-specific selector resolution rather than changing the shared default. | Ports needs sole-CWD omission and strict local ambiguity behavior, while existing commands must retain their current selector contract. |
 | 8 | Reject simultaneous publish and unpublish flags in v1. | Repeated flags of one mutation kind cover batch use without adding transaction planning and mixed-operation rollback rules. |
-| 9 | Use one known-hosts file with a deterministic alias per managed sandbox identity. | A stable identity alias accepts the same key across stop and restart, separates concurrent sandboxes, and prevents a newly created sandbox with the same display name from inheriting the old sandbox's host-key trust. |
-| 10 | Check running status immediately before each `msb ssh serve` spawn. | This minimizes unintended starts through a transport that can start a stopped sandbox. Provider status inspection and process spawn are not atomic, so this is a best-effort lifecycle guard rather than a hard prevention boundary. |
+| 9 | Scope ownership and SSH trust to the canonical provider namespace and exact sandbox incarnation. | The owner digest includes the canonical effective `MSB_HOME`, exact name, validated `sbx.identity`, and fresh `sbx.creation`. It separates identical names in different namespaces and same-name, identical-config recreation. Missing or malformed managed labels are rejected. |
+| 10 | Coordinate LibreSBX-managed stop and removal with an authoritative quiesce marker, and check incarnation and status before each serve spawn. | The marker and SSH-child drain provide a hard no-reconnect boundary for LibreSBX lifecycle commands. Direct external `msb stop` or `msb rm` remains best-effort because provider inspection and serve spawn are not atomic. |
+| 11 | Reconcile workers from every ports invocation and managed run, start, or reuse lifecycle path. | Desired configuration is authoritative. A later LibreSBX invocation replaces a missing worker; helper death with no later LibreSBX invocation is outside the user-session restoration contract. |
+| 12 | Bound one worker per mapping with implementation constants that satisfy explicit acceptance limits. | Provider inspection times out within 2 seconds, stopped-state polling is at most 1 second, reconnect delay starts at 250 milliseconds and caps at 2 seconds, and SSH readiness times out within 5 seconds. With a successful first inspection and no bind conflict, restoration is active within 8 seconds of the sandbox becoming running. |
 
 ## CLI Contract
 
@@ -142,8 +158,8 @@ is never silently reallocated after publish succeeds.
 
 Human listing shows host listener, guest destination, protocol, and one of
 `active`, `reconnecting`, `waiting`, or `conflict`. `waiting` means the
-sandbox is stopped and every concrete port is reserved for restoration;
-`conflict` means at least one exact listener could not be reserved or restored
+sandbox is stopped and no concrete listener is held; `conflict` means at least
+one exact listener could not be restored while the sandbox is running
 and the desired mapping remains queued for retry. JSON output is one object
 containing the sandbox name and an ordered `ports` array. Each logical mapping
 has its resolved host port, sandbox port, protocol, status, ordered `listeners`
@@ -163,26 +179,56 @@ stops its SSH child, releases all listeners for that logical mapping, and
 removes its new desired state. If any new mapping fails, the command rolls back
 mappings started by that invocation and preserves pre-existing mappings.
 
-When a sandbox stops, the worker retains desired state and stays alive. After
-the SSH child exits, it binds ordinary reservation sockets for every concrete
-listener and reports `waiting`. It periodically checks sandbox status without
-calling `msb ssh serve`. When the same managed sandbox identity is running
-again, it checks status immediately before the spawn, closes reservations
-immediately before OpenSSH claims the exact listeners, and restores the
-forward. The inspection and spawn cannot be atomic with provider lifecycle.
-If a reservation or restored OpenSSH bind loses the bounded handoff race, the
-worker reports `conflict`, preserves the same host port and desired state, and
-retries after subsequent status and port-availability checks. It never chooses
-a replacement port.
+Each accepted mapping records an owner digest over unambiguous, length-prefixed
+fields: the canonical effective `MSB_HOME`, exact sandbox name, validated
+`sbx.identity`, and validated `sbx.creation`. Canonicalization uses LibreSBX's
+effective provider-home resolution, expands it to an absolute path, and
+resolves symlinks. All state paths, locks, dedicated client keys, known-hosts
+aliases, and worker leases include the provider-namespace digest, so two
+isolated `MSB_HOME` trees cannot share state or trust. Ports rejects a sandbox
+unless it is marked `sbx.managed=true` and both identity labels have their
+required lowercase-hex forms.
+
+When a sandbox stops, the worker retains desired state, releases its SSH child
+and listeners, and reports `waiting`. It periodically checks sandbox status
+without calling `msb ssh serve`. Before every reconnect it freshly inspects the
+managed labels, recomputes the owner digest, and compares all four incarnation
+inputs. If `sbx.creation` or another owner field differs, it treats the sandbox
+as a replacement: it sets quiesce, terminates any old SSH child, retires the
+old desired mapping, worker lease, and trust entry, and never invokes serve for
+the replacement. If the same owner is running, it checks status immediately
+before OpenSSH claims the exact listeners. An unavailable bind reports
+`conflict`; subsequent bounded retries use the same desired port and never
+choose a replacement. Provider inspection times out within 2 seconds, waiting
+polls occur at most 1 second apart, reconnect backoff starts at 250 milliseconds
+and caps at 2 seconds, and SSH readiness times out within 5 seconds. With the
+first inspection successful and no bind conflict, restoration completes within
+8 seconds of the sandbox becoming running.
 
 Unpublishing matches the canonical logical mapping in active, reconnecting,
 waiting, or conflict state, validates its worker PID and `/proc` start time
-against the owning state record, waits for every concrete listener or
-reservation to release, and removes desired state only after the owned worker
-exits. A missing exact mapping is an error. After provider removal succeeds,
-`sbx rm` performs the same cleanup for every mapping and the managed sandbox's
-host-key alias before returning; failed provider removal leaves workers,
-reservations, and desired state intact.
+against the separate worker lease, waits for every concrete listener to
+release, and then removes desired state. A stale or dead worker lease is
+cleaned without deleting the desired mapping before the requested mutation is
+applied. A missing exact mapping is an error.
+
+Before LibreSBX-managed `sbx stop` or `sbx rm` calls the provider, it sets a
+persisted authoritative quiesce marker for the current owner and waits for the
+worker to terminate and drain its SSH child. Stop success retains desired state
+and a waiting worker; stop failure clears quiesce and resumes the mapping.
+Removal success retires desired state, trust, and worker. Removal failure clears
+quiesce and resumes. If post-removal cleanup fails, the owner remains in a
+terminal cleanup tombstone that never reconnects and is retried on later
+reconciliation. Direct `msb stop` or `msb rm` cannot receive this hard ordering
+guarantee: the worker still checks status immediately before serve, but provider
+inspect and spawn are not atomic.
+
+Every ports listing or mutation and every managed LibreSBX run, start, or reuse
+path reconciles desired mappings and restarts missing workers. Stale lease
+cleanup alone never removes desired configuration. Helper death with no later
+LibreSBX invocation is out of scope. Managed stop and removal with no desired
+mappings take the existing path with no new provider inspections or commands;
+their before-and-after median and p95 latency is measured and reported.
 
 ## Simplicity Case
 
@@ -191,18 +237,17 @@ reservations, and desired state intact.
   detached packaged Python helper that repeatedly runs an OpenSSH `-N -L`
   child over `msb ssh serve --stdio` while the sandbox is running. Store the
   desired mapping and enough process identity to list or stop that helper
-  safely; while stopped, keep that helper alive with bound reservations until
-  the same sandbox identity runs again.
+  safely; while stopped, keep that helper in `waiting` without holding the
+  port until the same sandbox incarnation runs again.
 - **Added machinery:** A dedicated SSH key is required for unattended
   authentication. Per-mapping state is required for later CLI invocations.
   The retry loop is required because an unsupervised SSH process already
   demonstrated that a dropped connection silently removes the listener.
-  Reservation sockets are required to keep the resolved host port sticky while
-  stopped. A deterministic per-identity host-key alias is required to reuse
-  trust across restart without conflating distinct sandboxes. One
+  A namespace-and-incarnation owner digest is required to reuse trust across
+  restart without conflating different provider homes or replacements. One
   concrete-listener array is required because plain `tcp` can bind two host
-  address families atomically. The existing `rm` route needs a cleanup hook so
-  successful removal is a terminal lifecycle event.
+  address families atomically. Existing stop and removal routes need small
+  coordination hooks so managed lifecycle transitions cannot race reconnect.
 - **Deferred until measured:** Consolidate mappings into one shared SSH master
   only if process or connection measurements show material overhead. Add host
   reboot or logout persistence only if users require a machine-session
@@ -211,7 +256,8 @@ reservations, and desired state intact.
 - **Complexity removed:** No system service, shared daemon, IPC protocol,
   SQLite schema, custom TCP proxy, guest payload, provider patch, firewall
   manager, or automatic sandbox start. Status polling is confined to workers
-  that already own desired mappings; no unrelated sandbox is inspected.
+  that already own desired mappings; no unrelated sandbox is inspected and no
+  stopped mapping monopolizes a host port.
 
 ## Dependencies
 
@@ -237,20 +283,21 @@ reservations, and desired state intact.
 - [ ] A dropped SSH child is replaced by the same detached helper and the host
   listener returns without another `sbx` invocation while the sandbox is
   running. When the sandbox stops, the helper stays alive, retains desired
-  state, reserves the exact concrete listeners, reports `waiting`, and does not
-  invoke `msb ssh serve`; when the same identity restarts, it restores the
-  exact listeners automatically.
+  state without holding any concrete listener, reports `waiting`, and does not
+  invoke `msb ssh serve`; when the same owner incarnation restarts, it restores
+  the exact listeners automatically within the bounded restore contract.
 - [ ] An explicitly requested or ephemeral host port is resolved once and
-  never silently reallocated. A reservation or restore failure reports
-  `conflict`, retains desired state, and retries that exact port after later
-  sandbox-status or port-availability checks. Tests exercise the bounded race
-  between closing reservations and OpenSSH binding.
+  never silently reallocated. While stopped, another process may bind it. A
+  restore failure then reports `conflict`, retains desired state, and retries
+  that exact port after later sandbox-status or port-availability checks.
 - [ ] `--unpublish` terminates only the helper that owns the exact mapping in
-  any state, releases every concrete host listener or reservation, and removes
-  its desired state.
+  any state, releases every concrete host listener, and removes its desired
+  state. Dead or stale worker cleanup never removes desired state by itself.
 - [ ] Confirmed sandbox absence retires the worker, desired state, and that
   identity's host-key alias. Successful `sbx rm` does the same for every
-  mapping after provider removal succeeds; failed `sbx rm` retains them.
+  mapping after provider removal succeeds; failed `sbx rm` retains them. A
+  cleanup failure after successful removal leaves a terminal tombstone that
+  never reconnects and is reconciled later.
 - [ ] Exact republishing is idempotent. Initial conflicting listeners, invalid
   ports, family mismatches, unsupported UDP suffixes, stopped sandboxes, SSH
   setup failures, and unavailable host listeners produce actionable errors
@@ -269,10 +316,30 @@ reservations, and desired state intact.
   `msb ssh authorize --file` data mutation under `MSB_HOME`, with no
   Microsandbox source or runtime modification.
 - [ ] One dedicated authorized client key and one known-hosts file use a
-  deterministic alias per managed sandbox identity. Tests prove same-key
-  reconnect and stop/restart for an unchanged host key, distinct concurrent
-  identities, and same-name recreation with a new identity and host key without
-  inheriting old trust.
+  deterministic namespace-and-incarnation alias. Ports rejects unmanaged
+  sandboxes and missing or malformed `sbx.identity` or `sbx.creation` labels.
+  Tests prove same-key reconnect and stop/restart for an unchanged incarnation,
+  two isolated canonical `MSB_HOME` namespaces, distinct concurrent identities,
+  and identical-config same-name recreation whose fresh creation label retires
+  old desired state and trust without spawning serve or inheriting old trust.
+- [ ] Managed `sbx stop` and `sbx rm` set quiesce and drain the SSH child before
+  the provider call. Stop success retains a waiting desired mapping, stop
+  failure and removal failure clear quiesce and resume, and removal success
+  retires the mapping. Tests scope this hard guarantee to LibreSBX lifecycle
+  commands and prove the direct-provider path remains best-effort.
+- [ ] Every ports list or mutation and managed run, start, or reuse lifecycle
+  reconciliation restarts a missing worker from desired state. Tests kill the
+  helper, prove desired state remains, and prove a later qualifying invocation
+  restores it; no-invocation resurrection is explicitly outside scope.
+- [ ] One worker per mapping obeys the 2-second provider-inspect timeout,
+  1-second waiting poll, 250-millisecond-to-2-second reconnect backoff,
+  5-second SSH-readiness timeout, and 8-second successful restore bound.
+  N-worker idle CPU, RSS, provider-inspect rate, and list/no-op latency are
+  recorded before any future shared-worker proposal.
+- [ ] Stop and removal with no desired mapping issue exactly the same provider
+  calls as the baseline. A repeated before-and-after benchmark records median
+  and p95 latency; any regression over 10 percent or 10 milliseconds, whichever
+  is smaller, requires explicit proportional justification before shipping.
 - [ ] Focused tests, the full repository suite, installed-package checks, and
   real publish/stop/wait/restart/restore/unpublish plus publish/remove/cleanup
   flows pass without changing the package version.
@@ -318,30 +385,32 @@ forwarding.
    listener expansion, initial conflict detection, and bounded ephemeral port
    selection whose resolved port becomes permanent mapping identity.
 2. Add a host-state repository under the existing `StateLayout` root with
-   per-sandbox locking, atomic desired-mapping records, stale-state
-   reconciliation, and exact worker PID plus `/proc` start-time identity checks
-   bound to the owning mapping record. Provide cleanup operations used by
-   unpublish, confirmed absence, and successful removal while leaving state
-   intact on failed removal.
+   owner-scoped locking, atomic desired-mapping records, terminal tombstones,
+   and separate worker leases with exact PID plus `/proc` start-time checks.
+   Derive the owner digest from collision-safe encoding of canonical effective
+   `MSB_HOME`, exact name, validated 64-hex `sbx.identity`, and fresh 32-hex
+   `sbx.creation`; reject unmanaged or invalidly labeled sandboxes. Namespace
+   state and trust by provider home and incarnation. Stale lease cleanup never
+   deletes desired state.
 3. Add idempotent dedicated-key creation and authorization through
    `ssh-keygen` and `msb ssh authorize --file`, with restrictive host file
    permissions. Retain the client key and one isolated known-hosts file, derive
-   a deterministic `HostKeyAlias` from managed sandbox identity, retain that
-   alias across stop/restart, and remove it on confirmed absence or successful
-   removal. Run OpenSSH with `BatchMode=yes`, `IdentitiesOnly=yes`,
+   a deterministic `HostKeyAlias` from the owner digest, retain that alias
+   across stop/restart of the same incarnation, and remove it on confirmed
+   absence, replacement, or successful removal. Run OpenSSH with
+   `BatchMode=yes`, `IdentitiesOnly=yes`,
    `StrictHostKeyChecking=accept-new`, and the state-owned
    `UserKnownHostsFile`.
 4. Add the detached per-mapping helper. It checks that the sandbox is running,
    starts OpenSSH with every concrete local forward and a safely quoted
    absolute `msb ssh serve --stdio` ProxyCommand, records listener readiness,
-   and retries a dropped child only after a fresh running-state check. On stop,
-   it binds every concrete listener with ordinary reservation sockets, remains
-   alive in `waiting`, and periodically inspects status without calling
-   `msb ssh serve`. On restart, it closes reservations immediately before
-   OpenSSH binds. Reservation or restore failure enters `conflict`, retains the
-   exact desired mapping, and retries after later status and port checks. The
-   status check immediately before spawn reduces but cannot eliminate the
-   provider inspect/spawn race. Confirmed absence retires state and trust.
+   and retries a dropped child only after fresh running-state and owner checks.
+   On stop it releases listeners, remains alive in `waiting`, and periodically
+   inspects status without calling `msb ssh serve`. On restart an unavailable
+   exact bind enters `conflict`, retains the exact desired mapping, and retries
+   after later status and port checks. A changed creation label quiesces and
+   retires old state and trust without spawning serve. Enforce the documented
+   inspect, poll, backoff, readiness, and restore bounds.
 5. Add a ports-specific singular selector mode with sole-CWD omission and
    strict local-first explicit name resolution. Preserve explicit
    existing-directory selector behavior with exactly-one cardinality, reject
@@ -349,6 +418,9 @@ forwarding.
 6. Package the helper as an installed LibreSBX module with a directly
    launchable internal worker entry point, and add package-content and
    installed-launch tests in this group.
+7. Add reconciliation that replaces a missing worker lease from authoritative
+   desired state on every ports list or mutation and the shared managed run,
+   start, and reuse lifecycle hooks.
 
 **Acceptance Criteria:**
 - [ ] Unit tests cover all accepted and rejected specs, canonical forms,
@@ -359,16 +431,21 @@ forwarding.
 - [ ] State tests cover concurrent mutation, atomic writes, stale records, PID
    reuse protection, exact termination, desired-state retention, cleanup after
    failed initial startup, cleanup after confirmed absence or successful
-   removal, and retention after failed removal.
+   removal, terminal cleanup tombstones, retention after failed removal, two
+   isolated canonical `MSB_HOME` namespaces, and identical-config same-name
+   recreation distinguished by fresh `sbx.creation`.
 - [ ] Worker tests prove exact `ssh` and `msb` argv, safe ProxyCommand quoting,
    the intentional public-CLI key authorization mutation, retained client key,
-   one known-hosts file, deterministic per-identity aliases, unattended
+   one known-hosts file, deterministic owner aliases, unattended
    host-key options, all-listener readiness, dropped-child retry, waiting
-   reservations without a serve spawn, automatic same-port restoration,
-   conflict retention and retry, and retirement on confirmed absence or owned
-   termination. Trust tests cover same-key reconnect and stop/restart,
-   concurrent distinct identities, and same-name recreation with a new
-   identity and host key.
+   without a listener or serve spawn, automatic same-port restoration,
+   conflict retention and retry, bounded provider operations, and retirement
+   on confirmed absence, replacement, or owned termination. Trust tests cover
+   same-key reconnect and stop/restart, concurrent distinct identities, two
+   provider namespaces, and same-name recreation with unchanged identity but a
+   fresh creation label and host key. Reconciliation tests prove dead leases do
+   not delete desired mappings and later qualifying CLI invocations restart
+   workers.
 - [ ] Selector tests prove omitted selection succeeds for exactly one CWD
    sandbox and fails for zero or multiple CWD sandboxes without global fallback;
    explicit local exact, local fragment, local ambiguity, zero-local global
@@ -417,8 +494,9 @@ mapping workflow and verify its installed behavior.
 **Deliverables:**
 1. Add the exact `sbx ports` route, help, repeated single-kind mutation,
    mixed-kind rejection before mutation, rollback, stable four-state table and
-   JSON output, exact unpublish in every state, and successful-versus-failed
-   `sbx rm` cleanup behavior described above.
+   JSON output, exact unpublish in every state, worker reconciliation, and the
+   quiesced stop/removal behavior described above. Preserve the no-mapping
+   lifecycle fast path with no added provider calls.
 2. Update README, `sbx.1`, and architecture assertions without changing the
    package version.
 3. Add an opt-in real Microsandbox test that publishes a loopback HTTP service,
@@ -430,13 +508,26 @@ mapping workflow and verify its installed behavior.
    cleanup. Opt-in mode requires an absolute installed `msb`, an isolated
    precreated `MSB_HOME`, an explicit test image, and an absolute installed
    candidate `SANDBOX_BIN`; every missing prerequisite or skipped case fails.
+   Give every installed `sbx` process and detached worker the same temporary
+   `XDG_STATE_HOME` and temporary canonical `MSB_HOME`. A failure-safe fixture
+   and outer trap record and clean all detached workers, listeners, sandboxes,
+   XDG state, MSB state, wheelhouse, and virtual environments. Assert every
+   forwarding state, key, known-hosts, lease, and worker environment path is
+   inside those roots and no forwarding artifact escapes them.
+4. Add bounded measurements for 1, 10, and 25 idle mapping workers: aggregate
+   RSS, CPU, provider-inspect rate, and ports-list latency. Also compare managed
+   stop and removal with zero mappings against the parent baseline for provider
+   call count, median latency, and p95 latency. Record the commands and results;
+   do not introduce a shared worker without a later measured justification.
 
 **Acceptance Criteria:**
 - [ ] CLI contract tests cover list, JSON, repeated mutation of one kind,
   pre-mutation mixed-operation rejection, idempotent publish, exact unpublish,
   rollback, all four statuses, stopped-sandbox initial-publish rejection,
   stop/restart retention, successful-removal cleanup, failed-removal retention,
-  and all selector cases through the real route.
+  quiesce ordering and failure recovery, tombstone cleanup, dead-worker
+  reconciliation from every qualifying command, no-mapping provider call
+  parity, and all selector cases through the real route.
 - [ ] Documentation uses runnable local-only and ephemeral examples, states
   the TCP-only, running requirement for initial publish, and user-session
   lifecycle boundaries, and explains sticky stop/restart behavior, fixed
@@ -448,18 +539,39 @@ mapping workflow and verify its installed behavior.
   binary. It also covers stable omitted-host-port identity and unpublish,
   dual-loopback plain TCP when IPv6 is available (or explicit unavailable
   behavior without a skip), and publish followed by successful `sbx rm` with
-  worker/state cleanup. With real-test opt-in set to `1`, every missing
-  prerequisite or skipped case fails.
+  worker/state cleanup. It occupies the retained exact port only while the
+  sandbox is stopped, restarts into `conflict`, frees the port, and observes
+  exact-port restoration. It recreates an identical-config sandbox under the
+  same name and proves the new creation label cannot inherit state or trust,
+  then repeats namespace-sensitive ownership with two isolated `MSB_HOME`
+  roots. With real-test opt-in set to `1`, every missing prerequisite or skipped
+  case fails.
 - [ ] The full repository suite passes without a package version change.
 
 **Validation:**
 ```bash
-PORTS_TEST_VENV="$PWD/.venv-ports"
+PORTS_REAL_ROOT="$(mktemp -d)"
+PORTS_TEST_VENV="$PORTS_REAL_ROOT/test-venv"
+PORTS_INSTALL_VENV="$PORTS_REAL_ROOT/install-venv"
+PORTS_WHEELHOUSE="$PORTS_REAL_ROOT/wheelhouse"
+PORTS_MSB_HOME="$PORTS_REAL_ROOT/msb-home"
+XDG_STATE_HOME="$PORTS_REAL_ROOT/xdg-state"
+PORTS_REAL_REPORT="$PORTS_REAL_ROOT/report.txt"
+PORTS_CLEANUP_MANIFEST="$PORTS_REAL_ROOT/cleanup.json"
+mkdir -p "$PORTS_WHEELHOUSE" "$PORTS_MSB_HOME" "$XDG_STATE_HOME"
+export XDG_STATE_HOME MSB_HOME="$PORTS_MSB_HOME"
+ports_cleanup() {
+  if test -x "$PORTS_TEST_VENV/bin/python"; then
+    "$PORTS_TEST_VENV/bin/python" -c \
+      'import runpy,sys; runpy.run_path(sys.argv[1])["cleanup_from_manifest"](sys.argv[2])' \
+      tests/test_real_microsandbox_ports.py "$PORTS_CLEANUP_MANIFEST" || true
+  fi
+  rm -rf -- "$PORTS_REAL_ROOT"
+}
+trap ports_cleanup EXIT INT TERM
+
 make test-bootstrap TEST_VENV="$PORTS_TEST_VENV"
 make test TEST_VENV="$PORTS_TEST_VENV"
-
-PORTS_WHEELHOUSE="$(mktemp -d)"
-PORTS_INSTALL_VENV="$PWD/.venv-ports-installed"
 "$PORTS_TEST_VENV/bin/python" -m pip wheel --no-build-isolation --no-deps \
   --wheel-dir "$PORTS_WHEELHOUSE" .
 python3 -m venv "$PORTS_INSTALL_VENV"
@@ -468,14 +580,14 @@ python3 -m venv "$PORTS_INSTALL_VENV"
 case "$LIBRESBX_TEST_MSB" in /*) ;; *) exit 2 ;; esac
 test -x "$LIBRESBX_TEST_MSB"
 test -n "$LIBRESBX_TEST_MSB_IMAGE"
-PORTS_MSB_HOME="$(mktemp -d)"
-PORTS_REAL_REPORT="$(mktemp)"
 SANDBOX_BIN="$PORTS_INSTALL_VENV/bin/sbx"
 test -x "$SANDBOX_BIN"
 env LIBRESBX_REAL_MSB_PORTS=1 \
   LIBRESBX_TEST_MSB="$LIBRESBX_TEST_MSB" \
   LIBRESBX_TEST_MSB_HOME="$PORTS_MSB_HOME" \
   LIBRESBX_TEST_MSB_IMAGE="$LIBRESBX_TEST_MSB_IMAGE" \
+  PORTS_CLEANUP_MANIFEST="$PORTS_CLEANUP_MANIFEST" \
+  XDG_STATE_HOME="$XDG_STATE_HOME" MSB_HOME="$PORTS_MSB_HOME" \
   SANDBOX_BIN="$SANDBOX_BIN" \
   "$PORTS_TEST_VENV/bin/python" -m pytest \
   tests/test_real_microsandbox_ports.py -q -ra 2>&1 | tee "$PORTS_REAL_REPORT"
@@ -486,7 +598,12 @@ test "${PIPESTATUS[0]}" -eq 0
 The full gate is proportionate because this group changes a top-level command,
 packaged runtime contents, and documentation. The
 separate real-provider test satisfies the repository's end-to-end command
-requirement.
+requirement. The test fixture writes cleanup ownership to the manifest before
+starting each worker or sandbox, handles normal and signal exits, verifies each
+worker inherited both temporary roots, removes listeners and sandboxes, and
+asserts no tagged process, listener, state, trust, MSB file, wheelhouse, or venv
+remains outside or after cleanup. The outer trap calls the same idempotent
+cleanup on interruption before removing the temporary root.
 
 **depends-on:** Group 1
 
@@ -502,18 +619,29 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 - [ ] Terminate the forwarding SSH child and observe the listener recover from
   the live helper without invoking `sbx ports` again.
 - [ ] Stop the sandbox and confirm the helper stays alive, lists the same
-  resolved port as `waiting`, reserves every concrete listener, periodically
+  resolved port as `waiting`, holds no concrete listener, periodically
   inspects status without invoking `msb ssh serve`, and does not start the
   sandbox. Restart it and confirm automatic HTTP restoration on the same port.
-- [ ] Force reservation and restore contention, confirm `conflict` retains the
-  exact desired mapping, release contention, and observe recovery without port
-  reallocation.
+- [ ] While the sandbox is stopped, bind the retained exact port from another
+  process. Restart into `conflict`, confirm the desired mapping is retained,
+  release contention, and observe exact-port recovery without reallocation.
 - [ ] Unpublish active, reconnecting, waiting, and conflict mappings and
-  confirm every concrete IPv4/IPv6 listener or reservation, helper state, and
-  worker process is gone.
+  confirm every concrete IPv4/IPv6 listener, helper state, and worker process
+  is gone.
 - [ ] Publish a mapping, successfully remove its sandbox with `sbx rm`, and
-  confirm worker, desired state, reservations, and host-key alias are gone.
+  confirm worker, desired state, listeners, and host-key alias are gone.
   Repeat with a failed removal and confirm they remain.
+- [ ] Verify managed stop/removal quiesces and drains before the provider call,
+  including failure resume and successful-removal tombstone cleanup. Verify a
+  no-mapping stop/removal adds no provider call and record latency before and
+  after the feature.
+- [ ] Kill a worker and confirm desired state remains. Invoke ports list and
+  each managed run/start/reuse reconciliation route and confirm a missing
+  worker is restored.
+- [ ] Recreate the same-name sandbox from identical configuration and confirm
+  the fresh creation label retires old state and trust without serve. Repeat
+  the same sandbox name under two isolated `MSB_HOME` roots and confirm state,
+  keys, locks, workers, and known-hosts entries remain separate.
 - [ ] Publish without a host port and confirm listing, stop/restart restoration,
   and unpublish all use the initially resolved port.
 - [ ] On a host with IPv6 loopback unavailable, publish plain `tcp` and confirm
@@ -530,13 +658,14 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 |------|----------|------------|
 | OpenSSH or `ssh-keygen` is absent from a supported host. | Medium | Discover both before mutation and report the missing prerequisite. Do not download or install packages. |
 | OpenSSH cannot claim an initially requested listener or loses initial ephemeral allocation. | Medium | Require `ExitOnForwardFailure`, wait for readiness, retry selection only before publish succeeds, and roll back only newly started mappings. Never replace the resolved port afterward. |
-| A competitor claims a listener between reservation close and OpenSSH bind during restore. | Medium | Keep the handoff window bounded, require forward readiness, report `conflict`, retain desired state, and retry the same port after later status and availability checks. |
+| A competitor claims the retained port while the sandbox is stopped. | Medium | Hold no stopped-state listener. On restart, require forward readiness, report `conflict`, retain desired state, and retry the exact port after it becomes available. |
 | A worker record points at an unrelated reused PID. | High | Match the state record's PID and `/proc` start time before signaling. Treat a mismatch as stale state and never signal that process. |
-| A reconnect starts a sandbox the user intentionally stopped. | High | Inspect status immediately before every serve spawn and, while stopped, poll only status while holding reservations. The inspection and provider spawn cannot be atomic, so document and test this as a reduced race rather than claiming hard prevention. |
-| Host-key trust for one sandbox is reused by another with the same name. | High | Key known-hosts entries by deterministic managed identity, retain them across stop/restart, remove them on confirmed absence or successful removal, and test same-name recreation with a new identity and host key. |
+| A reconnect races a lifecycle operation. | High | LibreSBX-managed stop/removal sets authoritative quiesce and drains the child before the provider call. Direct provider commands retain a documented best-effort inspect-before-spawn race. |
+| Host-key trust or desired state crosses a provider namespace or sandbox incarnation. | High | Digest canonical effective `MSB_HOME`, exact name, validated identity, and fresh creation label; key state and trust by it; verify before reconnect; reject unmanaged or malformed labels; test two namespaces and identical-config same-name recreation. |
+| A worker dies or its PID is reused. | High | Keep desired configuration separate from the validated PID/start-time lease. Reconcile a new worker from later qualifying LibreSBX invocations without ever deleting desired state during stale-lease cleanup. |
 | Host IPv6 loopback is unavailable or only one dual-loopback listener becomes ready. | Medium | Expand listeners deterministically, report unavailable IPv6 explicitly, and require atomic readiness for every concrete listener selected for that host. |
 | An explicit host address exposes a guest service beyond loopback. | High | Keep omission loopback-only, require the address in the user's spec, render it prominently, and test that no broader bind is synthesized. |
-| Multiple per-mapping SSH connections become materially expensive. | Low | Keep the simpler independent workers initially. Measure process and connection overhead before considering a shared master and IPC. |
+| Multiple per-mapping SSH connections become materially expensive. | Low | Keep the simpler independent workers initially. Measure 1, 10, and 25-worker RSS, CPU, inspect rate, and no-op/list latency before considering a shared master and IPC. |
 
 ---
 
