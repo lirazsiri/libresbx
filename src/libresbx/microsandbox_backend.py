@@ -211,6 +211,7 @@ _CODEX_OPERATION_TIMEOUT_SECONDS = 15.0
 _INIT_CREATE_OUTPUT_LIMIT = 64 * 1024
 _INIT_CREATE_CLEANUP_SECONDS = 1.0
 _INIT_CREATE_POLL_SECONDS = 0.01
+_PROVIDER_DIAGNOSTIC_DISPLAY_LIMIT = 240
 _IMAGE_INSPECT_OUTPUT_LIMIT = 1024 * 1024
 _IMAGE_OPERATION_TIMEOUT_SECONDS = 1800
 _MICROSANDBOX_VERSION = re.compile(
@@ -7128,10 +7129,29 @@ def _run_provider_checked(run, argv, environment, operation):
     except (OSError, ValueError) as error:
         raise _failure(f"Could not {operation}: {error}") from error
     if completed.returncode != 0:
+        diagnostic = _provider_failure_diagnostic(completed.stderr)
+        suffix = f": {diagnostic}" if diagnostic else ""
         raise _failure(
             f"Could not {operation}; Microsandbox exited with status "
-            f"{completed.returncode}"
+            f"{completed.returncode}{suffix}"
         )
+
+
+def _provider_failure_diagnostic(stderr: str | bytes | None) -> str | None:
+    """Select one bounded terminal-safe provider error line."""
+
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode("utf-8", "replace")
+    for raw_line in reversed((stderr or "").splitlines()):
+        diagnostic = sanitize_session_display(raw_line).strip()
+        if not diagnostic:
+            continue
+        if len(diagnostic) > _PROVIDER_DIAGNOSTIC_DISPLAY_LIMIT:
+            diagnostic = (
+                diagnostic[: _PROVIDER_DIAGNOSTIC_DISPLAY_LIMIT - 3] + "..."
+            )
+        return diagnostic
+    return None
 
 
 def _run_provider_quiet(run, argv, environment):

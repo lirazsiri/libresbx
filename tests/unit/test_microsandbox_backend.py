@@ -6072,6 +6072,78 @@ def test_provider_exec_nonzero_start_fails_before_workload():
     ]
 
 
+def test_provider_exec_nonzero_start_includes_sanitized_stderr_diagnostic():
+    def run(argv, **kwargs):
+        if "inspect" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"status":"Stopped"}', "")
+        return subprocess.CompletedProcess(
+            argv,
+            1,
+            "",
+            "provider context\nagentd: disk mount failed: EINVAL\x1b[31m\n",
+        )
+
+    with pytest.raises(InfrastructureFailure) as raised:
+        execute_provider_command(
+            ("exec", "--no-tty", "box", "--", "true"),
+            executable="/opt/msb",
+            inspect_target="box",
+            environment={},
+            dependencies=MicrosandboxDependencies(run=run),
+        )
+
+    rendered = str(raised.value)
+    assert rendered == (
+        "Could not start sandbox; Microsandbox exited with status 1: "
+        "agentd: disk mount failed: EINVAL?[31m"
+    )
+    assert "\x1b" not in rendered
+    assert "provider context" not in rendered
+
+
+def test_provider_exec_nonzero_start_bounds_stderr_diagnostic():
+    limit = microsandbox_backend._PROVIDER_DIAGNOSTIC_DISPLAY_LIMIT
+
+    def run(argv, **kwargs):
+        if "inspect" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"status":"Stopped"}', "")
+        return subprocess.CompletedProcess(argv, 1, "", "x" * (limit + 1))
+
+    with pytest.raises(InfrastructureFailure) as raised:
+        execute_provider_command(
+            ("exec", "--no-tty", "box", "--", "true"),
+            executable="/opt/msb",
+            inspect_target="box",
+            environment={},
+            dependencies=MicrosandboxDependencies(run=run),
+        )
+
+    prefix = "Could not start sandbox; Microsandbox exited with status 1: "
+    diagnostic = str(raised.value).removeprefix(prefix)
+    assert len(diagnostic) == limit
+    assert diagnostic == "x" * (limit - 3) + "..."
+
+
+def test_provider_exec_nonzero_start_without_stderr_keeps_status_only():
+    def run(argv, **kwargs):
+        if "inspect" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"status":"Stopped"}', "")
+        return subprocess.CompletedProcess(argv, 9, "guest-controlled stdout", "")
+
+    with pytest.raises(InfrastructureFailure) as raised:
+        execute_provider_command(
+            ("exec", "--no-tty", "box", "--", "true"),
+            executable="/opt/msb",
+            inspect_target="box",
+            environment={},
+            dependencies=MicrosandboxDependencies(run=run),
+        )
+
+    assert str(raised.value) == (
+        "Could not start sandbox; Microsandbox exited with status 9"
+    )
+
+
 class LifecycleSyncRunner:
     def __init__(self, *, status="Running", stop_returncode=0, events=None):
         self.status = status
