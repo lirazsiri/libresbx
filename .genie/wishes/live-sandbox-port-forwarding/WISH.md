@@ -736,3 +736,37 @@ that evidence passes.
   The five-attempt fix budget is exhausted. Deferred edge-case and quality
   review may now proceed; any remaining defect must be classified before
   further implementation work is authorized.
+
+### Group 1 final review after fix attempt 5, 2026-08-24
+
+- **Verdict:** `BLOCKED`. The functional and QA reviewers classified the
+  candidate as `FIX-FIRST`, but the authorized five-attempt budget is
+  exhausted. The architecture and supply-chain review returned `SHIP` with
+  medium failure-path observations.
+- **HIGH, helper recovery:** Abrupt helper death can orphan its OpenSSH child.
+  The orphan retains the listeners, so targeted reconciliation starts a new
+  helper that reports a conflict instead of recovering. This does not affect
+  the proven SSH-child recovery flow, but it misses the required missing-helper
+  recovery contract. Remediation needs safe parent-death coupling or verified
+  orphan retirement and an abrupt-helper-death regression.
+- **HIGH, removal ordering:** Successful provider removal does not guarantee
+  forwarding retirement when an earlier isolated-state or session cleanup
+  raises. Port retirement must run immediately after confirmed provider
+  removal and independently of later cleanup failures, with regressions for
+  both preceding failure points.
+- **HIGH, selector cost:** An explicit exact-name selector still inspects every
+  inventory record before resolution. An injected-provider measurement made
+  2, 12, 102, and 1002 provider calls for 0, 10, 100, and 1000 unrelated
+  sandboxes. Exact-name resolution needs a bounded provider-call path and a
+  call-budget regression.
+- **MEDIUM:** Reject successful inventories containing missing or non-string
+  names instead of silently omitting malformed records. Normalize port cleanup
+  failures so later cleanup still runs. Reconcile transient active-inspection
+  failure status with the documented `reconnecting` state.
+- **Broad validation:** The exact candidate suite reported 2,376 passes, 29
+  skips, and 17 failures. Sixteen failing nodes reproduced on current `main`.
+  The candidate-only failure is the existing 50-line compact-help budget after
+  adding `ports`; Group 2 owns the public help and documentation adjustment.
+- **Disposition:** Keep Group 1 task `t_mt5tbrtp1168ca6c` in progress and do
+  not dispatch dependent Group 2. Further implementation requires explicit
+  authorization to extend the Group 1 fix-loop budget beyond five.
