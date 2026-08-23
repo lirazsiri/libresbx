@@ -701,3 +701,38 @@ that evidence passes.
   CLI flow. Attempt 5 is limited to the IPv6 probe exception boundary and its
   fallback regression. The full real happy-flow sequence restarts after that
   correction; edge-case review remains deferred until it passes.
+
+### Group 1 fix attempt 5 and completed real E2E, 2026-08-24
+
+- **Candidate:** `b5f105bcbf5ef0d57b9fd2482cdcf6c1b20fe15b`
+- **Subject:** `Fall back when IPv6 sockets are unsupported`
+- **Change:** Constructor-time IPv6 socket failures now mean IPv6 loopback is
+  unavailable, matching the existing bind-failure behavior. Default `tcp`
+  publishing therefore selects IPv4 loopback on an IPv4-only host.
+- **Focused validation:** The constructor regression, 112 forwarding tests,
+  13 focused CLI, contract, and architecture tests, a fresh-wheel installed
+  smoke test, compile, and diff checks passed with no skips.
+- **Real environment:** The final wheel was installed into a fresh virtual
+  environment under an isolated host root and used with Microsandbox 0.6.8, an
+  isolated `MSB_HOME`, isolated XDG roots, and a managed Codex sandbox. Guest
+  Python HTTP services on ports 8080 and 8081 returned HTTP 200.
+- **Publish and recovery:** Default `tcp` mappings from host ports 36113 and
+  53269 to guest ports 8080 and 8081 both reported `active` and returned HTTP
+  200 after their CLI commands exited. One helper owned one SSH child with both
+  forwarding arguments. Terminating that verified SSH child preserved the
+  helper, created a new SSH child, and restored HTTP 200 through both mappings.
+- **Sticky lifecycle:** Stopping the sandbox changed both mappings to
+  `waiting`, released both listeners, removed the SSH child, and preserved the
+  same helper. Restarting the same sandbox restored the exact host ports and
+  HTTP 200. Holding port 36113 during another restart changed the complete set
+  to `conflict`; releasing it restored both exact mappings without a new ports
+  command, after which both again returned HTTP 200.
+- **Cleanup:** Unpublishing one mapping left the other active and reachable.
+  Unpublishing the last mapping removed the helper and released both listeners.
+  A final republish followed by `sbx rm` removed the sandbox, desired and
+  runtime forwarding state, helper, SSH child, and listener. The isolated
+  Microsandbox inventory was empty.
+- **Disposition:** All required Group 1 key flows pass in the real environment.
+  The five-attempt fix budget is exhausted. Deferred edge-case and quality
+  review may now proceed; any remaining defect must be classified before
+  further implementation work is authorized.
