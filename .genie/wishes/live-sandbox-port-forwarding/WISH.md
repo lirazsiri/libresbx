@@ -680,3 +680,24 @@ that evidence passes.
   at a bounded per-sandbox cadence while active, release the SSH child and
   listeners on valid stopped evidence, enter `waiting`, and avoid any
   `msb ssh serve` call until the same sandbox is running again.
+
+### Group 1 fix attempt 4 and real E2E restart, 2026-08-24
+
+- **Candidate:** `88b97b5330c03fc2add2a8389ae6436eb5243c82`
+- **Subject:** `Inspect active forwarding owners`
+- **Change:** The per-sandbox helper now inspects its owning sandbox at most
+  once every two seconds while forwarding is active. Valid stopped evidence
+  terminates the SSH child, releases the listeners, and enters `waiting`.
+- **Focused validation:** 111 forwarding tests, 13 focused CLI, contract, and
+  architecture tests, a fresh-wheel installed smoke test, compile, and diff
+  checks passed.
+- **Real E2E blocker:** The fresh installed command failed before publishing
+  its first default `tcp` mapping on this IPv4-only host. Constructing the IPv6
+  probe socket raised `EAFNOSUPPORT`, which escaped instead of selecting the
+  documented IPv4-only loopback fallback. No desired mapping or helper was
+  created.
+- **Disposition:** Attempt 4 of 5 fixes the stopped-sandbox observation gap,
+  but its stop/restart behavior cannot yet be exercised through the default
+  CLI flow. Attempt 5 is limited to the IPv6 probe exception boundary and its
+  fallback regression. The full real happy-flow sequence restarts after that
+  correction; edge-case review remains deferred until it passes.
