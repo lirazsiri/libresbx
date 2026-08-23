@@ -17,6 +17,7 @@ from .port_forwards import (
     ForwardingKey,
     ForwardState,
     HelperStatus,
+    Listener,
     OwnerPaths,
     PortForwardError,
     ProcessLease,
@@ -36,7 +37,8 @@ STOPPED_POLL_SECONDS = 2.0
 RECONNECT_MIN_SECONDS = 0.25
 RECONNECT_MAX_SECONDS = 2.0
 PROVIDER_TIMEOUT_SECONDS = 5.0
-SSH_READY_SECONDS = 0.25
+SSH_READY_TIMEOUT_SECONDS = 5.0
+SSH_READY_POLL_SECONDS = 0.05
 
 
 @dataclass(frozen=True)
@@ -66,6 +68,8 @@ class ForwardingHelper:
         self._stop = False
         self._reload = True
         self._ssh_child: subprocess.Popen[bytes] | None = None
+        self._prepared = False
+        self._last_status_document: dict[str, object] | None = None
 
     def request_stop(self, _number: int, _frame: object) -> None:
         self._stop = True
@@ -77,9 +81,19 @@ class ForwardingHelper:
         signal.signal(signal.SIGTERM, self.request_stop)
         signal.signal(signal.SIGHUP, self.request_reload)
 
-    def run(self) -> int:
+    def prepare(self, desired: DesiredState) -> None:
+        if self._prepared:
+            return
         self.install_signal_handlers()
         write_lease(self.paths, self.lease)
+        self._write_status(
+            desired,
+            ForwardState.RECONNECTING,
+            "preparing SSH forwarding transport",
+        )
+        self._prepared = True
+
+    def run(self) -> int:
         desired: DesiredState | None = None
         backoff = RECONNECT_MIN_SECONDS
         next_inspection = 0.0
@@ -88,6 +102,7 @@ class ForwardingHelper:
                 loaded = read_desired(self.paths)
                 if loaded is None or not loaded.mappings:
                     return 0
+                self.prepare(loaded)
                 changed = desired is None or loaded.revision != desired.revision
                 if changed:
                     self._terminate_ssh()
@@ -143,16 +158,25 @@ class ForwardingHelper:
                     self._wait_for_change(RECONNECT_MAX_SECONDS)
                     continue
                 self._start_ssh(desired)
-                time.sleep(SSH_READY_SECONDS)
-                if self._ssh_child.poll() is None:
+                self._write_status(
+                    desired,
+                    ForwardState.RECONNECTING,
+                    "waiting for SSH listeners",
+                )
+                if self._await_ssh_ready(all_listeners):
                     self._write_status(desired, ForwardState.ACTIVE)
                     backoff = RECONNECT_MIN_SECONDS
                 else:
-                    self._ssh_child = None
+                    failed = self._ssh_child is None or self._ssh_child.poll() is not None
+                    self._terminate_ssh()
                     self._write_status(
                         desired,
                         ForwardState.RECONNECTING,
-                        "OpenSSH forwarding transport could not start",
+                        (
+                            "OpenSSH forwarding transport exited before listeners were ready"
+                            if failed
+                            else "OpenSSH forwarding listeners were not ready within 5 seconds"
+                        ),
                     )
                     self._wait_for_change(backoff)
                     backoff = min(RECONNECT_MAX_SECONDS, backoff * 2)
@@ -185,18 +209,36 @@ class ForwardingHelper:
         state: ForwardState,
         diagnostic: str = "",
     ) -> None:
-        write_status(
-            self.paths,
-            HelperStatus(
-                desired.owner,
-                desired.revision,
-                state,
-                diagnostic,
-                self.lease.pid,
-                self.lease.start_time,
-                self._ssh_child.pid if self._ssh_child is not None else None,
-            ),
+        status = HelperStatus(
+            desired.owner,
+            desired.revision,
+            state,
+            diagnostic,
+            self.lease.pid,
+            self.lease.start_time,
+            self._ssh_child.pid if self._ssh_child is not None else None,
         )
+        document = status.document()
+        if document == self._last_status_document:
+            return
+        write_status(self.paths, status)
+        self._last_status_document = document
+
+    def _await_ssh_ready(self, listeners: Sequence[Listener]) -> bool:
+        deadline = time.monotonic() + SSH_READY_TIMEOUT_SECONDS
+        while not self._stop and time.monotonic() < deadline:
+            child = self._ssh_child
+            if child is None or child.poll() is not None:
+                return False
+            if all(
+                not listeners_are_available((listener,))
+                for listener in listeners
+            ):
+                return True
+            if self._reload:
+                return False
+            time.sleep(SSH_READY_POLL_SECONDS)
+        return False
 
     def _inspect_owner(self, desired: DesiredState) -> ProviderObservation:
         try:
@@ -254,9 +296,12 @@ class ForwardingHelper:
             listed = json.loads(completed.stdout) if completed.returncode == 0 else None
         except (OSError, ValueError, subprocess.SubprocessError, json.JSONDecodeError):
             listed = None
-        if isinstance(listed, list) and all(
-            not isinstance(item, dict) or item.get("name") != desired.owner.sandbox
+        valid_inventory = isinstance(listed, list) and all(
+            isinstance(item, dict) and isinstance(item.get("name"), str)
             for item in listed
+        )
+        if valid_inventory and all(
+            item["name"] != desired.owner.sandbox for item in listed
         ):
             return ProviderObservation("retired", "sandbox no longer exists")
         detail = inspect_diagnostic.strip() or "provider inspection failed"
@@ -345,8 +390,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             key=ForwardingKey(Path(arguments.key), Path(str(arguments.key) + ".pub")),
             environment=os.environ,
         )
-        helper.install_signal_handlers()
-        write_lease(paths, helper.lease)
+        helper.prepare(desired)
         _notify(ready_fd, "ready")
         return helper.run()
     except (OSError, PortForwardError, subprocess.SubprocessError) as error:

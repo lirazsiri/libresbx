@@ -47,7 +47,9 @@ _STATE_SCHEMA = 1
 _STARTUP_TIMEOUT_SECONDS = 5.0
 _APPLY_TIMEOUT_SECONDS = 10.0
 _LEASE_WAIT_SECONDS = 5.0
+_FORCE_STOP_TIMEOUT_SECONDS = 2.0
 _PROCESS_POLL_SECONDS = 0.05
+_DIAGNOSTIC_LIMIT = 1024
 
 
 class PortForwardError(ValueError):
@@ -287,6 +289,9 @@ class HelperStatus:
     helper_start_time: int | None = None
     ssh_pid: int | None = None
 
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "diagnostic", sanitize_port_diagnostic(self.diagnostic))
+
     def document(self) -> dict[str, object]:
         return {
             "schema": _STATE_SCHEMA,
@@ -412,6 +417,15 @@ def _optional_int(value: object) -> int | None:
     if not _plain_int(value):
         raise PortForwardError("process identity must be an integer")
     return value
+
+
+def sanitize_port_diagnostic(value: str) -> str:
+    """Bound untrusted provider text before persistence or terminal display."""
+
+    rendered = sanitize_session_display(value.strip())
+    if len(rendered) > _DIAGNOSTIC_LIMIT:
+        return rendered[: _DIAGNOSTIC_LIMIT - 3] + "..."
+    return rendered
 
 
 def _validate_port(value: int, *, field: str) -> None:
@@ -595,7 +609,7 @@ def listeners_are_available(listeners: Sequence[Listener]) -> bool:
 
 def validate_mapping_set(mappings: Sequence[PortMapping]) -> None:
     seen_mappings: set[PortMapping] = set()
-    listeners: dict[Listener, PortMapping] = {}
+    listeners: list[tuple[Listener, PortMapping]] = []
     for mapping in mappings:
         if not isinstance(mapping, PortMapping):
             raise PortForwardError("desired state contains an invalid mapping")
@@ -603,13 +617,23 @@ def validate_mapping_set(mappings: Sequence[PortMapping]) -> None:
             raise PortForwardError(f"duplicate port mapping {mapping.canonical()}")
         seen_mappings.add(mapping)
         for listener in mapping.listeners:
-            existing = listeners.get(listener)
-            if existing is not None:
-                raise PortForwardError(
-                    f"host listener {listener.display()} conflicts with "
-                    f"{existing.canonical()}"
-                )
-            listeners[listener] = mapping
+            for existing_listener, existing_mapping in listeners:
+                if _listeners_overlap(listener, existing_listener):
+                    raise PortForwardError(
+                        f"host listener {listener.display()} conflicts with "
+                        f"{existing_mapping.canonical()}"
+                    )
+            listeners.append((listener, mapping))
+
+
+def _listeners_overlap(first: Listener, second: Listener) -> bool:
+    if first.family != second.family or first.port != second.port:
+        return False
+    if first.address == second.address:
+        return True
+    return ipaddress.ip_address(first.address).is_unspecified or ipaddress.ip_address(
+        second.address
+    ).is_unspecified
 
 
 def effective_msb_home(environment: Mapping[str, str]) -> str:
@@ -833,13 +857,23 @@ def ensure_forwarding_key(
     descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
-        if not key.private.is_file() or not key.public.is_file():
+        private_exists = key.private.is_file()
+        public_exists = key.public.is_file()
+        if private_exists != public_exists:
+            for path in (key.private, key.public):
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
+            private_exists = public_exists = False
+        if not private_exists:
             ssh_keygen = dependencies.which("ssh-keygen")
             if not ssh_keygen or not os.path.isabs(ssh_keygen):
                 raise PortForwardError("OpenSSH ssh-keygen is required for port publishing")
             completed = dependencies.run(
                 (ssh_keygen, "-q", "-t", "ed25519", "-N", "", "-f", str(key.private)),
                 env=dict(environment),
+                stdin=subprocess.DEVNULL,
                 check=False,
                 capture_output=True,
                 text=True,
@@ -958,6 +992,45 @@ def launch_helper(
     ssh_executable = dependencies.which("ssh")
     if not ssh_executable or not os.path.isabs(ssh_executable):
         raise PortForwardError("OpenSSH ssh is required for port publishing")
+    deadline = dependencies.monotonic() + _STARTUP_TIMEOUT_SECONDS
+    while True:
+        response = _spawn_helper_once(
+            desired,
+            paths=paths,
+            executable=executable,
+            ssh_executable=ssh_executable,
+            key=key,
+            environment=environment,
+            dependencies=dependencies,
+            timeout=max(0.0, deadline - dependencies.monotonic()),
+        )
+        if response == "ready" or _matching_helper_handoff(paths, desired):
+            return
+        while dependencies.monotonic() < deadline:
+            if _matching_helper_handoff(paths, desired):
+                return
+            lock = acquire_helper_lock(paths)
+            if lock is not None:
+                os.close(lock)
+                break
+            dependencies.sleep(_PROCESS_POLL_SECONDS)
+        if dependencies.monotonic() >= deadline:
+            raise PortForwardError(
+                "forwarding helper handoff did not produce a live matching helper"
+            )
+
+
+def _spawn_helper_once(
+    desired: DesiredState,
+    *,
+    paths: OwnerPaths,
+    executable: str,
+    ssh_executable: str,
+    key: ForwardingKey,
+    environment: Mapping[str, str],
+    dependencies: PortRuntimeDependencies,
+    timeout: float,
+) -> str:
     read_fd, write_fd = os.pipe()
     argv = (
         sys.executable,
@@ -991,9 +1064,7 @@ def launch_helper(
         raise PortForwardError(f"could not start forwarding helper: {error}") from error
     os.close(write_fd)
     try:
-        ready, _writeable, _errors = select.select(
-            (read_fd,), (), (), _STARTUP_TIMEOUT_SECONDS
-        )
+        ready, _writeable, _errors = select.select((read_fd,), (), (), timeout)
         if not ready:
             raise PortForwardError("forwarding helper did not start within 5 seconds")
         response = os.read(read_fd, 128).decode("utf-8", "replace").strip()
@@ -1001,8 +1072,24 @@ def launch_helper(
             raise PortForwardError(
                 f"forwarding helper startup failed: {response or 'no diagnostic'}"
             )
+        return response
     finally:
         os.close(read_fd)
+
+
+def _matching_helper_handoff(paths: OwnerPaths, desired: DesiredState) -> bool:
+    lease = read_lease(paths)
+    if not lease_is_live(lease):
+        return False
+    try:
+        status = read_status(paths, expected=desired.owner)
+    except PortForwardError:
+        return False
+    return (
+        status is not None
+        and status.helper_pid == lease.pid
+        and status.helper_start_time == lease.start_time
+    )
 
 
 def wait_for_revision(
@@ -1045,10 +1132,43 @@ def cleanup_owner_state(
 ) -> None:
     dependencies = dependencies or PortRuntimeDependencies()
     paths = owner_paths(owner, environment)
-    signal_helper(paths, signal.SIGTERM, dependencies=dependencies)
-    deadline = dependencies.monotonic() + _LEASE_WAIT_SECONDS
-    while helper_is_live(paths) and dependencies.monotonic() < deadline:
-        dependencies.sleep(_PROCESS_POLL_SECONDS)
+    with mutation_lock(paths):
+        _cleanup_owner_state_locked(paths, dependencies=dependencies)
+
+
+def _cleanup_owner_state_locked(
+    paths: OwnerPaths,
+    *,
+    dependencies: PortRuntimeDependencies,
+) -> None:
+    lease = read_lease(paths)
+    if lease_is_live(lease):
+        assert lease is not None
+        try:
+            dependencies.kill(lease.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        except OSError as error:
+            raise PortForwardError(f"could not stop forwarding helper: {error}") from error
+        deadline = dependencies.monotonic() + _LEASE_WAIT_SECONDS
+        while lease_is_live(lease) and dependencies.monotonic() < deadline:
+            dependencies.sleep(_PROCESS_POLL_SECONDS)
+        if lease_is_live(lease):
+            try:
+                # Helpers are launched as session leaders. Kill their private
+                # process group so a wedged helper cannot orphan its SSH child.
+                dependencies.kill(-lease.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except OSError as error:
+                raise PortForwardError(
+                    f"could not terminate forwarding helper: {error}"
+                ) from error
+            deadline = dependencies.monotonic() + _FORCE_STOP_TIMEOUT_SECONDS
+            while lease_is_live(lease) and dependencies.monotonic() < deadline:
+                dependencies.sleep(_PROCESS_POLL_SECONDS)
+        if lease_is_live(lease):
+            raise PortForwardError("forwarding helper did not terminate")
     for path in (paths.desired, paths.status, paths.lease):
         try:
             path.unlink()
@@ -1062,14 +1182,21 @@ def cleanup_removed_sandbox(
     labels: Mapping[str, object],
     *,
     environment: Mapping[str, str],
+    dependencies: PortRuntimeDependencies | None = None,
 ) -> None:
     try:
         owner = owner_from_labels(sandbox, labels, environment)
     except PortForwardError:
         return
-    if not has_desired_mappings(owner, environment=environment):
+    dependencies = dependencies or PortRuntimeDependencies()
+    paths = owner_paths(owner, environment)
+    if not paths.directory.exists():
         return
-    cleanup_owner_state(owner, environment=environment)
+    with mutation_lock(paths):
+        desired = read_desired(paths, expected=owner)
+        if desired is None and read_lease(paths) is None and not paths.status.exists():
+            return
+        _cleanup_owner_state_locked(paths, dependencies=dependencies)
 
 
 def has_desired_mappings(
@@ -1241,6 +1368,21 @@ def _mapping_sort_key(mapping: PortMapping) -> tuple[object, ...]:
     )
 
 
+def _mapping_matches_spec(mapping: PortMapping, spec: PortSpec) -> bool:
+    if spec.host_port is None:
+        return False
+    if (
+        mapping.host_port != spec.host_port
+        or mapping.sandbox_port != spec.sandbox_port
+        or mapping.protocol is not spec.protocol
+        or mapping.explicit_host != (spec.host_address is not None)
+    ):
+        return False
+    if spec.host_address is None:
+        return True
+    return len(mapping.listeners) == 1 and mapping.listeners[0].address == spec.host_address
+
+
 def _next_revision(previous: DesiredState | None) -> int:
     return 1 if previous is None else previous.revision + 1
 
@@ -1285,10 +1427,15 @@ def execute_ports_command(
                     raise PortForwardError(
                         f"Sandbox {owner.sandbox!r} must be running before its first publish"
                     )
-                resolved = tuple(resolve_port_spec(spec) for spec in parsed_publish)
                 unique_new: list[PortMapping] = []
-                for mapping in resolved:
-                    if mapping not in current and mapping not in unique_new:
+                for spec in parsed_publish:
+                    if any(_mapping_matches_spec(mapping, spec) for mapping in current):
+                        continue
+                    mapping = resolve_port_spec(spec)
+                    if not any(
+                        _mapping_matches_spec(existing, spec)
+                        for existing in unique_new
+                    ):
                         unique_new.append(mapping)
                 candidate = tuple(sorted((*current, *unique_new), key=_mapping_sort_key))
                 validate_mapping_set(candidate)
@@ -1298,7 +1445,9 @@ def execute_ports_command(
                     for listener in mapping.listeners
                 ]
                 if new_listeners and not listeners_are_available(new_listeners):
-                    raise PortForwardError("one or more requested host listeners are already in use")
+                    raise PortForwardError(
+                        "one or more requested host listeners are already in use"
+                    )
                 if candidate != current:
                     desired = DesiredState(owner, _next_revision(previous), candidate)
                     key = (
@@ -1333,8 +1482,6 @@ def execute_ports_command(
                             previous,
                             failed=desired,
                             paths=paths,
-                            executable=executable,
-                            environment=environment,
                             dependencies=dependencies,
                         )
                         raise
@@ -1347,15 +1494,23 @@ def execute_ports_command(
                         dependencies=dependencies,
                     )
             elif parsed_unpublish:
-                targets = tuple(resolve_port_spec(spec) for spec in parsed_unpublish)
-                if len(set(targets)) != len(targets):
-                    raise PortForwardError("--unpublish contains a duplicate mapping")
-                missing = [target for target in targets if target not in current]
-                if missing:
-                    raise PortForwardError(
-                        f"port mapping {missing[0].canonical()} is not published"
+                matches: list[PortMapping] = []
+                for spec in parsed_unpublish:
+                    found = next(
+                        (
+                            mapping
+                            for mapping in current
+                            if _mapping_matches_spec(mapping, spec)
+                        ),
+                        None,
                     )
-                candidate = tuple(mapping for mapping in current if mapping not in targets)
+                    if found is None:
+                        rendered = resolve_port_spec(spec).canonical()
+                        raise PortForwardError(f"port mapping {rendered} is not published")
+                    matches.append(found)
+                if len(set(matches)) != len(matches):
+                    raise PortForwardError("--unpublish contains a duplicate mapping")
+                candidate = tuple(mapping for mapping in current if mapping not in matches)
                 desired = DesiredState(owner, _next_revision(previous), candidate)
                 if candidate:
                     live_helper = helper_is_live(paths)
@@ -1392,25 +1547,12 @@ def execute_ports_command(
                             previous,
                             failed=desired,
                             paths=paths,
-                            executable=executable,
-                            environment=environment,
                             dependencies=dependencies,
                         )
                         raise
                 else:
                     write_desired(paths, desired)
-                    signal_helper(paths, signal.SIGTERM, dependencies=dependencies)
-                    deadline = dependencies.monotonic() + _LEASE_WAIT_SECONDS
-                    while helper_is_live(paths) and dependencies.monotonic() < deadline:
-                        dependencies.sleep(_PROCESS_POLL_SECONDS)
-                    if helper_is_live(paths):
-                        raise PortForwardError("forwarding helper did not stop within 5 seconds")
-                    for path in (paths.desired, paths.status, paths.lease):
-                        try:
-                            path.unlink()
-                        except FileNotFoundError:
-                            pass
-                    _remove_empty_owner_directory(paths)
+                    _cleanup_owner_state_locked(paths, dependencies=dependencies)
                 current = candidate
             else:
                 if current:
@@ -1432,16 +1574,10 @@ def _rollback_desired(
     *,
     failed: DesiredState,
     paths: OwnerPaths,
-    executable: str,
-    environment: Mapping[str, str],
     dependencies: PortRuntimeDependencies,
 ) -> None:
     if previous is None or not previous.mappings:
-        cleanup_owner_state(
-            failed.owner,
-            environment=environment,
-            dependencies=dependencies,
-        )
+        _cleanup_owner_state_locked(paths, dependencies=dependencies)
         return
     restored = DesiredState(previous.owner, failed.revision + 1, previous.mappings)
     write_desired(paths, restored)

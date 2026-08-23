@@ -8,6 +8,7 @@ import signal
 import socket
 import subprocess
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -199,6 +200,24 @@ def test_mapping_set_rejects_duplicates_and_listener_conflicts():
         validate_mapping_set((first, mapping(sandbox_port=9090)))
 
 
+@pytest.mark.parametrize(
+    ("wildcard", "specific"),
+    (("0.0.0.0", "127.0.0.1"), ("::", "::1")),
+)
+@pytest.mark.parametrize("reverse", (False, True))
+def test_mapping_set_rejects_wildcard_specific_listener_overlap(
+    wildcard, specific, reverse
+):
+    protocol = PortProtocol.TCP6 if ":" in wildcard else PortProtocol.TCP4
+    pair = (
+        mapping(address=wildcard, protocol=protocol, explicit=True),
+        mapping(sandbox_port=9090, address=specific, protocol=protocol, explicit=True),
+    )
+
+    with pytest.raises(PortForwardError, match="conflicts"):
+        validate_mapping_set(tuple(reversed(pair)) if reverse else pair)
+
+
 def test_owner_namespace_frames_provider_and_incarnation(tmp_path):
     first = owner(tmp_path)
     replaced = PortOwner(first.msb_home, first.sandbox, first.identity, "c" * 32)
@@ -366,6 +385,96 @@ def test_forwarding_key_authorization_is_idempotent_and_exact(tmp_path):
     assert key.public.stat().st_mode & 0o777 == 0o600
 
 
+@pytest.mark.parametrize("retained", ("private", "public"))
+def test_forwarding_key_recovers_partial_pair_with_exact_ed25519_generation(
+    tmp_path, retained
+):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    key = forwarding_key(selected, env)
+    key.private.parent.mkdir(parents=True)
+    (key.private if retained == "private" else key.public).write_text("partial")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        if argv[0] == "/usr/bin/ssh-keygen":
+            key.private.write_text("private")
+            key.public.write_text("public")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    ensure_forwarding_key(
+        selected,
+        executable="/usr/bin/msb",
+        environment=env,
+        dependencies=PortRuntimeDependencies(
+            run=run,
+            which=lambda name: "/usr/bin/ssh-keygen" if name == "ssh-keygen" else None,
+        ),
+    )
+
+    assert calls[0] == (
+        "/usr/bin/ssh-keygen",
+        "-q",
+        "-t",
+        "ed25519",
+        "-N",
+        "",
+        "-f",
+        str(key.private),
+    )
+    assert key.private.read_text() == "private"
+    assert key.public.read_text() == "public"
+
+
+def test_forwarding_key_generation_is_serialized_by_provider_key_lock(tmp_path):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    key = forwarding_key(selected, env)
+    generation_entered = threading.Event()
+    release_generation = threading.Event()
+    generation_calls = 0
+    calls_lock = threading.Lock()
+
+    def run(argv, **kwargs):
+        nonlocal generation_calls
+        if argv[0] == "/usr/bin/ssh-keygen":
+            with calls_lock:
+                generation_calls += 1
+            generation_entered.set()
+            assert release_generation.wait(2)
+            key.private.write_text("private")
+            key.public.write_text("public")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    dependencies = PortRuntimeDependencies(
+        run=run,
+        which=lambda name: "/usr/bin/ssh-keygen" if name == "ssh-keygen" else None,
+    )
+    threads = [
+        threading.Thread(
+            target=ensure_forwarding_key,
+            kwargs={
+                "owner": selected,
+                "executable": "/usr/bin/msb",
+                "environment": env,
+                "dependencies": dependencies,
+            },
+        )
+        for _ in range(2)
+    ]
+    for thread in threads:
+        thread.start()
+    assert generation_entered.wait(2)
+    time.sleep(0.05)
+    assert generation_calls == 1
+    release_generation.set()
+    for thread in threads:
+        thread.join(2)
+
+    assert generation_calls == 1
+
+
 def test_helper_launch_uses_installed_module_and_anonymous_readiness_pipe(
     tmp_path, monkeypatch
 ):
@@ -398,6 +507,36 @@ def test_helper_launch_uses_installed_module_and_anonymous_readiness_pipe(
     assert argv[:3] == (os.sys.executable, "-m", "libresbx.port_forward_helper")
     assert kwargs["start_new_session"] is True
     assert len(kwargs["pass_fds"]) == 1
+
+
+def test_helper_launch_retries_stale_already_running_handoff(tmp_path, monkeypatch):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    paths = owner_paths(selected, env)
+    desired = DesiredState(selected, 1, (mapping(),))
+    key = ForwardingKey(tmp_path / "key", tmp_path / "key.pub")
+    responses = iter((b"already-running\n", b"ready\n"))
+    launches = []
+    monkeypatch.setattr(ports, "helper_is_live", lambda _paths: False)
+
+    def popen(argv, **kwargs):
+        launches.append(tuple(argv))
+        os.write(kwargs["pass_fds"][0], next(responses))
+        return FakeChild(argv)
+
+    launch_helper(
+        desired,
+        paths=paths,
+        executable="/usr/bin/msb",
+        key=key,
+        environment=env,
+        dependencies=PortRuntimeDependencies(
+            popen=popen,
+            which=lambda name: "/usr/bin/ssh" if name == "ssh" else None,
+        ),
+    )
+
+    assert len(launches) == 2
 
 
 def test_empty_desired_set_never_launches_a_helper(tmp_path):
@@ -548,6 +687,27 @@ def test_helper_retires_only_after_confirmed_absence(tmp_path, monkeypatch):
     assert worker._inspect_owner(desired).state == "retired"
 
 
+@pytest.mark.parametrize(
+    "inventory",
+    ({}, ["box"], [{}], [{"status": "Stopped"}], [{"name": 42}]),
+)
+def test_helper_treats_malformed_successful_inventory_as_transient(
+    tmp_path, monkeypatch, inventory
+):
+    desired = DesiredState(owner(tmp_path), 1, (mapping(),))
+    worker = helper(tmp_path, monkeypatch, desired)
+    responses = iter(
+        (
+            subprocess.CompletedProcess((), 1, "", "inspect failed"),
+            subprocess.CompletedProcess((), 0, json.dumps(inventory), ""),
+        )
+    )
+    monkeypatch.setattr(helper_module.subprocess, "run", lambda *a, **k: next(responses))
+
+    assert worker._inspect_owner(desired).state == "transient"
+    assert read_desired(worker.paths) == desired
+
+
 def test_helper_preserves_desired_on_transient_provider_failure(tmp_path, monkeypatch):
     desired = DesiredState(owner(tmp_path), 1, (mapping(),))
     worker = helper(tmp_path, monkeypatch, desired)
@@ -649,7 +809,7 @@ def test_helper_run_restarts_one_complete_ssh_child_after_revision_reload(
     reload_written = False
     monkeypatch.setattr(worker, "_inspect_owner", lambda current: ProviderObservation("running"))
     monkeypatch.setattr(helper_module, "listeners_are_available", lambda listeners: True)
-    monkeypatch.setattr(helper_module.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(worker, "_await_ssh_ready", lambda listeners: True)
 
     def start(current):
         child = FakeChild(pid=700 + len(children))
@@ -696,6 +856,101 @@ def test_helper_immediate_non_bind_ssh_failure_is_reconnecting_not_conflict(
     assert worker.run() == 0
     status = read_status(worker.paths)
     assert status is not None and status.state is ForwardState.RECONNECTING
+
+
+def test_helper_readiness_waits_for_all_listeners_before_active(tmp_path, monkeypatch):
+    desired = DesiredState(owner(tmp_path), 1, (mapping(), mapping(3001, 8081)))
+    worker = helper(tmp_path, monkeypatch, desired)
+    child = FakeChild()
+    worker._ssh_child = child
+    probes = iter((True, True, False, True, False, False))
+    clock = iter((0.0, 0.0, 0.1, 0.2, 0.3))
+    worker._reload = False
+    monkeypatch.setattr(helper_module, "listeners_are_available", lambda listeners: next(probes))
+    monkeypatch.setattr(helper_module.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(helper_module.time, "sleep", lambda seconds: None)
+
+    assert worker._await_ssh_ready(
+        tuple(listener for item in desired.mappings for listener in item.listeners)
+    )
+
+
+def test_helper_readiness_times_out_and_terminates_unready_child(tmp_path, monkeypatch):
+    desired = DesiredState(owner(tmp_path), 1, (mapping(),))
+    worker = helper(tmp_path, monkeypatch, desired)
+    child = FakeChild()
+    monkeypatch.setattr(worker, "_inspect_owner", lambda current: ProviderObservation("running"))
+    monkeypatch.setattr(helper_module, "listeners_are_available", lambda listeners: True)
+    monkeypatch.setattr(
+        worker,
+        "_start_ssh",
+        lambda current: setattr(worker, "_ssh_child", child),
+    )
+    monkeypatch.setattr(worker, "_await_ssh_ready", lambda listeners: False)
+    monkeypatch.setattr(
+        worker,
+        "_wait_for_change",
+        lambda seconds: setattr(worker, "_stop", True),
+    )
+
+    assert worker.run() == 0
+    assert child.terminated
+    status = read_status(worker.paths)
+    assert status is not None and status.state is ForwardState.RECONNECTING
+
+
+def test_helper_readiness_enforces_five_second_deadline(tmp_path, monkeypatch):
+    desired = DesiredState(owner(tmp_path), 1, (mapping(),))
+    worker = helper(tmp_path, monkeypatch, desired)
+    worker._ssh_child = FakeChild()
+    worker._reload = False
+    clock = iter((0.0, 0.0, helper_module.SSH_READY_TIMEOUT_SECONDS + 0.01))
+    monkeypatch.setattr(helper_module, "listeners_are_available", lambda listeners: True)
+    monkeypatch.setattr(helper_module.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(helper_module.time, "sleep", lambda seconds: None)
+
+    assert not worker._await_ssh_ready((desired.mappings[0].listeners[0],))
+    assert helper_module.SSH_READY_TIMEOUT_SECONDS == 5.0
+
+
+def test_helper_readiness_fails_when_ssh_handshake_exits(tmp_path, monkeypatch):
+    desired = DesiredState(owner(tmp_path), 1, (mapping(),))
+    worker = helper(tmp_path, monkeypatch, desired)
+    worker._ssh_child = FakeChild(running=False)
+    worker._reload = False
+
+    assert not worker._await_ssh_ready((desired.mappings[0].listeners[0],))
+
+
+@pytest.mark.parametrize("state", tuple(ForwardState))
+def test_helper_unchanged_status_is_written_once(tmp_path, monkeypatch, state):
+    desired = DesiredState(owner(tmp_path), 1, (mapping(),))
+    worker = helper(tmp_path, monkeypatch, desired)
+    writes = []
+    monkeypatch.setattr(
+        helper_module,
+        "write_status",
+        lambda paths, status: writes.append(status.document()),
+    )
+
+    worker._write_status(desired, state, "same")
+    worker._write_status(desired, state, "same")
+
+    assert len(writes) == 1
+
+
+def test_helper_status_sanitizes_and_bounds_provider_diagnostic(tmp_path, monkeypatch):
+    desired = DesiredState(owner(tmp_path), 1, (mapping(),))
+    worker = helper(tmp_path, monkeypatch, desired)
+
+    worker._write_status(desired, ForwardState.RECONNECTING, "bad\x1b[31m\n" + "x" * 5000)
+
+    status = read_status(worker.paths)
+    assert status is not None
+    assert "\x1b" not in status.diagnostic
+    assert "\n" not in status.diagnostic
+    assert len(status.diagnostic) == 1024
+    assert status.diagnostic.endswith("...")
 
 
 def test_reconcile_does_nothing_when_desired_is_empty(tmp_path, monkeypatch):
@@ -898,6 +1153,79 @@ def test_ports_publish_is_idempotent_and_first_mapping_launches_one_helper(
     assert "3000:8080/tcp4" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("stored_dual_stack", (False, True))
+def test_default_tcp_identity_survives_loopback_family_availability_change(
+    tmp_path, monkeypatch, capsys, stored_dual_stack
+):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    paths = owner_paths(selected, env)
+    listeners = (Listener("127.0.0.1", 3000),)
+    if stored_dual_stack:
+        listeners += (Listener("::1", 3000),)
+    retained = PortMapping(listeners, 8080, PortProtocol.TCP, False)
+    write_desired(paths, DesiredState(selected, 4, (retained,)))
+    monkeypatch.setattr(ports, "ipv6_loopback_available", lambda: not stored_dual_stack)
+    monkeypatch.setattr(ports, "reconcile_owned_ports", lambda *a, **k: True)
+
+    execute_ports_command(
+        PortCommand("box", publish=("3000:8080/tcp",)),
+        executable="/usr/bin/msb",
+        environment=env,
+        current_directory="/project",
+        dependencies=PortRuntimeDependencies(run=provider_run_for_owner(selected)),
+    )
+
+    assert read_desired(paths) == DesiredState(selected, 4, (retained,))
+    capsys.readouterr()
+
+    monkeypatch.setattr(ports, "lease_is_live", lambda lease: False)
+    execute_ports_command(
+        PortCommand("box", unpublish=("3000:8080/tcp",)),
+        executable="/usr/bin/msb",
+        environment=env,
+        current_directory="/project",
+        dependencies=PortRuntimeDependencies(run=provider_run_for_owner(selected)),
+    )
+
+    assert read_desired(paths) is None
+    capsys.readouterr()
+
+
+def test_wildcard_overlap_is_rejected_before_missing_helper_or_key_work(
+    tmp_path, monkeypatch
+):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    paths = owner_paths(selected, env)
+    wildcard = mapping(
+        address="0.0.0.0",
+        protocol=PortProtocol.TCP4,
+        explicit=True,
+    )
+    write_desired(paths, DesiredState(selected, 1, (wildcard,)))
+    called = []
+    monkeypatch.setattr(
+        ports,
+        "ensure_forwarding_key",
+        lambda *a, **k: called.append("key"),
+    )
+
+    with pytest.raises(Exception, match="conflicts"):
+        execute_ports_command(
+            PortCommand("box", publish=("127.0.0.1:3000:9090/tcp4",)),
+            executable="/usr/bin/msb",
+            environment=env,
+            current_directory="/project",
+            dependencies=PortRuntimeDependencies(
+                run=provider_run_for_owner(selected, status="Stopped")
+            ),
+        )
+
+    assert called == []
+    assert read_desired(paths) == DesiredState(selected, 1, (wildcard,))
+
+
 def test_publish_rolls_back_failed_set_update(tmp_path, monkeypatch):
     env = environment(tmp_path)
     selected = owner(tmp_path)
@@ -969,24 +1297,124 @@ def test_last_unpublish_stops_helper_and_removes_forwarding_state(
         ),
     )
     stopped = []
+    lease = ProcessLease(4242, 100)
+    write_lease(paths, lease)
+    live = [True, True, False]
     monkeypatch.setattr(
         ports,
-        "signal_helper",
-        lambda paths, sig, **kwargs: stopped.append(sig) or True,
+        "lease_is_live",
+        lambda current: live.pop(0) if live else False,
     )
-    monkeypatch.setattr(ports, "helper_is_live", lambda paths: False)
 
     assert execute_ports_command(
         PortCommand("box", unpublish=("3000:8080/tcp4",)),
         executable="/usr/bin/msb",
         environment=env,
         current_directory="/project",
-        dependencies=PortRuntimeDependencies(run=provider_run_for_owner(selected)),
+        dependencies=PortRuntimeDependencies(
+            run=provider_run_for_owner(selected),
+            kill=lambda pid, sig: stopped.append((pid, sig)),
+            sleep=lambda seconds: None,
+        ),
     ) == 0
 
-    assert stopped == [signal.SIGTERM]
+    assert stopped == [(lease.pid, signal.SIGTERM)]
     assert read_desired(paths) is None
     assert capsys.readouterr().out == ""
+
+
+def test_zero_mapping_cleanup_waits_then_kills_verified_slow_helper(
+    tmp_path, monkeypatch
+):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    paths = owner_paths(selected, env)
+    write_desired(paths, DesiredState(selected, 2, ()))
+    lease = ProcessLease(4242, 100)
+    write_lease(paths, lease)
+    live = True
+    clock = 0.0
+    signals = []
+
+    def lease_live(current):
+        return live and current == lease
+
+    def monotonic():
+        return clock
+
+    def sleep(seconds):
+        nonlocal clock
+        clock += seconds
+
+    def kill(pid, sig):
+        nonlocal live
+        signals.append((pid, sig))
+        if sig == signal.SIGKILL:
+            live = False
+
+    monkeypatch.setattr(ports, "lease_is_live", lease_live)
+
+    cleanup_owner_state(
+        selected,
+        environment=env,
+        dependencies=PortRuntimeDependencies(
+            monotonic=monotonic,
+            sleep=sleep,
+            kill=kill,
+        ),
+    )
+
+    assert signals == [
+        (lease.pid, signal.SIGTERM),
+        (-lease.pid, signal.SIGKILL),
+    ]
+    assert read_desired(paths) is None
+    assert not paths.lease.exists()
+
+
+def test_successful_removal_cleanup_waits_for_inflight_port_mutation(
+    tmp_path, monkeypatch
+):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    paths = owner_paths(selected, env)
+    entered = threading.Event()
+    release = threading.Event()
+    cleanup_finished = threading.Event()
+
+    def mutate():
+        with mutation_lock(paths):
+            write_desired(paths, DesiredState(selected, 1, (mapping(),)))
+            entered.set()
+            assert release.wait(2)
+
+    def remove():
+        ports.cleanup_removed_sandbox(
+            selected.sandbox,
+            {
+                "sbx.managed": "true",
+                "sbx.identity": selected.identity,
+                "sbx.creation": selected.creation,
+            },
+            environment=env,
+        )
+        cleanup_finished.set()
+
+    monkeypatch.setattr(ports, "lease_is_live", lambda lease: False)
+    mutation = threading.Thread(target=mutate)
+    removal = threading.Thread(target=remove)
+    mutation.start()
+    assert entered.wait(2)
+    removal.start()
+    time.sleep(0.05)
+    assert not cleanup_finished.is_set()
+    release.set()
+    mutation.join(2)
+    removal.join(2)
+
+    assert cleanup_finished.is_set()
+    assert read_desired(paths) is None
+    assert not helper_is_live(paths)
 
 
 @pytest.mark.parametrize("state", tuple(ForwardState))
