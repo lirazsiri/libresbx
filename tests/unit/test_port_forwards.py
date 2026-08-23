@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import signal
@@ -167,6 +168,24 @@ def test_default_listener_expansion_respects_protocol_and_ipv6_availability():
     )
     with pytest.raises(PortForwardError, match="unavailable"):
         listener_addresses(parse_port_spec("8080/tcp6"), ipv6_available=False)
+
+
+def test_default_tcp_falls_back_when_ipv6_socket_construction_is_unsupported(
+    monkeypatch,
+):
+    real_socket = socket.socket
+
+    def socket_for_available_family(family, *args, **kwargs):
+        if family == socket.AF_INET6:
+            raise OSError(errno.EAFNOSUPPORT, "address family is unsupported")
+        return real_socket(family, *args, **kwargs)
+
+    monkeypatch.setattr(ports.socket, "has_ipv6", True)
+    monkeypatch.setattr(ports.socket, "socket", socket_for_available_family)
+
+    assert not ports.ipv6_loopback_available()
+    resolved = resolve_port_spec(parse_port_spec("3000:8080/tcp"))
+    assert resolved.listeners == (Listener("127.0.0.1", 3000),)
 
 
 def test_resolved_ephemeral_port_is_stable_mapping_identity():

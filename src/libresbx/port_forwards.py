@@ -508,14 +508,16 @@ def parse_port_spec(text: str, *, require_host_port: bool = False) -> PortSpec:
 def ipv6_loopback_available() -> bool:
     if not socket.has_ipv6:
         return False
-    candidate = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    candidate: socket.socket | None = None
     try:
+        candidate = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
         candidate.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
         candidate.bind(("::1", 0))
     except OSError:
         return False
     finally:
-        candidate.close()
+        if candidate is not None:
+            candidate.close()
     return True
 
 
