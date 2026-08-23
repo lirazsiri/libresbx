@@ -653,3 +653,30 @@ that evidence passes.
 - **Disposition:** Attempt 2 of 5 is not ready for review or integration.
   Attempt 3 must fix this multi-mapping update failure and add a regression
   that performs traffic through the first mapping before adding the second.
+
+### Group 1 fix attempt 3 and continued real E2E, 2026-08-24
+
+- **Candidate:** `7e85f8a3011c05ddc4aa2185f0038d53eb00b19a`
+- **Subject:** `Allow forwarding listeners to rebind after traffic`
+- **Root cause:** The listener reservation used `SO_REUSEADDR=0`, so reusable
+  `TIME_WAIT` state after real forwarded traffic was mistaken for a live port
+  conflict. The candidate matches OpenSSH's reusable bind behavior while an
+  actually listening socket still fails the conflict check.
+- **Focused validation:** 107 forwarding tests, 34 architecture and packaging
+  tests, compile and diff checks, and fresh-wheel helper and ports help checks
+  passed.
+- **Real happy-flow pass:** After traffic through the first mapping, publishing
+  a second mapping succeeded. Both mappings reported `active`, both returned
+  HTTP 200, and process inspection showed one helper and one SSH child carrying
+  both `-L` arguments. Killing the SSH child preserved the helper, created a
+  new SSH child, and restored HTTP 200 through both ports.
+- **Real happy-flow failure:** `sbx stop` successfully left Microsandbox in
+  `Stopped`, but after more than ten seconds the helper still reported
+  `active`, retained both listeners, and retained the original SSH child. The
+  transport process did not exit when the VM stopped, so child liveness alone
+  cannot implement sticky waiting behavior.
+- **Disposition:** Attempt 3 of 5 fixes multi-mapping updates and child
+  recovery but is not ready for review. Attempt 4 must observe provider status
+  at a bounded per-sandbox cadence while active, release the SSH child and
+  listeners on valid stopped evidence, enter `waiting`, and avoid any
+  `msb ssh serve` call until the same sandbox is running again.
