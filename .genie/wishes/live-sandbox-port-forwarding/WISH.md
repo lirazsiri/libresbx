@@ -575,3 +575,20 @@ zero-mapping no-helper rule are explicit decisions with corresponding tests.
   launch, and forwarding reconciliation.
 - **Fix-loop budget:** Three attempts for this group, as required by the
   workspace instruction. This dispatch begins attempt 1 of 3.
+
+### Group 1 fix attempt 1, 2026-08-24
+
+- **Candidate:** `442cc91907b36cfb025230d9c53aaa5b34b51de6`
+- **Subject:** `Harden sticky port forwarding lifecycle`
+- **Scope:** Changed only the forwarding helper, forwarding core, and focused
+  forwarding tests. The fix adds observable readiness, schema-safe absence
+  confirmation, wildcard-overlap rejection, status-write suppression,
+  serialized and confirmed cleanup, stable logical mapping identity, bounded
+  diagnostics, race-safe helper handoff, and fresh-key concurrency coverage.
+- **Validation:** 97 focused forwarding tests and 136 lifecycle, CLI,
+  packaging, and architecture tests passed. Compile and diff checks passed. A
+  fresh wheel installed successfully and both helper and ports help entry
+  points ran. The ten independently confirmed baseline failures remained in
+  untouched tests. Real-provider verification remains assigned to Group 2.
+- **Budget:** Attempt 1 of 3 used. Fresh functional and quality re-reviews are
+  required before integration.
