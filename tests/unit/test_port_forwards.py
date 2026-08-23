@@ -612,6 +612,45 @@ class FakeChild:
         return 0
 
 
+class BoundListenerChild(FakeChild):
+    def __init__(self, listeners, *, pid=777):
+        super().__init__(pid=pid)
+        self.bound = []
+        try:
+            for listener in listeners:
+                server = socket.socket(listener.family, socket.SOCK_STREAM)
+                server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                if listener.family == socket.AF_INET6:
+                    server.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                server.bind((listener.address, listener.port))
+                server.listen()
+                self.bound.append((listener, server))
+        except BaseException:
+            self.terminate()
+            raise
+
+    def round_trip(self, index):
+        listener, server = self.bound[index]
+        client = socket.create_connection((listener.address, listener.port))
+        accepted, _address = server.accept()
+        try:
+            client.sendall(b"x")
+            assert accepted.recv(1) == b"x"
+            accepted.sendall(b"y")
+            accepted.shutdown(socket.SHUT_WR)
+            assert client.recv(1) == b"y"
+            assert client.recv(1) == b""
+        finally:
+            accepted.close()
+            client.close()
+
+    def terminate(self):
+        for _listener, server in self.bound:
+            server.close()
+        self.bound.clear()
+        super().terminate()
+
+
 def helper(tmp_path, monkeypatch, desired: DesiredState) -> ForwardingHelper:
     env = environment(tmp_path)
     paths = owner_paths(desired.owner, env)
@@ -868,6 +907,85 @@ def test_helper_run_restarts_one_complete_ssh_child_after_revision_reload(
     assert [revision for revision, _child in children] == [1, 2]
     assert children[0][1].terminated
     assert children[1][1].terminated
+
+
+def test_helper_reload_after_real_tcp_traffic_rebinds_complete_set(
+    tmp_path, monkeypatch
+):
+    with socket.socket() as candidate:
+        candidate.bind(("127.0.0.1", 0))
+        first_port = candidate.getsockname()[1]
+    first = DesiredState(owner(tmp_path), 1, (mapping(first_port, 8080),))
+    prior_child = BoundListenerChild(first.mappings[0].listeners, pid=801)
+    with socket.socket() as candidate:
+        candidate.bind(("127.0.0.1", 0))
+        second_port = candidate.getsockname()[1]
+    second = DesiredState(
+        first.owner,
+        2,
+        (first.mappings[0], mapping(second_port, 8081)),
+    )
+    worker = helper(tmp_path, monkeypatch, first)
+    worker._ssh_child = prior_child
+    prior_child.round_trip(0)
+    write_desired(worker.paths, second)
+    started = []
+    reached = []
+    monkeypatch.setattr(worker, "_inspect_owner", lambda current: ProviderObservation("running"))
+
+    def start(current):
+        child = BoundListenerChild(
+            tuple(
+                listener
+                for current_mapping in current.mappings
+                for listener in current_mapping.listeners
+            ),
+            pid=802,
+        )
+        started.append(child)
+        worker._ssh_child = child
+
+    def wait(_seconds):
+        if started:
+            for index in range(len(started[0].bound)):
+                started[0].round_trip(index)
+                reached.append(index)
+        worker._stop = True
+
+    monkeypatch.setattr(worker, "_start_ssh", start)
+    monkeypatch.setattr(worker, "_wait_for_change", wait)
+
+    assert worker.run() == 0
+    assert prior_child.terminated
+    assert reached == [0, 1]
+    status = read_status(worker.paths)
+    assert status is not None
+    assert status.revision == second.revision
+    assert status.state is ForwardState.ACTIVE
+
+
+def test_helper_real_occupied_listener_remains_a_conflict(tmp_path, monkeypatch):
+    with socket.socket() as candidate:
+        candidate.bind(("127.0.0.1", 0))
+        host_port = candidate.getsockname()[1]
+    desired = DesiredState(owner(tmp_path), 1, (mapping(host_port, 8080),))
+    occupied = BoundListenerChild(desired.mappings[0].listeners)
+    worker = helper(tmp_path, monkeypatch, desired)
+    monkeypatch.setattr(worker, "_inspect_owner", lambda current: ProviderObservation("running"))
+    monkeypatch.setattr(
+        worker,
+        "_wait_for_change",
+        lambda seconds: setattr(worker, "_stop", True),
+    )
+
+    try:
+        assert worker.run() == 0
+    finally:
+        occupied.terminate()
+
+    status = read_status(worker.paths)
+    assert status is not None
+    assert status.state is ForwardState.CONFLICT
 
 
 def test_helper_run_restarts_unchanged_complete_set_after_active_child_exits(

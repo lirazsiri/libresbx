@@ -582,7 +582,7 @@ def _bind_reservation(address: str, port: int) -> socket.socket:
     family = socket.AF_INET6 if ":" in address else socket.AF_INET
     reservation = socket.socket(family, socket.SOCK_STREAM)
     try:
-        reservation.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 0)
+        reservation.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         if family == socket.AF_INET6:
             reservation.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
         reservation.bind((address, port))
