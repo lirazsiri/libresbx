@@ -31,6 +31,7 @@ from .sessions import (
     SandboxRecord,
     SandboxResolutionError,
     SandboxResolutionReason,
+    SessionContractError,
     resolve_ports_sandbox,
     sanitize_session_display,
 )
@@ -1359,6 +1360,32 @@ def select_port_owner(
     return owner, status if isinstance(status, str) else None
 
 
+def _revalidate_port_owner(
+    owner: PortOwner,
+    *,
+    executable: str,
+    environment: Mapping[str, str],
+    dependencies: PortRuntimeDependencies,
+) -> str | None:
+    inspected = _provider_document(
+        dependencies.run,
+        (executable, "inspect", "--format", "json", owner.sandbox),
+        environment,
+        "inspect sandbox after acquiring the forwarding lock",
+    )
+    if not isinstance(inspected, dict):
+        raise PortForwardError("Microsandbox inspect JSON is not an object")
+    current = owner_from_labels(
+        owner.sandbox, _inspection_labels(inspected), environment
+    )
+    if current != owner:
+        raise PortForwardError(
+            f"Sandbox {owner.sandbox!r} changed while the ports request was waiting"
+        )
+    status = inspected.get("status")
+    return status if isinstance(status, str) else None
+
+
 def _mapping_sort_key(mapping: PortMapping) -> tuple[object, ...]:
     return (
         mapping.host_port,
@@ -1420,6 +1447,13 @@ def execute_ports_command(
         )
         paths = owner_paths(owner, environment)
         with mutation_lock(paths):
+            if parsed_publish or parsed_unpublish:
+                provider_status = _revalidate_port_owner(
+                    owner,
+                    executable=executable,
+                    environment=environment,
+                    dependencies=dependencies,
+                )
             previous = read_desired(paths, expected=owner)
             current = tuple(previous.mappings) if previous is not None else ()
             if parsed_publish:
@@ -1565,8 +1599,8 @@ def execute_ports_command(
             status = read_status(paths, expected=owner) if current else None
             _emit_port_list(current, status, json_output=command.json_output)
         return 0
-    except PortForwardError as error:
-        raise _raise_infrastructure(error) from error
+    except (PortForwardError, SessionContractError) as error:
+        raise _raise_infrastructure(PortForwardError(str(error))) from error
 
 
 def _rollback_desired(

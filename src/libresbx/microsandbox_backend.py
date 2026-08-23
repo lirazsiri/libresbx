@@ -5397,6 +5397,10 @@ def _execute_synchronized_lifecycle_transition(
         if hooks.clear_session_contexts is not None:
             for name in dict.fromkeys(names):
                 hooks.clear_session_contexts(name)
+        if hooks.ports_removed is not None:
+            for inspected in inspected_targets:
+                if inspected.name in managed_targets:
+                    hooks.ports_removed(inspected.name, inspected.labels)
         for volume_name in dict.fromkeys(docker_volumes):
             for attempt in range(3):
                 try:
@@ -5421,10 +5425,6 @@ def _execute_synchronized_lifecycle_transition(
                             f"{error.message}"
                         ) from error
                     time.sleep(0.25)
-        if hooks.ports_removed is not None:
-            for inspected in inspected_targets:
-                if inspected.name in managed_targets:
-                    hooks.ports_removed(inspected.name, inspected.labels)
     return outcome
 
 

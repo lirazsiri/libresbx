@@ -3888,6 +3888,63 @@ def test_failed_rm_retains_ports_without_post_provider_cleanup():
     assert cleaned == []
 
 
+def test_successful_rm_cleans_ports_before_owned_volume_cleanup_failure():
+    cleaned = []
+    runner = LifecycleSyncRunner()
+    identity = "a" * 64
+    volume = f"libresbx-docker-{identity}"
+    runner.labels.update(
+        {
+            "sbx.identity": identity,
+            "sbx.docker-schema": "2",
+            "sbx.docker-effective": "on",
+            "sbx.docker-volume": volume,
+        }
+    )
+    original = runner.__call__
+
+    def run(argv, **kwargs):
+        if tuple(argv[1:3]) == ("volume", "rm"):
+            return subprocess.CompletedProcess(argv, 1, "", "volume busy")
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {
+                        "status": runner.status,
+                        "active_config": {
+                            "labels": runner.labels,
+                            "mounts": [
+                                {
+                                    "type": "Named",
+                                    "name": volume,
+                                    "guest": "/var/lib/docker",
+                                },
+                                {"type": "Tmpfs", "guest": "/run"},
+                            ],
+                        },
+                    }
+                ),
+                "",
+            )
+        return original(argv, **kwargs)
+
+    with pytest.raises(InfrastructureFailure, match="Docker volume"):
+        execute_provider_command(
+            ("rm",),
+            executable="/usr/bin/msb",
+            selector="box",
+            environment={},
+            dependencies=MicrosandboxDependencies(run=run),
+            lifecycle_hooks=_session_hooks(
+                ports_removed=lambda name, labels: cleaned.append(name)
+            ),
+        )
+
+    assert cleaned == ["box"]
+
+
 def test_terminal_autostop_invalidates_cached_selection_before_managed_run(
     tmp_path,
 ):

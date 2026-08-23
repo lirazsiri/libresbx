@@ -9,6 +9,7 @@ import socket
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,6 +17,7 @@ import pytest
 
 import libresbx.port_forward_helper as helper_module
 import libresbx.port_forwards as ports
+from libresbx.errors import InfrastructureFailure
 from libresbx.port_forward_helper import ForwardingHelper, ProviderObservation
 from libresbx.port_forwards import (
     DesiredState,
@@ -749,6 +751,40 @@ def test_helper_detects_replacement_incarnation(tmp_path, monkeypatch):
     assert worker._inspect_owner(desired).state == "retired"
 
 
+@pytest.mark.parametrize(
+    "document",
+    (
+        {"status": "Running"},
+        {"status": "Running", "active_config": {"labels": []}},
+        {
+            "status": "Running",
+            "active_config": {
+                "labels": {
+                    "sbx.managed": "true",
+                    "sbx.identity": 42,
+                    "sbx.creation": CREATION,
+                }
+            },
+        },
+    ),
+)
+def test_helper_retains_state_on_malformed_successful_inspect(
+    tmp_path, monkeypatch, document
+):
+    desired = DesiredState(owner(tmp_path), 1, (mapping(),))
+    worker = helper(tmp_path, monkeypatch, desired)
+    monkeypatch.setattr(
+        helper_module.subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(
+            (), 0, json.dumps(document), ""
+        ),
+    )
+
+    assert worker._inspect_owner(desired).state == "transient"
+    assert read_desired(worker.paths) == desired
+
+
 def test_helper_reload_terminates_prior_ssh_child(tmp_path, monkeypatch):
     desired = DesiredState(owner(tmp_path), 1, (mapping(),))
     worker = helper(tmp_path, monkeypatch, desired)
@@ -832,6 +868,85 @@ def test_helper_run_restarts_one_complete_ssh_child_after_revision_reload(
     assert [revision for revision, _child in children] == [1, 2]
     assert children[0][1].terminated
     assert children[1][1].terminated
+
+
+def test_helper_run_restarts_unchanged_complete_set_after_active_child_exits(
+    tmp_path, monkeypatch
+):
+    desired = DesiredState(owner(tmp_path), 1, (mapping(), mapping(3001, 8081)))
+    worker = helper(tmp_path, monkeypatch, desired)
+    children = []
+    waits = 0
+    monkeypatch.setattr(worker, "_inspect_owner", lambda current: ProviderObservation("running"))
+    monkeypatch.setattr(helper_module, "listeners_are_available", lambda listeners: True)
+    monkeypatch.setattr(worker, "_await_ssh_ready", lambda listeners: True)
+
+    def start(current):
+        child = FakeChild(pid=800 + len(children))
+        children.append(child)
+        worker._ssh_child = child
+
+    def wait(_seconds):
+        nonlocal waits
+        waits += 1
+        if waits == 1:
+            children[0].running = False
+        elif waits == 3:
+            worker._stop = True
+
+    monkeypatch.setattr(worker, "_start_ssh", start)
+    monkeypatch.setattr(worker, "_wait_for_change", wait)
+
+    assert worker.run() == 0
+    assert len(children) == 2
+    assert children[1].terminated
+    assert read_desired(worker.paths) == desired
+
+
+def test_helper_run_retries_conflict_and_becomes_active_when_listener_frees(
+    tmp_path, monkeypatch
+):
+    desired = DesiredState(owner(tmp_path), 1, (mapping(),))
+    worker = helper(tmp_path, monkeypatch, desired)
+    availability = iter((False, True))
+    started = []
+    monkeypatch.setattr(worker, "_inspect_owner", lambda current: ProviderObservation("running"))
+    monkeypatch.setattr(
+        helper_module,
+        "listeners_are_available",
+        lambda listeners: next(availability),
+    )
+    monkeypatch.setattr(worker, "_await_ssh_ready", lambda listeners: True)
+
+    def start(current):
+        started.append(current)
+        worker._ssh_child = FakeChild()
+
+    def wait(_seconds):
+        if started:
+            worker._stop = True
+
+    monkeypatch.setattr(worker, "_start_ssh", start)
+    monkeypatch.setattr(worker, "_wait_for_change", wait)
+
+    assert worker.run() == 0
+    assert started == [desired]
+    status = read_status(worker.paths)
+    assert status is not None and status.state is ForwardState.ACTIVE
+
+
+def test_helper_run_retires_files_and_exits_on_confirmed_replacement(
+    tmp_path, monkeypatch
+):
+    desired = DesiredState(owner(tmp_path), 1, (mapping(),))
+    worker = helper(tmp_path, monkeypatch, desired)
+    write_status(worker.paths, HelperStatus(desired.owner, 1, ForwardState.WAITING))
+    monkeypatch.setattr(worker, "_inspect_owner", lambda current: ProviderObservation("retired"))
+
+    assert worker.run() == 0
+    assert read_desired(worker.paths) is None
+    assert read_status(worker.paths) is None
+    assert not worker.paths.lease.exists()
 
 
 def test_helper_immediate_non_bind_ssh_failure_is_reconnecting_not_conflict(
@@ -1151,6 +1266,82 @@ def test_ports_publish_is_idempotent_and_first_mapping_launches_one_helper(
     assert launched[0].revision == 1
     assert read_desired(owner_paths(selected, env)).revision == 1
     assert "3000:8080/tcp4" in capsys.readouterr().out
+
+
+def test_publish_revalidates_owner_after_cleanup_wins_mutation_lock(
+    tmp_path, monkeypatch
+):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    paths = owner_paths(selected, env)
+    inspections = 0
+    cleanup_completed = False
+    key_work = []
+    helper_work = []
+    write_desired(paths, DesiredState(selected, 1, (mapping(3001, 8081),)))
+
+    def run(argv, **kwargs):
+        nonlocal inspections
+        if tuple(argv[1:]) == ("list", "--format", "json"):
+            return subprocess.CompletedProcess(
+                argv, 0, json.dumps([{"name": selected.sandbox}]), ""
+            )
+        if tuple(argv[1:4]) == ("inspect", "--format", "json"):
+            inspections += 1
+            if not cleanup_completed:
+                return provider_run_for_owner(selected)(argv, **kwargs)
+            return subprocess.CompletedProcess(argv, 1, "", "sandbox missing")
+        raise AssertionError(tuple(argv))
+
+    @contextmanager
+    def lock_after_cleanup(target):
+        nonlocal cleanup_completed
+        with mutation_lock(target):
+            paths.desired.unlink()
+            cleanup_completed = True
+            yield
+
+    monkeypatch.setattr(ports, "mutation_lock", lock_after_cleanup)
+
+    monkeypatch.setattr(
+        ports,
+        "ensure_forwarding_key",
+        lambda *args, **kwargs: key_work.append("key"),
+    )
+    monkeypatch.setattr(
+        ports,
+        "launch_helper",
+        lambda *args, **kwargs: helper_work.append("helper"),
+    )
+
+    with pytest.raises(InfrastructureFailure, match="inspect sandbox"):
+        execute_ports_command(
+            PortCommand("box", publish=("3000:8080/tcp4",)),
+            executable="/usr/bin/msb",
+            environment=env,
+            current_directory="/project",
+            dependencies=PortRuntimeDependencies(run=run),
+        )
+
+    assert inspections == 2
+    assert cleanup_completed
+    assert read_desired(paths) is None
+    assert key_work == []
+    assert helper_work == []
+    assert not helper_is_live(paths)
+
+
+def test_oversized_selector_is_a_normal_ports_failure(tmp_path):
+    selected = owner(tmp_path)
+
+    with pytest.raises(InfrastructureFailure, match="sandbox selector"):
+        execute_ports_command(
+            PortCommand("x" * 5000, publish=("3000:8080/tcp4",)),
+            executable="/usr/bin/msb",
+            environment=environment(tmp_path),
+            current_directory="/project",
+            dependencies=PortRuntimeDependencies(run=provider_run_for_owner(selected)),
+        )
 
 
 @pytest.mark.parametrize("stored_dual_stack", (False, True))

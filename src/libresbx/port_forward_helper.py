@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -267,10 +268,31 @@ class ForwardingHelper:
         if not isinstance(document, dict):
             return ProviderObservation("transient", "provider inspection returned invalid state")
         labels = _inspection_labels(document)
+        if labels is None:
+            return ProviderObservation(
+                "transient", "provider inspection returned malformed ownership state"
+            )
+        managed = labels.get("sbx.managed")
+        if managed is not None and managed not in {"true", "false"}:
+            return ProviderObservation(
+                "transient", "provider inspection returned malformed ownership labels"
+            )
+        if managed != "true":
+            return ProviderObservation("retired", "sandbox is no longer managed")
+        identity = labels.get("sbx.identity")
+        creation = labels.get("sbx.creation")
         if (
-            labels.get("sbx.managed") != "true"
-            or labels.get("sbx.identity") != desired.owner.identity
-            or labels.get("sbx.creation") != desired.owner.creation
+            not isinstance(identity, str)
+            or re.fullmatch(r"[0-9a-f]{64}", identity) is None
+            or not isinstance(creation, str)
+            or re.fullmatch(r"[0-9a-f]{32}", creation) is None
+        ):
+            return ProviderObservation(
+                "transient", "provider inspection returned malformed ownership labels"
+            )
+        if (
+            identity != desired.owner.identity
+            or creation != desired.owner.creation
         ):
             return ProviderObservation("retired", "sandbox incarnation was replaced")
         if document.get("status") == "Running":
@@ -344,16 +366,18 @@ class ForwardingHelper:
                 pass
 
 
-def _inspection_labels(document: Mapping[str, object]) -> Mapping[str, object]:
+def _inspection_labels(
+    document: Mapping[str, object],
+) -> Mapping[str, object] | None:
     active = document.get("active_config")
     if isinstance(active, dict):
         labels = active.get("labels")
-        return labels if isinstance(labels, dict) else {}
+        return labels if isinstance(labels, dict) else None
     configured = document.get("config")
     if isinstance(configured, dict):
         labels = configured.get("labels")
-        return labels if isinstance(labels, dict) else {}
-    return {}
+        return labels if isinstance(labels, dict) else None
+    return None
 
 
 def _notify(fd: int | None, message: str) -> None:
