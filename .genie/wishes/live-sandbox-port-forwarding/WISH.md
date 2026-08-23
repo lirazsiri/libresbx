@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | DRAFT |
+| **Status** | APPROVED |
 | **Slug** | `live-sandbox-port-forwarding` |
 | **Date** | 2026-08-23 |
 | **Author** | z |
@@ -504,4 +504,32 @@ validates its absolute binary inputs and fails on a skipped scenario.
   trap cleanup. The retained historical evidence is committed at
   `b00064481e1467af631902a08a27bcf391b8ce18`.
 
-The current draft requires a fresh independent plan review before approval.
+### Plan review, 2026-08-23T23:29:09+08:00
+
+- **Context:** PLAN REVIEW
+- **Reviewed target:** `9061e163550e6ff98a39bd6d150ff215e2b7bc66`
+- **Artifact SHA-256:**
+  `c036a36280e6a8d1c8a63b518dd7529422086aff29fba791ec59fc8d44e7592f`
+- **Verdict:** SHIP
+- **Severity-tagged gaps:** None.
+- **Validation:** The reviewer verified the pinned commit and clean snapshot,
+  passed the Genie wish linter and `git diff --check`, inspected the declared
+  repository boundaries, and confirmed the public Microsandbox
+  `ssh authorize --file` and `ssh serve --stdio` capabilities.
+- **Readiness:** The plan has a testable problem, explicit scope and
+  dependencies, two ordered groups with proportional validation, installed
+  package checks, the full repository gate, and real Microsandbox evidence.
+  Prior lifecycle, test-cleanup, and overdesign blockers are resolved.
+- **Zero-mapping invariant:** First publish starts the sandbox helper;
+  unpublishing the last mapping stops it and removes sandbox forwarding state.
+  Sandboxes with no desired mappings perform no helper reconciliation.
+- **Escalation diagnosis:** None.
+
+### Questioner advisory, 2026-08-23
+
+No material gaps. One helper and one SSH child per sandbox is the simplest
+complete design for automatic restoration of multiple mappings without a
+global control plane. Keeping the helper while stopped is required by the
+automatic sticky-restoration contract; removing it would narrow the requested
+behavior. Selector precedence, provider-scoped key ownership, and the
+zero-mapping no-helper rule are explicit decisions with corresponding tests.
