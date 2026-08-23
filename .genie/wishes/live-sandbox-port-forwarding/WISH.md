@@ -533,3 +533,45 @@ global control plane. Keeping the helper while stopped is required by the
 automatic sticky-restoration contract; removing it would narrow the requested
 behavior. Selector precedence, provider-scoped key ownership, and the
 zero-mapping no-helper rule are explicit decisions with corresponding tests.
+
+### Group 1 execution review, 2026-08-24T01:00:03+08:00
+
+- **Target:** `fbff5a93ce42bc83af3791f53f01e169ab31daae`
+- **Base:** `df28b53bd08a80c4ca952ebd9f943a71cb1b2642`
+- **Verdict:** FIX-FIRST
+- **HIGH:** Helper status can become `active` after 250 milliseconds of
+  process survival without proving every listener is ready or enforcing the
+  five-second readiness deadline.
+- **HIGH:** Malformed successful provider inventory can be mistaken for
+  confirmed sandbox absence and delete sticky desired state.
+- **HIGH:** Same-family wildcard and specific listeners on one port are not
+  rejected as an overlapping mapping set.
+- **HIGH:** Unchanged active status is atomically replaced and fsynced every
+  250 milliseconds.
+- **HIGH:** Cleanup can erase a helper lease after its grace period without
+  proving that a slow helper has exited.
+- **Validation:** Diff and AST checks passed. The declared file scope matched.
+  Focused tests reported 427 passes, boundary tests reported 73 passes, and
+  installed helper and CLI help checks passed. The orchestrator independently
+  reran the exact ten broad-suite failures on this target and current `main`;
+  both produced the same ten terminal assertions in 4.24 seconds.
+
+### Group 1 quality review, 2026-08-24T01:01:44+08:00
+
+- **Target:** `fbff5a93ce42bc83af3791f53f01e169ab31daae`
+- **Base:** `df28b53bd08a80c4ca952ebd9f943a71cb1b2642`
+- **Verdict:** FIX-FIRST
+- **HIGH:** Unchanged helper states cause continuous durable status writes.
+- **HIGH:** Successful removal cleanup is not serialized by the owner mutation
+  lock, so a concurrent publish can recreate state after removal.
+- **HIGH:** Default `tcp` unpublish matches a listener expansion recomputed
+  from current IPv6 availability instead of persisted logical identity.
+- **MEDIUM:** Bound and sanitize persisted provider diagnostics, close the
+  helper-lock/lease handoff race, and add fresh-key-generation coverage.
+- **Verified safe:** SSH arguments are parsed and quoted without `shell=True`;
+  key and state permissions are restrictive; signals verify PID and process
+  start time; the module graph remains acyclic; one helper and one SSH child
+  own the complete mapping set; zero mappings bypass key preparation, helper
+  launch, and forwarding reconciliation.
+- **Fix-loop budget:** Three attempts for this group, as required by the
+  workspace instruction. This dispatch begins attempt 1 of 3.
