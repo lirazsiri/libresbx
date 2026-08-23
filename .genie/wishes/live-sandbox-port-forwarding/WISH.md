@@ -573,8 +573,8 @@ zero-mapping no-helper rule are explicit decisions with corresponding tests.
   start time; the module graph remains acyclic; one helper and one SSH child
   own the complete mapping set; zero mappings bypass key preparation, helper
   launch, and forwarding reconciliation.
-- **Fix-loop budget:** Three attempts for this group, as required by the
-  workspace instruction. This dispatch begins attempt 1 of 3.
+- **Fix-loop budget:** Initially three attempts under the workspace
+  instruction. The user increased the budget to five on 2026-08-24.
 
 ### Group 1 fix attempt 1, 2026-08-24
 
@@ -590,7 +590,7 @@ zero-mapping no-helper rule are explicit decisions with corresponding tests.
   fresh wheel installed successfully and both helper and ports help entry
   points ran. The ten independently confirmed baseline failures remained in
   untouched tests. Real-provider verification remains assigned to Group 2.
-- **Budget:** Attempt 1 of 3 used. Fresh functional and quality re-reviews are
+- **Budget:** Attempt 1 of 5 used. Fresh functional and quality re-reviews are
   required before integration.
 
 ### Group 1 re-review after fix attempt 1, 2026-08-24
@@ -617,5 +617,15 @@ zero-mapping no-helper rule are explicit decisions with corresponding tests.
   The functional reviewer confirmed all original functional findings except
   the two new race/schema paths. The quality reviewer verified the prior
   performance, identity, key, and shutdown fixes.
-- **Budget:** Attempt 1 of 3 completed. Attempt 2 of 3 is authorized for only
+- **Budget:** Attempt 1 of 5 completed. Attempt 2 of 5 is authorized for only
   these remaining findings.
+
+### Execution priority update, 2026-08-24
+
+The user increased the per-group fix-loop budget to five and required the real
+end-to-end happy flows to pass before more edge-case remediation. After the
+attempt 2 key-flow candidate is committed, validation must exercise installed
+LibreSBX against real Microsandbox for publish and host reachability, SSH-child
+recovery, stop and same-port restart, conflict recovery, last unpublish, and
+successful removal cleanup. Remaining nonblocking edge cases resume only after
+that evidence passes.
