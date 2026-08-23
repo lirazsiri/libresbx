@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | DRAFT |
+| **Status** | BLOCKED |
 | **Slug** | `live-sandbox-port-forwarding` |
 | **Date** | 2026-08-23 |
 | **Author** | z |
@@ -672,6 +672,35 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 ## Review Results
 
 _The read-only reviewer returns evidence; the invoking orchestrator appends a timestamped block here after plan, execution, and PR reviews._
+
+### Plan review, final fix-loop gate, 2026-08-23T21:43:27+08:00
+
+- **Target commit:** `2537cf91732318f9cf2a5afcd85186471181c038`
+- **Artifact SHA-256:** `6ef225ff4ee3405b51dfe7d70fbe3e8d96cbabcdb257af1e6e176c742cfa3028`
+- **Verdict:** BLOCKED
+- **Validation evidence:** The reviewer verified the target commit and artifact
+  digest and inspected the wish, repository guidance, provider lifecycle
+  control flow, and relevant source contracts read-only. The wish linter had
+  passed before dispatch. Runtime validation was not run because the review
+  lane was read-only.
+- **HIGH:** Lifecycle interception is absent from the execution scope.
+  Provider stop and removal result handling lives in
+  `src/libresbx/microsandbox_backend.py`, but that file and
+  `tests/unit/test_microsandbox_backend.py` are absent from the declared file
+  set. The plan must define forwarding callbacks around every provider stop
+  and removal call, including forced-removal pre-stop and failure restoration.
+- **HIGH:** The quiesce state machine says stop terminates the worker and then
+  retains a waiting worker. It must instead quiesce each helper, wait for
+  acknowledgment that every SSH child and listener is drained, keep helpers
+  alive, clear quiesce after stopped-state confirmation, and enter `waiting`.
+  Removal terminates workers only after provider removal succeeds. Multi-mapping
+  ordering and direct subsequent-start restoration need explicit criteria.
+- **HIGH:** The real-validation signal trap can return from `INT` or `TERM` and
+  continue after cleanup deletes its temporary root. Signal handlers must
+  terminate with the correct status, while one idempotent EXIT handler preserves
+  the original status and runs cleanup exactly once.
+- **Fix-loop diagnosis:** attempts `3/3`; effort escalations `0/2`; appeal
+  `none`. The candidate needs a new planning pass before review can continue.
 
 ---
 
