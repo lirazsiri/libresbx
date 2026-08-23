@@ -40,6 +40,7 @@ from libresbx.sessions import (
     TerminalSpec,
     match_sandboxes,
     resolve_attachable_session,
+    resolve_ports_sandbox,
     resolve_singular_sandbox,
 )
 
@@ -1034,3 +1035,22 @@ def test_metadata_and_terminal_values_reject_invalid_boundary_inputs():
     assert TerminalSpec(65535, 65535, "xterm").rows == 65535
     with pytest.raises(SessionContractError):
         SessionMetadata({"": "value"})
+
+
+def test_ports_selector_uses_local_ambiguity_as_a_hard_boundary(tmp_path):
+    records = (
+        SandboxRecord("work-one", str(tmp_path)),
+        SandboxRecord("work-two", str(tmp_path)),
+        SandboxRecord("work", "/elsewhere"),
+    )
+
+    with pytest.raises(SandboxResolutionError) as caught:
+        resolve_ports_sandbox(
+            records,
+            "work",
+            current_directory=str(tmp_path),
+            directory_exists=lambda _path: False,
+        )
+
+    assert caught.value.reason is SandboxResolutionReason.AMBIGUOUS
+    assert caught.value.candidates == ("work-one", "work-two")

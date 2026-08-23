@@ -3481,6 +3481,7 @@ class MicrosandboxLifecycleHooks:
     retire_session_context: Callable[[str, SessionId], None] | None = None
     report_session_pending: Callable[[str, str], None] | None = None
     clear_session_contexts: Callable[[str], None] | None = None
+    ports_removed: Callable[[str, Mapping[str, object]], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -5420,6 +5421,10 @@ def _execute_synchronized_lifecycle_transition(
                             f"{error.message}"
                         ) from error
                     time.sleep(0.25)
+        if hooks.ports_removed is not None:
+            for inspected in inspected_targets:
+                if inspected.name in managed_targets:
+                    hooks.ports_removed(inspected.name, inspected.labels)
     return outcome
 
 

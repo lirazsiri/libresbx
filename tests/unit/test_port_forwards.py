@@ -1,0 +1,1148 @@
+"""Focused contracts for sticky host-side sandbox port forwarding."""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import socket
+import subprocess
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+import libresbx.port_forward_helper as helper_module
+import libresbx.port_forwards as ports
+from libresbx.port_forward_helper import ForwardingHelper, ProviderObservation
+from libresbx.port_forwards import (
+    DesiredState,
+    ForwardingKey,
+    ForwardState,
+    HelperStatus,
+    Listener,
+    OwnerPaths,
+    PortCommand,
+    PortForwardError,
+    PortMapping,
+    PortOwner,
+    PortProtocol,
+    PortRuntimeDependencies,
+    ProcessLease,
+    acquire_helper_lock,
+    atomic_write_json,
+    cleanup_owner_state,
+    effective_msb_home,
+    execute_ports_command,
+    ensure_forwarding_key,
+    forwarding_key,
+    forwarding_root,
+    helper_is_live,
+    lease_is_live,
+    listener_addresses,
+    launch_helper,
+    mutation_lock,
+    owner_from_labels,
+    owner_paths,
+    parse_port_spec,
+    proc_start_time,
+    read_desired,
+    read_status,
+    reconcile_owned_ports,
+    resolve_port_spec,
+    select_port_owner,
+    signal_helper,
+    ssh_forward_argv,
+    validate_mapping_set,
+    write_desired,
+    write_lease,
+    write_status,
+)
+from libresbx.sessions import SandboxRecord, SandboxResolutionError, resolve_ports_sandbox
+
+
+IDENTITY = "a" * 64
+CREATION = "b" * 32
+
+
+def environment(tmp_path: Path) -> dict[str, str]:
+    return {
+        "HOME": str(tmp_path / "home"),
+        "MSB_HOME": str(tmp_path / "msb"),
+        "XDG_STATE_HOME": str(tmp_path / "state"),
+    }
+
+
+def owner(tmp_path: Path, *, name: str = "box") -> PortOwner:
+    return PortOwner(str((tmp_path / "msb").resolve()), name, IDENTITY, CREATION)
+
+
+def mapping(
+    host_port: int = 3000,
+    sandbox_port: int = 8080,
+    *,
+    address: str = "127.0.0.1",
+    protocol: PortProtocol = PortProtocol.TCP,
+    explicit: bool = False,
+) -> PortMapping:
+    return PortMapping(
+        (Listener(address, host_port),),
+        sandbox_port,
+        protocol,
+        explicit,
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "address", "host", "sandbox", "protocol"),
+    (
+        ("8080", None, None, 8080, PortProtocol.TCP),
+        ("3000:8080", None, 3000, 8080, PortProtocol.TCP),
+        ("127.0.0.1:3000:8080/tcp4", "127.0.0.1", 3000, 8080, PortProtocol.TCP4),
+        ("[::1]:3000:8080/tcp6", "::1", 3000, 8080, PortProtocol.TCP6),
+        ("0.0.0.0:443:8443/TCP", "0.0.0.0", 443, 8443, PortProtocol.TCP),
+    ),
+)
+def test_parse_port_spec_accepts_complete_grammar(
+    text, address, host, sandbox, protocol
+):
+    parsed = parse_port_spec(text)
+
+    assert parsed.host_address == address
+    assert parsed.host_port == host
+    assert parsed.sandbox_port == sandbox
+    assert parsed.protocol is protocol
+
+
+@pytest.mark.parametrize(
+    "text",
+    (
+        "",
+        "0",
+        "65536",
+        "01",
+        "3000:0",
+        "3000:65536",
+        "::1:3000:8080/tcp6",
+        "[::1]3000:8080/tcp6",
+        "host:3000:8080",
+        "127.0.0.1:3000:8080/tcp6",
+        "[::1]:3000:8080/tcp4",
+        "3000:8080/sctp",
+    ),
+)
+def test_parse_port_spec_rejects_invalid_ranges_families_and_forms(text):
+    with pytest.raises(PortForwardError):
+        parse_port_spec(text)
+
+
+@pytest.mark.parametrize("protocol", ("udp", "udp4", "udp6"))
+def test_parse_port_spec_rejects_udp_actionably(protocol):
+    with pytest.raises(PortForwardError, match="UDP.*not supported"):
+        parse_port_spec(f"3000:8080/{protocol}")
+
+
+def test_unpublish_requires_resolved_host_port():
+    with pytest.raises(PortForwardError, match="explicit host port"):
+        parse_port_spec("8080", require_host_port=True)
+
+
+def test_default_listener_expansion_respects_protocol_and_ipv6_availability():
+    assert listener_addresses(parse_port_spec("8080/tcp"), ipv6_available=True) == (
+        "127.0.0.1",
+        "::1",
+    )
+    assert listener_addresses(parse_port_spec("8080/tcp"), ipv6_available=False) == (
+        "127.0.0.1",
+    )
+    assert listener_addresses(parse_port_spec("8080/tcp4"), ipv6_available=True) == (
+        "127.0.0.1",
+    )
+    assert listener_addresses(parse_port_spec("8080/tcp6"), ipv6_available=True) == (
+        "::1",
+    )
+    with pytest.raises(PortForwardError, match="unavailable"):
+        listener_addresses(parse_port_spec("8080/tcp6"), ipv6_available=False)
+
+
+def test_resolved_ephemeral_port_is_stable_mapping_identity():
+    calls = []
+    resolved = resolve_port_spec(
+        parse_port_spec("8080"),
+        ipv6_available=True,
+        allocate=lambda addresses: calls.append(tuple(addresses)) or 49152,
+    )
+
+    assert calls == [("127.0.0.1", "::1")]
+    assert resolved.host_port == 49152
+    assert resolved.canonical() == "49152:8080/tcp"
+    assert PortMapping.from_document(resolved.document()) == resolved
+
+
+def test_explicit_exposure_and_ipv6_use_canonical_human_forms():
+    exposed = resolve_port_spec(parse_port_spec("0.0.0.0:3000:8080/tcp"))
+    ipv6 = resolve_port_spec(parse_port_spec("[::1]:3001:8081/tcp6"))
+
+    assert exposed.canonical() == "0.0.0.0:3000:8080/tcp"
+    assert ipv6.canonical() == "[::1]:3001:8081/tcp6"
+    assert ipv6.listing_document(ForwardState.ACTIVE)["listeners"] == [
+        {"address": "::1", "port": 3001}
+    ]
+
+
+def test_mapping_set_rejects_duplicates_and_listener_conflicts():
+    first = mapping()
+    with pytest.raises(PortForwardError, match="duplicate"):
+        validate_mapping_set((first, first))
+    with pytest.raises(PortForwardError, match="conflicts"):
+        validate_mapping_set((first, mapping(sandbox_port=9090)))
+
+
+def test_owner_namespace_frames_provider_and_incarnation(tmp_path):
+    first = owner(tmp_path)
+    replaced = PortOwner(first.msb_home, first.sandbox, first.identity, "c" * 32)
+    other_provider = PortOwner(str(tmp_path / "other-msb"), "box", IDENTITY, CREATION)
+
+    assert len({first.digest, replaced.digest, other_provider.digest}) == 3
+    assert first.provider_digest == replaced.provider_digest
+    assert first.provider_digest != other_provider.provider_digest
+
+
+def test_owner_derivation_requires_managed_valid_labels(tmp_path):
+    env = environment(tmp_path)
+    labels = {
+        "sbx.managed": "true",
+        "sbx.identity": IDENTITY,
+        "sbx.creation": CREATION,
+    }
+
+    assert owner_from_labels("box", labels, env) == owner(tmp_path)
+    with pytest.raises(PortForwardError, match="managed"):
+        owner_from_labels("box", {**labels, "sbx.managed": "false"}, env)
+    with pytest.raises(PortForwardError, match="identity"):
+        owner_from_labels("box", {**labels, "sbx.identity": "bad"}, env)
+
+
+def test_effective_roots_are_canonical_and_private(tmp_path):
+    env = environment(tmp_path)
+    assert effective_msb_home(env) == str((tmp_path / "msb").resolve())
+    assert forwarding_root(env) == tmp_path / "state" / "libresbx" / "ports"
+
+
+def test_atomic_desired_and_status_round_trip_with_private_permissions(tmp_path):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    paths = owner_paths(selected, env)
+    desired = DesiredState(selected, 1, (mapping(),))
+    status = HelperStatus(selected, 1, ForwardState.ACTIVE, helper_pid=123, helper_start_time=456)
+
+    write_desired(paths, desired)
+    write_status(paths, status)
+
+    assert read_desired(paths, expected=selected) == desired
+    assert read_status(paths, expected=selected) == status
+    assert paths.directory.stat().st_mode & 0o777 == 0o700
+    assert paths.desired.stat().st_mode & 0o777 == 0o600
+    assert paths.status.stat().st_mode & 0o777 == 0o600
+
+
+def test_complete_set_revision_rejects_corrupt_or_wrong_owner_state(tmp_path):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    paths = owner_paths(selected, env)
+    wrong = PortOwner(selected.msb_home, "other", IDENTITY, CREATION)
+    write_desired(paths, DesiredState(wrong, 2, (mapping(),)))
+
+    with pytest.raises(PortForwardError, match="owner"):
+        read_desired(paths, expected=selected)
+    atomic_write_json(paths.desired, {"schema": 99})
+    with pytest.raises(PortForwardError, match="schema"):
+        read_desired(paths)
+
+
+def test_mutation_lock_serializes_concurrent_updates(tmp_path):
+    paths = owner_paths(owner(tmp_path), environment(tmp_path))
+    entered = threading.Event()
+    release = threading.Event()
+    order = []
+
+    def first():
+        with mutation_lock(paths):
+            order.append("first")
+            entered.set()
+            release.wait(2)
+
+    def second():
+        entered.wait(2)
+        with mutation_lock(paths):
+            order.append("second")
+
+    one = threading.Thread(target=first)
+    two = threading.Thread(target=second)
+    one.start()
+    two.start()
+    assert entered.wait(2)
+    assert order == ["first"]
+    release.set()
+    one.join(2)
+    two.join(2)
+    assert order == ["first", "second"]
+
+
+def test_proc_start_time_and_lease_reject_reused_pid(tmp_path):
+    proc = tmp_path / "proc" / "42"
+    proc.mkdir(parents=True)
+    fields = ["S", *["0"] * 18, "999", *["0"] * 4]
+    (proc / "stat").write_text(f"42 (helper name) {' '.join(fields)}\n")
+
+    assert proc_start_time(42, proc_root=tmp_path / "proc") == 999
+    assert lease_is_live(ProcessLease(42, 999), proc_root=tmp_path / "proc")
+    assert not lease_is_live(ProcessLease(42, 998), proc_root=tmp_path / "proc")
+
+
+def test_signal_helper_never_signals_stale_or_reused_pid(tmp_path, monkeypatch):
+    env = environment(tmp_path)
+    paths = owner_paths(owner(tmp_path), env)
+    write_lease(paths, ProcessLease(4242, 100))
+    sent = []
+    monkeypatch.setattr(ports, "proc_start_time", lambda pid, proc_root=Path("/proc"): 101)
+
+    assert not signal_helper(
+        paths,
+        signal.SIGTERM,
+        dependencies=PortRuntimeDependencies(kill=lambda pid, sig: sent.append((pid, sig))),
+    )
+    assert sent == []
+
+
+def test_helper_lock_is_singleton(tmp_path):
+    paths = owner_paths(owner(tmp_path), environment(tmp_path))
+    first = acquire_helper_lock(paths)
+    assert first is not None
+    try:
+        assert acquire_helper_lock(paths) is None
+    finally:
+        os.close(first)
+
+
+def test_forwarding_key_is_one_per_provider_namespace(tmp_path):
+    env = environment(tmp_path)
+    first = owner(tmp_path, name="one")
+    second = PortOwner(first.msb_home, "two", IDENTITY, CREATION)
+
+    assert forwarding_key(first, env) == forwarding_key(second, env)
+
+
+def test_forwarding_key_authorization_is_idempotent_and_exact(tmp_path):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    key = forwarding_key(selected, env)
+    key.private.parent.mkdir(parents=True)
+    key.private.write_text("private")
+    key.public.write_text("ssh-ed25519 public")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    resolved = ensure_forwarding_key(
+        selected,
+        executable="/usr/bin/msb",
+        environment=env,
+        dependencies=PortRuntimeDependencies(run=run),
+    )
+
+    assert resolved == key
+    assert calls[0][0] == (
+        "/usr/bin/msb",
+        "ssh",
+        "authorize",
+        "--file",
+        str(key.public),
+    )
+    assert key.private.stat().st_mode & 0o777 == 0o600
+    assert key.public.stat().st_mode & 0o777 == 0o600
+
+
+def test_helper_launch_uses_installed_module_and_anonymous_readiness_pipe(
+    tmp_path, monkeypatch
+):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    paths = owner_paths(selected, env)
+    desired = DesiredState(selected, 1, (mapping(),))
+    key = ForwardingKey(tmp_path / "key", tmp_path / "key.pub")
+    calls = []
+    monkeypatch.setattr(ports, "helper_is_live", lambda _paths: False)
+
+    def popen(argv, **kwargs):
+        calls.append((tuple(argv), kwargs))
+        os.write(kwargs["pass_fds"][0], b"ready\n")
+        return FakeChild(argv)
+
+    launch_helper(
+        desired,
+        paths=paths,
+        executable="/usr/bin/msb",
+        key=key,
+        environment=env,
+        dependencies=PortRuntimeDependencies(
+            popen=popen,
+            which=lambda name: "/usr/bin/ssh" if name == "ssh" else None,
+        ),
+    )
+
+    argv, kwargs = calls[0]
+    assert argv[:3] == (os.sys.executable, "-m", "libresbx.port_forward_helper")
+    assert kwargs["start_new_session"] is True
+    assert len(kwargs["pass_fds"]) == 1
+
+
+def test_empty_desired_set_never_launches_a_helper(tmp_path):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    calls = []
+    launch_helper(
+        DesiredState(selected, 1, ()),
+        paths=owner_paths(selected, env),
+        executable="/usr/bin/msb",
+        key=ForwardingKey(tmp_path / "key", tmp_path / "key.pub"),
+        environment=env,
+        dependencies=PortRuntimeDependencies(
+            popen=lambda *a, **k: calls.append((a, k)),
+        ),
+    )
+    assert calls == []
+
+
+def test_ssh_argv_uses_one_child_complete_set_and_safe_absolute_proxy(tmp_path):
+    selected = owner(tmp_path, name="box name".replace(" ", "-"))
+    desired = DesiredState(
+        selected,
+        4,
+        (
+            mapping(3000, 8080),
+            mapping(3001, 8081, address="::1", protocol=PortProtocol.TCP6, explicit=True),
+        ),
+    )
+    key = ForwardingKey(tmp_path / "key", tmp_path / "key.pub")
+
+    argv = ssh_forward_argv(
+        desired,
+        executable="/opt/msb bin/msb",
+        ssh_executable="/usr/bin/ssh",
+        key=key,
+    )
+
+    assert argv[0] == "/usr/bin/ssh"
+    assert argv.count("-L") == 2
+    assert "127.0.0.1:3000:127.0.0.1:8080" in argv
+    assert "[::1]:3001:127.0.0.1:8081" in argv
+    assert "BatchMode=yes" in argv
+    assert "IdentitiesOnly=yes" in argv
+    assert "StrictHostKeyChecking=no" in argv
+    assert "UserKnownHostsFile=/dev/null" in argv
+    proxy = next(value for value in argv if value.startswith("ProxyCommand="))
+    assert proxy == "ProxyCommand='/opt/msb bin/msb' ssh serve box-name --stdio"
+    assert argv[-1] == "root@msb-direct-tcpip"
+
+
+class FakeChild:
+    def __init__(self, argv=(), *, pid=777, running=True):
+        self.argv = tuple(argv)
+        self.pid = pid
+        self.running = running
+        self.terminated = False
+
+    def poll(self):
+        return None if self.running else 1
+
+    def terminate(self):
+        self.terminated = True
+        self.running = False
+
+    def kill(self):
+        self.running = False
+
+    def wait(self, timeout=None):
+        self.running = False
+        return 0
+
+
+def helper(tmp_path, monkeypatch, desired: DesiredState) -> ForwardingHelper:
+    env = environment(tmp_path)
+    paths = owner_paths(desired.owner, env)
+    write_desired(paths, desired)
+    monkeypatch.setattr(ports, "current_process_lease", lambda: ProcessLease(os.getpid(), 1))
+    monkeypatch.setattr(helper_module, "current_process_lease", lambda: ProcessLease(os.getpid(), 1))
+    return ForwardingHelper(
+        paths=paths,
+        msb="/usr/bin/msb",
+        ssh="/usr/bin/ssh",
+        key=ForwardingKey(tmp_path / "key", tmp_path / "key.pub"),
+        environment=env,
+    )
+
+
+def test_helper_starts_exactly_one_ssh_child_for_complete_set(tmp_path, monkeypatch):
+    desired = DesiredState(owner(tmp_path), 1, (mapping(), mapping(3001, 8081)))
+    worker = helper(tmp_path, monkeypatch, desired)
+    children = []
+    monkeypatch.setattr(
+        helper_module.subprocess,
+        "Popen",
+        lambda argv, **kwargs: children.append(FakeChild(argv)) or children[-1],
+    )
+
+    worker._start_ssh(desired)
+
+    assert len(children) == 1
+    assert children[0].argv.count("-L") == 2
+
+
+def test_helper_waiting_inspection_never_invokes_ssh_serve(tmp_path, monkeypatch):
+    desired = DesiredState(owner(tmp_path), 1, (mapping(),))
+    worker = helper(tmp_path, monkeypatch, desired)
+    calls = []
+    monkeypatch.setattr(
+        helper_module.subprocess,
+        "run",
+        lambda argv, **kwargs: calls.append(tuple(argv))
+        or subprocess.CompletedProcess(
+            argv,
+            0,
+            json.dumps(
+                {
+                    "status": "Stopped",
+                    "config": {
+                        "labels": {
+                            "sbx.managed": "true",
+                            "sbx.identity": IDENTITY,
+                            "sbx.creation": CREATION,
+                        }
+                    },
+                }
+            ),
+            "",
+        ),
+    )
+
+    assert worker._inspect_owner(desired).state == "waiting"
+    assert calls == [("/usr/bin/msb", "inspect", "--format", "json", "box")]
+    assert all("serve" not in call for call in calls)
+
+
+def test_helper_retires_only_after_confirmed_absence(tmp_path, monkeypatch):
+    desired = DesiredState(owner(tmp_path), 1, (mapping(),))
+    worker = helper(tmp_path, monkeypatch, desired)
+    responses = iter(
+        (
+            subprocess.CompletedProcess((), 1, "", "inspect failed"),
+            subprocess.CompletedProcess((), 0, "[]", ""),
+        )
+    )
+    monkeypatch.setattr(helper_module.subprocess, "run", lambda *args, **kwargs: next(responses))
+
+    assert worker._inspect_owner(desired).state == "retired"
+
+
+def test_helper_preserves_desired_on_transient_provider_failure(tmp_path, monkeypatch):
+    desired = DesiredState(owner(tmp_path), 1, (mapping(),))
+    worker = helper(tmp_path, monkeypatch, desired)
+    monkeypatch.setattr(
+        helper_module.subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess((), 1, "", "inspect failed"),
+    )
+
+    assert worker._inspect_owner(desired).state == "transient"
+    assert read_desired(worker.paths) == desired
+
+
+def test_helper_detects_replacement_incarnation(tmp_path, monkeypatch):
+    desired = DesiredState(owner(tmp_path), 1, (mapping(),))
+    worker = helper(tmp_path, monkeypatch, desired)
+    monkeypatch.setattr(
+        helper_module.subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(
+            (),
+            0,
+            json.dumps(
+                {
+                    "status": "Running",
+                    "active_config": {
+                        "labels": {
+                            "sbx.managed": "true",
+                            "sbx.identity": IDENTITY,
+                            "sbx.creation": "c" * 32,
+                        }
+                    },
+                }
+            ),
+            "",
+        ),
+    )
+
+    assert worker._inspect_owner(desired).state == "retired"
+
+
+def test_helper_reload_terminates_prior_ssh_child(tmp_path, monkeypatch):
+    desired = DesiredState(owner(tmp_path), 1, (mapping(),))
+    worker = helper(tmp_path, monkeypatch, desired)
+    child = FakeChild()
+    worker._ssh_child = child
+
+    worker._terminate_ssh()
+
+    assert child.terminated
+    assert worker._ssh_child is None
+
+
+def test_helper_run_reports_waiting_without_starting_ssh(tmp_path, monkeypatch):
+    desired = DesiredState(owner(tmp_path), 1, (mapping(),))
+    worker = helper(tmp_path, monkeypatch, desired)
+    starts = []
+    monkeypatch.setattr(worker, "_inspect_owner", lambda current: ProviderObservation("waiting"))
+    monkeypatch.setattr(worker, "_start_ssh", lambda current: starts.append(current))
+    monkeypatch.setattr(
+        worker,
+        "_wait_for_change",
+        lambda seconds: setattr(worker, "_stop", True),
+    )
+
+    assert worker.run() == 0
+    status = read_status(worker.paths)
+    assert status is not None and status.state is ForwardState.WAITING
+    assert starts == []
+
+
+def test_helper_run_reports_exact_listener_conflict_and_retries(tmp_path, monkeypatch):
+    desired = DesiredState(owner(tmp_path), 1, (mapping(),))
+    worker = helper(tmp_path, monkeypatch, desired)
+    waits = []
+    monkeypatch.setattr(worker, "_inspect_owner", lambda current: ProviderObservation("running"))
+    monkeypatch.setattr(helper_module, "listeners_are_available", lambda listeners: False)
+    monkeypatch.setattr(
+        worker,
+        "_wait_for_change",
+        lambda seconds: waits.append(seconds) or setattr(worker, "_stop", True),
+    )
+
+    assert worker.run() == 0
+    status = read_status(worker.paths)
+    assert status is not None and status.state is ForwardState.CONFLICT
+    assert status.revision == desired.revision
+    assert waits == [helper_module.RECONNECT_MAX_SECONDS]
+    assert read_desired(worker.paths) == desired
+
+
+def test_helper_run_restarts_one_complete_ssh_child_after_revision_reload(
+    tmp_path, monkeypatch
+):
+    first = DesiredState(owner(tmp_path), 1, (mapping(),))
+    second = DesiredState(first.owner, 2, (mapping(), mapping(3001, 8081)))
+    worker = helper(tmp_path, monkeypatch, first)
+    children = []
+    reload_written = False
+    monkeypatch.setattr(worker, "_inspect_owner", lambda current: ProviderObservation("running"))
+    monkeypatch.setattr(helper_module, "listeners_are_available", lambda listeners: True)
+    monkeypatch.setattr(helper_module.time, "sleep", lambda seconds: None)
+
+    def start(current):
+        child = FakeChild(pid=700 + len(children))
+        children.append((current.revision, child))
+        worker._ssh_child = child
+
+    def wait(_seconds):
+        nonlocal reload_written
+        if not reload_written:
+            reload_written = True
+            write_desired(worker.paths, second)
+            worker._reload = True
+        else:
+            worker._stop = True
+
+    monkeypatch.setattr(worker, "_start_ssh", start)
+    monkeypatch.setattr(worker, "_wait_for_change", wait)
+
+    assert worker.run() == 0
+    assert [revision for revision, _child in children] == [1, 2]
+    assert children[0][1].terminated
+    assert children[1][1].terminated
+
+
+def test_helper_immediate_non_bind_ssh_failure_is_reconnecting_not_conflict(
+    tmp_path, monkeypatch
+):
+    desired = DesiredState(owner(tmp_path), 1, (mapping(),))
+    worker = helper(tmp_path, monkeypatch, desired)
+    monkeypatch.setattr(worker, "_inspect_owner", lambda current: ProviderObservation("running"))
+    monkeypatch.setattr(helper_module, "listeners_are_available", lambda listeners: True)
+    monkeypatch.setattr(helper_module.time, "sleep", lambda seconds: None)
+
+    def start(_current):
+        worker._ssh_child = FakeChild(running=False)
+
+    monkeypatch.setattr(worker, "_start_ssh", start)
+    monkeypatch.setattr(
+        worker,
+        "_wait_for_change",
+        lambda seconds: setattr(worker, "_stop", True),
+    )
+
+    assert worker.run() == 0
+    status = read_status(worker.paths)
+    assert status is not None and status.state is ForwardState.RECONNECTING
+
+
+def test_reconcile_does_nothing_when_desired_is_empty(tmp_path, monkeypatch):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    called = []
+    monkeypatch.setattr(ports, "ensure_forwarding_key", lambda *a, **k: called.append("key"))
+    monkeypatch.setattr(ports, "launch_helper", lambda *a, **k: called.append("helper"))
+
+    assert not reconcile_owned_ports(
+        selected,
+        executable="/usr/bin/msb",
+        environment=env,
+    )
+    assert called == []
+
+
+def test_reconcile_restarts_missing_helper_only_for_retained_mappings(tmp_path, monkeypatch):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    paths = owner_paths(selected, env)
+    desired = DesiredState(selected, 1, (mapping(),))
+    write_desired(paths, desired)
+    key = ForwardingKey(tmp_path / "key", tmp_path / "key.pub")
+    calls = []
+    monkeypatch.setattr(ports, "helper_is_live", lambda _paths: False)
+    monkeypatch.setattr(ports, "ensure_forwarding_key", lambda *a, **k: key)
+    monkeypatch.setattr(ports, "launch_helper", lambda *a, **k: calls.append(k["paths"]))
+
+    assert reconcile_owned_ports(
+        selected,
+        executable="/usr/bin/msb",
+        environment=env,
+    )
+    assert calls == [paths]
+
+
+def test_cleanup_owner_preserves_desired_when_no_cleanup_is_requested(tmp_path):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    paths = owner_paths(selected, env)
+    desired = DesiredState(selected, 1, (mapping(),))
+    write_desired(paths, desired)
+
+    assert read_desired(paths) == desired
+    assert not helper_is_live(paths)
+
+
+def test_cleanup_owner_removes_recoverable_state_only_on_explicit_cleanup(tmp_path, monkeypatch):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    paths = owner_paths(selected, env)
+    write_desired(paths, DesiredState(selected, 1, (mapping(),)))
+    monkeypatch.setattr(ports, "signal_helper", lambda *a, **k: False)
+
+    cleanup_owner_state(selected, environment=env)
+
+    assert read_desired(paths) is None
+
+
+def test_ports_selector_omission_requires_exactly_one_local_sandbox(tmp_path):
+    cwd = str(tmp_path.resolve())
+    local = SandboxRecord("local", cwd)
+    global_record = SandboxRecord("global", "/elsewhere")
+
+    assert resolve_ports_sandbox((local, global_record), None, current_directory=cwd) is local
+    with pytest.raises(SandboxResolutionError):
+        resolve_ports_sandbox((global_record,), None, current_directory=cwd)
+    with pytest.raises(SandboxResolutionError):
+        resolve_ports_sandbox(
+            (local, SandboxRecord("local-two", cwd)),
+            None,
+            current_directory=cwd,
+        )
+
+
+def test_ports_selector_is_strictly_local_first_then_global(tmp_path):
+    cwd = str(tmp_path.resolve())
+    local_one = SandboxRecord("project-one", cwd)
+    local_two = SandboxRecord("project-two", cwd)
+    global_exact = SandboxRecord("project", "/elsewhere")
+
+    with pytest.raises(SandboxResolutionError) as captured:
+        resolve_ports_sandbox(
+            (local_one, local_two, global_exact),
+            "project",
+            current_directory=cwd,
+            directory_exists=lambda _path: False,
+        )
+    assert captured.value.candidates == ("project-one", "project-two")
+    assert (
+        resolve_ports_sandbox(
+            (global_exact,),
+            "project",
+            current_directory=cwd,
+            directory_exists=lambda _path: False,
+        )
+        is global_exact
+    )
+
+
+def test_ports_selector_directory_is_singular_and_root_is_invalid(tmp_path):
+    cwd = str(tmp_path.resolve())
+    first = SandboxRecord("one", cwd)
+    second = SandboxRecord("two", cwd)
+    with pytest.raises(SandboxResolutionError):
+        resolve_ports_sandbox((first, second), cwd, current_directory=cwd)
+    with pytest.raises(SandboxResolutionError) as captured:
+        resolve_ports_sandbox((first,), "/", current_directory=cwd)
+    assert captured.value.reason.value == "invalid"
+
+
+def provider_run_for_owner(selected: PortOwner, *, status: str = "Running"):
+    labels = {
+        "sbx.managed": "true",
+        "sbx.identity": selected.identity,
+        "sbx.creation": selected.creation,
+        "sbx.host-cwd": "/project",
+    }
+
+    def run(argv, **kwargs):
+        if tuple(argv[1:]) == ("list", "--format", "json"):
+            return subprocess.CompletedProcess(argv, 0, json.dumps([{"name": selected.sandbox}]), "")
+        if tuple(argv[1:4]) == ("inspect", "--format", "json"):
+            config = "active_config" if status == "Running" else "config"
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps({"status": status, config: {"labels": labels}}),
+                "",
+            )
+        raise AssertionError(tuple(argv))
+
+    return run
+
+
+def test_select_port_owner_uses_managed_inventory_and_status(tmp_path):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+
+    observed, status = select_port_owner(
+        "box",
+        executable="/usr/bin/msb",
+        environment=env,
+        current_directory="/project",
+        dependencies=PortRuntimeDependencies(run=provider_run_for_owner(selected)),
+    )
+
+    assert observed == selected
+    assert status == "Running"
+
+
+def test_ports_publish_is_idempotent_and_first_mapping_launches_one_helper(
+    tmp_path, monkeypatch, capsys
+):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    launched = []
+    monkeypatch.setattr(ports, "listeners_are_available", lambda listeners: True)
+    monkeypatch.setattr(
+        ports,
+        "ensure_forwarding_key",
+        lambda *a, **k: ForwardingKey(tmp_path / "key", tmp_path / "key.pub"),
+    )
+    monkeypatch.setattr(
+        ports,
+        "launch_helper",
+        lambda desired, **kwargs: launched.append(desired),
+    )
+    monkeypatch.setattr(ports, "helper_is_live", lambda paths: bool(launched))
+    monkeypatch.setattr(
+        ports,
+        "wait_for_revision",
+        lambda paths, owner, revision, **kwargs: HelperStatus(
+            owner, revision, ForwardState.ACTIVE
+        ),
+    )
+    dependencies = PortRuntimeDependencies(run=provider_run_for_owner(selected))
+
+    assert execute_ports_command(
+        PortCommand("box", publish=("3000:8080/tcp4",)),
+        executable="/usr/bin/msb",
+        environment=env,
+        current_directory="/project",
+        dependencies=dependencies,
+    ) == 0
+    assert execute_ports_command(
+        PortCommand("box", publish=("3000:8080/tcp4",)),
+        executable="/usr/bin/msb",
+        environment=env,
+        current_directory="/project",
+        dependencies=PortRuntimeDependencies(
+            run=provider_run_for_owner(selected, status="Stopped")
+        ),
+    ) == 0
+
+    assert len(launched) == 1
+    assert launched[0].revision == 1
+    assert read_desired(owner_paths(selected, env)).revision == 1
+    assert "3000:8080/tcp4" in capsys.readouterr().out
+
+
+def test_publish_rolls_back_failed_set_update(tmp_path, monkeypatch):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    paths = owner_paths(selected, env)
+    prior = DesiredState(selected, 1, (mapping(),))
+    write_desired(paths, prior)
+    monkeypatch.setattr(ports, "listeners_are_available", lambda listeners: True)
+    monkeypatch.setattr(
+        ports,
+        "ensure_forwarding_key",
+        lambda *a, **k: ForwardingKey(tmp_path / "key", tmp_path / "key.pub"),
+    )
+    monkeypatch.setattr(ports, "launch_helper", lambda *a, **k: None)
+    monkeypatch.setattr(ports, "signal_helper", lambda *a, **k: True)
+
+    def fail_revision(*args, **kwargs):
+        raise PortForwardError("could not bind")
+
+    monkeypatch.setattr(ports, "wait_for_revision", fail_revision)
+
+    with pytest.raises(Exception, match="could not bind"):
+        execute_ports_command(
+            PortCommand("box", publish=("3001:8081/tcp4",)),
+            executable="/usr/bin/msb",
+            environment=env,
+            current_directory="/project",
+            dependencies=PortRuntimeDependencies(run=provider_run_for_owner(selected)),
+        )
+
+    restored = read_desired(paths)
+    assert restored is not None
+    assert restored.mappings == prior.mappings
+    assert restored.revision == 3
+
+
+def test_initial_publish_requires_running_sandbox_before_key_or_state(tmp_path, monkeypatch):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    called = []
+    monkeypatch.setattr(ports, "ensure_forwarding_key", lambda *a, **k: called.append("key"))
+
+    with pytest.raises(Exception, match="must be running"):
+        execute_ports_command(
+            PortCommand("box", publish=("3000:8080/tcp4",)),
+            executable="/usr/bin/msb",
+            environment=env,
+            current_directory="/project",
+            dependencies=PortRuntimeDependencies(
+                run=provider_run_for_owner(selected, status="Stopped")
+            ),
+        )
+
+    assert called == []
+    assert read_desired(owner_paths(selected, env)) is None
+
+
+def test_last_unpublish_stops_helper_and_removes_forwarding_state(
+    tmp_path, monkeypatch, capsys
+):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    paths = owner_paths(selected, env)
+    write_desired(
+        paths,
+        DesiredState(
+            selected,
+            1,
+            (mapping(protocol=PortProtocol.TCP4),),
+        ),
+    )
+    stopped = []
+    monkeypatch.setattr(
+        ports,
+        "signal_helper",
+        lambda paths, sig, **kwargs: stopped.append(sig) or True,
+    )
+    monkeypatch.setattr(ports, "helper_is_live", lambda paths: False)
+
+    assert execute_ports_command(
+        PortCommand("box", unpublish=("3000:8080/tcp4",)),
+        executable="/usr/bin/msb",
+        environment=env,
+        current_directory="/project",
+        dependencies=PortRuntimeDependencies(run=provider_run_for_owner(selected)),
+    ) == 0
+
+    assert stopped == [signal.SIGTERM]
+    assert read_desired(paths) is None
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("state", tuple(ForwardState))
+def test_exact_unpublish_applies_complete_remaining_set_in_each_helper_state(
+    tmp_path, monkeypatch, capsys, state
+):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    paths = owner_paths(selected, env)
+    first = mapping(protocol=PortProtocol.TCP4)
+    second = mapping(3001, 8081, protocol=PortProtocol.TCP4)
+    write_desired(paths, DesiredState(selected, 4, (first, second)))
+    write_status(paths, HelperStatus(selected, 4, state))
+    applied = []
+    monkeypatch.setattr(ports, "helper_is_live", lambda _paths: True)
+    monkeypatch.setattr(
+        ports,
+        "ensure_forwarding_key",
+        lambda *a, **k: pytest.fail("live helper must not reauthorize its key"),
+    )
+    monkeypatch.setattr(
+        ports,
+        "launch_helper",
+        lambda desired, **kwargs: applied.append(desired),
+    )
+    monkeypatch.setattr(
+        ports,
+        "wait_for_revision",
+        lambda _paths, selected_owner, revision, **kwargs: HelperStatus(
+            selected_owner, revision, state
+        ),
+    )
+
+    execute_ports_command(
+        PortCommand("box", unpublish=("3000:8080/tcp4",)),
+        executable="/usr/bin/msb",
+        environment=env,
+        current_directory="/project",
+        dependencies=PortRuntimeDependencies(run=provider_run_for_owner(selected)),
+    )
+
+    retained = read_desired(paths)
+    assert retained is not None
+    assert retained.revision == 5
+    assert retained.mappings == (second,)
+    assert applied[0].mappings == (second,)
+    capsys.readouterr()
+
+
+def test_failed_unpublish_set_update_restores_prior_complete_set(
+    tmp_path, monkeypatch
+):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    paths = owner_paths(selected, env)
+    first = mapping(protocol=PortProtocol.TCP4)
+    second = mapping(3001, 8081, protocol=PortProtocol.TCP4)
+    previous = DesiredState(selected, 2, (first, second))
+    write_desired(paths, previous)
+    monkeypatch.setattr(ports, "helper_is_live", lambda _paths: True)
+    monkeypatch.setattr(ports, "launch_helper", lambda *a, **k: None)
+    monkeypatch.setattr(ports, "signal_helper", lambda *a, **k: True)
+    calls = 0
+
+    def wait(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise PortForwardError("reload failed")
+        return HelperStatus(selected, args[2], ForwardState.ACTIVE)
+
+    monkeypatch.setattr(ports, "wait_for_revision", wait)
+
+    with pytest.raises(Exception, match="reload failed"):
+        execute_ports_command(
+            PortCommand("box", unpublish=("3000:8080/tcp4",)),
+            executable="/usr/bin/msb",
+            environment=env,
+            current_directory="/project",
+            dependencies=PortRuntimeDependencies(run=provider_run_for_owner(selected)),
+        )
+
+    restored = read_desired(paths)
+    assert restored is not None
+    assert restored.revision == 4
+    assert restored.mappings == previous.mappings
+
+
+def test_empty_list_performs_no_key_helper_or_forwarding_reconciliation(
+    tmp_path, monkeypatch, capsys
+):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    called = []
+    monkeypatch.setattr(ports, "ensure_forwarding_key", lambda *a, **k: called.append("key"))
+    monkeypatch.setattr(ports, "launch_helper", lambda *a, **k: called.append("helper"))
+    monkeypatch.setattr(ports, "reconcile_owned_ports", lambda *a, **k: called.append("reconcile"))
+
+    assert execute_ports_command(
+        PortCommand("box", json_output=True),
+        executable="/usr/bin/msb",
+        environment=env,
+        current_directory="/project",
+        dependencies=PortRuntimeDependencies(run=provider_run_for_owner(selected)),
+    ) == 0
+    assert called == []
+    assert json.loads(capsys.readouterr().out) == []
+
+
+def test_list_json_is_deterministic_and_exposes_logical_listeners(
+    tmp_path, monkeypatch, capsys
+):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    paths = owner_paths(selected, env)
+    desired = DesiredState(selected, 7, (mapping(),))
+    write_desired(paths, desired)
+    write_status(paths, HelperStatus(selected, 7, ForwardState.WAITING))
+    monkeypatch.setattr(ports, "reconcile_owned_ports", lambda *a, **k: True)
+
+    execute_ports_command(
+        PortCommand("box", json_output=True),
+        executable="/usr/bin/msb",
+        environment=env,
+        current_directory="/project",
+        dependencies=PortRuntimeDependencies(run=provider_run_for_owner(selected)),
+    )
+
+    assert json.loads(capsys.readouterr().out) == [
+        {
+            "host_port": 3000,
+            "listeners": [{"address": "127.0.0.1", "port": 3000}],
+            "protocol": "tcp",
+            "sandbox_port": 8080,
+            "state": "waiting",
+        }
+    ]
+
+
+def test_mixed_publish_and_unpublish_fails_before_provider_or_mutation(tmp_path):
+    called = []
+    with pytest.raises(Exception, match="cannot be used together"):
+        execute_ports_command(
+            PortCommand("box", publish=("8080",), unpublish=("3000:8080",)),
+            executable="/usr/bin/msb",
+            environment=environment(tmp_path),
+            current_directory="/project",
+            dependencies=PortRuntimeDependencies(
+                run=lambda *a, **k: called.append("provider")
+            ),
+        )
+    assert called == []
+
+
+def test_helper_lifecycle_constants_enforce_settled_bounds():
+    assert helper_module.STOPPED_POLL_SECONDS >= 2.0
+    assert helper_module.RECONNECT_MIN_SECONDS == 0.25
+    assert helper_module.RECONNECT_MAX_SECONDS <= 2.0
+    assert helper_module.PROVIDER_TIMEOUT_SECONDS <= 5.0

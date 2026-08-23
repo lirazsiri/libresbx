@@ -717,6 +717,67 @@ def resolve_singular_sandbox(
     )
 
 
+def resolve_ports_sandbox(
+    records: Sequence[SandboxRecord],
+    selector: str | None,
+    *,
+    current_directory: str,
+    directory_exists: Callable[[str], bool] = os.path.isdir,
+) -> SandboxRecord:
+    """Resolve the ports command's strict local-first singular selector."""
+
+    inventory = tuple(records)
+    if any(not isinstance(record, SandboxRecord) for record in inventory):
+        raise SessionContractError("sandbox inventory contains an invalid record")
+    cwd = os.path.realpath(current_directory)
+    if selector is None:
+        matches = tuple(
+            record for record in inventory if record.launch_directory == cwd
+        )
+        selector_text = cwd
+    else:
+        normalized = normalize_sandbox_selector(
+            selector,
+            current_directory=current_directory,
+            directory_exists=directory_exists,
+        )
+        selector_text = selector
+        if selector == "/":
+            raise SandboxResolutionError(
+                SandboxResolutionReason.INVALID, selector
+            )
+        if normalized.kind is SandboxSelectorKind.DIRECTORY:
+            matches = tuple(
+                record
+                for record in inventory
+                if record.launch_directory == normalized.value
+            )
+        else:
+            associated = tuple(
+                record for record in inventory if record.launch_directory == cwd
+            )
+            local = _name_matches(
+                associated, normalized.value, exact_preference=True
+            )
+            matches = (
+                local
+                if local
+                else _name_matches(
+                    inventory, normalized.value, exact_preference=True
+                )
+            )
+    if len(matches) == 1:
+        return matches[0]
+    reason = (
+        SandboxResolutionReason.MISSING
+        if not matches
+        else SandboxResolutionReason.AMBIGUOUS
+    )
+    raise SandboxResolutionError(
+        reason, selector_text, tuple(record.name for record in matches)
+    )
+
+
 class SessionResolutionReason(str, Enum):
     MISSING = "missing"
     AMBIGUOUS = "ambiguous"

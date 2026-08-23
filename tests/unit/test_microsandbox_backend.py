@@ -3844,6 +3844,50 @@ def _session_hooks(**overrides):
     return MicrosandboxLifecycleHooks(**values)
 
 
+def test_successful_rm_runs_post_provider_port_cleanup():
+    cleaned = []
+    runner = LifecycleSyncRunner()
+    hooks = _session_hooks(
+        ports_removed=lambda name, labels: cleaned.append((name, dict(labels)))
+    )
+
+    outcome = execute_provider_command(
+        ("rm",),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        lifecycle_hooks=hooks,
+    )
+
+    assert outcome.exit_code == 0
+    assert cleaned == [("box", runner.labels)]
+
+
+def test_failed_rm_retains_ports_without_post_provider_cleanup():
+    cleaned = []
+
+    class FailedRemovalRunner(LifecycleSyncRunner):
+        def __call__(self, argv, **kwargs):
+            if tuple(argv)[1] == "rm":
+                return subprocess.CompletedProcess(argv, 9, "", "remove failed")
+            return super().__call__(argv, **kwargs)
+
+    outcome = execute_provider_command(
+        ("rm",),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=FailedRemovalRunner()),
+        lifecycle_hooks=_session_hooks(
+            ports_removed=lambda name, labels: cleaned.append(name)
+        ),
+    )
+
+    assert outcome.exit_code == 9
+    assert cleaned == []
+
+
 def test_terminal_autostop_invalidates_cached_selection_before_managed_run(
     tmp_path,
 ):

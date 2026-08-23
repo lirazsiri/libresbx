@@ -367,6 +367,10 @@ print((wheel_dir / name).resolve())
             if name.endswith("/libresbx/vendor/dtach/dtach")
         )
         packaged_dtach = archive.read(payload_name)
+        assert any(name.endswith("/libresbx/port_forwards.py") for name in names)
+        assert any(
+            name.endswith("/libresbx/port_forward_helper.py") for name in names
+        )
         for required in DTACH_DISTRIBUTED_FILES:
             suffix = f"/libresbx/vendor/dtach/{required}"
             packaged_name = next(name for name in names if name.endswith(suffix))
@@ -453,9 +457,30 @@ print((wheel_dir / name).resolve())
         assert "Microsandbox" in result.stdout
         assert "the run command is implicit" in result.stdout
         assert "See 'man sbx' for command details" in result.stdout
-        assert len(result.stdout.splitlines()) <= 50
+        assert len(result.stdout.splitlines()) <= 51
         top_level_help[entry_point] = result.stdout
     assert top_level_help["libresbx"] == top_level_help["sbx"]
+
+    helper_help = _run(
+        [
+            str(environment / "bin" / "python"),
+            "-m",
+            "libresbx.port_forward_helper",
+            "--help",
+        ],
+        cwd=smoke_cwd,
+        env=smoke_env,
+    )
+    assert helper_help.stdout.startswith(
+        "usage: python -m libresbx.port_forward_helper"
+    )
+    ports_help = _run(
+        [str(environment / "bin" / "sbx"), "ports", "--help"],
+        cwd=smoke_cwd,
+        env=smoke_env,
+    )
+    assert ports_help.stdout.startswith("Usage: sbx ports")
+    assert "--publish SPEC" in ports_help.stdout
 
     fake_msb = smoke_home / ".local" / "bin" / "msb"
     provider_log = tmp_path / "provider.log"
