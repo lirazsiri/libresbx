@@ -629,3 +629,27 @@ LibreSBX against real Microsandbox for publish and host reachability, SSH-child
 recovery, stop and same-port restart, conflict recovery, last unpublish, and
 successful removal cleanup. Remaining nonblocking edge cases resume only after
 that evidence passes.
+
+### Group 1 fix attempt 2 and early real E2E, 2026-08-24
+
+- **Candidate:** `0729bed13d0b14026ab70cdb1aa6b555e8b7f486`
+- **Subject:** `Close port forwarding lifecycle races`
+- **Focused validation:** 105 forwarding tests passed. Three lock and removal
+  ordering regressions passed, the removal-focused backend set reported 73
+  passes, and the broad focused set reported 909 passes. Compile, diff,
+  installed-wheel helper help, and installed ports help checks passed.
+- **Real environment:** Fresh wheel in an isolated host root, Microsandbox
+  0.6.8, isolated `MSB_HOME` and `XDG_STATE_HOME`, and a fresh managed
+  `docker/sandbox-templates:codex` sandbox. Guest Python HTTP on port 8080 was
+  verified from inside the sandbox.
+- **Happy-flow pass:** Publishing guest port 8080 to an exact host TCP4 port
+  returned `active`; after the CLI exited, the host received HTTP 200 through
+  that listener.
+- **Happy-flow failure:** Publishing a second mapping for the same sandbox
+  reported an existing exact-listener conflict, changed the retained first
+  mapping to `conflict`, and made the previously reachable first host port
+  refuse connections. The isolated sandbox was removed and no forwarding
+  helper remained.
+- **Disposition:** Attempt 2 of 5 is not ready for review or integration.
+  Attempt 3 must fix this multi-mapping update failure and add a regression
+  that performs traffic through the first mapping before adding the second.
