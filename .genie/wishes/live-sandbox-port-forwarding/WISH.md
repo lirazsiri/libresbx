@@ -592,3 +592,30 @@ zero-mapping no-helper rule are explicit decisions with corresponding tests.
   untouched tests. Real-provider verification remains assigned to Group 2.
 - **Budget:** Attempt 1 of 3 used. Fresh functional and quality re-reviews are
   required before integration.
+
+### Group 1 re-review after fix attempt 1, 2026-08-24
+
+- **Target:** `442cc91907b36cfb025230d9c53aaa5b34b51de6`
+- **Functional verdict:** FIX-FIRST
+- **Quality verdict:** FIX-FIRST
+- **Resolved:** Observable readiness, safe inventory absence, wildcard overlap,
+  status-write suppression, verified termination, primary mutation locking,
+  logical identity across IPv6 availability changes, bounded diagnostics,
+  helper handoff, and fresh-key coverage passed re-review.
+- **HIGH:** A publish selected before successful removal can acquire the owner
+  lock after cleanup and recreate state for the removed sandbox. Revalidate
+  exact owner and running state after acquiring the mutation lock.
+- **HIGH:** A schema-invalid successful inspect response can still collapse to
+  empty labels and be treated as replacement evidence. Preserve state unless
+  inspect structure and ownership fields are valid.
+- **HIGH:** Add deterministic run-loop coverage for active SSH child restart,
+  conflict recovery to active, and terminal retirement with state removal.
+- **MEDIUM:** Convert shared selector/provider contract errors at the ports
+  boundary, and bind forwarding cleanup to confirmed provider removal even if
+  later Docker-volume cleanup fails.
+- **Validation:** Both reviewers verified the exact clean snapshot and diff.
+  The functional reviewer confirmed all original functional findings except
+  the two new race/schema paths. The quality reviewer verified the prior
+  performance, identity, key, and shutdown fixes.
+- **Budget:** Attempt 1 of 3 completed. Attempt 2 of 3 is authorized for only
+  these remaining findings.
