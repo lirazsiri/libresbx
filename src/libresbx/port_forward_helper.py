@@ -114,7 +114,35 @@ class ForwardingHelper:
                 now = time.monotonic()
                 if self._ssh_child is not None:
                     if self._ssh_child.poll() is None:
-                        self._write_status(desired, ForwardState.ACTIVE)
+                        if now < next_inspection:
+                            self._write_status(desired, ForwardState.ACTIVE)
+                            self._wait_for_change(
+                                min(RECONNECT_MIN_SECONDS, next_inspection - now)
+                            )
+                            continue
+                        observed = self._inspect_owner(desired)
+                        next_inspection = (
+                            time.monotonic() + STOPPED_POLL_SECONDS
+                        )
+                        if observed.state == "retired":
+                            self._retire_state()
+                            return 0
+                        if observed.state == "waiting":
+                            self._terminate_ssh()
+                            self._write_status(
+                                desired,
+                                ForwardState.WAITING,
+                                observed.diagnostic,
+                            )
+                            self._wait_for_change(STOPPED_POLL_SECONDS)
+                            continue
+                        self._write_status(
+                            desired,
+                            ForwardState.ACTIVE,
+                            observed.diagnostic
+                            if observed.state == "transient"
+                            else "",
+                        )
                         self._wait_for_change(RECONNECT_MIN_SECONDS)
                         continue
                     self._ssh_child = None
@@ -130,12 +158,12 @@ class ForwardingHelper:
                     self._wait_for_change(min(RECONNECT_MIN_SECONDS, next_inspection - now))
                     continue
                 observed = self._inspect_owner(desired)
+                next_inspection = time.monotonic() + STOPPED_POLL_SECONDS
                 if observed.state == "retired":
                     self._retire_state()
                     return 0
                 if observed.state == "waiting":
                     self._write_status(desired, ForwardState.WAITING, observed.diagnostic)
-                    next_inspection = time.monotonic() + STOPPED_POLL_SECONDS
                     self._wait_for_change(STOPPED_POLL_SECONDS)
                     continue
                 if observed.state == "transient":

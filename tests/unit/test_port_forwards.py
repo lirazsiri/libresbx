@@ -854,6 +854,147 @@ def test_helper_run_reports_waiting_without_starting_ssh(tmp_path, monkeypatch):
     assert starts == []
 
 
+def test_helper_active_child_stops_when_provider_becomes_stopped(
+    tmp_path, monkeypatch
+):
+    desired = DesiredState(owner(tmp_path), 1, (mapping(), mapping(3001, 8081)))
+    worker = helper(tmp_path, monkeypatch, desired)
+    clock = [0.0]
+    inspections = []
+    observations = iter(
+        (ProviderObservation("running"), ProviderObservation("waiting", "stopped"))
+    )
+    child = FakeChild()
+    starts = []
+    monkeypatch.setattr(helper_module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(helper_module, "listeners_are_available", lambda listeners: True)
+    monkeypatch.setattr(worker, "_await_ssh_ready", lambda listeners: True)
+
+    def inspect(current):
+        inspections.append(clock[0])
+        return next(observations)
+
+    def start(current):
+        starts.append(current)
+        worker._ssh_child = child
+
+    def wait(seconds):
+        clock[0] += seconds
+        status = read_status(worker.paths)
+        if status is not None and status.state is ForwardState.WAITING:
+            worker._stop = True
+
+    monkeypatch.setattr(worker, "_inspect_owner", inspect)
+    monkeypatch.setattr(worker, "_start_ssh", start)
+    monkeypatch.setattr(worker, "_wait_for_change", wait)
+
+    assert worker.run() == 0
+    assert inspections == [0.0, helper_module.STOPPED_POLL_SECONDS]
+    assert starts == [desired]
+    assert child.terminated
+    status = read_status(worker.paths)
+    assert status is not None and status.state is ForwardState.WAITING
+    assert status.ssh_pid is None
+
+
+def test_helper_active_inspection_rate_is_bounded_per_sandbox(tmp_path, monkeypatch):
+    desired = DesiredState(owner(tmp_path), 1, (mapping(),))
+    worker = helper(tmp_path, monkeypatch, desired)
+    clock = [0.0]
+    inspections = []
+    monkeypatch.setattr(helper_module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(helper_module, "listeners_are_available", lambda listeners: True)
+    monkeypatch.setattr(worker, "_await_ssh_ready", lambda listeners: True)
+    monkeypatch.setattr(
+        worker,
+        "_start_ssh",
+        lambda current: setattr(worker, "_ssh_child", FakeChild()),
+    )
+
+    def inspect(current):
+        inspections.append(clock[0])
+        return ProviderObservation("running")
+
+    def wait(seconds):
+        clock[0] += seconds
+        if len(inspections) == 3:
+            worker._stop = True
+
+    monkeypatch.setattr(worker, "_inspect_owner", inspect)
+    monkeypatch.setattr(worker, "_wait_for_change", wait)
+
+    assert worker.run() == 0
+    assert inspections == [
+        0.0,
+        helper_module.STOPPED_POLL_SECONDS,
+        helper_module.STOPPED_POLL_SECONDS * 2,
+    ]
+
+
+def test_helper_stopped_polling_resumes_complete_set_without_serve_while_waiting(
+    tmp_path, monkeypatch
+):
+    desired = DesiredState(owner(tmp_path), 1, (mapping(), mapping(3001, 8081)))
+    worker = helper(tmp_path, monkeypatch, desired)
+    clock = [0.0]
+    observed = []
+    states = iter(
+        (
+            ProviderObservation("waiting"),
+            ProviderObservation("waiting"),
+            ProviderObservation("running"),
+        )
+    )
+    starts = []
+    monkeypatch.setattr(helper_module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(helper_module, "listeners_are_available", lambda listeners: True)
+    monkeypatch.setattr(worker, "_await_ssh_ready", lambda listeners: True)
+
+    def inspect(current):
+        observed.append(clock[0])
+        return next(states)
+
+    def start(current):
+        starts.append(current)
+        worker._ssh_child = FakeChild()
+
+    def wait(seconds):
+        clock[0] += seconds
+        status = read_status(worker.paths)
+        if starts and status is not None and status.state is ForwardState.ACTIVE:
+            worker._stop = True
+
+    monkeypatch.setattr(worker, "_inspect_owner", inspect)
+    monkeypatch.setattr(worker, "_start_ssh", start)
+    monkeypatch.setattr(worker, "_wait_for_change", wait)
+
+    assert worker.run() == 0
+    assert observed == [
+        0.0,
+        helper_module.STOPPED_POLL_SECONDS,
+        helper_module.STOPPED_POLL_SECONDS * 2,
+    ]
+    assert starts == [desired]
+    assert len(starts[0].mappings) == 2
+
+
+def test_helper_empty_desired_set_performs_no_provider_inspection(
+    tmp_path, monkeypatch
+):
+    desired = DesiredState(owner(tmp_path), 1, ())
+    worker = helper(tmp_path, monkeypatch, desired)
+    inspections = []
+    monkeypatch.setattr(
+        worker,
+        "_inspect_owner",
+        lambda current: inspections.append(current) or ProviderObservation("running"),
+    )
+
+    assert worker.run() == 0
+    assert inspections == []
+    assert not worker.paths.lease.exists()
+
+
 def test_helper_run_reports_exact_listener_conflict_and_retries(tmp_path, monkeypatch):
     desired = DesiredState(owner(tmp_path), 1, (mapping(),))
     worker = helper(tmp_path, monkeypatch, desired)
@@ -882,6 +1023,8 @@ def test_helper_run_restarts_one_complete_ssh_child_after_revision_reload(
     worker = helper(tmp_path, monkeypatch, first)
     children = []
     reload_written = False
+    clock = [0.0]
+    monkeypatch.setattr(helper_module.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(worker, "_inspect_owner", lambda current: ProviderObservation("running"))
     monkeypatch.setattr(helper_module, "listeners_are_available", lambda listeners: True)
     monkeypatch.setattr(worker, "_await_ssh_ready", lambda listeners: True)
@@ -891,13 +1034,14 @@ def test_helper_run_restarts_one_complete_ssh_child_after_revision_reload(
         children.append((current.revision, child))
         worker._ssh_child = child
 
-    def wait(_seconds):
+    def wait(seconds):
         nonlocal reload_written
+        clock[0] += seconds
         if not reload_written:
             reload_written = True
             write_desired(worker.paths, second)
             worker._reload = True
-        else:
+        elif len(children) == 2:
             worker._stop = True
 
     monkeypatch.setattr(worker, "_start_ssh", start)
@@ -994,7 +1138,8 @@ def test_helper_run_restarts_unchanged_complete_set_after_active_child_exits(
     desired = DesiredState(owner(tmp_path), 1, (mapping(), mapping(3001, 8081)))
     worker = helper(tmp_path, monkeypatch, desired)
     children = []
-    waits = 0
+    clock = [0.0]
+    monkeypatch.setattr(helper_module.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(worker, "_inspect_owner", lambda current: ProviderObservation("running"))
     monkeypatch.setattr(helper_module, "listeners_are_available", lambda listeners: True)
     monkeypatch.setattr(worker, "_await_ssh_ready", lambda listeners: True)
@@ -1004,12 +1149,11 @@ def test_helper_run_restarts_unchanged_complete_set_after_active_child_exits(
         children.append(child)
         worker._ssh_child = child
 
-    def wait(_seconds):
-        nonlocal waits
-        waits += 1
-        if waits == 1:
+    def wait(seconds):
+        clock[0] += seconds
+        if len(children) == 1 and children[0].running:
             children[0].running = False
-        elif waits == 3:
+        elif len(children) == 2:
             worker._stop = True
 
     monkeypatch.setattr(worker, "_start_ssh", start)
