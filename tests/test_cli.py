@@ -2805,6 +2805,24 @@ def test_ports_route_stays_local_and_passes_parsed_contract(
     assert kwargs["dependencies"].resolve_sandbox is not None
 
 
+def test_ports_root_selector_fails_before_discovery_or_provider(
+    tmp_path, monkeypatch, capsys
+):
+    def unexpected(*args, **kwargs):
+        pytest.fail(f"invalid ports selector reached runtime: {args} {kwargs}")
+
+    monkeypatch.setattr(cli, "discover_microsandbox", unexpected)
+
+    assert main(
+        ["ports", "/"],
+        environment={"HOME": str(tmp_path)},
+        microsandbox_dependencies=MicrosandboxDependencies(run=unexpected),
+    ) == 1
+    assert capsys.readouterr().err == (
+        "ports requires one sandbox; '/' is not valid\n"
+    )
+
+
 def test_managed_run_port_reconciliation_is_skipped_when_no_mappings(
     tmp_path, monkeypatch
 ):

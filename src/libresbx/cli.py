@@ -2589,6 +2589,11 @@ def main(
                     raise InfrastructureFailure(
                         str(error), stream=OutputStream.STDERR
                     ) from error
+            if provider_command == "ports" and route.selector == "/":
+                raise InfrastructureFailure(
+                    "ports requires one sandbox; '/' is not valid",
+                    stream=OutputStream.STDERR,
+                )
             home = runtime_environment.get("HOME")
             if not home:
                 raise InfrastructureFailure(
