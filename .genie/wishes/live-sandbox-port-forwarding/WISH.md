@@ -1025,3 +1025,23 @@ independent review follows each focused validation.
 - **Disposition:** The process-free stopped lifecycle is integrated. The fix
   task can close after its clean lane is archived and removed, then Group 2
   may resume against this integration commit.
+
+### Group 2 delivery attempt 1, 2026-08-24
+
+- **Candidate:** `d611b460c0399819af127d863d574128b08cf60e`
+  (`Document and prove sticky port publishing`).
+- **Happy flow:** Focused documentation and packaging checks passed 61 tests
+  with the opt-in real test skipped by default. The enabled installed-wheel
+  test passed with isolated state, HTTP reachability, two mappings, SSH-child
+  recovery, process-free stop, stopped port replacement, managed reuse with a
+  new helper, unpublish, removal, and empty final inventory.
+- **Review:** Both independent reviewers returned `FIX-FIRST`. The test avoids
+  the promised retained-port conflict/retry and does not cover a never-mapped
+  sandbox through run, list, stop, and removal with forwarding-call evidence.
+  Its cleanup can discover helpers outside the fixture-owned sandbox set when
+  given a nonfresh state root, cleanup exceptions can abort later cleanup, and
+  sandbox ownership is recorded too late after launch. README and manual also
+  omit conflict/retry and the explicit boundary that Microsandbox owns guest
+  shutdown while LibreSBX retires only host forwarding.
+- **Budget:** Attempt 1 of 3 is used. Attempt 2 is limited to these missing
+  real-runtime, cleanup-ownership, failure-cleanup, and documentation proofs.
