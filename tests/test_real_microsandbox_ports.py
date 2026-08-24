@@ -33,6 +33,7 @@ SBX_EXECUTABLE = "SANDBOX_BIN"
 COMMAND_TIMEOUT = 15 * 60.0
 SETTLE_TIMEOUT = 30.0
 _SAFE_IMAGE = re.compile(r"\A[^\s\x00-\x1f\x7f]+\Z")
+Owner = tuple[str, str, str]
 
 
 @dataclass
@@ -42,14 +43,16 @@ class RealPortsRuntime:
     image: str
     project: Path
     environment: dict[str, str]
-    before_sandboxes: set[str]
     provider_log: Path
-    owned_sandboxes: set[str] = field(default_factory=set)
-    owned_processes: dict[int, int] = field(default_factory=dict)
+    owned_processes: dict[int, tuple[int, Owner]] = field(default_factory=dict)
+
+    @property
+    def state_root(self) -> Path:
+        return Path(self.environment["XDG_STATE_HOME"])
 
     @property
     def ports_root(self) -> Path:
-        return Path(self.environment["XDG_STATE_HOME"]) / "libresbx" / "ports"
+        return self.state_root / "libresbx" / "ports"
 
 
 def _run(
@@ -157,23 +160,61 @@ def _provider_calls(runtime: RealPortsRuntime) -> list[list[str]]:
     return calls  # type: ignore[return-value]
 
 
-def _owned_sandbox_names(runtime: RealPortsRuntime) -> set[str]:
-    created = set()
+def _created_owners(runtime: RealPortsRuntime) -> dict[str, Owner]:
+    owners = {}
     for call in _provider_calls(runtime):
-        if call[:1] == ["create"] and "--name" in call:
-            name_index = call.index("--name") + 1
-            assert name_index < len(call), call
-            created.add(call[name_index])
-    return runtime.owned_sandboxes | created
+        if call[:1] != ["create"] or "--name" not in call:
+            continue
+        name_index = call.index("--name") + 1
+        assert name_index < len(call), call
+        labels = {}
+        for index, argument in enumerate(call[:-1]):
+            if argument == "--label":
+                key, separator, value = call[index + 1].partition("=")
+                assert separator, call
+                labels[key] = value
+        identity = labels.get("sbx.identity")
+        creation = labels.get("sbx.creation")
+        assert labels.get("sbx.managed") == "true", call
+        assert identity is not None and re.fullmatch(r"[0-9a-f]{64}", identity), call
+        assert creation is not None and re.fullmatch(r"[0-9a-f]{32}", creation), call
+        exact_owner = (call[name_index], identity, creation)
+        previous = owners.setdefault(exact_owner[0], exact_owner)
+        assert previous == exact_owner, (previous, exact_owner)
+    return owners
 
 
-def _owner_identity(document: object) -> tuple[str, str, str] | None:
+def _owner_identity(document: object) -> Owner | None:
     if not isinstance(document, dict):
         return None
     owner = document.get("owner")
     if not isinstance(owner, dict):
         return None
     values = tuple(owner.get(name) for name in ("sandbox", "identity", "creation"))
+    if not all(isinstance(value, str) for value in values):
+        return None
+    return values  # type: ignore[return-value]
+
+
+def _inspect_owner(runtime: RealPortsRuntime, sandbox: str) -> Owner | None:
+    result = _run(
+        (runtime.msb, "inspect", "--format", "json", sandbox),
+        cwd=runtime.project,
+        environment=runtime.environment,
+        timeout=120,
+    )
+    if result.returncode != 0:
+        return None
+    document = json.loads(result.stdout)
+    if not isinstance(document, dict):
+        return None
+    config = document.get("active_config") or document.get("config")
+    if not isinstance(config, dict):
+        return None
+    labels = config.get("labels")
+    if not isinstance(labels, dict) or labels.get("sbx.managed") != "true":
+        return None
+    values = (sandbox, labels.get("sbx.identity"), labels.get("sbx.creation"))
     if not all(isinstance(value, str) for value in values):
         return None
     return values  # type: ignore[return-value]
@@ -239,11 +280,13 @@ def _assert_no_forwarding_runtime(runtime: RealPortsRuntime, sandbox: str) -> No
     assert _owned_proxy_pids(runtime, sandbox) == ()
 
 
-def _remember_process(runtime: RealPortsRuntime, pid: int) -> int:
+def _remember_process(runtime: RealPortsRuntime, pid: int, owner: Owner) -> int:
+    assert owner in _created_owners(runtime).values()
     identity = _process_identity(pid)
     assert identity is not None, f"owned process disappeared before recording: {pid}"
-    previous = runtime.owned_processes.setdefault(pid, identity)
-    assert previous == identity, f"owned PID was reused during the proof: {pid}"
+    record = (identity, owner)
+    previous = runtime.owned_processes.setdefault(pid, record)
+    assert previous == record, f"owned PID was reused during the proof: {pid}"
     return identity
 
 
@@ -295,18 +338,31 @@ def _cleanup_command(
 def _cleanup(runtime: RealPortsRuntime) -> None:
     failures: list[str] = []
     try:
-        owned = _owned_sandbox_names(runtime)
+        owners = _created_owners(runtime)
     except (OSError, json.JSONDecodeError, AssertionError) as error:
-        owned = set(runtime.owned_sandboxes)
+        owners = {}
         failures.append(f"read fixture provider log failed: {error}")
-    try:
-        current = _inventory(runtime)
-    except (OSError, subprocess.TimeoutExpired, AssertionError) as error:
-        current = set(owned)
-        failures.append(f"inventory before cleanup failed: {error}")
-    owned |= current - runtime.before_sandboxes
 
-    for name in sorted(owned & current):
+    for status_path in runtime.ports_root.glob("*/status.json"):
+        try:
+            status = json.loads(status_path.read_text())
+            owner = _owner_identity(status)
+            if owner not in owners.values():
+                continue
+            helper_pid = status.get("helper", {}).get("pid")
+            if isinstance(helper_pid, int):
+                _remember_process(runtime, helper_pid, owner)
+        except (OSError, json.JSONDecodeError, AssertionError) as error:
+            failures.append(f"read forwarding cleanup state {status_path}: {error}")
+
+    for name, expected_owner in sorted(owners.items()):
+        try:
+            current_owner = _inspect_owner(runtime, name)
+        except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as error:
+            failures.append(f"inspect fixture sandbox {name} failed: {error}")
+            continue
+        if current_owner != expected_owner:
+            continue
         primary = _cleanup_command(
             runtime,
             (runtime.sbx, "rm", "--force", name),
@@ -323,19 +379,10 @@ def _cleanup(runtime: RealPortsRuntime) -> None:
         if fallback is not None:
             failures.append(fallback)
 
-    for status_path in runtime.ports_root.glob("*/status.json"):
-        try:
-            status = json.loads(status_path.read_text())
-            owner = _owner_identity(status)
-            if owner is None or owner[0] not in owned:
-                continue
-            helper_pid = status.get("helper", {}).get("pid")
-            if isinstance(helper_pid, int):
-                _remember_process(runtime, helper_pid)
-        except (OSError, json.JSONDecodeError, AssertionError) as error:
-            failures.append(f"read forwarding cleanup state {status_path}: {error}")
-
-    for pid, identity in tuple(runtime.owned_processes.items()):
+    for pid, (identity, owner) in tuple(runtime.owned_processes.items()):
+        if owner not in owners.values():
+            failures.append(f"process {pid} has no exact fixture owner")
+            continue
         try:
             observed_identity = _process_identity(pid)
         except AssertionError as error:
@@ -359,32 +406,13 @@ def _cleanup(runtime: RealPortsRuntime) -> None:
             except BaseException as error:
                 failures.append(f"terminate helper {pid}: {error}")
 
-    owned_state_directories: set[Path] = set()
-    for state_path in (
-        *runtime.ports_root.glob("*/desired.json"),
-        *runtime.ports_root.glob("*/status.json"),
-    ):
+    for name, expected_owner in sorted(owners.items()):
         try:
-            document = json.loads(state_path.read_text())
-            owner = _owner_identity(document)
-        except (OSError, json.JSONDecodeError) as error:
-            failures.append(f"read retained forwarding state {state_path} failed: {error}")
-            continue
-        if owner is not None and owner[0] in owned:
-            owned_state_directories.add(state_path.parent)
-    for directory in sorted(owned_state_directories):
-        try:
-            shutil.rmtree(directory)
-        except OSError as error:
-            failures.append(f"remove forwarding state {directory}: {error}")
-
-    try:
-        remaining = _inventory(runtime) - runtime.before_sandboxes
-        if remaining:
-            failures.append(f"owned sandboxes remain: {sorted(remaining)}")
-    except (OSError, subprocess.TimeoutExpired, AssertionError) as error:
-        failures.append(f"final inventory failed: {error}")
-    for pid, identity in runtime.owned_processes.items():
+            if _inspect_owner(runtime, name) == expected_owner:
+                failures.append(f"owned sandbox remains: {name}")
+        except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as error:
+            failures.append(f"final fixture sandbox check {name} failed: {error}")
+    for pid, (identity, _owner) in runtime.owned_processes.items():
         try:
             if _process_identity(pid) == identity:
                 failures.append(
@@ -392,6 +420,14 @@ def _cleanup(runtime: RealPortsRuntime) -> None:
                 )
         except (OSError, AssertionError) as error:
             failures.append(f"final owned process check {pid} failed: {error}")
+    try:
+        shutil.rmtree(runtime.state_root)
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        failures.append(f"remove fixture forwarding root {runtime.state_root}: {error}")
+    if runtime.state_root.exists():
+        failures.append(f"fixture forwarding root remains: {runtime.state_root}")
     if failures:
         raise AssertionError("; ".join(failures))
 
@@ -477,14 +513,13 @@ def real_ports_runtime(tmp_path: Path):
         image,
         project,
         environment,
-        set(),
         provider_log,
     )
-    runtime.before_sandboxes = _inventory(runtime)
-    if runtime.before_sandboxes:
+    initial_sandboxes = _inventory(runtime)
+    if initial_sandboxes:
         pytest.fail(
             "real ports proof requires an empty isolated Microsandbox home: "
-            f"{sorted(runtime.before_sandboxes)}"
+            f"{sorted(initial_sandboxes)}"
         )
     _require_success(
         _run((sbx, "ports", "--help"), cwd=project, environment=environment),
@@ -524,7 +559,7 @@ def _ports_json(
 
 
 def _create_sandbox(runtime: RealPortsRuntime, cwd: Path, operation: str) -> str:
-    before = _inventory(runtime)
+    before = _created_owners(runtime)
     created = _require_success(
         _cli(
             runtime,
@@ -537,12 +572,11 @@ def _create_sandbox(runtime: RealPortsRuntime, cwd: Path, operation: str) -> str
         ),
         operation,
     )
-    current = _inventory(runtime)
-    new_names = current - before
+    current = _created_owners(runtime)
+    new_names = current.keys() - before.keys()
     assert len(new_names) == 1, (created.stderr, current)
     sandbox = new_names.pop()
-    assert sandbox in _owned_sandbox_names(runtime)
-    runtime.owned_sandboxes.add(sandbox)
+    assert _inspect_owner(runtime, sandbox) == current[sandbox]
     return sandbox
 
 
@@ -553,7 +587,7 @@ def _owner_state(runtime: RealPortsRuntime) -> tuple[Path, dict, dict]:
     desired = json.loads(desired_paths[0].read_text())
     status = json.loads((directory / "status.json").read_text())
     owner = _owner_identity(desired)
-    assert owner is not None and owner[0] in _owned_sandbox_names(runtime)
+    assert owner in _created_owners(runtime).values()
     assert _owner_identity(status) == owner
     return directory, desired, status
 
@@ -633,58 +667,128 @@ def _listing_in_state(
     return listing
 
 
-def test_cleanup_continues_after_timeout_and_nonzero_fallback(
+def test_cleanup_uses_exact_owners_and_continues_after_removal_failures(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     state_home = tmp_path / "state"
     state_directory = state_home / "libresbx" / "ports" / "owned"
     state_directory.mkdir(parents=True)
-    owner = {
-        "sandbox": "one",
-        "identity": "a" * 64,
-        "creation": "b" * 32,
-    }
-    (state_directory / "desired.json").write_text(json.dumps({"owner": owner}))
+    owner_one = ("one", "a" * 64, "1" * 32)
+    owner_two = ("two", "b" * 64, "2" * 32)
+    owner_three = ("three", "c" * 64, "3" * 32)
+    expected = {owner[0]: owner for owner in (owner_one, owner_two, owner_three)}
+    replacement_one = ("one", owner_one[1], "f" * 32)
+    provider_log = tmp_path / "calls.jsonl"
+
+    def create_call(owner: Owner) -> list[str]:
+        return [
+            "create",
+            "--name",
+            owner[0],
+            "--label",
+            "sbx.managed=true",
+            "--label",
+            f"sbx.identity={owner[1]}",
+            "--label",
+            f"sbx.creation={owner[2]}",
+            "example.invalid/image:exact",
+        ]
+
+    provider_log.write_text(
+        "".join(f"{json.dumps(create_call(owner))}\n" for owner in expected.values())
+    )
+    (state_directory / "status.json").write_text(
+        json.dumps(
+            {
+                "owner": dict(zip(("sandbox", "identity", "creation"), owner_two)),
+                "helper": {"pid": 4242},
+            }
+        )
+    )
+    (state_home / "libresbx" / "provider.key").write_text("fixture-key")
+    (state_directory / "desired.lock").touch()
+    replacement_state = state_directory.parent / "same-name-replacement"
+    replacement_state.mkdir()
+    (replacement_state / "status.json").write_text(
+        json.dumps(
+            {
+                "owner": dict(
+                    zip(("sandbox", "identity", "creation"), replacement_one)
+                ),
+                "helper": {"pid": 4343},
+            }
+        )
+    )
     runtime = RealPortsRuntime(
         Path("/exact/msb"),
         Path("/installed/sbx"),
         "example.invalid/image:exact",
         tmp_path,
         {"XDG_STATE_HOME": str(state_home)},
-        set(),
-        tmp_path / "calls.jsonl",
-        owned_sandboxes={"one", "two"},
-    )
-    inventories = iter(({"one", "two"}, set()))
-    monkeypatch.setattr(
-        sys.modules[__name__],
-        "_inventory",
-        lambda _runtime: next(inventories),
+        provider_log,
     )
     calls: list[tuple[str, ...]] = []
+    removed: set[str] = set()
+    unlogged = ("unlogged", "d" * 64, "4" * 32)
+    current = {**expected, "one": replacement_one, "unlogged": unlogged}
+    inspected: list[str] = []
+
+    def fake_inspect(_runtime, name):
+        inspected.append(name)
+        return None if name in removed else current[name]
+
+    monkeypatch.setattr(sys.modules[__name__], "_inspect_owner", fake_inspect)
 
     def fake_run(argv, **_kwargs):
         rendered = tuple(os.fspath(item) for item in argv)
         calls.append(rendered)
-        if rendered[:2] == ("/installed/sbx", "rm") and rendered[-1] == "one":
+        if rendered[:2] == ("/installed/sbx", "rm") and rendered[-1] == "two":
             raise subprocess.TimeoutExpired(rendered, 180)
-        if rendered[:2] == ("/exact/msb", "rm") and rendered[-1] == "one":
+        if rendered[:2] == ("/exact/msb", "rm") and rendered[-1] == "two":
             return subprocess.CompletedProcess(rendered, 7, "", "fallback failed")
+        if rendered[:2] == ("/installed/sbx", "rm") and rendered[-1] == "three":
+            raise OSError("primary unavailable")
+        removed.add(rendered[-1])
         return subprocess.CompletedProcess(rendered, 0, "", "")
 
     monkeypatch.setattr(sys.modules[__name__], "_run", fake_run)
+    process_alive = True
+    process_cleanup: list[tuple[int, int]] = []
+
+    def fake_process_identity(_pid):
+        return 99 if process_alive else None
+
+    def fake_wait_process_gone(pid, identity):
+        nonlocal process_alive
+        process_cleanup.append((pid, identity))
+        process_alive = False
+
+    monkeypatch.setattr(sys.modules[__name__], "_process_identity", fake_process_identity)
+    monkeypatch.setattr(
+        sys.modules[__name__],
+        "_process_argv",
+        lambda _pid: ("python", "-m", "libresbx.port_forward_helper"),
+    )
+    monkeypatch.setattr(sys.modules[__name__], "_wait_process_gone", fake_wait_process_gone)
 
     with pytest.raises(AssertionError) as captured:
         _cleanup(runtime)
 
     assert "timed out" in str(captured.value)
     assert "fallback failed" in str(captured.value)
+    assert "primary unavailable" in str(captured.value)
+    assert "owned sandbox remains: two" in str(captured.value)
     assert calls == [
-        ("/installed/sbx", "rm", "--force", "one"),
-        ("/exact/msb", "rm", "--force", "--quiet", "one"),
+        ("/installed/sbx", "rm", "--force", "three"),
+        ("/exact/msb", "rm", "--force", "--quiet", "three"),
         ("/installed/sbx", "rm", "--force", "two"),
+        ("/exact/msb", "rm", "--force", "--quiet", "two"),
     ]
-    assert not state_directory.exists()
+    assert "unlogged" not in inspected
+    assert current["one"] == replacement_one
+    assert current["unlogged"] == unlogged
+    assert process_cleanup == [(4242, 99)]
+    assert not state_home.exists()
 
 
 def test_installed_ports_publish_reconnect_stickiness_and_cleanup(
@@ -716,7 +820,6 @@ def test_installed_ports_publish_reconnect_stickiness_and_cleanup(
     never_calls = _provider_calls(runtime)[never_calls_start:]
     assert never_calls
     assert not [call for call in never_calls if call[:1] == ["ssh"]]
-    runtime.owned_sandboxes.remove(never_sandbox)
 
     sandbox = _create_sandbox(
         runtime,
@@ -760,11 +863,13 @@ def test_installed_ports_publish_reconnect_stickiness_and_cleanup(
 
     state_dir, desired, status = _owner_state(runtime)
     assert desired["owner"]["sandbox"] == sandbox
+    owner = _owner_identity(desired)
+    assert owner is not None
     helper_pid = status["helper"]["pid"]
     ssh_pid = status["ssh"]["pid"]
     assert isinstance(helper_pid, int) and isinstance(ssh_pid, int)
-    helper_identity = _remember_process(runtime, helper_pid)
-    ssh_identity = _remember_process(runtime, ssh_pid)
+    helper_identity = _remember_process(runtime, helper_pid, owner)
+    ssh_identity = _remember_process(runtime, ssh_pid, owner)
     assert "libresbx.port_forward_helper" in _process_argv(helper_pid)
     ssh_argv = _process_argv(ssh_pid)
     assert ssh_argv.count("-L") == sum(
@@ -777,7 +882,7 @@ def test_installed_ports_publish_reconnect_stickiness_and_cleanup(
     )
     assert len(proxy_pids) == 1, proxy_pids
     proxy_pid = proxy_pids[0]  # type: ignore[index]
-    _remember_process(runtime, proxy_pid)
+    _remember_process(runtime, proxy_pid, owner)
 
     os.kill(ssh_pid, signal.SIGTERM)
     _wait_process_gone(ssh_pid, ssh_identity)
@@ -796,14 +901,14 @@ def test_installed_ports_publish_reconnect_stickiness_and_cleanup(
 
     reconnected = _wait_for(reconnected_status, "one replacement SSH child")
     replacement_ssh = reconnected["ssh"]["pid"]  # type: ignore[index]
-    replacement_ssh_identity = _remember_process(runtime, replacement_ssh)
+    replacement_ssh_identity = _remember_process(runtime, replacement_ssh, owner)
     reconnected_proxy_pids = _wait_for(
         lambda: _owned_proxy_pids(runtime, sandbox),
         "replacement msb ssh serve proxy",
     )
     assert len(reconnected_proxy_pids) == 1, reconnected_proxy_pids
     reconnected_proxy = reconnected_proxy_pids[0]  # type: ignore[index]
-    reconnected_proxy_identity = _remember_process(runtime, reconnected_proxy)
+    reconnected_proxy_identity = _remember_process(runtime, reconnected_proxy, owner)
     assert _process_identity(helper_pid) == helper_identity
     _wait_for(lambda: _http_works(first_port), "first mapping after SSH reconnect")
     _wait_for(lambda: _http_works(second_port), "second mapping after SSH reconnect")
@@ -847,32 +952,38 @@ def test_installed_ports_publish_reconnect_stickiness_and_cleanup(
         } == {first_port, second_port}
         conflict_helper = conflict_status["helper"]["pid"]
         assert isinstance(conflict_helper, int) and conflict_helper != helper_pid
-        conflict_helper_identity = _remember_process(runtime, conflict_helper)
+        conflict_helper_identity = _remember_process(runtime, conflict_helper, owner)
         assert conflict_status["ssh"]["pid"] is None
         assert _owned_proxy_pids(runtime, sandbox) == ()
+        _start_guest_http(runtime, sandbox)
     finally:
         busy_retained_port.close()
 
+    def endpoints_recovered_without_invocation():
+        assert _process_identity(conflict_helper) == conflict_helper_identity
+        return _http_works(first_port) and _http_works(second_port)
+
+    _wait_for(
+        endpoints_recovered_without_invocation,
+        "automatic HTTP recovery without another LibreSBX invocation",
+    )
     exact_recovery = _wait_for(
         lambda: _listing_in_state(runtime, sandbox, 2, "active"),
-        "automatic retry on the retained exact ports",
+        "active listing after raw endpoint recovery",
     )
     assert int(_mapping_for(exact_recovery, 8080)["host_port"]) == first_port  # type: ignore[arg-type]
     assert int(_mapping_for(exact_recovery, 8081)["host_port"]) == second_port  # type: ignore[arg-type]
     _, _, exact_status = _owner_state(runtime)
     exact_ssh = exact_status["ssh"]["pid"]
     assert isinstance(exact_ssh, int)
-    exact_ssh_identity = _remember_process(runtime, exact_ssh)
+    exact_ssh_identity = _remember_process(runtime, exact_ssh, owner)
     exact_proxy_pids = _wait_for(
         lambda: _owned_proxy_pids(runtime, sandbox),
         "the exact-port recovery proxy",
     )
     assert len(exact_proxy_pids) == 1, exact_proxy_pids
     exact_proxy = exact_proxy_pids[0]  # type: ignore[index]
-    exact_proxy_identity = _remember_process(runtime, exact_proxy)
-    _start_guest_http(runtime, sandbox)
-    _wait_for(lambda: _http_works(first_port), "HTTP after exact-port conflict recovery")
-    _wait_for(lambda: _http_works(second_port), "second HTTP after conflict recovery")
+    exact_proxy_identity = _remember_process(runtime, exact_proxy, owner)
 
     _require_success(
         _cli(runtime, "stop", sandbox),
@@ -932,17 +1043,17 @@ def test_installed_ports_publish_reconnect_stickiness_and_cleanup(
     _, _, restored_status = _owner_state(runtime)
     restored_helper = restored_status["helper"]["pid"]
     assert isinstance(restored_helper, int) and restored_helper != helper_pid
-    _remember_process(runtime, restored_helper)
+    _remember_process(runtime, restored_helper, owner)
     restored_ssh = restored_status["ssh"]["pid"]
     assert isinstance(restored_ssh, int)
-    _remember_process(runtime, restored_ssh)
+    _remember_process(runtime, restored_ssh, owner)
     restored_proxy_pids = _wait_for(
         lambda: _owned_proxy_pids(runtime, sandbox),
         "a new msb ssh serve proxy after managed reuse",
     )
     assert len(restored_proxy_pids) == 1, restored_proxy_pids
     assert restored_proxy_pids[0] != proxy_pid  # type: ignore[index]
-    _remember_process(runtime, restored_proxy_pids[0])  # type: ignore[index]
+    _remember_process(runtime, restored_proxy_pids[0], owner)  # type: ignore[index]
     _start_guest_http(runtime, sandbox)
     _wait_for(lambda: _http_works(replacement_port), "HTTP 200 after sandbox restart")
     _wait_for(lambda: _http_works(second_port), "second HTTP 200 after restart")
@@ -968,7 +1079,7 @@ def test_installed_ports_publish_reconnect_stickiness_and_cleanup(
     current_status = json.loads((state_dir / "status.json").read_text())
     final_helper = current_status["helper"]["pid"]
     assert final_helper == restored_helper
-    final_helper_identity = runtime.owned_processes[restored_helper]
+    final_helper_identity = runtime.owned_processes[restored_helper][0]
     _require_success(
         _cli(
             runtime,
@@ -999,8 +1110,8 @@ def test_installed_ports_publish_reconnect_stickiness_and_cleanup(
     removal_helper = removal_status["helper"]["pid"]
     removal_ssh = removal_status["ssh"]["pid"]
     assert isinstance(removal_helper, int) and isinstance(removal_ssh, int)
-    removal_helper_identity = _remember_process(runtime, removal_helper)
-    removal_ssh_identity = _remember_process(runtime, removal_ssh)
+    removal_helper_identity = _remember_process(runtime, removal_helper, owner)
+    removal_ssh_identity = _remember_process(runtime, removal_ssh, owner)
 
     _require_success(
         _cli(runtime, "rm", "--force", sandbox),
@@ -1012,4 +1123,3 @@ def test_installed_ports_publish_reconnect_stickiness_and_cleanup(
     for artifact in ("desired.json", "status.json", "helper.pid"):
         assert not (state_dir / artifact).exists(), artifact
     assert _listener_is_bindable("127.0.0.1", replacement_port)
-    runtime.owned_sandboxes.remove(sandbox)
