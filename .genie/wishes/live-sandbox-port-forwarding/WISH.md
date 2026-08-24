@@ -794,3 +794,34 @@ The earlier attempt history remains recorded, but it does not increase this
 cycle's three-attempt cap. No medium finding, new hardening mechanism,
 documentation work, or Group 2 deliverable is part of this cycle. A fresh
 independent review follows each focused validation.
+
+### Group 1 final remediation attempt 1, 2026-08-24
+
+- **Candidate:** `901e97e67dc5a99278c086aa9ad89a5e3d8896b8`
+- **Subject:** `Fix forwarding ownership boundaries`
+- **Selector:** Ports now uses the established Microsandbox selector and then
+  inspects only the selected sandbox for managed ownership and status. The
+  separate list-and-inspect-all implementation was removed. Tests cover exact
+  and local resolution plus a bounded provider-call budget.
+- **Helper ownership:** The host SSH child now uses Linux parent-death
+  signaling with a post-arm parent check that closes the setup race. This is
+  distinct from guest shutdown: Microsandbox owns guest processes, while the
+  helper owns the host OpenSSH process and its listeners.
+- **Removal ordering:** Forwarding retirement runs immediately after confirmed
+  provider removal and before fallible isolated-Git and detachable-session
+  cleanup callbacks. Regressions prove each later callback failure cannot skip
+  forwarding retirement.
+- **Focused validation:** 116 forwarding tests, 11 affected backend selector
+  and removal tests, 16 focused session, CLI, and contract tests, and 34
+  architecture and packaging tests passed. Compile, diff, and fresh-wheel
+  installed helper and ports help checks passed.
+- **Real validation:** An exact final wheel ran against Microsandbox 0.6.8 in
+  isolated host state. The guest HTTP service returned 200 through the
+  published host port. After verified `SIGKILL` of the helper, the helper, SSH
+  child, `msb ssh serve` proxy, and listener disappeared while desired state
+  remained. One ordinary `sbx ports` invocation created a new helper, restored
+  the exact port, returned HTTP 200, and reported `active`. A final `sbx rm`
+  left empty inventory, no owned processes or listener, and no forwarding
+  desired, status, or lease artifact.
+- **Budget:** Attempt 1 of 3 is used. Fresh independent functional and quality
+  review is required before Group 1 integration.
