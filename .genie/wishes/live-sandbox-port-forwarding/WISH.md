@@ -771,10 +771,11 @@ that evidence passes.
   not dispatch dependent Group 2. Further implementation requires explicit
   authorization to extend the Group 1 fix-loop budget beyond five.
 
-### Group 1 fix attempt 6 authorization, 2026-08-24
+### Group 1 final remediation authorization, 2026-08-24
 
-The user authorized one additional focused fix loop after reviewing the three
-remaining high-severity findings. Attempt 6 is limited to these corrections:
+The user authorized a focused remediation cycle after reviewing the three
+remaining high-severity findings and restored the fix-review cap to three.
+This cycle starts at 0 of 3 and is limited to these corrections:
 
 1. Couple the live SSH transport to helper death. The child is not a zombie;
    it remains running after abrupt parent death. Use a conventional Linux
@@ -789,6 +790,7 @@ remaining high-severity findings. Attempt 6 is limited to these corrections:
    unrelated Git or detachable-session cleanup failures cannot leave sticky
    host forwarding state behind. Do not introduce a cleanup framework.
 
-The resolved Group 1 budget is now six attempts. No medium finding, new
-hardening mechanism, documentation work, or Group 2 deliverable is part of
-this loop. A fresh independent review follows the focused validation.
+The earlier attempt history remains recorded, but it does not increase this
+cycle's three-attempt cap. No medium finding, new hardening mechanism,
+documentation work, or Group 2 deliverable is part of this cycle. A fresh
+independent review follows each focused validation.
