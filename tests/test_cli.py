@@ -2802,6 +2802,7 @@ def test_ports_route_stays_local_and_passes_parsed_contract(
     assert command.publish == ("3000:8080/tcp4",)
     assert command.unpublish == ()
     assert kwargs["executable"] == "/usr/bin/msb"
+    assert kwargs["dependencies"].resolve_sandbox is not None
 
 
 def test_managed_run_port_reconciliation_is_skipped_when_no_mappings(

@@ -8,6 +8,7 @@ import os
 import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -18,6 +19,7 @@ import pytest
 
 import libresbx.port_forward_helper as helper_module
 import libresbx.port_forwards as ports
+import libresbx.microsandbox_backend as microsandbox_backend
 from libresbx.errors import InfrastructureFailure
 from libresbx.port_forward_helper import ForwardingHelper, ProviderObservation
 from libresbx.port_forwards import (
@@ -699,6 +701,70 @@ def test_helper_starts_exactly_one_ssh_child_for_complete_set(tmp_path, monkeypa
 
     assert len(children) == 1
     assert children[0].argv.count("-L") == 2
+
+
+def test_abrupt_helper_death_terminates_ssh_child_and_releases_listener(
+    tmp_path, monkeypatch
+):
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    ready = tmp_path / "ssh-ready"
+    script = (
+        "import pathlib,socket,time;"
+        "s=socket.socket();"
+        f"s.bind(('127.0.0.1',{port}));"
+        "s.listen();"
+        f"pathlib.Path({str(ready)!r}).write_text('ready');"
+        "time.sleep(60)"
+    )
+    desired = DesiredState(owner(tmp_path), 1, (mapping(port, 8080),))
+    worker = helper(tmp_path, monkeypatch, desired)
+    monkeypatch.setattr(
+        helper_module,
+        "ssh_forward_argv",
+        lambda *_args, **_kwargs: (sys.executable, "-c", script),
+    )
+    read_fd, write_fd = os.pipe()
+    helper_pid = os.fork()
+    if helper_pid == 0:
+        os.close(read_fd)
+        try:
+            worker._start_ssh(desired)
+            assert worker._ssh_child is not None
+            os.write(write_fd, str(worker._ssh_child.pid).encode())
+            signal.pause()
+        finally:
+            os._exit(0)
+    os.close(write_fd)
+    ssh_pid = int(os.read(read_fd, 32).decode())
+    os.close(read_fd)
+    try:
+        deadline = time.monotonic() + 2
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ready.exists()
+        assert not ports.listeners_are_available((Listener("127.0.0.1", port),))
+
+        os.kill(helper_pid, signal.SIGKILL)
+        os.waitpid(helper_pid, 0)
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if ports.listeners_are_available((Listener("127.0.0.1", port),)):
+                break
+            time.sleep(0.01)
+        assert ports.listeners_are_available((Listener("127.0.0.1", port),))
+    finally:
+        for pid in (helper_pid, ssh_pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        try:
+            os.waitpid(helper_pid, os.WNOHANG)
+        except ChildProcessError:
+            pass
 
 
 def test_helper_waiting_inspection_never_invokes_ssh_serve(tmp_path, monkeypatch):
@@ -1384,6 +1450,27 @@ def test_reconcile_restarts_missing_helper_only_for_retained_mappings(tmp_path, 
     assert calls == [paths]
 
 
+def test_reconcile_replaces_stale_lease_after_abrupt_helper_death(
+    tmp_path, monkeypatch
+):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    paths = owner_paths(selected, env)
+    write_desired(paths, DesiredState(selected, 1, (mapping(),)))
+    write_lease(paths, ProcessLease(999999, 1))
+    key = ForwardingKey(tmp_path / "key", tmp_path / "key.pub")
+    launched = []
+    monkeypatch.setattr(ports, "ensure_forwarding_key", lambda *a, **k: key)
+    monkeypatch.setattr(ports, "launch_helper", lambda *a, **k: launched.append(k["paths"]))
+
+    assert reconcile_owned_ports(
+        selected,
+        executable="/usr/bin/msb",
+        environment=env,
+    )
+    assert launched == [paths]
+
+
 def test_cleanup_owner_preserves_desired_when_no_cleanup_is_requested(tmp_path):
     env = environment(tmp_path)
     selected = owner(tmp_path)
@@ -1483,6 +1570,20 @@ def provider_run_for_owner(selected: PortOwner, *, status: str = "Running"):
     return run
 
 
+def provider_dependencies(selected: PortOwner, *, status: str = "Running"):
+    run = provider_run_for_owner(selected, status=status)
+    return PortRuntimeDependencies(
+        run=run,
+        resolve_sandbox=lambda selector, cwd: microsandbox_backend.resolve_port_sandbox(
+            selector,
+            run=run,
+            executable="/usr/bin/msb",
+            environment={},
+            current_directory=cwd,
+        ),
+    )
+
+
 def test_select_port_owner_uses_managed_inventory_and_status(tmp_path):
     env = environment(tmp_path)
     selected = owner(tmp_path)
@@ -1492,11 +1593,112 @@ def test_select_port_owner_uses_managed_inventory_and_status(tmp_path):
         executable="/usr/bin/msb",
         environment=env,
         current_directory="/project",
-        dependencies=PortRuntimeDependencies(run=provider_run_for_owner(selected)),
+        dependencies=provider_dependencies(selected),
     )
 
     assert observed == selected
     assert status == "Running"
+
+
+def test_exact_port_selector_inspects_only_selected_sandbox(tmp_path):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    calls = []
+    labels = {
+        "sbx.managed": "true",
+        "sbx.identity": selected.identity,
+        "sbx.creation": selected.creation,
+    }
+
+    def run(argv, **_kwargs):
+        calls.append(tuple(argv))
+        if argv[1] == "list":
+            output = json.dumps(
+                [{"name": "box-other"}, {"name": selected.sandbox}, {"name": "third"}]
+            )
+        elif argv[1] == "inspect":
+            assert argv[-1] == selected.sandbox
+            output = json.dumps(
+                {"status": "Running", "active_config": {"labels": labels}}
+            )
+        else:
+            raise AssertionError(tuple(argv))
+        return subprocess.CompletedProcess(argv, 0, output, "")
+
+    dependencies = PortRuntimeDependencies(
+        run=run,
+        resolve_sandbox=lambda selector, cwd: microsandbox_backend.resolve_port_sandbox(
+            selector,
+            run=run,
+            executable="/usr/bin/msb",
+            environment=env,
+            current_directory=cwd,
+        ),
+    )
+
+    observed, _status = select_port_owner(
+        "box",
+        executable="/usr/bin/msb",
+        environment=env,
+        current_directory="/project",
+        dependencies=dependencies,
+    )
+
+    assert observed == selected
+    assert calls == [
+        ("/usr/bin/msb", "list", "--format", "json"),
+        ("/usr/bin/msb", "inspect", "--format", "json", "box"),
+    ]
+
+
+def test_omitted_port_selector_uses_filtered_local_inventory(tmp_path):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    calls = []
+    labels = {
+        "sbx.managed": "true",
+        "sbx.identity": selected.identity,
+        "sbx.creation": selected.creation,
+    }
+
+    def run(argv, **_kwargs):
+        calls.append(tuple(argv))
+        if argv[1] == "list":
+            assert argv[4:] == (
+                "--label",
+                "sbx.managed=true",
+                "--label",
+                "sbx.host-cwd=/project",
+            )
+            output = json.dumps([{"name": selected.sandbox}])
+        else:
+            output = json.dumps(
+                {"status": "Running", "active_config": {"labels": labels}}
+            )
+        return subprocess.CompletedProcess(argv, 0, output, "")
+
+    dependencies = PortRuntimeDependencies(
+        run=run,
+        resolve_sandbox=lambda selector, cwd: microsandbox_backend.resolve_port_sandbox(
+            selector,
+            run=run,
+            executable="/usr/bin/msb",
+            environment=env,
+            current_directory=cwd,
+        ),
+    )
+
+    observed, _status = select_port_owner(
+        None,
+        executable="/usr/bin/msb",
+        environment=env,
+        current_directory="/project",
+        dependencies=dependencies,
+    )
+
+    assert observed == selected
+    assert len(calls) == 2
+    assert calls[-1] == ("/usr/bin/msb", "inspect", "--format", "json", "box")
 
 
 def test_ports_publish_is_idempotent_and_first_mapping_launches_one_helper(
@@ -1524,7 +1726,7 @@ def test_ports_publish_is_idempotent_and_first_mapping_launches_one_helper(
             owner, revision, ForwardState.ACTIVE
         ),
     )
-    dependencies = PortRuntimeDependencies(run=provider_run_for_owner(selected))
+    dependencies = provider_dependencies(selected)
 
     assert execute_ports_command(
         PortCommand("box", publish=("3000:8080/tcp4",)),
@@ -1538,9 +1740,7 @@ def test_ports_publish_is_idempotent_and_first_mapping_launches_one_helper(
         executable="/usr/bin/msb",
         environment=env,
         current_directory="/project",
-        dependencies=PortRuntimeDependencies(
-            run=provider_run_for_owner(selected, status="Stopped")
-        ),
+        dependencies=provider_dependencies(selected, status="Stopped"),
     ) == 0
 
     assert len(launched) == 1
@@ -1601,7 +1801,10 @@ def test_publish_revalidates_owner_after_cleanup_wins_mutation_lock(
             executable="/usr/bin/msb",
             environment=env,
             current_directory="/project",
-            dependencies=PortRuntimeDependencies(run=run),
+            dependencies=PortRuntimeDependencies(
+                run=run,
+                resolve_sandbox=lambda _selector, _cwd: selected.sandbox,
+            ),
         )
 
     assert inspections == 2
@@ -1621,7 +1824,7 @@ def test_oversized_selector_is_a_normal_ports_failure(tmp_path):
             executable="/usr/bin/msb",
             environment=environment(tmp_path),
             current_directory="/project",
-            dependencies=PortRuntimeDependencies(run=provider_run_for_owner(selected)),
+            dependencies=provider_dependencies(selected),
         )
 
 
@@ -1645,7 +1848,7 @@ def test_default_tcp_identity_survives_loopback_family_availability_change(
         executable="/usr/bin/msb",
         environment=env,
         current_directory="/project",
-        dependencies=PortRuntimeDependencies(run=provider_run_for_owner(selected)),
+        dependencies=provider_dependencies(selected),
     )
 
     assert read_desired(paths) == DesiredState(selected, 4, (retained,))
@@ -1657,7 +1860,7 @@ def test_default_tcp_identity_survives_loopback_family_availability_change(
         executable="/usr/bin/msb",
         environment=env,
         current_directory="/project",
-        dependencies=PortRuntimeDependencies(run=provider_run_for_owner(selected)),
+        dependencies=provider_dependencies(selected),
     )
 
     assert read_desired(paths) is None
@@ -1689,9 +1892,7 @@ def test_wildcard_overlap_is_rejected_before_missing_helper_or_key_work(
             executable="/usr/bin/msb",
             environment=env,
             current_directory="/project",
-            dependencies=PortRuntimeDependencies(
-                run=provider_run_for_owner(selected, status="Stopped")
-            ),
+            dependencies=provider_dependencies(selected, status="Stopped"),
         )
 
     assert called == []
@@ -1724,7 +1925,7 @@ def test_publish_rolls_back_failed_set_update(tmp_path, monkeypatch):
             executable="/usr/bin/msb",
             environment=env,
             current_directory="/project",
-            dependencies=PortRuntimeDependencies(run=provider_run_for_owner(selected)),
+            dependencies=provider_dependencies(selected),
         )
 
     restored = read_desired(paths)
@@ -1745,9 +1946,7 @@ def test_initial_publish_requires_running_sandbox_before_key_or_state(tmp_path, 
             executable="/usr/bin/msb",
             environment=env,
             current_directory="/project",
-            dependencies=PortRuntimeDependencies(
-                run=provider_run_for_owner(selected, status="Stopped")
-            ),
+            dependencies=provider_dependencies(selected, status="Stopped"),
         )
 
     assert called == []
@@ -1787,6 +1986,7 @@ def test_last_unpublish_stops_helper_and_removes_forwarding_state(
             run=provider_run_for_owner(selected),
             kill=lambda pid, sig: stopped.append((pid, sig)),
             sleep=lambda seconds: None,
+            resolve_sandbox=lambda _selector, _cwd: selected.sandbox,
         ),
     ) == 0
 
@@ -1925,7 +2125,7 @@ def test_exact_unpublish_applies_complete_remaining_set_in_each_helper_state(
         executable="/usr/bin/msb",
         environment=env,
         current_directory="/project",
-        dependencies=PortRuntimeDependencies(run=provider_run_for_owner(selected)),
+        dependencies=provider_dependencies(selected),
     )
 
     retained = read_desired(paths)
@@ -1966,7 +2166,7 @@ def test_failed_unpublish_set_update_restores_prior_complete_set(
             executable="/usr/bin/msb",
             environment=env,
             current_directory="/project",
-            dependencies=PortRuntimeDependencies(run=provider_run_for_owner(selected)),
+            dependencies=provider_dependencies(selected),
         )
 
     restored = read_desired(paths)
@@ -1990,7 +2190,7 @@ def test_empty_list_performs_no_key_helper_or_forwarding_reconciliation(
         executable="/usr/bin/msb",
         environment=env,
         current_directory="/project",
-        dependencies=PortRuntimeDependencies(run=provider_run_for_owner(selected)),
+        dependencies=provider_dependencies(selected),
     ) == 0
     assert called == []
     assert json.loads(capsys.readouterr().out) == []
@@ -2012,7 +2212,7 @@ def test_list_json_is_deterministic_and_exposes_logical_listeners(
         executable="/usr/bin/msb",
         environment=env,
         current_directory="/project",
-        dependencies=PortRuntimeDependencies(run=provider_run_for_owner(selected)),
+        dependencies=provider_dependencies(selected),
     )
 
     assert json.loads(capsys.readouterr().out) == [

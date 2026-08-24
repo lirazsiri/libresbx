@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import re
@@ -40,6 +41,18 @@ RECONNECT_MAX_SECONDS = 2.0
 PROVIDER_TIMEOUT_SECONDS = 5.0
 SSH_READY_TIMEOUT_SECONDS = 5.0
 SSH_READY_POLL_SECONDS = 0.05
+_PR_SET_PDEATHSIG = 1
+
+
+def _arm_parent_death(expected_parent: int) -> None:
+    """Have Linux terminate the SSH transport if its helper disappears."""
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(_PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0) != 0:
+        error_number = ctypes.get_errno()
+        raise OSError(error_number, os.strerror(error_number))
+    if os.getppid() != expected_parent:
+        os._exit(1)
 
 
 @dataclass(frozen=True)
@@ -364,6 +377,7 @@ class ForwardingHelper:
             ssh_executable=self.ssh,
             key=self.key,
         )
+        helper_pid = os.getpid()
         self._ssh_child = subprocess.Popen(
             argv,
             env=self.environment,
@@ -371,6 +385,7 @@ class ForwardingHelper:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             close_fds=True,
+            preexec_fn=lambda: _arm_parent_death(helper_pid),
         )
 
     def _terminate_ssh(self) -> None:

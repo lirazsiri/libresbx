@@ -28,11 +28,9 @@ from pathlib import Path
 
 from .errors import InfrastructureFailure, OutputStream
 from .sessions import (
-    SandboxRecord,
     SandboxResolutionError,
     SandboxResolutionReason,
     SessionContractError,
-    resolve_ports_sandbox,
     sanitize_session_display,
 )
 
@@ -406,6 +404,7 @@ class PortRuntimeDependencies:
     sleep: Callable[[float], None] = time.sleep
     which: Callable[[str], str | None] = shutil.which
     kill: Callable[[int, int], None] = os.kill
+    resolve_sandbox: Callable[[str | None, str], str] | None = None
 
 
 def _plain_int(value: object) -> bool:
@@ -1304,48 +1303,10 @@ def select_port_owner(
     dependencies: PortRuntimeDependencies | None = None,
 ) -> tuple[PortOwner, str | None]:
     dependencies = dependencies or PortRuntimeDependencies()
-    listed = _provider_document(
-        dependencies.run,
-        (executable, "list", "--format", "json"),
-        environment,
-        "list sandboxes",
-    )
-    if not isinstance(listed, list) or any(not isinstance(item, dict) for item in listed):
-        raise PortForwardError("Microsandbox list JSON is not an array of objects")
-    records: list[SandboxRecord] = []
-    documents: dict[str, Mapping[str, object]] = {}
-    for item in listed:
-        name = item.get("name")
-        if not isinstance(name, str):
-            continue
-        inspected = _provider_document(
-            dependencies.run,
-            (executable, "inspect", "--format", "json", name),
-            environment,
-            "inspect sandbox",
-        )
-        if not isinstance(inspected, dict):
-            raise PortForwardError("Microsandbox inspect JSON is not an object")
-        labels = _inspection_labels(inspected)
-        if labels.get(_MANAGED_LABEL) != "true":
-            continue
-        launch_directory = labels.get(_HOST_CWD_LABEL)
-        records.append(
-            SandboxRecord(
-                name,
-                launch_directory
-                if isinstance(launch_directory, str) and os.path.isabs(launch_directory)
-                else None,
-                session_runtime_active=inspected.get("status") == "Running",
-            )
-        )
-        documents[name] = inspected
+    if dependencies.resolve_sandbox is None:
+        raise PortForwardError("ports sandbox selection is not configured")
     try:
-        selected = resolve_ports_sandbox(
-            records,
-            selector,
-            current_directory=current_directory,
-        )
+        selected_name = dependencies.resolve_sandbox(selector, current_directory)
     except SandboxResolutionError as error:
         if error.reason is SandboxResolutionReason.MISSING:
             subject = "current directory" if selector is None else f"selector {selector!r}"
@@ -1356,8 +1317,20 @@ def select_port_owner(
         raise PortForwardError(
             f"Sandbox selector {selector or current_directory!r} is ambiguous: {joined}"
         ) from error
-    inspected = documents[selected.name]
-    owner = owner_from_labels(selected.name, _inspection_labels(inspected), environment)
+    inspected = _provider_document(
+        dependencies.run,
+        (executable, "inspect", "--format", "json", selected_name),
+        environment,
+        "inspect sandbox",
+    )
+    if not isinstance(inspected, dict):
+        raise PortForwardError("Microsandbox inspect JSON is not an object")
+    labels = _inspection_labels(inspected)
+    if labels.get(_MANAGED_LABEL) != "true":
+        raise PortForwardError(
+            f"Sandbox {selected_name!r} is not managed by LibreSBX"
+        )
+    owner = owner_from_labels(selected_name, labels, environment)
     status = inspected.get("status")
     return owner, status if isinstance(status, str) else None
 

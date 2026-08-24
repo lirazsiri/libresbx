@@ -122,6 +122,7 @@ from .microsandbox_backend import (
     resolve_host_git_identity,
     resolve_host_command,
     resolve_microsandbox_image,
+    resolve_port_sandbox,
     replace_microsandbox_for_refresh,
     select_microsandbox_plan,
     session_sandbox_inventory,
@@ -2603,12 +2604,22 @@ def main(
                 safe_sync_provider=safe_sync_provider,
             )
             if provider_command == "ports":
+                port_run = (
+                    microsandbox_dependencies.run
+                    if microsandbox_dependencies is not None
+                    else subprocess.run
+                )
                 port_dependencies = PortRuntimeDependencies(
-                    run=(
-                        microsandbox_dependencies.run
-                        if microsandbox_dependencies is not None
-                        else subprocess.run
-                    )
+                    run=port_run,
+                    resolve_sandbox=lambda selector, current_directory: (
+                        resolve_port_sandbox(
+                            selector,
+                            run=port_run,
+                            executable=executable,
+                            environment=runtime_environment,
+                            current_directory=current_directory,
+                        )
+                    ),
                 )
                 return execute_ports_command(
                     PortCommand(

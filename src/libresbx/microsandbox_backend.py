@@ -5392,15 +5392,15 @@ def _execute_synchronized_lifecycle_transition(
         if completed.stderr:
             sys.stderr.write(completed.stderr)
     if command == "rm" and completed.returncode == 0:
+        if hooks.ports_removed is not None:
+            for inspected in inspected_targets:
+                if inspected.name in managed_targets:
+                    hooks.ports_removed(inspected.name, inspected.labels)
         for _inspected, isolated, result in synchronized:
             hooks.removed(isolated, result)
         if hooks.clear_session_contexts is not None:
             for name in dict.fromkeys(names):
                 hooks.clear_session_contexts(name)
-        if hooks.ports_removed is not None:
-            for inspected in inspected_targets:
-                if inspected.name in managed_targets:
-                    hooks.ports_removed(inspected.name, inspected.labels)
         for volume_name in dict.fromkeys(docker_volumes):
             for attempt in range(3):
                 try:
@@ -6959,6 +6959,50 @@ def _resolve_selector(
     singular: bool = False,
     current_directory: str | None = None,
 ):
+    if selector is None:
+        if current_directory is None:
+            raise ValueError(
+                "omitted selector resolution requires a current directory"
+            )
+        listed = _run_provider_captured(
+            run,
+            (
+                *prefix,
+                "list",
+                "--format",
+                "json",
+                "--label",
+                f"{_MANAGED_LABEL}=true",
+                "--label",
+                f"{_HOST_CWD_LABEL}={current_directory}",
+            ),
+            environment,
+            "list sandboxes",
+        )
+        try:
+            records = json.loads(listed.stdout)
+        except (TypeError, json.JSONDecodeError) as error:
+            raise _failure("Microsandbox returned invalid list JSON") from error
+        if not isinstance(records, list) or any(
+            not isinstance(item, dict) for item in records
+        ):
+            raise _failure("Microsandbox list JSON is not an array of objects")
+        names = tuple(
+            name
+            for item in records
+            if isinstance((name := item.get("name")), str)
+        )
+        if len(names) == 1:
+            return records, [names[0]]
+        raise SandboxResolutionError(
+            (
+                SandboxResolutionReason.MISSING
+                if not names
+                else SandboxResolutionReason.AMBIGUOUS
+            ),
+            current_directory,
+            names,
+        )
     listed = _run_provider_captured(
         run,
         (*prefix, "list", "--format", "json"),
@@ -7088,6 +7132,32 @@ def _resolve_selector(
     return records, [
         item["name"] for item, record in neutral if id(record) in matched_ids
     ]
+
+
+def resolve_port_sandbox(
+    selector: str | None,
+    *,
+    run,
+    executable: str,
+    environment: Mapping[str, str],
+    current_directory: str,
+) -> str:
+    """Resolve one ports target through the ordinary provider selector."""
+
+    _records, names = _resolve_selector(
+        run,
+        (executable,),
+        environment,
+        selector,
+        singular=True,
+        current_directory=current_directory,
+    )
+    if len(names) != 1:
+        raise SandboxResolutionError(
+            SandboxResolutionReason.MISSING,
+            selector,
+        )
+    return names[0]
 
 
 def _safe_sync_provider_run(run):

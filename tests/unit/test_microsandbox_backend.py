@@ -104,6 +104,8 @@ from libresbx.sessions import (
     ReconciliationResult,
     ReconciliationState,
     SandboxRecord,
+    SandboxResolutionError,
+    SandboxResolutionReason,
     SessionApplication,
     SessionAttachResult,
     SessionAttachment,
@@ -3050,6 +3052,70 @@ def test_provider_exec_prefers_sole_current_directory_fragment_match():
     assert [call[1] for call in calls] == ["list", "list", "inspect", "exec"]
 
 
+def test_port_selector_reuses_local_fragment_disambiguation():
+    calls = []
+    local_name = "sbx-libresbx-690afddee667"
+
+    def run(argv, **_kwargs):
+        argv = tuple(argv)
+        calls.append(argv)
+        if "--label" not in argv:
+            output = json.dumps(
+                [
+                    {"name": "sbx-other-690000000000"},
+                    {"name": local_name},
+                ]
+            )
+        else:
+            output = json.dumps([{"name": local_name}])
+        return subprocess.CompletedProcess(argv, 0, output, "")
+
+    assert microsandbox_backend.resolve_port_sandbox(
+        "69",
+        run=run,
+        executable="/usr/bin/msb",
+        environment={},
+        current_directory="/project",
+    ) == local_name
+    assert [call[1] for call in calls] == ["list", "list"]
+
+
+def test_port_selector_preserves_fragment_ambiguity():
+    names = ("box-one", "box-two")
+
+    def run(argv, **_kwargs):
+        argv = tuple(argv)
+        if argv[1] == "list":
+            output = json.dumps(
+                [] if "--label" in argv else [{"name": name} for name in names]
+            )
+        else:
+            output = json.dumps(
+                {
+                    "status": "Running",
+                    "active_config": {
+                        "labels": {
+                            "sbx.managed": "true",
+                            "sbx.host-cwd": "/elsewhere",
+                        }
+                    },
+                }
+            )
+        return subprocess.CompletedProcess(argv, 0, output, "")
+
+    with pytest.raises(SandboxResolutionError) as caught:
+        microsandbox_backend.resolve_port_sandbox(
+            "box",
+            run=run,
+            executable="/usr/bin/msb",
+            environment={},
+            current_directory="/project",
+        )
+
+    assert caught.value.reason is SandboxResolutionReason.AMBIGUOUS
+    assert caught.value.candidates == names
+
+
 def test_provider_exec_reinterprets_unmatched_selector_as_local_command(tmp_path):
     calls = []
     local_name = "sbx-turnkey2-b69450b5e8e1"
@@ -3862,6 +3928,56 @@ def test_successful_rm_runs_post_provider_port_cleanup():
 
     assert outcome.exit_code == 0
     assert cleaned == [("box", runner.labels)]
+
+
+def test_successful_rm_retires_ports_before_removed_hook_failure():
+    events = []
+    runner = LifecycleSyncRunner()
+
+    def fail_removed(*_args):
+        events.append("removed")
+        raise RuntimeError("removed hook failed")
+
+    hooks = replace(
+        _sync_hooks([], []),
+        removed=fail_removed,
+        ports_removed=lambda *_args: events.append("ports"),
+    )
+
+    with pytest.raises(RuntimeError, match="removed hook failed"):
+        execute_provider_command(
+            ("rm",),
+            executable="/usr/bin/msb",
+            selector="box",
+            environment={},
+            dependencies=MicrosandboxDependencies(run=runner),
+            lifecycle_hooks=hooks,
+        )
+
+    assert events == ["ports", "removed"]
+
+
+def test_successful_rm_retires_ports_before_session_cleanup_failure():
+    events = []
+
+    def fail_session_cleanup(_name):
+        events.append("sessions")
+        raise RuntimeError("session cleanup failed")
+
+    with pytest.raises(RuntimeError, match="session cleanup failed"):
+        execute_provider_command(
+            ("rm",),
+            executable="/usr/bin/msb",
+            selector="box",
+            environment={},
+            dependencies=MicrosandboxDependencies(run=LifecycleSyncRunner()),
+            lifecycle_hooks=_session_hooks(
+                clear_session_contexts=fail_session_cleanup,
+                ports_removed=lambda *_args: events.append("ports"),
+            ),
+        )
+
+    assert events == ["ports", "sessions"]
 
 
 def test_failed_rm_retains_ports_without_post_provider_cleanup():
