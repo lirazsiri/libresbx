@@ -49,6 +49,8 @@ _LEASE_WAIT_SECONDS = 5.0
 _FORCE_STOP_TIMEOUT_SECONDS = 2.0
 _PROCESS_POLL_SECONDS = 0.05
 _DIAGNOSTIC_LIMIT = 1024
+_PROVIDER_RUNNING_STATUS = "Running"
+_PROVIDER_STOPPED_STATUSES = frozenset(("Stopped", "Crashed"))
 
 
 class PortForwardError(ValueError):
@@ -1143,6 +1145,20 @@ def _cleanup_owner_state_locked(
     *,
     dependencies: PortRuntimeDependencies,
 ) -> None:
+    _stop_helper_locked(paths, dependencies=dependencies)
+    for path in (paths.desired, paths.status):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+    _remove_empty_owner_directory(paths)
+
+
+def _stop_helper_locked(
+    paths: OwnerPaths,
+    *,
+    dependencies: PortRuntimeDependencies,
+) -> None:
     lease = read_lease(paths)
     if lease_is_live(lease):
         assert lease is not None
@@ -1171,12 +1187,65 @@ def _cleanup_owner_state_locked(
                 dependencies.sleep(_PROCESS_POLL_SECONDS)
         if lease_is_live(lease):
             raise PortForwardError("forwarding helper did not terminate")
-    for path in (paths.desired, paths.status, paths.lease):
-        try:
-            path.unlink()
-        except FileNotFoundError:
-            pass
-    _remove_empty_owner_directory(paths)
+    try:
+        paths.lease.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def _retire_stopped_state_locked(
+    paths: OwnerPaths,
+    desired: DesiredState,
+    *,
+    dependencies: PortRuntimeDependencies,
+) -> None:
+    _stop_helper_locked(paths, dependencies=dependencies)
+    write_stopped_status(paths, desired)
+
+
+def write_stopped_status(paths: OwnerPaths, desired: DesiredState) -> None:
+    write_status(
+        paths,
+        HelperStatus(
+            desired.owner,
+            desired.revision,
+            ForwardState.WAITING,
+            "sandbox is stopped",
+        ),
+    )
+
+
+def cleanup_stopped_sandbox(
+    sandbox: str,
+    labels: Mapping[str, object],
+    *,
+    environment: Mapping[str, str],
+    dependencies: PortRuntimeDependencies | None = None,
+) -> None:
+    """Retire host forwarding processes while preserving retained mappings."""
+
+    try:
+        owner = owner_from_labels(sandbox, labels, environment)
+    except PortForwardError:
+        return
+    dependencies = dependencies or PortRuntimeDependencies()
+    paths = owner_paths(owner, environment)
+    if not paths.directory.exists():
+        return
+    with mutation_lock(paths):
+        desired = read_desired(paths, expected=owner)
+        if desired is None:
+            if read_lease(paths) is not None or paths.status.exists():
+                _cleanup_owner_state_locked(paths, dependencies=dependencies)
+            return
+        if not desired.mappings:
+            _cleanup_owner_state_locked(paths, dependencies=dependencies)
+            return
+        _retire_stopped_state_locked(
+            paths,
+            desired,
+            dependencies=dependencies,
+        )
 
 
 def cleanup_removed_sandbox(
@@ -1431,8 +1500,67 @@ def execute_ports_command(
                 )
             previous = read_desired(paths, expected=owner)
             current = tuple(previous.mappings) if previous is not None else ()
+            provider_stopped = provider_status in _PROVIDER_STOPPED_STATUSES
+            if (
+                (parsed_publish or parsed_unpublish)
+                and provider_status != _PROVIDER_RUNNING_STATUS
+                and not provider_stopped
+            ):
+                raise PortForwardError(
+                    f"Sandbox {owner.sandbox!r} state is not stable for port changes; "
+                    "retry after it finishes transitioning"
+                )
+
+            def apply_nonempty_desired(
+                desired: DesiredState, *, require_active: bool
+            ) -> None:
+                if provider_stopped:
+                    write_desired(paths, desired)
+                    _retire_stopped_state_locked(
+                        paths,
+                        desired,
+                        dependencies=dependencies,
+                    )
+                    return
+                assert provider_status == _PROVIDER_RUNNING_STATUS
+                key = (
+                    forwarding_key(owner, environment)
+                    if helper_is_live(paths)
+                    else ensure_forwarding_key(
+                        owner,
+                        executable=executable,
+                        environment=environment,
+                        dependencies=dependencies,
+                    )
+                )
+                write_desired(paths, desired)
+                try:
+                    launch_helper(
+                        desired,
+                        paths=paths,
+                        executable=executable,
+                        key=key,
+                        environment=environment,
+                        dependencies=dependencies,
+                    )
+                    wait_for_revision(
+                        paths,
+                        owner,
+                        desired.revision,
+                        require_active=require_active,
+                        dependencies=dependencies,
+                    )
+                except PortForwardError:
+                    _rollback_desired(
+                        previous,
+                        failed=desired,
+                        paths=paths,
+                        dependencies=dependencies,
+                    )
+                    raise
+
             if parsed_publish:
-                if not current and provider_status != "Running":
+                if not current and provider_status != _PROVIDER_RUNNING_STATUS:
                     raise PortForwardError(
                         f"Sandbox {owner.sandbox!r} must be running before its first publish"
                     )
@@ -1453,55 +1581,33 @@ def execute_ports_command(
                     for mapping in unique_new
                     for listener in mapping.listeners
                 ]
-                if new_listeners and not listeners_are_available(new_listeners):
+                if (
+                    provider_status == _PROVIDER_RUNNING_STATUS
+                    and new_listeners
+                    and not listeners_are_available(new_listeners)
+                ):
                     raise PortForwardError(
                         "one or more requested host listeners are already in use"
                     )
                 if candidate != current:
                     desired = DesiredState(owner, _next_revision(previous), candidate)
-                    key = (
-                        forwarding_key(owner, environment)
-                        if helper_is_live(paths)
-                        else ensure_forwarding_key(
-                            owner,
-                            executable=executable,
-                            environment=environment,
-                            dependencies=dependencies,
-                        )
-                    )
-                    write_desired(paths, desired)
-                    try:
-                        launch_helper(
-                            desired,
-                            paths=paths,
-                            executable=executable,
-                            key=key,
-                            environment=environment,
-                            dependencies=dependencies,
-                        )
-                        wait_for_revision(
-                            paths,
-                            owner,
-                            desired.revision,
-                            require_active=provider_status == "Running",
-                            dependencies=dependencies,
-                        )
-                    except PortForwardError:
-                        _rollback_desired(
-                            previous,
-                            failed=desired,
-                            paths=paths,
-                            dependencies=dependencies,
-                        )
-                        raise
+                    apply_nonempty_desired(desired, require_active=True)
                     current = candidate
                 elif current:
-                    reconcile_owned_ports(
-                        owner,
-                        executable=executable,
-                        environment=environment,
-                        dependencies=dependencies,
-                    )
+                    if provider_status == _PROVIDER_RUNNING_STATUS:
+                        reconcile_owned_ports(
+                            owner,
+                            executable=executable,
+                            environment=environment,
+                            dependencies=dependencies,
+                        )
+                    elif provider_stopped:
+                        assert previous is not None
+                        _retire_stopped_state_locked(
+                            paths,
+                            previous,
+                            dependencies=dependencies,
+                        )
             elif parsed_unpublish:
                 matches: list[PortMapping] = []
                 for spec in parsed_unpublish:
@@ -1522,55 +1628,27 @@ def execute_ports_command(
                 candidate = tuple(mapping for mapping in current if mapping not in matches)
                 desired = DesiredState(owner, _next_revision(previous), candidate)
                 if candidate:
-                    live_helper = helper_is_live(paths)
-                    key = (
-                        forwarding_key(owner, environment)
-                        if live_helper
-                        else ensure_forwarding_key(
-                            owner,
-                            executable=executable,
-                            environment=environment,
-                            dependencies=dependencies,
-                        )
-                    )
-                    write_desired(paths, desired)
-                    try:
-                        launch_helper(
-                            desired,
-                            paths=paths,
-                            executable=executable,
-                            key=key,
-                            environment=environment,
-                            dependencies=dependencies,
-                        )
-                        wait_for_revision(
-                            paths,
-                            owner,
-                            desired.revision,
-                            require_active=False,
-                            dependencies=dependencies,
-                        )
-                    except PortForwardError:
-                        assert previous is not None
-                        _rollback_desired(
-                            previous,
-                            failed=desired,
-                            paths=paths,
-                            dependencies=dependencies,
-                        )
-                        raise
+                    apply_nonempty_desired(desired, require_active=False)
                 else:
                     write_desired(paths, desired)
                     _cleanup_owner_state_locked(paths, dependencies=dependencies)
                 current = candidate
             else:
                 if current:
-                    reconcile_owned_ports(
-                        owner,
-                        executable=executable,
-                        environment=environment,
-                        dependencies=dependencies,
-                    )
+                    if provider_status == _PROVIDER_RUNNING_STATUS:
+                        reconcile_owned_ports(
+                            owner,
+                            executable=executable,
+                            environment=environment,
+                            dependencies=dependencies,
+                        )
+                    elif provider_stopped:
+                        assert previous is not None
+                        _retire_stopped_state_locked(
+                            paths,
+                            previous,
+                            dependencies=dependencies,
+                        )
             status = read_status(paths, expected=owner) if current else None
             _emit_port_list(current, status, json_output=command.json_output)
         return 0

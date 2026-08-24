@@ -87,6 +87,7 @@ from .port_forwards import (
     PortCommand,
     PortRuntimeDependencies,
     cleanup_removed_sandbox,
+    cleanup_stopped_sandbox,
     execute_ports_command,
     has_desired_mappings,
     owner_from_plan,
@@ -2298,6 +2299,11 @@ def _provider_lifecycle_hooks(
             report_session_pending if session_provider is not None else None
         ),
         clear_session_contexts=clear_session_contexts,
+        ports_stopped=lambda sandbox_name, labels: cleanup_stopped_sandbox(
+            sandbox_name,
+            labels,
+            environment=runtime_environment,
+        ),
         ports_removed=lambda sandbox_name, labels: cleanup_removed_sandbox(
             sandbox_name,
             labels,

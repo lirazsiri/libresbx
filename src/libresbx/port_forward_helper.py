@@ -32,6 +32,7 @@ from .port_forwards import (
     ssh_forward_argv,
     write_lease,
     write_status,
+    write_stopped_status,
 )
 
 
@@ -142,13 +143,8 @@ class ForwardingHelper:
                             return 0
                         if observed.state == "waiting":
                             self._terminate_ssh()
-                            self._write_status(
-                                desired,
-                                ForwardState.WAITING,
-                                observed.diagnostic,
-                            )
-                            self._wait_for_change(STOPPED_POLL_SECONDS)
-                            continue
+                            write_stopped_status(self.paths, desired)
+                            return 0
                         self._write_status(
                             desired,
                             ForwardState.ACTIVE,
@@ -176,9 +172,8 @@ class ForwardingHelper:
                     self._retire_state()
                     return 0
                 if observed.state == "waiting":
-                    self._write_status(desired, ForwardState.WAITING, observed.diagnostic)
-                    self._wait_for_change(STOPPED_POLL_SECONDS)
-                    continue
+                    write_stopped_status(self.paths, desired)
+                    return 0
                 if observed.state == "transient":
                     self._write_status(
                         desired, ForwardState.RECONNECTING, observed.diagnostic
