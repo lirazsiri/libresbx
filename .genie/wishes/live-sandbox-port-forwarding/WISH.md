@@ -770,3 +770,25 @@ that evidence passes.
 - **Disposition:** Keep Group 1 task `t_mt5tbrtp1168ca6c` in progress and do
   not dispatch dependent Group 2. Further implementation requires explicit
   authorization to extend the Group 1 fix-loop budget beyond five.
+
+### Group 1 fix attempt 6 authorization, 2026-08-24
+
+The user authorized one additional focused fix loop after reviewing the three
+remaining high-severity findings. Attempt 6 is limited to these corrections:
+
+1. Couple the live SSH transport to helper death. The child is not a zombie;
+   it remains running after abrupt parent death. Use a conventional Linux
+   parent-death mechanism or an equally small ownership-safe primitive so the
+   kernel releases the listeners when the helper dies, then prove targeted
+   reconciliation restores the mappings.
+2. Remove the separate provider-wide ports inventory scan. Reuse the existing
+   sandbox selector behavior, including its exact-name fast path and local
+   disambiguation, then inspect only the selected sandbox to derive forwarding
+   ownership and status. Add provider-call budget coverage for exact names.
+3. Run forwarding retirement immediately after confirmed provider removal so
+   unrelated Git or detachable-session cleanup failures cannot leave sticky
+   host forwarding state behind. Do not introduce a cleanup framework.
+
+The resolved Group 1 budget is now six attempts. No medium finding, new
+hardening mechanism, documentation work, or Group 2 deliverable is part of
+this loop. A fresh independent review follows the focused validation.
