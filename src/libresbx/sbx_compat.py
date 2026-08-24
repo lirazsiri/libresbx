@@ -71,7 +71,6 @@ _UNSUPPORTED_COMMANDS = {
     "policies",
     "secrets",
     "secret",
-    "ports",
     "reset",
     "tui",
     "completion",
@@ -83,6 +82,7 @@ _UNSUPPORTED_COMMANDS = {
 _LIFECYCLE_COMMANDS = {
     "ls",
     "sessions",
+    "ports",
     "attach",
     "exec",
     "sync",
@@ -127,6 +127,9 @@ class ProviderRequest:
     detachable: bool = False
     session_selector: str | None = None
     sandbox_endpoint_index: int | None = None
+    port_publish: tuple[str, ...] = ()
+    port_unpublish: tuple[str, ...] = ()
+    port_json: bool = False
 
 
 @dataclass(frozen=True)
@@ -142,6 +145,7 @@ Commands:
   run       Run a template or command
   ls        List sandboxes
   sessions  List detachable terminal sessions
+  ports     Manage sticky sandbox port publishing
   attach    Attach to a detachable terminal session
   exec      Run a command in a sandbox
   sync      Synchronize managed isolated workspaces
@@ -256,6 +260,22 @@ Options:
   -q, --quiet     Print SANDBOX:SESSION identifiers only
 
 --json and --quiet are mutually exclusive.
+""",
+    "ports": """Usage: sbx ports [SANDBOX] [OPTIONS]
+
+List or change sticky TCP port mappings for one managed sandbox. SANDBOX may
+be an exact name, a unique name fragment, or an existing launch directory.
+It may be omitted only when the current directory has exactly one sandbox.
+
+Port spec: [[HOST_IP:]HOST_PORT:]SANDBOX_PORT[/PROTOCOL]
+
+Options:
+  --json                    Print JSON when listing
+  --publish SPEC            Publish a mapping; may be repeated
+  --unpublish SPEC          Remove an exact resolved mapping; may be repeated
+
+PROTOCOL is tcp, tcp4, or tcp6 and defaults to tcp. Omitting HOST_PORT
+allocates an ephemeral port once. IPv6 addresses must be bracketed.
 """,
     "attach": """Usage: sbx attach [SELECTOR[:SESSION]]
 
@@ -463,6 +483,7 @@ def classify(
     parser = {
         "ls": _parse_ls,
         "sessions": _parse_sessions,
+        "ports": _parse_ports,
         "attach": _parse_attach,
         "exec": _parse_exec,
         "sync": _parse_sync,
@@ -495,6 +516,9 @@ def classify(
         detachable=request.detachable,
         session_selector=request.session_selector,
         sandbox_endpoint_index=request.sandbox_endpoint_index,
+        port_publish=request.port_publish,
+        port_unpublish=request.port_unpublish,
+        port_json=request.port_json,
     )
 
 
@@ -610,6 +634,57 @@ def _parse_sessions(operands: tuple[str, ...]) -> ProviderRequest:
         ("sessions",),
         selector=selector,
         list_output=output,
+    )
+
+
+def _parse_ports(operands: tuple[str, ...]) -> ProviderRequest:
+    selector: str | None = None
+    publish: list[str] = []
+    unpublish: list[str] = []
+    json_output = False
+    rest = list(operands)
+    while rest:
+        token = rest.pop(0)
+        if token == "--json":
+            if json_output:
+                raise CompatibilityError("ports --json may be specified only once")
+            json_output = True
+        elif token in {"--publish", "--unpublish"}:
+            if not rest:
+                raise CompatibilityError(f"ports {token} requires a SPEC")
+            value = rest.pop(0)
+            if not value:
+                raise CompatibilityError(f"ports {token} SPEC must not be empty")
+            (publish if token == "--publish" else unpublish).append(value)
+        elif token.startswith("--publish=") or token.startswith("--unpublish="):
+            option, _separator, value = token.partition("=")
+            if not value:
+                raise CompatibilityError(f"ports {option} SPEC must not be empty")
+            (publish if option == "--publish" else unpublish).append(value)
+        elif token.startswith("-"):
+            raise _unsupported_option(
+                "ports",
+                token,
+                "sbx ports [SANDBOX] [--json] [--publish SPEC]... [--unpublish SPEC]...",
+            )
+        elif selector is None:
+            if not token:
+                raise CompatibilityError("ports SANDBOX must not be empty")
+            selector = token
+        else:
+            raise CompatibilityError("ports accepts at most one SANDBOX selector")
+    if publish and unpublish:
+        raise CompatibilityError(
+            "ports --publish and --unpublish cannot be used together"
+        )
+    if json_output and (publish or unpublish):
+        raise CompatibilityError("ports --json is supported only for listing")
+    return ProviderRequest(
+        ("ports",),
+        selector=selector,
+        port_publish=tuple(publish),
+        port_unpublish=tuple(unpublish),
+        port_json=json_output,
     )
 
 

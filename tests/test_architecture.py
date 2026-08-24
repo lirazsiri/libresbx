@@ -29,6 +29,8 @@ PLANNED_MODULES = {
     "sessions",
     "local_sessions",
     "dtach_payload",
+    "port_forwards",
+    "port_forward_helper",
     "sbx_compat",
     "cli",
 }
@@ -71,6 +73,10 @@ LEGAL_IMPORTS = {
     "local_sessions": {"dtach_payload", "host_paste", "models", "sessions"},
     # Bundled executable resolution is an independent package-data boundary.
     "dtach_payload": set(),
+    # Port publishing owns host state and process supervision, not provider policy.
+    "port_forwards": {"errors", "sessions"},
+    # The installed worker consumes only its authoritative forwarding contract.
+    "port_forward_helper": {"port_forwards"},
     # Compatibility owns only argv/help records and local workspace validation.
     # Provider processes and state inspection stay in microsandbox_backend.
     "sbx_compat": set(),
@@ -230,6 +236,10 @@ NORMALIZATION_OWNERS = frozenset(
         ("sessions", "SandboxRecord.__post_init__", "os.path.realpath"),
         ("sessions", "normalize_sandbox_selector", "os.path.realpath"),
         ("sessions", "resolve_singular_sandbox", "os.path.realpath"),
+        ("sessions", "resolve_ports_sandbox", "os.path.realpath"),
+        ("port_forwards", "effective_msb_home", "os.path.abspath"),
+        ("port_forwards", "effective_msb_home", "os.path.realpath"),
+        ("port_forwards", "forwarding_root", "os.path.normpath"),
         (
             "sessions",
             "SessionApplication._resolve_bare_attach_sandbox",

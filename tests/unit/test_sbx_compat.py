@@ -686,7 +686,7 @@ def test_libresbx_global_prefix_keeps_whole_invocation_managed(argv):
     assert classify(argv) == ManagedRequest(tuple(argv))
 
 
-@pytest.mark.parametrize("command", ["create", "login", "ports", "setup", "daemon"])
+@pytest.mark.parametrize("command", ["create", "login", "setup", "daemon"])
 def test_known_docker_commands_are_actionably_unsupported(command):
     with pytest.raises(CompatibilityError, match="translation-only"):
         classify([command])
@@ -887,3 +887,44 @@ def test_diagnose_repair_rejection_points_to_read_only_form():
 def test_doctor_is_an_alias_for_diagnose():
     assert classify(["doctor"]) == classify(["diagnose"])
     assert classify(["-D", "doctor"]) == classify(["-D", "diagnose"])
+
+
+def test_ports_parses_repeatable_single_kind_mutations_and_optional_selector():
+    request = classify(
+        [
+            "ports",
+            "box",
+            "--publish",
+            "8080",
+            "--publish=3000:8081/tcp4",
+        ]
+    )
+
+    assert request.argv == ("ports",)
+    assert request.selector == "box"
+    assert request.port_publish == ("8080", "3000:8081/tcp4")
+    assert request.port_unpublish == ()
+    assert classify(["ports", "--json"]).port_json
+
+
+def test_ports_rejects_mixed_mutations_and_json_mutation_before_runtime():
+    with pytest.raises(CompatibilityError, match="cannot be used together"):
+        classify(
+            [
+                "ports",
+                "--publish",
+                "8080",
+                "--unpublish",
+                "3000:8080",
+            ]
+        )
+    with pytest.raises(CompatibilityError, match="only for listing"):
+        classify(["ports", "--json", "--publish", "8080"])
+
+
+def test_ports_help_presents_docker_style_contract():
+    text = help_text("ports")
+    assert "[[HOST_IP:]HOST_PORT:]SANDBOX_PORT[/PROTOCOL]" in text
+    assert "--publish SPEC" in text
+    assert "--unpublish SPEC" in text
+    assert classify(["ports", "--help"]) == HelpRequest("ports")

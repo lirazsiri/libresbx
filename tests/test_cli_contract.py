@@ -1430,6 +1430,36 @@ def test_sync_unknown_option_points_to_command_help(capsys):
     )
 
 
+@pytest.mark.parametrize("argv", [["ports", "--help"], ["help", "ports"]])
+def test_ports_help_routes_through_real_main(capsys, argv):
+    assert main(argv, environment={}) == 0
+
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    normalized = " ".join(captured.out.split())
+    assert "Usage: sbx ports [SANDBOX] [OPTIONS]" in normalized
+    assert "[[HOST_IP:]HOST_PORT:]SANDBOX_PORT[/PROTOCOL]" in normalized
+    assert "--publish SPEC" in normalized
+    assert "--unpublish SPEC" in normalized
+
+
+def test_ports_rejects_mixed_mutations_before_runtime(capsys, monkeypatch):
+    monkeypatch.setattr(
+        cli,
+        "discover_microsandbox",
+        lambda **_kwargs: pytest.fail("mixed ports mutation reached provider discovery"),
+    )
+
+    assert main(
+        ["ports", "box", "--publish", "8080", "--unpublish", "3000:8080"],
+        environment={},
+    ) == 1
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "cannot be used together" in captured.err
+
+
 @pytest.mark.parametrize(
     "argv",
     [

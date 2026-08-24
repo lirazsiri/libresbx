@@ -5,6 +5,7 @@ import shlex
 import subprocess
 import sys
 from dataclasses import replace
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -2774,3 +2775,105 @@ class TestUsage:
         assert overlap == 1
         assert "overlaps sandbox path" in captured.err
         assert calls == []
+
+
+def test_ports_route_stays_local_and_passes_parsed_contract(
+    tmp_path, monkeypatch
+):
+    captured = []
+    monkeypatch.setattr(
+        cli,
+        "discover_microsandbox",
+        lambda **kwargs: "/usr/bin/msb",
+    )
+    monkeypatch.setattr(
+        cli,
+        "execute_ports_command",
+        lambda command, **kwargs: captured.append((command, kwargs)) or 0,
+    )
+
+    assert main(
+        ["ports", "box", "--publish", "3000:8080/tcp4"],
+        environment={"HOME": str(tmp_path)},
+    ) == 0
+
+    command, kwargs = captured[0]
+    assert command.selector == "box"
+    assert command.publish == ("3000:8080/tcp4",)
+    assert command.unpublish == ()
+    assert kwargs["executable"] == "/usr/bin/msb"
+    assert kwargs["dependencies"].resolve_sandbox is not None
+
+
+def test_ports_root_selector_fails_before_discovery_or_provider(
+    tmp_path, monkeypatch, capsys
+):
+    def unexpected(*args, **kwargs):
+        pytest.fail(f"invalid ports selector reached runtime: {args} {kwargs}")
+
+    monkeypatch.setattr(cli, "discover_microsandbox", unexpected)
+
+    assert main(
+        ["ports", "/"],
+        environment={"HOME": str(tmp_path)},
+        microsandbox_dependencies=MicrosandboxDependencies(run=unexpected),
+    ) == 1
+    assert capsys.readouterr().err == (
+        "ports requires one sandbox; '/' is not valid\n"
+    )
+
+
+def test_managed_run_port_reconciliation_is_skipped_when_no_mappings(
+    tmp_path, monkeypatch
+):
+    plan = SimpleNamespace(
+        sandbox_name="box",
+        identity="a" * 64,
+        creation_label="b" * 32,
+    )
+    owner = object()
+    calls = []
+    monkeypatch.setattr(cli, "owner_from_plan", lambda **kwargs: owner)
+    monkeypatch.setattr(
+        cli,
+        "has_desired_mappings",
+        lambda selected, **kwargs: False,
+    )
+    monkeypatch.setattr(
+        cli,
+        "reconcile_owned_ports",
+        lambda *args, **kwargs: calls.append((args, kwargs)),
+    )
+
+    assert not cli._reconcile_managed_port_forwards(
+        plan,
+        executable="/usr/bin/msb",
+        environment={"HOME": str(tmp_path)},
+    )
+    assert calls == []
+
+
+def test_managed_run_restarts_missing_helper_when_desired_mappings_exist(
+    tmp_path, monkeypatch
+):
+    plan = SimpleNamespace(
+        sandbox_name="box",
+        identity="a" * 64,
+        creation_label="b" * 32,
+    )
+    owner = object()
+    calls = []
+    monkeypatch.setattr(cli, "owner_from_plan", lambda **kwargs: owner)
+    monkeypatch.setattr(cli, "has_desired_mappings", lambda *args, **kwargs: True)
+    monkeypatch.setattr(
+        cli,
+        "reconcile_owned_ports",
+        lambda selected, **kwargs: calls.append((selected, kwargs)) or True,
+    )
+
+    assert cli._reconcile_managed_port_forwards(
+        plan,
+        executable="/usr/bin/msb",
+        environment={"HOME": str(tmp_path)},
+    )
+    assert calls[0][0] is owner

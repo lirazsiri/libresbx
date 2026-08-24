@@ -83,6 +83,15 @@ from .local_sessions import (
     MicrosandboxSessionTransport,
 )
 from .models import CommandOutcome, SyncHooksOutcome
+from .port_forwards import (
+    PortCommand,
+    PortRuntimeDependencies,
+    cleanup_removed_sandbox,
+    execute_ports_command,
+    has_desired_mappings,
+    owner_from_plan,
+    reconcile_owned_ports,
+)
 from .microsandbox_backend import (
     MicrosandboxDependencies,
     MicrosandboxInventoryHooks,
@@ -113,6 +122,7 @@ from .microsandbox_backend import (
     resolve_host_git_identity,
     resolve_host_command,
     resolve_microsandbox_image,
+    resolve_port_sandbox,
     replace_microsandbox_for_refresh,
     select_microsandbox_plan,
     session_sandbox_inventory,
@@ -722,6 +732,29 @@ def _requested_session_command(
     return resolved
 
 
+def _reconcile_managed_port_forwards(
+    plan: MicrosandboxPlan,
+    *,
+    executable: str,
+    environment: Mapping[str, str],
+) -> bool:
+    """Restore a retained helper after a managed sandbox is running."""
+
+    owner = owner_from_plan(
+        sandbox=plan.sandbox_name,
+        identity=plan.identity,
+        creation=getattr(plan, "creation_label", None),
+        environment=environment,
+    )
+    if not has_desired_mappings(owner, environment=environment):
+        return False
+    return reconcile_owned_ports(
+        owner,
+        executable=executable,
+        environment=environment,
+    )
+
+
 def _run_microsandbox(
     cwd: str,
     command: tuple[str, ...],
@@ -1212,16 +1245,24 @@ def _run_microsandbox(
         if fallback_plan is not None
         else None
     )
+
+    def managed_ready(prepared_plan: MicrosandboxPlan) -> None:
+        nonlocal plan
+        plan = prepared_plan
+        _reconcile_managed_port_forwards(
+            plan,
+            executable=executable,
+            environment=msb_environment,
+        )
+        if _configured_vnc(options, document):
+            _write_vnc_takeover(plan)
+
     session = MicrosandboxSession(
         plan,
         executable=executable,
         host_environment=msb_environment,
         progress=_write_verbose_progress if options.verbose else None,
-        ready=(
-            _write_vnc_takeover
-            if _configured_vnc(options, document)
-            else None
-        ),
+        ready=managed_ready,
         progress_interval=None if sys.stderr.isatty() else 10.0,
         verbose=options.verbose,
         dependencies=dependencies,
@@ -1242,6 +1283,7 @@ def _run_microsandbox(
             file=sys.stderr,
             flush=True,
         )
+
     try:
         if options.detachable:
             if session_application is None:
@@ -1258,6 +1300,11 @@ def _run_microsandbox(
             assert detachable_display_command is not None
             session.prepare()
             plan = getattr(session, "plan", plan)
+            _reconcile_managed_port_forwards(
+                plan,
+                executable=executable,
+                environment=msb_environment,
+            )
             if _configured_vnc(options, document):
                 _write_vnc_takeover(plan)
             connection = session_application.start_resolved(
@@ -2251,6 +2298,11 @@ def _provider_lifecycle_hooks(
             report_session_pending if session_provider is not None else None
         ),
         clear_session_contexts=clear_session_contexts,
+        ports_removed=lambda sandbox_name, labels: cleanup_removed_sandbox(
+            sandbox_name,
+            labels,
+            environment=runtime_environment,
+        ),
     )
 
 
@@ -2537,6 +2589,11 @@ def main(
                     raise InfrastructureFailure(
                         str(error), stream=OutputStream.STDERR
                     ) from error
+            if provider_command == "ports" and route.selector == "/":
+                raise InfrastructureFailure(
+                    "ports requires one sandbox; '/' is not valid",
+                    stream=OutputStream.STDERR,
+                )
             home = runtime_environment.get("HOME")
             if not home:
                 raise InfrastructureFailure(
@@ -2551,6 +2608,36 @@ def main(
                 probe_version=route.argv != ("--version",),
                 safe_sync_provider=safe_sync_provider,
             )
+            if provider_command == "ports":
+                port_run = (
+                    microsandbox_dependencies.run
+                    if microsandbox_dependencies is not None
+                    else subprocess.run
+                )
+                port_dependencies = PortRuntimeDependencies(
+                    run=port_run,
+                    resolve_sandbox=lambda selector, current_directory: (
+                        resolve_port_sandbox(
+                            selector,
+                            run=port_run,
+                            executable=executable,
+                            environment=runtime_environment,
+                            current_directory=current_directory,
+                        )
+                    ),
+                )
+                return execute_ports_command(
+                    PortCommand(
+                        route.selector,
+                        publish=route.port_publish,
+                        unpublish=route.port_unpublish,
+                        json_output=route.port_json,
+                    ),
+                    executable=executable,
+                    environment=runtime_environment,
+                    current_directory=os.getcwd(),
+                    dependencies=port_dependencies,
+                )
             lifecycle_hooks = None
             inventory_hooks = None
             effective_session_application = session_application
