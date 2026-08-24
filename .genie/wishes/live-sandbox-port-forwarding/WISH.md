@@ -966,3 +966,29 @@ independent review follows each focused validation.
 - **Execution:** Group 2 is paused until this lifecycle correction is
   implemented, independently reviewed, and integrated. The correction has a
   maximum of three fix-review loops.
+
+### Lifecycle correction attempt 1, 2026-08-24
+
+- **Candidate:** `29e08c530808f2ae6bc61e86a702aa32cb12c61d`
+  (`Retire forwarding helpers when sandboxes stop`).
+- **Behavior:** Successful stop retires host forwarding after provider stop;
+  direct stopped-state observation exits the helper; stopped publish and
+  unpublish retain `waiting` desired state without a helper; managed reuse
+  starts a new helper.
+- **Real evidence:** An isolated installed wheel returned HTTP 200 before
+  stop, left no helper, SSH child, proxy, or listener after stop, changed the
+  retained host port while stopped without a live process, then restored HTTP
+  200 through a new helper after managed reuse. Final unpublish and removal
+  left empty provider inventory.
+- **Focused evidence:** 122 forwarding and lifecycle tests, 29 CLI, contract,
+  managed-restart, and architecture tests, and three lifecycle lock tests
+  passed. Compile, diff, and installed-wheel help checks passed.
+- **Review:** One independent reviewer returned `SHIP`; the code-quality
+  reviewer returned `FIX-FIRST` with two HIGH gaps, so attempt 1 is not
+  accepted. Key setup happens after desired-state persistence but before the
+  rollback boundary, allowing an unapplied mutation to survive key failure.
+  The mutation path also treats unknown or transitional provider status as
+  stopped instead of requiring confirmed stopped evidence.
+- **Budget:** Attempt 1 of 3 is used. Attempt 2 is limited to restoring rollback
+  coverage for key failures and distinguishing confirmed stopped states from
+  unknown or transitional provider state.
