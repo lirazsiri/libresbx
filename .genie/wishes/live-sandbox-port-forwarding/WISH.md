@@ -1068,3 +1068,28 @@ independent review follows each focused validation.
   fixture-incarnation ownership, invocation-free same-helper conflict
   recovery, complete fixture-owned forwarding-root removal, and `OSError`
   plus process-cleanup continuation evidence.
+
+### Group 2 delivery attempt 3, 2026-08-24
+
+- **Candidate:** `7409070b009b45af1223535628ef82884949c3f0`
+  (`Tighten real port lifecycle ownership`).
+- **Ownership:** Cleanup now derives sandbox ownership only from pre-exec
+  logged create names plus exact managed identity and creation labels, then
+  requires current inspect and forwarding status to match the complete owner
+  tuple. Unlogged and replacement sandboxes remain untouched.
+- **Recovery:** After releasing a retained conflict port, the test invokes no
+  LibreSBX reconciliation command until raw HTTP has recovered and confirms
+  the original helper remains live on the exact port.
+- **Cleanup:** The complete fresh forwarding child root is removed while its
+  supplied parent remains. Deterministic coverage accumulates timeout,
+  nonzero, and `OSError` failures while continuing helper/process, second
+  sandbox, and state-root cleanup.
+- **Validation:** The default focused gate passed 61 tests with one expected
+  opt-in skip and one environment-dependent packaging test deselected. A fresh
+  installed wheel passed both enabled real tests in 279.95 seconds, left empty
+  provider inventory, removed the fixture forwarding root, and left no
+  test-root process.
+- **Review:** Both final independent reviewers returned `SHIP` on the exact
+  clean candidate. No CRITICAL or HIGH gap remains.
+- **Budget:** Attempt 3 of 3 is used and accepted. Group 2 is ready for
+  integration and integrated validation.
