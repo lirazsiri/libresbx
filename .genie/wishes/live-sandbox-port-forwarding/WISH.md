@@ -992,3 +992,24 @@ independent review follows each focused validation.
 - **Budget:** Attempt 1 of 3 is used. Attempt 2 is limited to restoring rollback
   coverage for key failures and distinguishing confirmed stopped states from
   unknown or transitional provider state.
+
+### Lifecycle correction attempt 2, 2026-08-24
+
+- **Candidate:** `43eec3fe395b1de69a7029c544aa351dfba0b325`
+  (`Preserve forwarding state through provider uncertainty`).
+- **Corrections:** Running mutations prepare the forwarding key before desired
+  persistence, so key failures preserve the exact prior state. Confirmed
+  stopped mutations bypass key work. Only `Stopped` and `Crashed` retire host
+  forwarding and synthesize `waiting`; missing or transitional provider state
+  rejects mutation while preserving desired, status, lease, and helper state.
+- **Validation:** All 124 forwarding tests and ten exact lifecycle and ordering
+  tests passed. Compile, diff, and fresh installed-wheel ports help checks
+  passed. The attempt-1 installed-wheel stop, stopped-mutation, managed-reuse,
+  and cleanup proof remains applicable because those confirmed running and
+  stopped runtime paths are unchanged.
+- **Review:** Both independent reviewers returned `SHIP` on the exact clean
+  candidate. They confirmed the two attempt-1 HIGH findings are closed and
+  found no CRITICAL or HIGH regression in stop ownership, stopped mutation,
+  managed restoration, no-mapping cost, selector behavior, or removal.
+- **Budget:** Attempt 2 of 3 is used and accepted. The lifecycle correction is
+  ready for integration and integrated validation.
