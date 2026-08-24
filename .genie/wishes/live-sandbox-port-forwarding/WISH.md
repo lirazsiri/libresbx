@@ -863,3 +863,17 @@ independent review follows each focused validation.
   Microsandbox evidence from attempt 1 are unchanged.
 - **Budget:** Attempt 2 of 3 is used. One fresh independent review of the exact
   remaining selector gap and regression surface is required.
+
+### Group 1 remediation attempt 2 review, 2026-08-24
+
+- **Verdict:** `FIX-FIRST` with one remaining wired CLI boundary gap. Root
+  rejection, strict local-first selection, global fallback, bounded provider
+  calls, and selected-only inspection pass inside the shared selector.
+- **HIGH:** The public CLI discovers Microsandbox and runs its version probe
+  before the backend selector rejects `/`. Reject the invalid ports root
+  selector before discovery while retaining the backend guard.
+- **Correction:** Add a `main(["ports", "/"], ...)` regression that fails if
+  discovery or provider execution is reached. Do not change selector behavior,
+  forwarding runtime, removal, documentation, or any deferred medium finding.
+- **Budget:** Attempt 2 of 3 is complete. Attempt 3 of 3 is authorized only for
+  this early CLI rejection and wired regression.
