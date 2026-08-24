@@ -17,9 +17,10 @@ Add `sbx ports`, a Docker-style command for publishing TCP ports from a
 running LibreSBX-managed sandbox to the host. One small detached LibreSBX
 helper per sandbox owns all of that sandbox's mappings through OpenSSH and the
 existing `msb ssh serve --stdio` transport. Desired mappings remain sticky
-while the sandbox is stopped and return on the same host ports when it runs
-again, without changing Microsandbox, installing a system service, or putting
-anything in the guest.
+while the sandbox is stopped, but no forwarding process remains alive. A
+qualifying LibreSBX start or reuse restores the same host ports without
+changing Microsandbox, installing a system service, or putting anything in
+the guest.
 
 ## Problem
 
@@ -52,13 +53,17 @@ brainstorm would not resolve an additional product decision.
   Omission succeeds only when exactly one is associated with the current
   directory. Explicit selectors prefer local matches and consider global
   matches only when there are no local candidates.
-- Run at most one detached host helper for each sandbox with one or more
-  desired mappings. That helper owns the sandbox's complete mapping set and
-  one OpenSSH child containing all current `-L` forwards.
+- Run at most one detached host helper for each running sandbox with one or
+  more desired mappings. That helper owns the sandbox's complete mapping set
+  and one OpenSSH child containing all current `-L` forwards.
 - Persist the complete desired mapping set, including resolved ephemeral
-  ports. While the sandbox is stopped, keep its helper in `waiting` without
-  reserving listeners. Restore exact ports automatically when the same
-  sandbox incarnation runs again.
+  ports. When the sandbox stops, terminate the helper and every forwarding
+  child without reserving listeners. Restore exact ports when the same
+  sandbox incarnation next runs through a qualifying LibreSBX start or reuse
+  path.
+- Allow publish and unpublish while the selected sandbox is stopped. Apply
+  the desired-state mutation without launching a helper, so retained-port
+  conflicts can be corrected before restart.
 - Use one dedicated Ed25519 forwarding key per canonical effective `MSB_HOME`
   and authorize it idempotently with `msb ssh authorize --file`.
 - Reconcile a missing helper on `sbx ports` and managed run, start, or reuse
@@ -96,11 +101,11 @@ brainstorm would not resolve an additional product decision.
 | 3 | Run no helper when the desired mapping set is empty. | Publishing the first mapping creates the helper; unpublishing the last stops it. Users who do not publish ports pay no background-process or provider-inspection cost. |
 | 4 | Make files authoritative and signals advisory. | The CLI atomically replaces `desired.json`, signals `SIGHUP`, and waits for `status.json` to report the matching revision. Lost signals are harmless because the helper also notices revisions during its loop. |
 | 5 | Restart one SSH child when the mapping set changes. | One child with all `-L` arguments is the smallest complete transport. A brief interruption to existing mappings during publish or unpublish is accepted and documented. |
-| 6 | Preserve desired mappings while stopped but release listeners. | Sticky configuration survives sandbox lifecycle without monopolizing host ports. If an exact port is taken on restart, state becomes `conflict` and the helper retries that port without reallocating. |
+| 6 | Preserve desired mappings while stopped but run no forwarding process or listener. | Sticky configuration survives sandbox lifecycle without leaving idle per-sandbox processes. If an exact port is taken on restart, state becomes `conflict` and the newly started helper retries that port without reallocating. |
 | 7 | Treat the resolved ephemeral port as permanent mapping identity. | Listing and unpublish remain deterministic, and restart never silently moves a service to another host port. |
 | 8 | Keep one forwarding key per canonical provider namespace. | The key is host-owned authentication material shared safely across managed sandboxes in one `MSB_HOME`; process and desired state remain sandbox-scoped. |
 | 9 | Use the local stdio transport as the SSH trust boundary. | `BatchMode=yes`, `IdentitiesOnly=yes`, `StrictHostKeyChecking=no`, and `UserKnownHostsFile=/dev/null` avoid persistent host-key state for a connection whose byte transport is already a local `msb` child. |
-| 10 | Observe stop and removal instead of adding pre-stop quiesce machinery. | Stopping the VM closes the forwarding connection. The helper checks provider status before reconnecting and waits while stopped. Successful LibreSBX removal then deletes desired state and stops the helper. |
+| 10 | Let Microsandbox own guest shutdown and retire only host forwarding state. | Stopping the VM closes the forwarding connection. The helper exits when it observes the stopped state, and successful `sbx stop` also retires it after provider stop returns. No guest process enumeration or waiting is added. |
 | 11 | Scope mapping ownership to provider namespace and sandbox incarnation. | A digest of canonical effective `MSB_HOME`, exact sandbox name, and validated managed identity and creation labels prevents same-name sandboxes or replacements from inheriting state. |
 | 12 | Reconcile only sandboxes with desired mappings. | Ports and managed launch paths replace a missing helper when useful. No-mapping paths do not inspect, launch, signal, or wait for a helper. |
 
@@ -254,9 +259,13 @@ exists and these paths do no forwarding work.
   work.
 - [ ] Killing the SSH child while the sandbox is running causes the existing
   helper to restore every mapping without another LibreSBX invocation.
-- [ ] Stopping the sandbox releases listeners, reports `waiting`, retains the
-  helper and desired set, and does not invoke `msb ssh serve`. Restarting the
-  same incarnation restores every exact host port automatically.
+- [ ] Stopping the sandbox releases listeners, reports `waiting`, retains only
+  the desired set, and leaves no helper, SSH child, proxy, or listener.
+  Restarting the same incarnation through a managed LibreSBX start or reuse
+  path creates a new helper and restores every exact host port.
+- [ ] While stopped, publish and unpublish update the retained desired set and
+  report `waiting` without starting a helper. Users can replace a conflicting
+  retained host port before restart.
 - [ ] If a retained port is occupied while stopped, restart reports
   `conflict`, keeps the exact desired port, and restores it after the conflict
   is released.
@@ -300,14 +309,15 @@ with focused deterministic tests.
 2. Add owner derivation, secure atomic state storage, revision handling,
    singleton locking, PID/start-time leases, and idempotent key authorization.
 3. Add the installed per-sandbox helper with desired/status signaling, one SSH
-   child for the full set, readiness reporting, stopped-state waiting,
+   child for the full set, readiness reporting, exit on stopped state,
    reconnect and conflict behavior, and terminal owner retirement.
 4. Add the ports-specific selector mode and public `ports` CLI route, including
    list, JSON, single-kind repeated mutation, rollback, exact unpublish, and
    the zero-mapping no-helper invariant.
-5. Add targeted reconciliation on ports and managed launch/reuse paths, plus
-   post-success removal cleanup, without adding stop-time coordination or work
-   for no-mapping sandboxes.
+5. Add targeted reconciliation on ports and managed launch/reuse paths,
+   post-success stop retirement, and post-success removal cleanup, without
+   enumerating or waiting for guest processes or adding work for no-mapping
+   sandboxes.
 6. Add focused unit, CLI, contract, architecture, and packaging coverage,
    including launch from an installed wheel.
 
@@ -321,7 +331,7 @@ with focused deterministic tests.
   helpers, and cleanup without deleting recoverable desired state.
 - [ ] Helper tests prove exact `ssh` and `msb` argv, key authorization,
   startup handshake, singleton ownership, complete-set reload, one SSH child,
-  child reconnect, waiting without serve, exact-port conflict retry, bounded
+  child reconnect, stopped-state exit, exact-port conflict retry, bounded
   polling, transient provider failure, and confirmed absence or replacement.
 - [ ] CLI tests cover selector order, list and JSON, publish rollback,
   idempotence, exact unpublish in each state, first/last mapping transitions,
@@ -416,7 +426,8 @@ the current local Microsandbox checkout and full LibreSBX suite.
   forwarding artifact after success or forced mid-test failure, and every
   created path stays within its temporary roots.
 - [ ] Real evidence proves one helper serves multiple mappings and the helper
-  disappears after the last unpublish. A sandbox that never receives a
+  disappears after stop and after the last unpublish. Managed restart creates
+  a new helper for the retained mappings. A sandbox that never receives a
   mapping has no helper before or after run, stop, list, and removal checks.
 - [ ] `make test` passes after its documented bootstrap without changing the
   package version.
@@ -474,7 +485,8 @@ validates its absolute binary inputs and fails on a skipped scenario.
 - [ ] Kill the SSH child and observe both listeners return without another CLI
   invocation.
 - [ ] Stop the sandbox and verify the listeners are free and listing reports
-  `waiting`; restart it and verify the same ports return.
+  `waiting`, with no helper or forwarding child; restart it through LibreSBX
+  and verify a new helper restores the same ports.
 - [ ] Occupy one retained port while stopped, verify `conflict` after restart,
   release it, and verify the original port returns.
 - [ ] Unpublish one mapping without losing the other, then unpublish the last
@@ -926,6 +938,31 @@ independent review follows each focused validation.
   recorded as a timing-sensitive baseline failure rather than a forwarding
   regression.
 - **Lifecycle boundary:** Stop remains delegated to Microsandbox for every
-  guest process. While a stopped sandbox retains desired mappings, the host
-  helper has no listener or SSH child; it remains only to observe restart and
-  restore the exact sticky mappings.
+  guest process. The initial integrated implementation left an idle helper to
+  observe restart; the user explicitly rejected that behavior after this
+  validation, so it is superseded by the correction below.
+
+### Post-integration lifecycle correction, 2026-08-24
+
+- **User requirement:** A stopped sandbox must leave no live forwarding
+  helper. Sticky state is configuration, not a reason to retain an idle
+  process.
+- **Required change:** After successful `sbx stop`, retire the host helper
+  without enumerating or waiting for guest processes. A helper that observes
+  a direct provider stop must also exit instead of waiting. Preserve desired
+  mappings and a `waiting` listing state without a live helper.
+- **Stopped mutations:** Listing, publish, and unpublish remain available while
+  stopped. Mutations atomically update desired state and return without
+  starting a helper, allowing a conflicting retained host port to be replaced
+  before restart.
+- **Restoration:** The next qualifying managed LibreSBX start or reuse path
+  starts a new helper and restores the exact retained ports. Direct provider
+  starts cannot restore a process that no longer exists and are outside this
+  automatic restoration contract.
+- **Verification:** Focused and real installed-wheel tests must prove no
+  helper, SSH child, proxy, or listener remains after stop, then prove managed
+  restart creates a new helper and restores HTTP reachability on the exact
+  ports.
+- **Execution:** Group 2 is paused until this lifecycle correction is
+  implemented, independently reviewed, and integrated. The correction has a
+  maximum of three fix-review loops.
