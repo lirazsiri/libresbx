@@ -1093,3 +1093,24 @@ independent review follows each focused validation.
   clean candidate. No CRITICAL or HIGH gap remains.
 - **Budget:** Attempt 3 of 3 is used and accepted. Group 2 is ready for
   integration and integrated validation.
+
+### Group 2 integrated validation, 2026-08-24
+
+- **Integration:** Group 2 was merged as
+  `83ce46b55bca6dcf8cf7bff934a4d04b19899e95`.
+- **Focused gates:** The integrated delivery surface passed 62 tests with one
+  expected default opt-in skip. The full forwarding and stop-lifecycle gate
+  passed 126 tests, and ports-focused CLI, contract, and architecture coverage
+  passed 23 tests.
+- **Real gate:** The exact final installed wheel passed both enabled
+  Microsandbox tests in 279.95 seconds with an explicit image and isolated
+  roots. It left empty inventory, removed the fixture forwarding child, and
+  left no test-root forwarding process.
+- **Repository suite:** The full suite completed with 18 failures, 2,402
+  passes, and 30 skips. Sixteen failures match the established unchanged-main
+  baseline. The two additional concurrent cleanup assertions passed on
+  immediate rerun in both integration and unchanged `main`, so they are
+  recorded as timing-sensitive baseline noise rather than feature regressions.
+- **Disposition:** Group 2 is ready to close after its clean lane is archived
+  and removed. The wish then requires one aggregate final review before local
+  integration into `main`.
