@@ -416,6 +416,73 @@ before retrying.
 .nf
 sbx stop devbox
 .fi
+.SS ports
+.nf
+sbx ports [SANDBOX] [\--json]
+sbx ports [SANDBOX] \--publish [[HOST_IP:]HOST_PORT:]SANDBOX_PORT[/PROTOCOL] ...
+sbx ports [SANDBOX] \--unpublish [HOST_IP:]HOST_PORT:SANDBOX_PORT[/PROTOCOL] ...
+.fi
+.PP
+List, publish, or unpublish TCP ports for exactly one LibreSBX sandbox. With no
+selector, the current directory must have exactly one associated sandbox. An
+explicit name prefers matches from the current directory and uses global
+matches only when there is no local match. Use the resolved mapping shown by
+the listing when unpublishing. The
+.B \--json
+option is available for listing only. Publish and unpublish options may each
+be repeated, but cannot be mixed in one invocation.
+.PP
+The protocol is
+.BR tcp ,
+.BR tcp4 ,
+or
+.BR tcp6 ;
+the default is
+.BR tcp .
+When the host address is omitted,
+.B tcp4
+binds
+.BR 127.0.0.1 ,
+.B tcp6
+binds
+.BR ::1 ,
+and
+.B tcp
+binds both loopback families when IPv6 is available. IPv6 addresses must be
+bracketed. An explicit address such as
+.B 0.0.0.0:3000:8080/tcp4
+can expose the service beyond the host, subject to host networking and firewall
+rules. UDP is not supported.
+.PP
+Omitting
+.I HOST_PORT
+allocates an available port and keeps that resolved port for the mapping. The
+first publish requires the sandbox to be running. Changing the mapping set may
+briefly interrupt existing mappings.
+.PP
+Stopping a sandbox ends its guest processes, the forwarding process, and every
+published host listener. The mappings remain as configuration, with
+.B waiting
+state. Listing, publishing, and unpublishing while stopped do not start a
+forwarding process. To replace a retained port that became busy, publish the
+replacement and then unpublish the old resolved mapping before restarting.
+.PP
+Starting or reusing the same sandbox through LibreSBX starts a new forwarding
+process and restores the retained exact ports; restart the guest service if it
+should accept traffic again. A direct
+.B msb start
+does not perform LibreSBX restoration. Use LibreSBX directly, for example:
+.B sbx --name devbox true
+instead. The next
+.B sbx
+run also restores retained mappings after the host user session ends.
+.PP
+.nf
+sbx ports devbox \--publish 8080
+sbx ports devbox \--publish 3000:8080/tcp4
+sbx ports devbox \--json
+sbx ports devbox \--unpublish 3000:8080/tcp4
+.fi
 .SS rm
 .nf
 sbx rm [OPTIONS] SELECTOR

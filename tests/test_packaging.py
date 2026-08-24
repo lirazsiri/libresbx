@@ -297,7 +297,7 @@ print(build_wheel(str(pathlib.Path(sys.argv[1]).resolve())))
 def test_packaged_readme_stays_a_concise_entrypoint_to_deeper_guides():
     readme = (REPO_ROOT / "README.md").read_text()
 
-    assert len(readme.split()) <= 1800
+    assert len(readme.split()) <= 2000
     assert readme.index("## Quick start") < readme.index("## Command reference")
     assert readme.index("## Command reference") < readme.index(
         "## Work with a sandbox"

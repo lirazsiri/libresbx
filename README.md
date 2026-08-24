@@ -88,6 +88,7 @@ and reports ambiguity when several exist. A template such as `claude` or
 | `sbx exec ...` | Run another command in an existing sandbox |
 | `sbx sync [SELECTOR] [--all] [--fetch] [--push]` | Exchange committed branches and run sync hooks |
 | `sbx stop [SELECTOR]` | Stop matching sandboxes |
+| `sbx ports [SANDBOX]` | List, publish, or unpublish guest TCP ports |
 | `sbx rm [--all] [--force] SELECTOR` | Remove sandboxes; force may discard work |
 | `sbx cp SOURCE DESTINATION` | Copy a file to or from a sandbox |
 | `sbx diagnose` | Check local prerequisites (`doctor` is an alias) |
@@ -142,6 +143,38 @@ sbx exec -it 7486 -- bash
 
 `sbx rm --force .` is destructive: it discards uncommitted changes in the guest
 and cannot undo changes the guest already made to host files.
+
+### Publish a guest port
+
+Start the guest service, then publish its port and use the listing to find the
+host port:
+
+```bash
+sbx ports --publish 8080
+sbx ports --json
+sbx ports --unpublish 49152:8080/tcp   # use the resolved port from the listing
+```
+
+The first publish requires a running sandbox. TCP mappings bind to host
+loopback by default; use `3000:8080/tcp4` for a fixed IPv4 loopback port,
+`[::1]:3000:8080/tcp6` for IPv6, or an explicit nonloopback address when other
+machines must connect. Changing the set may interrupt existing mappings
+briefly.
+
+Stopping a sandbox ends its guest processes and every host forwarding process,
+but keeps the mappings as configuration. While stopped, list or change the
+mappings without starting a forward. For example, publish a replacement port,
+then unpublish a retained port that became busy:
+
+```bash
+sbx ports devbox --publish 49153:8080/tcp4
+sbx ports devbox --unpublish 49152:8080/tcp
+```
+
+Starting or reusing the same sandbox with `sbx` creates a new forward on the
+retained exact ports. A direct `msb start` cannot do this; use
+`sbx --name devbox ...` so LibreSBX can restore the mappings. The next `sbx`
+run also restores them after a new host login.
 
 ### Use Docker in the guest
 
