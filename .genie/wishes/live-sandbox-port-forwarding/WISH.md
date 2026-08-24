@@ -825,3 +825,22 @@ independent review follows each focused validation.
   desired, status, or lease artifact.
 - **Budget:** Attempt 1 of 3 is used. Fresh independent functional and quality
   review is required before Group 1 integration.
+
+### Group 1 remediation attempt 1 review, 2026-08-24
+
+- **Verdict:** `FIX-FIRST` with one remaining HIGH selector-contract gap.
+  Both reviewers closed abrupt helper recovery, removal ordering, and bounded
+  exact-name provider work.
+- **HIGH:** The shared backend seam treats `/` as a directory for the singular
+  ports route, so a sandbox launched from `/` can be selected even though the
+  ports contract rejects the root selector. The seam also lets a global exact
+  name win before checking local fragments. Ports requires local candidates to
+  resolve or fail locally, and uses global candidates only when the local set
+  has no match.
+- **Correction:** Reject `/` before singular delegation and preserve strict
+  local-first selection through the shared backend path without restoring a
+  ports-owned inventory scanner or inspecting unrelated sandboxes. Tests must
+  exercise the wired `resolve_port_sandbox` or CLI route, not only the detached
+  pure resolver.
+- **Budget:** Attempt 1 of 3 is complete. Attempt 2 of 3 is authorized only for
+  this selector correction and its focused regressions.
