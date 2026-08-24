@@ -460,16 +460,21 @@ allocates an available port and keeps that resolved port for the mapping. The
 first publish requires the sandbox to be running. Changing the mapping set may
 briefly interrupt existing mappings.
 .PP
-Stopping a sandbox ends its guest processes, the forwarding process, and every
-published host listener. The mappings remain as configuration, with
+Microsandbox owns guest shutdown. LibreSBX does not enumerate or wait for guest
+processes; it retires only the host forwarding process and published listeners.
+The mappings remain as configuration, with
 .B waiting
 state. Listing, publishing, and unpublishing while stopped do not start a
 forwarding process. To replace a retained port that became busy, publish the
 replacement and then unpublish the old resolved mapping before restarting.
 .PP
 Starting or reusing the same sandbox through LibreSBX starts a new forwarding
-process and restores the retained exact ports; restart the guest service if it
-should accept traffic again. A direct
+process and restores the retained exact ports. If an exact port is occupied,
+the listing reports
+.B conflict
+and the mapping keeps that port. LibreSBX retries it automatically until it is
+available rather than reallocating. Restart the guest service if it should
+accept traffic again. A direct
 .B msb start
 does not perform LibreSBX restoration. Use LibreSBX directly, for example:
 .B sbx --name devbox true

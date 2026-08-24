@@ -146,8 +146,7 @@ and cannot undo changes the guest already made to host files.
 
 ### Publish a guest port
 
-Start the guest service, then publish its port and use the listing to find the
-host port:
+Start the guest service, publish its port, then list the host port:
 
 ```bash
 sbx ports --publish 8080
@@ -156,25 +155,25 @@ sbx ports --unpublish 49152:8080/tcp   # use the resolved port from the listing
 ```
 
 The first publish requires a running sandbox. TCP mappings bind to host
-loopback by default; use `3000:8080/tcp4` for a fixed IPv4 loopback port,
-`[::1]:3000:8080/tcp6` for IPv6, or an explicit nonloopback address when other
-machines must connect. Changing the set may interrupt existing mappings
-briefly.
+loopback by default. Use `3000:8080/tcp4` for fixed IPv4,
+`[::1]:3000:8080/tcp6` for IPv6, or an explicit nonloopback address for remote
+access. Changing mappings may briefly interrupt existing forwards.
 
-Stopping a sandbox ends its guest processes and every host forwarding process,
-but keeps the mappings as configuration. While stopped, list or change the
-mappings without starting a forward. For example, publish a replacement port,
-then unpublish a retained port that became busy:
+Microsandbox owns guest shutdown. LibreSBX does not enumerate or wait for guest
+processes; it retires only host forwarding when the sandbox stops. The mappings
+remain as configuration, so list or change them while stopped without starting
+a forward. For example, publish a replacement, then unpublish a retained port:
 
 ```bash
 sbx ports devbox --publish 49153:8080/tcp4
 sbx ports devbox --unpublish 49152:8080/tcp
 ```
 
-Starting or reusing the same sandbox with `sbx` creates a new forward on the
-retained exact ports. A direct `msb start` cannot do this; use
-`sbx --name devbox ...` so LibreSBX can restore the mappings. The next `sbx`
-run also restores them after a new host login.
+Starting or reusing the sandbox with `sbx` creates a new forward on the
+retained exact ports. If a port is busy, the listing reports `conflict`, keeps
+the exact port, and retries it until available rather than reallocating. A
+direct `msb start` cannot restore mappings; use `sbx --name devbox ...`. The
+next `sbx` run restores them after login.
 
 ### Use Docker in the guest
 

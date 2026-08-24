@@ -660,11 +660,16 @@ def test_ports_contract_is_documented_without_guest_process_supervision_claims()
     for phrase in (
         "sbx ports --publish 8080",
         "TCP mappings bind to host loopback by default",
-        "Stopping a sandbox ends its guest processes",
-        "keeps the mappings as configuration",
+        "Microsandbox owns guest shutdown",
+        "does not enumerate or wait for guest processes",
+        "retires only host forwarding",
+        "remain as configuration",
         "without starting a forward",
-        "Starting or reusing the same sandbox with `sbx` creates a new forward",
-        "A direct `msb start` cannot do this",
+        "Starting or reusing the sandbox with `sbx` creates a new forward",
+        "listing reports `conflict`",
+        "keeps the exact port",
+        "retries it until available rather than reallocating",
+        "A direct `msb start` cannot restore mappings",
     ):
         assert phrase.casefold() in readme.casefold(), phrase
 
@@ -675,10 +680,14 @@ def test_ports_contract_is_documented_without_guest_process_supervision_claims()
         "UDP is not supported",
         "first publish requires the sandbox to be running",
         "Changing the mapping set may briefly interrupt existing mappings",
-        "Stopping a sandbox ends its guest processes",
-        "the forwarding process, and every published host listener",
+        "Microsandbox owns guest shutdown",
+        "does not enumerate or wait for guest processes",
+        "retires only the host forwarding process and published listeners",
         "publishing, and unpublishing while stopped do not start",
         "Starting or reusing the same sandbox through LibreSBX starts a new forwarding process",
+        "listing reports conflict",
+        "mapping keeps that port",
+        "retries it automatically until it is available rather than reallocating",
         "direct msb start does not perform LibreSBX restoration",
     ):
         assert phrase.casefold() in manual.casefold(), phrase
@@ -687,8 +696,6 @@ def test_ports_contract_is_documented_without_guest_process_supervision_claims()
         "manages guest processes",
         "supervises guest processes",
         "keeps guest processes alive",
-        "waits for guest processes",
-        "enumerates guest processes",
     ):
         assert implementation_claim not in readme.casefold()
         assert implementation_claim not in manual.casefold()
