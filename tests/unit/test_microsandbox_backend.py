@@ -3077,6 +3077,114 @@ def test_port_selector_reuses_local_fragment_disambiguation():
         environment={},
         current_directory="/project",
     ) == local_name
+    assert [call[1] for call in calls] == ["list"]
+
+
+def test_port_selector_rejects_root_even_if_provider_has_root_owner():
+    calls = []
+
+    def run(argv, **_kwargs):
+        calls.append(tuple(argv))
+        return subprocess.CompletedProcess(
+            argv,
+            0,
+            json.dumps([{"name": "root-owned"}]),
+            "",
+        )
+
+    with pytest.raises(SandboxResolutionError) as caught:
+        microsandbox_backend.resolve_port_sandbox(
+            "/",
+            run=run,
+            executable="/usr/bin/msb",
+            environment={},
+            current_directory="/project",
+        )
+
+    assert caught.value.reason is SandboxResolutionReason.INVALID
+    assert calls == []
+
+
+def test_port_selector_local_ambiguity_beats_global_exact():
+    calls = []
+    local_names = ("local-box-one", "local-box-two")
+
+    def run(argv, **_kwargs):
+        argv = tuple(argv)
+        calls.append(argv)
+        output = json.dumps(
+            [{"name": name} for name in local_names]
+            if "--label" in argv
+            else [{"name": "box"}, *({"name": name} for name in local_names)]
+        )
+        return subprocess.CompletedProcess(argv, 0, output, "")
+
+    with pytest.raises(SandboxResolutionError) as caught:
+        microsandbox_backend.resolve_port_sandbox(
+            "box",
+            run=run,
+            executable="/usr/bin/msb",
+            environment={},
+            current_directory="/project",
+        )
+
+    assert caught.value.reason is SandboxResolutionReason.AMBIGUOUS
+    assert caught.value.candidates == local_names
+    assert [call[1] for call in calls] == ["list"]
+
+
+def test_port_selector_one_local_match_beats_global_exact():
+    calls = []
+
+    def run(argv, **_kwargs):
+        argv = tuple(argv)
+        calls.append(argv)
+        output = json.dumps(
+            [{"name": "local-box"}]
+            if "--label" in argv
+            else [{"name": "box"}, {"name": "local-box"}]
+        )
+        return subprocess.CompletedProcess(argv, 0, output, "")
+
+    assert microsandbox_backend.resolve_port_sandbox(
+        "box",
+        run=run,
+        executable="/usr/bin/msb",
+        environment={},
+        current_directory="/project",
+    ) == "local-box"
+    assert [call[1] for call in calls] == ["list"]
+
+
+@pytest.mark.parametrize(
+    ("selector", "global_names", "expected"),
+    [
+        ("box", ("box", "other-box"), "box"),
+        ("needle", ("prefix-needle", "other"), "prefix-needle"),
+    ],
+)
+def test_port_selector_falls_back_to_global_when_local_has_no_match(
+    selector, global_names, expected
+):
+    calls = []
+
+    def run(argv, **_kwargs):
+        argv = tuple(argv)
+        calls.append(argv)
+        output = json.dumps(
+            [{"name": "unrelated"}]
+            if "--label" in argv
+            else [{"name": name} for name in global_names]
+        )
+        return subprocess.CompletedProcess(argv, 0, output, "")
+
+    assert microsandbox_backend.resolve_port_sandbox(
+        selector,
+        run=run,
+        executable="/usr/bin/msb",
+        environment={},
+        current_directory="/project",
+    ) == expected
     assert [call[1] for call in calls] == ["list", "list"]
 
 

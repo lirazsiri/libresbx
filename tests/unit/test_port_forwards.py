@@ -1555,7 +1555,7 @@ def provider_run_for_owner(selected: PortOwner, *, status: str = "Running"):
     }
 
     def run(argv, **kwargs):
-        if tuple(argv[1:]) == ("list", "--format", "json"):
+        if tuple(argv[1:4]) == ("list", "--format", "json"):
             return subprocess.CompletedProcess(argv, 0, json.dumps([{"name": selected.sandbox}]), "")
         if tuple(argv[1:4]) == ("inspect", "--format", "json"):
             config = "active_config" if status == "Running" else "config"
@@ -1614,7 +1614,13 @@ def test_exact_port_selector_inspects_only_selected_sandbox(tmp_path):
         calls.append(tuple(argv))
         if argv[1] == "list":
             output = json.dumps(
-                [{"name": "box-other"}, {"name": selected.sandbox}, {"name": "third"}]
+                []
+                if "--label" in argv
+                else [
+                    {"name": "box-other"},
+                    {"name": selected.sandbox},
+                    {"name": "third"},
+                ]
             )
         elif argv[1] == "inspect":
             assert argv[-1] == selected.sandbox
@@ -1646,6 +1652,16 @@ def test_exact_port_selector_inspects_only_selected_sandbox(tmp_path):
 
     assert observed == selected
     assert calls == [
+        (
+            "/usr/bin/msb",
+            "list",
+            "--format",
+            "json",
+            "--label",
+            "sbx.managed=true",
+            "--label",
+            "sbx.host-cwd=/project",
+        ),
         ("/usr/bin/msb", "list", "--format", "json"),
         ("/usr/bin/msb", "inspect", "--format", "json", "box"),
     ]

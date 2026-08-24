@@ -6950,6 +6950,43 @@ def _inventory_display_status(record: _InventoryRecord) -> str:
     return status
 
 
+def _associated_provider_records(
+    run,
+    prefix,
+    environment,
+    directory: str,
+) -> tuple[list[Mapping[str, object]], tuple[str, ...]]:
+    listed = _run_provider_captured(
+        run,
+        (
+            *prefix,
+            "list",
+            "--format",
+            "json",
+            "--label",
+            f"{_MANAGED_LABEL}=true",
+            "--label",
+            f"{_HOST_CWD_LABEL}={directory}",
+        ),
+        environment,
+        "list sandboxes",
+    )
+    try:
+        records = json.loads(listed.stdout)
+    except (TypeError, json.JSONDecodeError) as error:
+        raise _failure("Microsandbox returned invalid list JSON") from error
+    if not isinstance(records, list) or any(
+        not isinstance(item, dict) for item in records
+    ):
+        raise _failure("Microsandbox list JSON is not an array of objects")
+    names = tuple(
+        name
+        for item in records
+        if isinstance((name := item.get("name")), str)
+    )
+    return records, names
+
+
 def _resolve_selector(
     run,
     prefix,
@@ -6958,39 +6995,27 @@ def _resolve_selector(
     *,
     singular: bool = False,
     current_directory: str | None = None,
+    local_first_singular: bool = False,
 ):
+    if local_first_singular and (not singular or current_directory is None):
+        raise ValueError(
+            "local-first selection requires one sandbox and a current directory"
+        )
+    if local_first_singular and selector == "/":
+        raise SandboxResolutionError(
+            SandboxResolutionReason.INVALID,
+            selector,
+        )
     if selector is None:
         if current_directory is None:
             raise ValueError(
                 "omitted selector resolution requires a current directory"
             )
-        listed = _run_provider_captured(
+        records, names = _associated_provider_records(
             run,
-            (
-                *prefix,
-                "list",
-                "--format",
-                "json",
-                "--label",
-                f"{_MANAGED_LABEL}=true",
-                "--label",
-                f"{_HOST_CWD_LABEL}={current_directory}",
-            ),
+            prefix,
             environment,
-            "list sandboxes",
-        )
-        try:
-            records = json.loads(listed.stdout)
-        except (TypeError, json.JSONDecodeError) as error:
-            raise _failure("Microsandbox returned invalid list JSON") from error
-        if not isinstance(records, list) or any(
-            not isinstance(item, dict) for item in records
-        ):
-            raise _failure("Microsandbox list JSON is not an array of objects")
-        names = tuple(
-            name
-            for item in records
-            if isinstance((name := item.get("name")), str)
+            current_directory,
         )
         if len(names) == 1:
             return records, [names[0]]
@@ -7003,6 +7028,49 @@ def _resolve_selector(
             current_directory,
             names,
         )
+    if local_first_singular:
+        normalized = normalize_sandbox_selector(
+            selector,
+            current_directory=current_directory,
+        )
+        if normalized.kind is SandboxSelectorKind.DIRECTORY:
+            records, names = _associated_provider_records(
+                run,
+                prefix,
+                environment,
+                normalized.value,
+            )
+            if len(names) == 1:
+                return records, [names[0]]
+            raise SandboxResolutionError(
+                (
+                    SandboxResolutionReason.MISSING
+                    if not names
+                    else SandboxResolutionReason.AMBIGUOUS
+                ),
+                selector,
+                names,
+            )
+        local_records, local_names = _associated_provider_records(
+            run,
+            prefix,
+            environment,
+            current_directory,
+        )
+        try:
+            selected = resolve_singular_sandbox(
+                tuple(
+                    SandboxRecord(name, current_directory)
+                    for name in local_names
+                ),
+                selector,
+                current_directory=current_directory,
+            )
+        except SandboxResolutionError as error:
+            if error.reason is not SandboxResolutionReason.MISSING:
+                raise
+        else:
+            return local_records, [selected.name]
     listed = _run_provider_captured(
         run,
         (*prefix, "list", "--format", "json"),
@@ -7022,6 +7090,13 @@ def _resolve_selector(
     named = [item for item in records if isinstance(item.get("name"), str)]
     if selector == "/" and not singular:
         return records, [item["name"] for item in named]
+    if local_first_singular:
+        selected = resolve_singular_sandbox(
+            tuple(SandboxRecord(item["name"]) for item in named),
+            selector,
+            current_directory=current_directory,
+        )
+        return records, [selected.name]
     if current_directory is not None and not os.path.isdir(selector):
         global_matches = [
             item["name"] for item in named if selector in item["name"]
@@ -7030,38 +7105,14 @@ def _resolve_selector(
         if exact:
             return records, exact
         if len(global_matches) > 1:
-            local = _run_provider_captured(
+            _local_records, local_names = _associated_provider_records(
                 run,
-                (
-                    *prefix,
-                    "list",
-                    "--format",
-                    "json",
-                    "--label",
-                    f"{_MANAGED_LABEL}=true",
-                    "--label",
-                    f"{_HOST_CWD_LABEL}={current_directory}",
-                ),
+                prefix,
                 environment,
-                "list sandboxes",
+                current_directory,
             )
-            try:
-                local_records = json.loads(local.stdout)
-            except (TypeError, json.JSONDecodeError) as error:
-                raise _failure(
-                    "Microsandbox returned invalid list JSON"
-                ) from error
-            if not isinstance(local_records, list) or any(
-                not isinstance(item, dict) for item in local_records
-            ):
-                raise _failure(
-                    "Microsandbox list JSON is not an array of objects"
-                )
             local_matches = [
-                item["name"]
-                for item in local_records
-                if isinstance(item.get("name"), str)
-                and selector in item["name"]
+                name for name in local_names if selector in name
             ]
             if len(local_matches) == 1:
                 return records, local_matches
@@ -7151,6 +7202,7 @@ def resolve_port_sandbox(
         selector,
         singular=True,
         current_directory=current_directory,
+        local_first_singular=True,
     )
     if len(names) != 1:
         raise SandboxResolutionError(
