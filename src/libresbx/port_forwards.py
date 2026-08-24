@@ -49,6 +49,8 @@ _LEASE_WAIT_SECONDS = 5.0
 _FORCE_STOP_TIMEOUT_SECONDS = 2.0
 _PROCESS_POLL_SECONDS = 0.05
 _DIAGNOSTIC_LIMIT = 1024
+_PROVIDER_RUNNING_STATUS = "Running"
+_PROVIDER_STOPPED_STATUSES = frozenset(("Stopped", "Crashed"))
 
 
 class PortForwardError(ValueError):
@@ -1498,18 +1500,29 @@ def execute_ports_command(
                 )
             previous = read_desired(paths, expected=owner)
             current = tuple(previous.mappings) if previous is not None else ()
+            provider_stopped = provider_status in _PROVIDER_STOPPED_STATUSES
+            if (
+                (parsed_publish or parsed_unpublish)
+                and provider_status != _PROVIDER_RUNNING_STATUS
+                and not provider_stopped
+            ):
+                raise PortForwardError(
+                    f"Sandbox {owner.sandbox!r} state is not stable for port changes; "
+                    "retry after it finishes transitioning"
+                )
 
             def apply_nonempty_desired(
                 desired: DesiredState, *, require_active: bool
             ) -> None:
-                write_desired(paths, desired)
-                if provider_status != "Running":
+                if provider_stopped:
+                    write_desired(paths, desired)
                     _retire_stopped_state_locked(
                         paths,
                         desired,
                         dependencies=dependencies,
                     )
                     return
+                assert provider_status == _PROVIDER_RUNNING_STATUS
                 key = (
                     forwarding_key(owner, environment)
                     if helper_is_live(paths)
@@ -1520,6 +1533,7 @@ def execute_ports_command(
                         dependencies=dependencies,
                     )
                 )
+                write_desired(paths, desired)
                 try:
                     launch_helper(
                         desired,
@@ -1546,7 +1560,7 @@ def execute_ports_command(
                     raise
 
             if parsed_publish:
-                if not current and provider_status != "Running":
+                if not current and provider_status != _PROVIDER_RUNNING_STATUS:
                     raise PortForwardError(
                         f"Sandbox {owner.sandbox!r} must be running before its first publish"
                     )
@@ -1568,7 +1582,7 @@ def execute_ports_command(
                     for listener in mapping.listeners
                 ]
                 if (
-                    provider_status == "Running"
+                    provider_status == _PROVIDER_RUNNING_STATUS
                     and new_listeners
                     and not listeners_are_available(new_listeners)
                 ):
@@ -1580,14 +1594,14 @@ def execute_ports_command(
                     apply_nonempty_desired(desired, require_active=True)
                     current = candidate
                 elif current:
-                    if provider_status == "Running":
+                    if provider_status == _PROVIDER_RUNNING_STATUS:
                         reconcile_owned_ports(
                             owner,
                             executable=executable,
                             environment=environment,
                             dependencies=dependencies,
                         )
-                    else:
+                    elif provider_stopped:
                         assert previous is not None
                         _retire_stopped_state_locked(
                             paths,
@@ -1621,14 +1635,14 @@ def execute_ports_command(
                 current = candidate
             else:
                 if current:
-                    if provider_status == "Running":
+                    if provider_status == _PROVIDER_RUNNING_STATUS:
                         reconcile_owned_ports(
                             owner,
                             executable=executable,
                             environment=environment,
                             dependencies=dependencies,
                         )
-                    else:
+                    elif provider_stopped:
                         assert previous is not None
                         _retire_stopped_state_locked(
                             paths,

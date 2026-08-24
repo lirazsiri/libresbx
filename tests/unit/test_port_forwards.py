@@ -1575,7 +1575,9 @@ def test_ports_selector_directory_is_singular_and_root_is_invalid(tmp_path):
     assert captured.value.reason.value == "invalid"
 
 
-def provider_run_for_owner(selected: PortOwner, *, status: str = "Running"):
+def provider_run_for_owner(
+    selected: PortOwner, *, status: str | None = "Running"
+):
     labels = {
         "sbx.managed": "true",
         "sbx.identity": selected.identity,
@@ -1587,7 +1589,11 @@ def provider_run_for_owner(selected: PortOwner, *, status: str = "Running"):
         if tuple(argv[1:4]) == ("list", "--format", "json"):
             return subprocess.CompletedProcess(argv, 0, json.dumps([{"name": selected.sandbox}]), "")
         if tuple(argv[1:4]) == ("inspect", "--format", "json"):
-            config = "active_config" if status == "Running" else "config"
+            config = (
+                "config"
+                if status in {"Stopped", "Crashed"}
+                else "active_config"
+            )
             return subprocess.CompletedProcess(
                 argv,
                 0,
@@ -1977,6 +1983,121 @@ def test_publish_rolls_back_failed_set_update(tmp_path, monkeypatch):
     assert restored is not None
     assert restored.mappings == prior.mappings
     assert restored.revision == 3
+
+
+@pytest.mark.parametrize(
+    ("command", "revision", "previous_mappings"),
+    (
+        (
+            PortCommand("box", publish=("3000:8080/tcp4",)),
+            None,
+            (),
+        ),
+        (
+            PortCommand("box", publish=("3002:8082/tcp4",)),
+            4,
+            (mapping(),),
+        ),
+        (
+            PortCommand("box", unpublish=("3000:8080/tcp4",)),
+            7,
+            (
+                mapping(protocol=PortProtocol.TCP4),
+                mapping(3001, 8081, protocol=PortProtocol.TCP4),
+            ),
+        ),
+    ),
+)
+def test_key_failure_preserves_exact_previous_desired_state(
+    tmp_path, monkeypatch, command, revision, previous_mappings
+):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    paths = owner_paths(selected, env)
+    previous = (
+        None
+        if revision is None
+        else DesiredState(selected, revision, previous_mappings)
+    )
+    prior_status = (
+        None
+        if previous is None
+        else HelperStatus(selected, previous.revision, ForwardState.RECONNECTING)
+    )
+    if previous is not None and prior_status is not None:
+        write_desired(paths, previous)
+        write_status(paths, prior_status)
+
+    def fail_key(*_args, **_kwargs):
+        raise PortForwardError("key failed")
+
+    monkeypatch.setattr(ports, "listeners_are_available", lambda _listeners: True)
+    monkeypatch.setattr(ports, "ensure_forwarding_key", fail_key)
+    monkeypatch.setattr(
+        ports,
+        "launch_helper",
+        lambda *a, **k: pytest.fail("key failure must precede helper launch"),
+    )
+
+    with pytest.raises(InfrastructureFailure, match="key failed"):
+        execute_ports_command(
+            command,
+            executable="/usr/bin/msb",
+            environment=env,
+            current_directory="/project",
+            dependencies=provider_dependencies(selected),
+        )
+
+    assert read_desired(paths) == previous
+    assert read_status(paths) == prior_status
+
+
+@pytest.mark.parametrize("provider_status", (None, "Starting"))
+def test_uncertain_provider_status_preserves_live_forwarding_state(
+    tmp_path, monkeypatch, capsys, provider_status
+):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    paths = owner_paths(selected, env)
+    previous = DesiredState(selected, 5, (mapping(),))
+    prior_status = HelperStatus(selected, 5, ForwardState.RECONNECTING, "retrying")
+    lease = ProcessLease(4242, 100)
+    write_desired(paths, previous)
+    write_status(paths, prior_status)
+    write_lease(paths, lease)
+    monkeypatch.setattr(
+        ports,
+        "reconcile_owned_ports",
+        lambda *a, **k: pytest.fail("uncertain state must not reconcile"),
+    )
+    monkeypatch.setattr(
+        ports,
+        "_retire_stopped_state_locked",
+        lambda *a, **k: pytest.fail("uncertain state must not retire a helper"),
+    )
+    dependencies = provider_dependencies(selected, status=provider_status)
+
+    execute_ports_command(
+        PortCommand("box", json_output=True),
+        executable="/usr/bin/msb",
+        environment=env,
+        current_directory="/project",
+        dependencies=dependencies,
+    )
+    assert json.loads(capsys.readouterr().out)[0]["state"] == "reconnecting"
+
+    with pytest.raises(InfrastructureFailure, match="not stable"):
+        execute_ports_command(
+            PortCommand("box", publish=("3001:8081/tcp4",)),
+            executable="/usr/bin/msb",
+            environment=env,
+            current_directory="/project",
+            dependencies=dependencies,
+        )
+
+    assert read_desired(paths) == previous
+    assert read_status(paths) == prior_status
+    assert ports.read_lease(paths) == lease
 
 
 def test_initial_publish_requires_running_sandbox_before_key_or_state(tmp_path, monkeypatch):
