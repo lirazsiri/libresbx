@@ -911,3 +911,21 @@ independent review follows each focused validation.
 - **Disposition:** Group 1 is ready for integration and integrated validation.
   Task completion still requires the clean group lane to be merged, validated,
   archived, and removed by the orchestrator.
+
+### Group 1 integrated validation, 2026-08-24
+
+- **Integration:** Group 1 was merged into the wish integration branch as
+  `7de86ddcd89aaa23292594bb95108cb59fc83525`.
+- **Feature and shared gates:** The integrated branch passed 173 focused
+  forwarding, CLI, selector, removal, architecture, and packaging tests.
+- **Repository suite:** The full suite completed with 18 failures, 2,389
+  passes, and 29 skips. Sixteen failures reproduce on unchanged `main`; the
+  compact top-level help budget is the expected Group 2 documentation and
+  delivery item. The remaining synchronization timeout assertion passed on
+  immediate rerun in both the integrated branch and unchanged `main`, so it is
+  recorded as a timing-sensitive baseline failure rather than a forwarding
+  regression.
+- **Lifecycle boundary:** Stop remains delegated to Microsandbox for every
+  guest process. While a stopped sandbox retains desired mappings, the host
+  helper has no listener or SSH child; it remains only to observe restart and
+  restore the exact sticky mappings.
