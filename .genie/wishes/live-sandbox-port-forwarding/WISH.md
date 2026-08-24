@@ -844,3 +844,22 @@ independent review follows each focused validation.
   pure resolver.
 - **Budget:** Attempt 1 of 3 is complete. Attempt 2 of 3 is authorized only for
   this selector correction and its focused regressions.
+
+### Group 1 final remediation attempt 2, 2026-08-24
+
+- **Candidate:** `0d7808985efda19272ae6a6f9d95a66bb3666d0b`
+- **Subject:** `Honor local-first port selectors`
+- **Change:** The shared backend selector now has a ports-only local-first
+  singular mode. It rejects `/` before provider work, resolves explicit
+  directory selectors through filtered managed inventory, resolves name and
+  fragment matches within the current directory first, and queries global
+  candidates only when there is no local match. Ordinary command semantics
+  remain unchanged and ports does not inspect unrelated sandboxes.
+- **Validation:** All 116 forwarding tests, 11 focused backend selector tests,
+  12 focused CLI and contract tests, and 22 architecture tests passed. Compile,
+  diff, and fresh-wheel installed ports help checks passed.
+- **Scope:** Only the shared selector and its wired regressions changed. The
+  accepted helper parent-death behavior, removal ordering, and real
+  Microsandbox evidence from attempt 1 are unchanged.
+- **Budget:** Attempt 2 of 3 is used. One fresh independent review of the exact
+  remaining selector gap and regression surface is required.
