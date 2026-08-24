@@ -88,6 +88,7 @@ and reports ambiguity when several exist. A template such as `claude` or
 | `sbx exec ...` | Run another command in an existing sandbox |
 | `sbx sync [SELECTOR] [--all] [--fetch] [--push]` | Exchange committed branches and run sync hooks |
 | `sbx stop [SELECTOR]` | Stop matching sandboxes |
+| `sbx ports [SANDBOX]` | List, publish, or unpublish guest TCP ports |
 | `sbx rm [--all] [--force] SELECTOR` | Remove sandboxes; force may discard work |
 | `sbx cp SOURCE DESTINATION` | Copy a file to or from a sandbox |
 | `sbx diagnose` | Check local prerequisites (`doctor` is an alias) |
@@ -142,6 +143,37 @@ sbx exec -it 7486 -- bash
 
 `sbx rm --force .` is destructive: it discards uncommitted changes in the guest
 and cannot undo changes the guest already made to host files.
+
+### Publish a guest port
+
+Start the guest service, publish its port, then list the host port:
+
+```bash
+sbx ports --publish 8080
+sbx ports --json
+sbx ports --unpublish 49152:8080/tcp   # use the resolved port from the listing
+```
+
+The first publish requires a running sandbox. TCP mappings bind to host
+loopback by default. Use `3000:8080/tcp4` for fixed IPv4,
+`[::1]:3000:8080/tcp6` for IPv6, or an explicit nonloopback address for remote
+access. Changing mappings may briefly interrupt existing forwards.
+
+Microsandbox owns guest shutdown. LibreSBX does not enumerate or wait for guest
+processes; it retires only host forwarding when the sandbox stops. The mappings
+remain as configuration, so list or change them while stopped without starting
+a forward. For example, publish a replacement, then unpublish a retained port:
+
+```bash
+sbx ports devbox --publish 49153:8080/tcp4
+sbx ports devbox --unpublish 49152:8080/tcp
+```
+
+Starting or reusing the sandbox with `sbx` creates a new forward on the
+retained exact ports. If a port is busy, the listing reports `conflict`, keeps
+the exact port, and retries it until available rather than reallocating. A
+direct `msb start` cannot restore mappings; use `sbx --name devbox ...`. The
+next `sbx` run restores them after login.
 
 ### Use Docker in the guest
 

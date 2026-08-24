@@ -327,6 +327,7 @@ def test_manual_command_reference_is_local_and_single_sources_shared_rules():
         "exec",
         "sync",
         "stop",
+        "ports",
         "rm",
         "cp",
         "diagnose",
@@ -615,6 +616,7 @@ def test_compatibility_contract_is_discoverable_without_bloating_top_level_help(
         "ls",
         "exec",
         "stop",
+        "ports",
         "rm",
         "cp",
         "version",
@@ -623,7 +625,7 @@ def test_compatibility_contract_is_discoverable_without_bloating_top_level_help(
         "man sbx",
     ):
         assert phrase.casefold() in compact_help.casefold(), phrase
-    assert len(HELP_TEXT.splitlines()) <= 50
+    assert len(HELP_TEXT.splitlines()) <= 51
 
     manual_contract = (
         "Docker Sandbox-style commands without requiring Docker",
@@ -645,6 +647,58 @@ def test_compatibility_contract_is_discoverable_without_bloating_top_level_help(
     for document in (HELP_TEXT, readme, manual):
         assert "Docker runtime is required" not in document
         assert "full Docker Sandbox compatibility" not in document
+
+
+def test_ports_contract_is_documented_without_guest_process_supervision_claims():
+    root = Path(__file__).parents[1]
+    readme = " ".join((root / "README.md").read_text().split())
+    manual_source = (root / "sbx.1").read_text().replace("\\-", "-")
+    manual = " ".join(
+        re.sub(r"(?m)^\.[A-Z][A-Z]?\s*", "", manual_source).split()
+    )
+
+    for phrase in (
+        "sbx ports --publish 8080",
+        "TCP mappings bind to host loopback by default",
+        "Microsandbox owns guest shutdown",
+        "does not enumerate or wait for guest processes",
+        "retires only host forwarding",
+        "remain as configuration",
+        "without starting a forward",
+        "Starting or reusing the sandbox with `sbx` creates a new forward",
+        "listing reports `conflict`",
+        "keeps the exact port",
+        "retries it until available rather than reallocating",
+        "A direct `msb start` cannot restore mappings",
+    ):
+        assert phrase.casefold() in readme.casefold(), phrase
+
+    for phrase in (
+        "[[HOST_IP:]HOST_PORT:]SANDBOX_PORT[/PROTOCOL]",
+        "tcp4 binds 127.0.0.1",
+        "tcp6 binds ::1",
+        "UDP is not supported",
+        "first publish requires the sandbox to be running",
+        "Changing the mapping set may briefly interrupt existing mappings",
+        "Microsandbox owns guest shutdown",
+        "does not enumerate or wait for guest processes",
+        "retires only the host forwarding process and published listeners",
+        "publishing, and unpublishing while stopped do not start",
+        "Starting or reusing the same sandbox through LibreSBX starts a new forwarding process",
+        "listing reports conflict",
+        "mapping keeps that port",
+        "retries it automatically until it is available rather than reallocating",
+        "direct msb start does not perform LibreSBX restoration",
+    ):
+        assert phrase.casefold() in manual.casefold(), phrase
+
+    for implementation_claim in (
+        "manages guest processes",
+        "supervises guest processes",
+        "keeps guest processes alive",
+    ):
+        assert implementation_claim not in readme.casefold()
+        assert implementation_claim not in manual.casefold()
 
 
 def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
