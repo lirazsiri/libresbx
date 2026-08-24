@@ -1045,3 +1045,26 @@ independent review follows each focused validation.
   shutdown while LibreSBX retires only host forwarding.
 - **Budget:** Attempt 1 of 3 is used. Attempt 2 is limited to these missing
   real-runtime, cleanup-ownership, failure-cleanup, and documentation proofs.
+
+### Group 2 delivery attempt 2, 2026-08-24
+
+- **Candidate:** `833760128159a6356de98168b794892b51bfd7fd`
+  (`Prove retained port conflict recovery`).
+- **Corrections:** Documentation now states exact-port conflict/retry and the
+  Microsandbox guest-shutdown boundary. The installed-wheel test adds real
+  conflict, same-port recovery, a never-mapped lifecycle with forwarding-call
+  evidence, a provider observation shim, fresh child state, and deterministic
+  cleanup-failure coverage. The enabled flow passed two tests in 139.92
+  seconds and left empty provider inventory with no forwarding process.
+- **Review:** Both reviewers returned `FIX-FIRST`. Cleanup still adopts the
+  entire post-start inventory delta and matches forwarding ownership only by
+  sandbox name, which can target an unrelated concurrent or replacement
+  sandbox. Conflict recovery is polled through reconciling LibreSBX commands
+  instead of proving invocation-free retry by the same live helper. The fresh
+  forwarding child retains its key directory until outer temporary-root
+  removal. The deterministic failure test does not inject `OSError` or prove
+  owned-process cleanup continues.
+- **Budget:** Attempt 2 of 3 is used. The final attempt is limited to exact
+  fixture-incarnation ownership, invocation-free same-helper conflict
+  recovery, complete fixture-owned forwarding-root removal, and `OSError`
+  plus process-cleanup continuation evidence.
