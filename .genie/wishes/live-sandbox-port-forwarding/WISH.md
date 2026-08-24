@@ -877,3 +877,17 @@ independent review follows each focused validation.
   forwarding runtime, removal, documentation, or any deferred medium finding.
 - **Budget:** Attempt 2 of 3 is complete. Attempt 3 of 3 is authorized only for
   this early CLI rejection and wired regression.
+
+### Group 1 final remediation attempt 3, 2026-08-24
+
+- **Candidate:** `0ac58c4077e651ada25d01cf1025f91e10b5e1cf`
+- **Subject:** `Reject root ports selectors before discovery`
+- **Change:** The CLI rejects `sbx ports /` before Microsandbox discovery or
+  version probing and preserves the backend guard. No selector algorithm,
+  forwarding runtime, removal, or documentation code changed.
+- **Validation:** The exact wired `main()` regression passed and fails if
+  discovery or provider execution is reached. Thirteen focused ports CLI and
+  contract tests and 22 architecture tests passed. Compile and diff checks
+  passed.
+- **Budget:** Attempt 3 of 3 is used. A final independent review must return
+  `SHIP`; otherwise the cycle is exhausted and Group 1 remains in progress.
