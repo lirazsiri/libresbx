@@ -891,3 +891,23 @@ independent review follows each focused validation.
   passed.
 - **Budget:** Attempt 3 of 3 is used. A final independent review must return
   `SHIP`; otherwise the cycle is exhausted and Group 1 remains in progress.
+
+### Group 1 final remediation review, 2026-08-24
+
+- **Verdict:** `SHIP` at
+  `0ac58c4077e651ada25d01cf1025f91e10b5e1cf`; no CRITICAL or HIGH finding
+  remains.
+- **CLI boundary:** The final gate independently confirmed `sbx ports /`
+  returns exit 1 with the exact actionable diagnostic before HOME lookup,
+  Microsandbox discovery, version probing, or provider execution. Normal ports
+  routing still passes the parsed selector and mapping contract.
+- **Selector:** Strict local-first resolution, root rejection, global fallback,
+  bounded provider calls, and selected-only inspection are accepted.
+- **Host lifecycle:** Linux parent-death coupling plus the real exact-wheel
+  helper-kill recovery proof is accepted. Microsandbox remains responsible for
+  guest processes; the helper owns only its host SSH transport and listeners.
+- **Removal:** Immediate forwarding retirement after successful provider
+  removal and both later-cleanup failure regressions are accepted.
+- **Disposition:** Group 1 is ready for integration and integrated validation.
+  Task completion still requires the clean group lane to be merged, validated,
+  archived, and removed by the orchestrator.
