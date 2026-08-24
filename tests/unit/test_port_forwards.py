@@ -1016,51 +1016,36 @@ def test_helper_active_inspection_rate_is_bounded_per_sandbox(tmp_path, monkeypa
     ]
 
 
-def test_helper_stopped_polling_resumes_complete_set_without_serve_while_waiting(
+def test_helper_stopped_state_exits_without_waiting_for_direct_restart(
     tmp_path, monkeypatch
 ):
     desired = DesiredState(owner(tmp_path), 1, (mapping(), mapping(3001, 8081)))
     worker = helper(tmp_path, monkeypatch, desired)
-    clock = [0.0]
     observed = []
-    states = iter(
-        (
-            ProviderObservation("waiting"),
-            ProviderObservation("waiting"),
-            ProviderObservation("running"),
-        )
-    )
     starts = []
-    monkeypatch.setattr(helper_module.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(helper_module, "listeners_are_available", lambda listeners: True)
-    monkeypatch.setattr(worker, "_await_ssh_ready", lambda listeners: True)
 
     def inspect(current):
-        observed.append(clock[0])
-        return next(states)
-
-    def start(current):
-        starts.append(current)
-        worker._ssh_child = FakeChild()
-
-    def wait(seconds):
-        clock[0] += seconds
-        status = read_status(worker.paths)
-        if starts and status is not None and status.state is ForwardState.ACTIVE:
-            worker._stop = True
+        observed.append(current)
+        return ProviderObservation("waiting", "sandbox is stopped")
 
     monkeypatch.setattr(worker, "_inspect_owner", inspect)
-    monkeypatch.setattr(worker, "_start_ssh", start)
-    monkeypatch.setattr(worker, "_wait_for_change", wait)
+    monkeypatch.setattr(worker, "_start_ssh", lambda current: starts.append(current))
+    monkeypatch.setattr(
+        worker,
+        "_wait_for_change",
+        lambda _seconds: pytest.fail("stopped helper must exit instead of polling"),
+    )
 
     assert worker.run() == 0
-    assert observed == [
-        0.0,
-        helper_module.STOPPED_POLL_SECONDS,
-        helper_module.STOPPED_POLL_SECONDS * 2,
-    ]
-    assert starts == [desired]
-    assert len(starts[0].mappings) == 2
+    assert observed == [desired]
+    assert starts == []
+    assert read_desired(worker.paths) == desired
+    status = read_status(worker.paths)
+    assert status is not None
+    assert status.state is ForwardState.WAITING
+    assert status.helper_pid is None
+    assert status.ssh_pid is None
+    assert not worker.paths.lease.exists()
 
 
 def test_helper_empty_desired_set_performs_no_provider_inspection(
@@ -1480,6 +1465,50 @@ def test_cleanup_owner_preserves_desired_when_no_cleanup_is_requested(tmp_path):
 
     assert read_desired(paths) == desired
     assert not helper_is_live(paths)
+
+
+def test_stopped_cleanup_retires_helper_but_preserves_desired_state(
+    tmp_path, monkeypatch
+):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    paths = owner_paths(selected, env)
+    desired = DesiredState(selected, 3, (mapping(),))
+    write_desired(paths, desired)
+    lease = ProcessLease(4242, 100)
+    write_lease(paths, lease)
+    live = [True, True, False]
+    signals = []
+    monkeypatch.setattr(
+        ports,
+        "lease_is_live",
+        lambda current: live.pop(0) if live else False,
+    )
+
+    ports.cleanup_stopped_sandbox(
+        selected.sandbox,
+        {
+            "sbx.managed": "true",
+            "sbx.identity": selected.identity,
+            "sbx.creation": selected.creation,
+        },
+        environment=env,
+        dependencies=PortRuntimeDependencies(
+            kill=lambda pid, sig: signals.append((pid, sig)),
+            sleep=lambda _seconds: None,
+        ),
+    )
+
+    assert signals == [(lease.pid, signal.SIGTERM)]
+    assert read_desired(paths) == desired
+    status = read_status(paths)
+    assert status == HelperStatus(
+        selected,
+        desired.revision,
+        ForwardState.WAITING,
+        "sandbox is stopped",
+    )
+    assert not paths.lease.exists()
 
 
 def test_cleanup_owner_removes_recoverable_state_only_on_explicit_cleanup(tmp_path, monkeypatch):
@@ -1969,6 +1998,101 @@ def test_initial_publish_requires_running_sandbox_before_key_or_state(tmp_path, 
     assert read_desired(owner_paths(selected, env)) is None
 
 
+def test_stopped_publish_updates_waiting_desired_state_without_helper(
+    tmp_path, monkeypatch, capsys
+):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    paths = owner_paths(selected, env)
+    first = mapping(protocol=PortProtocol.TCP4)
+    write_desired(paths, DesiredState(selected, 4, (first,)))
+    write_status(paths, HelperStatus(selected, 4, ForwardState.WAITING))
+    monkeypatch.setattr(
+        ports,
+        "listeners_are_available",
+        lambda _listeners: pytest.fail(
+            "stopped publish must defer listener binding until restart"
+        ),
+    )
+    monkeypatch.setattr(
+        ports,
+        "ensure_forwarding_key",
+        lambda *a, **k: pytest.fail("stopped publish must not authorize a key"),
+    )
+    monkeypatch.setattr(
+        ports,
+        "launch_helper",
+        lambda *a, **k: pytest.fail("stopped publish must not launch a helper"),
+    )
+    monkeypatch.setattr(
+        ports,
+        "wait_for_revision",
+        lambda *a, **k: pytest.fail("stopped publish must not wait for a helper"),
+    )
+
+    assert execute_ports_command(
+        PortCommand("box", publish=("3001:8081/tcp4",), json_output=True),
+        executable="/usr/bin/msb",
+        environment=env,
+        current_directory="/project",
+        dependencies=provider_dependencies(selected, status="Stopped"),
+    ) == 0
+
+    retained = read_desired(paths)
+    assert retained is not None
+    assert retained.revision == 5
+    assert retained.mappings == (first, mapping(3001, 8081, protocol=PortProtocol.TCP4))
+    status = read_status(paths)
+    assert status == HelperStatus(
+        selected, retained.revision, ForwardState.WAITING, "sandbox is stopped"
+    )
+    assert {item["state"] for item in json.loads(capsys.readouterr().out)} == {
+        "waiting"
+    }
+
+
+def test_stopped_unpublish_updates_waiting_desired_state_without_helper(
+    tmp_path, monkeypatch, capsys
+):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    paths = owner_paths(selected, env)
+    first = mapping(protocol=PortProtocol.TCP4)
+    second = mapping(3001, 8081, protocol=PortProtocol.TCP4)
+    write_desired(paths, DesiredState(selected, 7, (first, second)))
+    write_status(paths, HelperStatus(selected, 7, ForwardState.WAITING))
+    monkeypatch.setattr(
+        ports,
+        "ensure_forwarding_key",
+        lambda *a, **k: pytest.fail("stopped unpublish must not authorize a key"),
+    )
+    monkeypatch.setattr(
+        ports,
+        "launch_helper",
+        lambda *a, **k: pytest.fail("stopped unpublish must not launch a helper"),
+    )
+    monkeypatch.setattr(
+        ports,
+        "wait_for_revision",
+        lambda *a, **k: pytest.fail("stopped unpublish must not wait for a helper"),
+    )
+
+    assert execute_ports_command(
+        PortCommand("box", unpublish=("3000:8080/tcp4",), json_output=True),
+        executable="/usr/bin/msb",
+        environment=env,
+        current_directory="/project",
+        dependencies=provider_dependencies(selected, status="Stopped"),
+    ) == 0
+
+    retained = read_desired(paths)
+    assert retained == DesiredState(selected, 8, (second,))
+    assert read_status(paths) == HelperStatus(
+        selected, retained.revision, ForwardState.WAITING, "sandbox is stopped"
+    )
+    assert json.loads(capsys.readouterr().out)[0]["state"] == "waiting"
+
+
 def test_last_unpublish_stops_helper_and_removes_forwarding_state(
     tmp_path, monkeypatch, capsys
 ):
@@ -2221,14 +2345,18 @@ def test_list_json_is_deterministic_and_exposes_logical_listeners(
     desired = DesiredState(selected, 7, (mapping(),))
     write_desired(paths, desired)
     write_status(paths, HelperStatus(selected, 7, ForwardState.WAITING))
-    monkeypatch.setattr(ports, "reconcile_owned_ports", lambda *a, **k: True)
+    monkeypatch.setattr(
+        ports,
+        "reconcile_owned_ports",
+        lambda *a, **k: pytest.fail("stopped list must not launch reconciliation"),
+    )
 
     execute_ports_command(
         PortCommand("box", json_output=True),
         executable="/usr/bin/msb",
         environment=env,
         current_directory="/project",
-        dependencies=provider_dependencies(selected),
+        dependencies=provider_dependencies(selected, status="Stopped"),
     )
 
     assert json.loads(capsys.readouterr().out) == [

@@ -3481,6 +3481,7 @@ class MicrosandboxLifecycleHooks:
     retire_session_context: Callable[[str, SessionId], None] | None = None
     report_session_pending: Callable[[str, str], None] | None = None
     clear_session_contexts: Callable[[str], None] | None = None
+    ports_stopped: Callable[[str, Mapping[str, object]], None] | None = None
     ports_removed: Callable[[str, Mapping[str, object]], None] | None = None
 
 
@@ -5386,6 +5387,18 @@ def _execute_synchronized_lifecycle_transition(
                 pass
     if synchronized and completed.returncode != 0:
         raise _provider_lifecycle_failure(command)
+    if (
+        command == "stop"
+        and completed.returncode == 0
+        and hooks.ports_stopped is not None
+    ):
+        stopped_names = frozenset(remaining)
+        for inspected in inspected_targets:
+            if (
+                inspected.name in managed_targets
+                and inspected.name in stopped_names
+            ):
+                hooks.ports_stopped(inspected.name, inspected.labels)
     if synchronized:
         if completed.stdout:
             sys.stdout.write(completed.stdout)

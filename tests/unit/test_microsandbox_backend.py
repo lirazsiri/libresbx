@@ -4038,6 +4038,47 @@ def test_successful_rm_runs_post_provider_port_cleanup():
     assert cleaned == [("box", runner.labels)]
 
 
+def test_successful_stop_retires_ports_only_after_provider_success():
+    cleaned = []
+    runner = LifecycleSyncRunner()
+    hooks = _session_hooks(
+        ports_stopped=lambda name, labels: cleaned.append(
+            (name, dict(labels), runner.status)
+        )
+    )
+
+    outcome = execute_provider_command(
+        ("stop",),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        lifecycle_hooks=hooks,
+    )
+
+    assert outcome.exit_code == 0
+    assert cleaned == [("box", runner.labels, "Stopped")]
+
+
+def test_failed_stop_preserves_ports_without_post_provider_cleanup():
+    cleaned = []
+    runner = LifecycleSyncRunner(stop_returncode=9)
+
+    outcome = execute_provider_command(
+        ("stop",),
+        executable="/usr/bin/msb",
+        selector="box",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        lifecycle_hooks=_session_hooks(
+            ports_stopped=lambda name, labels: cleaned.append(name)
+        ),
+    )
+
+    assert outcome.exit_code == 9
+    assert cleaned == []
+
+
 def test_successful_rm_retires_ports_before_removed_hook_failure():
     events = []
     runner = LifecycleSyncRunner()
@@ -8687,6 +8728,34 @@ def test_lifecycle_hooks_have_separate_explicit_sync_reporting_seam(tmp_path):
             ),
         ),
     )
+
+
+def test_production_lifecycle_wires_stopped_port_cleanup(tmp_path, monkeypatch):
+    import libresbx.cli as cli
+
+    observed = []
+    environment = {
+        "HOME": str(tmp_path / "home"),
+        "MSB_HOME": str(tmp_path / "msb"),
+        "XDG_STATE_HOME": str(tmp_path / "state"),
+    }
+    monkeypatch.setattr(
+        cli,
+        "cleanup_stopped_sandbox",
+        lambda name, labels, **kwargs: observed.append(
+            (name, dict(labels), kwargs["environment"])
+        ),
+    )
+    hooks = cli._provider_lifecycle_hooks(
+        StateLayout(str(tmp_path / "state")),
+        "/usr/bin/msb",
+        environment,
+    )
+
+    assert hooks.ports_stopped is not None
+    hooks.ports_stopped("box", {"sbx.managed": "true"})
+
+    assert observed == [("box", {"sbx.managed": "true"}, environment)]
 
 
 def test_production_lifecycle_no_hook_fast_path_never_materializes_helper(
