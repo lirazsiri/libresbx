@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | IN_PROGRESS |
+| **Status** | SHIPPED |
 | **Slug** | `live-sandbox-port-forwarding` |
 | **Date** | 2026-08-23 |
 | **Author** | z |
@@ -1114,3 +1114,21 @@ independent review follows each focused validation.
 - **Disposition:** Group 2 is ready to close after its clean lane is archived
   and removed. The wish then requires one aggregate final review before local
   integration into `main`.
+
+### Aggregate final review, 2026-08-24
+
+- **Verdict:** `SHIP` at
+  `c8cbb73dbd1cd54d61a1a806ef1c8e5e818e8e45`; no CRITICAL or HIGH gap
+  remains.
+- **Contract:** The final gate accepted CLI grammar and selection, process-free
+  stopped state, stopped mutation, managed exact-port restoration,
+  same-helper conflict retry, helper and SSH ownership, removal ordering,
+  no-mapping cost, packaging, documentation, and exact-incarnation real-test
+  cleanup.
+- **Independent checks:** 124 forwarding tests, 15 CLI and contract tests, 15
+  backend lifecycle tests, 22 architecture tests, and 50 documentation and
+  real-test collection checks passed with one expected opt-in skip. Diff check
+  passed, and the recorded exact-wheel real flow remains two passes in 279.95
+  seconds.
+- **Disposition:** All wish tasks are done and their clean lanes are archived.
+  The integration branch is approved for fast-forward into local `main`.
