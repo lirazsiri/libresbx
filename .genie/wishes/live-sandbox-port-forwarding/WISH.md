@@ -1013,3 +1013,15 @@ independent review follows each focused validation.
   managed restoration, no-mapping cost, selector behavior, or removal.
 - **Budget:** Attempt 2 of 3 is used and accepted. The lifecycle correction is
   ready for integration and integrated validation.
+
+### Lifecycle correction integrated validation, 2026-08-24
+
+- **Integration:** The accepted correction was merged as
+  `c2fc1e9d2529fab1c30100d47946ab4248a7474d`.
+- **Integrated gates:** The complete forwarding module plus successful and
+  failed stop lifecycle tests passed 126 tests. Ports-focused CLI and contract
+  coverage plus the architecture gate passed 14 tests with 452 unrelated
+  tests deselected.
+- **Disposition:** The process-free stopped lifecycle is integrated. The fix
+  task can close after its clean lane is archived and removed, then Group 2
+  may resume against this integration commit.
