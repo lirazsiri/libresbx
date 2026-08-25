@@ -61,6 +61,7 @@ from libresbx.port_forwards import (
     signal_helper,
     ssh_forward_argv,
     validate_mapping_set,
+    wait_for_revision,
     write_desired,
     write_lease,
     write_status,
@@ -2396,9 +2397,47 @@ def test_successful_removal_cleanup_waits_for_inflight_port_mutation(
     assert not helper_is_live(paths)
 
 
-@pytest.mark.parametrize("state", tuple(ForwardState))
-def test_exact_unpublish_applies_complete_remaining_set_in_each_helper_state(
-    tmp_path, monkeypatch, capsys, state
+@pytest.mark.parametrize(
+    "settled_state",
+    (ForwardState.ACTIVE, ForwardState.CONFLICT, ForwardState.WAITING),
+)
+def test_wait_for_revision_skips_reconnecting_until_final_state(
+    tmp_path, monkeypatch, settled_state
+):
+    selected = owner(tmp_path)
+    paths = owner_paths(selected, environment(tmp_path))
+    statuses = [
+        HelperStatus(selected, 5, ForwardState.RECONNECTING),
+        HelperStatus(selected, 5, settled_state),
+    ]
+    clock = 0.0
+
+    def monotonic():
+        return clock
+
+    def sleep(seconds):
+        nonlocal clock
+        clock += seconds
+
+    monkeypatch.setattr(ports, "read_status", lambda *a, **k: statuses.pop(0))
+    monkeypatch.setattr(ports, "helper_is_live", lambda _paths: True)
+
+    status = wait_for_revision(
+        paths,
+        selected,
+        5,
+        require_active=False,
+        require_settled=True,
+        dependencies=PortRuntimeDependencies(monotonic=monotonic, sleep=sleep),
+    )
+
+    assert status.state is settled_state
+    assert statuses == []
+
+
+@pytest.mark.parametrize("initial_state", tuple(ForwardState))
+def test_exact_unpublish_applies_complete_set_then_prints_final_state(
+    tmp_path, monkeypatch, capsys, initial_state
 ):
     env = environment(tmp_path)
     selected = owner(tmp_path)
@@ -2406,7 +2445,7 @@ def test_exact_unpublish_applies_complete_remaining_set_in_each_helper_state(
     first = mapping(protocol=PortProtocol.TCP4)
     second = mapping(3001, 8081, protocol=PortProtocol.TCP4)
     write_desired(paths, DesiredState(selected, 4, (first, second)))
-    write_status(paths, HelperStatus(selected, 4, state))
+    write_status(paths, HelperStatus(selected, 4, initial_state))
     applied = []
     monkeypatch.setattr(ports, "helper_is_live", lambda _paths: True)
     monkeypatch.setattr(
@@ -2419,13 +2458,13 @@ def test_exact_unpublish_applies_complete_remaining_set_in_each_helper_state(
         "launch_helper",
         lambda desired, **kwargs: applied.append(desired),
     )
-    monkeypatch.setattr(
-        ports,
-        "wait_for_revision",
-        lambda _paths, selected_owner, revision, **kwargs: HelperStatus(
-            selected_owner, revision, state
-        ),
-    )
+
+    def settle(_paths, selected_owner, revision, **kwargs):
+        assert kwargs["require_active"] is False
+        assert kwargs["require_settled"] is True
+        return HelperStatus(selected_owner, revision, ForwardState.ACTIVE)
+
+    monkeypatch.setattr(ports, "wait_for_revision", settle)
 
     execute_ports_command(
         PortCommand("box", unpublish=("3000:8080/tcp4",)),
@@ -2440,7 +2479,7 @@ def test_exact_unpublish_applies_complete_remaining_set_in_each_helper_state(
     assert retained.revision == 5
     assert retained.mappings == (second,)
     assert applied[0].mappings == (second,)
-    capsys.readouterr()
+    assert capsys.readouterr().out.endswith("\tactive\n")
 
 
 def test_failed_unpublish_set_update_restores_prior_complete_set(

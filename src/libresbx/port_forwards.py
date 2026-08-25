@@ -1103,6 +1103,7 @@ def wait_for_revision(
     revision: int,
     *,
     require_active: bool,
+    require_settled: bool = False,
     dependencies: PortRuntimeDependencies | None = None,
     timeout: float = _APPLY_TIMEOUT_SECONDS,
 ) -> HelperStatus:
@@ -1112,12 +1113,16 @@ def wait_for_revision(
     while dependencies.monotonic() < deadline:
         latest = read_status(paths, expected=owner)
         if latest is not None and latest.revision == revision:
-            if not require_active or latest.state is ForwardState.ACTIVE:
+            if latest.state is ForwardState.ACTIVE:
                 return latest
-            if latest.state is ForwardState.CONFLICT:
+            if require_active and latest.state is ForwardState.CONFLICT:
                 raise PortForwardError(
                     latest.diagnostic or "one or more exact host listeners are busy"
                 )
+            if not require_active and (
+                not require_settled or latest.state is not ForwardState.RECONNECTING
+            ):
+                return latest
         if not helper_is_live(paths):
             break
         dependencies.sleep(_PROCESS_POLL_SECONDS)
@@ -1507,6 +1512,7 @@ def execute_ports_command(
                 )
             previous = read_desired(paths, expected=owner)
             current = tuple(previous.mappings) if previous is not None else ()
+            output_status: HelperStatus | None = None
             provider_stopped = provider_status in _PROVIDER_STOPPED_STATUSES
             if (
                 (parsed_publish or parsed_unpublish)
@@ -1519,8 +1525,11 @@ def execute_ports_command(
                 )
 
             def apply_nonempty_desired(
-                desired: DesiredState, *, require_active: bool
-            ) -> None:
+                desired: DesiredState,
+                *,
+                require_active: bool,
+                require_settled: bool = False,
+            ) -> HelperStatus | None:
                 if provider_stopped:
                     write_desired(paths, desired)
                     _retire_stopped_state_locked(
@@ -1528,7 +1537,7 @@ def execute_ports_command(
                         desired,
                         dependencies=dependencies,
                     )
-                    return
+                    return None
                 assert provider_status == _PROVIDER_RUNNING_STATUS
                 key = (
                     forwarding_key(owner, environment)
@@ -1550,11 +1559,12 @@ def execute_ports_command(
                         environment=environment,
                         dependencies=dependencies,
                     )
-                    wait_for_revision(
+                    return wait_for_revision(
                         paths,
                         owner,
                         desired.revision,
                         require_active=require_active,
+                        require_settled=require_settled,
                         dependencies=dependencies,
                     )
                 except PortForwardError:
@@ -1642,7 +1652,11 @@ def execute_ports_command(
                 candidate = tuple(mapping for mapping in current if mapping not in matches)
                 desired = DesiredState(owner, _next_revision(previous), candidate)
                 if candidate:
-                    apply_nonempty_desired(desired, require_active=False)
+                    output_status = apply_nonempty_desired(
+                        desired,
+                        require_active=False,
+                        require_settled=True,
+                    )
                 else:
                     write_desired(paths, desired)
                     _cleanup_owner_state_locked(paths, dependencies=dependencies)
@@ -1663,7 +1677,10 @@ def execute_ports_command(
                             previous,
                             dependencies=dependencies,
                         )
-            status = read_status(paths, expected=owner) if current else None
+            if output_status is not None:
+                status = output_status
+            else:
+                status = read_status(paths, expected=owner) if current else None
             _emit_port_list(current, status, json_output=command.json_output)
         return 0
     except (PortForwardError, SessionContractError) as error:
