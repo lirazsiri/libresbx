@@ -271,8 +271,8 @@ Port spec: [[HOST_IP:]HOST_PORT:]SANDBOX_PORT[/PROTOCOL]
 
 Options:
   --json                    Print JSON when listing
-  --publish SPEC            Publish a mapping; may be repeated
-  --unpublish SPEC          Remove an exact resolved mapping; may be repeated
+  --publish SPEC, +SPEC     Publish a mapping; may be repeated
+  --unpublish SPEC, -SPEC   Remove an exact resolved mapping; may be repeated
 
 PROTOCOL is tcp, tcp4, or tcp6 and defaults to tcp. Omitting HOST_PORT
 allocates an ephemeral port once. IPv6 addresses must be bracketed.
@@ -661,11 +661,22 @@ def _parse_ports(operands: tuple[str, ...]) -> ProviderRequest:
             if not value:
                 raise CompatibilityError(f"ports {option} SPEC must not be empty")
             (publish if option == "--publish" else unpublish).append(value)
+        elif token.startswith("+"):
+            value = token[1:]
+            if not value:
+                raise CompatibilityError("ports +SPEC must not be empty")
+            publish.append(value)
+        elif token.startswith("-") and not token.startswith("--"):
+            value = token[1:]
+            if not value:
+                raise CompatibilityError("ports -SPEC must not be empty")
+            unpublish.append(value)
         elif token.startswith("-"):
             raise _unsupported_option(
                 "ports",
                 token,
-                "sbx ports [SANDBOX] [--json] [--publish SPEC]... [--unpublish SPEC]...",
+                "sbx ports [SANDBOX] [--json] [--publish SPEC|+SPEC]... "
+                "[--unpublish SPEC|-SPEC]...",
             )
         elif selector is None:
             if not token:

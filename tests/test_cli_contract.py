@@ -1441,6 +1441,8 @@ def test_ports_help_routes_through_real_main(capsys, argv):
     assert "[[HOST_IP:]HOST_PORT:]SANDBOX_PORT[/PROTOCOL]" in normalized
     assert "--publish SPEC" in normalized
     assert "--unpublish SPEC" in normalized
+    assert "+SPEC" in normalized
+    assert "-SPEC" in normalized
 
 
 def test_ports_rejects_mixed_mutations_before_runtime(capsys, monkeypatch):

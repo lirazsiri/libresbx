@@ -146,12 +146,12 @@ and cannot undo changes the guest already made to host files.
 
 ### Publish a guest port
 
-Start the guest service, publish its port, then list the host port:
+Publish a running guest service, then list the host port:
 
 ```bash
 sbx ports --publish 8080
 sbx ports --json
-sbx ports --unpublish 49152:8080/tcp   # use the resolved port from the listing
+sbx ports -49152:8080/tcp   # use the resolved port from the listing
 ```
 
 The first publish requires a running sandbox. TCP mappings bind to host
@@ -165,8 +165,8 @@ remain as configuration, so list or change them while stopped without starting
 a forward. For example, publish a replacement, then unpublish a retained port:
 
 ```bash
-sbx ports devbox --publish 49153:8080/tcp4
-sbx ports devbox --unpublish 49152:8080/tcp
+sbx ports devbox +49153:8080/tcp4
+sbx ports devbox -49152:8080/tcp
 ```
 
 Starting or reusing the sandbox with `sbx` creates a new forward on the

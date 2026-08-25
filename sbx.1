@@ -420,7 +420,9 @@ sbx stop devbox
 .nf
 sbx ports [SANDBOX] [\--json]
 sbx ports [SANDBOX] \--publish [[HOST_IP:]HOST_PORT:]SANDBOX_PORT[/PROTOCOL] ...
+sbx ports [SANDBOX] +SPEC ...
 sbx ports [SANDBOX] \--unpublish [HOST_IP:]HOST_PORT:SANDBOX_PORT[/PROTOCOL] ...
+sbx ports [SANDBOX] \-SPEC ...
 .fi
 .PP
 List, publish, or unpublish TCP ports for exactly one LibreSBX sandbox. With no
@@ -431,6 +433,12 @@ the listing when unpublishing. The
 .B \--json
 option is available for listing only. Publish and unpublish options may each
 be repeated, but cannot be mixed in one invocation.
+.B +SPEC
+is shorthand for
+.BR "\--publish SPEC" ;
+.B \-SPEC
+is shorthand for
+.BR "\--unpublish SPEC" .
 .PP
 The protocol is
 .BR tcp ,
@@ -483,10 +491,10 @@ instead. The next
 run also restores retained mappings after the host user session ends.
 .PP
 .nf
-sbx ports devbox \--publish 8080
-sbx ports devbox \--publish 3000:8080/tcp4
+sbx ports devbox +8080
+sbx ports devbox +3000:8080/tcp4
 sbx ports devbox \--json
-sbx ports devbox \--unpublish 3000:8080/tcp4
+sbx ports devbox \-3000:8080/tcp4
 .fi
 .SS rm
 .nf

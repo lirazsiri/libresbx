@@ -907,19 +907,31 @@ def test_ports_parses_repeatable_single_kind_mutations_and_optional_selector():
     assert classify(["ports", "--json"]).port_json
 
 
+def test_ports_parses_publish_and_unpublish_shorthand():
+    publish = classify(["ports", "+8080", "box", "+3000:8081/tcp4"])
+    unpublish = classify(
+        ["ports", "box", "-49152:8080/tcp", "-3000:8081/tcp4"]
+    )
+
+    assert publish.selector == "box"
+    assert publish.port_publish == ("8080", "3000:8081/tcp4")
+    assert publish.port_unpublish == ()
+    assert unpublish.selector == "box"
+    assert unpublish.port_publish == ()
+    assert unpublish.port_unpublish == ("49152:8080/tcp", "3000:8081/tcp4")
+
+
+@pytest.mark.parametrize("token", ["+", "-"])
+def test_ports_rejects_empty_shorthand_spec(token):
+    with pytest.raises(CompatibilityError, match="SPEC must not be empty"):
+        classify(["ports", token])
+
+
 def test_ports_rejects_mixed_mutations_and_json_mutation_before_runtime():
     with pytest.raises(CompatibilityError, match="cannot be used together"):
-        classify(
-            [
-                "ports",
-                "--publish",
-                "8080",
-                "--unpublish",
-                "3000:8080",
-            ]
-        )
+        classify(["ports", "+8080", "-3000:8080"])
     with pytest.raises(CompatibilityError, match="only for listing"):
-        classify(["ports", "--json", "--publish", "8080"])
+        classify(["ports", "--json", "+8080"])
 
 
 def test_ports_help_presents_docker_style_contract():
@@ -927,4 +939,6 @@ def test_ports_help_presents_docker_style_contract():
     assert "[[HOST_IP:]HOST_PORT:]SANDBOX_PORT[/PROTOCOL]" in text
     assert "--publish SPEC" in text
     assert "--unpublish SPEC" in text
+    assert "+SPEC" in text
+    assert "-SPEC" in text
     assert classify(["ports", "--help"]) == HelpRequest("ports")

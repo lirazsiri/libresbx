@@ -829,7 +829,7 @@ def test_installed_ports_publish_reconnect_stickiness_and_cleanup(
 
     _start_guest_http(runtime, sandbox)
     first_publish = _require_success(
-        _cli(runtime, "ports", sandbox, "--publish", "8080"),
+        _cli(runtime, "ports", sandbox, "+8080"),
         "publish an ephemeral default TCP mapping",
     )
     assert "active" in first_publish.stdout
@@ -1063,8 +1063,7 @@ def test_installed_ports_publish_reconnect_stickiness_and_cleanup(
             runtime,
             "ports",
             sandbox,
-            "--unpublish",
-            f"{second_port}:8081/tcp4",
+            f"-{second_port}:8081/tcp4",
         ),
         "unpublish one mapping",
     )
