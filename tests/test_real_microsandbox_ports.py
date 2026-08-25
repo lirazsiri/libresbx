@@ -1063,7 +1063,7 @@ def test_installed_ports_publish_reconnect_stickiness_and_cleanup(
             runtime,
             "ports",
             sandbox,
-            f"-{second_port}:8081/tcp4",
+            "-8081",
         ),
         "unpublish one mapping",
     )

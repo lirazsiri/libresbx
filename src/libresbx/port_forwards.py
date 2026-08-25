@@ -102,6 +102,7 @@ class PortSpec:
     host_port: int | None
     sandbox_port: int
     protocol: PortProtocol
+    protocol_explicit: bool = False
 
 
 @dataclass(frozen=True)
@@ -443,7 +444,7 @@ def _parse_port(value: str, *, field: str) -> int:
     return parsed
 
 
-def parse_port_spec(text: str, *, require_host_port: bool = False) -> PortSpec:
+def parse_port_spec(text: str) -> PortSpec:
     """Parse one Docker-style logical TCP mapping without host effects."""
 
     if not isinstance(text, str) or not text:
@@ -459,10 +460,12 @@ def parse_port_spec(text: str, *, require_host_port: bool = False) -> PortSpec:
         if not address:
             raise PortForwardError("host address must not be empty")
     protocol_text = "tcp"
+    protocol_explicit = False
     if "/" in remainder:
         remainder, separator, protocol_text = remainder.rpartition("/")
         if not separator or not protocol_text or "/" in remainder:
             raise PortForwardError("port specification has an invalid protocol suffix")
+        protocol_explicit = True
     try:
         protocol = PortProtocol(protocol_text.lower())
     except ValueError as error:
@@ -491,8 +494,6 @@ def parse_port_spec(text: str, *, require_host_port: bool = False) -> PortSpec:
         raise PortForwardError("port specification has too many fields")
     sandbox_port = _parse_port(sandbox_text, field="sandbox port")
     host_port = _parse_port(host_text, field="host port") if host_text else None
-    if require_host_port and host_port is None:
-        raise PortForwardError("unpublish requires an explicit host port")
     if address is not None:
         try:
             parsed_address = ipaddress.ip_address(address)
@@ -503,7 +504,7 @@ def parse_port_spec(text: str, *, require_host_port: bool = False) -> PortSpec:
             raise PortForwardError("tcp4 requires an IPv4 host address")
         if protocol is PortProtocol.TCP6 and parsed_address.version != 6:
             raise PortForwardError("tcp6 requires an IPv6 host address")
-    return PortSpec(address, host_port, sandbox_port, protocol)
+    return PortSpec(address, host_port, sandbox_port, protocol, protocol_explicit)
 
 
 def ipv6_loopback_available() -> bool:
@@ -1454,6 +1455,14 @@ def _mapping_matches_spec(mapping: PortMapping, spec: PortSpec) -> bool:
     return len(mapping.listeners) == 1 and mapping.listeners[0].address == spec.host_address
 
 
+def _mapping_matches_unpublish_spec(mapping: PortMapping, spec: PortSpec) -> bool:
+    if spec.host_port is not None:
+        return _mapping_matches_spec(mapping, spec)
+    if mapping.sandbox_port != spec.sandbox_port:
+        return False
+    return not spec.protocol_explicit or mapping.protocol is spec.protocol
+
+
 def _next_revision(previous: DesiredState | None) -> int:
     return 1 if previous is None else previous.revision + 1
 
@@ -1479,9 +1488,7 @@ def execute_ports_command(
         )
     try:
         parsed_publish = tuple(parse_port_spec(item) for item in command.publish)
-        parsed_unpublish = tuple(
-            parse_port_spec(item, require_host_port=True) for item in command.unpublish
-        )
+        parsed_unpublish = tuple(parse_port_spec(item) for item in command.unpublish)
         owner, provider_status = select_port_owner(
             command.selector,
             executable=executable,
@@ -1610,19 +1617,26 @@ def execute_ports_command(
                         )
             elif parsed_unpublish:
                 matches: list[PortMapping] = []
-                for spec in parsed_unpublish:
-                    found = next(
-                        (
-                            mapping
-                            for mapping in current
-                            if _mapping_matches_spec(mapping, spec)
-                        ),
-                        None,
+                for text, spec in zip(
+                    command.unpublish, parsed_unpublish, strict=True
+                ):
+                    found = tuple(
+                        mapping
+                        for mapping in current
+                        if _mapping_matches_unpublish_spec(mapping, spec)
                     )
-                    if found is None:
-                        rendered = resolve_port_spec(spec).canonical()
-                        raise PortForwardError(f"port mapping {rendered} is not published")
-                    matches.append(found)
+                    if not found:
+                        raise PortForwardError(f"port mapping {text!r} is not published")
+                    if len(found) > 1:
+                        candidates = ", ".join(
+                            mapping.canonical()
+                            for mapping in sorted(found, key=_mapping_sort_key)
+                        )
+                        raise PortForwardError(
+                            f"port mapping {text!r} matches multiple published mappings; "
+                            f"use one of: {candidates}"
+                        )
+                    matches.append(found[0])
                 if len(set(matches)) != len(matches):
                     raise PortForwardError("--unpublish contains a duplicate mapping")
                 candidate = tuple(mapping for mapping in current if mapping not in matches)

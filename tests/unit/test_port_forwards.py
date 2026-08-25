@@ -149,11 +149,6 @@ def test_parse_port_spec_rejects_udp_actionably(protocol):
         parse_port_spec(f"3000:8080/{protocol}")
 
 
-def test_unpublish_requires_resolved_host_port():
-    with pytest.raises(PortForwardError, match="explicit host port"):
-        parse_port_spec("8080", require_host_port=True)
-
-
 def test_default_listener_expansion_respects_protocol_and_ipv6_availability():
     assert listener_addresses(parse_port_spec("8080/tcp"), ipv6_available=True) == (
         "127.0.0.1",
@@ -2199,7 +2194,7 @@ def test_stopped_unpublish_updates_waiting_desired_state_without_helper(
     )
 
     assert execute_ports_command(
-        PortCommand("box", unpublish=("3000:8080/tcp4",), json_output=True),
+        PortCommand("box", unpublish=("8080",), json_output=True),
         executable="/usr/bin/msb",
         environment=env,
         current_directory="/project",
@@ -2212,6 +2207,57 @@ def test_stopped_unpublish_updates_waiting_desired_state_without_helper(
         selected, retained.revision, ForwardState.WAITING, "sandbox is stopped"
     )
     assert json.loads(capsys.readouterr().out)[0]["state"] == "waiting"
+
+
+def test_guest_port_unpublish_requires_host_port_only_when_ambiguous(tmp_path):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    paths = owner_paths(selected, env)
+    first = mapping(3000, 8080, protocol=PortProtocol.TCP4)
+    second = mapping(3001, 8080, protocol=PortProtocol.TCP4)
+    previous = DesiredState(selected, 7, (first, second))
+    write_desired(paths, previous)
+
+    with pytest.raises(InfrastructureFailure) as caught:
+        execute_ports_command(
+            PortCommand("box", unpublish=("8080",)),
+            executable="/usr/bin/msb",
+            environment=env,
+            current_directory="/project",
+            dependencies=provider_dependencies(selected, status="Stopped"),
+        )
+
+    assert str(caught.value) == (
+        "port mapping '8080' matches multiple published mappings; "
+        "use one of: 3000:8080/tcp4, 3001:8080/tcp4"
+    )
+    assert read_desired(paths) == previous
+
+
+def test_guest_port_protocol_disambiguates_unpublish(tmp_path, capsys):
+    env = environment(tmp_path)
+    selected = owner(tmp_path)
+    paths = owner_paths(selected, env)
+    tcp4 = mapping(3000, 8080, protocol=PortProtocol.TCP4)
+    tcp6 = mapping(
+        3001,
+        8080,
+        address="::1",
+        protocol=PortProtocol.TCP6,
+    )
+    write_desired(paths, DesiredState(selected, 7, (tcp4, tcp6)))
+
+    execute_ports_command(
+        PortCommand("box", unpublish=("8080/tcp4",)),
+        executable="/usr/bin/msb",
+        environment=env,
+        current_directory="/project",
+        dependencies=provider_dependencies(selected, status="Stopped"),
+    )
+
+    retained = read_desired(paths)
+    assert retained == DesiredState(selected, 8, (tcp6,))
+    capsys.readouterr()
 
 
 def test_last_unpublish_stops_helper_and_removes_forwarding_state(

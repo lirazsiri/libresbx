@@ -421,15 +421,17 @@ sbx stop devbox
 sbx ports [SANDBOX] [\--json]
 sbx ports [SANDBOX] \--publish [[HOST_IP:]HOST_PORT:]SANDBOX_PORT[/PROTOCOL] ...
 sbx ports [SANDBOX] +SPEC ...
-sbx ports [SANDBOX] \--unpublish [HOST_IP:]HOST_PORT:SANDBOX_PORT[/PROTOCOL] ...
+sbx ports [SANDBOX] \--unpublish [[HOST_IP:]HOST_PORT:]SANDBOX_PORT[/PROTOCOL] ...
 sbx ports [SANDBOX] \-SPEC ...
 .fi
 .PP
 List, publish, or unpublish TCP ports for exactly one LibreSBX sandbox. With no
 selector, the current directory must have exactly one associated sandbox. An
 explicit name prefers matches from the current directory and uses global
-matches only when there is no local match. Use the resolved mapping shown by
-the listing when unpublishing. The
+matches only when there is no local match. A guest-only unpublish spec removes
+the unique mapping for that guest port. Add the protocol to narrow matches, or
+use the resolved mapping shown by the listing when a host port is needed to
+disambiguate. The
 .B \--json
 option is available for listing only. Publish and unpublish options may each
 be repeated, but cannot be mixed in one invocation.
@@ -447,6 +449,8 @@ or
 .BR tcp6 ;
 the default is
 .BR tcp .
+For a guest-only unpublish spec, omitting the protocol searches all three
+protocols and succeeds only when one mapping matches.
 When the host address is omitted,
 .B tcp4
 binds
@@ -494,7 +498,7 @@ run also restores retained mappings after the host user session ends.
 sbx ports devbox +8080
 sbx ports devbox +3000:8080/tcp4
 sbx ports devbox \--json
-sbx ports devbox \-3000:8080/tcp4
+sbx ports devbox \-8080/tcp4
 .fi
 .SS rm
 .nf

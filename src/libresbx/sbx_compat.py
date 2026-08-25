@@ -272,10 +272,13 @@ Port spec: [[HOST_IP:]HOST_PORT:]SANDBOX_PORT[/PROTOCOL]
 Options:
   --json                    Print JSON when listing
   --publish SPEC, +SPEC     Publish a mapping; may be repeated
-  --unpublish SPEC, -SPEC   Remove an exact resolved mapping; may be repeated
+  --unpublish SPEC, -SPEC   Remove a mapping; may be repeated
 
-PROTOCOL is tcp, tcp4, or tcp6 and defaults to tcp. Omitting HOST_PORT
-allocates an ephemeral port once. IPv6 addresses must be bracketed.
+PROTOCOL is tcp, tcp4, or tcp6. Publish and host-qualified unpublish specs
+default to tcp. Omitting HOST_PORT allocates an ephemeral port once when
+publishing. A guest-only unpublish spec searches every protocol unless one is
+specified, then removes its unique match. Use a listed host port to
+disambiguate. IPv6 addresses must be bracketed.
 """,
     "attach": """Usage: sbx attach [SELECTOR[:SESSION]]
 

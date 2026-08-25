@@ -151,7 +151,7 @@ Publish a running guest service, then list the host port:
 ```bash
 sbx ports --publish 8080
 sbx ports --json
-sbx ports -49152:8080/tcp   # use the resolved port from the listing
+sbx ports -8080
 ```
 
 The first publish requires a running sandbox. TCP mappings bind to host
