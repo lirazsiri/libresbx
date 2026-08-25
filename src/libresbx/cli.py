@@ -105,6 +105,7 @@ from .microsandbox_backend import (
     MicrosandboxSyncOutcome,
     MicrosandboxWorkspaceHooks,
     _CoordinatedEffect,
+    _SessionRecoveryState,
     _sync_hook_failure_diagnostic,
     SyncBlockedReason,
     SyncDirectionState,
@@ -2383,7 +2384,13 @@ def _default_session_application(
             facts=facts,
         )
 
-    def reconcile_scoped(sandbox_name: str) -> ReconciliationResult:
+    def reconcile_scoped(
+        sandbox_name: str, recovery: object | None
+    ) -> ReconciliationResult:
+        if not isinstance(recovery, _SessionRecoveryState):
+            raise SessionContractError(
+                "session reconciliation scope returned invalid recovery state"
+            )
         return reconcile_detachable_sessions(
             sandbox_name,
             run=run,
@@ -2391,6 +2398,7 @@ def _default_session_application(
             environment=runtime_environment,
             hooks=lifecycle_hooks,
             admission_held=True,
+            recovery=recovery,
             facts=facts,
         )
 

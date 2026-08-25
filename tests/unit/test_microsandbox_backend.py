@@ -6078,13 +6078,14 @@ def test_session_application_recovers_stopped_local_inventory_before_use(
                 hooks=hooks,
             )
         ),
-        scoped_reconcile_sandbox=lambda name: reconcile_detachable_sessions(
+        scoped_reconcile_sandbox=lambda name, recovery: reconcile_detachable_sessions(
             name,
             run=run,
             executable="/usr/bin/msb",
             environment={},
             hooks=hooks,
             admission_held=True,
+            recovery=recovery,
         ),
     )
 

@@ -913,11 +913,11 @@ class SessionApplication:
         begin_session_start: Callable[[str, SessionMetadata], object] | None = None,
         discard_session_start: Callable[[str, object], None] | None = None,
         session_scope: Callable[
-            [str], AbstractContextManager[None]
+            [str], AbstractContextManager[object | None]
         ]
         | None = None,
         scoped_reconcile_sandbox: Callable[
-            [str], ReconciliationResult
+            [str, object | None], ReconciliationResult
         ]
         | None = None,
     ) -> None:
@@ -941,7 +941,7 @@ class SessionApplication:
             else session_scope
         )
         self._scoped_reconcile_sandbox = (
-            self._reconcile_sandbox
+            (lambda sandbox, _scope: self._reconcile_sandbox(sandbox))
             if scoped_reconcile_sandbox is None
             else scoped_reconcile_sandbox
         )
@@ -975,8 +975,8 @@ class SessionApplication:
         )
         records: list[SessionRecord] = []
         for sandbox in sandboxes:
-            with self._session_scope(sandbox.name):
-                result = self._scoped_reconcile_sandbox(sandbox.name)
+            with self._session_scope(sandbox.name) as scope:
+                result = self._scoped_reconcile_sandbox(sandbox.name, scope)
                 if not isinstance(result, ReconciliationResult):
                     raise SessionContractError(
                         "session reconciliation returned an invalid result"
@@ -1086,8 +1086,10 @@ class SessionApplication:
                 current_directory=current_directory,
                 original_error=error,
             )
-        with self._session_scope(sandbox.name):
-            reconciliation = self._scoped_reconcile_sandbox(sandbox.name)
+        with self._session_scope(sandbox.name) as scope:
+            reconciliation = self._scoped_reconcile_sandbox(
+                sandbox.name, scope
+            )
             if not isinstance(reconciliation, ReconciliationResult):
                 raise SessionContractError(
                     "session reconciliation returned an invalid result"
@@ -1143,8 +1145,10 @@ class SessionApplication:
         for scope in scopes:
             matches: list[SandboxRecord] = []
             for sandbox in scope:
-                with self._session_scope(sandbox.name):
-                    reconciliation = self._scoped_reconcile_sandbox(sandbox.name)
+                with self._session_scope(sandbox.name) as session_scope:
+                    reconciliation = self._scoped_reconcile_sandbox(
+                        sandbox.name, session_scope
+                    )
                     if not isinstance(reconciliation, ReconciliationResult):
                         raise SessionContractError(
                             "session reconciliation returned an invalid result"
