@@ -3623,6 +3623,7 @@ class _CoordinatedEffect:
 class _SessionRecoveryState:
     """Track one temporary runtime transition across a whole command."""
 
+    original_status: str | None = None
     temporarily_started: bool = False
     restoration_consumed: bool = False
 
@@ -3927,11 +3928,18 @@ def reconcile_detachable_sessions(
                 return ReconciliationResult(result.work_items, more_pending=True)
             contexts[item.session_id] = context
         provider_ids = {item.session_id for item in terminal}
-        if any(
-            not context.reconciled
+        orphaned = tuple(
+            session_id
             for session_id, context in contexts.items()
-            if session_id not in provider_ids
-        ):
+            if session_id not in provider_ids and not context.reconciled
+        )
+        terminal_orphans = (
+            orphaned
+            if recovery is not None
+            and recovery.original_status in {"Stopped", "Crashed"}
+            else ()
+        )
+        if orphaned and not terminal_orphans:
             _report_pending_session(
                 hooks,
                 name,
@@ -3941,12 +3949,12 @@ def reconcile_detachable_sessions(
             return ReconciliationResult(result.work_items, more_pending=True)
 
         pending = tuple(
-            item
+            item.session_id
             for item in terminal
             if not contexts[item.session_id].reconciled
-        )
+        ) + terminal_orphans
         if pending:
-            if any(contexts[item.session_id].sync_required for item in pending):
+            if any(contexts[session_id].sync_required for session_id in pending):
                 try:
                     inspected = _inspect_lifecycle_target(
                         run, executable, environment, name
@@ -3984,15 +3992,35 @@ def reconcile_detachable_sessions(
                     )
             if hooks.mark_session_reconciled is None:
                 raise _failure("session reconciliation has no host completion store")
-            for item in pending:
-                hooks.mark_session_reconciled(name, item.session_id)
-                context = contexts[item.session_id]
-                contexts[item.session_id] = SessionHostContext(
+            for session_id in pending:
+                hooks.mark_session_reconciled(name, session_id)
+                context = contexts[session_id]
+                contexts[session_id] = SessionHostContext(
                     sync_required=context.sync_required,
                     autostop=context.autostop,
                     reconciled=True,
                     autostop_completed=context.autostop_completed,
                 )
+            completed_autostop = tuple(
+                session_id
+                for session_id in terminal_orphans
+                if contexts[session_id].autostop
+                and not contexts[session_id].autostop_completed
+            )
+            if completed_autostop:
+                if hooks.mark_session_autostopped is None:
+                    raise _failure(
+                        "session reconciliation has no autostop completion store"
+                    )
+                for session_id in completed_autostop:
+                    hooks.mark_session_autostopped(name, session_id)
+                    context = contexts[session_id]
+                    contexts[session_id] = SessionHostContext(
+                        sync_required=context.sync_required,
+                        autostop=True,
+                        reconciled=True,
+                        autostop_completed=True,
+                    )
 
         second = hooks.session_inventory(name)
         if not isinstance(second, ReconciliationResult):
@@ -4143,6 +4171,7 @@ def _session_inventory_runtime(
         inspected = _inspect_lifecycle_target(
             run, executable, environment, name, facts=facts
         )
+        recovery.original_status = inspected.status
         recovery_verb = _LIFECYCLE_RECOVERY_VERBS.get(
             inspected.status or ""
         )

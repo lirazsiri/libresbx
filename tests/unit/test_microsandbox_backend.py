@@ -5186,6 +5186,90 @@ def test_provider_exec_reconciles_before_and_after_workload_in_one_recovery():
     assert current_status == "Stopped"
 
 
+@pytest.mark.parametrize("autostop", (False, True))
+@pytest.mark.parametrize(
+    ("initial_status", "recovery_verb"),
+    (("Stopped", "start"), ("Crashed", "restart")),
+)
+def test_provider_exec_admits_terminal_sandbox_with_orphaned_host_context(
+    autostop, initial_status, recovery_verb
+):
+    events = []
+    current_status = initial_status
+    session_id = SessionId("1")
+    contexts = {
+        session_id: SessionHostContext(
+            sync_required=False,
+            autostop=autostop,
+        )
+    }
+
+    def run(argv, **_kwargs):
+        nonlocal current_status
+        operation = argv[1]
+        events.append(operation)
+        if operation == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {
+                        "status": current_status,
+                        "config": {"labels": {}},
+                        "active_config": (
+                            {"labels": {}}
+                            if current_status == "Running"
+                            else None
+                        ),
+                    }
+                ),
+                "",
+            )
+        if operation in {"start", "restart"}:
+            current_status = "Running"
+        elif operation == "stop":
+            current_status = "Stopped"
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    def mark_reconciled(_name, selected):
+        contexts[selected] = replace(contexts[selected], reconciled=True)
+
+    def mark_autostopped(_name, selected):
+        contexts[selected] = replace(
+            contexts[selected],
+            reconciled=True,
+            autostop_completed=True,
+        )
+
+    hooks = _session_hooks(
+        session_inventory=lambda _name: ReconciliationResult(()),
+        list_session_contexts=lambda _name: tuple(contexts.items()),
+        mark_session_reconciled=mark_reconciled,
+        mark_session_autostopped=mark_autostopped,
+        retire_session_context=lambda _name, selected: contexts.pop(
+            selected, None
+        ),
+        report_session_pending=lambda *_args: pytest.fail(
+            "a terminal sandbox is evidence for the orphaned context"
+        ),
+    )
+
+    outcome = execute_provider_command(
+        ("exec", "--no-tty", "box", "--", "true"),
+        executable="/usr/bin/msb",
+        inspect_target="box",
+        dependencies=MicrosandboxDependencies(run=run),
+        lifecycle_hooks=hooks,
+    )
+
+    assert outcome.exit_code == 0
+    assert events.count("exec") == 1
+    assert events.count(recovery_verb) == 1
+    assert events.count("stop") == 1
+    assert contexts == {}
+    assert current_status == "Stopped"
+
+
 @pytest.mark.parametrize(
     ("status", "initial_recovery"),
     (("Stopped", "start"), ("Crashed", "restart")),
