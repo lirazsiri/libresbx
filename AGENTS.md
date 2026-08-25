@@ -116,6 +116,12 @@ exercising the real CLI against an actual backend. Any change to a user-facing
 command must be tested end to end through that command before handoff when the
 required backend is available.
 
+Keep verification proportional for minor CLI UI changes. For syntax aliases,
+help text, formatting, or parser-only changes that preserve the backend request
+and lifecycle behavior, run focused parser and command-contract tests plus a
+local CLI smoke check. Do not run the full suite or a real-backend lifecycle
+proof solely because the affected command is user-facing.
+
 Always prioritize an end-to-end `run` check for launch, session, and lifecycle
 changes. Exercise every command changed by the work, including its normal
 success path and the relevant exit or failure path. For detachable-session
