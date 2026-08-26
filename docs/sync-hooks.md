@@ -104,10 +104,11 @@ interface.
 
 The host must provide a `genie` executable with `db sync` support. The hook
 copies that executable into a persistent digest-addressed sandbox cache, uses
-the exact host version to normalize supported older schemas, and then performs
+the exact host version to normalize supported older guest schemas, and compares
+schema metadata before normalizing the host only when needed. It then performs
 guest database export and apply. This keeps host and guest schema handling
-consistent across Genie upgrades. When both databases exist, it reconciles them
-bidirectionally: additions flow both ways and Genie's tombstones propagate
+consistent across Genie upgrades. When both databases exist, it reconciles
+them bidirectionally: additions flow both ways and Genie's tombstones propagate
 supported deletions. A shared mutable-row conflict fails the hook before it
 exports or applies a reconciled image instead of choosing host authority.
 Install the example at a stable trusted path, make it executable, and configure

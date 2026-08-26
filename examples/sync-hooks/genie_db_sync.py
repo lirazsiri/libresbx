@@ -8,6 +8,7 @@ import json
 import os
 import secrets
 import shutil
+import sqlite3
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -414,6 +415,44 @@ class GenieDatabaseSync:
                 f"{purpose} failed (Genie exit {result.returncode}){detail}"
             )
 
+    def _normalize_host_database(self) -> None:
+        normalized = subprocess.run(
+            (
+                self._host_genie_executable(),
+                "--no-interactive",
+                "board",
+            ),
+            cwd=self._host_project,
+            check=False,
+            stdout=subprocess.DEVNULL,
+        )
+        if normalized.returncode != 0:
+            raise HookError("host Genie could not normalize the host database")
+
+    @staticmethod
+    def _database_schema(path: Path) -> tuple[object, ...] | None:
+        try:
+            database_uri = f"{path.resolve(strict=True).as_uri()}?mode=ro"
+            with sqlite3.connect(database_uri, uri=True) as database:
+                database.execute("PRAGMA query_only = ON")
+                database.execute("PRAGMA trusted_schema = OFF")
+                return (
+                    database.execute("PRAGMA user_version").fetchone(),
+                    tuple(
+                        database.execute(
+                            "SELECT type, name, tbl_name, sql "
+                            "FROM sqlite_schema ORDER BY type, name, tbl_name"
+                        )
+                    ),
+                )
+        except (OSError, sqlite3.Error):
+            return None
+
+    @classmethod
+    def _database_schemas_match(cls, left: Path, right: Path) -> bool:
+        left_schema = cls._database_schema(left)
+        return left_schema is not None and left_schema == cls._database_schema(right)
+
     def _export_host_database(
         self, source: Path, destination: Path
     ) -> None:
@@ -543,6 +582,7 @@ class GenieDatabaseSync:
 
         with self._guest.scratch_directory() as scratch:
             if host_exists and not guest_exists:
+                self._normalize_host_database()
                 image = self._temporary / "host.sqlite"
                 self._export_host_database(host_database, image)
                 self._guest.apply_database(
@@ -567,6 +607,9 @@ class GenieDatabaseSync:
                     state, host_database, guest_database
                 )
                 return "copied guest database to host"
+
+            if not self._database_schemas_match(host_database, mirror):
+                self._normalize_host_database()
 
             self._host_genie_sync(
                 host_database,

@@ -5,6 +5,7 @@ import os
 import re
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -1111,6 +1112,25 @@ def test_genie_database_sync_example_is_executable_and_convergent(tmp_path):
     ):
         directory.mkdir(parents=True)
 
+    def create_database(path, value, *, normalized):
+        path.unlink(missing_ok=True)
+        with sqlite3.connect(path) as database:
+            database.execute("CREATE TABLE payload (value TEXT NOT NULL)")
+            database.execute("INSERT INTO payload VALUES (?)", (value,))
+            if normalized:
+                database.execute(
+                    "ALTER TABLE payload ADD COLUMN normalized INTEGER "
+                    "NOT NULL DEFAULT 1"
+                )
+
+    def update_database(path, value):
+        with sqlite3.connect(path) as database:
+            database.execute("UPDATE payload SET value = ?", (value,))
+
+    def database_value(path):
+        with sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True) as database:
+            return database.execute("SELECT value FROM payload").fetchone()[0]
+
     guest_execute = private / "guest-exec"
     guest_calls = private / "guest-calls"
     guest_execute.write_text(
@@ -1133,18 +1153,33 @@ def test_genie_database_sync_example_is_executable_and_convergent(tmp_path):
         "import os\n"
         "import json\n"
         "import shutil\n"
+        "import sqlite3\n"
         "import sys\n"
         "from pathlib import Path\n"
         "\n"
         "with Path(os.environ['GENIE_CALLS']).open('a') as calls:\n"
         "    print(json.dumps({\n"
         "        'argv': sys.argv,\n"
+        "        'cwd': os.getcwd(),\n"
         "    }), file=calls)\n"
         "if sys.argv[1:] == ['--no-interactive', 'db', 'sync', '--help']:\n"
         "    print('Usage: genie db sync [options] [database-a] [database-b]')\n"
         "    print('  --busy-timeout-ms MILLISECONDS')\n"
         "    raise SystemExit(0)\n"
         "if sys.argv[1:] == ['--no-interactive', 'board']:\n"
+        "    database = Path.cwd() / '.genie' / 'genie.db'\n"
+        "    if database.is_file():\n"
+        "        with sqlite3.connect(database) as connection:\n"
+        "            columns = {\n"
+        "                row[1] for row in connection.execute(\n"
+        "                    'PRAGMA table_info(payload)'\n"
+        "                )\n"
+        "            }\n"
+        "            if 'normalized' not in columns:\n"
+        "                connection.execute(\n"
+        "                    'ALTER TABLE payload ADD COLUMN normalized '\n"
+        "                    'INTEGER NOT NULL DEFAULT 1'\n"
+        "                )\n"
         "    raise SystemExit(0)\n"
         "arguments = sys.argv[sys.argv.index('sync') + 1:]\n"
         "if arguments[:1] == ['--busy-timeout-ms']:\n"
@@ -1167,7 +1202,7 @@ def test_genie_database_sync_example_is_executable_and_convergent(tmp_path):
 
     host_database = project / ".genie" / "genie.db"
     guest_database = guest / ".genie" / "genie.db"
-    host_database.write_bytes(b"host database")
+    create_database(host_database, "host database", normalized=False)
     environment = os.environ.copy()
     environment.update(
         {
@@ -1190,7 +1225,7 @@ def test_genie_database_sync_example_is_executable_and_convergent(tmp_path):
         "pre-remove",
     ):
         if guest_database.exists():
-            guest_database.write_bytes(f"guest change before {reason}".encode())
+            update_database(guest_database, f"guest change before {reason}")
         completed = subprocess.run(
             (sys.executable, str(example), reason),
             cwd=project,
@@ -1204,7 +1239,18 @@ def test_genie_database_sync_example_is_executable_and_convergent(tmp_path):
             completed.stdout,
             completed.stderr,
         )
-        assert guest_database.read_bytes() == host_database.read_bytes()
+        assert database_value(guest_database) == database_value(host_database)
+
+    assert database_value(host_database) == "host database"
+    initial_genie_dialogue = tuple(
+        json.loads(call)
+        for call in (private / "genie-calls").read_text().splitlines()
+    )
+    assert sum(
+        entry["argv"][1:] == ["--no-interactive", "board"]
+        and entry["cwd"] == str(project)
+        for entry in initial_genie_dialogue
+    ) == 1
 
     calls_before_unchanged_sync = guest_calls.read_text().splitlines()
     genie_calls = private / "genie-calls"
@@ -1240,7 +1286,11 @@ def test_genie_database_sync_example_is_executable_and_convergent(tmp_path):
         genie_calls_before_unchanged_sync
     )
 
-    host_database.write_bytes(b"host change after cached synchronization")
+    create_database(
+        host_database,
+        "host change after cached synchronization",
+        normalized=False,
+    )
     changed = subprocess.run(
         (sys.executable, str(example), "post-run"),
         cwd=project,
@@ -1251,9 +1301,9 @@ def test_genie_database_sync_example_is_executable_and_convergent(tmp_path):
     )
     assert changed.returncode == 0, (changed.stdout, changed.stderr)
     assert changed.stdout == "genie-db-sync: reconciled host and guest databases\n"
-    assert guest_database.read_bytes() == host_database.read_bytes()
+    assert database_value(guest_database) == database_value(host_database)
 
-    host_database.write_bytes(b"host change before diagnostic failure")
+    update_database(host_database, "host change before diagnostic failure")
     failure_environment = environment.copy()
     failure_environment["GENIE_TEST_FAILURE"] = "1"
     failed = subprocess.run(
@@ -1334,6 +1384,13 @@ def test_genie_database_sync_example_is_executable_and_convergent(tmp_path):
         if "normalize-guest-genie-database" in call
     )
     assert len(normalizations) == 7
+    host_normalizations = tuple(
+        entry
+        for entry in genie_dialogue
+        if entry["argv"][1:] == ["--no-interactive", "board"]
+        and entry["cwd"] == str(project)
+    )
+    assert len(host_normalizations) == 2
 
     genie_source = example.read_text().casefold()
     assert "from libresbx" not in genie_source
