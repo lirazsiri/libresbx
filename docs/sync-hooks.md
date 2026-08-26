@@ -103,10 +103,10 @@ LibreSBX only supplies the synchronization boundary and guest-command
 interface.
 
 The host must provide a `genie` executable with `db sync` support. The hook
-prefers a compatible guest installation. For older guests, it copies the host
-executable into a persistent digest-addressed sandbox cache, uses that exact
-version to normalize supported older schemas, and then performs guest database
-export and apply. When both databases exist, it reconciles them
+copies that executable into a persistent digest-addressed sandbox cache, uses
+the exact host version to normalize supported older schemas, and then performs
+guest database export and apply. This keeps host and guest schema handling
+consistent across Genie upgrades. When both databases exist, it reconciles them
 bidirectionally: additions flow both ways and Genie's tombstones propagate
 supported deletions. A shared mutable-row conflict fails the hook before it
 exports or applies a reconciled image instead of choosing host authority.

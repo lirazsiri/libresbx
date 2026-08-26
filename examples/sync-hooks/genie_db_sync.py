@@ -168,11 +168,7 @@ class GenieDatabaseSync:
 
         def _genie_executable(self) -> str:
             if self._genie is None:
-                self._genie = (
-                    "genie"
-                    if self._supports_database_sync("genie")
-                    else self._cached_host_genie()
-                )
+                self._genie = self._cached_host_genie()
             return self._genie
 
         def _genie_sync(
@@ -190,11 +186,14 @@ class GenieDatabaseSync:
             result = subprocess.run(
                 command,
                 check=False,
-                stdout=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                text=True,
             )
             if result.returncode != 0:
+                diagnostic = " ".join(result.stdout.split())[:2000]
+                detail = f": {diagnostic}" if diagnostic else ""
                 raise HookError(
-                    f"{purpose} failed (Genie exit {result.returncode})"
+                    f"{purpose} failed (Genie exit {result.returncode}){detail}"
                 )
 
         def database_fingerprint(self, path: PurePosixPath) -> str:
@@ -405,11 +404,14 @@ class GenieDatabaseSync:
         result = subprocess.run(
             command,
             check=False,
-            stdout=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            text=True,
         )
         if result.returncode != 0:
+            diagnostic = " ".join(result.stdout.split())[:2000]
+            detail = f": {diagnostic}" if diagnostic else ""
             raise HookError(
-                f"{purpose} failed (Genie exit {result.returncode})"
+                f"{purpose} failed (Genie exit {result.returncode}){detail}"
             )
 
     def _export_host_database(
