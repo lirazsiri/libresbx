@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | DRAFT |
+| **Status** | APPROVED |
 | **Slug** | `refresh-stale-host-agent-projection` |
 | **Date** | 2026-08-27 |
 | **Author** | Liraz Siri |
@@ -217,6 +217,19 @@ _What must be verified on dev after merge. The QA agent tests each criterion._
 ## Review Results
 
 _The read-only reviewer returns evidence; the invoking orchestrator appends a timestamped block here after plan, execution, and PR reviews._
+
+### 2026-08-27 plan review
+
+- **Context:** independent plan re-review after fix loop 1 of 3
+- **Target:** `d0d3523f113bd171593c5d65eb939b5466f44a11`
+- **Reviewed content SHA-256:** `fa1478687133c0f75e83a7842c05a044f5f3aeade72479202eedb5b18e42b707`
+- **Verdict:** SHIP
+- **Gaps:** none
+- **Evidence:** The plan records the earlier repair and its later removal,
+  constrains recovery to a same-kind local fingerprint mismatch, requires the
+  completed-preparation path to admit only agent copy and readiness probing,
+  preserves cheap excluded paths, and verifies the exact persistent sandbox
+  identity before and after the real command.
 
 ---
 
