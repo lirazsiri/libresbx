@@ -1306,7 +1306,7 @@ def test_selection_rejects_claude_direct_api_key_cross_reuse_before_mutation(
         ) in str(caught.value)
 
 
-def test_exact_managed_selector_reuses_same_agent_mode_payload_mismatch(tmp_path):
+def test_exact_managed_selector_refreshes_same_agent_payload_mismatch(tmp_path):
     plan = _builtin_plan(tmp_path, "codex", local=True)
     assert plan.agent_compatibility is not None
     records = [
@@ -1323,7 +1323,7 @@ def test_exact_managed_selector_reuses_same_agent_mode_payload_mismatch(tmp_path
     incompatible = {
         **compatible,
         "sbx.identity": "9" * 64,
-        "sbx.agent-payload": "different",
+        "sbx.agent-payload": "a" * 64,
     }
 
     selected, existing = select_microsandbox_plan(
@@ -1340,11 +1340,18 @@ def test_exact_managed_selector_reuses_same_agent_mode_payload_mismatch(tmp_path
     assert existing is True
     assert selected.sandbox_name == "foo"
     assert selected.identity == "9" * 64
-    assert selected.refresh_agent_payload is False
-    assert selected.agent_payload is plan.agent_payload
+    assert selected.refresh_agent_payload is True
+    assert selected.agent_payload is not None
+    assert selected.agent_payload.guest_source == (
+        "/opt/libresbx/refreshed-host-agents/codex-" + "f" * 64
+    )
+    assert selected.command == (
+        selected.agent_payload.executable,
+        "prompt",
+    )
 
 
-def test_selected_payload_mismatch_preserves_current_reuse_probe(tmp_path):
+def test_selected_payload_refresh_precedes_probe_and_workload(tmp_path):
     plan = _builtin_plan(
         tmp_path,
         "codex",
@@ -1357,7 +1364,7 @@ def test_selected_payload_mismatch_preserves_current_reuse_probe(tmp_path):
         **_managed_labels(plan, identity="9" * 64),
         "sbx.agent-kind": "codex",
         "sbx.agent-mode": "local",
-        "sbx.agent-payload": "different",
+        "sbx.agent-payload": "a" * 64,
         "sbx.agent-compatibility-version": "1",
     }
     selected, existing = select_microsandbox_plan(
@@ -1371,12 +1378,18 @@ def test_selected_payload_mismatch_preserves_current_reuse_probe(tmp_path):
         ),
     )
     assert existing is True
-    assert selected.agent_payload is plan.agent_payload
+    assert selected.refresh_agent_payload is True
+    assert selected.agent_payload is not None
     refresh = selected.agent_payload_refresh_argv("/usr/bin/msb")
     probe = selected.agent_probe_argv("/usr/bin/msb")
     workload = selected.exec_argv("/usr/bin/msb")
-    assert refresh is None
+    assert refresh is not None
     assert probe is not None
+    assert selected.command[0] == selected.agent_payload.executable
+    assert refresh[-2:] == (
+        plan.agent_payload.source,
+        f"{name}:{selected.agent_payload.guest_source}",
+    )
     calls = []
 
     def run(argv, **kwargs):
@@ -1402,13 +1415,14 @@ def test_selected_payload_mismatch_preserves_current_reuse_probe(tmp_path):
                 "",
             )
         if argv == probe:
-            assert plan.agent_payload is not None
             return subprocess.CompletedProcess(
                 argv,
-                plan.agent_payload.version.status,
-                plan.agent_payload.version.stdout,
-                plan.agent_payload.version.stderr,
+                selected.agent_payload.version.status,
+                selected.agent_payload.version.stdout,
+                selected.agent_payload.version.stderr,
             )
+        if argv == refresh:
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
         if argv == workload:
             return subprocess.CompletedProcess(argv, 0, "", "")
         raise AssertionError(argv)
@@ -1422,8 +1436,138 @@ def test_selected_payload_mismatch_preserves_current_reuse_probe(tmp_path):
 
     assert session.execute().exit_code == 0
     commands = [argv for argv, _kwargs in calls]
-    assert probe in commands
-    assert workload in commands
+    assert commands.index(refresh) < commands.index(probe) < commands.index(workload)
+
+
+@pytest.mark.parametrize(
+    "recorded_agent",
+    (
+        pytest.param(None, id="missing"),
+        pytest.param(("codex", "local", "not-a-digest", "1"), id="malformed"),
+        pytest.param(("codex", "fallback", "a" * 64, "1"), id="fallback"),
+        pytest.param(("claude", "local", "a" * 64, "1"), id="different-agent"),
+        pytest.param(("codex", "local", "f" * 64, "1"), id="unchanged"),
+    ),
+)
+def test_authoritative_reuse_excludes_non_stale_local_payload_identities(
+    tmp_path,
+    recorded_agent,
+):
+    plan = _builtin_plan(tmp_path, "codex", local=True)
+    name = "sbx-candidate"
+    labels = _managed_labels(plan, identity="9" * 64)
+    if recorded_agent is not None:
+        kind, mode, fingerprint, version = recorded_agent
+        labels.update(
+            {
+                "sbx.agent-kind": kind,
+                "sbx.agent-mode": mode,
+                "sbx.agent-payload": fingerprint,
+                "sbx.agent-compatibility-version": version,
+            }
+        )
+
+    selected, existing = select_microsandbox_plan(
+        plan,
+        selector=name,
+        reuse_selected_configuration=True,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=_selection_dependencies([{"name": name}], {name: labels}),
+    )
+
+    assert existing is True
+    assert selected.sandbox_name == name
+    assert selected.refresh_agent_payload is False
+    assert selected.agent_payload is plan.agent_payload
+    assert selected.agent_payload_refresh_argv("/usr/bin/msb") is None
+
+
+def test_completed_preparation_stale_payload_runs_only_refresh_probe_and_workload(
+    tmp_path,
+):
+    layout = StateLayout(str(tmp_path / "state"))
+    unrelated = TemplateRun("echo unrelated-preparation", 2)
+    template = builtin_template("codex")
+    assert template is not None
+    template = replace(template, runs=(unrelated,))
+    plan = _plan(
+        tmp_path,
+        command=("codex", "--version"),
+        agent="codex",
+        agent_payload=_payload("codex", directory=True),
+        template=template,
+        state_layout=layout,
+    )
+    assert plan.creation_label is not None
+    _write_selection_state(plan, creation_label=plan.creation_label)
+    labels = {
+        **_managed_labels(plan, identity=plan.identity),
+        "sbx.reuse-schema": "1",
+        "sbx.reuse-identity": plan.reuse_identity,
+        "sbx.preparation-revision": plan.preparation_revision,
+        "sbx.creation": plan.creation_label,
+        "sbx.agent-kind": "codex",
+        "sbx.agent-mode": "local",
+        "sbx.agent-payload": "a" * 64,
+        "sbx.agent-compatibility-version": "1",
+    }
+    calls = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        calls.append((argv, kwargs))
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps(
+                    {"status": "Running", "active_config": {"labels": labels}}
+                ),
+                "",
+            )
+        if argv[1] == "copy":
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+        if argv[1] == "exec":
+            return subprocess.CompletedProcess(
+                argv, 0, b"codex-cli 1.2.3\n", b""
+            )
+        raise AssertionError(argv)
+
+    dependencies = MicrosandboxDependencies(run=run)
+    facts = MicrosandboxInvocationFacts()
+    selected, existing = select_microsandbox_plan(
+        plan,
+        selector=None,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=dependencies,
+        facts=facts,
+    )
+    refresh = selected.agent_payload_refresh_argv("/usr/bin/msb")
+    probe = selected.agent_probe_argv("/usr/bin/msb")
+    workload = selected.exec_argv("/usr/bin/msb")
+    assert refresh is not None
+    assert probe is not None
+    assert selected.sandbox_name == plan.sandbox_name
+
+    outcome = MicrosandboxSession(
+        selected,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=dependencies,
+        facts=facts,
+        existing=existing,
+    ).execute()
+
+    assert outcome.exit_code == 0
+    commands = [argv for argv, _kwargs in calls]
+    assert commands[1:] == [refresh, probe, workload]
+    assert commands[0][1] == "inspect"
+    assert plan.preparation_argv("/usr/bin/msb", unrelated) not in commands
+    assert not {"create", "rm", "start", "restart", "stop"}.intersection(
+        command[1] for command in commands
+    )
 
 
 def test_recorded_agent_kind_reads_the_managed_label(tmp_path):
@@ -1474,7 +1618,7 @@ def test_recorded_agent_kind_is_none_when_inspection_fails(tmp_path):
     assert kind is None
 
 
-def test_selector_reconnect_reconstructs_local_agent_payload_for_probe(
+def test_selector_reconnect_reconstructs_local_agent_payload_for_refresh_and_probe(
     tmp_path,
 ):
     """A bare `sbx <selector>` reconnect must still verify the host agent.
@@ -1493,7 +1637,7 @@ def test_selector_reconnect_reconstructs_local_agent_payload_for_probe(
         **_managed_labels(plan, identity="a" * 64),
         "sbx.agent-kind": "codex",
         "sbx.agent-mode": "local",
-        "sbx.agent-payload": "recorded-fingerprint",
+        "sbx.agent-payload": "a" * 64,
         "sbx.agent-compatibility-version": "1",
     }
 
@@ -1513,6 +1657,11 @@ def test_selector_reconnect_reconstructs_local_agent_payload_for_probe(
     assert selected.agent == "codex"
     assert selected.agent_payload is not None
     assert selected.agent_payload.source == str(host_binary)
+    assert selected.refresh_agent_payload is True
+    assert selected.agent_payload.guest_source.startswith(
+        "/opt/libresbx/refreshed-host-agents/codex-"
+    )
+    assert selected.agent_payload_refresh_argv("/usr/bin/msb") is not None
     assert selected.agent_probe_argv("/usr/bin/msb") is not None
 
 

@@ -2897,6 +2897,28 @@ def select_microsandbox_plan(
         result = reconcile_session(name)
         if not isinstance(result, ReconciliationResult):
             raise _failure("session reconciliation returned an invalid result")
+    recorded_agent = _agent_compatibility_labels(labels)
+    payload = plan.agent_payload
+    if (
+        payload is not None
+        and re.fullmatch(r"[0-9a-f]{64}", payload.fingerprint)
+        and recorded_agent is not None
+        and recorded_agent[:2] == (payload.agent, "local")
+        and re.fullmatch(r"[0-9a-f]{64}", recorded_agent[2])
+        and recorded_agent[2] != payload.fingerprint
+    ):
+        refreshed_payload = _refreshed_host_agent_payload(payload)
+        command = plan.command
+        if command and command[0] in {payload.agent, payload.executable}:
+            command = (refreshed_payload.executable, *command[1:])
+        plan = replace(
+            plan,
+            command=command,
+            agent=payload.agent,
+            agent_payload=refreshed_payload,
+            agent_compatibility=refreshed_payload.compatibility,
+            refresh_agent_payload=True,
+        )
     selected_plan = _selected_runtime_plan(plan, labels)
     selected_mode = labels.get(WORKSPACE_MODE_LABEL)
     if (
@@ -7630,7 +7652,7 @@ class MicrosandboxSession:
         else:
             preparation_completed = False
         if (
-            not preparation_completed
+            (not preparation_completed or self.plan.refresh_agent_payload)
             and self.plan.agent_probe_argv(self.executable) is not None
         ):
             try:
