@@ -231,6 +231,30 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   preserves cheap excluded paths, and verifies the exact persistent sandbox
   identity before and after the real command.
 
+### 2026-08-27 execution review
+
+- **Target:** `73a08f60c5c5d1eb7881f33aae4691320b155bf9`
+- **Reviewed diff SHA-256:** `76b34be0e63e064b9a0c99db8c975c384127d3aca5fd28e986ab3c91be6ec702`
+- **Verdict:** SHIP
+- **Gaps:** none
+- **Evidence:** Nine focused recovery tests pass. The candidate full suite has
+  2,420 passes, 30 skips, and the same 16 failures as unmodified `main`, which
+  has 2,414 passes. Compile and diff checks pass. Live verification returned
+  Codex 0.150.1 from `sbx-turnkey-410fd764949b`; its exact name, image,
+  creation time, and running state were unchanged before and after.
+
+### 2026-08-27 quality review
+
+- **Target:** `73a08f60c5c5d1eb7881f33aae4691320b155bf9`
+- **Verdict:** SHIP
+- **Gaps:** no CRITICAL, HIGH, or MEDIUM gaps
+- **Evidence:** Selection performs only an in-process label comparison on the
+  unchanged path. Valid same-kind local mismatches reuse the bounded existing
+  relocation and copy primitives; malformed, fallback, different-agent, and
+  unchanged identities retain their prior behavior. Completed preparation
+  admits only copy, probe, and workload. Copy or probe failure aborts before
+  workload and never removes an existing sandbox.
+
 ---
 
 ## Files to Create/Modify
