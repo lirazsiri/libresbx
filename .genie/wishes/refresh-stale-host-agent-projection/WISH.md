@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | IN_PROGRESS |
+| **Status** | SHIPPED |
 | **Slug** | `refresh-stale-host-agent-projection` |
 | **Date** | 2026-08-27 |
 | **Author** | Liraz Siri |
@@ -254,6 +254,15 @@ _The read-only reviewer returns evidence; the invoking orchestrator appends a ti
   unchanged identities retain their prior behavior. Completed preparation
   admits only copy, probe, and workload. Copy or probe failure aborts before
   workload and never removes an existing sandbox.
+
+### 2026-08-27 integration and QA
+
+- **Integrated target:** local `main` at
+  `e45a5abe1296f380bd10040cfe6cb0f44146871c`
+- **QA:** The installed candidate matched the committed source. The affected
+  persistent sandbox returned Codex 0.150.1 and retained its exact provider
+  name, image, creation time, and running status.
+- **Outcome:** SHIPPED
 
 ---
 
