@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | APPROVED |
+| **Status** | IN_PROGRESS |
 | **Slug** | `refresh-stale-host-agent-projection` |
 | **Date** | 2026-08-27 |
 | **Author** | Liraz Siri |
