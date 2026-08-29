@@ -144,6 +144,12 @@ def _plan(tmp_path, command=("python3", "-V"), **kwargs):
     )
 
 
+def _supported_microsandbox_version(argv):
+    if tuple(argv)[1:] != ("--version",):
+        return None
+    return subprocess.CompletedProcess(argv, 0, "msb 0.6.8\n", "")
+
+
 def test_host_git_identity_uses_repo_override_and_global_non_repo_fallback(
     tmp_path,
 ):
@@ -1395,6 +1401,9 @@ def test_selected_payload_refresh_precedes_probe_and_workload(tmp_path):
     def run(argv, **kwargs):
         argv = tuple(argv)
         calls.append((argv, kwargs))
+        version = _supported_microsandbox_version(argv)
+        if version is not None:
+            return version
         if argv[1] == "list":
             return subprocess.CompletedProcess(
                 argv,
@@ -1517,6 +1526,9 @@ def test_completed_preparation_stale_payload_runs_only_refresh_probe_and_workloa
     def run(argv, **kwargs):
         argv = tuple(argv)
         calls.append((argv, kwargs))
+        version = _supported_microsandbox_version(argv)
+        if version is not None:
+            return version
         if argv[1] == "inspect":
             return subprocess.CompletedProcess(
                 argv,
@@ -1562,7 +1574,12 @@ def test_completed_preparation_stale_payload_runs_only_refresh_probe_and_workloa
 
     assert outcome.exit_code == 0
     commands = [argv for argv, _kwargs in calls]
-    assert commands[1:] == [refresh, probe, workload]
+    assert commands[1:] == [
+        ("/usr/bin/msb", "--version"),
+        refresh,
+        probe,
+        workload,
+    ]
     assert commands[0][1] == "inspect"
     assert plan.preparation_argv("/usr/bin/msb", unrelated) not in commands
     assert not {"create", "rm", "start", "restart", "stop"}.intersection(
@@ -2159,7 +2176,7 @@ def test_matching_generation_agent_corruption_is_ordinary_workload_failure(
     ).execute()
 
     assert outcome.exit_code == 73
-    assert [call[1] for call in calls] == ["inspect", "exec"]
+    assert [call[1] for call in calls] == ["inspect", "--version", "exec"]
 
 
 def test_start_and_workload_invalidate_the_shared_status_fact(tmp_path):
@@ -2330,6 +2347,9 @@ def test_unlabeled_legacy_exact_reuse_keeps_live_agent_check(tmp_path):
     def run(argv, **kwargs):
         argv = tuple(argv)
         calls.append(argv)
+        version = _supported_microsandbox_version(argv)
+        if version is not None:
+            return version
         if argv[1] == "inspect":
             return subprocess.CompletedProcess(
                 argv,
@@ -11293,6 +11313,41 @@ def test_template_init_tini_gets_subreaper_flag(tmp_path):
     assert argv[init_arg_index + 1] == "-s"
 
 
+@pytest.mark.parametrize("agent", ("codex", "claude"))
+@pytest.mark.parametrize("docker", (False, True))
+def test_builtin_agent_init_reaps_orphans_and_changes_reuse_identity(
+    tmp_path, agent, docker
+):
+    template = builtin_template(agent, docker=docker)
+    assert template is not None
+
+    plan = _plan(
+        tmp_path,
+        agent=agent,
+        template=template,
+        docker_mode="on" if docker else "off",
+    )
+    argv = plan.create_argv("/usr/bin/msb")
+    init_arguments = tuple(
+        argv[index + 1]
+        for index, value in enumerate(argv)
+        if value == "--init-arg"
+    )
+    legacy_plan = _plan(
+        tmp_path,
+        agent=agent,
+        template=replace(template, init=None, init_arguments=()),
+        docker_mode="on" if docker else "off",
+    )
+
+    assert template.init == "/usr/bin/tini"
+    assert template.init_arguments == ("--", "/bin/sleep", "infinity")
+    assert argv[argv.index("--init") + 1] == "/usr/bin/tini"
+    assert init_arguments == ("-s", "--", "/bin/sleep", "infinity")
+    assert plan.reuse_identity != legacy_plan.reuse_identity
+    assert plan.sandbox_name != legacy_plan.sandbox_name
+
+
 def test_internal_init_and_arguments_are_stable_reuse_boundaries(tmp_path):
     plain = _template(tmp_path / "template", digest="a" * 64)
     initialized = replace(plain, init="/usr/bin/tini")
@@ -13597,13 +13652,7 @@ class CredentialBoundaryRunner:
         version_error="",
     ):
         self.plan = plan
-        oauth = (
-            plan.codex_credential_boundary is not None
-            and plan.codex_credential_boundary[1] == "oauth"
-        ) or plan.claude_credential_boundary is not None
-        self.version_output = version_output or (
-            "msb 0.6.7\n" if oauth else "msb 0.6.6\n"
-        )
+        self.version_output = version_output or "msb 0.6.8\n"
         self.version_error = version_error
         self.calls = []
 
@@ -13674,13 +13723,9 @@ class CredentialReuseRunner:
         self.calls.append((argv, kwargs))
         operation = argv[1]
         if operation == "--version":
-            oauth = (
-                self.plan.codex_credential_boundary is not None
-                and self.plan.codex_credential_boundary[1] == "oauth"
-            ) or self.plan.claude_credential_boundary is not None
-            return subprocess.CompletedProcess(
-                argv, 0, "msb 0.6.7\n" if oauth else "msb 0.6.6\n", ""
-            )
+            version = _supported_microsandbox_version(argv)
+            assert version is not None
+            return version
         if operation == "list":
             return subprocess.CompletedProcess(
                 argv, 0, json.dumps([{"name": self.plan.sandbox_name}]), ""
@@ -14595,6 +14640,7 @@ def test_codex_credential_boundary_accepts_newer_stable_msb_versions(
 ):
     template = builtin_template("codex")
     assert template is not None
+    template = replace(template, init=None, init_arguments=())
     plan = _plan(
         tmp_path,
         agent="codex",
@@ -14663,6 +14709,7 @@ def test_claude_credential_boundary_accepts_newer_stable_msb_versions(tmp_path):
     _write_claude_oauth(home)
     template = builtin_template("claude")
     assert template is not None
+    template = replace(template, init=None, init_arguments=())
     plan = _plan(
         tmp_path,
         agent="claude",
@@ -14701,7 +14748,7 @@ def test_noncredential_plan_does_not_require_credential_boundary_version(tmp_pat
     assert all(argv[1] != "--version" for argv, _options in runner.calls)
 
 
-def test_direct_codex_auth_projection_skips_boundary_version_and_preflight(
+def test_direct_codex_auth_projection_skips_boundary_preflight_but_checks_init(
     tmp_path,
 ):
     home = tmp_path / "home"
@@ -14718,7 +14765,7 @@ def test_direct_codex_auth_projection_skips_boundary_version_and_preflight(
         host_environment={"HOME": str(home)},
         disable_credential_isolation=True,
     )
-    runner = CredentialBoundaryRunner(plan, version_output="malformed")
+    runner = CredentialBoundaryRunner(plan, version_output="msb 0.6.8\n")
     session = MicrosandboxSession(
         plan,
         executable="/usr/bin/msb",
@@ -14728,11 +14775,11 @@ def test_direct_codex_auth_projection_skips_boundary_version_and_preflight(
 
     assert session._codex_preflight is None
     assert session.execute().exit_code == 0
-    assert all(argv[1] != "--version" for argv, _options in runner.calls)
+    assert [argv[1] for argv, _options in runner.calls].count("--version") == 1
     assert all(argv[1] != "modify" for argv, _options in runner.calls)
 
 
-def test_direct_claude_auth_projection_skips_boundary_version_and_preflight(
+def test_direct_claude_auth_projection_skips_boundary_preflight_but_checks_init(
     tmp_path,
 ):
     home = tmp_path / "home"
@@ -14752,7 +14799,7 @@ def test_direct_claude_auth_projection_skips_boundary_version_and_preflight(
         },
         disable_credential_isolation=True,
     )
-    runner = CredentialBoundaryRunner(plan, version_output="malformed")
+    runner = CredentialBoundaryRunner(plan, version_output="msb 0.6.8\n")
     session = MicrosandboxSession(
         plan,
         executable="/usr/bin/msb",
@@ -14762,11 +14809,11 @@ def test_direct_claude_auth_projection_skips_boundary_version_and_preflight(
 
     assert session._claude_preflight is None
     assert session.execute().exit_code == 0
-    assert all(argv[1] != "--version" for argv, _options in runner.calls)
+    assert [argv[1] for argv, _options in runner.calls].count("--version") == 1
     assert all(argv[1] != "modify" for argv, _options in runner.calls)
 
 
-def test_claude_api_key_skips_boundary_version_and_reconcile(tmp_path):
+def test_claude_api_key_skips_boundary_reconcile_but_checks_init(tmp_path):
     template = builtin_template("claude")
     assert template is not None
     plan = _plan(
@@ -14776,7 +14823,7 @@ def test_claude_api_key_skips_boundary_version_and_reconcile(tmp_path):
         template=replace(template, runs=()),
         host_environment={"ANTHROPIC_API_KEY": "synthetic-api-key-sentinel"},
     )
-    runner = CredentialBoundaryRunner(plan, version_output="malformed")
+    runner = CredentialBoundaryRunner(plan, version_output="msb 0.6.8\n")
     session = MicrosandboxSession(
         plan,
         executable="/usr/bin/msb",
@@ -14790,7 +14837,7 @@ def test_claude_api_key_skips_boundary_version_and_reconcile(tmp_path):
     assert plan.claude_direct_credentials is False
     assert session._claude_preflight is None
     assert session.execute().exit_code == 0
-    assert all(argv[1] != "--version" for argv, _options in runner.calls)
+    assert [argv[1] for argv, _options in runner.calls].count("--version") == 1
     assert all(argv[1] != "modify" for argv, _options in runner.calls)
 
 
@@ -14810,7 +14857,7 @@ def test_direct_reuse_rejects_legacy_codex_boundary_before_start_or_exec(tmp_pat
         calls.append((argv, kwargs))
         if argv[1] == "--version":
             return subprocess.CompletedProcess(
-                argv, 0, "msb 0.6.6\n", ""
+                argv, 0, "msb 0.6.8\n", ""
             )
         if argv[1] == "list":
             return subprocess.CompletedProcess(
@@ -14874,7 +14921,7 @@ def test_oauth_reuse_rejects_destination_only_schema_before_secret_reload(
         argv = tuple(argv)
         calls.append((argv, kwargs))
         if argv[1] == "--version":
-            return subprocess.CompletedProcess(argv, 0, "msb 0.6.7\n", "")
+            return subprocess.CompletedProcess(argv, 0, "msb 0.6.8\n", "")
         if argv[1] == "list":
             return subprocess.CompletedProcess(
                 argv, 0, json.dumps([{"name": plan.sandbox_name}]), ""
@@ -14988,6 +15035,9 @@ class PreparationRunner:
         argv = tuple(argv)
         self.calls.append((argv, kwargs))
         operation = argv[1]
+        version = _supported_microsandbox_version(argv)
+        if version is not None:
+            return version
         if operation == "list":
             records = [{"name": self.plan.sandbox_name}] if self.present else []
             return subprocess.CompletedProcess(argv, 0, json.dumps(records), "")
@@ -15108,6 +15158,9 @@ class AgentFallbackRunner:
         argv = tuple(argv)
         self.calls.append((argv, kwargs))
         operation = argv[1]
+        version = _supported_microsandbox_version(argv)
+        if version is not None:
+            return version
         if operation == "list":
             records = [
                 {"name": name}
@@ -15881,7 +15934,12 @@ def test_reconnect_does_not_overwrite_guest_git_identity(tmp_path):
         command not in commands
         for command in plan.git_identity_argv("/usr/bin/msb")
     )
-    assert [command[1] for command in commands] == ["list", "inspect", "exec"]
+    assert [command[1] for command in commands] == [
+        "--version",
+        "list",
+        "inspect",
+        "exec",
+    ]
 
 
 def test_reconnect_never_removes_a_sandbox_for_missing_internal_state(tmp_path):

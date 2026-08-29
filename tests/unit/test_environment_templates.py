@@ -286,6 +286,8 @@ def test_builtin_overlay_inherits_agent_fallback_and_keeps_custom_setup(tmp_path
     assert overlay.host_tcp_ports == (8093,)
     assert overlay.environment == (("CUSTOM", "yes"),)
     assert overlay.entrypoint == ("codex", "--custom")
+    assert overlay.init == base.init
+    assert overlay.init_arguments == base.init_arguments
     assert overlay.digest not in {base.digest, resolved.digest}
 
 
