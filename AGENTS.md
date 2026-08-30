@@ -128,6 +128,17 @@ success path and the relevant exit or failure path. For detachable-session
 changes, verify a real run from launch through `sessions`, detach or reattach
 when applicable, workload exit, and the final `sessions` result.
 
+Any Microsandbox source, version, build, or installation change, and any
+LibreSBX internal-mechanics change that can affect sandbox creation or reuse,
+must pass at least one isolated real-backend lifecycle test before handoff.
+Exercise the complete lifecycle through the public commands: create or first
+run, list and inspect, exec or a subsequent run, stop, start or re-exec, remove,
+and a final list proving cleanup. Test every command whose request or lifecycle
+behavior changed. Use exact disposable resource names and isolated test state;
+never target an active workload. Verify the selected `msb` executable and
+version before and after the test so a build or SDK test cannot silently replace
+the shared installation.
+
 If the environment cannot run a required end-to-end check, state that gap
 explicitly. Do not describe fixture coverage or a passing suite as equivalent
 to real command verification.
