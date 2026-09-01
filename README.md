@@ -109,11 +109,11 @@ writable snapshot. It includes untracked and ignored files, so do not keep
 secrets in the repository directory if the sandbox must not receive them. Guest
 edits do not modify the host checkout.
 
-`--disable-git-isolation` instead exposes the host Git worktree directly to the
-guest with read-write access. LibreSBX does the same when you run it outside a
-Git worktree and for every `--bind` path. The guest can modify those host files
-immediately. The Git isolation override applies to one invocation and cannot be
-saved. Use `--ro-bind` when the guest only needs to read a path.
+`--disable-git-isolation` instead exposes the host Git worktree directly, with
+read-write access. LibreSBX already uses live access outside Git worktrees and
+for `--bind` paths. Guest edits affect host files immediately. This
+invocation-only override can resume a live sandbox created before the directory
+became a Git worktree. Use `--ro-bind` for read-only access.
 
 The default `--git-seed-mode fast` creates sandboxes faster and uses less disk
 space. `--git-seed-mode hardened` makes the sandbox's Git data fully

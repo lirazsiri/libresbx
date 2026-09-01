@@ -2347,6 +2347,7 @@ def session_sandbox_inventory(
     environment: Mapping[str, str],
     dependencies: MicrosandboxDependencies | None = None,
     facts: MicrosandboxInvocationFacts | None = None,
+    workspace_modes: Sequence[str] | None = None,
 ) -> tuple[SandboxRecord, ...]:
     """Return managed sandbox identities needed by provider-neutral selection."""
 
@@ -2371,6 +2372,11 @@ def session_sandbox_inventory(
         active = _inspection_config(inspected) if isinstance(inspected, dict) else None
         labels = active.get("labels") if isinstance(active, dict) else None
         if not isinstance(labels, dict) or labels.get(_MANAGED_LABEL) != "true":
+            continue
+        if (
+            workspace_modes is not None
+            and labels.get(WORKSPACE_MODE_LABEL) not in workspace_modes
+        ):
             continue
         launch_directory = labels.get(_HOST_CWD_LABEL)
         records.append(

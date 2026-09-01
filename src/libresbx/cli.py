@@ -46,6 +46,7 @@ from .git_return import (
     InboundSyncResult,
     SessionHostContext,
     StateLayout,
+    WorkspaceMode,
     WorkspacePolicy,
     acquire_removal_admission,
     acquire_workload_exclusive,
@@ -958,6 +959,14 @@ def _run_microsandbox(
                     environment=msb_environment,
                     dependencies=dependencies,
                     facts=facts,
+                    workspace_modes=(
+                        (
+                            WorkspaceMode.LIVE_GIT.value,
+                            WorkspaceMode.LIVE_NON_GIT.value,
+                        )
+                        if options.no_git_isolation
+                        else None
+                    ),
                 ),
                 cwd,
                 current_directory=cwd,

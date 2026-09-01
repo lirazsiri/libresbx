@@ -1944,6 +1944,7 @@ def test_public_docs_explain_implicit_run_and_sandbox_reuse():
     assert "Save project defaults without starting a sandbox" in readme
     readme_prose = " ".join(readme.split())
     assert "Ordinary runs reuse the newest compatible sandbox" in readme_prose
+    assert "resume a live sandbox created before" in readme_prose
     for phrase in (
         "sandbox remains running after a command finishes",
         "`--autostop` to stop it",

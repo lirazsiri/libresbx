@@ -2393,6 +2393,110 @@ class TestUsage:
 
         assert "sbx-project-one, sbx-project-two" in str(caught.value)
 
+    def test_disabled_git_isolation_reuses_pre_git_directory_sandbox(
+        self, tmp_path, monkeypatch
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        subprocess.run(("git", "init", "-q", str(project)), check=True)
+        home = tmp_path / "home"
+        policy = real_plan_workspace(
+            str(project), no_git_isolation=True, preview=True
+        )
+        captured = {}
+
+        monkeypatch.setattr(
+            cli, "plan_workspace", lambda *_args, **_kwargs: policy
+        )
+        monkeypatch.setattr(
+            cli, "discover_microsandbox", lambda **_kwargs: "/usr/bin/msb"
+        )
+        monkeypatch.setattr(
+            cli,
+            "resolve_microsandbox_image",
+            lambda image, **_kwargs: ResolvedMicrosandboxImage(
+                image, "sha256:" + "d" * 64, DockerLabelOutcome.ABSENT
+            ),
+        )
+
+        def inventory(**kwargs):
+            captured["workspace_modes"] = kwargs["workspace_modes"]
+            return (
+                SandboxRecord(
+                    "sbx-project-before-git",
+                    launch_directory=str(project),
+                ),
+            )
+
+        monkeypatch.setattr(cli, "session_sandbox_inventory", inventory)
+
+        def select(plan, **kwargs):
+            captured["selector"] = kwargs["selector"]
+            captured["reuse_selected_configuration"] = kwargs[
+                "reuse_selected_configuration"
+            ]
+            return replace(plan, sandbox_name=kwargs["selector"]), True
+
+        monkeypatch.setattr(cli, "select_microsandbox_plan", select)
+        monkeypatch.setattr(
+            cli, "_isolated_workspace_hooks", lambda *_args, **_kwargs: None
+        )
+        monkeypatch.setattr(
+            cli,
+            "coordinate_managed_workload",
+            lambda _name, *, workload, **_kwargs: (
+                workload(None),
+                ReconciliationResult(()),
+            ),
+        )
+
+        class FakeSession:
+            notices = ()
+
+            def __init__(self, plan, **kwargs):
+                captured["existing"] = kwargs["existing"]
+
+            def execute(self):
+                return CommandOutcome(exit_code=0)
+
+            def synchronize_after_workload(self):
+                return None
+
+            def close(self):
+                return None
+
+        monkeypatch.setattr(cli, "MicrosandboxSession", FakeSession)
+        options, _command = parse_args(
+            ["--disable-git-isolation", "/bin/true"]
+        )
+
+        result = cli._run_microsandbox(
+            str(project),
+            ("/bin/true",),
+            ("/bin/true",),
+            options,
+            ConfigDocument(),
+            None,
+            None,
+            None,
+            None,
+            {
+                "HOME": str(home),
+                "XDG_STATE_HOME": str(tmp_path / "state"),
+            },
+            MicrosandboxDependencies(),
+            store=ConfigStore(str(project), home=str(home)),
+            directory_selector=True,
+        )
+
+        assert result == 0
+        assert captured == {
+            "workspace_modes": ("live-git", "live-non-git"),
+            "selector": "sbx-project-before-git",
+            "reuse_selected_configuration": True,
+            "existing": True,
+        }
+
     def test_kvm_config_resources_apply_without_mounting_config_in_dry_run(
         self, tmp_path, monkeypatch, capsys
     ):

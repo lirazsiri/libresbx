@@ -731,7 +731,8 @@ Keep an interactive command alive after detaching with Ctrl-P Ctrl-Q.
 .B \--disable\-git\-isolation
 Expose the host Git worktree directly to the guest for this invocation instead
 of creating an isolated copy. Guest changes directly affect the host. This
-selects a different sandbox.
+selects a different sandbox and can resume a live sandbox created before the
+directory became a Git worktree.
 .TP
 .B \--disable\-credential\-isolation
 For a Codex or Claude invocation, expose the existing host credential file to

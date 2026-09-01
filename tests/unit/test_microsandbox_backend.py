@@ -6325,6 +6325,41 @@ def test_session_inventory_marks_only_running_sandboxes_active(tmp_path):
     ) == (("running", True), ("stopped", False))
 
 
+def test_session_inventory_can_select_both_live_workspace_modes(tmp_path):
+    modes = ("live-non-git", "live-git", "isolated-git")
+
+    def run(argv, **_kwargs):
+        if argv[1] == "list":
+            stdout = json.dumps([{"name": mode} for mode in modes])
+        else:
+            mode = argv[-1]
+            stdout = json.dumps(
+                {
+                    "status": "Stopped",
+                    "config": {
+                        "labels": {
+                            "sbx.managed": "true",
+                            "sbx.host-cwd": str(tmp_path),
+                            "sbx.workspace-mode": mode,
+                        }
+                    },
+                }
+            )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    records = microsandbox_backend.session_sandbox_inventory(
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+        workspace_modes=("live-git", "live-non-git"),
+    )
+
+    assert tuple(record.name for record in records) == (
+        "live-non-git",
+        "live-git",
+    )
+
+
 def test_forced_rm_quiesces_every_session_before_sync_and_provider_stop(
     monkeypatch
 ):
