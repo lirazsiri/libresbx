@@ -1134,6 +1134,7 @@ def _run_microsandbox(
             plan,
             selector=options.name,
             force_workspace_mode=options.force,
+            reuse_pre_git_live_workspace=options.no_git_isolation,
             reuse_selected_configuration=options.name is not None,
             executable=executable,
             environment=msb_environment,

@@ -2701,6 +2701,65 @@ def test_force_resolves_live_git_to_live_non_git_mismatch(tmp_path):
     assert selected.workspace_policy.mode is WorkspaceMode.LIVE_NON_GIT
 
 
+def test_explicit_live_git_mode_reuses_workspace_created_before_git(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    pre_git_policy = plan_workspace(
+        str(project), no_git_isolation=True
+    )
+    layout = StateLayout(str(tmp_path / "state"))
+    stored = _plan(
+        project,
+        workspace_policy=pre_git_policy,
+        state_layout=layout,
+    )
+    subprocess.run(("git", "init", "-q", str(project)), check=True)
+    requested_policy = plan_workspace(
+        str(project), no_git_isolation=True
+    )
+    requested = _plan(
+        project,
+        workspace_policy=requested_policy,
+        state_layout=layout,
+    )
+    name = "sbx-project-before-git"
+    records = [{"name": name, "created_at": "2026-07-20T10:00:00Z"}]
+    labels = {
+        name: {
+            **_managed_labels(stored, identity=stored.identity),
+            "sbx.reuse-schema": "1",
+            "sbx.reuse-identity": stored.reuse_identity,
+            "sbx.force-reuse-identity": stored.force_reuse_identity,
+            "sbx.workspace-mode": pre_git_policy.mode.value,
+        }
+    }
+    dependencies = _selection_dependencies(records, labels)
+
+    unchanged, existing = select_microsandbox_plan(
+        requested,
+        selector=None,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=dependencies,
+    )
+    assert existing is False
+    assert unchanged is requested
+
+    selected, existing = select_microsandbox_plan(
+        requested,
+        selector=None,
+        reuse_pre_git_live_workspace=True,
+        executable="/usr/bin/msb",
+        environment={},
+        dependencies=dependencies,
+    )
+
+    assert existing is True
+    assert selected.sandbox_name == name
+    assert selected.workspace_policy is not None
+    assert selected.workspace_policy.mode is WorkspaceMode.LIVE_NON_GIT
+
+
 def test_force_on_labeled_sandbox_changes_only_workspace_mode(tmp_path):
     subprocess.run(("git", "init", "-q", str(tmp_path)), check=True)
     isolated_policy = plan_workspace(str(tmp_path))

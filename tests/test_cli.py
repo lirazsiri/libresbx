@@ -2269,6 +2269,9 @@ class TestUsage:
 
         def select(plan, **kwargs):
             captured["selector"] = kwargs["selector"]
+            captured["reuse_pre_git_live_workspace"] = kwargs[
+                "reuse_pre_git_live_workspace"
+            ]
             captured["reuse_selected_configuration"] = kwargs[
                 "reuse_selected_configuration"
             ]
@@ -2329,6 +2332,7 @@ class TestUsage:
 
         assert result == 0
         assert captured["selector"] == expected_selector
+        assert captured["reuse_pre_git_live_workspace"] is False
         assert captured["reuse_selected_configuration"] is expected_existing
         assert captured["existing"] is expected_existing
         assert captured["plan"].command == ("/bin/true",)
@@ -2432,6 +2436,9 @@ class TestUsage:
 
         def select(plan, **kwargs):
             captured["selector"] = kwargs["selector"]
+            captured["reuse_pre_git_live_workspace"] = kwargs[
+                "reuse_pre_git_live_workspace"
+            ]
             captured["reuse_selected_configuration"] = kwargs[
                 "reuse_selected_configuration"
             ]
@@ -2493,6 +2500,7 @@ class TestUsage:
         assert captured == {
             "workspace_modes": ("live-git", "live-non-git"),
             "selector": "sbx-project-before-git",
+            "reuse_pre_git_live_workspace": True,
             "reuse_selected_configuration": True,
             "existing": True,
         }

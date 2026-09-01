@@ -2483,6 +2483,7 @@ def select_microsandbox_plan(
     *,
     selector: str | None,
     force_workspace_mode: bool = False,
+    reuse_pre_git_live_workspace: bool = False,
     reuse_selected_configuration: bool = False,
     executable: str,
     environment: Mapping[str, str],
@@ -2802,10 +2803,21 @@ def select_microsandbox_plan(
     )
     if plan.reuse_existing_configuration:
         requested_mode = None
+    pre_git_live_mode = (
+        WorkspaceMode.LIVE_NON_GIT.value
+        if reuse_pre_git_live_workspace
+        and requested_mode == WorkspaceMode.LIVE_GIT.value
+        else None
+    )
     mode_candidates = [
         item
         for item in candidates
-        if requested_mode is None or item[1].get(WORKSPACE_MODE_LABEL) == requested_mode
+        if requested_mode is None
+        or item[1].get(WORKSPACE_MODE_LABEL) == requested_mode
+        or (
+            pre_git_live_mode is not None
+            and item[1].get(WORKSPACE_MODE_LABEL) == pre_git_live_mode
+        )
     ]
     if (
         selector is not None
@@ -2847,7 +2859,14 @@ def select_microsandbox_plan(
                 item[1].get(_REUSE_IDENTITY_LABEL)
                 in reuse_identities
                 or (
-                    force_workspace_mode
+                    (
+                        force_workspace_mode
+                        or (
+                            pre_git_live_mode is not None
+                            and item[1].get(WORKSPACE_MODE_LABEL)
+                            == pre_git_live_mode
+                        )
+                    )
                     and item[1].get(_FORCE_REUSE_IDENTITY_LABEL)
                     in force_reuse_identities
                 )
@@ -2883,6 +2902,7 @@ def select_microsandbox_plan(
                 plan,
                 selector=None,
                 force_workspace_mode=force_workspace_mode,
+                reuse_pre_git_live_workspace=reuse_pre_git_live_workspace,
                 executable=executable,
                 environment=environment,
                 dependencies=dependencies,
@@ -2928,7 +2948,13 @@ def select_microsandbox_plan(
     selected_plan = _selected_runtime_plan(plan, labels)
     selected_mode = labels.get(WORKSPACE_MODE_LABEL)
     if (
-        force_workspace_mode
+        (
+            force_workspace_mode
+            or (
+                pre_git_live_mode is not None
+                and selected_mode == pre_git_live_mode
+            )
+        )
         and selected_mode != requested_mode
         and plan.workspace_policy is not None
     ):
