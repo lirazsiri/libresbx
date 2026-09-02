@@ -4245,6 +4245,12 @@ def _session_inventory_runtime(
             (executable, recovery_verb, "--quiet", name),
             recovery_environment,
             f"temporarily {recovery_verb} sandbox for session reconciliation",
+            failure_diagnostic=lambda: _session_recovery_log_diagnostic(
+                run,
+                executable,
+                recovery_environment,
+                name,
+            ),
         )
         if facts is not None:
             facts.invalidate_sandbox(name)
@@ -7340,7 +7346,14 @@ def _run_provider_captured(run, argv, environment, operation):
     return completed
 
 
-def _run_provider_checked(run, argv, environment, operation):
+def _run_provider_checked(
+    run,
+    argv,
+    environment,
+    operation,
+    *,
+    failure_diagnostic: Callable[[], str | None] | None = None,
+):
     try:
         completed = run(
             argv,
@@ -7352,7 +7365,9 @@ def _run_provider_checked(run, argv, environment, operation):
     except (OSError, ValueError) as error:
         raise _failure(f"Could not {operation}: {error}") from error
     if completed.returncode != 0:
-        diagnostic = _provider_failure_diagnostic(completed.stderr)
+        diagnostic = (
+            failure_diagnostic() if failure_diagnostic is not None else None
+        ) or _provider_failure_diagnostic(completed.stderr)
         suffix = f": {diagnostic}" if diagnostic else ""
         raise _failure(
             f"Could not {operation}; Microsandbox exited with status "
@@ -7375,6 +7390,44 @@ def _provider_failure_diagnostic(stderr: str | bytes | None) -> str | None:
             )
         return diagnostic
     return None
+
+
+def _session_recovery_log_diagnostic(
+    run,
+    executable: str,
+    environment: Mapping[str, str],
+    name: str,
+) -> str | None:
+    """Return the latest bounded system error after a failed recovery start."""
+
+    argv = (
+        executable,
+        "logs",
+        "--error",
+        "--source",
+        "system",
+        "--since",
+        "5m",
+        "--tail",
+        "20",
+        "--grep",
+        "(?i)(error|fail|fatal|panic)",
+        "--no-color",
+        name,
+    )
+    try:
+        completed = run(
+            argv,
+            env=environment,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, ValueError):
+        return None
+    if completed.returncode != 0:
+        return None
+    return _provider_failure_diagnostic(completed.stdout)
 
 
 def _run_provider_quiet(run, argv, environment):

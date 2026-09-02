@@ -6100,6 +6100,139 @@ def test_session_inventory_recovers_before_guest_probe_and_restores(
     assert current_status == "Stopped"
 
 
+def test_session_inventory_recovery_failure_uses_sanitized_start_stderr():
+    calls = []
+
+    def run(argv, **_kwargs):
+        calls.append(tuple(argv))
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps({"status": "Stopped", "config": {"labels": {}}}),
+                "",
+            )
+        if argv[1] == "start":
+            return subprocess.CompletedProcess(
+                argv, 1, "", "agent startup failed\x1b[31m"
+            )
+        assert argv[1] == "logs"
+        return subprocess.CompletedProcess(argv, 1, "", "log read failed")
+
+    with pytest.raises(InfrastructureFailure) as raised:
+        with microsandbox_backend._session_inventory_runtime(
+            "box",
+            run=run,
+            executable="/usr/bin/msb",
+            environment={},
+            hooks=_session_hooks(),
+        ):
+            pytest.fail("failed recovery must not expose guest inventory")
+
+    assert str(raised.value) == (
+        "Could not temporarily start sandbox for session reconciliation; "
+        "Microsandbox exited with status 1: agent startup failed?[31m"
+    )
+    assert [call[1] for call in calls] == ["inspect", "start", "logs"]
+    assert all(call[1] not in {"create", "rm", "stop"} for call in calls)
+
+
+def test_session_inventory_recovery_failure_prefers_system_log_cause():
+    calls = []
+
+    def run(argv, **_kwargs):
+        calls.append(tuple(argv))
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps({"status": "Stopped", "config": {"labels": {}}}),
+                "",
+            )
+        if argv[1] == "start":
+            return subprocess.CompletedProcess(
+                argv,
+                1,
+                "",
+                "sandbox process exited before agent relay became available",
+            )
+        assert argv[1] == "logs"
+        return subprocess.CompletedProcess(
+            argv,
+            0,
+            "rtc probe failed\n"
+            "agentd: init failed: could not write resolv.conf\x1b[31m\n",
+            "",
+        )
+
+    with pytest.raises(InfrastructureFailure) as raised:
+        with microsandbox_backend._session_inventory_runtime(
+            "box",
+            run=run,
+            executable="/usr/bin/msb",
+            environment={"TOKEN": "value"},
+            hooks=_session_hooks(),
+        ):
+            pytest.fail("failed recovery must not expose guest inventory")
+
+    assert str(raised.value) == (
+        "Could not temporarily start sandbox for session reconciliation; "
+        "Microsandbox exited with status 1: "
+        "agentd: init failed: could not write resolv.conf?[31m"
+    )
+    assert "sandbox process exited" not in str(raised.value)
+    assert calls[-1] == (
+        "/usr/bin/msb",
+        "logs",
+        "--error",
+        "--source",
+        "system",
+        "--since",
+        "5m",
+        "--tail",
+        "20",
+        "--grep",
+        "(?i)(error|fail|fatal|panic)",
+        "--no-color",
+        "box",
+    )
+
+
+def test_session_inventory_recovery_system_log_diagnostic_is_bounded():
+    limit = microsandbox_backend._PROVIDER_DIAGNOSTIC_DISPLAY_LIMIT
+
+    def run(argv, **_kwargs):
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps({"status": "Crashed", "config": {"labels": {}}}),
+                "",
+            )
+        if argv[1] == "restart":
+            return subprocess.CompletedProcess(argv, 1, "", "generic failure")
+        assert argv[1] == "logs"
+        return subprocess.CompletedProcess(argv, 0, "x" * (limit + 1), "")
+
+    with pytest.raises(InfrastructureFailure) as raised:
+        with microsandbox_backend._session_inventory_runtime(
+            "box",
+            run=run,
+            executable="/usr/bin/msb",
+            environment={},
+            hooks=_session_hooks(),
+        ):
+            pytest.fail("failed recovery must not expose guest inventory")
+
+    prefix = (
+        "Could not temporarily restart sandbox for session reconciliation; "
+        "Microsandbox exited with status 1: "
+    )
+    diagnostic = str(raised.value).removeprefix(prefix)
+    assert len(diagnostic) == limit
+    assert diagnostic == "x" * (limit - 3) + "..."
+
+
 @pytest.mark.parametrize(
     ("status", "recovery_verb"),
     (("Stopped", "start"), ("Crashed", "restart")),
