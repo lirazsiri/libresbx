@@ -3681,8 +3681,14 @@ def test_inventory_json_filters_names_and_overwrites_typed_owned_fields(capsys):
             "",
         )
 
+    session_queries = []
+
+    def sessions(name):
+        session_queries.append(name)
+        return 4
+
     hooks = MicrosandboxInventoryHooks(
-        sessions=lambda name: 4 if name == "box-one" else -1,
+        sessions=sessions,
         dirty=lambda name, _status, _labels: (
             DirtyState.YES
             if name == "box-one"
@@ -3722,6 +3728,7 @@ def test_inventory_json_filters_names_and_overwrites_typed_owned_fields(capsys):
         ("/usr/bin/msb", "inspect", "--format", "json", "box-one"),
         ("/usr/bin/msb", "inspect", "--format", "json", "box-two"),
     ]
+    assert session_queries == ["box-one"]
 
 
 @pytest.mark.parametrize(
@@ -3777,7 +3784,7 @@ def test_inventory_inspect_config_distinguishes_unknown_from_unmanaged(
         {
             "name": "box",
             "status": inspection["status"],
-            "sessions": 0,
+            "sessions": 0 if inspection["status"] == "Running" else None,
             "dirty": expected_dirty,
         }
     ]

@@ -6866,7 +6866,7 @@ def _enrich_inventory_record(
     )
     if hooks is not None:
         try:
-            candidate = hooks.sessions(name)
+            candidate = hooks.sessions(name) if status == "Running" else None
         except (InfrastructureFailure, OSError, ValueError):
             candidate = None
         if (
