@@ -2334,6 +2334,8 @@ def _provider_inventory_hooks(
         leased = count_active_workloads(layout, sandbox_name)
         if leased is None or session_provider is None:
             return leased
+        if not session_context_catalog_is_nonempty(layout, sandbox_name):
+            return leased
         try:
             result = session_provider.reconcile_sessions(sandbox_name)
         except SessionContractError:

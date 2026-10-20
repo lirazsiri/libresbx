@@ -40,8 +40,10 @@ from libresbx.git_return import (
     WORKSPACE_MODE_LABEL,
     acquire_workload_lease,
     create_generation,
+    discard_session_host_context,
     plan_workspace as real_plan_workspace,
     store_session_host_context,
+    store_session_start_intent,
 )
 from libresbx.local_sessions import LocalDtachSessionProvider
 from libresbx.microsandbox_backend import (
@@ -6101,6 +6103,83 @@ def test_ls_name_selector_renders_local_colored_inventory(
     assert "AGE" in output
     assert "sbx-alpha-1" in output
     assert "sbx-beta-2" not in output
+
+
+@pytest.mark.parametrize(
+    ("record_kind", "provider_result", "expected_sessions"),
+    [
+        ("absent", "unused", 1),
+        ("empty", "unused", 1),
+        ("retired", "unused", 1),
+        ("context", "live", 2),
+        ("pending", "live", 2),
+        ("context", "uncertain", None),
+        ("pending", "unavailable", None),
+    ],
+)
+def test_ls_only_queries_detachable_sessions_with_host_records(
+    record_kind, provider_result, expected_sessions, tmp_path, monkeypatch, capsys
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    environment = {"HOME": str(home)}
+    layout = StateLayout.from_environment(environment)
+    if record_kind == "empty":
+        (Path(layout.session_contexts) / "box").mkdir(parents=True)
+    elif record_kind in {"context", "retired"}:
+        store_session_host_context(
+            layout, "box", "1", SessionHostContext(False, False)
+        )
+        if record_kind == "retired":
+            discard_session_host_context(layout, "box", "1")
+    elif record_kind == "pending":
+        store_session_start_intent(layout, "box", "a" * 32)
+    monkeypatch.setattr(cli, "count_active_workloads", lambda *_args: 1)
+    queries = []
+
+    class Provider:
+        def reconcile_sessions(self, name):
+            queries.append(name)
+            assert provider_result != "unused"
+            if provider_result == "unavailable":
+                raise cli.SessionContractError("guest unavailable")
+            if provider_result == "uncertain":
+                return ReconciliationResult(
+                    (
+                        ReconciliationItem(
+                            SessionId("1"),
+                            ReconciliationState.UNCERTAIN,
+                            uncertainty=SessionUncertainty(
+                                SessionUncertaintyReason.PROVIDER_UNAVAILABLE,
+                                "inventory unavailable",
+                            ),
+                        ),
+                    )
+                )
+            return ReconciliationResult(
+                (ReconciliationItem(SessionId("1"), ReconciliationState.LIVE),)
+            )
+
+    def run(argv, **kwargs):
+        assert argv[1] in {"list", "inspect"}
+        stdout = (
+            json.dumps([{"name": "box", "status": "Running"}])
+            if argv[1] == "list"
+            else json.dumps({"active_config": {"labels": {}}})
+        )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    result = main(
+        ["ls", "/", "--json"],
+        environment=environment,
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+        session_application=SessionApplication(lambda: (), Provider()),
+    )
+
+    assert result == 0
+    assert json.loads(capsys.readouterr().out)[0]["sessions"] == expected_sessions
+    assert queries == ([] if provider_result == "unused" else ["box"])
 
 
 def test_ls_counts_a_real_active_workload_lease_in_status(tmp_path, capsys):
