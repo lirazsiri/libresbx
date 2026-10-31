@@ -352,6 +352,27 @@ def test_amend_replaces_resources_and_matching_environment(tmp_path):
     )
 
 
+def test_tls_bypass_loads_merges_and_saves_without_duplicates(tmp_path):
+    store = store_for(tmp_path, tmp_path)
+    Path(store.global_path).parent.mkdir(parents=True)
+    Path(store.global_path).write_text("tls-bypass *.Internal.example\n")
+    path = Path(store.path)
+    path.parent.mkdir(parents=True)
+    path.write_text("tls-bypass api.example.com\n")
+
+    assert store.load().tls_bypass == ("*.internal.example", "api.example.com")
+
+    store.amend(ConfigAmendment(tls_bypass=("api.example.com", "cdn.example.com")))
+
+    assert path.read_text() == (
+        "tls-bypass api.example.com\ntls-bypass cdn.example.com\n"
+    )
+
+    path.write_text("tls-bypass not a host\n")
+    with pytest.raises(InfrastructureFailure, match=r"config:1: 'tls-bypass'"):
+        store.load()
+
+
 @pytest.mark.parametrize(("value", "directive"), ((True, "autostop"), (False, "keepalive")))
 def test_amend_lifecycle_is_idempotent_and_project_only(
     tmp_path, value, directive

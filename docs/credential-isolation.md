@@ -209,6 +209,25 @@ actively compromised guest. Protection against response reflection from the
 allowed authority and path-specific substitution is outside the current
 boundary.
 
+## TLS interception
+
+To place the real credential, Microsandbox routes the sandbox's HTTPS traffic
+through a TLS-intercepting proxy. The sandbox trusts the proxy's certificate
+through its system bundle, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`,
+`CURL_CA_BUNDLE`, and `NODE_EXTRA_CA_CERTS`. A client with its own certificate
+store or certificate pinning may reject it.
+
+Exempt such hosts when the sandbox is created:
+
+```bash
+sbx --tls-bypass api.example.com --tls-bypass '*.internal.example' claude
+```
+
+Save the exemption for the project with `-s`, or add `tls-bypass HOST` lines to
+a configuration file. The list is fixed at creation, so changing it selects a
+different sandbox. LibreSBX refuses to exempt a host that receives a protected
+credential, because the agent could no longer authenticate.
+
 ## Explicit live-mount fallback
 
 Use `--disable-credential-isolation` only as a temporary escape hatch when the

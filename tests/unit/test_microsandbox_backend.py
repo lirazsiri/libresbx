@@ -14264,6 +14264,39 @@ def test_claude_oauth_plan_uses_placeholder_secret_and_exact_labels(tmp_path):
     assert "synthetic-claude-organization" not in repr(plan)
 
 
+def test_tls_bypass_renders_create_flags_and_selects_its_own_sandbox(tmp_path):
+    baseline = _plan(tmp_path)
+    bypassed = _plan(
+        tmp_path, tls_bypass=("api.example.com", "*.internal.example")
+    )
+
+    assert "--tls-bypass" not in baseline.create_argv("/usr/bin/msb")
+    argv = bypassed.create_argv("/usr/bin/msb")
+    pairs = list(zip(argv, argv[1:]))
+    assert ("--tls-bypass", "api.example.com") in pairs
+    assert ("--tls-bypass", "*.internal.example") in pairs
+    assert bypassed.sandbox_name != baseline.sandbox_name
+    assert _plan(tmp_path).sandbox_name == baseline.sandbox_name
+
+
+@pytest.mark.parametrize("pattern", ("api.anthropic.com", "*.anthropic.com"))
+def test_tls_bypass_rejects_credential_authority(tmp_path, pattern):
+    home = tmp_path / "home"
+    _write_claude_oauth(home)
+    template = builtin_template("claude")
+    assert template is not None
+
+    with pytest.raises(ValueError, match="credential substitution"):
+        _plan(
+            tmp_path,
+            command=("claude",),
+            agent="claude",
+            template=replace(template, runs=()),
+            host_environment={"HOME": str(home)},
+            tls_bypass=(pattern,),
+        )
+
+
 def test_claude_oauth_create_uses_access_only_in_secret_child_environment(
     tmp_path,
 ):

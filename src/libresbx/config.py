@@ -41,6 +41,10 @@ SCALAR_DIRECTIVES = frozenset(
 GIT_SEED_MODES = frozenset({"fast", "hardened"})
 DOCKER_MODES = frozenset({"auto", "on", "off"})
 _STORAGE_SIZE = re.compile(r"([1-9][0-9]*)([mMgG])\Z")
+_TLS_BYPASS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_TLS_BYPASS = re.compile(
+    rf"(?:\*\.)?{_TLS_BYPASS_LABEL}(?:\.{_TLS_BYPASS_LABEL})*\Z"
+)
 _SYNC_HOOK_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 
 
@@ -54,6 +58,19 @@ def normalize_storage_size(value: str, *, option: str = "storage size") -> str:
             stream=OutputStream.STDERR,
         )
     return f"{int(match.group(1))}{match.group(2).upper()}"
+
+
+def normalize_tls_bypass(value: str, *, option: str = "TLS bypass") -> str:
+    """Validate one host or *.domain pattern exempt from TLS interception."""
+
+    normalized = value.lower().rstrip(".")
+    if _TLS_BYPASS.fullmatch(normalized) is None:
+        raise InfrastructureFailure(
+            f"{option} must be a host name such as api.example.com or a "
+            "wildcard such as *.example.com",
+            stream=OutputStream.STDERR,
+        )
+    return normalized
 
 
 def normalize_docker_mode(value: str, *, option: str = "docker") -> str:
@@ -106,6 +123,7 @@ class ConfigDocument:
     docker_size: str | None = None
     vnc: bool | None = None
     environment: tuple[tuple[str, str], ...] = ()
+    tls_bypass: tuple[str, ...] = ()
     template: str | None = None
     autostop: bool | None = None
     refresh: bool | None = None
@@ -128,6 +146,7 @@ class ConfigAmendment:
     docker_size: str | None = None
     vnc: bool | None = None
     environment: tuple[tuple[str, str], ...] = ()
+    tls_bypass: tuple[str, ...] = ()
     template: str | None = None
     autostop: bool | None = None
     refresh: bool | None = None
@@ -239,6 +258,7 @@ class ConfigStore:
         docker_size: str | None = None
         vnc: bool | None = None
         environment: list[tuple[str, str]] = []
+        tls_bypass: list[str] = []
         template: str | None = None
         autostop = None
         refresh = None
@@ -389,6 +409,20 @@ class ConfigStore:
                         )
                     environment.append((name, assignment))
                     continue
+                if directive == "tls-bypass":
+                    if value is None:
+                        raise self._invalid(
+                            lineno,
+                            "'tls-bypass' requires a HOST argument",
+                            path=path,
+                        )
+                    try:
+                        pattern = normalize_tls_bypass(value, option="'tls-bypass'")
+                    except InfrastructureFailure as error:
+                        raise self._invalid(lineno, error.message, path=path) from error
+                    if pattern not in tls_bypass:
+                        tls_bypass.append(pattern)
+                    continue
                 if directive == "template":
                     if value is None:
                         raise self._invalid(
@@ -430,6 +464,7 @@ class ConfigStore:
                 docker_size=docker_size,
                 vnc=vnc,
                 environment=tuple(environment),
+                tls_bypass=tuple(tls_bypass),
                 template=template,
                 autostop=autostop,
                 refresh=refresh,
@@ -471,6 +506,10 @@ class ConfigStore:
             docker_size=normalized_docker_size,
             vnc=amendment.vnc,
             environment=amendment.environment,
+            tls_bypass=tuple(
+                normalize_tls_bypass(pattern)
+                for pattern in amendment.tls_bypass
+            ),
             template=amendment.template,
             autostop=amendment.autostop,
             refresh=amendment.refresh,
@@ -487,6 +526,7 @@ class ConfigStore:
         seen_booleans: set[str] = set()
         seen_paths = {directive: set() for directive in PATH_DIRECTIVES}
         amended_environment = dict(amendment.environment)
+        seen_tls_bypass: set[str] = set()
 
         for line in lines:
             directive, value = _line_directive(line)
@@ -519,6 +559,8 @@ class ConfigStore:
                     continue
             elif directive == "template" and amendment.template is not None:
                 continue
+            elif directive == "tls-bypass" and value is not None:
+                seen_tls_bypass.add(value.lower().rstrip("."))
             elif directive in PATH_DIRECTIVES and value is not None:
                 seen_paths[directive].add(self.document_identity(value))
             kept_lines.append(line)
@@ -552,6 +594,10 @@ class ConfigStore:
             kept_lines.append(f"git-seed-mode {amendment.git_seed_mode}")
         for name, value in amendment.environment:
             kept_lines.append(f"env {name}={value}")
+        for pattern in amendment.tls_bypass:
+            if pattern not in seen_tls_bypass:
+                kept_lines.append(f"tls-bypass {pattern}")
+                seen_tls_bypass.add(pattern)
         if amendment.template is not None:
             kept_lines.append(f"template {amendment.template}")
 
@@ -635,6 +681,7 @@ def _merge_documents(
         ),
         vnc=override.vnc if override.vnc is not None else base.vnc,
         environment=(*base.environment, *override.environment),
+        tls_bypass=tuple(dict.fromkeys((*base.tls_bypass, *override.tls_bypass))),
         template=override.template if override.template is not None else base.template,
         autostop=(
             override.autostop

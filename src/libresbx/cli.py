@@ -21,6 +21,7 @@ from .config import (
     encode_project_path,
     normalize_docker_mode,
     normalize_storage_size,
+    normalize_tls_bypass,
     validate_template_selector_text,
 )
 from .errors import InfrastructureFailure, OutputStream
@@ -242,6 +243,7 @@ class ParsedOptions:
     force: bool = False
     new: bool = False
     environment: tuple[tuple[str, str], ...] = ()
+    tls_bypass: tuple[str, ...] = ()
     template: str | None = None
     verbose: bool = False
     no_git_isolation: bool = False
@@ -281,6 +283,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
     force = False
     new = False
     environment: list[tuple[str, str]] = []
+    tls_bypass: list[str] = []
     template: str | None = None
     verbose = False
     no_git_isolation = False
@@ -415,6 +418,18 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             if not rest:
                 raise InfrastructureFailure("--env requires a NAME=VALUE argument")
             environment.append(_environment_assignment(rest.pop(0)))
+        elif argument.startswith("--tls-bypass="):
+            tls_bypass.append(
+                normalize_tls_bypass(
+                    argument.split("=", 1)[1], option="--tls-bypass"
+                )
+            )
+        elif argument == "--tls-bypass":
+            if not rest:
+                raise InfrastructureFailure("--tls-bypass requires a HOST argument")
+            tls_bypass.append(
+                normalize_tls_bypass(rest.pop(0), option="--tls-bypass")
+            )
         elif argument.startswith("--template="):
             template = validate_template_selector_text(argument.split("=", 1)[1])
         elif argument in ("--template", "-t"):
@@ -450,6 +465,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             force=force,
             new=new,
             environment=tuple(environment),
+            tls_bypass=tuple(dict.fromkeys(tls_bypass)),
             template=template,
             verbose=verbose,
             no_git_isolation=no_git_isolation,
@@ -917,6 +933,9 @@ def _run_microsandbox(
                     *(template.environment if template else ()),
                     *document.environment,
                     *options.environment,
+                ),
+                tls_bypass=tuple(
+                    dict.fromkeys((*document.tls_bypass, *options.tls_bypass))
                 ),
                 hidden_paths=(),
                 host_environment=runtime_environment,
@@ -2925,6 +2944,7 @@ def main(
                     docker_size=options.docker_size,
                     vnc=options.vnc,
                     environment=options.environment,
+                    tls_bypass=options.tls_bypass,
                     template=options.template,
                     autostop=options.autostop,
                     refresh=options.refresh,

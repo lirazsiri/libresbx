@@ -53,6 +53,7 @@ _MANAGED_VALUE_GLOBALS = {
     "--root-size",
     "--docker",
     "--docker-size",
+    "--tls-bypass",
     "-b",
     "-c",
     "-e",
@@ -233,6 +234,7 @@ Options that can be saved (put these before 'run'):
   --no-refresh               Preserve the sandbox despite configured refresh
   -g, --git-seed-mode MODE   Use fast or hardened Git seed creation
   -e, --env NAME=VALUE       Forward an environment variable
+  --tls-bypass HOST          Exempt HOST or *.DOMAIN from TLS interception
   -t, --template SELECTOR    Apply an environment template
 
 Options for one run (put these before 'run'):
