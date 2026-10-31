@@ -207,6 +207,9 @@ _SYNC_HOOK_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 6)
 _CODEX_API_KEY_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 6)
 _EXACT_HEADER_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 7)
 _INIT_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 8)
+# Microsandbox 0.7 replaced --secret-exact-header with --secret header options
+# and renamed --on-secret-violation.
+_SECRET_OPTIONS_MICROSANDBOX_VERSION = (0, 7, 0)
 _CODEX_OPERATION_TIMEOUT_SECONDS = 15.0
 _INIT_CREATE_OUTPUT_LIMIT = 64 * 1024
 _INIT_CREATE_CLEANUP_SECONDS = 1.0
@@ -706,6 +709,12 @@ class MicrosandboxExactHeaderSecret:
             f"{self.name}@{self.authority};"
             f"header={self.header};scheme={self.scheme}"
         )
+
+    @property
+    def secret_option_specification(self) -> str:
+        """Microsandbox 0.7+ form; it restricts the header but not the scheme."""
+
+        return f"{self.name}:headers=[{self.header}]@{self.authority}"
 
 
 @dataclass
@@ -1625,7 +1634,11 @@ class MicrosandboxPlan:
         executable: str,
         *,
         runtime_labels: Sequence[tuple[str, str]] = (),
+        microsandbox_version: tuple[int, int, int] = _MINIMUM_MICROSANDBOX_VERSION,
     ) -> tuple[str, ...]:
+        secret_options = (
+            microsandbox_version >= _SECRET_OPTIONS_MICROSANDBOX_VERSION
+        )
         if self.creation_label is None or re.fullmatch(
             r"[0-9a-f]{32}", self.creation_label
         ) is None:
@@ -1739,12 +1752,23 @@ class MicrosandboxPlan:
             exact_header = exact_headers.get((name, host))
             if exact_header is None:
                 argv.extend(("--secret", f"{name}@{host}"))
+            elif secret_options:
+                argv.extend(
+                    ("--secret", exact_header.secret_option_specification)
+                )
             else:
                 argv.extend(
                     ("--secret-exact-header", exact_header.specification)
                 )
         if self.secrets:
-            argv.extend(("--on-secret-violation", "block-and-terminate"))
+            argv.extend(
+                (
+                    "--secret-violation-action"
+                    if secret_options
+                    else "--on-secret-violation",
+                    "block-and-terminate",
+                )
+            )
         if self.docker_volume_name is not None:
             argv.extend(
                 (
@@ -8090,7 +8114,21 @@ class MicrosandboxSession:
                     _materialize_claude_account_snapshot(self.plan, snapshot)
                 self._facts.invalidate_sandbox(self.plan.sandbox_name)
                 self._checked(
-                    self.plan.create_argv(self.executable, runtime_labels=labels),
+                    self.plan.create_argv(
+                        self.executable,
+                        runtime_labels=labels,
+                        # Only secret flags differ between supported releases.
+                        microsandbox_version=(
+                            _microsandbox_version(
+                                self.executable,
+                                environment=self._environment,
+                                run=self._run,
+                                facts=self._facts,
+                            )
+                            if self.plan.secrets
+                            else _MINIMUM_MICROSANDBOX_VERSION
+                        ),
+                    ),
                     "create sandbox",
                     child_environment=self.plan.secret_child_environment(
                         self._environment
@@ -9437,6 +9475,56 @@ def _write_microsandbox_guest_exec(
     return wrapper
 
 
+def _probe_microsandbox_version(
+    executable: str,
+    *,
+    environment: Mapping[str, str] | None,
+    run,
+    facts: MicrosandboxInvocationFacts | None,
+):
+    completed = facts._versions.get(executable) if facts is not None else None
+    if completed is None:
+        completed = run(
+            (executable, "--version"),
+            env=dict(os.environ if environment is None else environment),
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if completed.returncode == 0 and facts is not None:
+            facts._versions[executable] = completed
+    return completed
+
+
+def _microsandbox_version(
+    executable: str,
+    *,
+    environment: Mapping[str, str] | None,
+    run,
+    facts: MicrosandboxInvocationFacts | None,
+) -> tuple[int, int, int]:
+    """Return the installed release so callers can pick its CLI syntax."""
+
+    try:
+        completed = _probe_microsandbox_version(
+            executable, environment=environment, run=run, facts=facts
+        )
+    except (OSError, ValueError) as error:
+        raise _failure(f"Could not determine Microsandbox version: {error}") from error
+    output = ((completed.stdout or "") + " " + (completed.stderr or "")).strip()
+    match = (
+        _MICROSANDBOX_VERSION.search(output)
+        if completed.returncode == 0
+        else None
+    )
+    if match is None:
+        raise _failure(
+            "Could not determine Microsandbox version from 'msb --version' "
+            f"output: {output!r}."
+        )
+    return tuple(int(part) for part in match.group(1, 2, 3))
+
+
 def _require_supported_microsandbox(
     executable: str,
     *,
@@ -9447,26 +9535,19 @@ def _require_supported_microsandbox(
     minimum_requirement: str = "The credential boundary requires",
     facts: MicrosandboxInvocationFacts | None = None,
 ) -> None:
-    run = (dependencies or MicrosandboxDependencies()).run
-    version_key = executable
-    completed = facts._versions.get(version_key) if facts is not None else None
-    if completed is None:
-        try:
-            completed = run(
-                (executable, "--version"),
-                env=dict(os.environ if environment is None else environment),
-                check=False,
-                capture_output=True,
-                text=True,
-            )
-        except (OSError, ValueError) as error:
-            if safe_sync_provider:
-                raise _failure("Git synchronization failed (provider).") from error
-            raise _failure(
-                f"Could not determine Microsandbox version: {error}"
-            ) from error
-        if completed.returncode == 0 and facts is not None:
-            facts._versions[version_key] = completed
+    try:
+        completed = _probe_microsandbox_version(
+            executable,
+            environment=environment,
+            run=(dependencies or MicrosandboxDependencies()).run,
+            facts=facts,
+        )
+    except (OSError, ValueError) as error:
+        if safe_sync_provider:
+            raise _failure("Git synchronization failed (provider).") from error
+        raise _failure(
+            f"Could not determine Microsandbox version: {error}"
+        ) from error
     if completed.returncode != 0:
         if safe_sync_provider:
             raise _failure("Git synchronization failed (provider).")

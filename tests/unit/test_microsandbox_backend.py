@@ -14202,6 +14202,64 @@ def test_claude_oauth_create_uses_access_only_in_secret_child_environment(
         assert "synthetic-claude-access" not in " ".join(argv)
 
 
+@pytest.mark.parametrize(
+    ("version_output", "secret", "violation"),
+    (
+        (
+            "msb 0.6.8\n",
+            (
+                "--secret-exact-header",
+                "CLAUDE_CODE_OAUTH_TOKEN@api.anthropic.com;"
+                "header=Authorization;scheme=Bearer",
+            ),
+            "--on-secret-violation",
+        ),
+        (
+            "msb 0.7.11\n",
+            (
+                "--secret",
+                "CLAUDE_CODE_OAUTH_TOKEN:headers=[Authorization]"
+                "@api.anthropic.com",
+            ),
+            "--secret-violation-action",
+        ),
+    ),
+)
+def test_claude_oauth_create_uses_installed_microsandbox_secret_syntax(
+    tmp_path, version_output, secret, violation
+):
+    home = tmp_path / "home"
+    _write_claude_oauth(home)
+    template = builtin_template("claude")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        command=("claude",),
+        agent="claude",
+        template=replace(template, runs=()),
+        host_environment={"HOME": str(home), "PATH": "/bin"},
+    )
+    runner = CredentialBoundaryRunner(plan, version_output=version_output)
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"HOME": str(home), "PATH": "/bin"},
+        dependencies=MicrosandboxDependencies(
+            run=runner,
+            claude_credentials=ClaudeCredentialDependencies(
+                wall_clock=lambda: 1_700_000_000,
+            ),
+        ),
+    )
+
+    assert session.execute().exit_code == 0
+
+    create = next(argv for argv, _options in runner.calls if argv[1] == "create")
+    pairs = set(zip(create, create[1:]))
+    assert secret in pairs
+    assert (violation, "block-and-terminate") in pairs
+
+
 @pytest.mark.parametrize("status", ("Running", "Stopped"))
 def test_claude_oauth_reuse_reconciles_before_start_or_exec(tmp_path, status):
     home = tmp_path / "home"

@@ -173,10 +173,11 @@ arguments are forwarded unchanged.
 Codex credentials:
   For OAuth-backed Codex, sign in on the host with 'codex login'. Before each
   OAuth-backed Codex invocation, LibreSBX asks host codex app-server to refresh
-  when needed. New OAuth sandboxes use 'msb create --secret-exact-header';
-  API-key sandboxes use 'msb create --secret'. Reused sandboxes in both modes
-  use 'msb modify --secret'. Updates apply to future connections; an existing
-  connection keeps its prior snapshot.
+  when needed. New OAuth sandboxes use 'msb create --secret-exact-header'
+  on msb 0.6, or 'msb create --secret' limited to the Authorization
+  header on 0.7 and newer; API-key sandboxes use 'msb create --secret'.
+  Reused sandboxes in both modes use 'msb modify --secret'. Updates apply to
+  future connections; an existing connection keeps its prior snapshot.
   After an expired-snapshot failure, start a new LibreSBX Codex invocation and retry.
 
 Claude credentials:
