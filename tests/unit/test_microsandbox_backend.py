@@ -12532,6 +12532,37 @@ def test_completed_docker_reuse_restarts_a_stopped_daemon(tmp_path):
     assert runner.calls.count(plan.docker_start_argv("/usr/bin/msb")) == 1
 
 
+@pytest.mark.parametrize("status", ["Running", "Stopped", "Crashed"])
+@pytest.mark.parametrize("healthy", [True, False])
+def test_preserved_configuration_ensures_docker_before_workload(
+    tmp_path, status, healthy
+):
+    plan = replace(_docker_plan(tmp_path), reuse_existing_configuration=True)
+    runner = _DockerLifecycleRunner(
+        plan,
+        volume_present=True,
+        sandbox_status=status,
+        health=(0,) if healthy else (1, 0),
+    )
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        existing=True,
+    )
+
+    assert session.prepare() == "Reconnected to"
+    assert session.docker_state is DockerState.RUNNING
+    assert runner.calls.count(plan.docker_start_argv("/usr/bin/msb")) == (
+        0 if healthy else 1
+    )
+    assert session.execute().exit_code == 0
+    assert runner.calls.index(plan.docker_probe_argv("/usr/bin/msb")) < (
+        runner.calls.index(plan.exec_argv("/usr/bin/msb"))
+    )
+
+
 def test_failed_automatic_docker_start_stays_available_without_failing_creation(
     tmp_path,
 ):

@@ -167,8 +167,9 @@ _DOCKER_START_POLL_ATTEMPTS = 20
 _DOCKER_START_LOG_TAIL_LINES = 20
 _DOCKER_START_GUEST_TIMEOUT_SECONDS = 30
 _DOCKER_START_HOST_TIMEOUT_SECONDS = 40.0
-# Never PID 1: dockerd is backgrounded as an ordinary child through the exec
-# channel, then reparented to whatever the guest already uses as init. That
+# Detach from the exec process group and stdio, and close the startup lock
+# in the daemon so later launches can acquire it. Never PID 1: dockerd is
+# started through the exec channel, then reparented to the guest's init. That
 # init already has to reap arbitrary orphaned processes for any workload;
 # this adds no new reaping requirement, unlike handing dockerd PID 1 itself
 # (no SIGCHLD loop for reparented orphans, no default PID-1 signal handling).
@@ -183,7 +184,7 @@ if command -v flock >/dev/null 2>&1; then
     flock 9
 fi
 docker info >/dev/null 2>&1 && exit 0
-nohup {_DOCKER_DAEMON_PATH} >{_DOCKER_START_LOG_PATH} 2>&1 &
+setsid -f {_DOCKER_DAEMON_PATH} </dev/null >{_DOCKER_START_LOG_PATH} 2>&1 9>&-
 i=0
 while [ "$i" -lt {_DOCKER_START_POLL_ATTEMPTS} ]; do
     docker info >/dev/null 2>&1 && exit 0
@@ -7693,14 +7694,19 @@ class MicrosandboxSession:
                     f"Microsandbox '{self.plan.sandbox_name}' is {status!r}, not running."
                 )
             if (
-                not self.plan.reuse_existing_configuration
-                and (
-                    self.plan.docker_capable is True
-                    or (not preparation_completed and self.plan.masks)
+                self.plan.docker_capable is True
+                or (
+                    not self.plan.reuse_existing_configuration
+                    and not preparation_completed
+                    and self.plan.masks
                 )
             ):
                 try:
-                    if not preparation_completed and self.plan.masks:
+                    if (
+                        not self.plan.reuse_existing_configuration
+                        and not preparation_completed
+                        and self.plan.masks
+                    ):
                         self._validate_mask_readiness()
                     if self.plan.docker_capable is True:
                         self._establish_docker_readiness()
