@@ -466,7 +466,7 @@ print((wheel_dir / name).resolve())
         assert "Microsandbox" in result.stdout
         assert "the run command is implicit" in result.stdout
         assert "See 'man sbx' for command details" in result.stdout
-        assert len(result.stdout.splitlines()) <= 51
+        assert len(result.stdout.splitlines()) <= 52
         top_level_help[entry_point] = result.stdout
     assert top_level_help["libresbx"] == top_level_help["sbx"]
 

@@ -18,6 +18,7 @@ _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _INTERACTIVE_AGENT_NAMES = frozenset({"claude", "codex", "opencode"})
 _INTERACTIVE_SHELL_NAMES = frozenset({"bash", "fish", "sh", "zsh"})
 _MANAGED_GLOBALS = {
+    "--nested",
     "--no-net",
     "--save",
     "--dry-run",
@@ -199,6 +200,7 @@ Explicit unsafe fallback:
   The untrusted guest can modify and refresh the host credential.
 
 Options that can be saved (put these before 'run'):
+  --nested                   Allow this VM to host another VM (invocation-only)
   --no-net                   Block network access
   -b, --bind PATH            Bind PATH read-write
   -r, --ro-bind PATH         Bind or copy PATH read-only

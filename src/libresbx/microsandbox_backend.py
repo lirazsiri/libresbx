@@ -846,6 +846,7 @@ class MicrosandboxPlan:
     template: ResolvedTemplate | None
     init: str | None
     init_source: DockerInitSource
+    nested_virt: bool = False
     init_arguments: tuple[str, ...] = ()
     reuse_identity: str = ""
     force_reuse_identity: str = ""
@@ -878,6 +879,7 @@ class MicrosandboxPlan:
         network: bool = True,
         cpus: str | None = None,
         memory: str | None = None,
+        nested_virt: bool = False,
         environment: Sequence[tuple[str, str]] = (),
         hidden_paths: Sequence[str] = (),
         host_environment: Mapping[str, str] | None = None,
@@ -1456,6 +1458,8 @@ class MicrosandboxPlan:
                 for name, authority in secrets
             ],
         }
+        if nested_virt:
+            identity_document["nested_virt"] = True
         if host_tcp_ports:
             identity_document["host_tcp_ports"] = host_tcp_ports
         if builtin_agent == "opencode":
@@ -1676,6 +1680,7 @@ class MicrosandboxPlan:
             published_tcp_ports=published_tcp_ports,
             cpus=cpu_count,
             memory=memory_size,
+            nested_virt=nested_virt,
             environment=forwarded,
             secrets=tuple(secrets),
             secret_environment=tuple(secret_environment),
@@ -1804,6 +1809,8 @@ class MicrosandboxPlan:
             argv.extend(("--cpus", str(self.cpus)))
         if self.memory is not None:
             argv.extend(("--memory", self.memory))
+        if self.nested_virt:
+            argv.append("--nested-virt")
         argv.extend(("--root-disk", self.root_size))
         if not self.network:
             argv.append("--no-net")
@@ -7749,6 +7756,15 @@ class MicrosandboxSession:
         if self._workload_lease is None and self._lifecycle_hooks is not None:
             self._workload_lease = self._lifecycle_hooks.acquire_workload(
                 self.plan.sandbox_name
+            )
+        if self.plan.nested_virt:
+            _require_supported_microsandbox(
+                self.executable,
+                environment=self._environment,
+                dependencies=MicrosandboxDependencies(run=self._run),
+                facts=self._facts,
+                minimum_version=(0, 7, 13),
+                minimum_requirement="Nested virtualization requires",
             )
         codex_boundary = self.plan.codex_credential_boundary
         if codex_boundary is not None:

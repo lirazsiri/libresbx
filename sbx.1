@@ -662,6 +662,13 @@ suffix, such as
 or
 .BR 8G .
 .TP
+.B \--nested
+Allow this sandbox to host another hardware-isolated VM. Requires Microsandbox
+0.7.13 or newer and host nested-virtualization support. The guest must have Linux
+Microsandbox and LibreSBX installed and permission to open /dev/kvm.
+This is invocation-only and cannot be combined with --save. It does not provision
+guest tools. Unsupported hosts fail at creation; nesting is not emulated.
+.TP
 .BI \--root\-size " SIZE"
 Set the sparse logical root capacity. The default is
 .BR 20G .
