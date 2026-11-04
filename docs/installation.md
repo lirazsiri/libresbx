@@ -9,11 +9,15 @@ Linux machine and run `sh install.sh`, it installs curl too.
 ## Supported hosts
 
 - Apple silicon macOS. Microsandbox does not support Intel Macs. Run from a
-  native terminal on Apple silicon, rather than a Rosetta terminal.
+  native terminal on Apple silicon, rather than a Rosetta terminal. Hardware
+  virtualization must be available (`sysctl -n kern.hv_support` returns `1`).
+  A macOS VM without this capability can install software but cannot run
+  Microsandbox sandboxes; use the native Mac host for sandbox launches.
 - AMD64 or ARM64 Linux with glibc 2.28 or newer and read/write access to
   `/dev/kvm`. Alpine/musl hosts are unsupported by the upstream runtime.
 
-The installer runs `msb doctor` before installing LibreSBX. If KVM is missing,
+The installer checks macOS virtualization support before downloading dependencies
+and runs `msb doctor` before installing LibreSBX. If KVM is missing,
 enable hardware virtualization in firmware, or nested virtualization on the
 outer host when installing in a VM. If access is denied, ask your administrator
 to grant your account access to `/dev/kvm` (commonly through the `kvm` group),

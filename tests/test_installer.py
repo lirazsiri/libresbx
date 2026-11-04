@@ -22,7 +22,10 @@ with open(os.environ['INSTALL_LOG'], 'a') as log:
 if name == 'uname':
     print(os.environ['TEST_OS'] if args == ['-s'] else os.environ['TEST_ARCH'])
 elif name == 'sysctl':
-    print(os.environ.get('TEST_ROSETTA', '0'))
+    if args == ['-n', 'kern.hv_support']:
+        print(os.environ.get('TEST_HV_SUPPORT', '1'))
+    else:
+        print(os.environ.get('TEST_ROSETTA', '0'))
 elif name == 'getconf':
     print(os.environ.get('TEST_GLIBC', 'glibc 2.39'))
 elif name == 'id':
@@ -153,6 +156,8 @@ def test_fresh_piped_install_and_rerun(installation, os_name, arch):
     ({'TEST_ARCH': 'riscv64'}, 'Unsupported architecture'),
     ({'TEST_OS': 'Darwin', 'TEST_ARCH': 'x86_64'}, 'Intel Macs'),
     ({'TEST_OS': 'Darwin', 'TEST_ARCH': 'x86_64', 'TEST_ROSETTA': '1'}, 'Rosetta'),
+    ({'TEST_OS': 'Darwin', 'TEST_HV_SUPPORT': '0'}, 'macOS hardware virtualization is unavailable'),
+    ({'TEST_OS': 'Darwin', 'TEST_HV_SUPPORT': ''}, 'macOS hardware virtualization is unavailable'),
     ({'TEST_GLIBC': 'glibc 2.27'}, 'glibc 2.28'),
     ({'TEST_GLIBC': 'musl'}, 'glibc 2.28'),
 ])

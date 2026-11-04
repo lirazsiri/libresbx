@@ -115,6 +115,9 @@ HELP
         fail "Intel Macs are not supported by Microsandbox. Use Apple silicon macOS or AMD64/ARM64 Linux."
     fi
     say "Detected $os $arch"
+    if [ "$os" = Darwin ] && [ "$(sysctl -n kern.hv_support 2>/dev/null || true)" != 1 ]; then
+        fail "macOS hardware virtualization is unavailable (kern.hv_support is not 1). Microsandbox cannot start sandboxes here. If this is a macOS VM, use the native Mac host or a Linux VM with nested virtualization."
+    fi
     if [ "$os" = Linux ]; then
         glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null || true)
         printf '%s\n' "$glibc" | awk '$1 == "glibc" { split($2,v,"."); if (v[1]>2 || (v[1]==2 && v[2]>=28)) ok=1 } END { exit !ok }' || \
