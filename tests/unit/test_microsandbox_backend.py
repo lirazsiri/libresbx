@@ -14990,6 +14990,7 @@ def test_codex_credential_boundary_accepts_newer_stable_msb_versions(
         "list",
         "create",
         "exec",
+        "exec",
     ]
 
 

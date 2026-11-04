@@ -77,6 +77,16 @@ _BUILTIN_TEMPLATE_MEMORIES: dict[str, tuple[tuple[str, str], ...]] = {
     "codex": _GLOBAL_MEMORY_FILES,
     "opencode": (),
 }
+# Image-layer helper directories cannot always be renamed by Codex's janitor
+# on overlayfs. Remove only unlocked stale entries before starting the agent.
+_CODEX_STALE_HELPER_CLEANUP = '''if command -v flock >/dev/null 2>&1; then
+for helper in "${CODEX_HOME:-$HOME/.codex}"/tmp/arg0-linux/*; do
+    [ -d "$helper" ] && [ -f "$helper/.lock" ] || continue
+    (flock -n 9 || exit 0; rm -rf -- "$helper") 9<"$helper/.lock" 2>/dev/null || :
+done
+fi
+'''
+
 __all__ = [
     "BUILTIN_TEMPLATE_IMAGES",
     "BUILTIN_NON_DOCKER_TEMPLATE_IMAGES",
@@ -333,6 +343,7 @@ def builtin_template(
         "codex": "@openai/codex@latest",
         "opencode": "@opencode/cli@latest",
     }[name]
+    runs = (TemplateRun(_CODEX_STALE_HELPER_CLEANUP, 0),) if name == "codex" else ()
     fallback_run = TemplateRun(
         f"if command -v {name} >/dev/null 2>&1 && {name} --version >/dev/null 2>&1; "
         f"then printf '%s\\n' 'Using {name} already installed in the image'; "
@@ -353,12 +364,12 @@ def builtin_template(
     )
     copies = tuple(item.value for item in hashed_copies)
     digest = (
-        _template_digest(image, hashed_copies, (fallback_run,), ())
+        _template_digest(image, hashed_copies, (fallback_run, *runs), ())
         if calculate_digest
         else None
     )
     preparation_digest = (
-        _template_preparation_digest(image, hashed_copies, ())
+        _template_preparation_digest(image, hashed_copies, runs)
         if calculate_digest
         else None
     )
@@ -367,6 +378,7 @@ def builtin_template(
         image=image,
         copies=copies,
         digest=digest,
+        runs=runs,
         entrypoint=None,
         command=command,
         builtin_agent=name,

@@ -1,5 +1,7 @@
 import json
+import fcntl
 import os
+import shutil
 import socket
 import subprocess
 from dataclasses import FrozenInstanceError
@@ -49,6 +51,26 @@ def test_builtin_fallback_reuses_a_working_image_cli_and_installs_when_needed(tm
         assert log.read_text().strip() == "install --global @openai/codex@latest"
 
 
+@pytest.mark.skipif(shutil.which("flock") is None, reason="guest cleanup uses Linux flock")
+def test_codex_image_cleanup_preserves_locked_helpers(tmp_path):
+    root = tmp_path / "tmp" / "arg0-linux"
+    active = root / "codex-arg0-active"
+    stale = root / "codex-arg0-stale"
+    active.mkdir(parents=True)
+    stale.mkdir()
+    (stale / ".lock").touch()
+    with (active / ".lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        completed = subprocess.run(
+            ("/bin/sh", "-c", environment_templates._CODEX_STALE_HELPER_CLEANUP),
+            env={**os.environ, "CODEX_HOME": str(tmp_path)},
+            capture_output=True, text=True, timeout=10,
+        )
+        assert completed.returncode == 0
+        assert active.is_dir()
+        assert not stale.exists()
+
+
 def test_builtin_agent_templates_install_missing_clis_with_verbose_output():
     codex = builtin_template("codex")
     claude = builtin_template("claude")
@@ -60,7 +82,7 @@ def test_builtin_agent_templates_install_missing_clis_with_verbose_output():
         "--dangerously-bypass-approvals-and-sandbox",
     )
     assert codex.builtin_agent == "codex"
-    assert codex.runs == ()
+    assert codex.runs == (TemplateRun(environment_templates._CODEX_STALE_HELPER_CLEANUP, 0),)
     assert codex.agent_fallback_run.verbose
     assert "codex --version" in codex.agent_fallback_run.command
     assert "else npm install --global @openai/codex@latest; fi" in codex.agent_fallback_run.command
