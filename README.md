@@ -11,33 +11,23 @@ branches.
 
 ## Install
 
-LibreSBX requires Python 3.10+, Microsandbox CLI 0.6.8+, and Linux x86-64/ARM64
-or Apple silicon macOS. Linux needs `/dev/kvm`:
+Install LibreSBX and its dependencies, including Python and Microsandbox:
 
 ```bash
-curl -fsSL https://install.microsandbox.dev | sh
-msb doctor
+curl -fsSL https://raw.githubusercontent.com/lirazsiri/libresbx/main/install.sh | sh
 ```
 
-Then install LibreSBX and its manual from this repository:
+Supports **Apple silicon macOS** and **AMD64/ARM64 Linux** with glibc 2.28+
+and accessible `/dev/kvm`. Intel Macs are unsupported by Microsandbox;
+Linux VMs need nested virtualization.
 
-```bash
-make install
-```
+Open a new terminal, then try `sbx /bin/echo hello`. Rerun to update.
+See [installation details](docs/installation.md).
+Clipboard paste needs `wl-clipboard` (Wayland) or `xclip` (X11).
 
-This uses pipx. With uv, including on macOS, use:
-
-```bash
-uv tool install .
-make install-man
-```
-
-If you install the command directly with `pipx install .`, run `make install-man`
-as well.
-
-LibreSBX's 0.6.8 minimum includes OAuth forwarding, introduced in Microsandbox
-0.6.7. Ctrl+V host-file paste also requires `wl-clipboard` on Wayland or
-`xclip` on X11.
+With dependencies already installed, `make install` uses pipx and installs
+the manual. If you install the command directly with `pipx install .`, run `make install-man`
+as well. With uv, use `uv tool install .` and `make install-man`.
 
 ## Quick start
 

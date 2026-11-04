@@ -1,3 +1,6 @@
 include docs/credential-isolation.md
 include docs/sync-hooks.md
 include examples/sync-hooks/genie_db_sync.py
+include install.sh
+include sbx.1
+include docs/installation.md
