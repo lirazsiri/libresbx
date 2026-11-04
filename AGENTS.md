@@ -145,26 +145,26 @@ to real command verification.
 
 ## Local development workflow
 
-`local` is the integration branch for completed local development. Keep `main`
-tracking upstream; do not use it as the destination for local feature work.
+`main` is the sole long-lived development and integration branch. Use temporary
+topic branches for isolated work; do not create a separate `local` branch.
 
 Develop repository changes in a fresh dedicated external Git worktree based on
-committed `local`, using Git directly:
-`git worktree add -b <topic> <external-path> local`.
+committed `main`, using Git directly:
+`git worktree add -b <topic> <external-path> main`.
 Inspect status, staged changes, and existing worktrees first. Do not copy,
 stash, reset, or commit another session's uncommitted changes.
 
 After the task's required checks pass, commit each concern on its topic branch
-and integrate it into `local`. Prefer a fast-forward; when completed branches
+and integrate it into `main`. Prefer a fast-forward; when completed branches
 diverge, preserve their commits with a reviewed merge and rerun affected checks.
 Preserve unrelated staged and unstaged work in the main checkout. Do not leave
 completed development stranded on feature branches or create a pull request
 unless the user asks.
 
-Before deleting an integrated topic branch, preserve its exact tip in an
-annotated `archive/YYYY-MM-DD/<branch>` tag. Verify its commits are reachable
-from `local` and its worktree is clean, then remove that task's worktree and
-delete the topic branch. Leave active sessions and uncommitted work untouched;
+After integration, preserve the topic branch's exact tip in an annotated
+`archive/YYYY-MM-DD/<branch>` tag. Verify its commits are reachable from `main`
+and its worktree is clean, then remove that task's worktree and delete the topic
+branch. Leave active sessions and uncommitted work untouched;
 archive those branches only after their work is completed and integrated.
 
 This workflow applies to Genie lifecycle documents and implementation stages
