@@ -3554,10 +3554,17 @@ def _capture_process_group_identity(
 ) -> _ProcessGroupIdentity:
     try:
         if sys.platform == "darwin":
-            from libresbx.darwin_processes import start_time as process_start_time
+            from libresbx.darwin_processes import child_exited, start_time as process_start_time
 
-            process_group = os.getpgid(child.pid)
-            session = os.getsid(child.pid)
+            try:
+                process_group = os.getpgid(child.pid)
+                session = os.getsid(child.pid)
+            except ProcessLookupError:
+                # Darwin hides these IDs for zombies. Popen established this
+                # owned child's session, and keeping it unreaped reserves its ID.
+                if not child_exited(child.pid):
+                    raise
+                process_group = session = child.pid
             start_time = process_start_time(child.pid)
             if start_time is None:
                 raise ValueError("process start time unavailable")
