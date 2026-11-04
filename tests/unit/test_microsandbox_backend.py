@@ -16733,3 +16733,27 @@ def test_session_rejects_malformed_inspection_data(tmp_path):
 
     with pytest.raises(InfrastructureFailure, match="no active config"):
         session.execute()
+
+
+def test_nested_virtualization_is_a_boot_and_reuse_requirement(tmp_path):
+    ordinary = _plan(tmp_path)
+    nested = _plan(tmp_path, nested_virt=True)
+    assert "--nested-virt" not in ordinary.create_argv("msb")
+    assert "--nested-virt" in nested.create_argv("msb")
+    assert nested.identity != ordinary.identity
+    assert nested.reuse_identity != ordinary.reuse_identity
+    assert nested.force_reuse_identity != ordinary.force_reuse_identity
+
+
+def test_nested_virtualization_rejects_old_runtime_before_creation(tmp_path):
+    calls = []
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        return subprocess.CompletedProcess(argv, 0, "msb 0.7.12\n", "")
+    session = MicrosandboxSession(
+        _plan(tmp_path, nested_virt=True), executable="/usr/bin/msb", host_environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+    )
+    with pytest.raises(InfrastructureFailure, match="Nested virtualization requires Microsandbox 0.7.13"):
+        session.prepare()
+    assert calls == [("/usr/bin/msb", "--version")]

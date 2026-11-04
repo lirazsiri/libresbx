@@ -338,6 +338,8 @@ Templates are trusted host configuration. `COPY` can disclose host files, and
 credentials. Review templates before using them. The complete selector rules
 and template grammar live in `man sbx`.
 
+For VM-in-VM development, see [nested sandboxes](docs/nested-sandboxes.md).
+
 ## Development
 
 ```bash

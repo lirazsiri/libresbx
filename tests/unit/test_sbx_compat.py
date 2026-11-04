@@ -17,6 +17,7 @@ from libresbx.sbx_compat import (
 @pytest.mark.parametrize(
     ("argv", "expected"),
     [
+        (["--nested", "run", "--", "sh"], ManagedRequest(("--nested", "run", "--", "sh"))),
         (["echo", "hello"], ManagedRequest(("echo", "hello"))),
         (["claude", "--continue"], ManagedRequest(("claude", "--continue"))),
         (["run", "claude", "--", "--continue"], ManagedRequest(("run", "claude", "--continue"))),

@@ -211,7 +211,7 @@ class TestUsage:
             "keepalive; global file is libresbx/config under absolute "
             "$XDG_CONFIG_HOME, otherwise $HOME/.config.\n"
         )
-        assert len(r.stdout.splitlines()) <= 51
+        assert len(r.stdout.splitlines()) <= 52
         option_lines = [
             line
             for line in r.stdout.splitlines()
@@ -2995,3 +2995,10 @@ def test_managed_run_restarts_missing_helper_when_desired_mappings_exist(
         environment={"HOME": str(tmp_path)},
     )
     assert calls[0][0] is owner
+
+
+def test_nested_virtualization_option():
+    options, command = parse_args(["--nested", "sh"])
+    assert options.nested_virt is True
+    assert command == ("sh",)
+    assert parse_args(["sh"])[0].nested_virt is False

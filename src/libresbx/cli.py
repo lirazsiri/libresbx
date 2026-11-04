@@ -188,6 +188,7 @@ Run coding agents and commands in Microsandbox microVMs. Git worktrees use priva
   -t, --template SELECTOR           Apply an environment template
   -s, --save                        Save supplied run options, then exit
 Invocation-only options:
+  --nested                          Allow this VM to host another VM
   --name SELECTOR                   Select a sandbox for this managed run
   -d, --detachable                  Keep a terminal alive; detach with Ctrl-P Ctrl-Q
   --force                           With --name, use its stored workspace mode
@@ -228,6 +229,7 @@ class ParsedOptions:
     ro_binds: tuple[str, ...] = ()
     cpus: str | None = None
     memory: str | None = None
+    nested_virt: bool = False
     root_size: str | None = None
     docker: str | None = None
     docker_size: str | None = None
@@ -259,6 +261,7 @@ class _IsolatedLifecycle:
 def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
     """Parse the established flag grammar without performing runtime work."""
 
+    nested_virt = False
     net: bool | None = None
     save = False
     dry_run = False
@@ -291,6 +294,8 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             raise _HelpRequested
         elif argument in ("--verbose", "-v"):
             verbose = True
+        elif argument == "--nested":
+            nested_virt = True
         elif argument == "--no-net":
             net = False
         elif argument.startswith("--bind="):
@@ -432,6 +437,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             ro_binds=tuple(ro_binds),
             cpus=cpus,
             memory=memory,
+            nested_virt=nested_virt,
             root_size=root_size,
             docker=docker,
             docker_size=docker_size,
@@ -880,6 +886,7 @@ def _run_microsandbox(
                 binds=(*options.binds, *document.binds),
                 ro_binds=(*options.ro_binds, *document.ro_binds),
                 network=_microsandbox_network(options, document),
+                nested_virt=options.nested_virt,
                 cpus=options.cpus if options.cpus is not None else document.cpus,
                 memory=options.memory if options.memory is not None else document.memory,
                 root_size=_configured_root_size(options, document),
@@ -2842,6 +2849,10 @@ def main(
             options.template if options.template is not None else document.template
         )
         if options.save:
+            if options.nested_virt:
+                raise InfrastructureFailure(
+                    "--nested is invocation-only and cannot be combined with --save."
+                )
             if options.name is not None or options.new or options.detachable:
                 option = (
                     "--name"
