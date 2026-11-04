@@ -143,22 +143,29 @@ If the environment cannot run a required end-to-end check, state that gap
 explicitly. Do not describe fixture coverage or a passing suite as equivalent
 to real command verification.
 
-## Genie worktree workflow
+## Local development workflow
 
-All repository-mutating work in progress managed by Genie must happen in a
-dedicated external `git gtr` worktree. This includes lifecycle documents and
-implementation work produced by brainstorm, wish, work, fix, docs, and related
-stages. Read-only inspection, review, and status commands may run from `main`,
-but Genie must not edit tracked files there while work is in progress.
+`local` is the integration branch for completed local development. Keep `main`
+tracking upstream; do not use it as the destination for local feature work.
 
-Create a fresh topic branch from the current committed `main` with
-`git gtr new <branch> --from-current --no-fetch --no-copy --yes`, then verify
-it with both `git gtr list --porcelain` and `git worktree list --porcelain`.
-Do not reuse another topic's worktree or copy uncommitted `main` state into the
-new worktree. If the task depends on uncommitted changes, stop and get explicit
-direction instead of stashing, resetting, or silently carrying them over.
+Develop repository changes in a fresh dedicated external Git worktree based on
+committed `local`, using Git directly:
+`git worktree add -b <topic> <external-path> local`.
+Inspect status, staged changes, and existing worktrees first. Do not copy,
+stash, reset, or commit another session's uncommitted changes.
 
-After the work passes its required checks, commit it on the topic branch. If
-local `main` advanced, rebase the topic branch onto it and rerun affected
-checks, then fast-forward local `main`. Preserve unrelated `main` changes and
-do not create a pull request unless the user explicitly asks for one.
+After the task's required checks pass, commit each concern on its topic branch
+and integrate it into `local`. Prefer a fast-forward; when completed branches
+diverge, preserve their commits with a reviewed merge and rerun affected checks.
+Preserve unrelated staged and unstaged work in the main checkout. Do not leave
+completed development stranded on feature branches or create a pull request
+unless the user asks.
+
+Before deleting an integrated topic branch, preserve its exact tip in an
+annotated `archive/YYYY-MM-DD/<branch>` tag. Verify its commits are reachable
+from `local` and its worktree is clean, then remove that task's worktree and
+delete the topic branch. Leave active sessions and uncommitted work untouched;
+archive those branches only after their work is completed and integrated.
+
+This workflow applies to Genie lifecycle documents and implementation stages
+as well as ordinary feature, fix, test, and documentation tasks.
