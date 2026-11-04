@@ -38,9 +38,12 @@ elif name == 'git':
 elif name == 'curl':
     if os.environ.get('TEST_DOWNLOAD_FAIL'):
         sys.exit(22)
+    if '--write-out' in args:
+        print(os.environ.get('TEST_RELEASE_URL', 'https://github.com/lirazsiri/libresbx/releases/tag/v0.12.0'), end='')
+        sys.exit(0)
     url = args[args.index('--output') - 1]
     output = pathlib.Path(args[args.index('--output') + 1])
-    if url.endswith('main.tar.gz'):
+    if '/archive/refs/tags/' in url:
         shutil.copyfile(os.environ['TEST_ARCHIVE'], output)
     else:
         tool = 'uv' if 'astral.sh' in url else 'msb'
@@ -143,12 +146,13 @@ def test_fresh_piped_install_and_rerun(installation, os_name, arch):
     assert (home / '.local/share/man/man1/sbx.1').read_text() == 'test manual\n'
     assert (home / '.local/share/man/man1/libresbx.1').is_file()
     assert ['msb', 'doctor'] in calls
-    assert sum(c[0] == 'curl' for c in calls) == 3
+    assert sum(c[0] == 'curl' for c in calls) == 4
+    assert any('https://github.com/lirazsiri/libresbx/archive/refs/tags/v0.12.0.tar.gz' in c for c in calls)
     assert not list(temporary.glob('libresbx-install.*'))
     result, after = run(TEST_OS=os_name, TEST_ARCH=arch)
     assert result.returncode == 0, result.stderr
-    # Only LibreSBX's source is downloaded on the second invocation.
-    assert sum(c[0] == 'curl' for c in after[len(calls):]) == 1
+    # Only release discovery and its tagged source repeat on the second invocation.
+    assert sum(c[0] == 'curl' for c in after[len(calls):]) == 2
 
 
 @pytest.mark.parametrize('changes,message', [
@@ -213,6 +217,20 @@ def test_invalid_arguments_are_read_only(installation):
         assert (result.returncode == 0) == (args == ('--help',))
         assert not calls
         assert not (home / '.local').exists()
+
+
+@pytest.mark.parametrize('url', [
+    'https://github.com/lirazsiri/libresbx/releases',
+    'https://github.com/lirazsiri/libresbx/releases/tag/v0.13.0rc1',
+    'https://github.com/lirazsiri/libresbx/releases/tag/main',
+])
+def test_no_stable_release_never_falls_back_to_main(installation, url):
+    run, home, *_ = installation
+    result, calls = run(TEST_RELEASE_URL=url)
+    assert result.returncode != 0
+    assert 'Installed. Try:' not in result.stdout
+    assert not any('/archive/' in part for call in calls for part in call)
+    assert not (home / '.local/bin/sbx').exists()
 
 
 def test_bare_linux_bootstraps_curl_and_git_together(installation):

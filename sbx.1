@@ -574,6 +574,28 @@ is an alias for
 .nf
 sbx \--debug diagnose
 .fi
+.SS update
+.nf
+sbx update
+.fi
+.PP
+Install a newer published stable GitHub release using the standalone uv
+installation. Drafts, prereleases, and ordinary pushes are ignored.
+A current or newer installed version is left alone. Compatible Microsandbox
+installations are reused.
+.PP
+Interactive commands check daily and ask before installing an update.
+Declining or pressing Enter continues the command and suppresses prompts for
+24 hours. Accepting installs the release and resumes the original command
+with the updated CLI. An accepted installation failure stops the command.
+Explicit
+.B sbx update
+bypasses the daily delay. Set
+.B LIBRESBX_NO_UPDATE_CHECK=1
+to disable automatic checks. Noninteractive runs, CI, help, version,
+diagnostics, dry runs, and configuration saves never check automatically.
+Use the original package manager for pip/pipx installations and Git for editable
+checkouts.
 .SS version and help
 .nf
 sbx version

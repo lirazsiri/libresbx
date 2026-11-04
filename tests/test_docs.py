@@ -626,7 +626,8 @@ def test_compatibility_contract_is_discoverable_without_bloating_top_level_help(
         "man sbx",
     ):
         assert phrase.casefold() in compact_help.casefold(), phrase
-    assert len(HELP_TEXT.splitlines()) <= 51
+    assert "  update    Install the latest published stable LibreSBX release" in HELP_TEXT
+    assert len(HELP_TEXT.splitlines()) <= 52
 
     manual_contract = (
         "Docker Sandbox-style commands without requiring Docker",

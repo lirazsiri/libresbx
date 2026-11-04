@@ -186,8 +186,8 @@ def test_install_docs_do_not_promise_that_pipx_installs_the_manual():
     makefile = (REPO_ROOT / "Makefile").read_text()
 
     assert "make install" in readme
-    assert "install the command directly with `pipx install .`" in readme
-    assert "run `make install-man`" in readme
+    assert "For pipx development, use `make install`" in readme
+    assert "`make install-man` installs manuals." in readme
     assert "install: install-cli install-man" in makefile
     assert "pipx install --force ." in makefile
 
@@ -466,7 +466,7 @@ print((wheel_dir / name).resolve())
         assert "Microsandbox" in result.stdout
         assert "the run command is implicit" in result.stdout
         assert "See 'man sbx' for command details" in result.stdout
-        assert len(result.stdout.splitlines()) <= 51
+        assert len(result.stdout.splitlines()) <= 52
         top_level_help[entry_point] = result.stdout
     assert top_level_help["libresbx"] == top_level_help["sbx"]
 

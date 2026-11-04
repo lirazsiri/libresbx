@@ -80,7 +80,7 @@ main() {
 Install LibreSBX, Python, and Microsandbox for the current user.
 Usage: sh install.sh [--source CHECKOUT]
 
-By default, install the current main branch from github.com/lirazsiri/libresbx.
+By default, install the latest published stable GitHub release of LibreSBX.
 --source installs a local checkout instead (also useful for offline development).
 Commands go in ~/.local/bin; the manual goes in ~/.local/share/man/man1.
 Existing compatible uv and Microsandbox installations are reused.
@@ -194,8 +194,19 @@ HELP
     msb doctor || fail "Microsandbox is not ready. Fix the checks above, then rerun the installer. Linux needs access to /dev/kvm, including nested virtualization inside a VM."
 
     if [ -z "$source_dir" ]; then
-        say "Downloading LibreSBX"
-        download https://github.com/lirazsiri/libresbx/archive/refs/heads/main.tar.gz "$temporary/libresbx.tar.gz"
+        say "Finding the latest published stable LibreSBX release"
+        release_url=$(curl --fail --show-error --location --proto '=https' --tlsv1.2 \
+            --retry 3 --output /dev/null --write-out '%{url_effective}' \
+            https://github.com/lirazsiri/libresbx/releases/latest) || \
+            fail "No stable release could be found. Check GitHub connectivity and published releases, then rerun."
+        case "$release_url" in
+            https://github.com/lirazsiri/libresbx/releases/tag/*) release_tag=${release_url##*/} ;;
+            *) fail "GitHub did not return a published stable release." ;;
+        esac
+        printf '%s\n' "$release_tag" | awk '/^v?[0-9]+\.[0-9]+\.[0-9]+$/ { ok=1 } END { exit !ok }' || \
+            fail "The latest release must have a stable MAJOR.MINOR.PATCH tag."
+        say "Downloading LibreSBX $release_tag"
+        download "https://github.com/lirazsiri/libresbx/archive/refs/tags/$release_tag.tar.gz" "$temporary/libresbx.tar.gz"
         mkdir "$temporary/source"
         tar -xzf "$temporary/libresbx.tar.gz" -C "$temporary/source" --strip-components=1
         source_dir="$temporary/source"

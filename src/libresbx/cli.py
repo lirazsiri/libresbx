@@ -136,12 +136,14 @@ from .sbx_compat import (
     HelpRequest,
     ManagedRequest,
     ProviderRequest,
+    UpdateRequest,
     TOP_LEVEL_HELP,
     classify as classify_compatibility,
     help_text as compatibility_help_text,
     resolve_workspace,
 )
 from .synchronization import run_sync_hooks
+from .updates import check_for_update
 from .sessions import (
     ReconciliationResult,
     ReconciliationState,
@@ -2532,7 +2534,16 @@ def main(
             )
             print(help_output, end="")
             return 0
+        if isinstance(route, UpdateRequest):
+            return check_for_update(runtime_environment, explicit=True) or 0
         if isinstance(route, ProviderRequest):
+            # Keep diagnostics, version output, and machine-readable output local.
+            if (route.argv not in {("--version",), ("doctor",), ("--debug", "doctor")}
+                    and (route.list_output is None or route.list_output.value == "table")
+                    and not route.port_json):
+                update_status = check_for_update(runtime_environment, arguments)
+                if update_status is not None:
+                    return update_status
             provider_command = (
                 route.argv[1]
                 if route.argv[:1] == ("--debug",)
@@ -2800,6 +2811,11 @@ def main(
         except _HelpRequested:
             print(HELP_TEXT, end="")
             return 0
+
+        if not options.dry_run and not options.save:
+            update_status = check_for_update(runtime_environment, sys.argv[1:] if argv is None else argv)
+            if update_status is not None:
+                return update_status
 
         cwd = route.workspace or os.getcwd()
         directory_workspace = False

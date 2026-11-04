@@ -211,7 +211,7 @@ class TestUsage:
             "keepalive; global file is libresbx/config under absolute "
             "$XDG_CONFIG_HOME, otherwise $HOME/.config.\n"
         )
-        assert len(r.stdout.splitlines()) <= 51
+        assert len(r.stdout.splitlines()) <= 52
         option_lines = [
             line
             for line in r.stdout.splitlines()

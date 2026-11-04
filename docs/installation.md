@@ -1,7 +1,8 @@
 # Installation
 
 The one-command installer in the README detects the operating system and CPU,
-installs missing dependencies, and installs the current LibreSBX `main` branch.
+installs missing dependencies, and installs the latest published stable GitHub
+release. Ordinary pushes, unpublished tags, drafts, and prereleases are not updates.
 It does not require a preinstalled Python, pip, pipx, uv, or Microsandbox.
 A `curl | sh` invocation requires curl; if you transfer `install.sh` to a minimal
 Linux machine and run `sh install.sh`, it installs curl too.
@@ -61,8 +62,33 @@ Linux host-file clipboard paste additionally uses `wl-clipboard` on Wayland or
 
 ## Updates and local checkouts
 
-Rerun the one-command installer to update LibreSBX. It reuses a compatible
-Microsandbox installation; manage runtime updates separately with `msb update`.
+Run `sbx update` to check GitHub immediately and install a newer stable release.
+If your version is already current or newer, it leaves the installation alone.
+It uses the selected release's installer and the existing uv installation.
+It reuses a compatible Microsandbox installation; manage runtime updates
+separately with `msb update`. Rerunning the curl installation line also installs
+the latest stable release.
+
+Interactive commands check for updates at most once every 24 hours. When a newer
+release is available, LibreSBX asks `Install now? [y/N]`. Answering no (or pressing
+Enter) continues your command and suppresses prompts for 24 hours from your answer.
+Answering yes installs the release and resumes your original command with the
+updated CLI. A failed accepted update reports the error instead of starting the
+workload. Manual `sbx update` bypasses the daily delay.
+
+Noninteractive runs, CI, help, version, diagnostics, dry runs, and configuration
+saves do not check for updates. Automatic network failures are quiet and retry
+after an hour; explicit updates report failures. Set `LIBRESBX_NO_UPDATE_CHECK=1`
+to disable automatic checks. Check timing is stored in
+`$XDG_STATE_HOME/libresbx/update.json` (normally
+`~/.local/state/libresbx/update.json`). Concurrent invocations share the same
+check and prompt lock.
+
+Self-updates apply to standalone uv installations. Use the original package
+manager for pip/pipx installations, and Git for editable development checkouts.
+The public release flow requires a public repository and at least one published
+stable release containing `install.sh`; it does not request GitHub credentials.
+
 For a local checkout, including an unpublished development version:
 
 ```sh

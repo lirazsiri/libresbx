@@ -137,7 +137,12 @@ class HelpRequest:
     command: str | None = None
 
 
-CompatibilityRequest = ManagedRequest | ProviderRequest | HelpRequest
+@dataclass(frozen=True)
+class UpdateRequest:
+    pass
+
+
+CompatibilityRequest = ManagedRequest | ProviderRequest | HelpRequest | UpdateRequest
 
 
 TOP_LEVEL_HELP = """\
@@ -154,12 +159,21 @@ Commands:
   cp        Copy between the host and a sandbox
   version   Show version information
   diagnose  Check sandbox prerequisites (alias: doctor)
+  update    Install the latest published stable LibreSBX release
   help      Show help for a command
 
 If COMMAND is not recognized, the run command is implicit. See 'man sbx' for command details.
 """
 
 _COMMAND_HELP = {
+    "update": """Usage: sbx update
+
+Check GitHub now and install a newer published stable release of LibreSBX.
+Uses the standalone installer's existing uv installation. Drafts, prereleases,
+and ordinary pushes are ignored. Compatible Microsandbox is reused.
+Interactive commands check daily and ask before updating; declining defers
+the next prompt for 24 hours. Set LIBRESBX_NO_UPDATE_CHECK=1 to disable prompts.
+""",
     "run": """Usage: sbx [OPTIONS] run AGENT [ARG...]
        sbx [OPTIONS] run -- COMMAND [ARG...]
 
@@ -460,17 +474,21 @@ def classify(
             )
         if not operands:
             return HelpRequest()
-        if len(operands) == 1 and help_target in (*_LIFECYCLE_COMMANDS, "run"):
+        if len(operands) == 1 and help_target in (*_LIFECYCLE_COMMANDS, "run", "update"):
             return HelpRequest(help_target)
         raise CompatibilityError("help requires one supported command name")
 
-    if command in (*_LIFECYCLE_COMMANDS, "run") and operands in {("--help",), ("-h",)}:
+    if command in (*_LIFECYCLE_COMMANDS, "run", "update") and operands in {("--help",), ("-h",)}:
         if command == "diagnose" and debug:
             raise CompatibilityError(
                 "diagnose help is local-only; use 'sbx diagnose --help' without --debug"
             )
         return HelpRequest(command)
 
+    if command == "update":
+        if operands or debug:
+            raise CompatibilityError("update accepts no options or operands; use 'sbx update'")
+        return UpdateRequest()
     if command == "run":
         if debug:
             raise CompatibilityError("--debug is not supported for managed run")

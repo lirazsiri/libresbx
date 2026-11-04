@@ -11,7 +11,7 @@ branches.
 
 ## Install
 
-Install LibreSBX and its dependencies, including Python and Microsandbox:
+Install LibreSBX, Python, and Microsandbox:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/lirazsiri/libresbx/main/install.sh | sh && export PATH="$HOME/.local/bin:$PATH"
@@ -21,13 +21,14 @@ Supports **Apple silicon macOS** and **AMD64/ARM64 Linux** with glibc 2.28+
 and accessible `/dev/kvm`. Intel Macs are unsupported by Microsandbox;
 Linux VMs need nested virtualization.
 
-Then try `sbx /bin/echo hello` in the same terminal. Rerun to update.
+Try `sbx /bin/echo hello` immediately. Use `sbx update` for stable releases.
+Interactive update prompts snooze for 24 hours when declined; noninteractive
+runs never check or prompt.
 See [installation details](docs/installation.md).
 Clipboard paste needs `wl-clipboard` (Wayland) or `xclip` (X11).
 
-With dependencies already installed, `make install` uses pipx and installs
-the manual. If you install the command directly with `pipx install .`, run `make install-man`
-as well. With uv, use `uv tool install .` and `make install-man`.
+For pipx development, use `make install`;
+`make install-man` installs manuals.
 
 ## Quick start
 
@@ -89,6 +90,7 @@ and reports ambiguity when several exist. A template such as `claude` or
 | `sbx rm [--all] [--force] SELECTOR` | Remove sandboxes; force may discard work |
 | `sbx cp SOURCE DESTINATION` | Copy a file to or from a sandbox |
 | `sbx diagnose` | Check local prerequisites (`doctor` is an alias) |
+| `sbx update` | Install the latest published stable LibreSBX release |
 
 Selectors match a sandbox name or its starting directory. Use `sbx --help`,
 `sbx help COMMAND`, or `man sbx` for complete
