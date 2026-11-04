@@ -206,8 +206,11 @@ prints enriched JSON;
 prints sanitized names only. The two output modes are mutually exclusive.
 .PP
 The default table has
-.B NAME AGE IMAGE STATUS
-columns. Enriched
+.B NAME AGE IMAGE STATUS CWD
+columns. CWD shows the associated host working directory, or
+.B \-
+when none is recorded, using metadata already read for the listing.
+Enriched
 .B \--json
 records also report the resolved image digest, logical root and Docker
 capacities, Docker mount and volume, init source, and unobserved physical

@@ -3891,6 +3891,60 @@ def test_inventory_quiet_sanitizes_names_without_running_evidence_probes(capsys)
     assert capsys.readouterr().out == "box????e?\n"
 
 
+@pytest.mark.parametrize(
+    ("labels", "expected"),
+    [
+        (
+            {"sbx.managed": "true", "sbx.host-cwd": "/host/project with spaces",
+             "sbx.cwd": "/guest/project"},
+            "/host/project with spaces",
+        ),
+        ({"sbx.managed": "true", "sbx.cwd": "/guest/only"}, "-"),
+        ({"sbx.managed": "false", "sbx.host-cwd": "/host/other"}, "-"),
+        ({"sbx.managed": "true", "sbx.host-cwd": "relative"}, "-"),
+        ({"sbx.managed": "true", "sbx.host-cwd": 7}, "-"),
+        (None, "-"),
+    ],
+)
+def test_inventory_table_reuses_existing_inspection_for_host_cwd(
+    labels, expected, capsys
+):
+    calls = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        calls.append(argv)
+        if argv[1] == "list":
+            return subprocess.CompletedProcess(
+                argv, 0, json.dumps([{"name": "box", "status": "Stopped"}]), ""
+            )
+        return subprocess.CompletedProcess(
+            argv, 1 if labels is None else 0,
+            json.dumps({"active_config": {"labels": labels}}), "",
+        )
+
+    outcome = execute_provider_command(
+        ("list",),
+        executable="/usr/bin/msb",
+        selector="/",
+        dependencies=MicrosandboxDependencies(run=run),
+        inventory_hooks=MicrosandboxInventoryHooks(
+            sessions=lambda _name: 0,
+            dirty=lambda _name, _status, _labels: DirtyState.UNKNOWN,
+        ),
+        list_output=ListOutput.TABLE,
+    )
+
+    assert outcome.exit_code == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].split()[-1] == "CWD"
+    assert lines[1].endswith("  " + expected)
+    assert calls == [
+        ("/usr/bin/msb", "list", "--format", "json"),
+        ("/usr/bin/msb", "inspect", "--format", "json", "box"),
+    ]
+
+
 def test_inventory_table_sanitizes_without_truncating_native_values(
     capsys,
 ):
@@ -3912,7 +3966,10 @@ def test_inventory_table_sanitizes_without_truncating_native_values(
             stdout = json.dumps(
                 {
                     "status": "Running",
-                    "active_config": {"labels": {"sbx.managed": "true"}},
+                    "active_config": {"labels": {
+                        "sbx.managed": "true",
+                        "sbx.host-cwd": "/project\n\x1b\t界e\u0301" + "p" * 150,
+                    }},
                 }
             )
         return subprocess.CompletedProcess(argv, 0, stdout, "")
@@ -3932,7 +3989,7 @@ def test_inventory_table_sanitizes_without_truncating_native_values(
     rendered = capsys.readouterr().out
     lines = rendered.splitlines()
     assert outcome.exit_code == 0
-    assert tuple(lines[0].split()) == ("NAME", "AGE", "IMAGE", "STATUS")
+    assert tuple(lines[0].split()) == ("NAME", "AGE", "IMAGE", "STATUS", "CWD")
     assert len(lines) == 3
     assert all(
         character == "\n" or "\x20" <= character <= "\x7e"
@@ -3941,6 +3998,7 @@ def test_inventory_table_sanitizes_without_truncating_native_values(
     assert "\x1b" not in rendered
     assert "?" in rendered
     assert "i" * 150 in rendered
+    assert "/project????e?" + "p" * 150 in rendered
     assert "unknown" in lines[-1]
 
 
@@ -3988,11 +4046,11 @@ def test_inventory_table_tty_style_snapshot_is_applied_after_layout(
     )
 
     assert capsys.readouterr().out == (
-        "\x1b[36;1mNAME     AGE  IMAGE  STATUS\x1b[0m\n"
-        f"run      {age:<3}  ?      \x1b[32;1mRunning 1*\x1b[0m\n"
-        "stop     ?    ?      \x1b[2mStopped\x1b[0m\n"
-        "unknown  ?    ?      unknown\n"
-        "paused   ?    ?      Paused\n"
+        "\x1b[36;1mNAME     AGE  IMAGE  STATUS      CWD\x1b[0m\n"
+        f"run      {age:<3}  ?      \x1b[32;1mRunning 1*\x1b[0m  -\n"
+        "stop     ?    ?      \x1b[2mStopped   \x1b[0m  -\n"
+        "unknown  ?    ?      unknown     -\n"
+        "paused   ?    ?      Paused      -\n"
     )
 
 
@@ -4029,8 +4087,8 @@ def test_inventory_table_renders_single_record():
     assert microsandbox_backend._render_inventory_table(
         [record], color=False
     ) == (
-        "NAME  AGE  IMAGE   STATUS\n"
-        "box   5d   ubuntu  Running\n"
+        "NAME  AGE  IMAGE   STATUS   CWD\n"
+        "box   5d   ubuntu  Running  -\n"
     )
 
 
@@ -4095,7 +4153,7 @@ def test_inventory_table_is_plain_when_redirected_or_no_color(
     rendered = capsys.readouterr().out
     assert "\x1b" not in rendered
     assert re.sub(r" +", " ", rendered.splitlines()[0]) == (
-        "NAME AGE IMAGE STATUS"
+        "NAME AGE IMAGE STATUS CWD"
     )
 
 

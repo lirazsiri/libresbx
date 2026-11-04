@@ -6134,7 +6134,9 @@ def test_ls_counts_a_real_active_workload_lease_in_status(tmp_path, capsys):
 
     assert result == 0
     output = capsys.readouterr().out.splitlines()[1]
-    assert output.endswith("  Running" if sys.platform == "darwin" else "  Running 1")
+    assert re.sub(r" +", " ", output).endswith(
+        " Running -" if sys.platform == "darwin" else " Running 1 -"
+    )
 
 
 @pytest.mark.parametrize("options", [[], ["--quiet"], ["--json"]])

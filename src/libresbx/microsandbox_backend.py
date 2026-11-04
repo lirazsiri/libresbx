@@ -6831,6 +6831,7 @@ class _InventoryRecord:
     docker: "_DockerInventory" = field(
         default_factory=lambda: _DockerInventory()
     )
+    host_cwd: str | None = None
 
 
 @dataclass(frozen=True)
@@ -6991,6 +6992,14 @@ def _enrich_inventory_record(
         if isinstance(active, dict) and "labels" not in active
         else None
     )
+    host_cwd = labels.get(_HOST_CWD_LABEL) if labels is not None else None
+    if not (
+        labels is not None
+        and labels.get(_MANAGED_LABEL) == "true"
+        and isinstance(host_cwd, str)
+        and os.path.isabs(host_cwd)
+    ):
+        host_cwd = None
     docker = _inventory_docker(
         active=active,
         labels=labels,
@@ -7018,7 +7027,8 @@ def _enrich_inventory_record(
             if isinstance(dirty_candidate, DirtyState):
                 dirty = dirty_candidate
     return _InventoryRecord(
-        provider, name, status, image, age, sessions, dirty, docker
+        provider, name, status, image, age, sessions, dirty, docker,
+        host_cwd=host_cwd,
     )
 
 
@@ -7136,7 +7146,7 @@ def _render_inventory_table(
     if not records:
         return ""
 
-    headers = ["NAME", "AGE", "IMAGE", "STATUS"]
+    headers = ["NAME", "AGE", "IMAGE", "STATUS", "CWD"]
     values = []
     for record in records:
         row = [
@@ -7144,6 +7154,7 @@ def _render_inventory_table(
             record.age,
             sanitize_session_display(record.image),
             _inventory_display_status(record),
+            sanitize_session_display(record.host_cwd) if record.host_cwd else "-",
         ]
         values.append(row)
     widths = [
