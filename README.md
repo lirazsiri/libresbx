@@ -127,7 +127,7 @@ The default `--git-seed-mode fast` creates sandboxes faster and uses less disk
 space. `--git-seed-mode hardened` makes the sandbox's Git data fully
 independent, using more time and disk space.
 
-[OpenCode setup](docs/credential-isolation.md#opencode).
+[OpenCode setup](docs/credential-isolation.md#opencode) and [harness caching](docs/credential-isolation.md#harness-program-cache).
 
 ### Reuse and inspect sandboxes
 

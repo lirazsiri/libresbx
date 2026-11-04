@@ -153,6 +153,32 @@ part of this boundary.
 
 ## Runtime requirements
 
+### Harness program cache
+
+LibreSBX caches Linux Codex, Claude Code, and OpenCode releases on the host,
+then mounts the selected release read-only into new sandboxes. The cache is
+`$XDG_CACHE_HOME/libresbx/agent-payloads` when `XDG_CACHE_HOME` is absolute,
+otherwise `~/.cache/libresbx/agent-payloads`. It contains program files only;
+credential substitution remains separate.
+
+An empty cache starts with the host harness version, or the latest official
+npm release when no host version is available. Ordinary launches reuse the
+cached release without checking for host upgrades. `--refresh` checks the
+official release channel and caches a newer release for new compatible
+sandboxes. Existing sandbox mounts remain pinned to their immutable release;
+this is not an in-place or background updater. Cached Claude has its own
+updater disabled, and OpenCode uses `update: disable`.
+
+The host uses npm to download the correct Linux architecture package with
+install scripts disabled; it never executes that Linux code. Concurrent
+downloads share a host lock, and a release becomes visible only after complete
+extraction. Guests cannot write to the shared payload, download staging, or
+cache locks. npm is needed on the host to populate an empty cache. If caching
+is unavailable, preparation reuses a working image CLI and installs a missing
+CLI inside the guest, with ongoing progress messages.
+
+### Credential mapping
+
 Exact-header Codex and Claude OAuth isolation requires Microsandbox 0.6.7 or
 newer. Codex API-key authentication retains the Microsandbox 0.6.6 minimum.
 The real `msb --version` command must emit one canonical stable release line,

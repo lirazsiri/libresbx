@@ -16,6 +16,7 @@ PLANNED_MODULES = {
     "__init__",
     "darwin_processes",
     "opencode_credentials",
+    "agent_cache",
     "errors",
     "models",
     "host_agents",
@@ -40,6 +41,7 @@ LEGAL_IMPORTS = {
     "__init__": set(),
     "darwin_processes": set(),
     "opencode_credentials": {"host_agents"},
+    "agent_cache": {"host_agents"},
     "errors": set(),
     "models": set(),
     # Optional host-agent discovery is isolated behind injected host seams.

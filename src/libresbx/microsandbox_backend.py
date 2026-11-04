@@ -2347,6 +2347,7 @@ class MicrosandboxDependencies:
     codex_credentials: CodexCredentialDependencies | None = None
     claude_credentials: ClaudeCredentialDependencies | None = None
     opencode: OpenCodeDependencies | None = None
+    cached_agents: Callable[..., HostAgentPayload | None] | None = None
     pty_run: PtyRunner | None = None
     host_paste: HostPasteDependencies | None = None
     monotonic: Callable[[], float] = time.monotonic

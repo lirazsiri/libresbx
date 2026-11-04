@@ -24,6 +24,7 @@ from .config import (
     validate_template_selector_text,
 )
 from .errors import InfrastructureFailure, OutputStream
+from .agent_cache import resolve_cached_agent
 from .environment_templates import (
     BUILTIN_TEMPLATE_ENTRYPOINTS,
     ResolvedTemplate,
@@ -823,6 +824,24 @@ def _run_microsandbox(
                     dependencies.host_agents if dependencies is not None else None
                 ),
             )
+            if agent_payload is None and (
+                dependencies is None or dependencies.host_agents is None
+                or dependencies.cached_agents is not None
+            ):
+                cache_resolver = (
+                    dependencies.cached_agents
+                    if dependencies is not None and dependencies.cached_agents is not None
+                    else resolve_cached_agent
+                )
+                agent_payload = cache_resolver(
+                    template.builtin_agent,
+                    environment=runtime_environment,
+                    dependencies=(dependencies.host_agents if dependencies is not None else None),
+                    allow_download=not options.dry_run,
+                    latest=_configured_refresh(options, document),
+                )
+                if agent_payload is not None and template.builtin_agent == "claude":
+                    template = replace(template, environment=(*template.environment, ("DISABLE_UPDATES", "1")))
             fallback_run = template.agent_fallback_run
             if fallback_run is None:
                 raise InfrastructureFailure(

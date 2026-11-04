@@ -966,6 +966,15 @@ template dev
 Do not store bearer tokens in configuration. Values set with
 .B env
 are passed to commands in the sandbox.
+.SH HARNESS STARTUP
+Built-in profiles reuse cached Linux harness releases across new sandboxes.
+Cached program files are mounted read-only; credentials use their separate
+isolated mechanism. Ordinary launches reuse that cached release. Host upgrades
+do not automatically replace a sandbox's cached harness.
+.B \--refresh
+checks for a newer official release to use with new compatible sandboxes.
+When no cached release is available, a working CLI in the image is reused;
+only a missing CLI is installed inside the guest. Long downloads report progress.
 .SH DOCKER CAPABILITY
 Docker works inside the sandbox with no setup: the built-in
 .B codex
