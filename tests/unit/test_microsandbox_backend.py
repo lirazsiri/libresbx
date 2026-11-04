@@ -607,7 +607,7 @@ def test_local_builtin_leaves_a_custom_overlay_entrypoint_unchanged(tmp_path):
 
 
 @pytest.mark.parametrize("agent", ["codex", "claude"])
-def test_builtin_network_fallback_retains_exact_verbose_npm_run(tmp_path, agent):
+def test_builtin_network_fallback_preserves_conditional_verbose_install(tmp_path, agent):
     plan = _builtin_plan(tmp_path, agent)
     package = {
         "codex": "@openai/codex@latest",
@@ -618,9 +618,10 @@ def test_builtin_network_fallback_retains_exact_verbose_npm_run(tmp_path, agent)
     assert plan.agent_compatibility[:2] == (agent, "fallback")
     assert len(plan.agent_compatibility[2]) == 64
     assert plan.template is not None
-    assert plan.template.runs == (
-        TemplateRun(f"npm install --global {package}", 1, verbose=True),
-    )
+    assert plan.template.runs == (plan.template.agent_fallback_run,)
+    assert plan.template.runs[0].verbose
+    assert f"{agent} --version" in plan.template.runs[0].command
+    assert f"npm install --global {package}" in plan.template.runs[0].command
     assert f"sbx.agent-kind={agent}" in plan.create_argv("/usr/bin/msb")
     assert "sbx.agent-mode=fallback" in plan.create_argv("/usr/bin/msb")
     assert "sbx.agent-compatibility-version=1" in plan.create_argv("/usr/bin/msb")

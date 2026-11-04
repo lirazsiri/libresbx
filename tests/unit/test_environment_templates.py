@@ -25,7 +25,31 @@ IMAGE = "ubuntu@sha256:" + "a" * 64
 OTHER_IMAGE = "ubuntu@sha256:" + "b" * 64
 
 
-def test_builtin_agent_templates_update_clis_to_latest_with_verbose_output():
+@pytest.mark.parametrize("agent_state", ("working", "broken", "missing"))
+def test_builtin_fallback_reuses_a_working_image_cli_and_installs_when_needed(tmp_path, agent_state):
+    binary = tmp_path / "bin"
+    binary.mkdir()
+    if agent_state != "missing":
+        executable = binary / "codex"
+        executable.write_text("#!/bin/sh\nexit " + ("0" if agent_state == "working" else "1") + "\n")
+        executable.chmod(0o755)
+    log = tmp_path / "npm.log"
+    npm = binary / "npm"
+    npm.write_text('#!/bin/sh\nprintf "%s\\n" "$*" > "$INSTALL_LOG"\n')
+    npm.chmod(0o755)
+    template = builtin_template("codex")
+    completed = subprocess.run(
+        ("/bin/sh", "-c", template.agent_fallback_run.command),
+        env={"PATH": str(binary), "HOME": str(tmp_path), "INSTALL_LOG": str(log)},
+        capture_output=True, text=True, timeout=10,
+    )
+    assert completed.returncode == 0
+    assert log.exists() is (agent_state != "working")
+    if log.exists():
+        assert log.read_text().strip() == "install --global @openai/codex@latest"
+
+
+def test_builtin_agent_templates_install_missing_clis_with_verbose_output():
     codex = builtin_template("codex")
     claude = builtin_template("claude")
 
@@ -37,9 +61,9 @@ def test_builtin_agent_templates_update_clis_to_latest_with_verbose_output():
     )
     assert codex.builtin_agent == "codex"
     assert codex.runs == ()
-    assert codex.agent_fallback_run == TemplateRun(
-        "npm install --global @openai/codex@latest", 1, verbose=True
-    )
+    assert codex.agent_fallback_run.verbose
+    assert "codex --version" in codex.agent_fallback_run.command
+    assert "else npm install --global @openai/codex@latest; fi" in codex.agent_fallback_run.command
     assert claude is not None
     assert claude.entrypoint is None
     assert claude.command == (
@@ -50,11 +74,9 @@ def test_builtin_agent_templates_update_clis_to_latest_with_verbose_output():
     )
     assert claude.builtin_agent == "claude"
     assert claude.runs == ()
-    assert claude.agent_fallback_run == TemplateRun(
-        "npm install --global @anthropic-ai/claude-code@latest",
-        1,
-        verbose=True,
-    )
+    assert claude.agent_fallback_run.verbose
+    assert "claude --version" in claude.agent_fallback_run.command
+    assert "else npm install --global @anthropic-ai/claude-code@latest; fi" in claude.agent_fallback_run.command
 
 
 @pytest.mark.parametrize("agent", ("claude", "codex"))

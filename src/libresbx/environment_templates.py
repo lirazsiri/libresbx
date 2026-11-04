@@ -334,7 +334,10 @@ def builtin_template(
         "opencode": "@opencode/cli@latest",
     }[name]
     fallback_run = TemplateRun(
-        f"npm install --global {package}", 1, verbose=True
+        f"if command -v {name} >/dev/null 2>&1 && {name} --version >/dev/null 2>&1; "
+        f"then printf '%s\\n' 'Using {name} already installed in the image'; "
+        f"else npm install --global {package}; fi",
+        1, verbose=True,
     )
     artifact_cache = (
         _artifact_cache_directory(home, xdg_cache_home)
