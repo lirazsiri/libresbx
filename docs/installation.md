@@ -67,3 +67,82 @@ sh install.sh --source .
 This uses the same dependency setup and installs the checkout and its matching
 manual. It can work offline when all dependencies and Python build requirements
 are already available in uv's cache (`UV_OFFLINE=1`).
+
+## Verify a clean Linux install
+
+Use the host's existing Microsandbox to create a minimal Ubuntu VM. The guest
+must expose `/dev/kvm` to test sandbox launches as well as installation, so the
+host must support nested virtualization. On an ARM64 Mac, this tests Linux ARM64.
+
+From a committed checkout containing `install.sh`, create the disposable VM and
+copy the source archive into it:
+
+```sh
+test_vm="libresbx-install-$(date +%s)"
+source_archive=$(mktemp /tmp/libresbx-source.XXXXXX)
+git archive --format=tar.gz -o "$source_archive" HEAD
+msb create --name "$test_vm" --nested-virt --memory 3G ubuntu:26.04
+msb copy "$source_archive" "$test_vm":/tmp/source.tar.gz
+```
+
+Check that the guest has none of the required tools, then run the installer
+through a pipe. `--source` selects the committed checkout; all dependency
+downloads and installation are real.
+
+```sh
+msb exec "$test_vm" -- sh -c '
+set -eu
+uname -sm
+ls -l /dev/kvm
+for tool in curl git python3 uv msb; do
+    if command -v "$tool"; then
+        echo "Unexpected preinstalled tool: $tool" >&2
+        exit 1
+    fi
+done
+mkdir /tmp/libresbx-source
+tar -xzf /tmp/source.tar.gz -C /tmp/libresbx-source
+cat /tmp/libresbx-source/install.sh |
+    sh -s -- --source /tmp/libresbx-source
+'
+```
+
+Prove that the installed command can create, inspect, execute in, stop, restart,
+and remove a nested sandbox. Also check that a workload's exit status survives:
+
+```sh
+msb exec "$test_vm" -- sh -c '
+set -eu
+export PATH="$HOME/.local/bin:$PATH"
+mkdir /tmp/sbx-smoke
+cd /tmp/sbx-smoke
+printf "FROM ubuntu:26.04\n" > /tmp/smoke-template
+sbx --no-docker -t /tmp/smoke-template /bin/echo FIRST_RUN_OK
+box=$(sbx ls -q .)
+sbx ls --json .
+msb inspect "$box"
+sbx exec "$box" -- /bin/echo EXEC_OK
+if sbx exec "$box" -- /bin/sh -c "exit 17"; then
+    echo "Expected workload failure" >&2
+    exit 1
+else
+    test "$?" -eq 17
+fi
+sbx stop "$box"
+sbx --name "$box" /bin/echo RESTART_OK
+sbx rm --force "$box"
+test -z "$(sbx ls -q .)"
+'
+```
+
+Clean up the outer VM and archive, including after a failed test:
+
+```sh
+msb stop "$test_vm"
+msb rm "$test_vm"
+rm "$source_archive"
+```
+
+This tests a fresh Linux installation. A temporary home or second user on an
+existing Mac still inherits system-wide developer tools, so it does not replace
+verification on a clean macOS installation.
