@@ -6059,6 +6059,49 @@ def test_ls_name_selector_filters_and_enriches_json_inventory(
     ]
 
 
+@pytest.mark.parametrize("selector", [None, ".", "directory", "alpha", "/"])
+def test_ls_only_global_selector_displays_cwd(
+    selector, tmp_path, monkeypatch, capsys
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "count_active_workloads", lambda *_args: 0)
+    monkeypatch.setattr(
+        cli, "probe_sandbox_dirty", lambda *_args, **_kwargs: DirtyState.NO
+    )
+
+    def run(argv, **kwargs):
+        stdout = (
+            json.dumps([{"name": "sbx-alpha-1", "status": "Running"}])
+            if argv[1] == "list"
+            else json.dumps({"active_config": {"labels": {
+                "sbx.managed": "true", "sbx.host-cwd": str(tmp_path),
+            }}})
+        )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    arguments = ["ls"]
+    if selector is not None:
+        arguments.append(str(tmp_path) if selector == "directory" else selector)
+    result = main(
+        arguments,
+        environment={"HOME": str(home), "NO_COLOR": "1"},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    )
+
+    lines = capsys.readouterr().out.splitlines()
+    assert result == 0
+    assert len(lines) == 2
+    if selector == "/":
+        assert lines[0].split()[-1] == "CWD"
+        assert lines[1].endswith("  " + str(tmp_path))
+    else:
+        assert lines[0].split() == ["NAME", "AGE", "IMAGE", "STATUS"]
+        assert str(tmp_path) not in lines[1]
+
+
 def test_ls_name_selector_renders_local_colored_inventory(
     tmp_path, monkeypatch, capsys
 ):

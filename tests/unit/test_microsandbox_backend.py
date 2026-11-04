@@ -4087,8 +4087,8 @@ def test_inventory_table_renders_single_record():
     assert microsandbox_backend._render_inventory_table(
         [record], color=False
     ) == (
-        "NAME  AGE  IMAGE   STATUS   CWD\n"
-        "box   5d   ubuntu  Running  -\n"
+        "NAME  AGE  IMAGE   STATUS\n"
+        "box   5d   ubuntu  Running\n"
     )
 
 

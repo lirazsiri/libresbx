@@ -6958,6 +6958,7 @@ def _execute_inventory_list(
             _render_inventory_table(
                 inventory,
                 color=sys.stdout.isatty() and "NO_COLOR" not in environment,
+                show_cwd=selector == "/",
             )
         )
     return CommandOutcome(exit_code=0)
@@ -7149,11 +7150,14 @@ def _render_inventory_table(
     records: Sequence[_InventoryRecord],
     *,
     color: bool,
+    show_cwd: bool = False,
 ) -> str:
     if not records:
         return ""
 
-    headers = ["NAME", "AGE", "IMAGE", "STATUS", "CWD"]
+    headers = ["NAME", "AGE", "IMAGE", "STATUS"]
+    if show_cwd:
+        headers.append("CWD")
     values = []
     for record in records:
         row = [
@@ -7161,8 +7165,11 @@ def _render_inventory_table(
             record.age,
             sanitize_session_display(record.image),
             _inventory_display_status(record),
-            sanitize_session_display(record.host_cwd) if record.host_cwd else "-",
         ]
+        if show_cwd:
+            row.append(
+                sanitize_session_display(record.host_cwd) if record.host_cwd else "-"
+            )
         values.append(row)
     widths = [
         max([len(header), *(len(row[index]) for row in values)])

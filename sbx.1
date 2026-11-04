@@ -206,8 +206,12 @@ prints enriched JSON;
 prints sanitized names only. The two output modes are mutually exclusive.
 .PP
 The default table has
-.B NAME AGE IMAGE STATUS CWD
-columns. CWD shows the associated host working directory, or
+.B NAME AGE IMAGE STATUS
+columns. Only the global listing,
+.BR "sbx ls /" ,
+adds a final
+.B CWD
+column showing the associated host working directory, or
 .B \-
 when none is recorded, using metadata already read for the listing.
 Enriched
