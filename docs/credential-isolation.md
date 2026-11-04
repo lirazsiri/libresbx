@@ -18,6 +18,8 @@ explicit live-mount fallback, which intentionally removes that boundary.
 | Claude | Subscription OAuth, built-in or no-`FROM` overlay | The current access token is exposed as `CLAUDE_CODE_OAUTH_TOKEN` only for the `Authorization: Bearer` header at `api.anthropic.com`; the real credential stays on the host. | Complete host Claude Code sign-in; macOS Keychain logins are supported. |
 | Claude | Subscription OAuth, standalone custom `FROM` | The real host credential file is projected read-write at `/root/.claude/.credentials.json`; this is not the isolated boundary. | Complete host Claude sign-in and accept the writable exposure, or use a built-in/no-`FROM` template. |
 | Claude | `ANTHROPIC_API_KEY` | API-key authentication is passed independently of the subscription credential file. | Export a valid key in the host environment. |
+| OpenCode 2 | OpenRouter | Only a placeholder enters the guest; substitution is restricted to the `Authorization` header at `openrouter.ai`. The host database is never projected. | Host `OPENROUTER_API_KEY` or an active host OpenCode 2 OpenRouter login; Microsandbox 0.7+. |
+| OpenCode 2 | Local model | Only the selected local endpoint and model names are copied; no OpenRouter mapping is created. | An OpenAI-compatible loopback model server configured in host OpenCode settings. |
 
 Codex and Claude use separate persistent sandboxes. Isolated and live-mounted
 authentication also select different sandbox identities, so switching modes
@@ -90,6 +92,42 @@ custom `FROM` template named `claude` projects the real host
 agent invocation even when its command is overridden. The override changes
 neither this writable credential boundary nor the absence of the filtered
 account-metadata snapshot.
+
+### OpenCode
+
+`sbx opencode` runs OpenCode 2 using the model in your host
+`~/.config/opencode/opencode.json` or `.jsonc`. If no model is configured,
+LibreSBX automatically discovers a running host Ollama server and uses its
+first installed model. No OpenCode provider configuration is needed for
+Ollama; `OLLAMA_HOST` can select another loopback port.
+Select a model explicitly with
+`sbx opencode -m ollama/qwen3.5:9b`, or run a prompt with
+`sbx opencode run -m openrouter/openrouter/free 'Explain this project'`.
+For another local OpenAI-compatible provider, configure a loopback `settings.baseURL`
+such as `http://127.0.0.1:11434/v1` and declare its model names in that file.
+For OpenRouter, sign in with host OpenCode 2 or export `OPENROUTER_API_KEY`.
+OpenRouter isolation requires Microsandbox 0.7 or newer.
+
+Built-in OpenCode and no-`FROM` overlays use a guest-only provider configuration.
+For OpenRouter, LibreSBX reads the host environment key or uses the host
+`opencode auth export openrouter` command to retrieve the active key without
+copying the host database. The guest environment contains
+`$MSB_OPENROUTER_API_KEY`, and the runtime substitutes the real key only for
+the allowed HTTPS authority and header. The current host key is reconciled on
+each ordinary OpenCode invocation, including reuse after a stop.
+
+Local provider settings are reduced to model names and an OpenAI-compatible
+loopback endpoint. The endpoint is rewritten to `host.microsandbox.internal`,
+with access to that TCP port. Host plugins, hooks, MCP servers, custom headers,
+provider keys, and arbitrary configuration are not copied. Local and OpenRouter
+configurations select separate sandbox identities. Changing the provider or
+model selects matching guest settings; rotating a key does not change identity.
+
+The raw key stays out of guest files and process environments. This does not
+prevent an untrusted guest from using the allowed OpenRouter API and consuming
+credits. As with the other isolated providers, response reflection by the
+allowed service and path-specific restrictions are outside the boundary.
+`--disable-credential-isolation` is not supported for OpenCode.
 
 ## Refresh and retry
 

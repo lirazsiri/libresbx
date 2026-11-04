@@ -8,7 +8,7 @@ version = "0.12.0"
 description = "Run commands in hardware-isolated Microsandbox microVMs with private Git copies and automatic return to host remote-tracking refs"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["psutil>=6; sys_platform == 'darwin'"]
+dependencies = ["json5>=0.12", "psutil>=6; sys_platform == 'darwin'"]
 license = { text = "GPL-3.0-or-later" }
 authors = [
     { name = "Liraz Siri", email = "liraz@liraz.org" },

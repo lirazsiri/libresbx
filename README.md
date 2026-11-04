@@ -67,6 +67,7 @@ More examples:
 
 ```bash
 sbx claude                         # use the built-in Claude template
+sbx opencode
 sbx -t codex /bin/bash             # replace the template entrypoint
 sbx python3 -m pytest -q            # run an ordinary command
 sbx path/to/project codex           # choose another project directory
@@ -79,7 +80,7 @@ sbx --dry-run command arg           # preview without starting anything
 ## Command reference
 
 To run a command, use `sbx [DIRECTORY] [COMMAND [ARG...]]`. The
-`run` command is normally implicit, and `codex` and `claude` are built-in
+`run` command is normally implicit, and `codex`, `claude`, and `opencode` are built-in
 template names, not additional top-level commands. Put run options before the
 directory or command, including with explicit `run`: `sbx --no-net run codex`.
 An unqualified directory reuses its only sandbox, creates one when none exists,
@@ -125,6 +126,8 @@ became a Git worktree. Use `--ro-bind` for read-only access.
 The default `--git-seed-mode fast` creates sandboxes faster and uses less disk
 space. `--git-seed-mode hardened` makes the sandbox's Git data fully
 independent, using more time and disk space.
+
+[OpenCode setup](docs/credential-isolation.md#opencode).
 
 ### Reuse and inspect sandboxes
 
@@ -329,11 +332,11 @@ for the rarer case of a fixed launch prefix that always runs first, such as an
 init wrapper.
 
 Project templates take precedence over global templates, followed by the
-built-in `claude` and `codex` templates. A `claude` or `codex` template without
+built-in `claude`, `codex`, and `opencode` templates. A built-in agent template without
 `FROM` extends the built-in template. Adding `FROM` replaces the built-in image
 and setup.
 
-Templates are trusted host configuration. `COPY` can disclose host files, and
+Templates are trusted host configuration. `COPY` can disclose files, and
 `RUN` executes with the sandbox's configured workspace, network, and
 credentials. Review templates before using them. The complete selector rules
 and template grammar live in `man sbx`.

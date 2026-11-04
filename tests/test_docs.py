@@ -195,7 +195,7 @@ def test_name_help_distinguishes_managed_run_selection_from_exec():
     assert "Use the named sandbox's stored workspace mode" in run_help
     assert "`--name SELECTOR` to select a specific sandbox" in readme
     assert "existing launch directory matching one sandbox" in exec_help
-    assert "claude and codex commands plus bare bash" in exec_help
+    assert "claude, codex, and opencode plus bare bash" in exec_help
     assert "automatically receive a terminal" in exec_help
     assert "--no-tty" in exec_help
     assert "Explicit -i, -t, or --no-tty options take precedence" in exec_help
@@ -1908,7 +1908,7 @@ def test_readme_keeps_one_template_journey_without_full_grammar_reference():
         "ENV",
         "ENTRYPOINT",
         "sbx --template dev /bin/sh",
-        "built-in `claude` and `codex`",
+        "built-in `claude`, `codex`, and `opencode`",
         "trusted host configuration",
         "Review templates before using them",
         "complete selector rules",

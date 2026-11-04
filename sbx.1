@@ -80,10 +80,28 @@ when the guest provides it, then tries
 and
 .BR /bin/sh .
 .PP
-.B codex
-and
+.BR codex ,
 .B claude
+and
+.B opencode
 are built-in template names, not additional top-level commands.
+.SS OpenCode models
+.B sbx opencode
+runs OpenCode 2 with the model from the host OpenCode configuration.
+Use
+.B sbx opencode run -m openrouter/openrouter/free 'Explain this project'
+for a non-interactive request, or select a configured local model with
+.BR "sbx opencode -m ollama/MODEL" .
+Local OpenAI-compatible loopback endpoints are made reachable through the
+host gateway; only endpoint and model names are copied into the guest.
+.PP
+For OpenRouter, use a host OpenCode 2 login or host
+.BR OPENROUTER_API_KEY .
+Microsandbox 0.7 or newer restricts key substitution to the Authorization
+header at openrouter.ai over verified HTTPS. The guest sees a placeholder,
+and host configuration plugins and credential databases are not copied.
+Authorized API requests can still consume credits.
+See docs/credential-isolation.md for details of credential protection.
 .SH COMMAND REFERENCE
 LibreSBX accepts these Docker Sandbox-style commands without requiring Docker.
 .SS Selecting sandboxes

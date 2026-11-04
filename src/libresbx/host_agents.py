@@ -337,7 +337,7 @@ class HostAgentVersion:
 class HostAgentPayload:
     """One exact, compatible host payload and its guest projection contract."""
 
-    agent: Literal["codex", "claude"]
+    agent: Literal["codex", "claude", "opencode"]
     source: str
     directory: bool
     executable: str
@@ -594,7 +594,7 @@ def fallback_compatibility(
 ) -> tuple[str, str, str]:
     """Return the compatibility identity for the existing npm fallback."""
 
-    if agent not in {"codex", "claude"}:
+    if agent not in {"codex", "claude", "opencode"}:
         raise ValueError("unknown built-in agent")
     if not recipe or not image:
         raise ValueError("fallback recipe and image must not be empty")

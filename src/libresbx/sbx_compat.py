@@ -15,7 +15,7 @@ from enum import Enum
 
 
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
-_INTERACTIVE_AGENT_NAMES = frozenset({"claude", "codex"})
+_INTERACTIVE_AGENT_NAMES = frozenset({"claude", "codex", "opencode"})
 _INTERACTIVE_SHELL_NAMES = frozenset({"bash", "fish", "sh", "zsh"})
 _MANAGED_GLOBALS = {
     "--no-net",
@@ -164,7 +164,7 @@ _COMMAND_HELP = {
        sbx [OPTIONS] run -- COMMAND [ARG...]
 
 Run an agent or command in a sandbox.
-AGENT is claude or codex.
+AGENT is claude, codex, or opencode.
 To run any command in another directory, omit explicit run:
 sbx [OPTIONS] DIRECTORY COMMAND [ARG...].
 An optional -- after AGENT is accepted and removed before the remaining
@@ -184,6 +184,13 @@ Claude credentials:
   Built-in Claude subscription OAuth normally keeps the host credentials file
   isolated and passes only the current access token through destination-bound
   secret mapping. API-key mode uses ANTHROPIC_API_KEY instead.
+
+OpenCode credentials and models:
+  Uses your host OpenCode model settings; override with -m MODEL.
+  Host Ollama models are discovered automatically without extra setup.
+  OpenRouter uses your host OpenCode 2 login or OPENROUTER_API_KEY.
+  The guest receives a placeholder; the real key is substituted only in
+  the Authorization header of HTTPS requests to openrouter.ai.
 
 Explicit unsafe fallback:
   --disable-credential-isolation live-mounts the host credential file
@@ -315,7 +322,7 @@ Options:
   -d, --detachable        Keep a terminal alive; detach with Ctrl-P Ctrl-Q
 
 Short flags -it and -ti may be combined.
-When stdin and stdout are terminals, claude and codex commands plus bare bash,
+When stdin and stdout are terminals, claude, codex, and opencode plus bare bash,
 fish, sh, and zsh commands automatically receive a terminal. Explicit -i, -t,
 or --no-tty options take precedence.
 """,
@@ -588,7 +595,7 @@ def _parse_run(arguments: tuple[str, ...]) -> ManagedRequest:
         break
     if not operands:
         if used_new_option:
-            raise CompatibilityError("run requires claude, codex, or -- COMMAND")
+            raise CompatibilityError("run requires claude, codex, opencode, or -- COMMAND")
         return ManagedRequest(arguments)
     if operands[0].startswith("-") and operands[0] != "--":
         raise _unsupported_option(
@@ -605,9 +612,9 @@ def _parse_run(arguments: tuple[str, ...]) -> ManagedRequest:
 
     profile = operands[0]
     tail = operands[1:]
-    if profile not in {"claude", "codex"}:
+    if profile not in {"claude", "codex", "opencode"}:
         if used_new_option:
-            raise CompatibilityError("run CPU/memory aliases support only claude or codex")
+            raise CompatibilityError("run CPU/memory aliases support claude, codex, or opencode")
         return ManagedRequest(arguments)
 
     separator = tail.index("--") if "--" in tail else None

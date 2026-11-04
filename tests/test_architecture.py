@@ -15,6 +15,7 @@ PACKAGE = Path(__file__).parents[1] / "src" / "libresbx"
 PLANNED_MODULES = {
     "__init__",
     "darwin_processes",
+    "opencode_credentials",
     "errors",
     "models",
     "host_agents",
@@ -38,6 +39,7 @@ PLANNED_MODULES = {
 LEGAL_IMPORTS = {
     "__init__": set(),
     "darwin_processes": set(),
+    "opencode_credentials": {"host_agents"},
     "errors": set(),
     "models": set(),
     # Optional host-agent discovery is isolated behind injected host seams.
@@ -59,6 +61,7 @@ LEGAL_IMPORTS = {
     "sync_client": set(),
     # The optional microVM adapter consumes resolved templates as immutable plans.
     "microsandbox_backend": {
+        "opencode_credentials",
         "darwin_processes",
         "claude_credentials",
         "codex_credentials",

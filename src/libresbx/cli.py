@@ -209,7 +209,7 @@ NO_ARGUMENTS_TEXT = USAGE_TEXT + """\
 
 Quick start:
   cd path/to/project
-  sbx codex    # or: sbx claude
+  sbx codex    # or: sbx claude / sbx opencode
 
 Run 'sbx --help' for more options.
 """
@@ -899,6 +899,7 @@ def _run_microsandbox(
                 template_selector=template_selector,
                 agent=agent,
                 agent_payload=payload,
+                opencode_dependencies=(dependencies.opencode if dependencies is not None else None),
                 git_identity=git_identity,
                 workspace_policy=workspace_policy,
                 state_layout=state_layout,
@@ -3097,6 +3098,9 @@ def _resolve_execution(
             if template.entrypoint is not None:
                 return template.entrypoint + override
             if append_builtin_command and template.command is not None:
+                if template.builtin_agent == "opencode" and override[0] in {"run", "mini"}:
+                    prefix = tuple(value for value in template.command if value != "--auto")
+                    return (*prefix, override[0], "--auto", *override[1:])
                 return template.command + override
             return override
         if template.entrypoint is not None and template.command is not None:
@@ -3181,6 +3185,7 @@ def _resolve_execution(
                             "--dangerously-bypass-approvals-and-sandbox",
                         },
                         "claude": {"--dangerously-skip-permissions"},
+                        "opencode": {"--auto"},
                     }[agent]
                     if agent is not None
                     else set()

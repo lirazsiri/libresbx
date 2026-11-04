@@ -47,6 +47,7 @@ from .environment_templates import (
     ResolvedTemplate,
     TemplateRun,
     codex_oauth_facade_template,
+    opencode_config_template,
 )
 from .errors import InfrastructureFailure, OutputStream
 from .git_return import (
@@ -84,6 +85,15 @@ from .host_paste import (
     PtyRunner,
     host_paste,
     run_input_pty,
+)
+from .opencode_credentials import (
+    OpenCodeDependencies,
+    OpenCodeSettings,
+    OPENROUTER_SECRET,
+    OPENROUTER_AUTHORITY,
+    OPENROUTER_PLACEHOLDER,
+    load_openrouter_key,
+    resolve_opencode_settings,
 )
 from .models import (
     CommandOutcome,
@@ -233,6 +243,7 @@ _REFRESHED_HOST_AGENT_ROOT = "/opt/libresbx/refreshed-host-agents"
 _AGENT_AUTH_RELATIVE = {
     "codex": ".codex/auth.json",
     "claude": ".claude/.credentials.json",
+    "opencode": ".local/share/opencode/opencode.db",
 }
 _CLAUDE_ACCOUNT_FIELDS = (
     "emailAddress",
@@ -767,6 +778,7 @@ class MicrosandboxInvocationFacts:
         default_factory=dict, repr=False
     )
     _selection_record: _SelectionRecord | None = field(default=None, repr=False)
+    _opencode_settings: OpenCodeSettings | None = field(default=None, repr=False)
     _codex_credentials: dict[str, CodexOAuthCredentials] = field(
         default_factory=dict, repr=False
     )
@@ -879,6 +891,7 @@ class MicrosandboxPlan:
         template_selector: str | None = None,
         agent: str | None = None,
         agent_payload: HostAgentPayload | None = None,
+        opencode_dependencies: OpenCodeDependencies | None = None,
         git_identity: Sequence[tuple[str, str]] = (),
         workspace_policy: WorkspacePolicy | None = None,
         state_layout: StateLayout | None = None,
@@ -1127,6 +1140,31 @@ class MicrosandboxPlan:
         anthropic_key = host_values.get("ANTHROPIC_API_KEY")
         forwarded_openai_key = dict(forwarded).get("OPENAI_API_KEY")
         forwarded_anthropic_key = dict(forwarded).get("ANTHROPIC_API_KEY")
+        if builtin_agent == "opencode":
+            settings = facts._opencode_settings if facts is not None else None
+            if settings is None:
+                settings = resolve_opencode_settings(
+                    command,
+                    {**host_values, **dict(forwarded)},
+                    dependencies=opencode_dependencies,
+                )
+                if facts is not None:
+                    facts._opencode_settings = settings
+            assert template is not None
+            template = opencode_config_template(
+                template,
+                config_json=settings.config_json,
+                host_tcp_ports=settings.host_tcp_ports,
+            )
+            host_tcp_ports = template.host_tcp_ports
+            forwarded = tuple((name, value) for name, value in forwarded if name != OPENROUTER_SECRET)
+            if settings.openrouter_key is not None:
+                secrets.append((OPENROUTER_SECRET, OPENROUTER_AUTHORITY))
+                exact_header_secrets.append(MicrosandboxExactHeaderSecret(
+                    OPENROUTER_SECRET, OPENROUTER_AUTHORITY, "Authorization", "Bearer",
+                ))
+                secret_environment.append((OPENROUTER_SECRET, settings.openrouter_key))
+                forwarded = (*forwarded, (OPENROUTER_SECRET, OPENROUTER_PLACEHOLDER))
         if disable_credential_isolation:
             if agent == "claude":
                 if anthropic_key or forwarded_anthropic_key:
@@ -1420,6 +1458,11 @@ class MicrosandboxPlan:
         }
         if host_tcp_ports:
             identity_document["host_tcp_ports"] = host_tcp_ports
+        if builtin_agent == "opencode":
+            # Keep provider settings and credential capabilities consistent on reuse.
+            identity_document["opencode_config"] = hashlib.sha256(
+                settings.config_json.encode()
+            ).hexdigest()
         if published_tcp_ports:
             identity_document["published_tcp_ports"] = published_tcp_ports
         if effective_init_arguments:
@@ -1674,6 +1717,7 @@ class MicrosandboxPlan:
     ) -> tuple[str, ...]:
         secret_options = (
             microsandbox_version >= _SECRET_OPTIONS_MICROSANDBOX_VERSION
+            or self.agent == "opencode"
         )
         if self.creation_label is None or re.fullmatch(
             r"[0-9a-f]{32}", self.creation_label
@@ -2035,7 +2079,9 @@ class MicrosandboxPlan:
             executable,
             "modify",
             "--secret",
-            f"{name}@{matches[0]}",
+            (f"{name}:headers=[Authorization]@{matches[0]}"
+             if self.agent == "opencode" and name == OPENROUTER_SECRET
+             else f"{name}@{matches[0]}"),
             self.sandbox_name,
         )
 
@@ -2300,6 +2346,7 @@ class MicrosandboxDependencies:
     bounded_run: Callable[..., subprocess.CompletedProcess[bytes]] | None = None
     codex_credentials: CodexCredentialDependencies | None = None
     claude_credentials: ClaudeCredentialDependencies | None = None
+    opencode: OpenCodeDependencies | None = None
     pty_run: PtyRunner | None = None
     host_paste: HostPasteDependencies | None = None
     monotonic: Callable[[], float] = time.monotonic
@@ -5607,6 +5654,11 @@ def _reload_secret(
     same loader relied on when the sandbox was first created or reused.
     """
 
+    if env_var == OPENROUTER_SECRET and labels.get(_AGENT_KIND_LABEL) == "opencode":
+        try:
+            return load_openrouter_key(environment)
+        except ValueError:
+            return None
     if env_var == CODEX_OAUTH_SECRET_ENV:
         if labels.get(_CODEX_AUTH_MODE_LABEL) != "oauth":
             return None
@@ -5670,7 +5722,10 @@ def _lifecycle_reconcile_secrets(
         recovery_environment[env_var] = value
         _run_provider_checked(
             run,
-            (executable, "modify", "--secret", f"{env_var}@{authority}", name),
+            (executable, "modify", "--secret",
+             (f"{env_var}:headers=[Authorization]@{authority}"
+              if env_var == OPENROUTER_SECRET and inspected.labels.get(_AGENT_KIND_LABEL) == "opencode"
+              else f"{env_var}@{authority}"), name),
             recovery_environment,
             "reconcile sandbox secret",
         )
@@ -7656,6 +7711,15 @@ class MicrosandboxSession:
 
         if self._prepared_action is not None:
             return self._prepared_action
+        if self.plan.agent == "opencode" and self.plan.secrets:
+            _require_supported_microsandbox(
+                self.executable,
+                environment=self._environment,
+                dependencies=MicrosandboxDependencies(run=self._run),
+                facts=self._facts,
+                minimum_version=_SECRET_OPTIONS_MICROSANDBOX_VERSION,
+                minimum_requirement="OpenCode credential isolation requires",
+            )
         if self._workload_lease is None and self._lifecycle_hooks is not None:
             self._workload_lease = self._lifecycle_hooks.acquire_workload(
                 self.plan.sandbox_name
@@ -7738,6 +7802,8 @@ class MicrosandboxSession:
             if not self.plan.reuse_existing_configuration:
                 self._reconcile_codex_credentials(reuse=True)
                 self._reconcile_claude_credentials(reuse=True)
+                if self.plan.agent == "opencode" and any(name == OPENROUTER_SECRET for name, _host in self.plan.secrets):
+                    self._modify_secret(OPENROUTER_SECRET, operation="reconcile OpenRouter secret")
             recovery_verb = _LIFECYCLE_RECOVERY_VERBS.get(status or "")
             if recovery_verb is not None:
                 verbed = "Starting" if recovery_verb == "start" else "Restarting"

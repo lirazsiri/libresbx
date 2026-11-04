@@ -969,6 +969,26 @@ class TestUsage:
         assert execute.count(injected) == 1
         assert "--model test" in execute
 
+    @pytest.mark.parametrize("arguments, expected", [
+        (("--model", "openrouter/openrouter/free"), "opencode --standalone --auto --model openrouter/openrouter/free"),
+        (("run", "-m", "openrouter/openrouter/free", "hello"), "opencode --standalone run --auto -m openrouter/openrouter/free hello"),
+        (("run", "--auto", "hello"), "opencode --standalone run --auto hello"),
+    ])
+    def test_opencode_permission_flags_follow_subcommand_grammar(
+        self, tmp_path, monkeypatch, capsys, arguments, expected
+    ):
+        home = tmp_path / "home"
+        _microsandbox(home)
+        monkeypatch.chdir(tmp_path)
+        assert main(
+            ["--dry-run", "opencode", *arguments],
+            environment={"HOME": str(home), "OPENROUTER_API_KEY": "fixture-key"},
+        ) == 0
+        execute = capsys.readouterr().out.split("# execute\n", 1)[1]
+        assert expected in execute
+        assert execute.count("--auto") == 1
+        assert "fixture-key" not in execute
+
     def test_custom_codex_entrypoint_does_not_duplicate_yolo(
         self, tmp_path, monkeypatch, capsys
     ):

@@ -31,14 +31,17 @@ _ARTIFACT_CACHE_NAMESPACE = "template-artifacts-v1"
 BUILTIN_TEMPLATE_IMAGES = {
     "claude": "docker/sandbox-templates:claude-code-docker",
     "codex": "docker/sandbox-templates:codex-docker",
+    "opencode": "docker/sandbox-templates:codex-docker",
 }
 BUILTIN_NON_DOCKER_TEMPLATE_IMAGES = {
     "claude": "docker/sandbox-templates:claude-code",
     "codex": "docker/sandbox-templates:codex",
+    "opencode": "docker/sandbox-templates:codex",
 }
 BUILTIN_VNC_TEMPLATE_IMAGES = {
     "claude": "ghcr.io/liraz/vncsbx:proof-of-concept",
     "codex": "ghcr.io/liraz/vncsbx:proof-of-concept",
+    "opencode": "ghcr.io/liraz/vncsbx:proof-of-concept",
 }
 BUILTIN_VNC_PUBLISHED_PORTS = ((6901, 6901),)
 _BUILTIN_AGENT_INIT = "/usr/bin/tini"
@@ -63,6 +66,7 @@ BUILTIN_TEMPLATE_ENTRYPOINTS: dict[str, tuple[str, ...]] = {
         '{"skipDangerousModePermissionPrompt":true}',
     ),
     "codex": ("codex", "--dangerously-bypass-approvals-and-sandbox"),
+    "opencode": ("opencode", "--standalone", "--auto"),
 }
 _GLOBAL_MEMORY_FILES: tuple[tuple[str, str], ...] = (
     (".claude/CLAUDE.md", "/home/agent/.claude/CLAUDE.md"),
@@ -71,8 +75,8 @@ _GLOBAL_MEMORY_FILES: tuple[tuple[str, str], ...] = (
 _BUILTIN_TEMPLATE_MEMORIES: dict[str, tuple[tuple[str, str], ...]] = {
     "claude": _GLOBAL_MEMORY_FILES,
     "codex": _GLOBAL_MEMORY_FILES,
+    "opencode": (),
 }
-
 __all__ = [
     "BUILTIN_TEMPLATE_IMAGES",
     "BUILTIN_NON_DOCKER_TEMPLATE_IMAGES",
@@ -119,7 +123,7 @@ class ResolvedTemplate:
     environment: tuple[tuple[str, str], ...] = ()
     entrypoint: tuple[str, ...] | None = None
     command: tuple[str, ...] | None = None
-    builtin_agent: Literal["codex", "claude"] | None = None
+    builtin_agent: Literal["codex", "claude", "opencode"] | None = None
     agent_fallback_run: TemplateRun | None = None
     builtin_memory_copies: tuple[TemplateCopy, ...] = ()
     preparation_digest: str | None = None
@@ -327,6 +331,7 @@ def builtin_template(
     package = {
         "claude": "@anthropic-ai/claude-code@latest",
         "codex": "@openai/codex@latest",
+        "opencode": "@opencode/cli@latest",
     }[name]
     fallback_run = TemplateRun(
         f"npm install --global {package}", 1, verbose=True
@@ -372,6 +377,37 @@ def builtin_template(
             if vnc
             else _BUILTIN_AGENT_INIT_ARGUMENTS
         ),
+    )
+
+
+def opencode_config_template(
+    template: ResolvedTemplate,
+    *,
+    config_json: str,
+    host_tcp_ports: tuple[int, ...],
+) -> ResolvedTemplate:
+    """Install a guest-only OpenCode configuration containing no host keys."""
+    if template.builtin_agent != "opencode":
+        raise ValueError("OpenCode configuration requires built-in OpenCode provenance")
+    destination = "/home/agent/.config/opencode/opencode.json"
+    command = (
+        "umask 077; mkdir -p /home/agent/.config/opencode && "
+        f"printf '%s\\n' {shlex.quote(config_json)} > {destination}"
+    )
+    ports = tuple(sorted(set((*template.host_tcp_ports, *host_tcp_ports))))
+    def digest(base: str | None) -> str | None:
+        if base is None:
+            return None
+        return hashlib.sha256(json.dumps(
+            ["libresbx-opencode-config-v1", base, config_json, ports],
+            separators=(",", ":"),
+        ).encode()).hexdigest()
+    return replace(
+        template,
+        runs=(*template.runs, TemplateRun(command, 0)),
+        digest=digest(template.digest),
+        preparation_digest=digest(template.preparation_digest),
+        host_tcp_ports=ports,
     )
 
 
