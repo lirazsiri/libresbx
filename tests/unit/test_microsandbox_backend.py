@@ -16215,6 +16215,35 @@ def test_new_builtin_guest_configures_git_identity_before_template_and_workload(
     )
 
 
+@pytest.mark.parametrize("exit_code", (0, 1))
+def test_builtin_installation_reports_progress_during_a_quiet_download(
+    tmp_path, monkeypatch, exit_code
+):
+    progress_seen = threading.Event()
+    class ProgressOutput(io.StringIO):
+        def write(self, value):
+            if "Still preparing Linux Codex" in value:
+                progress_seen.set()
+            return super().write(value)
+    stream = ProgressOutput()
+    monkeypatch.setattr("libresbx.microsandbox_backend.sys.stderr", stream)
+    def run(argv, **kwargs):
+        assert progress_seen.wait(3), "installer produced no ongoing status"
+        return subprocess.CompletedProcess(argv, exit_code, "", "download failed")
+    session = MicrosandboxSession(
+        _builtin_plan(tmp_path, "codex"),
+        executable="/usr/bin/msb", host_environment={},
+        dependencies=MicrosandboxDependencies(run=run), progress_interval=0.01,
+    )
+    if exit_code:
+        with pytest.raises(InfrastructureFailure, match="download failed"):
+            session._prepare_template()
+    else:
+        session._prepare_template()
+    assert "A missing CLI is downloaded once" in stream.getvalue()
+    assert ("Linux Codex is ready" in stream.getvalue()) is (exit_code == 0)
+
+
 def test_verbose_template_run_streams_to_stderr_while_normal_run_is_captured(
     tmp_path, monkeypatch
 ):

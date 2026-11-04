@@ -8914,6 +8914,31 @@ class MicrosandboxSession:
                 print(f"# {message}", file=sys.stderr, flush=True)
             elif self._verbose:
                 self._report(message)
+            installing_agent = (
+                self.plan.template.builtin_agent
+                if instruction == self.plan.template.agent_fallback_run
+                else None
+            )
+            installation_stopped = threading.Event()
+            installation_reporter = None
+            if installing_agent is not None:
+                display_name = {"codex": "Codex", "claude": "Claude", "opencode": "OpenCode"}[installing_agent]
+                print(
+                    f"# Preparing Linux {display_name} in '{self.plan.sandbox_name}'. "
+                    "A missing CLI is downloaded once; this may take a few minutes.",
+                    file=sys.stderr, flush=True,
+                )
+                def report_installation():
+                    interval = self._progress_interval or 10.0
+                    elapsed = interval
+                    while not installation_stopped.wait(interval):
+                        print(
+                            f"# Still preparing Linux {display_name} ({elapsed:g}s elapsed).",
+                            file=sys.stderr, flush=True,
+                        )
+                        elapsed += interval
+                installation_reporter = threading.Thread(target=report_installation, daemon=True)
+                installation_reporter.start()
             try:
                 argv = self.plan.preparation_argv(self.executable, instruction)
                 run_options = {
@@ -8941,6 +8966,10 @@ class MicrosandboxSession:
                     f"{source}:{instruction.line} could not "
                     f"run: {error}."
                 ) from error
+            finally:
+                installation_stopped.set()
+                if installation_reporter is not None:
+                    installation_reporter.join()
             if completed.returncode != 0:
                 detail = (completed.stderr or completed.stdout or "").strip()
                 suffix = f": {detail}" if detail else ""
@@ -8954,6 +8983,8 @@ class MicrosandboxSession:
                     f"{source}:{instruction.line} failed with "
                     f"status {completed.returncode}{suffix}."
                 )
+            if installing_agent is not None:
+                print(f"# Linux {display_name} is ready.", file=sys.stderr, flush=True)
     def _report_state_loss_warning(self, reason: str) -> None:
         self._report(
             f"Warning: Microsandbox '{self.plan.sandbox_name}' {reason}; "
