@@ -7803,6 +7803,9 @@ class MicrosandboxSession:
                 self._release_workload_lease()
                 self.plan = self._fallback_plan
                 self._workspace_hooks = self._fallback_workspace_hooks
+                # The selection hint describes the local-payload sandbox, not
+                # the fallback, which may already have a persistent workspace.
+                self._existing_hint = None
                 self._fallback_plan = None
                 self._fallback_workspace_hooks = None
                 return self.prepare()
@@ -8068,11 +8071,27 @@ class MicrosandboxSession:
             )
         expected = self.plan.agent_payload
         assert expected is not None
-        actual = (completed.returncode, stdout, stderr)
+
+        def version_stderr(output: bytes) -> bytes:
+            if self.plan.agent != "codex":
+                return output
+            # Codex's janitor can fail to rename image-layer helper directories
+            # across overlayfs layers even when the CLI itself works. This one
+            # diagnostic is unrelated to its version; retain every other byte.
+            warning = (
+                b"WARNING: failed to clean up stale arg0 temp dirs: "
+                b"Cross-device link (os error 18)"
+            )
+            return b"".join(
+                line for line in output.splitlines(keepends=True)
+                if line.rstrip(b"\r\n") != warning
+            )
+
+        actual = (completed.returncode, stdout, version_stderr(stderr))
         required = (
             expected.version.status,
             expected.version.stdout,
-            expected.version.stderr,
+            version_stderr(expected.version.stderr),
         )
         if actual != required:
             detail_source = stderr or stdout

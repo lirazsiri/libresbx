@@ -15723,6 +15723,98 @@ def test_fallback_releases_local_lease_before_acquiring_actual_fallback(
     assert events[-1] == f"release:{fallback.sandbox_name}"
 
 
+def test_failed_local_probe_rechecks_existing_fallback_instead_of_creating(tmp_path):
+    local = _builtin_plan(tmp_path, "codex", local=True)
+    fallback = _builtin_plan(tmp_path, "codex")
+    runner = AgentFallbackRunner(local, fallback)
+    runner.present[fallback.sandbox_name] = True
+    reused = []
+    hooks = MicrosandboxWorkspaceHooks(
+        before_create=lambda _labels: pytest.fail(
+            "existing fallback Git state must not enter stale-state recovery"
+        ),
+        validate_created=lambda _execute: pytest.fail("fallback was recreated"),
+        validate_reuse=reused.append,
+        creation_failed=lambda: pytest.fail("fallback state was discarded"),
+    )
+    session = MicrosandboxSession(
+        local,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        fallback_plan=fallback,
+        fallback_workspace_hooks=hooks,
+        existing=False,
+    )
+
+    assert session.execute().exit_code == 0
+    commands = [call[0] for call in runner.calls]
+    assert session.plan is fallback
+    assert reused == [{"sbx.managed": "true", "sbx.identity": fallback.identity}]
+    assert fallback.create_argv("/usr/bin/msb") not in commands
+    assert fallback.preparation_argv(
+        "/usr/bin/msb", fallback.template.runs[0]
+    ) not in commands
+    assert commands.count(fallback.exec_argv("/usr/bin/msb")) == 1
+    assert runner.present[fallback.sandbox_name]
+
+
+@pytest.mark.parametrize("warning_on_host", [False, True])
+@pytest.mark.parametrize("line_ending", [b"\n", b"\r\n", b""])
+def test_codex_probe_accepts_only_the_known_cross_device_cleanup_warning(
+    tmp_path, warning_on_host, line_ending
+):
+    local = _builtin_plan(tmp_path, "codex", local=True)
+    warning = (
+        b"WARNING: failed to clean up stale arg0 temp dirs: "
+        b"Cross-device link (os error 18)" + line_ending
+    )
+    if warning_on_host:
+        local = replace(local, agent_payload=replace(
+            local.agent_payload,
+            version=replace(local.agent_payload.version, stderr=warning),
+        ))
+    runner = AgentFallbackRunner(
+        local,
+        _builtin_plan(tmp_path, "codex"),
+        fail_local_probe=False,
+        local_probe_stderr=b"" if warning_on_host else warning,
+    )
+    session = MicrosandboxSession(
+        local, executable="/usr/bin/msb", host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    session._probe_agent()
+
+
+@pytest.mark.parametrize("agent,status,stdout,extra", [
+    ("codex", 1, b"codex-cli 1.2.3\n", b""),
+    ("codex", 0, b"codex-cli wrong\n", b""),
+    ("codex", 0, b"codex-cli 1.2.3\n", b"unexpected error\n"),
+    ("claude", 0, b"claude-cli 1.2.3\n", b""),
+])
+def test_cleanup_warning_does_not_hide_other_probe_mismatches(
+    tmp_path, agent, status, stdout, extra
+):
+    local = _builtin_plan(tmp_path, agent, local=True)
+    runner = AgentFallbackRunner(
+        local, _builtin_plan(tmp_path, agent), fail_local_probe=False,
+        local_probe_status=status, local_probe_stdout=stdout,
+        local_probe_stderr=(
+            b"WARNING: failed to clean up stale arg0 temp dirs: "
+            b"Cross-device link (os error 18)\n" + extra
+        ),
+    )
+    session = MicrosandboxSession(
+        local, executable="/usr/bin/msb", host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    with pytest.raises(InfrastructureFailure, match="version result mismatch"):
+        session._probe_agent()
+
+
 def test_new_local_status_zero_wrong_output_removes_then_falls_back(tmp_path):
     local = _builtin_plan(tmp_path, "codex", local=True)
     fallback = _builtin_plan(tmp_path, "codex")
