@@ -3452,7 +3452,7 @@ def _spawn_relay_worker(
 def _process_is_live(pid):
     try:
         status = Path(f"/proc/{pid}/status").read_text()
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
         return False
     return "\nState:\tZ" not in status
 
