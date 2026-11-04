@@ -38,8 +38,9 @@ No additional package repositories or Homebrew taps are added.
 
 Commands go in `~/.local/bin`, manuals in `~/.local/share/man/man1`, and
 Microsandbox normally in `~/.microsandbox` (or your existing `MSB_HOME`).
-The installer asks uv to configure your shell's PATH. Open a new terminal,
-or for the current sh/bash/zsh terminal run:
+The installer asks uv to configure future shells. The README's installation line
+also updates PATH in your current sh/bash/zsh terminal, so `sbx` works immediately.
+If you ran `sh install.sh` directly, activate it in your current terminal with:
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"

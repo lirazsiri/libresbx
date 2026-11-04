@@ -1,5 +1,5 @@
 #!/bin/sh
-# Usage: curl -fsSL https://raw.githubusercontent.com/lirazsiri/libresbx/main/install.sh | sh
+# Usage: curl -fsSL https://raw.githubusercontent.com/lirazsiri/libresbx/main/install.sh | sh && export PATH="$HOME/.local/bin:$PATH"
 # Keep execution inside main so a truncated download cannot start an installation.
 set -eu
 

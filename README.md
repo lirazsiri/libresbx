@@ -14,14 +14,14 @@ branches.
 Install LibreSBX and its dependencies, including Python and Microsandbox:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lirazsiri/libresbx/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/lirazsiri/libresbx/main/install.sh | sh && export PATH="$HOME/.local/bin:$PATH"
 ```
 
 Supports **Apple silicon macOS** and **AMD64/ARM64 Linux** with glibc 2.28+
 and accessible `/dev/kvm`. Intel Macs are unsupported by Microsandbox;
 Linux VMs need nested virtualization.
 
-Open a new terminal, then try `sbx /bin/echo hello`. Rerun to update.
+Then try `sbx /bin/echo hello` in the same terminal. Rerun to update.
 See [installation details](docs/installation.md).
 Clipboard paste needs `wl-clipboard` (Wayland) or `xclip` (X11).
 
