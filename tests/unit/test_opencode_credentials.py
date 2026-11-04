@@ -149,6 +149,31 @@ def test_openrouter_plan_uses_placeholder_and_keeps_reuse_header_restrictions(tm
     assert not any("opencode.db" in p.source or "auth.json" in p.source for p in plan.projections)
 
 
+def test_cli_preferences_use_private_post_create_copy(tmp_path):
+    environment = config(tmp_path, '{"model":"openrouter/openrouter/auto"}')
+    environment["OPENROUTER_API_KEY"] = "fixture-key"
+    cli = Path(environment["HOME"]) / ".config" / "opencode" / "cli.json"
+    cli.write_text('{"session":{"thinking":"show"}}')
+    template = builtin_template("opencode", home=environment["HOME"], docker=False)
+    plan = MicrosandboxPlan.build(
+        str(tmp_path), ("opencode",), template=template, agent="opencode",
+        host_environment=environment,
+    )
+    creation = plan.create_argv("/bin/msb")
+    destination = "/home/agent/.config/opencode/cli.json"
+    assert not any(destination in argument for argument in creation)
+    copies = plan.builtin_agent_state_copy_argv("/bin/msb")
+    assert len(copies) == 1
+    mkdir, copy, ownership = copies[0]
+    assert mkdir[-1] == "mkdir -p /home/agent/.config/opencode"
+    assert copy == ("/bin/msb", "copy", "--quiet", str(cli), f"{plan.sandbox_name}:{destination}")
+    assert ownership[ownership.index("--user") + 1] == "root"
+    assert ownership[-1] == (
+        "chown -h --reference=/home/agent/.config/opencode -- " + destination
+        + " && chmod u+rw -- " + destination
+    )
+
+
 def test_provider_and_model_changes_select_new_settings_but_key_rotation_reuses(tmp_path):
     environment = config(tmp_path, '{"model":"openrouter/openrouter/free"}')
     environment["OPENROUTER_API_KEY"] = "initial-key"

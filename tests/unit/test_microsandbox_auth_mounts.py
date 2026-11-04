@@ -410,6 +410,20 @@ def test_builtin_agent_memory_uses_post_create_copy_without_preboot_parent_chang
                 str(memory),
                 f"{plan.sandbox_name}:{guest_memory}",
             ),
+            (
+                "/usr/bin/msb",
+                "exec",
+                "--no-tty",
+                "--quiet",
+                "--user",
+                "root",
+                plan.sandbox_name,
+                "--",
+                "/bin/sh",
+                "-c",
+                f"chown -h --reference={guest_parent} -- {guest_memory}"
+                f" && chmod u+rw -- {guest_memory}",
+            ),
         ),
     )
     rendered = format_dry_run(plan, "/usr/bin/msb")

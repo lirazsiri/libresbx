@@ -77,6 +77,9 @@ _BUILTIN_TEMPLATE_MEMORIES: dict[str, tuple[tuple[str, str], ...]] = {
     "codex": _GLOBAL_MEMORY_FILES,
     "opencode": (),
 }
+_BUILTIN_TEMPLATE_CONFIG_FILES: dict[str, tuple[tuple[str, str], ...]] = {
+    "opencode": (("opencode/cli.json", "/home/agent/.config/opencode/cli.json"),),
+}
 # Image-layer helper directories cannot always be renamed by Codex's janitor
 # on overlayfs. Remove only unlocked stale entries before starting the agent.
 _CODEX_STALE_HELPER_CLEANUP = '''if command -v flock >/dev/null 2>&1; then
@@ -135,7 +138,7 @@ class ResolvedTemplate:
     command: tuple[str, ...] | None = None
     builtin_agent: Literal["codex", "claude", "opencode"] | None = None
     agent_fallback_run: TemplateRun | None = None
-    builtin_memory_copies: tuple[TemplateCopy, ...] = ()
+    builtin_state_copies: tuple[TemplateCopy, ...] = ()
     preparation_digest: str | None = None
     host_tcp_ports: tuple[int, ...] = ()
     published_tcp_ports: tuple[tuple[int, int], ...] = ()
@@ -322,6 +325,7 @@ def builtin_template(
     home: str | None = None,
     docker: bool = True,
     vnc: bool = False,
+    xdg_config_home: str | None = None,
     xdg_cache_home: str | None = None,
     calculate_digest: bool = True,
     publish_cache: bool = True,
@@ -355,9 +359,10 @@ def builtin_template(
         if home is not None and os.path.isabs(home)
         else None
     )
-    hashed_copies = _resolve_builtin_memory(
+    hashed_copies = _resolve_builtin_state(
         name,
         home,
+        xdg_config_home=xdg_config_home,
         artifact_cache=artifact_cache,
         calculate_digest=calculate_digest,
         publish_cache=publish_cache,
@@ -383,7 +388,7 @@ def builtin_template(
         command=command,
         builtin_agent=name,
         agent_fallback_run=fallback_run,
-        builtin_memory_copies=copies,
+        builtin_state_copies=copies,
         preparation_digest=preparation_digest,
         published_tcp_ports=(BUILTIN_VNC_PUBLISHED_PORTS if vnc else ()),
         init=(_BUILTIN_VNC_INIT if vnc else _BUILTIN_AGENT_INIT),
@@ -507,6 +512,7 @@ def overlay_builtin_template(
     home: str | None = None,
     docker: bool = True,
     vnc: bool = False,
+    xdg_config_home: str | None = None,
     xdg_cache_home: str | None = None,
     calculate_digest: bool = True,
     publish_cache: bool = True,
@@ -518,6 +524,7 @@ def overlay_builtin_template(
         home=home,
         docker=docker,
         vnc=vnc,
+        xdg_config_home=xdg_config_home,
         xdg_cache_home=xdg_cache_home,
         calculate_digest=calculate_digest,
         publish_cache=publish_cache,
@@ -561,7 +568,7 @@ def overlay_builtin_template(
         overlay.command if overlay.command is not None else base.command,
         builtin_agent=base.builtin_agent,
         agent_fallback_run=base.agent_fallback_run,
-        builtin_memory_copies=base.builtin_memory_copies,
+        builtin_state_copies=base.builtin_state_copies,
         preparation_digest=preparation_digest,
         host_tcp_ports=overlay.host_tcp_ports,
         published_tcp_ports=(
@@ -573,10 +580,11 @@ def overlay_builtin_template(
     )
 
 
-def _resolve_builtin_memory(
+def _resolve_builtin_state(
     name: str,
     home: str | None,
     *,
+    xdg_config_home: str | None,
     artifact_cache: str | None,
     calculate_digest: bool,
     publish_cache: bool,
@@ -584,8 +592,21 @@ def _resolve_builtin_memory(
     if home is None or not os.path.isabs(home):
         return ()
     resolved: list[_HashedCopy] = []
-    for relative_source, destination in _BUILTIN_TEMPLATE_MEMORIES[name]:
-        source = os.path.realpath(os.path.join(home, *relative_source.split("/")))
+    config_home = (
+        xdg_config_home
+        if xdg_config_home and os.path.isabs(xdg_config_home)
+        else os.path.join(home, ".config")
+    )
+    sources = [
+        (os.path.join(home, *relative.split("/")), destination)
+        for relative, destination in _BUILTIN_TEMPLATE_MEMORIES[name]
+    ]
+    sources.extend(
+        (os.path.join(config_home, *relative.split("/")), destination)
+        for relative, destination in _BUILTIN_TEMPLATE_CONFIG_FILES.get(name, ())
+    )
+    for source_path, destination in sources:
+        source = os.path.realpath(source_path)
         if not os.path.isfile(source):
             continue
         resolved.append(

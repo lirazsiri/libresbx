@@ -625,6 +625,36 @@ class TestUsage:
         else:
             assert "# Created persistent Microsandbox" not in captured.err
 
+    def test_opencode_cli_preferences_follow_explicit_xdg_config_home(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        home = tmp_path / "home"
+        _microsandbox(home)
+        xdg = tmp_path / "config-root"
+        preferences = xdg / "opencode" / "cli.json"
+        preferences.parent.mkdir(parents=True)
+        preferences.write_text('{"session":{"thinking":"show"}}')
+        monkeypatch.chdir(tmp_path)
+
+        result = main(
+            ["--dry-run", "opencode"],
+            environment={
+                "HOME": str(home), "XDG_CONFIG_HOME": str(xdg),
+                "OPENROUTER_API_KEY": "fixture-provider-key",
+            },
+            microsandbox_dependencies=MicrosandboxDependencies(
+                host_agents=HostAgentDependencies(
+                    system=lambda: "Linux", machine=lambda: "x86_64",
+                    which=lambda *_args: None,
+                ),
+            ),
+        )
+        rendered = capsys.readouterr().out
+        assert result == 0
+        assert str(preferences) in rendered
+        assert "/home/agent/.config/opencode/cli.json" in rendered
+        assert "fixture-provider-key" not in rendered
+
     def test_codex_api_key_reaches_only_msb_create_secret_environment(
         self, tmp_path, monkeypatch, capsys
     ):

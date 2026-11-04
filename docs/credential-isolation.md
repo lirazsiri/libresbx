@@ -95,6 +95,14 @@ account-metadata snapshot.
 
 ### OpenCode
 
+On first creation, built-in OpenCode sandboxes and no-`FROM` overlays copy your
+OpenCode terminal preferences from `$XDG_CONFIG_HOME/opencode/cli.json`, or
+`~/.config/opencode/cli.json` when no absolute XDG config directory is set.
+This includes settings such as thinking visibility, themes, and keybindings.
+The guest receives its own editable copy; reconnecting or restarting does not
+overwrite guest preferences. Configure these once in host OpenCode to use them
+in new sandboxes. This copies only `cli.json`, not its surrounding directory.
+
 `sbx opencode` runs OpenCode 2 using the model in your host
 `~/.config/opencode/opencode.json` or `.jsonc`. If no model is configured,
 LibreSBX automatically discovers a running host Ollama server and uses its

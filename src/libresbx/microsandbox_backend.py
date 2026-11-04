@@ -1889,7 +1889,7 @@ class MicrosandboxPlan:
                     )
                 )
             else:
-                if self._is_builtin_agent_memory_projection(projection):
+                if self._is_builtin_agent_state_projection(projection):
                     continue
                 parent = os.path.dirname(projection.destination)
                 if (
@@ -2104,20 +2104,20 @@ class MicrosandboxPlan:
             == _agent_credential_destination(self.agent, self.image)
         )
 
-    def _is_builtin_agent_memory_projection(
+    def _is_builtin_agent_state_projection(
         self, projection: MicrosandboxProjection
     ) -> bool:
-        """Match only a memory copy resolved by the built-in template."""
+        """Match only a private state copy resolved by the built-in template."""
 
-        memories = (
-            self.template.builtin_memory_copies
+        state_copies = (
+            self.template.builtin_state_copies
             if self.template is not None
             else ()
         )
         # Preboot --mkdir/--copy-file can re-own existing ancestors such as
         # /home/agent as root when the nested image directory already exists.
         return (
-            bool(memories)
+            bool(state_copies)
             and self.agent is not None
             and self.template is not None
             and self.template.builtin_agent == self.agent
@@ -2129,10 +2129,10 @@ class MicrosandboxPlan:
             }
             and projection.mode is ProjectionMode.READ_ONLY
             and any(
-                projection.source == memory.source
-                and projection.destination == memory.destination
-                and projection.directory == (memory.kind == "directory")
-                for memory in memories
+                projection.source == item.source
+                and projection.destination == item.destination
+                and projection.directory == (item.kind == "directory")
+                for item in state_copies
             )
         )
 
@@ -2169,20 +2169,19 @@ class MicrosandboxPlan:
 
     def builtin_agent_state_copy_argv(
         self, executable: str
-    ) -> tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]:
-        """Prepare and copy read-only built-in agent state after creation.
+    ) -> tuple[tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]], ...]:
+        """Prepare and copy built-in files into private guest state after creation.
 
-        Each entry pairs a guest `mkdir -p` for the destination's parent
-        directory with the `msb copy` that follows it. The mkdir runs
-        through `exec` as the sandbox's default user rather than sandbox
-        creation's preboot root, since a cross-agent memory file's parent
-        directory (e.g. `.claude` inside a Codex image) is not guaranteed
-        to already exist in every built-in agent's base image.
+        Each entry creates the parent as the default guest user, copies the
+        file, and makes the private copy editable by that directory's owner.
+        `msb copy` creates root-owned files and preserves host permissions,
+        so a private host file would otherwise be unreadable in the guest.
+        Preparing directories after creation also preserves image ownership.
         """
 
-        result: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
+        result: list[tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]] = []
         for projection in self.projections:
-            if not self._is_builtin_agent_memory_projection(projection):
+            if not self._is_builtin_agent_state_projection(projection):
                 continue
             parent = posixpath.dirname(projection.destination)
             mkdir_argv = (
@@ -2203,7 +2202,22 @@ class MicrosandboxPlan:
                 projection.source,
                 f"{self.sandbox_name}:{projection.destination}",
             )
-            result.append((mkdir_argv, copy_argv))
+            destination = shlex.quote(projection.destination)
+            ownership_argv = (
+                executable,
+                "exec",
+                "--no-tty",
+                "--quiet",
+                "--user",
+                "root",
+                self.sandbox_name,
+                "--",
+                "/bin/sh",
+                "-c",
+                f"chown -h --reference={shlex.quote(parent)} -- {destination}"
+                f" && chmod u+rw -- {destination}",
+            )
+            result.append((mkdir_argv, copy_argv, ownership_argv))
         return tuple(result)
 
     def claude_account_copy_argv(
@@ -8515,8 +8529,8 @@ class MicrosandboxSession:
     def _copy_builtin_agent_state(self) -> None:
         """Install built-in agent state without preboot ownership changes."""
 
-        for mkdir_argv, copy_argv in self.plan.builtin_agent_state_copy_argv(
-            self.executable
+        for mkdir_argv, copy_argv, ownership_argv in (
+            self.plan.builtin_agent_state_copy_argv(self.executable)
         ):
             self._checked(
                 mkdir_argv, "prepare built-in agent state directory"
@@ -8525,6 +8539,7 @@ class MicrosandboxSession:
                 copy_argv,
                 "Could not copy built-in agent state into Microsandbox.",
             )
+            self._checked(ownership_argv, "set built-in agent state ownership")
 
     def _copy_claude_account_snapshot(self) -> None:
         """Install the private snapshot without exposing provider diagnostics."""
@@ -9909,7 +9924,9 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
             + _dry_run_join(workspace_copy)
         )
     snapshot = plan.claude_account_snapshot
-    for mkdir_argv, copy_argv in plan.builtin_agent_state_copy_argv(executable):
+    for mkdir_argv, copy_argv, ownership_argv in (
+        plan.builtin_agent_state_copy_argv(executable)
+    ):
         blocks.append(
             "# prepare-built-in-agent-state-directory\n"
             + _dry_run_join(mkdir_argv)
@@ -9917,6 +9934,10 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
         blocks.append(
             "# copy-built-in-agent-state-after-create\n"
             + _dry_run_join(copy_argv)
+        )
+        blocks.append(
+            "# set-built-in-agent-state-ownership\n"
+            + _dry_run_join(ownership_argv)
         )
     if snapshot is not None:
         blocks.append(

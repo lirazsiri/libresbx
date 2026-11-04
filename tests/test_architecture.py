@@ -202,7 +202,7 @@ NORMALIZATION_OWNERS = frozenset(
         ),
         (
             "environment_templates",
-            "_resolve_builtin_memory",
+            "_resolve_builtin_state",
             "os.path.realpath",
         ),
         (
