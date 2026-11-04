@@ -14,6 +14,7 @@ from test_real_microsandbox_host_paste import (
 PACKAGE = Path(__file__).parents[1] / "src" / "libresbx"
 PLANNED_MODULES = {
     "__init__",
+    "darwin_processes",
     "errors",
     "models",
     "host_agents",
@@ -36,10 +37,11 @@ PLANNED_MODULES = {
 }
 LEGAL_IMPORTS = {
     "__init__": set(),
+    "darwin_processes": set(),
     "errors": set(),
     "models": set(),
     # Optional host-agent discovery is isolated behind injected host seams.
-    "host_agents": set(),
+    "host_agents": {"darwin_processes"},
     # Host clipboard collection and PTY relay stay behind injected host seams.
     "host_paste": set(),
     # Host Codex OAuth handling is isolated behind injected host seams.
@@ -50,13 +52,14 @@ LEGAL_IMPORTS = {
     "environment_templates": {"codex_credentials", "errors"},
     "config": {"errors", "models"},
     # Git return owns discovery/state policy and has no runtime-adapter dependency.
-    "git_return": set(),
+    "git_return": {"darwin_processes"},
     # Hook execution owns only host process supervision and immutable outcomes.
-    "synchronization": {"errors", "models"},
+    "synchronization": {"darwin_processes", "errors", "models"},
     # The optional Python binding is process-only and driver-neutral.
     "sync_client": set(),
     # The optional microVM adapter consumes resolved templates as immutable plans.
     "microsandbox_backend": {
+        "darwin_processes",
         "claude_credentials",
         "codex_credentials",
         "environment_templates",
@@ -70,11 +73,11 @@ LEGAL_IMPORTS = {
     # Detachable-session state and selection are provider-neutral.
     "sessions": {"models"},
     # The local adapter owns dtach, PTY, and Microsandbox transport mechanics.
-    "local_sessions": {"dtach_payload", "host_paste", "models", "sessions"},
+    "local_sessions": {"darwin_processes", "dtach_payload", "host_paste", "models", "sessions"},
     # Bundled executable resolution is an independent package-data boundary.
     "dtach_payload": set(),
     # Port publishing owns host state and process supervision, not provider policy.
-    "port_forwards": {"errors", "sessions"},
+    "port_forwards": {"darwin_processes", "errors", "sessions"},
     # The installed worker consumes only its authoritative forwarding contract.
     "port_forward_helper": {"port_forwards"},
     # Compatibility owns only argv/help records and local workspace validation.

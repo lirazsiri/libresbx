@@ -855,6 +855,7 @@ def test_terminal_wrapper_owns_claim_and_dtach_in_one_shell_lifetime():
     assert "release_claim" not in attach_script
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="executes Linux guest session scripts and procfs identity checks on the host")
 def test_real_attach_script_admits_two_paused_clients_without_runtime_identity(
     tmp_path: Path,
 ):
@@ -931,6 +932,7 @@ def test_real_attach_script_admits_two_paused_clients_without_runtime_identity(
         )
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="executes Linux guest session scripts and procfs identity checks on the host")
 def test_real_readiness_binds_exact_wrappers_and_removes_attempt_markers(
     tmp_path: Path,
 ):
@@ -2250,6 +2252,7 @@ def test_terminate_and_reconcile_report_exact_recorded_exit():
     assert 'kill -INT "-$pgrp"' in terminate[2]
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="executes Linux guest session scripts and procfs identity checks on the host")
 def test_real_termination_identity_stays_bound_to_dtach_and_exact_exit(
     tmp_path: Path,
 ):
@@ -2312,6 +2315,7 @@ def test_real_termination_identity_stays_bound_to_dtach_and_exact_exit(
                 pass
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="executes Linux guest session scripts and procfs identity checks on the host")
 def test_two_master_unlink_rebind_is_rejected_without_identity_substitution(
     tmp_path: Path,
 ):
@@ -2394,6 +2398,7 @@ def test_two_master_unlink_rebind_is_rejected_without_identity_substitution(
                 pass
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="executes Linux guest session scripts and procfs identity checks on the host")
 def test_force_boundary_allows_conforming_guest_identity_substitution(
     tmp_path: Path,
 ):
@@ -2508,11 +2513,12 @@ def _process_start_time(pid: int) -> int:
     "identity",
     ("", "garbage", "1 2 3", "2 3 4 5 extra"),
 )
+@pytest.mark.skipif(sys.platform != "linux", reason="executes Linux guest session scripts and procfs identity checks on the host")
 def test_malformed_termination_identity_never_signals_unrelated_group(
     tmp_path: Path,
     identity: str,
 ):
-    victim = subprocess.Popen(("setsid", "sleep", "30"))
+    victim = subprocess.Popen(("sleep", "30"), start_new_session=True)
     session_socket = socket.socket(socket.AF_UNIX)
     try:
         (tmp_path / "1.json").write_text("{}")
@@ -2546,11 +2552,12 @@ def test_malformed_termination_identity_never_signals_unrelated_group(
 @pytest.mark.parametrize(
     "identity_kind", ("stale", "cross-session", "symlink-swap")
 )
+@pytest.mark.skipif(sys.platform != "linux", reason="executes Linux guest session scripts and procfs identity checks on the host")
 def test_substituted_termination_identity_never_signals_unrelated_group(
     tmp_path: Path,
     identity_kind: str,
 ):
-    victim = subprocess.Popen(("setsid", "sleep", "30"))
+    victim = subprocess.Popen(("sleep", "30"), start_new_session=True)
     session_socket = socket.socket(socket.AF_UNIX)
     try:
         (tmp_path / "1.json").write_text("{}")
@@ -3323,6 +3330,8 @@ def _spawn_relay_worker(
     failure_mode=None,
     preserve_master=False,
 ):
+    if sys.platform != "linux":
+        pytest.skip("relay fixture executes the Linux guest dtach binary locally")
     local_sessions.fcntl.ioctl(
         host_slave,
         termios.TIOCSWINSZ,

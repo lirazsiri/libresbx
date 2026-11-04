@@ -31,11 +31,14 @@ is set.
 is an alias for
 .BR sbx .
 .SH REQUIREMENTS
-LibreSBX requires Linux x86-64, access to
-.IR /dev/kvm ,
-and Microsandbox CLI 0.6.8 or newer.
+LibreSBX requires Python 3.10 or newer, Microsandbox CLI 0.6.8 or newer,
+and Linux x86-64/ARM64 or Apple silicon macOS. Linux requires access to
+.IR /dev/kvm .
 Check the installation with
 .BR "msb doctor" .
+.PP
+On macOS, Git memory limits monitor resident memory. The foreground session
+count may be unknown while commands are running.
 .PP
 Host clipboard paste also requires
 .B wl-paste
@@ -286,7 +289,7 @@ for one in the current sandbox. Sandbox selectors follow
 Press Ctrl-P Ctrl-Q to detach again without stopping the command. Multiple
 terminals can attach at once; they share input, output, and size, and the
 most recent resize wins. Attaching redraws the screen but does not replay
-output from while you were away. An ambiguous selector or a failed
+output from while you were away; there is no historical scrollback. An ambiguous selector or a failed
 attachment leaves the session running untouched.
 .PP
 A session stays alive only as long as its sandbox keeps running; it does not

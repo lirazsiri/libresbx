@@ -1147,6 +1147,16 @@ def test_genie_database_sync_example_is_executable_and_convergent(tmp_path):
     )
     guest_execute.chmod(0o700)
 
+    # The fake guest executes locally; supply its Linux checksum command on macOS.
+    checksum = binaries / "sha256sum"
+    checksum.write_text(
+        f"#!{sys.executable}\n"
+        "import hashlib, pathlib, sys\n"
+        "path = sys.argv[-1]\n"
+        "print(hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest(), path)\n"
+    )
+    checksum.chmod(0o700)
+
     fake_genie = binaries / "genie"
     fake_genie.write_text(
         "#!/usr/bin/env python3\n"

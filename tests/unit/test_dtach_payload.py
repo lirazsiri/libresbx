@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import os
+import platform
+import sys
 from pathlib import Path
 import struct
 import subprocess
@@ -93,7 +95,7 @@ def _program_types(payload: bytes) -> set[int]:
 
 
 def test_resolves_checked_in_static_linux_x86_64_payload():
-    path = dtach_payload.resolve_dtach_payload()
+    path = dtach_payload.resolve_dtach_payload(architecture="x86_64")
     payload = path.read_bytes()
     elf_type, machine = struct.unpack_from("<HH", payload, 16)
 
@@ -118,7 +120,7 @@ def test_rejects_each_unusable_resource_guard(monkeypatch, tmp_path, kind):
     _select(monkeypatch, path)
 
     with pytest.raises(DtachPayloadError):
-        dtach_payload.resolve_dtach_payload()
+        dtach_payload.resolve_dtach_payload(architecture="x86_64")
 
 
 def test_rejects_unreadable_resource_guard(monkeypatch, tmp_path):
@@ -133,7 +135,7 @@ def test_rejects_unreadable_resource_guard(monkeypatch, tmp_path):
 
     monkeypatch.setattr(Path, "read_bytes", unreadable)
     with pytest.raises(DtachPayloadError, match="cannot be read"):
-        dtach_payload.resolve_dtach_payload()
+        dtach_payload.resolve_dtach_payload(architecture="x86_64")
 
 
 def test_rejects_non_symlink_special_file(monkeypatch, tmp_path):
@@ -142,7 +144,7 @@ def test_rejects_non_symlink_special_file(monkeypatch, tmp_path):
     _select(monkeypatch, path)
 
     with pytest.raises(DtachPayloadError, match="regular file"):
-        dtach_payload.resolve_dtach_payload()
+        dtach_payload.resolve_dtach_payload(architecture="x86_64")
 
 
 def test_rejects_symlink_resource(monkeypatch, tmp_path):
@@ -154,7 +156,7 @@ def test_rejects_symlink_resource(monkeypatch, tmp_path):
     _select(monkeypatch, path)
 
     with pytest.raises(DtachPayloadError, match="regular file"):
-        dtach_payload.resolve_dtach_payload()
+        dtach_payload.resolve_dtach_payload(architecture="x86_64")
 
 
 @pytest.mark.parametrize(
@@ -184,7 +186,7 @@ def test_rejects_each_elf_guard_before_digest(
     )
 
     with pytest.raises(DtachPayloadError, match="static Linux x86-64"):
-        dtach_payload.resolve_dtach_payload()
+        dtach_payload.resolve_dtach_payload(architecture="x86_64")
 
 
 def test_rejects_digest_mismatch_for_otherwise_valid_payload(monkeypatch, tmp_path):
@@ -193,9 +195,10 @@ def test_rejects_digest_mismatch_for_otherwise_valid_payload(monkeypatch, tmp_pa
     monkeypatch.setattr(dtach_payload, "DTACH_SHA256", "0" * 64)
 
     with pytest.raises(DtachPayloadError, match="digest"):
-        dtach_payload.resolve_dtach_payload()
+        dtach_payload.resolve_dtach_payload(architecture="x86_64")
 
 
+@pytest.mark.skipif(sys.platform != "linux" or platform.machine() not in {"x86_64", "amd64"}, reason="executes the Linux x86-64 guest payload on the host")
 def test_payload_version_help_and_required_option_surface():
     payload = VENDOR / "dtach"
     version = subprocess.run(
@@ -276,3 +279,12 @@ def test_source_binary_toolchain_and_license_provenance_are_consistent():
         "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74"
         in readme
     )
+
+
+def test_resolves_checked_in_static_linux_aarch64_payload():
+    path = dtach_payload.resolve_dtach_payload(architecture="aarch64")
+    payload = path.read_bytes()
+    assert path.name == "dtach-aarch64"
+    assert struct.unpack_from("<HH", payload, 16) == (2, 183)
+    assert not {2, 3} & _program_types(payload)
+    assert hashlib.sha256(payload).hexdigest() == dtach_payload.DTACH_AARCH64_SHA256

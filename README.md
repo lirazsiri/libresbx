@@ -11,7 +11,8 @@ branches.
 
 ## Install
 
-LibreSBX requires Linux x86-64, `/dev/kvm`, and Microsandbox CLI 0.6.8 or newer:
+LibreSBX requires Python 3.10+, Microsandbox CLI 0.6.8+, and Linux x86-64/ARM64
+or Apple silicon macOS. Linux needs `/dev/kvm`:
 
 ```bash
 curl -fsSL https://install.microsandbox.dev | sh
@@ -24,9 +25,15 @@ Then install LibreSBX and its manual from this repository:
 make install
 ```
 
-This installs the commands and refreshes `man sbx` under `~/.local`. If you
-install the command directly with `pipx install .`, run `make install-man` as
-well.
+This uses pipx. With uv, including on macOS, use:
+
+```bash
+uv tool install .
+make install-man
+```
+
+If you install the command directly with `pipx install .`, run `make install-man`
+as well.
 
 LibreSBX's 0.6.8 minimum includes OAuth forwarding, introduced in Microsandbox
 0.6.7. Ctrl+V host-file paste also requires `wl-clipboard` on Wayland or
@@ -112,7 +119,7 @@ edits do not modify the host checkout.
 `--disable-git-isolation` instead exposes the host Git worktree directly, with
 read-write access. LibreSBX already uses live access outside Git worktrees and
 for `--bind` paths. Guest edits affect host files immediately. This
-invocation-only override can resume a live sandbox created before the directory
+invocation-only override cannot be saved. It can resume a live sandbox created before the directory
 became a Git worktree. Use `--ro-bind` for read-only access.
 
 The default `--git-seed-mode fast` creates sandboxes faster and uses less disk

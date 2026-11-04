@@ -118,7 +118,10 @@ newer. Codex API-key authentication retains the Microsandbox 0.6.6 minimum.
 The real `msb --version` command must emit one canonical stable release line,
 such as `msb 0.6.7`, to stdout without stderr output.
 
-New OAuth sandboxes use Microsandbox's exact-header secret mapping. New
+New OAuth sandboxes use Microsandbox's exact-header secret mapping. On
+Microsandbox 0.7 and newer, which no longer offers that mapping, they instead
+limit substitution to the `Authorization` header; 0.7 cannot also require the
+`Bearer` scheme. New
 Codex API-key sandboxes use its authority-bound secret mapping. Reused
 sandboxes rotate either mapping for future connections. These runtime
 mechanisms are stated here to make the version and connection-lifetime
@@ -126,7 +129,7 @@ contract actionable; they are not additional configuration surfaces.
 
 Destination, verified-TLS authority, and exact-header binding prevent the
 runtime from placing a real OAuth credential on an attacker-controlled
-destination or outside the allowed bearer header. This is destination and
+destination or outside the allowed header. This is destination and
 header-placement isolation, not complete credential non-exportability from an
 actively compromised guest. Protection against response reflection from the
 allowed authority and path-specific substitution is outside the current

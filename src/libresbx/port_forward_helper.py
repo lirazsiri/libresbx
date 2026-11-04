@@ -373,6 +373,8 @@ class ForwardingHelper:
             key=self.key,
         )
         helper_pid = os.getpid()
+        if sys.platform == "darwin":
+            argv = (sys.executable, "-m", "libresbx.darwin_processes", str(helper_pid), *argv)
         self._ssh_child = subprocess.Popen(
             argv,
             env=self.environment,
@@ -380,7 +382,10 @@ class ForwardingHelper:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             close_fds=True,
-            preexec_fn=lambda: _arm_parent_death(helper_pid),
+            preexec_fn=(
+                None if sys.platform == "darwin"
+                else lambda: _arm_parent_death(helper_pid)
+            ),
         )
 
     def _terminate_ssh(self) -> None:

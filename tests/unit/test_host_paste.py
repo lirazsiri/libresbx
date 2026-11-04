@@ -17,6 +17,21 @@ from pathlib import Path
 import pytest
 
 import libresbx.host_paste as host_paste_module
+
+
+def _terminal_mode(fd):
+    attributes = termios.tcgetattr(fd)
+    if sys.platform == "darwin":
+        # PENDIN is transient kernel bookkeeping when canonical mode changes.
+        attributes[3] &= ~termios.PENDIN
+    return attributes
+
+
+def _process_stopped(pid):
+    if sys.platform == "darwin":
+        import psutil
+        return psutil.Process(pid).status() == psutil.STATUS_STOPPED
+    return "\nState:\tT" in Path(f"/proc/{pid}/status").read_text()
 from libresbx.host_paste import (
     BRACKETED_PASTE_END,
     BRACKETED_PASTE_START,
@@ -129,7 +144,7 @@ def test_input_pty_preserves_topology_bytes_status_and_inherited_output(
 ):
     host_master, host_slave = os.openpty()
     _set_winsize(host_slave, 41, 113)
-    original_mode = termios.tcgetattr(host_slave)
+    original_mode = _terminal_mode(host_slave)
     stdout_identity = (os.fstat(1).st_dev, os.fstat(1).st_ino)
     stderr_identity = (os.fstat(2).st_dev, os.fstat(2).st_ino)
     paste_calls = 0
@@ -191,7 +206,7 @@ def test_input_pty_preserves_topology_bytes_status_and_inherited_output(
         assert b"<paste-one>" in writes
         assert b"<paste-two>" in writes
         assert writes.index(b"<paste-one>") + 1 == writes.index(b"<paste-two>")
-        assert termios.tcgetattr(host_slave) == original_mode
+        assert _terminal_mode(host_slave) == original_mode
     finally:
         os.close(host_master)
         os.close(host_slave)
@@ -346,7 +361,7 @@ def test_input_pty_propagates_changed_window_size(capfd):
 
 def test_input_pty_forwards_external_signal_and_restores_terminal():
     host_master, host_slave = os.openpty()
-    original_mode = termios.tcgetattr(host_slave)
+    original_mode = _terminal_mode(host_slave)
     parent_pid = os.getpid()
     child = "import signal; signal.pause()"
 
@@ -367,7 +382,7 @@ def test_input_pty_forwards_external_signal_and_restores_terminal():
             == -signal.SIGTERM
         )
         driver.join()
-        assert termios.tcgetattr(host_slave) == original_mode
+        assert _terminal_mode(host_slave) == original_mode
     finally:
         os.close(host_master)
         os.close(host_slave)
@@ -375,7 +390,7 @@ def test_input_pty_forwards_external_signal_and_restores_terminal():
 
 def test_input_pty_preserves_literal_veof_and_ctrl_z_in_child_raw_mode(capfd):
     host_master, host_slave = os.openpty()
-    original_mode = termios.tcgetattr(host_slave)
+    original_mode = _terminal_mode(host_slave)
     child = (
         "import os, tty; tty.setraw(0); data=os.read(0, 2); "
         "print(data.hex(), flush=True)"
@@ -393,7 +408,7 @@ def test_input_pty_preserves_literal_veof_and_ctrl_z_in_child_raw_mode(capfd):
         )
         writer.join()
         assert capfd.readouterr().out == "041a\n"
-        assert termios.tcgetattr(host_slave) == original_mode
+        assert _terminal_mode(host_slave) == original_mode
     finally:
         os.close(host_master)
         os.close(host_slave)
@@ -404,7 +419,7 @@ def test_input_pty_models_host_eof_as_terminal_hangup(
     tmp_path, child_raw, capfd, monkeypatch
 ):
     host_master, host_slave = os.openpty()
-    original_mode = termios.tcgetattr(host_slave)
+    original_mode = _terminal_mode(host_slave)
     real_read = host_paste_module.os.read
     ready = tmp_path / ("raw.ready" if child_raw else "canonical.ready")
     setup = "tty.setraw(0); " if child_raw else ""
@@ -444,13 +459,14 @@ def test_input_pty_models_host_eof_as_terminal_hangup(
         driver.join()
         assert ready.exists()
         assert capfd.readouterr().out == ""
-        assert termios.tcgetattr(host_slave) == original_mode
+        assert _terminal_mode(host_slave) == original_mode
     finally:
         driver.join()
         os.close(host_master)
         os.close(host_slave)
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="validates Linux PTY hangup or Linux guest ownership semantics")
 def test_input_pty_handles_actual_host_terminal_hangup_in_child_raw_mode(
     tmp_path, monkeypatch
 ):
@@ -519,7 +535,7 @@ def test_input_pty_handles_actual_host_terminal_hangup_in_child_raw_mode(
             evidence["payload"] is None and evidence["errno"] == errno.EIO
         )
         with pytest.raises(termios.error) as hung_up:
-            termios.tcgetattr(host_slave)
+            _terminal_mode(host_slave)
         assert hung_up.value.args[0] == errno.EIO
         for descriptor in opened:
             with pytest.raises(OSError):
@@ -535,7 +551,7 @@ def test_input_pty_restores_terminal_and_closes_descriptors_on_start_error(
     monkeypatch
 ):
     host_master, host_slave = os.openpty()
-    original_mode = termios.tcgetattr(host_slave)
+    original_mode = _terminal_mode(host_slave)
     opened: list[int] = []
     real_openpty = host_paste_module.os.openpty
 
@@ -553,7 +569,7 @@ def test_input_pty_restores_terminal_and_closes_descriptors_on_start_error(
                 paste=lambda: HostPasteResult((), True),
                 input_fd=host_slave,
             )
-        assert termios.tcgetattr(host_slave) == original_mode
+        assert _terminal_mode(host_slave) == original_mode
         assert len(opened) == 2
         for descriptor in opened:
             with pytest.raises(OSError):
@@ -678,7 +694,7 @@ def test_pty_resource_cleanup_attempts_every_close_after_failures(monkeypatch):
 
 def test_input_pty_coordinates_job_control_suspend_and_resume(tmp_path):
     host_master, host_slave = os.openpty()
-    original_mode = termios.tcgetattr(host_slave)
+    original_mode = _terminal_mode(host_slave)
     child_pid_path = tmp_path / "job-control-child.pid"
     child = (
         "import os, pathlib, signal; "
@@ -727,15 +743,15 @@ def test_input_pty_coordinates_job_control_suspend_and_resume(tmp_path):
                     pytest.fail("PTY parent did not stop for job control")
                 time.sleep(0.01)
         assert os.WSTOPSIG(stopped_status) == signal.SIGTSTP
-        assert termios.tcgetattr(host_slave) == original_mode
-        assert "\nState:\tT" in Path(f"/proc/{child_pid}/status").read_text()
+        assert _terminal_mode(host_slave) == original_mode
+        assert _process_stopped(child_pid)
 
         os.kill(process.pid, signal.SIGCONT)
         stdout, stderr = process.communicate(timeout=5)
         assert process.returncode == 0
         assert stdout.splitlines() == ["child-resumed", "runner-status:23"]
         assert stderr == ""
-        assert termios.tcgetattr(host_slave) == original_mode
+        assert _terminal_mode(host_slave) == original_mode
     finally:
         if process.poll() is None:
             os.kill(process.pid, signal.SIGCONT)
@@ -800,7 +816,7 @@ def test_input_pty_cancels_suspend_when_sigcont_wins_preparation_race(tmp_path):
                 pytest.fail("suspend preparation window was not reached")
             time.sleep(0.005)
         child_pid = int(child_pid_path.read_text())
-        assert "\nState:\tT" in Path(f"/proc/{child_pid}/status").read_text()
+        assert _process_stopped(child_pid)
 
         os.kill(process.pid, signal.SIGCONT)
         time.sleep(0.02)
@@ -991,6 +1007,7 @@ def test_file_target_precedes_png_and_copies_sequentially(tmp_path):
 
 
 @pytest.mark.parametrize("directory_tree", [False, True], ids=["file", "directory"])
+@pytest.mark.skipif(sys.platform != "linux", reason="validates Linux PTY hangup or Linux guest ownership semantics")
 def test_root_mode_copy_becomes_accessible_to_managed_guest_user(
     tmp_path, directory_tree
 ):

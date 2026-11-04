@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import shutil
 import signal
 import stat
@@ -418,6 +419,14 @@ def _run_hook_bounded(
         reader.start()
 
     def signal_group(signum: int) -> OSError | None:
+        if sys.platform == "darwin":
+            from .darwin_processes import signal_group as signal_darwin_group
+
+            try:
+                signal_darwin_group(process.pid, signum)
+            except OSError as error:
+                return error
+            return None
         try:
             os.killpg(process.pid, signum)
         except ProcessLookupError:
@@ -427,6 +436,10 @@ def _run_hook_bounded(
         return None
 
     def leader_exited() -> bool:
+        if sys.platform == "darwin":
+            from .darwin_processes import child_exited
+
+            return child_exited(process.pid)
         return (
             os.waitid(
                 os.P_PID,
@@ -447,6 +460,14 @@ def _run_hook_bounded(
 
     def group_has_live_descendants() -> bool:
         """Inspect the owned Linux process group without reaping its leader."""
+
+        if sys.platform == "darwin":
+            from .darwin_processes import live_group_members
+
+            try:
+                return bool(live_group_members(process.pid, exclude=process.pid))
+            except OSError:
+                return True
 
         try:
             entries = os.scandir("/proc")

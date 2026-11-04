@@ -127,9 +127,9 @@ class GenieDatabaseSync:
                     )
                     install = (
                         "set -eu; umask 077; "
-                        'mkdir -p -- "$1"; chmod 700 -- "$1"; '
+                        'mkdir -p -- "$1"; chmod 700 "$1"; '
                         'trap \'rm -f -- "$2"\' EXIT; '
-                        'cat >"$2"; chmod 700 -- "$2"; '
+                        'cat >"$2"; chmod 700 "$2"; '
                         'test "$(sha256sum -- "$2" | cut -d " " -f 1)" = "$4"; '
                         'mv -f -- "$2" "$3"'
                     )

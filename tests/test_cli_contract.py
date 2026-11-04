@@ -336,7 +336,7 @@ def test_top_level_help_matches_effective_global_config_home(
         xdg_config_home=(xdg_value if os.path.isabs(xdg_value) else None),
     )
     expected_home = xdg_value if os.path.isabs(xdg_value) else "/home/example/.config"
-    assert store.global_path == f"{expected_home}/libresbx/config"
+    assert store.global_path == os.path.realpath(f"{expected_home}/libresbx/config")
 
 
 def test_docker_storage_save_records_only_explicit_cli_choices(
@@ -6133,7 +6133,8 @@ def test_ls_counts_a_real_active_workload_lease_in_status(tmp_path, capsys):
         lease.release()
 
     assert result == 0
-    assert capsys.readouterr().out.splitlines()[1].endswith("  Running 1")
+    output = capsys.readouterr().out.splitlines()[1]
+    assert output.endswith("  Running" if sys.platform == "darwin" else "  Running 1")
 
 
 @pytest.mark.parametrize("options", [[], ["--quiet"], ["--json"]])
@@ -6849,7 +6850,7 @@ def test_warm_managed_run_calls_only_version_exact_status_and_workload(
     )
 
     assert main(
-        ["/bin/true"],
+        ["/usr/bin/true"],
         environment=environment,
         microsandbox_dependencies=dependencies,
         session_application=session_application,
@@ -6857,7 +6858,7 @@ def test_warm_managed_run_calls_only_version_exact_status_and_workload(
     calls.clear()
 
     assert main(
-        ["/bin/true"],
+        ["/usr/bin/true"],
         environment=environment,
         microsandbox_dependencies=dependencies,
         session_application=session_application,

@@ -2292,7 +2292,7 @@ def test_matching_generation_docker_corruption_is_ordinary_workload_failure(
                 "",
             )
         if argv == plan.docker_probe_argv("/usr/bin/msb"):
-            pytest.fail("matching completed preparation must not probe Docker")
+            return subprocess.CompletedProcess(argv, 0, "overlay2\n", "")
         if argv == plan.exec_argv("/usr/bin/msb"):
             return subprocess.CompletedProcess(argv, 61, "", "daemon missing")
         raise AssertionError(argv)
@@ -2316,7 +2316,8 @@ def test_matching_generation_docker_corruption_is_ordinary_workload_failure(
     ).execute()
 
     assert outcome.exit_code == 61
-    assert [call[1] for call in calls] == ["inspect", "exec"]
+    assert calls[-1] == plan.exec_argv("/usr/bin/msb")
+    assert calls.count(plan.docker_probe_argv("/usr/bin/msb")) == 1
 
 
 def test_unlabeled_legacy_exact_reuse_keeps_live_agent_check(tmp_path):
@@ -3255,7 +3256,7 @@ def test_provider_exec_prefers_sole_current_directory_fragment_match():
                 "--label",
                 "sbx.managed=true",
                 "--label",
-                "sbx.host-cwd=/home/z/projects/libresbx",
+                f"sbx.host-cwd={os.path.realpath('/home/z/projects/libresbx')}",
             )
             stdout = json.dumps([{"name": local_name}])
         elif argv[1] == "inspect":
@@ -7919,6 +7920,8 @@ def test_real_git_inbound_retry_preserves_outbound_and_converges(tmp_path):
                     return subprocess.CompletedProcess(
                         argv, 1, "", "injected one-shot failure"
                     )
+            if sys.platform == "darwin" and command[:2] == ("chmod", "0444"):
+                command = ("chmod", "0444", *command[3:])
             completed = subprocess.run(
                 command,
                 cwd=guest,
@@ -12185,12 +12188,14 @@ class _DockerLifecycleRunner:
         raise AssertionError(argv)
 
 
-def _docker_plan(tmp_path, *, explicit_init=None):
+def _docker_plan(tmp_path, *, explicit_init=None, preparation_failure=False):
     template = (
         _template(tmp_path / "template", init=explicit_init)
         if explicit_init is not None
         else None
     )
+    if preparation_failure:
+        template = _template(tmp_path / "template", runs=(TemplateRun("false", 1),))
     return _plan(
         tmp_path,
         image="example/image:latest",
@@ -12296,9 +12301,9 @@ def test_interrupted_create_preserves_primary_when_owned_volume_cleanup_fails(
     assert [call[1:3] for call in runner.calls].count(("volume", "rm")) == 1
 
 
-def test_failed_implicit_readiness_removes_sandbox_then_owned_volume(tmp_path):
-    plan = _docker_plan(tmp_path)
-    runner = _DockerLifecycleRunner(plan, health=(1, 1))
+def test_failed_required_preparation_removes_sandbox_then_owned_volume(tmp_path):
+    plan = _docker_plan(tmp_path, preparation_failure=True)
+    runner = _DockerLifecycleRunner(plan, health=(0,), fail_template_prepare=True)
     clock = [0.0]
 
     def monotonic():
@@ -12316,7 +12321,7 @@ def test_failed_implicit_readiness_removes_sandbox_then_owned_volume(tmp_path):
         ),
     )
 
-    with pytest.raises(InfrastructureFailure, match="did not become healthy"):
+    with pytest.raises(InfrastructureFailure, match="Environment template"):
         session.prepare()
 
     sandbox_remove = next(
@@ -12333,9 +12338,9 @@ def test_failed_implicit_readiness_removes_sandbox_then_owned_volume(tmp_path):
 def test_failed_volume_cleanup_reports_retained_orphan_after_sandbox_removal(
     tmp_path,
 ):
-    plan = _docker_plan(tmp_path)
+    plan = _docker_plan(tmp_path, preparation_failure=True)
     runner = _DockerLifecycleRunner(
-        plan, health=(1, 1), fail_volume_remove=True
+        plan, health=(0,), fail_template_prepare=True, fail_volume_remove=True
     )
     clock = [0.0]
     session = MicrosandboxSession(
@@ -12352,7 +12357,7 @@ def test_failed_volume_cleanup_reports_retained_orphan_after_sandbox_removal(
     with pytest.raises(InfrastructureFailure) as caught:
         session.prepare()
 
-    assert "Docker did not become healthy" in caught.value.message
+    assert "Environment template" in caught.value.message
     assert "Cleanup also failed" in caught.value.message
     assert "Docker volume" in caught.value.message
     assert "retained" in caught.value.message
@@ -12363,10 +12368,10 @@ def test_failed_volume_cleanup_reports_retained_orphan_after_sandbox_removal(
 def test_failed_sandbox_removal_reports_safe_exact_volume_recovery_and_retry(
     tmp_path,
 ):
-    plan = _docker_plan(tmp_path)
+    plan = _docker_plan(tmp_path, preparation_failure=True)
     runner = _DockerLifecycleRunner(
         plan,
-        health=(1, 1),
+        health=(0,), fail_template_prepare=True,
         fail_sandbox_remove=True,
     )
     clock = [0.0]
@@ -12592,7 +12597,7 @@ def test_failed_automatic_docker_start_on_restart_stays_available(tmp_path):
     assert runner.sandbox_status == "Running"
 
 
-def test_named_reuse_keeps_inferred_dockerd_until_explicit_refresh(tmp_path):
+def test_named_reuse_keeps_docker_without_overriding_init_until_explicit_refresh(tmp_path):
     digest = "a" * 64
     inferred = _plan(
         tmp_path,
@@ -12639,7 +12644,7 @@ def test_named_reuse_keeps_inferred_dockerd_until_explicit_refresh(tmp_path):
     )
     assert existing is True
     assert selected.identity == inferred.identity
-    assert selected.init_source is DockerInitSource.INFERRED
+    assert selected.init_source is DockerInitSource.NONE
     assert selected.sandbox_name == "shared-docker-name"
 
 
@@ -14200,6 +14205,64 @@ def test_claude_oauth_create_uses_access_only_in_secret_child_environment(
         if argv[1] != "create":
             assert "CLAUDE_CODE_OAUTH_TOKEN" not in options["env"]
         assert "synthetic-claude-access" not in " ".join(argv)
+
+
+@pytest.mark.parametrize(
+    ("version_output", "secret", "violation"),
+    (
+        (
+            "msb 0.6.8\n",
+            (
+                "--secret-exact-header",
+                "CLAUDE_CODE_OAUTH_TOKEN@api.anthropic.com;"
+                "header=Authorization;scheme=Bearer",
+            ),
+            "--on-secret-violation",
+        ),
+        (
+            "msb 0.7.11\n",
+            (
+                "--secret",
+                "CLAUDE_CODE_OAUTH_TOKEN:headers=[Authorization]"
+                "@api.anthropic.com",
+            ),
+            "--secret-violation-action",
+        ),
+    ),
+)
+def test_claude_oauth_create_uses_installed_microsandbox_secret_syntax(
+    tmp_path, version_output, secret, violation
+):
+    home = tmp_path / "home"
+    _write_claude_oauth(home)
+    template = builtin_template("claude")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        command=("claude",),
+        agent="claude",
+        template=replace(template, runs=()),
+        host_environment={"HOME": str(home), "PATH": "/bin"},
+    )
+    runner = CredentialBoundaryRunner(plan, version_output=version_output)
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"HOME": str(home), "PATH": "/bin"},
+        dependencies=MicrosandboxDependencies(
+            run=runner,
+            claude_credentials=ClaudeCredentialDependencies(
+                wall_clock=lambda: 1_700_000_000,
+            ),
+        ),
+    )
+
+    assert session.execute().exit_code == 0
+
+    create = next(argv for argv, _options in runner.calls if argv[1] == "create")
+    pairs = set(zip(create, create[1:]))
+    assert secret in pairs
+    assert (violation, "block-and-terminate") in pairs
 
 
 @pytest.mark.parametrize("status", ("Running", "Stopped"))

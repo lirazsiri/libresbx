@@ -171,7 +171,7 @@ class _SnapshotRunner:
         self.calls.append(argv)
         operation = argv[1]
         if operation == "--version":
-            return subprocess.CompletedProcess(argv, 0, "msb 0.6.7\n", "")
+            return subprocess.CompletedProcess(argv, 0, "msb 0.6.8\n", "")
         if operation == "list":
             records = (
                 f'[{{"name": {json.dumps(self.plan.sandbox_name)}}}]'
@@ -240,6 +240,8 @@ class _MemoryCopyRunner:
         argv = tuple(argv)
         self.calls.append(argv)
         operation = argv[1]
+        if operation == "--version":
+            return subprocess.CompletedProcess(argv, 0, "msb 0.6.8\n", "")
         if operation == "list":
             records = (
                 f'[{{"name": {json.dumps(self.plan.sandbox_name)}}}]'
@@ -1160,7 +1162,7 @@ def test_builtin_claude_subscription_forwards_only_allowlisted_theme(
 ):
     template = builtin_template("claude")
     assert template is not None
-    assert template.entrypoint is not None
+    assert template.command is not None
     plan = _claude_plan(
         tmp_path,
         {
@@ -1177,7 +1179,7 @@ def test_builtin_claude_subscription_forwards_only_allowlisted_theme(
             "permissions": {"allow": ["must-not-cross"]},
         },
         template=template,
-        command=(*template.entrypoint, "-p", "fixture prompt"),
+        command=(*template.command, "-p", "fixture prompt"),
         disable_credential_isolation=disable_credential_isolation,
     )
 
@@ -1234,7 +1236,7 @@ def test_standalone_claude_template_excludes_complete_host_snapshot(tmp_path):
 def test_invalid_or_missing_claude_theme_is_not_forwarded(tmp_path, settings):
     template = builtin_template("claude")
     assert template is not None
-    assert template.entrypoint is not None
+    assert template.command is not None
 
     plan = _claude_plan(
         tmp_path,
@@ -1248,10 +1250,10 @@ def test_invalid_or_missing_claude_theme_is_not_forwarded(tmp_path, settings):
         },
         settings=settings,
         template=template,
-        command=template.entrypoint,
+        command=template.command,
     )
 
-    assert plan.command == template.entrypoint
+    assert plan.command == template.command
 
 
 def test_claude_snapshot_fresh_parent_is_created_private(tmp_path):

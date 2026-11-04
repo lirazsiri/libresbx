@@ -203,7 +203,7 @@ class TestUsage:
         assert "the run command is implicit" in r.stdout
         assert r.stdout.count("man sbx") == 1
         assert (
-            "  sbx path/to/project             Open a shell in path/to/project\n"
+            "  sbx -t codex /bin/bash          Run a shell in the Codex template\n"
             in r.stdout
         )
         assert r.stdout.endswith(
@@ -211,7 +211,7 @@ class TestUsage:
             "keepalive; global file is libresbx/config under absolute "
             "$XDG_CONFIG_HOME, otherwise $HOME/.config.\n"
         )
-        assert len(r.stdout.splitlines()) <= 50
+        assert len(r.stdout.splitlines()) <= 51
         option_lines = [
             line
             for line in r.stdout.splitlines()
@@ -672,7 +672,8 @@ class TestUsage:
             },
             microsandbox_dependencies=MicrosandboxDependencies(
                 run=run,
-                host_agents=HostAgentDependencies(which=lambda *_args: None),
+                host_agents=HostAgentDependencies(
+                    system=lambda: "Linux", machine=lambda: "x86_64",which=lambda *_args: None),
             ),
         )
 
@@ -783,7 +784,8 @@ class TestUsage:
             },
             microsandbox_dependencies=MicrosandboxDependencies(
                 run=run,
-                host_agents=HostAgentDependencies(which=lambda *_args: None),
+                host_agents=HostAgentDependencies(
+                    system=lambda: "Linux", machine=lambda: "x86_64",which=lambda *_args: None),
             ),
         )
 
@@ -1105,6 +1107,7 @@ class TestUsage:
             environment={"HOME": str(home), "XDG_CONFIG_HOME": str(xdg)},
             microsandbox_dependencies=MicrosandboxDependencies(
                 host_agents=HostAgentDependencies(
+                    system=lambda: "Linux", machine=lambda: "x86_64",
                     which=lambda *args: discoveries.append(args) or None
                 )
             ),
@@ -1168,6 +1171,7 @@ class TestUsage:
             },
             microsandbox_dependencies=MicrosandboxDependencies(
                 host_agents=HostAgentDependencies(
+                    system=lambda: "Linux", machine=lambda: "x86_64",
                     which=lambda _name, _path: str(command),
                     bounded_run=lambda argv, **kwargs: subprocess.CompletedProcess(
                         argv, 0, version, b""
@@ -1208,6 +1212,7 @@ class TestUsage:
             environment={"HOME": str(home), "XDG_CONFIG_HOME": str(xdg)},
             microsandbox_dependencies=MicrosandboxDependencies(
                 host_agents=HostAgentDependencies(
+                    system=lambda: "Linux", machine=lambda: "x86_64",
                     which=lambda *args: discoveries.append(args) or None
                 )
             ),
@@ -1264,6 +1269,7 @@ class TestUsage:
             environment={"HOME": str(home), "PATH": str(command.parent)},
             microsandbox_dependencies=MicrosandboxDependencies(
                 host_agents=HostAgentDependencies(
+                    system=lambda: "Linux", machine=lambda: "x86_64",
                     which=lambda _name, _path: str(command),
                     bounded_run=host_run,
                 )
@@ -1315,6 +1321,7 @@ class TestUsage:
             environment={"HOME": str(home), "PATH": "/missing"},
             microsandbox_dependencies=MicrosandboxDependencies(
                 host_agents=HostAgentDependencies(
+                    system=lambda: "Linux", machine=lambda: "x86_64",
                     which=lambda _name, _path: None
                 )
             ),
@@ -1353,6 +1360,7 @@ class TestUsage:
             environment={"HOME": str(home), "PATH": "/missing"},
             microsandbox_dependencies=MicrosandboxDependencies(
                 host_agents=HostAgentDependencies(
+                    system=lambda: "Linux", machine=lambda: "x86_64",
                     which=lambda _name, _path: None
                 )
             ),
@@ -1427,6 +1435,7 @@ class TestUsage:
             microsandbox_dependencies=MicrosandboxDependencies(
                 git_run=git_run,
                 host_agents=HostAgentDependencies(
+                    system=lambda: "Linux", machine=lambda: "x86_64",
                     which=lambda _name, _path: None
                 ),
             ),

@@ -580,13 +580,14 @@ def _fake_msb_inventory_runner(
 )
 def test_fake_tmux_setup_failures_leave_no_server_or_transport(
     tmp_path: Path,
+    request,
     monkeypatch: pytest.MonkeyPatch,
     failure: str,
 ) -> None:
     """Arm exact-socket cleanup before every post-creation failure."""
 
-    tmux_tmp = tmp_path / "tmux"
-    tmux_tmp.mkdir()
+    tmux_tmp = Path(tempfile.mkdtemp(prefix="lbx-tmux-", dir="/tmp"))
+    request.addfinalizer(lambda: shutil.rmtree(tmux_tmp))
     terminal = _HostTmux(
         Path("/fake/tmux"),
         cwd=tmp_path,
