@@ -7,37 +7,28 @@ and commit without modifying the host checkout. Afterward, new committed work
 appears on the host as remote branches without changing its checkout or local
 branches.
 
-`libresbx` is also installed as a convenience alias. The examples use `sbx`.
+`libresbx` is also installed as a convenience alias.
 
 ## Install
 
-LibreSBX requires Python 3.10+, Microsandbox CLI 0.6.8+, and Linux x86-64/ARM64
-or Apple silicon macOS. Linux needs `/dev/kvm`:
+Install LibreSBX, Python, and Microsandbox:
 
 ```bash
-curl -fsSL https://install.microsandbox.dev | sh
-msb doctor
+curl -fsSL https://raw.githubusercontent.com/lirazsiri/libresbx/main/install.sh | sh && export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Then install LibreSBX and its manual from this repository:
+Supports **Apple silicon macOS** and **AMD64/ARM64 Linux** with glibc 2.28+
+and accessible `/dev/kvm`. Intel Macs are unsupported by Microsandbox;
+Linux VMs need nested virtualization.
 
-```bash
-make install
-```
+Try `sbx /bin/echo hello`. Use `sbx update` for stable releases.
+Interactive update prompts snooze for 24 hours when declined; noninteractive
+runs never check or prompt.
+See [installation details](docs/installation.md).
+Clipboard paste needs `wl-clipboard` (Wayland) or `xclip` (X11).
 
-This uses pipx. With uv, including on macOS, use:
-
-```bash
-uv tool install .
-make install-man
-```
-
-If you install the command directly with `pipx install .`, run `make install-man`
-as well.
-
-LibreSBX's 0.6.8 minimum includes OAuth forwarding, introduced in Microsandbox
-0.6.7. Ctrl+V host-file paste also requires `wl-clipboard` on Wayland or
-`xclip` on X11.
+For pipx development, use `make install`;
+`make install-man` installs manuals.
 
 ## Quick start
 
@@ -100,6 +91,7 @@ and reports ambiguity when several exist. A template such as `claude` or
 | `sbx rm [--all] [--force] SELECTOR` | Remove sandboxes; force may discard work |
 | `sbx cp SOURCE DESTINATION` | Copy a file to or from a sandbox |
 | `sbx diagnose` | Check local prerequisites (`doctor` is an alias) |
+| `sbx update` | Install the latest published stable LibreSBX release |
 
 Selectors match a sandbox name or its starting directory. Use `sbx --help`,
 `sbx help COMMAND`, or `man sbx` for complete
