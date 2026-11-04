@@ -11995,6 +11995,44 @@ def test_image_resolution_rejects_invalid_provider_identity(document, message):
     ]
 
 
+@pytest.mark.parametrize("status", [0, 9])
+def test_image_pull_shows_native_output_and_ongoing_progress_even_when_silent(status):
+    messages = []
+    waiting_seen = threading.Event()
+
+    def progress(message):
+        messages.append(message)
+        if message.startswith("Still preparing image"):
+            waiting_seen.set()
+
+    def run(argv, **kwargs):
+        if argv[1:3] == ("image", "pull"):
+            assert messages[0].startswith("Preparing Microsandbox image")
+            assert kwargs["stdout"] is sys.stderr
+            assert kwargs["stderr"] is sys.stderr
+            assert not kwargs.get("capture_output")
+            assert waiting_seen.wait(2), "silent image pull has no progress indication"
+            return subprocess.CompletedProcess(argv, status, "", "pull diagnostic")
+        return subprocess.CompletedProcess(argv, 0, json.dumps({
+            "reference": "example/image:latest",
+            "digest": "sha256:" + "a" * 64,
+            "config": {"labels": {}},
+        }), "")
+
+    kwargs = dict(
+        executable="/usr/bin/msb", environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+        progress=progress, progress_interval=0.01,
+    )
+    if status:
+        with pytest.raises(InfrastructureFailure, match="pull diagnostic"):
+            resolve_microsandbox_image("example/image:latest", **kwargs)
+        assert not any("is ready" in message for message in messages)
+    else:
+        resolve_microsandbox_image("example/image:latest", **kwargs)
+        assert messages[-1] == "Microsandbox image 'example/image:latest' is ready."
+
+
 def test_image_pull_failure_stops_before_inspection():
     calls = []
 

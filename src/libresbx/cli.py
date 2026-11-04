@@ -531,7 +531,7 @@ def _configured_docker_size(
     return options.docker_size or document.docker_size or "50G"
 
 
-def _write_verbose_progress(message: str) -> None:
+def _write_progress(message: str) -> None:
     """Render backend progress as a comment, apart from command output."""
 
     print(f"# {message.removeprefix('# ')}", file=sys.stderr, flush=True)
@@ -1073,6 +1073,7 @@ def _run_microsandbox(
             executable=executable,
             environment=msb_environment,
             dependencies=dependencies,
+            progress=_write_progress,
         )
         plan = build(resolved_template, agent_payload, image_resolution)
         fallback_plan = (
@@ -1187,6 +1188,7 @@ def _run_microsandbox(
                 executable=executable,
                 environment=msb_environment,
                 dependencies=dependencies,
+                progress=_write_progress,
             )
             plan = build(resolved_template, agent_payload, image_resolution)
             fallback_plan = (
@@ -1273,9 +1275,9 @@ def _run_microsandbox(
         plan,
         executable=executable,
         host_environment=msb_environment,
-        progress=_write_verbose_progress if options.verbose else None,
+        progress=_write_progress,
         ready=managed_ready,
-        progress_interval=None if sys.stderr.isatty() else 10.0,
+        progress_interval=10.0,
         verbose=options.verbose,
         dependencies=dependencies,
         workspace_hooks=hooks,

@@ -337,18 +337,48 @@ def resolve_microsandbox_image(
     executable: str,
     environment: Mapping[str, str],
     dependencies: MicrosandboxDependencies | None = None,
+    progress: Callable[[str], None] | None = None,
+    progress_interval: float = 10.0,
 ) -> ResolvedMicrosandboxImage:
     """Pull, inspect, and normalize one OCI image before planning resources."""
 
     if not reference:
         raise ValueError("image reference must not be empty")
+    if progress_interval <= 0:
+        raise ValueError("progress interval must be positive")
     resolved = dependencies or MicrosandboxDependencies()
-    _run_provider_checked(
-        resolved.run,
-        (executable, "image", "pull", reference),
-        environment,
-        "pull image",
-    )
+    stopped = threading.Event()
+    reporter = None
+    if progress is not None:
+        progress(
+            f"Preparing Microsandbox image '{reference}'. "
+            "First download may take a while."
+        )
+
+        def report_pull() -> None:
+            elapsed = progress_interval
+            while not stopped.wait(progress_interval):
+                progress(
+                    f"Still preparing image '{reference}' ({elapsed:g}s elapsed)."
+                )
+                elapsed += progress_interval
+
+        reporter = threading.Thread(target=report_pull, daemon=True)
+        reporter.start()
+    try:
+        _run_provider_checked(
+            resolved.run,
+            (executable, "image", "pull", reference),
+            environment,
+            "pull image",
+            stream_output=progress is not None,
+        )
+    finally:
+        stopped.set()
+        if reporter is not None:
+            reporter.join()
+    if progress is not None:
+        progress(f"Microsandbox image '{reference}' is ready.")
     argv = (
         executable,
         "image",
@@ -7379,14 +7409,19 @@ def _run_provider_checked(
     operation,
     *,
     failure_diagnostic: Callable[[], str | None] | None = None,
+    stream_output: bool = False,
 ):
     try:
         completed = run(
             argv,
             env=environment,
             check=False,
-            capture_output=True,
             text=True,
+            **(
+                {"stdout": sys.stderr, "stderr": sys.stderr}
+                if stream_output
+                else {"capture_output": True}
+            ),
         )
     except (OSError, ValueError) as error:
         raise _failure(f"Could not {operation}: {error}") from error
