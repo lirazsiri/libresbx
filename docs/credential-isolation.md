@@ -15,7 +15,7 @@ explicit live-mount fallback, which intentionally removes that boundary.
 |---|---|---|---|
 | Codex | ChatGPT OAuth | The current access token is restricted to the `Authorization: Bearer` header at `chatgpt.com`. A non-secret guest facade supplies the local account fields Codex needs. Refresh and ID tokens stay out of Microsandbox. | Complete `codex login` on the host. |
 | Codex | `OPENAI_API_KEY` | The key is mapped only for `api.openai.com`. | Export a valid key in the host environment. |
-| Claude | Subscription OAuth, built-in or no-`FROM` overlay | The current access token is exposed as `CLAUDE_CODE_OAUTH_TOKEN` only for the `Authorization: Bearer` header at `api.anthropic.com`; the real credential file stays on the host. | Complete host Claude sign-in and keep `~/.claude/.credentials.json` available. |
+| Claude | Subscription OAuth, built-in or no-`FROM` overlay | The current access token is exposed as `CLAUDE_CODE_OAUTH_TOKEN` only for the `Authorization: Bearer` header at `api.anthropic.com`; the real credential stays on the host. | Complete host Claude Code sign-in; macOS Keychain logins are supported. |
 | Claude | Subscription OAuth, standalone custom `FROM` | The real host credential file is projected read-write at `/root/.claude/.credentials.json`; this is not the isolated boundary. | Complete host Claude sign-in and accept the writable exposure, or use a built-in/no-`FROM` template. |
 | Claude | `ANTHROPIC_API_KEY` | API-key authentication is passed independently of the subscription credential file. | Export a valid key in the host environment. |
 
@@ -49,14 +49,16 @@ With `OPENAI_API_KEY`, LibreSBX creates or updates the provider mapping for
 
 ### Claude
 
-Built-in Claude subscription OAuth and no-`FROM` Claude overlays keep the
-host's real `~/.claude/.credentials.json` out of the guest. LibreSBX reads the
-current access token and account identity, but the host file remains canonical.
+Built-in Claude subscription OAuth and no-`FROM` Claude overlays keep the host's
+real `~/.claude/.credentials.json` out of the guest. LibreSBX reads the current
+access token and account identity from that file, or from Claude Code's
+macOS Keychain entry when that file is absent. The host credential store remains
+canonical; Keychain tokens are never exported to a host file.
 
 Before an invocation, LibreSBX rereads the host credential. When the token is
 within its refresh window, it invokes the host Claude CLI in safe,
 non-interactive mode so Claude's own client can rotate and rewrite its
-credential file. LibreSBX does not implement Anthropic's OAuth refresh
+credential store. LibreSBX does not implement Anthropic's OAuth refresh
 protocol. Claude has no metadata-only forced refresh, so a token that is close
 to expiry but remains server-valid may be retried at the next invocation.
 

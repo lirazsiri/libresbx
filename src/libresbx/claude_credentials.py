@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -24,6 +25,31 @@ CLAUDE_REFRESH_TIMEOUT_SECONDS = 30.0
 CLAUDE_LOCK_TIMEOUT_SECONDS = CLAUDE_REFRESH_TIMEOUT_SECONDS + 1.0
 _LOCK_POLL_SECONDS = 0.05
 _CLAUDE_ACCOUNT_LABEL_DOMAIN = b"libresbx-claude-account-label-v1"
+
+
+def _read_keychain_credentials(_credentials_path: str) -> bytes | None:
+    """Read the default macOS Claude Code login without exporting it to disk."""
+
+    if sys.platform != "darwin":
+        return None
+    try:
+        completed = subprocess.run(
+            (
+                "/usr/bin/security", "find-generic-password",
+                "-s", "Claude Code-credentials", "-w",
+            ),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError("host Claude Keychain credentials could not be read") from None
+    if completed.returncode == 44:  # errSecItemNotFound
+        return None
+    if completed.returncode != 0:
+        raise ValueError("host Claude Keychain credentials could not be read")
+    return completed.stdout
 
 
 class ClaudeCredentialFailure(RuntimeError):
@@ -116,6 +142,7 @@ class ClaudeCredentialDependencies:
     wall_clock: Callable[[], float] = time.time
     monotonic: Callable[[], float] = time.monotonic
     sleep: Callable[[float], None] = time.sleep
+    read_keychain: Callable[[str], bytes | None] | None = None
 
 
 @dataclass(frozen=True)
@@ -243,7 +270,8 @@ class ClaudeOAuthPreflight:
     def _load_selected(self) -> tuple[ClaudeOAuthCredentials, int]:
         try:
             credentials = load_claude_oauth_credentials(
-                self._credentials_path, self._profile_path
+                self._credentials_path, self._profile_path,
+                keychain_read=self._dependencies.read_keychain,
             )
         except (OSError, ValueError) as error:
             raise ClaudeCredentialFailure(
@@ -269,13 +297,26 @@ class ClaudeOAuthPreflight:
 def load_claude_oauth_credentials(
     credentials_path: str,
     profile_path: str,
+    *,
+    keychain_read: Callable[[str], bytes | None] | None = None,
 ) -> ClaudeOAuthCredentials:
     """Load only Claude's access token, trusted expiry, and redacted identity."""
 
-    credentials = _read_object(
-        credentials_path,
-        description="host Claude credentials",
-    )
+    try:
+        credentials = _read_object(
+            credentials_path,
+            description="host Claude credentials",
+        )
+    except FileNotFoundError:
+        raw = (keychain_read or _read_keychain_credentials)(credentials_path)
+        if raw is None:
+            raise
+        try:
+            credentials = json.loads(raw)
+        except (UnicodeError, json.JSONDecodeError):
+            raise ValueError("host Claude Keychain credentials are not valid JSON") from None
+        if not isinstance(credentials, dict):
+            raise ValueError("host Claude Keychain credentials must contain a JSON object")
     oauth = credentials.get("claudeAiOauth")
     if not isinstance(oauth, dict):
         raise ValueError("host Claude credentials have no OAuth state")

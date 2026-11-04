@@ -1250,27 +1250,33 @@ class MicrosandboxPlan:
                 relative_source = _AGENT_AUTH_RELATIVE[agent]
                 destination = _agent_credential_destination(agent, effective_image)
                 source = canonicalize(os.path.join(home, relative_source))
-                if exists(source):
+                profile_path = canonicalize(os.path.join(home, ".claude.json"))
+                credential_key = (source, profile_path)
+                credentials = (
+                    facts._claude_credentials.get(credential_key)
+                    if facts is not None and builtin_agent == "claude"
+                    else None
+                )
+                if (
+                    builtin_agent == "claude"
+                    and credentials is None
+                    and not exists(source)
+                    and exists(profile_path)
+                ):
+                    try:
+                        credentials = load_claude_oauth_credentials(source, profile_path)
+                    except FileNotFoundError as error:
+                        if error.filename != source:
+                            raise
+                if exists(source) or credentials is not None:
                     if builtin_agent == "claude":
-                        profile_path = canonicalize(
-                            os.path.join(home, ".claude.json")
-                        )
-                        credential_key = (source, profile_path)
-                        credentials = (
-                            facts._claude_credentials.get(credential_key)
-                            if facts is not None
-                            else None
-                        )
                         if credentials is None:
                             credentials = load_claude_oauth_credentials(
                                 source,
                                 profile_path,
                             )
-                            if facts is not None:
-                                facts._claude_credentials[credential_key] = (
-                                    credentials
-                                )
                         if facts is not None:
+                            facts._claude_credentials[credential_key] = credentials
                             initial_claude_credentials = credentials
                         secrets.append(
                             (CLAUDE_OAUTH_SECRET_ENV, "api.anthropic.com")

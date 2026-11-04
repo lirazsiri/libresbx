@@ -20,6 +20,7 @@ from libresbx.errors import InfrastructureFailure
 from libresbx.git_return import StateLayout
 from libresbx.microsandbox_backend import (
     MicrosandboxDependencies,
+    MicrosandboxInvocationFacts,
     MicrosandboxPlan,
     MicrosandboxProjection,
     MicrosandboxSession,
@@ -120,6 +121,48 @@ def _claude_plan(
         memory="1G",
         disable_credential_isolation=disable_credential_isolation,
     )
+
+
+def test_builtin_claude_projects_keychain_login_without_a_host_credential_file(
+    tmp_path, monkeypatch
+):
+    file_plan = _claude_plan(tmp_path, {
+        "hasCompletedOnboarding": True,
+        "oauthAccount": {
+            "organizationUuid": "fixture-org-uuid",
+            "organizationName": "Fixture Org",
+            "emailAddress": "fixture@example.test",
+        },
+    })
+    credentials = tmp_path / "host-home/.claude/.credentials.json"
+    stored = credentials.read_bytes()
+    credentials.unlink()
+    reads = []
+
+    def read_keychain(path):
+        reads.append(path)
+        return stored
+
+    monkeypatch.setattr(
+        "libresbx.claude_credentials._read_keychain_credentials", read_keychain,
+    )
+    facts = MicrosandboxInvocationFacts()
+    for _attempt in range(2):
+        plan = MicrosandboxPlan.build(
+            str(tmp_path / "workspace"), ("claude",),
+            agent="claude", template=builtin_template("claude"),
+            host_environment={"HOME": str(tmp_path / "host-home")},
+            state_layout=StateLayout(str(tmp_path / "state")), facts=facts,
+        )
+        assert plan.claude_credential_boundary == file_plan.claude_credential_boundary
+        assert plan.secrets == (("CLAUDE_CODE_OAUTH_TOKEN", "api.anthropic.com"),)
+        assert dict(plan.environment)["CLAUDE_CODE_OAUTH_TOKEN"] == "$MSB_CLAUDE_CODE_OAUTH_TOKEN"
+        assert dict(plan.secret_environment)["CLAUDE_CODE_OAUTH_TOKEN"] == "fixture-oauth-token"
+        assert plan.claude_account_snapshot is not None
+        assert not any(item.source == str(credentials) for item in plan.projections)
+        assert "fixture-oauth-token" not in "\0".join(plan.create_argv("/usr/bin/msb"))
+    assert reads == [str(credentials)]
+    assert not credentials.exists()
 
 
 def _tree_inventory(root):
