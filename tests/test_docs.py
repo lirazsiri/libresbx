@@ -1096,6 +1096,35 @@ def test_sync_hook_fixture_examples_are_executable_and_convergent(tmp_path):
     assert (project / ".libresbx-python-sync").read_text() == "python:sync\n"
 
 
+def test_genie_database_sync_serializes_sandboxes_for_one_project(tmp_path):
+    import fcntl
+    import importlib.util
+    import threading
+
+    example = Path(__file__).resolve().parents[1] / "examples/sync-hooks/genie_db_sync.py"
+    spec = importlib.util.spec_from_file_location("genie_sync_example", example)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    project = tmp_path / "project"
+    (project / ".genie").mkdir(parents=True)
+    state = tmp_path / "state"
+    state.mkdir()
+    sync = object.__new__(module.GenieDatabaseSync)
+    sync._host_project = project
+    sync._state_directory = lambda: state
+    entered = threading.Event()
+    sync._synchronize_locked = lambda _state: entered.set() or "done"
+
+    with (state / "sync.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        thread = threading.Thread(target=sync.synchronize)
+        thread.start()
+        assert not entered.wait(0.1)
+    thread.join(timeout=2)
+    assert not thread.is_alive()
+    assert entered.is_set()
+
+
 def test_genie_database_sync_example_is_executable_and_convergent(tmp_path):
     root = Path(__file__).parents[1]
     example = root / "examples" / "sync-hooks" / "genie_db_sync.py"

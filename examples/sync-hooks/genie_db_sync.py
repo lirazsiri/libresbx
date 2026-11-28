@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -560,6 +561,17 @@ class GenieDatabaseSync:
         if not host_directory.is_dir():
             return "nothing to sync"
 
+        # Every sandbox for a project shares the mirror and its snapshots.
+        # Keep the entire exchange exclusive, including the fingerprint check
+        # and guest upload, so another sandbox cannot replace the mirror midway.
+        state = self._state_directory()
+        with (state / "sync.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return self._synchronize_locked(state)
+
+    def _synchronize_locked(self, state: Path) -> str:
+        host_directory = self._host_project / ".genie"
+
         host_database = host_directory / "genie.db"
         guest_database = self._guest_root / ".genie" / "genie.db"
         host_exists = host_database.is_file()
@@ -568,7 +580,6 @@ class GenieDatabaseSync:
         if not host_exists and not guest_exists:
             return "nothing to sync"
 
-        state = self._state_directory()
         # A stable mirror gives Genie's snapshots a stable pair identity.
         mirror = state / "guest.sqlite"
 
