@@ -33,6 +33,7 @@ from .environment_templates import (
     template_exists,
 )
 from .git_return import (
+    HOST_CWD_LABEL,
     DirectSyncRef,
     DirectSyncResult,
     GenerationState,
@@ -1918,6 +1919,27 @@ def _provider_lifecycle_hooks(
     facts: MicrosandboxInvocationFacts | None = None,
     session_provider: SessionProvider | None = None,
 ) -> MicrosandboxLifecycleHooks:
+    def exec_autostop(isolated: object | None, labels: Mapping[str, object]) -> bool:
+        if isinstance(isolated, _IsolatedLifecycle):
+            manifest = isolated.state.manifest
+            project = os.path.join(manifest.source_root, manifest.relative_cwd)
+        else:
+            project = labels.get(HOST_CWD_LABEL)
+            if not isinstance(project, str) or not os.path.isabs(project):
+                return False
+        try:
+            document = ConfigStore(
+                project,
+                home=runtime_environment.get("HOME"),
+                xdg_config_home=_host_config_home(runtime_environment),
+            ).load()
+        except (OSError, ValueError) as error:
+            raise InfrastructureFailure(
+                f"Could not read sandbox lifecycle configuration: {error}",
+                stream=OutputStream.STDERR,
+            ) from error
+        return document.autostop is True
+
     def lock_operation(callback, sandbox_name: str):
         try:
             return callback(layout, sandbox_name)
@@ -2258,6 +2280,7 @@ def _provider_lifecycle_hooks(
         return isolated
 
     return MicrosandboxLifecycleHooks(
+        exec_autostop=exec_autostop,
         load_isolated=tracked_load,
         revalidate_isolated=tracked_revalidate,
         worktree_is_clean=worktree_is_clean,
@@ -2734,6 +2757,7 @@ def main(
                         environment=runtime_environment,
                         dependencies=microsandbox_dependencies,
                         hooks=lifecycle_hooks,
+                        autostop_override=route.autostop,
                     )
                 except SessionContractError as error:
                     raise InfrastructureFailure(
@@ -2784,6 +2808,7 @@ def main(
                 inventory_hooks=inventory_hooks,
                 list_output=route.list_output,
                 safe_sync_provider=safe_sync_provider,
+                exec_autostop_override=route.autostop,
             )
             return _emit_components(outcome=outcome)
 

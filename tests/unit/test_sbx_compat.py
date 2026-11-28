@@ -33,6 +33,23 @@ def test_managed_normalization(argv, expected):
 
 
 @pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ([], None),
+        (["--autostop"], True),
+        (["-k"], False),
+        (["-a", "-k"], False),
+        (["-k", "-a"], True),
+    ],
+)
+def test_exec_lifecycle_options(options, expected):
+    request = classify(["exec", *options, "box", "--", "true"])
+    assert isinstance(request, ProviderRequest)
+    assert request.autostop is expected
+    assert request.argv == ("exec", "--no-tty", "box", "--", "true")
+
+
+@pytest.mark.parametrize(
     "option",
     ["-a", "-b", "-c", "-d", "-e", "-g", "-k", "-m", "-r", "-s", "-t", "-v"],
 )
@@ -715,7 +732,8 @@ def test_known_docker_commands_are_actionably_unsupported(command):
             ["exec", "--detach", "box", "true"],
             "Docker exec option or operand '--detach' is outside LibreSBX's "
             "translation-only boundary; supported syntax: sbx exec "
-            "[-f|--force] [-d|--detachable] [-i|--interactive] "
+            "[-f|--force] [-a|--autostop|-k|--keepalive] "
+            "[-d|--detachable] [-i|--interactive] "
             "[-t|--tty|--no-tty] [-e ENV|--env ENV] "
             "[-w DIR|--workdir DIR] [-u USER|--user USER] [SELECTOR] [--] "
             "COMMAND [ARG...]. This form is deferred; use the Microsandbox CLI "

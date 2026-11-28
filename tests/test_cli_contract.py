@@ -82,6 +82,27 @@ from libresbx.sessions import (
 from libresbx.sbx_compat import help_text as compatibility_help_text
 
 
+def test_exec_autostop_uses_the_selected_sandbox_project_config(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    project = tmp_path / "project"
+    project.mkdir()
+    store = ConfigStore(str(project), home=str(home))
+    Path(store.global_path).parent.mkdir(parents=True)
+    Path(store.global_path).write_text("autostop\n")
+    Path(store.path).parent.mkdir(parents=True)
+    Path(store.path).write_text("keepalive\n")
+    environment = {"HOME": str(home)}
+    hooks = cli._provider_lifecycle_hooks(
+        StateLayout.from_environment(environment), "/usr/bin/msb", environment
+    )
+    labels = {HOST_CWD_LABEL: str(project)}
+    assert hooks.exec_autostop(None, labels) is False
+    Path(store.path).unlink()
+    assert hooks.exec_autostop(None, labels) is True
+    assert hooks.exec_autostop(None, {}) is False
+
+
 @pytest.mark.parametrize(
     ("argv", "root_size", "docker", "docker_size"),
     (
@@ -633,7 +654,14 @@ def test_oversized_detachable_exec_fails_before_resolution_or_lifecycle(
     )
 
 
-def test_exact_bound_detachable_exec_retains_user_command_metadata(monkeypatch):
+@pytest.mark.parametrize(
+    ("configured", "override", "expected"),
+    [(False, None, "false"), (True, None, "true"),
+     (True, False, "false"), (False, True, "true")],
+)
+def test_exact_bound_detachable_exec_retains_user_command_metadata(
+    monkeypatch, configured, override, expected
+):
     exact = "x" * MAX_SESSION_FIELD_BYTES
     captured = {}
     connection = object()
@@ -651,6 +679,8 @@ def test_exact_bound_detachable_exec_retains_user_command_metadata(monkeypatch):
     hooks = SimpleNamespace(
         acquire_workload=lambda _sandbox: "lease",
         release_lock=lambda _lease: None,
+        load_isolated=lambda *_args: None,
+        exec_autostop=lambda *_args: configured,
     )
     monkeypatch.setattr(
         microsandbox_backend,
@@ -684,11 +714,13 @@ def test_exact_bound_detachable_exec_retains_user_command_metadata(monkeypatch):
             lambda argv, **kwargs: (_ for _ in ()).throw(AssertionError(argv))
         ),
         hooks=hooks,
+        autostop_override=override,
     )
 
     assert (sandbox, result) == ("box", connection)
     assert captured["command"] == (exact,)
     assert captured["metadata"].values["libresbx.display-command"] == exact
+    assert captured["metadata"].values["libresbx.autostop"] == expected
 
 
 def test_detachable_start_publication_interruption_releases_workload_lease(
@@ -704,6 +736,8 @@ def test_detachable_start_publication_interruption_releases_workload_lease(
     hooks = SimpleNamespace(
         acquire_workload=lambda _sandbox: events.append("acquire") or "lease",
         release_lock=lambda lease: events.append(f"release:{lease}"),
+        load_isolated=lambda *_args: None,
+        exec_autostop=lambda *_args: False,
     )
     monkeypatch.setattr(
         microsandbox_backend,

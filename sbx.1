@@ -311,6 +311,10 @@ to omit selection explicitly. Other selectors follow
 .PP
 .BR \-f / \--force
 permits an older sandbox that would otherwise be rejected;
+.BR \-a / \--autostop
+stops the sandbox after the command;
+.BR \-k / \--keepalive
+keeps it running after the command;
 .BR \-i / \--interactive
 keeps input open;
 .BR \-t / \--tty
@@ -345,6 +349,9 @@ precedence.
 After an attached command in an isolated Git sandbox, LibreSBX synchronizes
 committed branches. A command failure returns its status. If synchronization
 then fails, any branches already copied remain available.
+The sandbox's project and global lifecycle settings also apply to exec.
+The exec lifecycle options override those settings for that command.
+Autostop stops the sandbox when no other managed workloads or sessions are active.
 .PP
 .nf
 sbx exec \-it devbox \-- bash

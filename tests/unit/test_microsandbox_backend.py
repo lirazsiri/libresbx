@@ -5273,6 +5273,72 @@ def test_provider_exec_syncs_with_live_session_but_blocks_uncertain_inventory(
         assert events.count("sync") == 1
 
 
+@pytest.mark.parametrize(
+    ("configured", "override", "expected_stop"),
+    [(True, None, True), (False, None, False), (True, False, False), (False, True, True)],
+)
+def test_provider_exec_honors_autostop_and_override(configured, override, expected_stop):
+    events = []
+
+    def run(argv, **_kwargs):
+        events.append(argv[1])
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps({"status": "Running", "active_config": {"labels": {}}}),
+                "",
+            )
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    hooks = _session_hooks(
+        session_inventory=lambda _name: ReconciliationResult(()),
+        exec_autostop=lambda _isolated, _labels: configured,
+    )
+    outcome = execute_provider_command(
+        ("exec", "--no-tty", "box", "--", "true"),
+        executable="/usr/bin/msb",
+        inspect_target="box",
+        dependencies=MicrosandboxDependencies(run=run),
+        lifecycle_hooks=hooks,
+        exec_autostop_override=override,
+    )
+    assert outcome.exit_code == 0
+    assert ("stop" in events) is expected_stop
+    if expected_stop:
+        assert events.index("exec") < events.index("stop")
+
+
+def test_provider_exec_autostop_waits_for_active_workload():
+    events = []
+
+    def run(argv, **_kwargs):
+        events.append(argv[1])
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                json.dumps({"status": "Running", "active_config": {"labels": {}}}),
+                "",
+            )
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    hooks = _session_hooks(
+        session_inventory=lambda _name: ReconciliationResult(()),
+        exec_autostop=lambda *_args: True,
+        try_acquire_workload_exclusive=lambda _name: None,
+    )
+    execute_provider_command(
+        ("exec", "box", "--", "true"),
+        executable="/usr/bin/msb",
+        inspect_target="box",
+        dependencies=MicrosandboxDependencies(run=run),
+        lifecycle_hooks=hooks,
+    )
+    assert "exec" in events
+    assert "stop" not in events
+
+
 def test_provider_exec_syncs_beside_an_active_workload():
     events = []
     isolated = object()
@@ -5353,7 +5419,12 @@ def test_managed_coordinator_defers_exclusive_effect_beside_active_workload(
     assert events == ["managed"]
 
 
-def test_provider_exec_reconciles_before_and_after_workload_in_one_recovery():
+@pytest.mark.parametrize(
+    ("override", "expected_status"), [(None, "Stopped"), (False, "Running")]
+)
+def test_provider_exec_reconciles_before_and_after_workload_in_one_recovery(
+    override, expected_status
+):
     events = []
     current_status = "Stopped"
 
@@ -5410,15 +5481,16 @@ def test_provider_exec_reconciles_before_and_after_workload_in_one_recovery():
         inspect_target="box",
         dependencies=MicrosandboxDependencies(run=run),
         lifecycle_hooks=hooks,
+        exec_autostop_override=override,
     )
 
     assert outcome.exit_code == 0
     assert events.count("start") == 1
-    assert events.count("stop") == 1
+    assert events.count("stop") == (1 if expected_status == "Stopped" else 0)
     assert events.index("inventory") < events.index("workload-admit")
     assert events.index("workload-admit") < events.index("execute")
     assert events.index("execute") < len(events) - 1 - events[::-1].index("inventory")
-    assert current_status == "Stopped"
+    assert current_status == expected_status
 
 
 @pytest.mark.parametrize("autostop", (False, True))
@@ -10432,6 +10504,30 @@ def test_post_exec_hook_failure_propagates_structured_lifecycle_facts():
         failure="hook 'after' exited with status 4",
         host_may_have_changed=True,
     )
+
+
+def test_post_exec_hook_failure_still_autostops():
+    events = []
+    hooks = replace(
+        _sync_hooks(
+            events,
+            [],
+            run_hooks=lambda *_args: SyncHooksOutcome(failure="hook failed"),
+        ),
+        exec_autostop=lambda *_args: True,
+    )
+    with pytest.raises(MicrosandboxLifecycleSyncFailure):
+        execute_provider_command(
+            ("exec", "box", "--", "true"),
+            executable="/usr/bin/msb",
+            inspect_target="box",
+            environment={},
+            dependencies=MicrosandboxDependencies(
+                run=LifecycleSyncRunner(events=events)
+            ),
+            lifecycle_hooks=hooks,
+        )
+    assert "stop" in events
 
 
 def test_post_exec_hook_failure_keeps_workload_failure_precedence_and_lock_order(

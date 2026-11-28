@@ -3538,6 +3538,9 @@ class MicrosandboxLifecycleHooks:
     clear_session_contexts: Callable[[str], None] | None = None
     ports_stopped: Callable[[str, Mapping[str, object]], None] | None = None
     ports_removed: Callable[[str, Mapping[str, object]], None] | None = None
+    exec_autostop: Callable[[object | None, Mapping[str, object]], bool] = (
+        lambda _isolated, _labels: False
+    )
 
 
 @dataclass(frozen=True)
@@ -4351,12 +4354,15 @@ def coordinate_managed_workload(
     hooks: MicrosandboxLifecycleHooks,
     workload: Callable[[_SessionRecoveryState | None], object],
     coordinated_effect: _CoordinatedEffect | None = None,
+    effect_after_workload: Callable[[], _CoordinatedEffect | None] | None = None,
     facts: MicrosandboxInvocationFacts | None = None,
 ) -> tuple[object, ReconciliationResult]:
     """Admit one shared workload and defer terminal effects until quiescence."""
 
     if hooks.session_inventory is None:
         value = workload(None)
+        if effect_after_workload is not None:
+            coordinated_effect = effect_after_workload()
         result = _reconcile_detachable_sessions_with_recovery(
             name,
             run=run,
@@ -4397,6 +4403,8 @@ def coordinate_managed_workload(
             finally:
                 if admission is None:
                     admission = hooks.acquire_removal_admission(name)
+            if effect_after_workload is not None:
+                coordinated_effect = effect_after_workload()
             result = reconcile_detachable_sessions(
                 name,
                 run=run,
@@ -4491,6 +4499,7 @@ def start_provider_detachable_session(
     environment: Mapping[str, str],
     dependencies: MicrosandboxDependencies | None,
     hooks: MicrosandboxLifecycleHooks,
+    autostop_override: bool | None = None,
 ) -> tuple[str, SessionConnection]:
     """Resolve, admit, and durably start one existing-sandbox terminal session."""
 
@@ -4531,6 +4540,13 @@ def start_provider_detachable_session(
         _require_lifecycle_oauth_admission(
             run, executable, environment, inspected
         )
+        autostop = (
+            autostop_override
+            if autostop_override is not None
+            else hooks.exec_autostop(
+                hooks.load_isolated(name, inspected.labels), inspected.labels
+            )
+        )
         recovery_verb = _LIFECYCLE_RECOVERY_VERBS.get(inspected.status or "")
         if recovery_verb is not None:
             recovery_environment = _lifecycle_reconcile_secrets(
@@ -4557,7 +4573,7 @@ def start_provider_detachable_session(
                     == WorkspaceMode.ISOLATED_GIT.value
                     else "false"
                 ),
-                "libresbx.autostop": "false",
+                "libresbx.autostop": "true" if autostop else "false",
                 SESSION_DISPLAY_COMMAND_METADATA: display_command,
             }
         )
@@ -4593,6 +4609,7 @@ def execute_provider_command(
     inventory_hooks: MicrosandboxInventoryHooks | None = None,
     list_output: str | None = None,
     safe_sync_provider: bool = False,
+    exec_autostop_override: bool | None = None,
 ) -> CommandOutcome:
     """Execute exact translated provider argv through the backend process seam."""
 
@@ -4843,6 +4860,7 @@ def execute_provider_command(
             hooks=lifecycle_hooks,
             force_incompatible_oauth=selector_force,
             guidance_selector=guidance_selector,
+            autostop_override=exec_autostop_override,
         )
     if command == "sync" and lifecycle_hooks is None:
         raise _failure(
@@ -5690,16 +5708,34 @@ def _execute_lifecycle_exec(
     hooks: MicrosandboxLifecycleHooks,
     force_incompatible_oauth: bool = False,
     guidance_selector: str | None = None,
+    autostop_override: bool | None = None,
 ) -> CommandOutcome:
     isolated: object | None = None
     inspected: _InspectedSandbox | None = None
     completed: subprocess.CompletedProcess[object] | None = None
     pending_removal = False
+    sync_failure: InfrastructureFailure | None = None
+    should_stop = False
+
+    def stop_after_exec() -> None:
+        if not should_stop:
+            return
+        _run_provider_checked(
+            run, (executable, "stop", "--quiet", name), environment,
+            "autostop sandbox after command",
+        )
+        if hooks.ports_stopped is not None and inspected is not None:
+            hooks.ports_stopped(name, inspected.labels)
+
+    stop_effect = _CoordinatedEffect(
+        stop_after_exec, consumes_runtime=True, requires_workload_exclusive=True
+    )
 
     def execute(
         recovery: _SessionRecoveryState | None,
     ) -> CommandOutcome:
         nonlocal isolated, inspected, completed, pending_removal
+        nonlocal sync_failure, should_stop
         workload = hooks.acquire_workload(name)
         try:
             inspected = _inspect_lifecycle_target(
@@ -5718,6 +5754,10 @@ def _execute_lifecycle_exec(
                 ),
             )
             isolated = hooks.load_isolated(name, inspected.labels)
+            should_stop = (
+                autostop_override if autostop_override is not None
+                else hooks.exec_autostop(isolated, inspected.labels)
+            )
             status = inspected.status
             recovery_verb = _LIFECYCLE_RECOVERY_VERBS.get(status or "")
             if recovery_verb is not None:
@@ -5740,11 +5780,16 @@ def _execute_lifecycle_exec(
             completed = _run_provider(
                 run, (executable, *operation), environment, "run Microsandbox"
             )
+            if recovery is not None and autostop_override is False:
+                # An explicit keepalive also applies when session discovery
+                # temporarily started an initially stopped sandbox.
+                recovery.consume_restoration()
             try:
                 pending_removal = hooks.removal_is_pending(name)
             except InfrastructureFailure:
                 pending_removal = False
             if pending_removal:
+                should_stop = False
                 print(
                     f"Sandbox '{name}' workload ended while removal was pending; "
                     "LibreSBX will not remove it without a successful final Git "
@@ -5752,7 +5797,10 @@ def _execute_lifecycle_exec(
                     file=sys.stderr,
                 )
             outcome = CommandOutcome.from_returncode(completed.returncode)
-            synchronize_after_exec()
+            try:
+                synchronize_after_exec()
+            except InfrastructureFailure as error:
+                sync_failure = error
             return outcome
         finally:
             hooks.release_lock(workload)
@@ -5809,9 +5857,12 @@ def _execute_lifecycle_exec(
         environment=environment,
         hooks=hooks,
         workload=execute,
+        effect_after_workload=lambda: stop_effect if should_stop else None,
     )
     if not isinstance(value, CommandOutcome):
         raise _failure("coordinated Microsandbox execution returned invalid state")
+    if sync_failure is not None:
+        raise sync_failure
     return value
 
 

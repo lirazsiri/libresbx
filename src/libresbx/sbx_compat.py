@@ -125,6 +125,7 @@ class ProviderRequest:
     sync_push: bool = True
     list_output: ListOutput | None = None
     detachable: bool = False
+    autostop: bool | None = None
     session_selector: str | None = None
     sandbox_endpoint_index: int | None = None
     port_publish: tuple[str, ...] = ()
@@ -305,6 +306,8 @@ matching one sandbox.
 
 Options:
   -f, --force             Allow an incompatible legacy OAuth boundary
+  -a, --autostop          Stop after the command
+  -k, --keepalive         Leave the sandbox running after the command
   -i, --interactive       Keep input open
   -t, --tty               Allocate a terminal
   --no-tty                Disable automatic terminal allocation
@@ -517,6 +520,7 @@ def classify(
         sync_push=request.sync_push,
         list_output=request.list_output,
         detachable=request.detachable,
+        autostop=request.autostop,
         session_selector=request.session_selector,
         sandbox_endpoint_index=request.sandbox_endpoint_index,
         port_publish=request.port_publish,
@@ -797,6 +801,7 @@ def _parse_exec(
     command: tuple[str, ...] | None = None
     selector_optional = False
     detachable = False
+    autostop = None
     while rest:
         token = rest.pop(0)
         if token == "--":
@@ -812,6 +817,10 @@ def _parse_exec(
             break
         if token in {"-f", "--force"}:
             force = True
+        elif token in {"-a", "--autostop"}:
+            autostop = True
+        elif token in {"-k", "--keepalive"}:
+            autostop = False
         elif token in {"-i", "--interactive"}:
             interactive = True
             transport_explicit = True
@@ -859,7 +868,8 @@ def _parse_exec(
             raise _unsupported_option(
                 "exec",
                 token,
-                "sbx exec [-f|--force] [-d|--detachable] [-i|--interactive] "
+                "sbx exec [-f|--force] [-a|--autostop|-k|--keepalive] "
+                "[-d|--detachable] [-i|--interactive] "
                 "[-t|--tty|--no-tty] "
                 "[-e ENV|--env ENV] [-w DIR|--workdir DIR] "
                 "[-u USER|--user USER] [SELECTOR] [--] COMMAND [ARG...]",
@@ -904,6 +914,7 @@ def _parse_exec(
         selector_force=force,
         selector_optional=selector_optional,
         detachable=detachable,
+        autostop=autostop,
     )
 
 
