@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 import platform
 import signal
 import shutil
@@ -118,6 +119,11 @@ def _run_with_bounded_output(
     returncode: int | None = None
 
     def signal_group(signum: int) -> None:
+        if sys.platform == "darwin":
+            from .darwin_processes import signal_group as signal_darwin_group
+
+            signal_darwin_group(process.pid, signum)
+            return
         try:
             os.killpg(process.pid, signum)
         except ProcessLookupError:
@@ -155,6 +161,10 @@ def _run_with_bounded_output(
         return finished
 
     def leader_exited() -> bool:
+        if sys.platform == "darwin":
+            from .darwin_processes import child_exited
+
+            return child_exited(process.pid)
         return (
             os.waitid(
                 os.P_PID,
@@ -166,6 +176,14 @@ def _run_with_bounded_output(
 
     def group_has_live_members() -> bool:
         """Inspect the owned group while its unreaped leader pins the PGID."""
+
+        if sys.platform == "darwin":
+            from .darwin_processes import live_group_members
+
+            try:
+                return bool(live_group_members(process.pid))
+            except OSError:
+                return True
 
         try:
             entries = os.scandir("/proc")
@@ -319,7 +337,7 @@ class HostAgentVersion:
 class HostAgentPayload:
     """One exact, compatible host payload and its guest projection contract."""
 
-    agent: Literal["codex", "claude"]
+    agent: Literal["codex", "claude", "opencode"]
     source: str
     directory: bool
     executable: str
@@ -576,7 +594,7 @@ def fallback_compatibility(
 ) -> tuple[str, str, str]:
     """Return the compatibility identity for the existing npm fallback."""
 
-    if agent not in {"codex", "claude"}:
+    if agent not in {"codex", "claude", "opencode"}:
         raise ValueError("unknown built-in agent")
     if not recipe or not image:
         raise ValueError("fallback recipe and image must not be empty")

@@ -1,5 +1,7 @@
 import json
+import fcntl
 import os
+import shutil
 import socket
 import subprocess
 from dataclasses import FrozenInstanceError
@@ -25,7 +27,51 @@ IMAGE = "ubuntu@sha256:" + "a" * 64
 OTHER_IMAGE = "ubuntu@sha256:" + "b" * 64
 
 
-def test_builtin_agent_templates_update_clis_to_latest_with_verbose_output():
+@pytest.mark.parametrize("agent_state", ("working", "broken", "missing"))
+def test_builtin_fallback_reuses_a_working_image_cli_and_installs_when_needed(tmp_path, agent_state):
+    binary = tmp_path / "bin"
+    binary.mkdir()
+    if agent_state != "missing":
+        executable = binary / "codex"
+        executable.write_text("#!/bin/sh\nexit " + ("0" if agent_state == "working" else "1") + "\n")
+        executable.chmod(0o755)
+    log = tmp_path / "npm.log"
+    npm = binary / "npm"
+    npm.write_text('#!/bin/sh\nprintf "%s\\n" "$*" > "$INSTALL_LOG"\n')
+    npm.chmod(0o755)
+    template = builtin_template("codex")
+    completed = subprocess.run(
+        ("/bin/sh", "-c", template.agent_fallback_run.command),
+        env={"PATH": str(binary), "HOME": str(tmp_path), "INSTALL_LOG": str(log)},
+        capture_output=True, text=True, timeout=10,
+    )
+    assert completed.returncode == 0
+    assert log.exists() is (agent_state != "working")
+    if log.exists():
+        assert log.read_text().strip() == "install --global @openai/codex@latest"
+
+
+@pytest.mark.skipif(shutil.which("flock") is None, reason="guest cleanup uses Linux flock")
+def test_codex_image_cleanup_preserves_locked_helpers(tmp_path):
+    root = tmp_path / "tmp" / "arg0-linux"
+    active = root / "codex-arg0-active"
+    stale = root / "codex-arg0-stale"
+    active.mkdir(parents=True)
+    stale.mkdir()
+    (stale / ".lock").touch()
+    with (active / ".lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        completed = subprocess.run(
+            ("/bin/sh", "-c", environment_templates._CODEX_STALE_HELPER_CLEANUP),
+            env={**os.environ, "CODEX_HOME": str(tmp_path)},
+            capture_output=True, text=True, timeout=10,
+        )
+        assert completed.returncode == 0
+        assert active.is_dir()
+        assert not stale.exists()
+
+
+def test_builtin_agent_templates_install_missing_clis_with_verbose_output():
     codex = builtin_template("codex")
     claude = builtin_template("claude")
 
@@ -36,10 +82,10 @@ def test_builtin_agent_templates_update_clis_to_latest_with_verbose_output():
         "--dangerously-bypass-approvals-and-sandbox",
     )
     assert codex.builtin_agent == "codex"
-    assert codex.runs == ()
-    assert codex.agent_fallback_run == TemplateRun(
-        "npm install --global @openai/codex@latest", 1, verbose=True
-    )
+    assert codex.runs == (TemplateRun(environment_templates._CODEX_STALE_HELPER_CLEANUP, 0),)
+    assert codex.agent_fallback_run.verbose
+    assert "codex --version" in codex.agent_fallback_run.command
+    assert "else npm install --global @openai/codex@latest; fi" in codex.agent_fallback_run.command
     assert claude is not None
     assert claude.entrypoint is None
     assert claude.command == (
@@ -50,11 +96,9 @@ def test_builtin_agent_templates_update_clis_to_latest_with_verbose_output():
     )
     assert claude.builtin_agent == "claude"
     assert claude.runs == ()
-    assert claude.agent_fallback_run == TemplateRun(
-        "npm install --global @anthropic-ai/claude-code@latest",
-        1,
-        verbose=True,
-    )
+    assert claude.agent_fallback_run.verbose
+    assert "claude --version" in claude.agent_fallback_run.command
+    assert "else npm install --global @anthropic-ai/claude-code@latest; fi" in claude.agent_fallback_run.command
 
 
 @pytest.mark.parametrize("agent", ("claude", "codex"))
@@ -103,10 +147,10 @@ def test_builtin_agent_templates_copy_global_memory_and_hash_its_contents(
 
     assert first is not None
     assert first.copies == (TemplateCopy(str(source), destination, "file"),)
-    assert first.builtin_memory_copies == first.copies
+    assert first.builtin_state_copies == first.copies
     assert updated is not None
     assert updated.copies == first.copies
-    assert updated.builtin_memory_copies == updated.copies
+    assert updated.builtin_state_copies == updated.copies
     assert updated.digest != first.digest
 
 
@@ -115,7 +159,7 @@ def test_builtin_agent_templates_ignore_missing_global_memory(tmp_path):
 
     assert template is not None
     assert template.copies == ()
-    assert template.builtin_memory_copies == ()
+    assert template.builtin_state_copies == ()
 
 
 @pytest.mark.parametrize("agent", ["codex", "claude"])
@@ -139,7 +183,7 @@ def test_builtin_agent_templates_copy_both_global_memory_files(tmp_path, agent):
             str(codex_memory), "/home/agent/.codex/AGENTS.md", "file"
         ),
     }
-    assert template.builtin_memory_copies == template.copies
+    assert template.builtin_state_copies == template.copies
 
 
 def test_builtin_agent_template_follows_trusted_global_memory_symlink(tmp_path):
@@ -161,6 +205,52 @@ def test_builtin_agent_template_follows_trusted_global_memory_symlink(tmp_path):
             "file",
         ),
     )
+
+@pytest.mark.parametrize("custom_config_home", [False, True])
+def test_builtin_opencode_copies_cli_preferences_from_explicit_config_root(
+    tmp_path, monkeypatch, custom_config_home
+):
+    home = tmp_path / "agent-home"
+    config_home = tmp_path / "xdg-config" if custom_config_home else home / ".config"
+    cli = config_home / "opencode" / "cli.json"
+    cli.parent.mkdir(parents=True)
+    cli.write_text('{"session":{"thinking":"show"},"theme":{"name":"tokyonight"}}')
+    (cli.parent / "opencode.json").write_text('{"apiKey":"must-not-be-copied"}')
+    monkeypatch.setenv("HOME", str(tmp_path / "unrelated-home"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "unrelated-config"))
+    kwargs = {"home": str(home), "xdg_config_home": str(config_home) if custom_config_home else None}
+
+    first = builtin_template("opencode", **kwargs)
+    assert first.copies == (
+        TemplateCopy(str(cli), "/home/agent/.config/opencode/cli.json", "file"),
+    )
+    assert first.builtin_state_copies == first.copies
+    cli.write_text('{"session":{"thinking":"hide"}}')
+    changed = builtin_template("opencode", **kwargs)
+    assert changed.copies == first.copies
+    assert changed.preparation_digest != first.preparation_digest
+
+
+def test_builtin_opencode_ignores_absent_cli_preferences(tmp_path):
+    template = builtin_template("opencode", home=str(tmp_path))
+    assert template.copies == template.builtin_state_copies == ()
+
+
+def test_opencode_overlay_retains_cli_preferences_from_xdg_config_home(tmp_path):
+    cli = tmp_path / "xdg" / "opencode" / "cli.json"
+    cli.parent.mkdir(parents=True)
+    cli.write_text('{"session":{"thinking":"show"}}')
+    overlay = ResolvedTemplate(
+        path="/fixture/opencode", image=None, copies=(), digest="a" * 64,
+    )
+    resolved = overlay_builtin_template(
+        "opencode", overlay, home=str(tmp_path / "home"),
+        xdg_config_home=str(tmp_path / "xdg"),
+    )
+    assert resolved.builtin_state_copies == resolved.copies == (
+        TemplateCopy(str(cli), "/home/agent/.config/opencode/cli.json", "file"),
+    )
+
 
 def test_codex_oauth_facade_is_a_deterministic_private_guest_preparation(tmp_path):
     base = builtin_template("codex")
@@ -264,7 +354,7 @@ def test_user_template_never_claims_builtin_provenance(tmp_path):
 
     assert resolved.builtin_agent is None
     assert resolved.agent_fallback_run is None
-    assert resolved.builtin_memory_copies == ()
+    assert resolved.builtin_state_copies == ()
 
 
 def test_builtin_overlay_inherits_agent_fallback_and_keeps_custom_setup(tmp_path):
@@ -281,7 +371,7 @@ def test_builtin_overlay_inherits_agent_fallback_and_keeps_custom_setup(tmp_path
     assert overlay.image == base.image
     assert overlay.builtin_agent == "codex"
     assert overlay.agent_fallback_run == base.agent_fallback_run
-    assert overlay.builtin_memory_copies == ()
+    assert overlay.builtin_state_copies == ()
     assert overlay.runs == (TemplateRun("echo custom", 1),)
     assert overlay.host_tcp_ports == (8093,)
     assert overlay.environment == (("CUSTOM", "yes"),)
@@ -307,7 +397,7 @@ def test_builtin_overlay_keeps_global_memory_copy(tmp_path):
             "file",
         ),
     )
-    assert overlay.builtin_memory_copies == overlay.copies
+    assert overlay.builtin_state_copies == overlay.copies
 
 
 def resolve(path, *, cwd=None, home=None, xdg_config_home=None):

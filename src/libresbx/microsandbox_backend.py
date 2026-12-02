@@ -47,6 +47,7 @@ from .environment_templates import (
     ResolvedTemplate,
     TemplateRun,
     codex_oauth_facade_template,
+    opencode_config_template,
 )
 from .errors import InfrastructureFailure, OutputStream
 from .git_return import (
@@ -84,6 +85,15 @@ from .host_paste import (
     PtyRunner,
     host_paste,
     run_input_pty,
+)
+from .opencode_credentials import (
+    OpenCodeDependencies,
+    OpenCodeSettings,
+    OPENROUTER_SECRET,
+    OPENROUTER_AUTHORITY,
+    OPENROUTER_PLACEHOLDER,
+    load_openrouter_key,
+    resolve_opencode_settings,
 )
 from .models import (
     CommandOutcome,
@@ -208,6 +218,9 @@ _SYNC_HOOK_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 6)
 _CODEX_API_KEY_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 6)
 _EXACT_HEADER_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 7)
 _INIT_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 8)
+# Microsandbox 0.7 replaced --secret-exact-header with --secret header options
+# and renamed --on-secret-violation.
+_SECRET_OPTIONS_MICROSANDBOX_VERSION = (0, 7, 0)
 _CODEX_OPERATION_TIMEOUT_SECONDS = 15.0
 _INIT_CREATE_OUTPUT_LIMIT = 64 * 1024
 _INIT_CREATE_CLEANUP_SECONDS = 1.0
@@ -231,6 +244,7 @@ _REFRESHED_HOST_AGENT_ROOT = "/opt/libresbx/refreshed-host-agents"
 _AGENT_AUTH_RELATIVE = {
     "codex": ".codex/auth.json",
     "claude": ".claude/.credentials.json",
+    "opencode": ".local/share/opencode/opencode.db",
 }
 _CLAUDE_ACCOUNT_FIELDS = (
     "emailAddress",
@@ -335,18 +349,48 @@ def resolve_microsandbox_image(
     executable: str,
     environment: Mapping[str, str],
     dependencies: MicrosandboxDependencies | None = None,
+    progress: Callable[[str], None] | None = None,
+    progress_interval: float = 10.0,
 ) -> ResolvedMicrosandboxImage:
     """Pull, inspect, and normalize one OCI image before planning resources."""
 
     if not reference:
         raise ValueError("image reference must not be empty")
+    if progress_interval <= 0:
+        raise ValueError("progress interval must be positive")
     resolved = dependencies or MicrosandboxDependencies()
-    _run_provider_checked(
-        resolved.run,
-        (executable, "image", "pull", reference),
-        environment,
-        "pull image",
-    )
+    stopped = threading.Event()
+    reporter = None
+    if progress is not None:
+        progress(
+            f"Preparing Microsandbox image '{reference}'. "
+            "First download may take a while."
+        )
+
+        def report_pull() -> None:
+            elapsed = progress_interval
+            while not stopped.wait(progress_interval):
+                progress(
+                    f"Still preparing image '{reference}' ({elapsed:g}s elapsed)."
+                )
+                elapsed += progress_interval
+
+        reporter = threading.Thread(target=report_pull, daemon=True)
+        reporter.start()
+    try:
+        _run_provider_checked(
+            resolved.run,
+            (executable, "image", "pull", reference),
+            environment,
+            "pull image",
+            stream_output=progress is not None,
+        )
+    finally:
+        stopped.set()
+        if reporter is not None:
+            reporter.join()
+    if progress is not None:
+        progress(f"Microsandbox image '{reference}' is ready.")
     argv = (
         executable,
         "image",
@@ -708,6 +752,12 @@ class MicrosandboxExactHeaderSecret:
             f"header={self.header};scheme={self.scheme}"
         )
 
+    @property
+    def secret_option_specification(self) -> str:
+        """Microsandbox 0.7+ form; it restricts the header but not the scheme."""
+
+        return f"{self.name}:headers=[{self.header}]@{self.authority}"
+
 
 @dataclass
 class MicrosandboxInvocationFacts:
@@ -729,6 +779,7 @@ class MicrosandboxInvocationFacts:
         default_factory=dict, repr=False
     )
     _selection_record: _SelectionRecord | None = field(default=None, repr=False)
+    _opencode_settings: OpenCodeSettings | None = field(default=None, repr=False)
     _codex_credentials: dict[str, CodexOAuthCredentials] = field(
         default_factory=dict, repr=False
     )
@@ -796,6 +847,7 @@ class MicrosandboxPlan:
     template: ResolvedTemplate | None
     init: str | None
     init_source: DockerInitSource
+    nested_virt: bool = False
     init_arguments: tuple[str, ...] = ()
     reuse_identity: str = ""
     force_reuse_identity: str = ""
@@ -828,6 +880,7 @@ class MicrosandboxPlan:
         network: bool = True,
         cpus: str | None = None,
         memory: str | None = None,
+        nested_virt: bool = False,
         environment: Sequence[tuple[str, str]] = (),
         hidden_paths: Sequence[str] = (),
         host_environment: Mapping[str, str] | None = None,
@@ -841,6 +894,7 @@ class MicrosandboxPlan:
         template_selector: str | None = None,
         agent: str | None = None,
         agent_payload: HostAgentPayload | None = None,
+        opencode_dependencies: OpenCodeDependencies | None = None,
         git_identity: Sequence[tuple[str, str]] = (),
         workspace_policy: WorkspacePolicy | None = None,
         state_layout: StateLayout | None = None,
@@ -1089,6 +1143,31 @@ class MicrosandboxPlan:
         anthropic_key = host_values.get("ANTHROPIC_API_KEY")
         forwarded_openai_key = dict(forwarded).get("OPENAI_API_KEY")
         forwarded_anthropic_key = dict(forwarded).get("ANTHROPIC_API_KEY")
+        if builtin_agent == "opencode":
+            settings = facts._opencode_settings if facts is not None else None
+            if settings is None:
+                settings = resolve_opencode_settings(
+                    command,
+                    {**host_values, **dict(forwarded)},
+                    dependencies=opencode_dependencies,
+                )
+                if facts is not None:
+                    facts._opencode_settings = settings
+            assert template is not None
+            template = opencode_config_template(
+                template,
+                config_json=settings.config_json,
+                host_tcp_ports=settings.host_tcp_ports,
+            )
+            host_tcp_ports = template.host_tcp_ports
+            forwarded = tuple((name, value) for name, value in forwarded if name != OPENROUTER_SECRET)
+            if settings.openrouter_key is not None:
+                secrets.append((OPENROUTER_SECRET, OPENROUTER_AUTHORITY))
+                exact_header_secrets.append(MicrosandboxExactHeaderSecret(
+                    OPENROUTER_SECRET, OPENROUTER_AUTHORITY, "Authorization", "Bearer",
+                ))
+                secret_environment.append((OPENROUTER_SECRET, settings.openrouter_key))
+                forwarded = (*forwarded, (OPENROUTER_SECRET, OPENROUTER_PLACEHOLDER))
         if disable_credential_isolation:
             if agent == "claude":
                 if anthropic_key or forwarded_anthropic_key:
@@ -1212,27 +1291,33 @@ class MicrosandboxPlan:
                 relative_source = _AGENT_AUTH_RELATIVE[agent]
                 destination = _agent_credential_destination(agent, effective_image)
                 source = canonicalize(os.path.join(home, relative_source))
-                if exists(source):
+                profile_path = canonicalize(os.path.join(home, ".claude.json"))
+                credential_key = (source, profile_path)
+                credentials = (
+                    facts._claude_credentials.get(credential_key)
+                    if facts is not None and builtin_agent == "claude"
+                    else None
+                )
+                if (
+                    builtin_agent == "claude"
+                    and credentials is None
+                    and not exists(source)
+                    and exists(profile_path)
+                ):
+                    try:
+                        credentials = load_claude_oauth_credentials(source, profile_path)
+                    except FileNotFoundError as error:
+                        if error.filename != source:
+                            raise
+                if exists(source) or credentials is not None:
                     if builtin_agent == "claude":
-                        profile_path = canonicalize(
-                            os.path.join(home, ".claude.json")
-                        )
-                        credential_key = (source, profile_path)
-                        credentials = (
-                            facts._claude_credentials.get(credential_key)
-                            if facts is not None
-                            else None
-                        )
                         if credentials is None:
                             credentials = load_claude_oauth_credentials(
                                 source,
                                 profile_path,
                             )
-                            if facts is not None:
-                                facts._claude_credentials[credential_key] = (
-                                    credentials
-                                )
                         if facts is not None:
+                            facts._claude_credentials[credential_key] = credentials
                             initial_claude_credentials = credentials
                         secrets.append(
                             (CLAUDE_OAUTH_SECRET_ENV, "api.anthropic.com")
@@ -1374,8 +1459,15 @@ class MicrosandboxPlan:
                 for name, authority in secrets
             ],
         }
+        if nested_virt:
+            identity_document["nested_virt"] = True
         if host_tcp_ports:
             identity_document["host_tcp_ports"] = host_tcp_ports
+        if builtin_agent == "opencode":
+            # Keep provider settings and credential capabilities consistent on reuse.
+            identity_document["opencode_config"] = hashlib.sha256(
+                settings.config_json.encode()
+            ).hexdigest()
         if published_tcp_ports:
             identity_document["published_tcp_ports"] = published_tcp_ports
         if effective_init_arguments:
@@ -1589,6 +1681,7 @@ class MicrosandboxPlan:
             published_tcp_ports=published_tcp_ports,
             cpus=cpu_count,
             memory=memory_size,
+            nested_virt=nested_virt,
             environment=forwarded,
             secrets=tuple(secrets),
             secret_environment=tuple(secret_environment),
@@ -1626,7 +1719,12 @@ class MicrosandboxPlan:
         executable: str,
         *,
         runtime_labels: Sequence[tuple[str, str]] = (),
+        microsandbox_version: tuple[int, int, int] = _MINIMUM_MICROSANDBOX_VERSION,
     ) -> tuple[str, ...]:
+        secret_options = (
+            microsandbox_version >= _SECRET_OPTIONS_MICROSANDBOX_VERSION
+            or self.agent == "opencode"
+        )
         if self.creation_label is None or re.fullmatch(
             r"[0-9a-f]{32}", self.creation_label
         ) is None:
@@ -1712,6 +1810,8 @@ class MicrosandboxPlan:
             argv.extend(("--cpus", str(self.cpus)))
         if self.memory is not None:
             argv.extend(("--memory", self.memory))
+        if self.nested_virt:
+            argv.append("--nested-virt")
         argv.extend(("--root-disk", self.root_size))
         if not self.network:
             argv.append("--no-net")
@@ -1740,12 +1840,23 @@ class MicrosandboxPlan:
             exact_header = exact_headers.get((name, host))
             if exact_header is None:
                 argv.extend(("--secret", f"{name}@{host}"))
+            elif secret_options:
+                argv.extend(
+                    ("--secret", exact_header.secret_option_specification)
+                )
             else:
                 argv.extend(
                     ("--secret-exact-header", exact_header.specification)
                 )
         if self.secrets:
-            argv.extend(("--on-secret-violation", "block-and-terminate"))
+            argv.extend(
+                (
+                    "--secret-violation-action"
+                    if secret_options
+                    else "--on-secret-violation",
+                    "block-and-terminate",
+                )
+            )
         if self.docker_volume_name is not None:
             argv.extend(
                 (
@@ -1786,7 +1897,7 @@ class MicrosandboxPlan:
                     )
                 )
             else:
-                if self._is_builtin_agent_memory_projection(projection):
+                if self._is_builtin_agent_state_projection(projection):
                     continue
                 parent = os.path.dirname(projection.destination)
                 if (
@@ -1976,7 +2087,9 @@ class MicrosandboxPlan:
             executable,
             "modify",
             "--secret",
-            f"{name}@{matches[0]}",
+            (f"{name}:headers=[Authorization]@{matches[0]}"
+             if self.agent == "opencode" and name == OPENROUTER_SECRET
+             else f"{name}@{matches[0]}"),
             self.sandbox_name,
         )
 
@@ -1999,20 +2112,20 @@ class MicrosandboxPlan:
             == _agent_credential_destination(self.agent, self.image)
         )
 
-    def _is_builtin_agent_memory_projection(
+    def _is_builtin_agent_state_projection(
         self, projection: MicrosandboxProjection
     ) -> bool:
-        """Match only a memory copy resolved by the built-in template."""
+        """Match only a private state copy resolved by the built-in template."""
 
-        memories = (
-            self.template.builtin_memory_copies
+        state_copies = (
+            self.template.builtin_state_copies
             if self.template is not None
             else ()
         )
         # Preboot --mkdir/--copy-file can re-own existing ancestors such as
         # /home/agent as root when the nested image directory already exists.
         return (
-            bool(memories)
+            bool(state_copies)
             and self.agent is not None
             and self.template is not None
             and self.template.builtin_agent == self.agent
@@ -2024,10 +2137,10 @@ class MicrosandboxPlan:
             }
             and projection.mode is ProjectionMode.READ_ONLY
             and any(
-                projection.source == memory.source
-                and projection.destination == memory.destination
-                and projection.directory == (memory.kind == "directory")
-                for memory in memories
+                projection.source == item.source
+                and projection.destination == item.destination
+                and projection.directory == (item.kind == "directory")
+                for item in state_copies
             )
         )
 
@@ -2064,20 +2177,19 @@ class MicrosandboxPlan:
 
     def builtin_agent_state_copy_argv(
         self, executable: str
-    ) -> tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]:
-        """Prepare and copy read-only built-in agent state after creation.
+    ) -> tuple[tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]], ...]:
+        """Prepare and copy built-in files into private guest state after creation.
 
-        Each entry pairs a guest `mkdir -p` for the destination's parent
-        directory with the `msb copy` that follows it. The mkdir runs
-        through `exec` as the sandbox's default user rather than sandbox
-        creation's preboot root, since a cross-agent memory file's parent
-        directory (e.g. `.claude` inside a Codex image) is not guaranteed
-        to already exist in every built-in agent's base image.
+        Each entry creates the parent as the default guest user, copies the
+        file, and makes the private copy editable by that directory's owner.
+        `msb copy` creates root-owned files and preserves host permissions,
+        so a private host file would otherwise be unreadable in the guest.
+        Preparing directories after creation also preserves image ownership.
         """
 
-        result: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
+        result: list[tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]] = []
         for projection in self.projections:
-            if not self._is_builtin_agent_memory_projection(projection):
+            if not self._is_builtin_agent_state_projection(projection):
                 continue
             parent = posixpath.dirname(projection.destination)
             mkdir_argv = (
@@ -2098,7 +2210,22 @@ class MicrosandboxPlan:
                 projection.source,
                 f"{self.sandbox_name}:{projection.destination}",
             )
-            result.append((mkdir_argv, copy_argv))
+            destination = shlex.quote(projection.destination)
+            ownership_argv = (
+                executable,
+                "exec",
+                "--no-tty",
+                "--quiet",
+                "--user",
+                "root",
+                self.sandbox_name,
+                "--",
+                "/bin/sh",
+                "-c",
+                f"chown -h --reference={shlex.quote(parent)} -- {destination}"
+                f" && chmod u+rw -- {destination}",
+            )
+            result.append((mkdir_argv, copy_argv, ownership_argv))
         return tuple(result)
 
     def claude_account_copy_argv(
@@ -2241,6 +2368,8 @@ class MicrosandboxDependencies:
     bounded_run: Callable[..., subprocess.CompletedProcess[bytes]] | None = None
     codex_credentials: CodexCredentialDependencies | None = None
     claude_credentials: ClaudeCredentialDependencies | None = None
+    opencode: OpenCodeDependencies | None = None
+    cached_agents: Callable[..., HostAgentPayload | None] | None = None
     pty_run: PtyRunner | None = None
     host_paste: HostPasteDependencies | None = None
     monotonic: Callable[[], float] = time.monotonic
@@ -4681,6 +4810,7 @@ def execute_provider_command(
                 runtime_environment,
                 selector,
                 singular=singular,
+                prefer_local_name=not selector_all,
                 current_directory=(
                     current_directory if command == "exec" else os.getcwd()
                 ),
@@ -5565,6 +5695,11 @@ def _reload_secret(
     same loader relied on when the sandbox was first created or reused.
     """
 
+    if env_var == OPENROUTER_SECRET and labels.get(_AGENT_KIND_LABEL) == "opencode":
+        try:
+            return load_openrouter_key(environment)
+        except ValueError:
+            return None
     if env_var == CODEX_OAUTH_SECRET_ENV:
         if labels.get(_CODEX_AUTH_MODE_LABEL) != "oauth":
             return None
@@ -5628,7 +5763,10 @@ def _lifecycle_reconcile_secrets(
         recovery_environment[env_var] = value
         _run_provider_checked(
             run,
-            (executable, "modify", "--secret", f"{env_var}@{authority}", name),
+            (executable, "modify", "--secret",
+             (f"{env_var}:headers=[Authorization]@{authority}"
+              if env_var == OPENROUTER_SECRET and inspected.labels.get(_AGENT_KIND_LABEL) == "opencode"
+              else f"{env_var}@{authority}"), name),
             recovery_environment,
             "reconcile sandbox secret",
         )
@@ -6752,6 +6890,7 @@ class _InventoryRecord:
     docker: "_DockerInventory" = field(
         default_factory=lambda: _DockerInventory()
     )
+    host_cwd: str | None = None
 
 
 @dataclass(frozen=True)
@@ -6871,6 +7010,7 @@ def _execute_inventory_list(
             _render_inventory_table(
                 inventory,
                 color=sys.stdout.isatty() and "NO_COLOR" not in environment,
+                show_cwd=selector == "/",
             )
         )
     return CommandOutcome(exit_code=0)
@@ -6912,6 +7052,14 @@ def _enrich_inventory_record(
         if isinstance(active, dict) and "labels" not in active
         else None
     )
+    host_cwd = labels.get(_HOST_CWD_LABEL) if labels is not None else None
+    if not (
+        labels is not None
+        and labels.get(_MANAGED_LABEL) == "true"
+        and isinstance(host_cwd, str)
+        and os.path.isabs(host_cwd)
+    ):
+        host_cwd = None
     docker = _inventory_docker(
         active=active,
         labels=labels,
@@ -6939,7 +7087,8 @@ def _enrich_inventory_record(
             if isinstance(dirty_candidate, DirtyState):
                 dirty = dirty_candidate
     return _InventoryRecord(
-        provider, name, status, image, age, sessions, dirty, docker
+        provider, name, status, image, age, sessions, dirty, docker,
+        host_cwd=host_cwd,
     )
 
 
@@ -7053,11 +7202,14 @@ def _render_inventory_table(
     records: Sequence[_InventoryRecord],
     *,
     color: bool,
+    show_cwd: bool = False,
 ) -> str:
     if not records:
         return ""
 
     headers = ["NAME", "AGE", "IMAGE", "STATUS"]
+    if show_cwd:
+        headers.append("CWD")
     values = []
     for record in records:
         row = [
@@ -7066,6 +7218,10 @@ def _render_inventory_table(
             sanitize_session_display(record.image),
             _inventory_display_status(record),
         ]
+        if show_cwd:
+            row.append(
+                sanitize_session_display(record.host_cwd) if record.host_cwd else "-"
+            )
         values.append(row)
     widths = [
         max([len(header), *(len(row[index]) for row in values)])
@@ -7150,6 +7306,7 @@ def _resolve_selector(
     singular: bool = False,
     current_directory: str | None = None,
     local_first_singular: bool = False,
+    prefer_local_name: bool = True,
 ):
     if local_first_singular and (not singular or current_directory is None):
         raise ValueError(
@@ -7251,7 +7408,7 @@ def _resolve_selector(
             current_directory=current_directory,
         )
         return records, [selected.name]
-    if current_directory is not None and not os.path.isdir(selector):
+    if prefer_local_name and current_directory is not None and not os.path.isdir(selector):
         global_matches = [
             item["name"] for item in named if selector in item["name"]
         ]
@@ -7405,14 +7562,19 @@ def _run_provider_checked(
     operation,
     *,
     failure_diagnostic: Callable[[], str | None] | None = None,
+    stream_output: bool = False,
 ):
     try:
         completed = run(
             argv,
             env=environment,
             check=False,
-            capture_output=True,
             text=True,
+            **(
+                {"stdout": sys.stderr, "stderr": sys.stderr}
+                if stream_output
+                else {"capture_output": True}
+            ),
         )
     except (OSError, ValueError) as error:
         raise _failure(f"Could not {operation}: {error}") from error
@@ -7641,9 +7803,27 @@ class MicrosandboxSession:
 
         if self._prepared_action is not None:
             return self._prepared_action
+        if self.plan.agent == "opencode" and self.plan.secrets:
+            _require_supported_microsandbox(
+                self.executable,
+                environment=self._environment,
+                dependencies=MicrosandboxDependencies(run=self._run),
+                facts=self._facts,
+                minimum_version=_SECRET_OPTIONS_MICROSANDBOX_VERSION,
+                minimum_requirement="OpenCode credential isolation requires",
+            )
         if self._workload_lease is None and self._lifecycle_hooks is not None:
             self._workload_lease = self._lifecycle_hooks.acquire_workload(
                 self.plan.sandbox_name
+            )
+        if self.plan.nested_virt:
+            _require_supported_microsandbox(
+                self.executable,
+                environment=self._environment,
+                dependencies=MicrosandboxDependencies(run=self._run),
+                facts=self._facts,
+                minimum_version=(0, 7, 13),
+                minimum_requirement="Nested virtualization requires",
             )
         codex_boundary = self.plan.codex_credential_boundary
         if codex_boundary is not None:
@@ -7723,6 +7903,8 @@ class MicrosandboxSession:
             if not self.plan.reuse_existing_configuration:
                 self._reconcile_codex_credentials(reuse=True)
                 self._reconcile_claude_credentials(reuse=True)
+                if self.plan.agent == "opencode" and any(name == OPENROUTER_SECRET for name, _host in self.plan.secrets):
+                    self._modify_secret(OPENROUTER_SECRET, operation="reconcile OpenRouter secret")
             recovery_verb = _LIFECYCLE_RECOVERY_VERBS.get(status or "")
             if recovery_verb is not None:
                 verbed = "Starting" if recovery_verb == "start" else "Restarting"
@@ -7834,6 +8016,9 @@ class MicrosandboxSession:
                 self._release_workload_lease()
                 self.plan = self._fallback_plan
                 self._workspace_hooks = self._fallback_workspace_hooks
+                # The selection hint describes the local-payload sandbox, not
+                # the fallback, which may already have a persistent workspace.
+                self._existing_hint = None
                 self._fallback_plan = None
                 self._fallback_workspace_hooks = None
                 return self.prepare()
@@ -8099,11 +8284,27 @@ class MicrosandboxSession:
             )
         expected = self.plan.agent_payload
         assert expected is not None
-        actual = (completed.returncode, stdout, stderr)
+
+        def version_stderr(output: bytes) -> bytes:
+            if self.plan.agent != "codex":
+                return output
+            # Codex's janitor can fail to rename image-layer helper directories
+            # across overlayfs layers even when the CLI itself works. This one
+            # diagnostic is unrelated to its version; retain every other byte.
+            warning = (
+                b"WARNING: failed to clean up stale arg0 temp dirs: "
+                b"Cross-device link (os error 18)"
+            )
+            return b"".join(
+                line for line in output.splitlines(keepends=True)
+                if line.rstrip(b"\r\n") != warning
+            )
+
+        actual = (completed.returncode, stdout, version_stderr(stderr))
         required = (
             expected.version.status,
             expected.version.stdout,
-            expected.version.stderr,
+            version_stderr(expected.version.stderr),
         )
         if actual != required:
             detail_source = stderr or stdout
@@ -8147,7 +8348,21 @@ class MicrosandboxSession:
                     _materialize_claude_account_snapshot(self.plan, snapshot)
                 self._facts.invalidate_sandbox(self.plan.sandbox_name)
                 self._checked(
-                    self.plan.create_argv(self.executable, runtime_labels=labels),
+                    self.plan.create_argv(
+                        self.executable,
+                        runtime_labels=labels,
+                        # Only secret flags differ between supported releases.
+                        microsandbox_version=(
+                            _microsandbox_version(
+                                self.executable,
+                                environment=self._environment,
+                                run=self._run,
+                                facts=self._facts,
+                            )
+                            if self.plan.secrets
+                            else _MINIMUM_MICROSANDBOX_VERSION
+                        ),
+                    ),
                     "create sandbox",
                     child_environment=self.plan.secret_child_environment(
                         self._environment
@@ -8405,8 +8620,8 @@ class MicrosandboxSession:
     def _copy_builtin_agent_state(self) -> None:
         """Install built-in agent state without preboot ownership changes."""
 
-        for mkdir_argv, copy_argv in self.plan.builtin_agent_state_copy_argv(
-            self.executable
+        for mkdir_argv, copy_argv, ownership_argv in (
+            self.plan.builtin_agent_state_copy_argv(self.executable)
         ):
             self._checked(
                 mkdir_argv, "prepare built-in agent state directory"
@@ -8415,6 +8630,7 @@ class MicrosandboxSession:
                 copy_argv,
                 "Could not copy built-in agent state into Microsandbox.",
             )
+            self._checked(ownership_argv, "set built-in agent state ownership")
 
     def _copy_claude_account_snapshot(self) -> None:
         """Install the private snapshot without exposing provider diagnostics."""
@@ -8805,6 +9021,31 @@ class MicrosandboxSession:
                 print(f"# {message}", file=sys.stderr, flush=True)
             elif self._verbose:
                 self._report(message)
+            installing_agent = (
+                self.plan.template.builtin_agent
+                if instruction == self.plan.template.agent_fallback_run
+                else None
+            )
+            installation_stopped = threading.Event()
+            installation_reporter = None
+            if installing_agent is not None:
+                display_name = {"codex": "Codex", "claude": "Claude", "opencode": "OpenCode"}[installing_agent]
+                print(
+                    f"# Preparing Linux {display_name} in '{self.plan.sandbox_name}'. "
+                    "A missing CLI is downloaded once; this may take a few minutes.",
+                    file=sys.stderr, flush=True,
+                )
+                def report_installation():
+                    interval = self._progress_interval or 10.0
+                    elapsed = interval
+                    while not installation_stopped.wait(interval):
+                        print(
+                            f"# Still preparing Linux {display_name} ({elapsed:g}s elapsed).",
+                            file=sys.stderr, flush=True,
+                        )
+                        elapsed += interval
+                installation_reporter = threading.Thread(target=report_installation, daemon=True)
+                installation_reporter.start()
             try:
                 argv = self.plan.preparation_argv(self.executable, instruction)
                 run_options = {
@@ -8832,6 +9073,10 @@ class MicrosandboxSession:
                     f"{source}:{instruction.line} could not "
                     f"run: {error}."
                 ) from error
+            finally:
+                installation_stopped.set()
+                if installation_reporter is not None:
+                    installation_reporter.join()
             if completed.returncode != 0:
                 detail = (completed.stderr or completed.stdout or "").strip()
                 suffix = f": {detail}" if detail else ""
@@ -8845,6 +9090,8 @@ class MicrosandboxSession:
                     f"{source}:{instruction.line} failed with "
                     f"status {completed.returncode}{suffix}."
                 )
+            if installing_agent is not None:
+                print(f"# Linux {display_name} is ready.", file=sys.stderr, flush=True)
     def _report_state_loss_warning(self, reason: str) -> None:
         self._report(
             f"Warning: Microsandbox '{self.plan.sandbox_name}' {reason}; "
@@ -9231,12 +9478,21 @@ def _run_init_create_bounded(
                 return
 
     def signal_group(signum: int) -> None:
+        if sys.platform == "darwin":
+            from .darwin_processes import signal_group as signal_darwin_group
+
+            signal_darwin_group(process.pid, signum)
+            return
         try:
             os.killpg(process.pid, signum)
         except ProcessLookupError:
             pass
 
     def leader_exited() -> bool:
+        if sys.platform == "darwin":
+            from .darwin_processes import child_exited
+
+            return child_exited(process.pid)
         return (
             os.waitid(
                 os.P_PID,
@@ -9248,6 +9504,14 @@ def _run_init_create_bounded(
 
     def group_has_live_members() -> bool:
         """Inspect the owned group while its unreaped leader pins the PGID."""
+
+        if sys.platform == "darwin":
+            from .darwin_processes import live_group_members
+
+            try:
+                return bool(live_group_members(process.pid))
+            except OSError:
+                return True
 
         try:
             entries = os.scandir("/proc")
@@ -9494,6 +9758,56 @@ def _write_microsandbox_guest_exec(
     return wrapper
 
 
+def _probe_microsandbox_version(
+    executable: str,
+    *,
+    environment: Mapping[str, str] | None,
+    run,
+    facts: MicrosandboxInvocationFacts | None,
+):
+    completed = facts._versions.get(executable) if facts is not None else None
+    if completed is None:
+        completed = run(
+            (executable, "--version"),
+            env=dict(os.environ if environment is None else environment),
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if completed.returncode == 0 and facts is not None:
+            facts._versions[executable] = completed
+    return completed
+
+
+def _microsandbox_version(
+    executable: str,
+    *,
+    environment: Mapping[str, str] | None,
+    run,
+    facts: MicrosandboxInvocationFacts | None,
+) -> tuple[int, int, int]:
+    """Return the installed release so callers can pick its CLI syntax."""
+
+    try:
+        completed = _probe_microsandbox_version(
+            executable, environment=environment, run=run, facts=facts
+        )
+    except (OSError, ValueError) as error:
+        raise _failure(f"Could not determine Microsandbox version: {error}") from error
+    output = ((completed.stdout or "") + " " + (completed.stderr or "")).strip()
+    match = (
+        _MICROSANDBOX_VERSION.search(output)
+        if completed.returncode == 0
+        else None
+    )
+    if match is None:
+        raise _failure(
+            "Could not determine Microsandbox version from 'msb --version' "
+            f"output: {output!r}."
+        )
+    return tuple(int(part) for part in match.group(1, 2, 3))
+
+
 def _require_supported_microsandbox(
     executable: str,
     *,
@@ -9504,26 +9818,19 @@ def _require_supported_microsandbox(
     minimum_requirement: str = "The credential boundary requires",
     facts: MicrosandboxInvocationFacts | None = None,
 ) -> None:
-    run = (dependencies or MicrosandboxDependencies()).run
-    version_key = executable
-    completed = facts._versions.get(version_key) if facts is not None else None
-    if completed is None:
-        try:
-            completed = run(
-                (executable, "--version"),
-                env=dict(os.environ if environment is None else environment),
-                check=False,
-                capture_output=True,
-                text=True,
-            )
-        except (OSError, ValueError) as error:
-            if safe_sync_provider:
-                raise _failure("Git synchronization failed (provider).") from error
-            raise _failure(
-                f"Could not determine Microsandbox version: {error}"
-            ) from error
-        if completed.returncode == 0 and facts is not None:
-            facts._versions[version_key] = completed
+    try:
+        completed = _probe_microsandbox_version(
+            executable,
+            environment=environment,
+            run=(dependencies or MicrosandboxDependencies()).run,
+            facts=facts,
+        )
+    except (OSError, ValueError) as error:
+        if safe_sync_provider:
+            raise _failure("Git synchronization failed (provider).") from error
+        raise _failure(
+            f"Could not determine Microsandbox version: {error}"
+        ) from error
     if completed.returncode != 0:
         if safe_sync_provider:
             raise _failure("Git synchronization failed (provider).")
@@ -9708,7 +10015,9 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
             + _dry_run_join(workspace_copy)
         )
     snapshot = plan.claude_account_snapshot
-    for mkdir_argv, copy_argv in plan.builtin_agent_state_copy_argv(executable):
+    for mkdir_argv, copy_argv, ownership_argv in (
+        plan.builtin_agent_state_copy_argv(executable)
+    ):
         blocks.append(
             "# prepare-built-in-agent-state-directory\n"
             + _dry_run_join(mkdir_argv)
@@ -9716,6 +10025,10 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
         blocks.append(
             "# copy-built-in-agent-state-after-create\n"
             + _dry_run_join(copy_argv)
+        )
+        blocks.append(
+            "# set-built-in-agent-state-ownership\n"
+            + _dry_run_join(ownership_argv)
         )
     if snapshot is not None:
         blocks.append(

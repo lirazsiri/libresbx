@@ -278,6 +278,9 @@ def test_generation_sync_reuses_with_non_utf8_host_head(tmp_path):
     root = _seed_repository(tmp_path)
     seed = _git(root, "rev-parse", "refs/heads/main")
     state, guest = _private_state(tmp_path, root)
+    if sys.platform == "darwin":
+        for repository in (root, guest):
+            _git(repository, "refs", "migrate", "--ref-format=reftable")
     raw_host_head = b"refs/heads/raw-\xff"
     subprocess.run(
         (
@@ -415,6 +418,9 @@ def test_generation_synchronization_accepts_long_ref_after_fetch_and_on_reuse(
 ):
     root = _seed_repository(tmp_path)
     state, guest = _private_state(tmp_path, root)
+    if sys.platform == "darwin":
+        for repository in (root, guest):
+            _git(repository, "refs", "migrate", "--ref-format=reftable")
     seed = _git(guest, "rev-parse", "HEAD")
     (guest / "tracked").write_text("long branch\n")
     _git(guest, "commit", "-qam", "long branch")
@@ -658,6 +664,9 @@ def test_direct_fetch_omits_and_removes_branches_merged_into_guest_main(tmp_path
     root = _seed_repository(tmp_path)
     seed = _git(root, "rev-parse", "HEAD")
     _state, guest = _private_state(tmp_path, root)
+    if sys.platform == "darwin":
+        for repository in (root, guest):
+            _git(repository, "refs", "migrate", "--ref-format=reftable")
     prefix = RemoteTrackingPrefix("sbx")
     transport = _transport(tmp_path, guest)
     _git(guest, "branch", "already-merged", "main")
@@ -747,6 +756,9 @@ def test_direct_fetch_reports_non_utf8_ref_names_as_raw_bytes(tmp_path):
     root = _seed_repository(tmp_path)
     seed = _git(root, "rev-parse", "HEAD")
     _state, guest = _private_state(tmp_path, root)
+    if sys.platform == "darwin":
+        for repository in (root, guest):
+            _git(repository, "refs", "migrate", "--ref-format=reftable")
     raw_head = b"refs/heads/raw-\xff"
     (guest / "tracked").write_text("unmerged raw branch\n")
     _git(guest, "commit", "-qam", "unmerged raw branch")

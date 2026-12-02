@@ -1119,7 +1119,7 @@ def test_workload_inventory_counts_and_decrements_independent_child_leases(
         deadline = time.monotonic() + 5
         while (
             count_active_workloads(layout, "box")
-            != 2
+            != (None if sys.platform == "darwin" else 2)
         ):
             assert time.monotonic() < deadline
             time.sleep(0.01)
@@ -1129,7 +1129,7 @@ def test_workload_inventory_counts_and_decrements_independent_child_leases(
         deadline = time.monotonic() + 5
         while (
             count_active_workloads(layout, "box")
-            != 1
+            != (None if sys.platform == "darwin" else 1)
         ):
             assert time.monotonic() < deadline
             time.sleep(0.01)
@@ -3324,10 +3324,13 @@ def test_host_git_subprocess_receives_resource_bounds_and_private_umask():
         operation="probe host Git bounds",
     )
     values = json.loads(result.stdout)
+    if sys.platform == "darwin":
+        # Darwin uses resident-memory supervision instead of RLIMIT_AS.
+        values.pop("as")
 
     assert values == {
         "cpu": [5, 5],
-        "as": [512 * 1024 * 1024, 512 * 1024 * 1024],
+        **({} if sys.platform == "darwin" else {"as": [512 * 1024 * 1024, 512 * 1024 * 1024]}),
         "file": [1_234_567, 1_234_567],
         "open": [64, 64],
         "umask": 0o077,

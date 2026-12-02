@@ -461,7 +461,7 @@ def test_default_supervisor_gracefully_terminates_and_reaps_group(
             make_tempdir=lambda **kwargs: tempfile.mkdtemp(dir=tmp_path, **kwargs)
         ),
         diagnostic_limit=128,
-        timeout=0.2,
+        timeout=1.0 if sys.platform == "darwin" else 0.2,
     )
 
     assert time.monotonic() - started < 5
@@ -509,7 +509,8 @@ def test_default_supervisor_kills_with_unreaped_group_leader_anchor(
             (
                 process_group,
                 signum,
-                Path(f"/proc/{process_group}/stat").exists(),
+                (__import__("psutil").pid_exists(process_group) if sys.platform == "darwin"
+                 else Path(f"/proc/{process_group}/stat").exists()),
             )
         )
         real_killpg(process_group, signum)
@@ -529,7 +530,7 @@ def test_default_supervisor_kills_with_unreaped_group_leader_anchor(
         dependencies=SyncHookDependencies(
             make_tempdir=lambda **kwargs: tempfile.mkdtemp(dir=tmp_path, **kwargs)
         ),
-        timeout=0.1,
+        timeout=1.0 if sys.platform == "darwin" else 0.1,
     )
 
     assert time.monotonic() - started < 2
@@ -564,6 +565,12 @@ def test_default_supervisor_reports_uncertain_group_cleanup(
 
     monkeypatch.setattr(synchronization, "_PROCESS_CLEANUP_SECONDS", 0.05)
     monkeypatch.setattr(synchronization.os, "scandir", uncertain_proc)
+    if sys.platform == "darwin":
+        import libresbx.darwin_processes as darwin_processes
+        def unavailable_group(*_args, **_kwargs):
+            raise OSError("process group inventory unavailable")
+        monkeypatch.setattr(darwin_processes, "live_group_members", unavailable_group)
+
 
     outcome = run_sync_hooks(
         (hook,),

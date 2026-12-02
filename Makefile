@@ -1,3 +1,4 @@
+PYTHON ?= python3
 PREFIX   ?= $(HOME)/.local
 MANDIR   ?= $(PREFIX)/share/man/man1
 TEST_VENV ?= .venv
@@ -22,13 +23,13 @@ uninstall:
 	rm -f $(MANDIR)/libresbx.1 $(MANDIR)/sbx.1
 
 test-bootstrap:
-	python3 -m venv $(TEST_VENV)
+	$(PYTHON) -m venv $(TEST_VENV)
 	$(TEST_VENV)/bin/python -m pip install --disable-pip-version-check --requirement $(TEST_REQUIREMENTS)
 	$(TEST_VENV)/bin/python -m pip install --disable-pip-version-check --no-build-isolation --no-deps --editable .
 	@temporary=$(TEST_STAMP).tmp; \
-	{ python3 -c 'import os, sys; print(os.path.realpath(sys.executable), sys.version, sys.implementation.cache_tag)'; \
+	{ $(PYTHON) -c 'import os, sys; print(os.path.realpath(sys.executable), sys.version, sys.implementation.cache_tag)'; \
 	  $(TEST_VENV)/bin/python -c 'import os, sys; print(os.path.realpath(sys.executable), sys.version, sys.implementation.cache_tag)'; \
-	  sha256sum $(TEST_INPUTS); } > "$$temporary"; \
+	  $(TEST_VENV)/bin/python -c 'import hashlib, pathlib, sys; [print(hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest(), p) for p in sys.argv[1:]]' $(TEST_INPUTS); } > "$$temporary"; \
 	mv "$$temporary" $(TEST_STAMP)
 
 test:
@@ -37,9 +38,9 @@ test:
 		exit 2; \
 	}
 	@expected=$$({ \
-		python3 -c 'import os, sys; print(os.path.realpath(sys.executable), sys.version, sys.implementation.cache_tag)'; \
+		$(PYTHON) -c 'import os, sys; print(os.path.realpath(sys.executable), sys.version, sys.implementation.cache_tag)'; \
 		$(TEST_VENV)/bin/python -c 'import os, sys; print(os.path.realpath(sys.executable), sys.version, sys.implementation.cache_tag)'; \
-		sha256sum $(TEST_INPUTS); \
+		$(TEST_VENV)/bin/python -c 'import hashlib, pathlib, sys; [print(hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest(), p) for p in sys.argv[1:]]' $(TEST_INPUTS); \
 	}); \
 	actual=$$(cat $(TEST_STAMP)); \
 	test "$$actual" = "$$expected" || { \

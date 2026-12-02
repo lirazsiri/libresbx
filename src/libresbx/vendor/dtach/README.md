@@ -47,3 +47,15 @@ The script verifies the source archive before building and the output
 afterward. The compiler and linker invocation is recorded directly in the
 script. It produces a static, stripped ELF executable byte-for-byte identical
 to the checked-in payload.
+
+## ARM64 guests
+
+`dtach-aarch64` is built from the same unmodified source for Apple silicon
+and Linux ARM64 microVMs. Its SHA-256 is
+`da62e3d41efc160e91d1b4f378cb3cd85c2a899517cc4f6a04c2fc8c18508e1b`.
+Run `rebuild-aarch64.sh --output PATH` on an ARM64 host with Microsandbox.
+The script pins the Alpine ARM64 image and GCC 15.2, musl 1.2.6,
+binutils 2.45.1, and make 4.4.1 packages and verifies both checksums.
+`MUSL-AARCH64-COPYRIGHT` contains musl 1.2.6's license notice;
+`GCC-COPYING.RUNTIME` also applies to this payload. Both payloads remain
+static executables that run inside Linux guests, never on the macOS host.

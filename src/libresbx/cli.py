@@ -24,6 +24,7 @@ from .config import (
     validate_template_selector_text,
 )
 from .errors import InfrastructureFailure, OutputStream
+from .agent_cache import resolve_cached_agent
 from .environment_templates import (
     BUILTIN_TEMPLATE_ENTRYPOINTS,
     ResolvedTemplate,
@@ -137,12 +138,14 @@ from .sbx_compat import (
     HelpRequest,
     ManagedRequest,
     ProviderRequest,
+    UpdateRequest,
     TOP_LEVEL_HELP,
     classify as classify_compatibility,
     help_text as compatibility_help_text,
     resolve_workspace,
 )
 from .synchronization import run_sync_hooks
+from .updates import check_for_update
 from .sessions import (
     ReconciliationResult,
     ReconciliationState,
@@ -189,6 +192,7 @@ Run coding agents and commands in Microsandbox microVMs. Git worktrees use priva
   -t, --template SELECTOR           Apply an environment template
   -s, --save                        Save supplied run options, then exit
 Invocation-only options:
+  --nested                          Allow this VM to host another VM
   --name SELECTOR                   Select a sandbox for this managed run
   -d, --detachable                  Keep a terminal alive; detach with Ctrl-P Ctrl-Q
   --force                           With --name, use its stored workspace mode
@@ -210,7 +214,7 @@ NO_ARGUMENTS_TEXT = USAGE_TEXT + """\
 
 Quick start:
   cd path/to/project
-  sbx codex    # or: sbx claude
+  sbx codex    # or: sbx claude / sbx opencode
 
 Run 'sbx --help' for more options.
 """
@@ -229,6 +233,7 @@ class ParsedOptions:
     ro_binds: tuple[str, ...] = ()
     cpus: str | None = None
     memory: str | None = None
+    nested_virt: bool = False
     root_size: str | None = None
     docker: str | None = None
     docker_size: str | None = None
@@ -260,6 +265,7 @@ class _IsolatedLifecycle:
 def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
     """Parse the established flag grammar without performing runtime work."""
 
+    nested_virt = False
     net: bool | None = None
     save = False
     dry_run = False
@@ -292,6 +298,8 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             raise _HelpRequested
         elif argument in ("--verbose", "-v"):
             verbose = True
+        elif argument == "--nested":
+            nested_virt = True
         elif argument == "--no-net":
             net = False
         elif argument.startswith("--bind="):
@@ -433,6 +441,7 @@ def parse_args(argv: Sequence[str]) -> tuple[ParsedOptions, tuple[str, ...]]:
             ro_binds=tuple(ro_binds),
             cpus=cpus,
             memory=memory,
+            nested_virt=nested_virt,
             root_size=root_size,
             docker=docker,
             docker_size=docker_size,
@@ -532,7 +541,7 @@ def _configured_docker_size(
     return options.docker_size or document.docker_size or "50G"
 
 
-def _write_verbose_progress(message: str) -> None:
+def _write_progress(message: str) -> None:
     """Render backend progress as a comment, apart from command output."""
 
     print(f"# {message.removeprefix('# ')}", file=sys.stderr, flush=True)
@@ -824,6 +833,24 @@ def _run_microsandbox(
                     dependencies.host_agents if dependencies is not None else None
                 ),
             )
+            if agent_payload is None and (
+                dependencies is None or dependencies.host_agents is None
+                or dependencies.cached_agents is not None
+            ):
+                cache_resolver = (
+                    dependencies.cached_agents
+                    if dependencies is not None and dependencies.cached_agents is not None
+                    else resolve_cached_agent
+                )
+                agent_payload = cache_resolver(
+                    template.builtin_agent,
+                    environment=runtime_environment,
+                    dependencies=(dependencies.host_agents if dependencies is not None else None),
+                    allow_download=not options.dry_run,
+                    latest=_configured_refresh(options, document),
+                )
+                if agent_payload is not None and template.builtin_agent == "claude":
+                    template = replace(template, environment=(*template.environment, ("DISABLE_UPDATES", "1")))
             fallback_run = template.agent_fallback_run
             if fallback_run is None:
                 raise InfrastructureFailure(
@@ -881,6 +908,7 @@ def _run_microsandbox(
                 binds=(*options.binds, *document.binds),
                 ro_binds=(*options.ro_binds, *document.ro_binds),
                 network=_microsandbox_network(options, document),
+                nested_virt=options.nested_virt,
                 cpus=options.cpus if options.cpus is not None else document.cpus,
                 memory=options.memory if options.memory is not None else document.memory,
                 root_size=_configured_root_size(options, document),
@@ -900,6 +928,7 @@ def _run_microsandbox(
                 template_selector=template_selector,
                 agent=agent,
                 agent_payload=payload,
+                opencode_dependencies=(dependencies.opencode if dependencies is not None else None),
                 git_identity=git_identity,
                 workspace_policy=workspace_policy,
                 state_layout=state_layout,
@@ -1074,6 +1103,7 @@ def _run_microsandbox(
             executable=executable,
             environment=msb_environment,
             dependencies=dependencies,
+            progress=_write_progress,
         )
         plan = build(resolved_template, agent_payload, image_resolution)
         fallback_plan = (
@@ -1188,6 +1218,7 @@ def _run_microsandbox(
                 executable=executable,
                 environment=msb_environment,
                 dependencies=dependencies,
+                progress=_write_progress,
             )
             plan = build(resolved_template, agent_payload, image_resolution)
             fallback_plan = (
@@ -1274,9 +1305,9 @@ def _run_microsandbox(
         plan,
         executable=executable,
         host_environment=msb_environment,
-        progress=_write_verbose_progress if options.verbose else None,
+        progress=_write_progress,
         ready=managed_ready,
-        progress_interval=None if sys.stderr.isatty() else 10.0,
+        progress_interval=10.0,
         verbose=options.verbose,
         dependencies=dependencies,
         workspace_hooks=hooks,
@@ -2555,7 +2586,16 @@ def main(
             )
             print(help_output, end="")
             return 0
+        if isinstance(route, UpdateRequest):
+            return check_for_update(runtime_environment, explicit=True) or 0
         if isinstance(route, ProviderRequest):
+            # Keep diagnostics, version output, and machine-readable output local.
+            if (route.argv not in {("--version",), ("doctor",), ("--debug", "doctor")}
+                    and (route.list_output is None or route.list_output.value == "table")
+                    and not route.port_json):
+                update_status = check_for_update(runtime_environment, arguments)
+                if update_status is not None:
+                    return update_status
             provider_command = (
                 route.argv[1]
                 if route.argv[:1] == ("--debug",)
@@ -2826,6 +2866,11 @@ def main(
             print(HELP_TEXT, end="")
             return 0
 
+        if not options.dry_run and not options.save:
+            update_status = check_for_update(runtime_environment, sys.argv[1:] if argv is None else argv)
+            if update_status is not None:
+                return update_status
+
         cwd = route.workspace or os.getcwd()
         directory_workspace = False
         if route.workspace is None and command:
@@ -2867,6 +2912,10 @@ def main(
             options.template if options.template is not None else document.template
         )
         if options.save:
+            if options.nested_virt:
+                raise InfrastructureFailure(
+                    "--nested is invocation-only and cannot be combined with --save."
+                )
             if options.name is not None or options.new or options.detachable:
                 option = (
                     "--name"
@@ -3058,6 +3107,7 @@ def _lookup_named_template(
                     home=home,
                     docker=builtin_docker,
                     vnc=builtin_vnc,
+                    xdg_config_home=xdg_config_home,
                     xdg_cache_home=xdg_cache_home,
                     calculate_digest=calculate_digest,
                     publish_cache=publish_cache,
@@ -3069,6 +3119,7 @@ def _lookup_named_template(
                         home=home,
                         docker=builtin_docker,
                         vnc=builtin_vnc,
+                        xdg_config_home=xdg_config_home,
                         xdg_cache_home=xdg_cache_home,
                         calculate_digest=calculate_digest,
                         publish_cache=publish_cache,
@@ -3079,6 +3130,7 @@ def _lookup_named_template(
         home=home,
         docker=builtin_docker,
         vnc=builtin_vnc,
+        xdg_config_home=xdg_config_home,
         xdg_cache_home=xdg_cache_home,
         calculate_digest=calculate_digest,
         publish_cache=publish_cache,
@@ -3122,6 +3174,9 @@ def _resolve_execution(
             if template.entrypoint is not None:
                 return template.entrypoint + override
             if append_builtin_command and template.command is not None:
+                if template.builtin_agent == "opencode" and override[0] in {"run", "mini"}:
+                    prefix = tuple(value for value in template.command if value != "--auto")
+                    return (*prefix, override[0], "--auto", *override[1:])
                 return template.command + override
             return override
         if template.entrypoint is not None and template.command is not None:
@@ -3206,6 +3261,7 @@ def _resolve_execution(
                             "--dangerously-bypass-approvals-and-sandbox",
                         },
                         "claude": {"--dangerously-skip-permissions"},
+                        "opencode": {"--auto"},
                     }[agent]
                     if agent is not None
                     else set()

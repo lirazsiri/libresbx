@@ -31,11 +31,14 @@ is set.
 is an alias for
 .BR sbx .
 .SH REQUIREMENTS
-LibreSBX requires Linux x86-64, access to
-.IR /dev/kvm ,
-and Microsandbox CLI 0.6.8 or newer.
+LibreSBX requires Python 3.10 or newer, Microsandbox CLI 0.6.8 or newer,
+and Linux x86-64/ARM64 or Apple silicon macOS. Linux requires access to
+.IR /dev/kvm .
 Check the installation with
 .BR "msb doctor" .
+.PP
+On macOS, Git memory limits monitor resident memory. The foreground session
+count may be unknown while commands are running.
 .PP
 Host clipboard paste also requires
 .B wl-paste
@@ -77,10 +80,28 @@ when the guest provides it, then tries
 and
 .BR /bin/sh .
 .PP
-.B codex
-and
+.BR codex ,
 .B claude
+and
+.B opencode
 are built-in template names, not additional top-level commands.
+.SS OpenCode models
+.B sbx opencode
+runs OpenCode 2 with the model from the host OpenCode configuration.
+Use
+.B sbx opencode run -m openrouter/openrouter/free 'Explain this project'
+for a non-interactive request, or select a configured local model with
+.BR "sbx opencode -m ollama/MODEL" .
+Local OpenAI-compatible loopback endpoints are made reachable through the
+host gateway; only endpoint and model names are copied into the guest.
+.PP
+For OpenRouter, use a host OpenCode 2 login or host
+.BR OPENROUTER_API_KEY .
+Microsandbox 0.7 or newer restricts key substitution to the Authorization
+header at openrouter.ai over verified HTTPS. The guest sees a placeholder,
+and host configuration plugins and credential databases are not copied.
+Authorized API requests can still consume credits.
+See docs/credential-isolation.md for details of credential protection.
 .SH COMMAND REFERENCE
 LibreSBX accepts these Docker Sandbox-style commands without requiring Docker.
 .SS Selecting sandboxes
@@ -186,7 +207,14 @@ prints sanitized names only. The two output modes are mutually exclusive.
 .PP
 The default table has
 .B NAME AGE IMAGE STATUS
-columns. Enriched
+columns. Only the global listing,
+.BR "sbx ls /" ,
+adds a final
+.B CWD
+column showing the associated host working directory, or
+.B \-
+when none is recorded, using metadata already read for the listing.
+Enriched
 .B \--json
 records also report the resolved image digest, logical root and Docker
 capacities, Docker mount and volume, init source, and unobserved physical
@@ -286,7 +314,7 @@ for one in the current sandbox. Sandbox selectors follow
 Press Ctrl-P Ctrl-Q to detach again without stopping the command. Multiple
 terminals can attach at once; they share input, output, and size, and the
 most recent resize wins. Attaching redraws the screen but does not replay
-output from while you were away. An ambiguous selector or a failed
+output from while you were away; there is no historical scrollback. An ambiguous selector or a failed
 attachment leaves the session running untouched.
 .PP
 A session stays alive only as long as its sandbox keeps running; it does not
@@ -351,7 +379,7 @@ committed branches. A command failure returns its status. If synchronization
 then fails, any branches already copied remain available.
 The sandbox's project and global lifecycle settings also apply to exec.
 The exec lifecycle options override those settings for that command.
-Autostop stops the sandbox when no other managed workloads or sessions are active.
+Autostop stops the sandbox when no other LibreSBX commands or sessions are active.
 .PP
 .nf
 sbx exec \-it devbox \-- bash
@@ -578,6 +606,28 @@ is an alias for
 .nf
 sbx \--debug diagnose
 .fi
+.SS update
+.nf
+sbx update
+.fi
+.PP
+Install a newer published stable GitHub release using the standalone uv
+installation. Drafts, prereleases, and ordinary pushes are ignored.
+A current or newer installed version is left alone. Compatible Microsandbox
+installations are reused.
+.PP
+Interactive commands check daily and ask before installing an update.
+Declining or pressing Enter continues the command and suppresses prompts for
+24 hours. Accepting installs the release and resumes the original command
+with the updated CLI. An accepted installation failure stops the command.
+Explicit
+.B sbx update
+bypasses the daily delay. Set
+.B LIBRESBX_NO_UPDATE_CHECK=1
+to disable automatic checks. Noninteractive runs, CI, help, version,
+diagnostics, dry runs, and configuration saves never check automatically.
+Use the original package manager for pip/pipx installations and Git for editable
+checkouts.
 .SS version and help
 .nf
 sbx version
@@ -644,6 +694,13 @@ suffix, such as
 .BR 2048M
 or
 .BR 8G .
+.TP
+.B \--nested
+Allow this sandbox to host another hardware-isolated VM. Requires Microsandbox
+0.7.13 or newer and host nested-virtualization support. The guest must have Linux
+Microsandbox and LibreSBX installed and permission to open /dev/kvm.
+This is invocation-only and cannot be combined with --save. It does not provision
+guest tools. Unsupported hosts fail at creation; nesting is not emulated.
 .TP
 .BI \--root\-size " SIZE"
 Set the sparse logical root capacity. The default is
@@ -775,6 +832,7 @@ Show
 and
 .B RUN
 progress while preparing a sandbox from a template.
+Image downloads and sandbox startup report progress without this option.
 .TP
 .B \--dry\-run
 Show the selected reuse, refresh, or creation plan, mounts, resources,
@@ -951,6 +1009,15 @@ template dev
 Do not store bearer tokens in configuration. Values set with
 .B env
 are passed to commands in the sandbox.
+.SH HARNESS STARTUP
+Built-in profiles reuse cached Linux harness releases across new sandboxes.
+Cached program files are mounted read-only; credentials use their separate
+isolated mechanism. Ordinary launches reuse that cached release. Host upgrades
+do not automatically replace a sandbox's cached harness.
+.B \--refresh
+checks for a newer official release to use with new compatible sandboxes.
+When no cached release is available, a working CLI in the image is reused;
+only a missing CLI is installed inside the guest. Long downloads report progress.
 .SH DOCKER CAPABILITY
 Docker works inside the sandbox with no setup: the built-in
 .B codex

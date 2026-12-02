@@ -195,7 +195,7 @@ def test_name_help_distinguishes_managed_run_selection_from_exec():
     assert "Use the named sandbox's stored workspace mode" in run_help
     assert "`--name SELECTOR` to select a specific sandbox" in readme
     assert "existing launch directory matching one sandbox" in exec_help
-    assert "claude and codex commands plus bare bash" in exec_help
+    assert "claude, codex, and opencode plus bare bash" in exec_help
     assert "automatically receive a terminal" in exec_help
     assert "--no-tty" in exec_help
     assert "Explicit -i, -t, or --no-tty options take precedence" in exec_help
@@ -413,6 +413,7 @@ def test_documentation_heading_order_surface_roles_and_local_links_are_stable():
         "HOST CLIPBOARD PASTE",
             "RUN AND CONFIGURATION OPTIONS",
             "CONFIGURATION",
+            "HARNESS STARTUP",
             "DOCKER CAPABILITY",
             "TEMPLATES",
         "ISOLATED GIT WORKSPACE",
@@ -626,7 +627,8 @@ def test_compatibility_contract_is_discoverable_without_bloating_top_level_help(
         "man sbx",
     ):
         assert phrase.casefold() in compact_help.casefold(), phrase
-    assert len(HELP_TEXT.splitlines()) <= 51
+    assert "  update    Install the latest published stable LibreSBX release" in HELP_TEXT
+    assert len(HELP_TEXT.splitlines()) <= 53
 
     manual_contract = (
         "Docker Sandbox-style commands without requiring Docker",
@@ -863,6 +865,7 @@ def test_inventory_help_and_docs_publish_the_operational_status_contract():
     assert "Stopped 1" not in readme
     for phrase in (
         "NAME AGE IMAGE STATUS",
+        "Only the global listing",
         "Running 1",
         "Running 1*",
         "known running command count",
@@ -1175,6 +1178,16 @@ def test_genie_database_sync_example_is_executable_and_convergent(tmp_path):
         "os.execvp(arguments[0], arguments)\n"
     )
     guest_execute.chmod(0o700)
+
+    # The fake guest executes locally; supply its Linux checksum command on macOS.
+    checksum = binaries / "sha256sum"
+    checksum.write_text(
+        f"#!{sys.executable}\n"
+        "import hashlib, pathlib, sys\n"
+        "path = sys.argv[-1]\n"
+        "print(hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest(), path)\n"
+    )
+    checksum.chmod(0o700)
 
     fake_genie = binaries / "genie"
     fake_genie.write_text(
@@ -1927,7 +1940,7 @@ def test_readme_keeps_one_template_journey_without_full_grammar_reference():
         "ENV",
         "ENTRYPOINT",
         "sbx --template dev /bin/sh",
-        "built-in `claude` and `codex`",
+        "built-in `claude`, `codex`, and `opencode`",
         "trusted host configuration",
         "Review templates before using them",
         "complete selector rules",

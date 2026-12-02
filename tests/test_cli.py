@@ -203,7 +203,7 @@ class TestUsage:
         assert "the run command is implicit" in r.stdout
         assert r.stdout.count("man sbx") == 1
         assert (
-            "  sbx path/to/project             Open a shell in path/to/project\n"
+            "  sbx -t codex /bin/bash          Run a shell in the Codex template\n"
             in r.stdout
         )
         assert r.stdout.endswith(
@@ -211,7 +211,7 @@ class TestUsage:
             "keepalive; global file is libresbx/config under absolute "
             "$XDG_CONFIG_HOME, otherwise $HOME/.config.\n"
         )
-        assert len(r.stdout.splitlines()) <= 50
+        assert len(r.stdout.splitlines()) <= 53
         option_lines = [
             line
             for line in r.stdout.splitlines()
@@ -581,12 +581,14 @@ class TestUsage:
         assert "# execute\n" in captured.out
 
     @pytest.mark.parametrize("verbose", [False, True])
-    def test_kvm_run_only_shows_commented_diagnostics_in_verbose_mode(
-        self, tmp_path, monkeypatch, capsys, verbose
+    @pytest.mark.parametrize("interactive", [False, True])
+    def test_kvm_run_shows_startup_progress_without_requiring_verbose_mode(
+        self, tmp_path, monkeypatch, capsys, verbose, interactive
     ):
         home = tmp_path / "home"
         _microsandbox(home)
         monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(sys.stderr, "isatty", lambda: interactive)
 
         def run(argv, **kwargs):
             argv = tuple(argv)
@@ -609,24 +611,49 @@ class TestUsage:
         assert not (tmp_path / ".mcp.json").exists()
         assert not (tmp_path / ".codex").exists()
         assert not (tmp_path / ".git").exists()
+        assert "# Preparing Microsandbox image" in captured.err
+        assert "is ready." in captured.err
+        assert "# Creating persistent Microsandbox" in captured.err
+        assert "# Executing command in Microsandbox" in captured.err
+        assert "# Microsandbox ID: sbx-" in captured.err
         if verbose:
-            assert "# Creating persistent Microsandbox" in captured.err
-            assert "# Executing command in Microsandbox" in captured.err
             assert "# Created persistent Microsandbox" in captured.err
-            assert "# Microsandbox ID: sbx-" in captured.err
             assert "\n\n# Created persistent Microsandbox" in captured.err
             assert all(
                 not line or line.startswith("# ") for line in captured.err.splitlines()
             )
         else:
-            error_lines = captured.err.splitlines()
-            assert error_lines[0] == (
-                "# Warning: This is a live-mounted host directory; "
-                "the sandbox can modify it."
-            )
-            assert len(error_lines) == 3
-            assert error_lines[1] == ""
-            assert error_lines[2].startswith("# Microsandbox ID: sbx-")
+            assert "# Created persistent Microsandbox" not in captured.err
+
+    def test_opencode_cli_preferences_follow_explicit_xdg_config_home(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        home = tmp_path / "home"
+        _microsandbox(home)
+        xdg = tmp_path / "config-root"
+        preferences = xdg / "opencode" / "cli.json"
+        preferences.parent.mkdir(parents=True)
+        preferences.write_text('{"session":{"thinking":"show"}}')
+        monkeypatch.chdir(tmp_path)
+
+        result = main(
+            ["--dry-run", "opencode"],
+            environment={
+                "HOME": str(home), "XDG_CONFIG_HOME": str(xdg),
+                "OPENROUTER_API_KEY": "fixture-provider-key",
+            },
+            microsandbox_dependencies=MicrosandboxDependencies(
+                host_agents=HostAgentDependencies(
+                    system=lambda: "Linux", machine=lambda: "x86_64",
+                    which=lambda *_args: None,
+                ),
+            ),
+        )
+        rendered = capsys.readouterr().out
+        assert result == 0
+        assert str(preferences) in rendered
+        assert "/home/agent/.config/opencode/cli.json" in rendered
+        assert "fixture-provider-key" not in rendered
 
     def test_codex_api_key_reaches_only_msb_create_secret_environment(
         self, tmp_path, monkeypatch, capsys
@@ -672,7 +699,8 @@ class TestUsage:
             },
             microsandbox_dependencies=MicrosandboxDependencies(
                 run=run,
-                host_agents=HostAgentDependencies(which=lambda *_args: None),
+                host_agents=HostAgentDependencies(
+                    system=lambda: "Linux", machine=lambda: "x86_64",which=lambda *_args: None),
             ),
         )
 
@@ -783,7 +811,8 @@ class TestUsage:
             },
             microsandbox_dependencies=MicrosandboxDependencies(
                 run=run,
-                host_agents=HostAgentDependencies(which=lambda *_args: None),
+                host_agents=HostAgentDependencies(
+                    system=lambda: "Linux", machine=lambda: "x86_64",which=lambda *_args: None),
             ),
         )
 
@@ -835,8 +864,8 @@ class TestUsage:
             if argv[1] == "list":
                 return subprocess.CompletedProcess(argv, 0, "[]", "")
             if argv[1] == "exec" and "chown" not in argv:
-                assert stderr.text == warning
-                assert warning in stderr.flushes
+                assert warning in stderr.text
+                assert any(text.endswith(warning) for text in stderr.flushes)
                 print("# workload started", file=sys.stderr)
             return subprocess.CompletedProcess(argv, 0, "", "")
 
@@ -847,7 +876,7 @@ class TestUsage:
         )
 
         assert result == 0
-        assert stderr.text.startswith(warning + "# workload started\n")
+        assert stderr.text.index(warning) < stderr.text.index("# workload started\n")
         assert "\n\n# Microsandbox ID: sbx-" in stderr.text
         assert stderr.text.splitlines()[-1].startswith("# Microsandbox ID: sbx-")
         assert stderr.text.count(warning) == 1
@@ -969,6 +998,26 @@ class TestUsage:
             assert supplied not in execute
         assert execute.count(injected) == 1
         assert "--model test" in execute
+
+    @pytest.mark.parametrize("arguments, expected", [
+        (("--model", "openrouter/openrouter/free"), "opencode --standalone --auto --model openrouter/openrouter/free"),
+        (("run", "-m", "openrouter/openrouter/free", "hello"), "opencode --standalone run --auto -m openrouter/openrouter/free hello"),
+        (("run", "--auto", "hello"), "opencode --standalone run --auto hello"),
+    ])
+    def test_opencode_permission_flags_follow_subcommand_grammar(
+        self, tmp_path, monkeypatch, capsys, arguments, expected
+    ):
+        home = tmp_path / "home"
+        _microsandbox(home)
+        monkeypatch.chdir(tmp_path)
+        assert main(
+            ["--dry-run", "opencode", *arguments],
+            environment={"HOME": str(home), "OPENROUTER_API_KEY": "fixture-key"},
+        ) == 0
+        execute = capsys.readouterr().out.split("# execute\n", 1)[1]
+        assert expected in execute
+        assert execute.count("--auto") == 1
+        assert "fixture-key" not in execute
 
     def test_custom_codex_entrypoint_does_not_duplicate_yolo(
         self, tmp_path, monkeypatch, capsys
@@ -1105,6 +1154,7 @@ class TestUsage:
             environment={"HOME": str(home), "XDG_CONFIG_HOME": str(xdg)},
             microsandbox_dependencies=MicrosandboxDependencies(
                 host_agents=HostAgentDependencies(
+                    system=lambda: "Linux", machine=lambda: "x86_64",
                     which=lambda *args: discoveries.append(args) or None
                 )
             ),
@@ -1168,6 +1218,7 @@ class TestUsage:
             },
             microsandbox_dependencies=MicrosandboxDependencies(
                 host_agents=HostAgentDependencies(
+                    system=lambda: "Linux", machine=lambda: "x86_64",
                     which=lambda _name, _path: str(command),
                     bounded_run=lambda argv, **kwargs: subprocess.CompletedProcess(
                         argv, 0, version, b""
@@ -1208,6 +1259,7 @@ class TestUsage:
             environment={"HOME": str(home), "XDG_CONFIG_HOME": str(xdg)},
             microsandbox_dependencies=MicrosandboxDependencies(
                 host_agents=HostAgentDependencies(
+                    system=lambda: "Linux", machine=lambda: "x86_64",
                     which=lambda *args: discoveries.append(args) or None
                 )
             ),
@@ -1264,6 +1316,7 @@ class TestUsage:
             environment={"HOME": str(home), "PATH": str(command.parent)},
             microsandbox_dependencies=MicrosandboxDependencies(
                 host_agents=HostAgentDependencies(
+                    system=lambda: "Linux", machine=lambda: "x86_64",
                     which=lambda _name, _path: str(command),
                     bounded_run=host_run,
                 )
@@ -1315,6 +1368,7 @@ class TestUsage:
             environment={"HOME": str(home), "PATH": "/missing"},
             microsandbox_dependencies=MicrosandboxDependencies(
                 host_agents=HostAgentDependencies(
+                    system=lambda: "Linux", machine=lambda: "x86_64",
                     which=lambda _name, _path: None
                 )
             ),
@@ -1353,6 +1407,7 @@ class TestUsage:
             environment={"HOME": str(home), "PATH": "/missing"},
             microsandbox_dependencies=MicrosandboxDependencies(
                 host_agents=HostAgentDependencies(
+                    system=lambda: "Linux", machine=lambda: "x86_64",
                     which=lambda _name, _path: None
                 )
             ),
@@ -1427,6 +1482,7 @@ class TestUsage:
             microsandbox_dependencies=MicrosandboxDependencies(
                 git_run=git_run,
                 host_agents=HostAgentDependencies(
+                    system=lambda: "Linux", machine=lambda: "x86_64",
                     which=lambda _name, _path: None
                 ),
             ),
@@ -2989,3 +3045,10 @@ def test_managed_run_restarts_missing_helper_when_desired_mappings_exist(
         environment={"HOME": str(tmp_path)},
     )
     assert calls[0][0] is owner
+
+
+def test_nested_virtualization_option():
+    options, command = parse_args(["--nested", "sh"])
+    assert options.nested_virt is True
+    assert command == ("sh",)
+    assert parse_args(["sh"])[0].nested_virt is False

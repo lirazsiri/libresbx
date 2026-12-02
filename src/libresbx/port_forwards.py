@@ -797,6 +797,10 @@ def write_lease(paths: OwnerPaths, lease: ProcessLease) -> None:
 
 
 def proc_start_time(pid: int, *, proc_root: Path = Path("/proc")) -> int | None:
+    if sys.platform == "darwin" and proc_root == Path("/proc"):
+        from .darwin_processes import start_time
+
+        return start_time(pid)
     try:
         content = (proc_root / str(pid) / "stat").read_text()
         end = content.rfind(")")

@@ -772,6 +772,11 @@ def count_active_workloads(
     finally:
         os.close(descriptor)
 
+    if sys.platform == "darwin" and proc_locks_path == "/proc/locks":
+        # macOS exposes no kernel inventory for shared flock holders. Report
+        # zero only when an exclusive probe proves there are no workloads.
+        return 0 if _workload_lock_is_exclusively_available(path, identity) else None
+
     try:
         with open(proc_locks_path, "rb", buffering=0) as stream:
             document = _read_bounded_stream(stream, proc_locks_bytes)
@@ -2853,6 +2858,11 @@ def _run_bounded_command_bytes(
     try:
         while descriptors:
             now = time.monotonic()
+            if sys.platform == "darwin":
+                from libresbx.darwin_processes import memory_exceeded
+
+                if memory_exceeded(process.pid, limits.child_memory_bytes):
+                    raise _GitResourceLimitError(f"{operation} exceeded its memory limit")
             remaining = limits.wall_seconds - (now - started)
             if remaining <= 0:
                 raise _GitResourceLimitError(
@@ -3479,6 +3489,11 @@ def run_byte_proxy(
     started = time.monotonic()
     while child.poll() is None and not stopped.wait(0.05):
         now = time.monotonic()
+        if sys.platform == "darwin":
+            from libresbx.darwin_processes import memory_exceeded
+
+            if memory_exceeded(child.pid, limits.child_memory_bytes):
+                fail("resource-limit")
         with lock:
             idle = now - float(state["last_activity"])
         if now - started > limits.wall_seconds:
@@ -3512,7 +3527,10 @@ def _child_resource_limits(
         if private_umask:
             os.umask(0o077)
         resource.setrlimit(resource.RLIMIT_CPU, (limits.child_cpu_seconds,) * 2)
-        resource.setrlimit(resource.RLIMIT_AS, (limits.child_memory_bytes,) * 2)
+        # Darwin does not implement a configurable address-space rlimit.
+        # Its Git subprocesses are monitored for resident memory below.
+        if sys.platform != "darwin":
+            resource.setrlimit(resource.RLIMIT_AS, (limits.child_memory_bytes,) * 2)
         resource.setrlimit(resource.RLIMIT_FSIZE, (limits.child_file_bytes,) * 2)
         resource.setrlimit(resource.RLIMIT_NOFILE, (limits.child_open_files,) * 2)
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
@@ -3535,10 +3553,26 @@ def _capture_process_group_identity(
     child: subprocess.Popen[bytes], pipes: Sequence[BinaryIO]
 ) -> _ProcessGroupIdentity:
     try:
-        fields = _read_process_stat(child.pid)
-        process_group = int(fields[2])
-        session = int(fields[3])
-        start_time = int(fields[19])
+        if sys.platform == "darwin":
+            from libresbx.darwin_processes import child_exited, start_time as process_start_time
+
+            try:
+                process_group = os.getpgid(child.pid)
+                session = os.getsid(child.pid)
+            except ProcessLookupError:
+                # Darwin hides these IDs for zombies. Popen established this
+                # owned child's session, and keeping it unreaped reserves its ID.
+                if not child_exited(child.pid):
+                    raise
+                process_group = session = child.pid
+            start_time = process_start_time(child.pid)
+            if start_time is None:
+                raise ValueError("process start time unavailable")
+        else:
+            fields = _read_process_stat(child.pid)
+            process_group = int(fields[2])
+            session = int(fields[3])
+            start_time = int(fields[19])
         pipe_inodes = frozenset(os.fstat(pipe.fileno()).st_ino for pipe in pipes)
     except (FileNotFoundError, PermissionError, OSError, ValueError, IndexError) as error:
         _terminate_process_group(child)
@@ -3552,6 +3586,15 @@ def _capture_process_group_identity(
 def _verified_non_zombie_group_members(
     identity: _ProcessGroupIdentity,
 ) -> tuple[int, ...] | None:
+    if sys.platform == "darwin":
+        from libresbx.darwin_processes import live_group_members, start_time
+
+        if start_time(identity.process_group) != identity.leader_start_time:
+            return None
+        members = live_group_members(identity.process_group)
+        if start_time(identity.process_group) != identity.leader_start_time:
+            return None
+        return members
     try:
         entries = os.scandir("/proc")
     except OSError:
@@ -3601,8 +3644,17 @@ def _terminate_process_group(
     active_identity = identity
     if active_identity is None:
         try:
-            fields = _read_process_stat(child.pid)
-            if int(fields[2]) == child.pid and int(fields[3]) == child.pid:
+            if sys.platform == "darwin":
+                from libresbx.darwin_processes import start_time
+
+                started = start_time(child.pid)
+                if started is not None and os.getpgid(child.pid) == child.pid and os.getsid(child.pid) == child.pid:
+                    active_identity = _ProcessGroupIdentity(
+                        child.pid, child.pid, started, frozenset()
+                    )
+            else:
+                fields = _read_process_stat(child.pid)
+            if sys.platform != "darwin" and int(fields[2]) == child.pid and int(fields[3]) == child.pid:
                 active_identity = _ProcessGroupIdentity(
                     child.pid, child.pid, int(fields[19]), frozenset()
                 )
@@ -3614,7 +3666,8 @@ def _terminate_process_group(
         else None
     )
     if active_identity is not None and members is not None:
-        os.killpg(active_identity.process_group, 15)
+        if members:
+            os.killpg(active_identity.process_group, 15)
         grace_deadline = time.monotonic() + 1.0
         while members and time.monotonic() < grace_deadline:
             time.sleep(0.02)

@@ -1,6 +1,7 @@
 """Offline wheel and console-script smoke coverage."""
 
 import os
+import platform
 import posixpath
 import re
 import shlex
@@ -19,16 +20,24 @@ from conftest import REPO_ROOT
 from packaging.requirements import Requirement
 from setuptools.config.pyprojecttoml import load_file
 
+EXPECTED_PLATFORM = (
+    ("macosx_11_0_arm64" if platform.machine() == "arm64" else "macosx_10_15_x86_64")
+    if sys.platform == "darwin"
+    else ("linux_aarch64" if platform.machine() in {"arm64", "aarch64"} else "linux_x86_64")
+)
 EXPECTED_VERSION = "0.12.0"
 DTACH_SHA256 = "c5812ff1701524451c04a753c160631a60a89b9f6116200e9ad0e4f58fce5ef3"
 DTACH_DISTRIBUTED_FILES = (
     "COPYING",
     "GCC-COPYING.RUNTIME",
     "MUSL-COPYRIGHT",
+    "MUSL-AARCH64-COPYRIGHT",
     "README.md",
     "dtach",
+    "dtach-aarch64",
     "dtach-0.9.tar.gz",
     "rebuild.sh",
+    "rebuild-aarch64.sh",
 )
 SDIST_GUIDES = (
     "docs/credential-isolation.md",
@@ -177,8 +186,8 @@ def test_install_docs_do_not_promise_that_pipx_installs_the_manual():
     makefile = (REPO_ROOT / "Makefile").read_text()
 
     assert "make install" in readme
-    assert "install the command directly with `pipx install .`" in readme
-    assert "run `make install-man`" in readme
+    assert "For pipx development, use `make install`" in readme
+    assert "`make install-man` installs manuals." in readme
     assert "install: install-cli install-man" in makefile
     assert "pipx install --force ." in makefile
 
@@ -282,7 +291,7 @@ print(build_wheel(str(pathlib.Path(sys.argv[1]).resolve())))
         env={"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"},
     )
     wheel = wheels / wheel_built.stdout.strip().splitlines()[-1]
-    assert wheel.name == f"libresbx-{EXPECTED_VERSION}-py3-none-linux_x86_64.whl"
+    assert wheel.name == f"libresbx-{EXPECTED_VERSION}-py3-none-{EXPECTED_PLATFORM}.whl"
     with zipfile.ZipFile(wheel) as archive:
         payload_name = next(
             name
@@ -388,10 +397,10 @@ print((wheel_dir / name).resolve())
     assert project_version == EXPECTED_VERSION
     assert wheel_path.name.startswith(f"libresbx-{project_version}-")
     assert wheel_path.name == (
-        f"libresbx-{project_version}-py3-none-linux_x86_64.whl"
+        f"libresbx-{project_version}-py3-none-{EXPECTED_PLATFORM}.whl"
     )
     assert "Root-Is-Purelib: false\n" in wheel_metadata
-    assert "Tag: py3-none-linux_x86_64\n" in wheel_metadata
+    assert f"Tag: py3-none-{EXPECTED_PLATFORM}\n" in wheel_metadata
     assert packaged_dtach == (
         REPO_ROOT / "src/libresbx/vendor/dtach/dtach"
     ).read_bytes()
@@ -421,7 +430,7 @@ print((wheel_dir / name).resolve())
             "-c",
             "from libresbx.dtach_payload import resolve_dtach_payload;"
             "import hashlib;"
-            "p=resolve_dtach_payload();"
+            "p=resolve_dtach_payload(architecture='x86_64');"
             "print(hashlib.sha256(p.read_bytes()).hexdigest())",
         ],
         cwd=smoke_cwd,
@@ -457,7 +466,7 @@ print((wheel_dir / name).resolve())
         assert "Microsandbox" in result.stdout
         assert "the run command is implicit" in result.stdout
         assert "See 'man sbx' for command details" in result.stdout
-        assert len(result.stdout.splitlines()) <= 51
+        assert len(result.stdout.splitlines()) <= 53
         top_level_help[entry_point] = result.stdout
     assert top_level_help["libresbx"] == top_level_help["sbx"]
 
@@ -789,11 +798,11 @@ print(build_wheel(str(pathlib.Path(sys.argv[1]).resolve())))
     )
     wheel = wheelhouse / built.stdout.strip().splitlines()[-1]
 
-    assert wheel.name == f"libresbx-{EXPECTED_VERSION}-py3-none-linux_x86_64.whl"
+    assert wheel.name == f"libresbx-{EXPECTED_VERSION}-py3-none-{EXPECTED_PLATFORM}.whl"
     with zipfile.ZipFile(wheel) as archive:
         wheel_metadata_name = next(
             name for name in archive.namelist() if name.endswith(".dist-info/WHEEL")
         )
-        assert "Tag: py3-none-linux_x86_64\n" in archive.read(
+        assert f"Tag: py3-none-{EXPECTED_PLATFORM}\n" in archive.read(
             wheel_metadata_name
         ).decode()

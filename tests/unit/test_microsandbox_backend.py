@@ -607,7 +607,7 @@ def test_local_builtin_leaves_a_custom_overlay_entrypoint_unchanged(tmp_path):
 
 
 @pytest.mark.parametrize("agent", ["codex", "claude"])
-def test_builtin_network_fallback_retains_exact_verbose_npm_run(tmp_path, agent):
+def test_builtin_network_fallback_preserves_conditional_verbose_install(tmp_path, agent):
     plan = _builtin_plan(tmp_path, agent)
     package = {
         "codex": "@openai/codex@latest",
@@ -618,9 +618,10 @@ def test_builtin_network_fallback_retains_exact_verbose_npm_run(tmp_path, agent)
     assert plan.agent_compatibility[:2] == (agent, "fallback")
     assert len(plan.agent_compatibility[2]) == 64
     assert plan.template is not None
-    assert plan.template.runs == (
-        TemplateRun(f"npm install --global {package}", 1, verbose=True),
-    )
+    assert plan.template.runs == (plan.template.agent_fallback_run,)
+    assert plan.template.runs[0].verbose
+    assert f"{agent} --version" in plan.template.runs[0].command
+    assert f"npm install --global {package}" in plan.template.runs[0].command
     assert f"sbx.agent-kind={agent}" in plan.create_argv("/usr/bin/msb")
     assert "sbx.agent-mode=fallback" in plan.create_argv("/usr/bin/msb")
     assert "sbx.agent-compatibility-version=1" in plan.create_argv("/usr/bin/msb")
@@ -2292,7 +2293,7 @@ def test_matching_generation_docker_corruption_is_ordinary_workload_failure(
                 "",
             )
         if argv == plan.docker_probe_argv("/usr/bin/msb"):
-            pytest.fail("matching completed preparation must not probe Docker")
+            return subprocess.CompletedProcess(argv, 0, "overlay2\n", "")
         if argv == plan.exec_argv("/usr/bin/msb"):
             return subprocess.CompletedProcess(argv, 61, "", "daemon missing")
         raise AssertionError(argv)
@@ -2316,7 +2317,8 @@ def test_matching_generation_docker_corruption_is_ordinary_workload_failure(
     ).execute()
 
     assert outcome.exit_code == 61
-    assert [call[1] for call in calls] == ["inspect", "exec"]
+    assert calls[-1] == plan.exec_argv("/usr/bin/msb")
+    assert calls.count(plan.docker_probe_argv("/usr/bin/msb")) == 1
 
 
 def test_unlabeled_legacy_exact_reuse_keeps_live_agent_check(tmp_path):
@@ -3255,7 +3257,7 @@ def test_provider_exec_prefers_sole_current_directory_fragment_match():
                 "--label",
                 "sbx.managed=true",
                 "--label",
-                "sbx.host-cwd=/home/z/projects/libresbx",
+                f"sbx.host-cwd={os.path.realpath('/home/z/projects/libresbx')}",
             )
             stdout = json.dumps([{"name": local_name}])
         elif argv[1] == "inspect":
@@ -3896,6 +3898,60 @@ def test_inventory_quiet_sanitizes_names_without_running_evidence_probes(capsys)
     assert capsys.readouterr().out == "box????e?\n"
 
 
+@pytest.mark.parametrize(
+    ("labels", "expected"),
+    [
+        (
+            {"sbx.managed": "true", "sbx.host-cwd": "/host/project with spaces",
+             "sbx.cwd": "/guest/project"},
+            "/host/project with spaces",
+        ),
+        ({"sbx.managed": "true", "sbx.cwd": "/guest/only"}, "-"),
+        ({"sbx.managed": "false", "sbx.host-cwd": "/host/other"}, "-"),
+        ({"sbx.managed": "true", "sbx.host-cwd": "relative"}, "-"),
+        ({"sbx.managed": "true", "sbx.host-cwd": 7}, "-"),
+        (None, "-"),
+    ],
+)
+def test_inventory_table_reuses_existing_inspection_for_host_cwd(
+    labels, expected, capsys
+):
+    calls = []
+
+    def run(argv, **kwargs):
+        argv = tuple(argv)
+        calls.append(argv)
+        if argv[1] == "list":
+            return subprocess.CompletedProcess(
+                argv, 0, json.dumps([{"name": "box", "status": "Stopped"}]), ""
+            )
+        return subprocess.CompletedProcess(
+            argv, 1 if labels is None else 0,
+            json.dumps({"active_config": {"labels": labels}}), "",
+        )
+
+    outcome = execute_provider_command(
+        ("list",),
+        executable="/usr/bin/msb",
+        selector="/",
+        dependencies=MicrosandboxDependencies(run=run),
+        inventory_hooks=MicrosandboxInventoryHooks(
+            sessions=lambda _name: 0,
+            dirty=lambda _name, _status, _labels: DirtyState.UNKNOWN,
+        ),
+        list_output=ListOutput.TABLE,
+    )
+
+    assert outcome.exit_code == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].split()[-1] == "CWD"
+    assert lines[1].endswith("  " + expected)
+    assert calls == [
+        ("/usr/bin/msb", "list", "--format", "json"),
+        ("/usr/bin/msb", "inspect", "--format", "json", "box"),
+    ]
+
+
 def test_inventory_table_sanitizes_without_truncating_native_values(
     capsys,
 ):
@@ -3917,7 +3973,10 @@ def test_inventory_table_sanitizes_without_truncating_native_values(
             stdout = json.dumps(
                 {
                     "status": "Running",
-                    "active_config": {"labels": {"sbx.managed": "true"}},
+                    "active_config": {"labels": {
+                        "sbx.managed": "true",
+                        "sbx.host-cwd": "/project\n\x1b\t界e\u0301" + "p" * 150,
+                    }},
                 }
             )
         return subprocess.CompletedProcess(argv, 0, stdout, "")
@@ -3937,7 +3996,7 @@ def test_inventory_table_sanitizes_without_truncating_native_values(
     rendered = capsys.readouterr().out
     lines = rendered.splitlines()
     assert outcome.exit_code == 0
-    assert tuple(lines[0].split()) == ("NAME", "AGE", "IMAGE", "STATUS")
+    assert tuple(lines[0].split()) == ("NAME", "AGE", "IMAGE", "STATUS", "CWD")
     assert len(lines) == 3
     assert all(
         character == "\n" or "\x20" <= character <= "\x7e"
@@ -3946,6 +4005,7 @@ def test_inventory_table_sanitizes_without_truncating_native_values(
     assert "\x1b" not in rendered
     assert "?" in rendered
     assert "i" * 150 in rendered
+    assert "/project????e?" + "p" * 150 in rendered
     assert "unknown" in lines[-1]
 
 
@@ -3993,11 +4053,11 @@ def test_inventory_table_tty_style_snapshot_is_applied_after_layout(
     )
 
     assert capsys.readouterr().out == (
-        "\x1b[36;1mNAME     AGE  IMAGE  STATUS\x1b[0m\n"
-        f"run      {age:<3}  ?      \x1b[32;1mRunning 1*\x1b[0m\n"
-        "stop     ?    ?      \x1b[2mStopped\x1b[0m\n"
-        "unknown  ?    ?      unknown\n"
-        "paused   ?    ?      Paused\n"
+        "\x1b[36;1mNAME     AGE  IMAGE  STATUS      CWD\x1b[0m\n"
+        f"run      {age:<3}  ?      \x1b[32;1mRunning 1*\x1b[0m  -\n"
+        "stop     ?    ?      \x1b[2mStopped   \x1b[0m  -\n"
+        "unknown  ?    ?      unknown     -\n"
+        "paused   ?    ?      Paused      -\n"
     )
 
 
@@ -4100,7 +4160,7 @@ def test_inventory_table_is_plain_when_redirected_or_no_color(
     rendered = capsys.readouterr().out
     assert "\x1b" not in rendered
     assert re.sub(r" +", " ", rendered.splitlines()[0]) == (
-        "NAME AGE IMAGE STATUS"
+        "NAME AGE IMAGE STATUS CWD"
     )
 
 
@@ -7998,6 +8058,8 @@ def test_real_git_inbound_retry_preserves_outbound_and_converges(tmp_path):
                     return subprocess.CompletedProcess(
                         argv, 1, "", "injected one-shot failure"
                     )
+            if sys.platform == "darwin" and command[:2] == ("chmod", "0444"):
+                command = ("chmod", "0444", *command[3:])
             completed = subprocess.run(
                 command,
                 cwd=guest,
@@ -12095,6 +12157,44 @@ def test_image_resolution_rejects_invalid_provider_identity(document, message):
     ]
 
 
+@pytest.mark.parametrize("status", [0, 9])
+def test_image_pull_shows_native_output_and_ongoing_progress_even_when_silent(status):
+    messages = []
+    waiting_seen = threading.Event()
+
+    def progress(message):
+        messages.append(message)
+        if message.startswith("Still preparing image"):
+            waiting_seen.set()
+
+    def run(argv, **kwargs):
+        if argv[1:3] == ("image", "pull"):
+            assert messages[0].startswith("Preparing Microsandbox image")
+            assert kwargs["stdout"] is sys.stderr
+            assert kwargs["stderr"] is sys.stderr
+            assert not kwargs.get("capture_output")
+            assert waiting_seen.wait(2), "silent image pull has no progress indication"
+            return subprocess.CompletedProcess(argv, status, "", "pull diagnostic")
+        return subprocess.CompletedProcess(argv, 0, json.dumps({
+            "reference": "example/image:latest",
+            "digest": "sha256:" + "a" * 64,
+            "config": {"labels": {}},
+        }), "")
+
+    kwargs = dict(
+        executable="/usr/bin/msb", environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+        progress=progress, progress_interval=0.01,
+    )
+    if status:
+        with pytest.raises(InfrastructureFailure, match="pull diagnostic"):
+            resolve_microsandbox_image("example/image:latest", **kwargs)
+        assert not any("is ready" in message for message in messages)
+    else:
+        resolve_microsandbox_image("example/image:latest", **kwargs)
+        assert messages[-1] == "Microsandbox image 'example/image:latest' is ready."
+
+
 def test_image_pull_failure_stops_before_inspection():
     calls = []
 
@@ -12288,12 +12388,14 @@ class _DockerLifecycleRunner:
         raise AssertionError(argv)
 
 
-def _docker_plan(tmp_path, *, explicit_init=None):
+def _docker_plan(tmp_path, *, explicit_init=None, preparation_failure=False):
     template = (
         _template(tmp_path / "template", init=explicit_init)
         if explicit_init is not None
         else None
     )
+    if preparation_failure:
+        template = _template(tmp_path / "template", runs=(TemplateRun("false", 1),))
     return _plan(
         tmp_path,
         image="example/image:latest",
@@ -12399,9 +12501,9 @@ def test_interrupted_create_preserves_primary_when_owned_volume_cleanup_fails(
     assert [call[1:3] for call in runner.calls].count(("volume", "rm")) == 1
 
 
-def test_failed_implicit_readiness_removes_sandbox_then_owned_volume(tmp_path):
-    plan = _docker_plan(tmp_path)
-    runner = _DockerLifecycleRunner(plan, health=(1, 1))
+def test_failed_required_preparation_removes_sandbox_then_owned_volume(tmp_path):
+    plan = _docker_plan(tmp_path, preparation_failure=True)
+    runner = _DockerLifecycleRunner(plan, health=(0,), fail_template_prepare=True)
     clock = [0.0]
 
     def monotonic():
@@ -12419,7 +12521,7 @@ def test_failed_implicit_readiness_removes_sandbox_then_owned_volume(tmp_path):
         ),
     )
 
-    with pytest.raises(InfrastructureFailure, match="did not become healthy"):
+    with pytest.raises(InfrastructureFailure, match="Environment template"):
         session.prepare()
 
     sandbox_remove = next(
@@ -12436,9 +12538,9 @@ def test_failed_implicit_readiness_removes_sandbox_then_owned_volume(tmp_path):
 def test_failed_volume_cleanup_reports_retained_orphan_after_sandbox_removal(
     tmp_path,
 ):
-    plan = _docker_plan(tmp_path)
+    plan = _docker_plan(tmp_path, preparation_failure=True)
     runner = _DockerLifecycleRunner(
-        plan, health=(1, 1), fail_volume_remove=True
+        plan, health=(0,), fail_template_prepare=True, fail_volume_remove=True
     )
     clock = [0.0]
     session = MicrosandboxSession(
@@ -12455,7 +12557,7 @@ def test_failed_volume_cleanup_reports_retained_orphan_after_sandbox_removal(
     with pytest.raises(InfrastructureFailure) as caught:
         session.prepare()
 
-    assert "Docker did not become healthy" in caught.value.message
+    assert "Environment template" in caught.value.message
     assert "Cleanup also failed" in caught.value.message
     assert "Docker volume" in caught.value.message
     assert "retained" in caught.value.message
@@ -12466,10 +12568,10 @@ def test_failed_volume_cleanup_reports_retained_orphan_after_sandbox_removal(
 def test_failed_sandbox_removal_reports_safe_exact_volume_recovery_and_retry(
     tmp_path,
 ):
-    plan = _docker_plan(tmp_path)
+    plan = _docker_plan(tmp_path, preparation_failure=True)
     runner = _DockerLifecycleRunner(
         plan,
-        health=(1, 1),
+        health=(0,), fail_template_prepare=True,
         fail_sandbox_remove=True,
     )
     clock = [0.0]
@@ -12726,7 +12828,7 @@ def test_failed_automatic_docker_start_on_restart_stays_available(tmp_path):
     assert runner.sandbox_status == "Running"
 
 
-def test_named_reuse_keeps_inferred_dockerd_until_explicit_refresh(tmp_path):
+def test_named_reuse_keeps_docker_without_overriding_init_until_explicit_refresh(tmp_path):
     digest = "a" * 64
     inferred = _plan(
         tmp_path,
@@ -12773,7 +12875,7 @@ def test_named_reuse_keeps_inferred_dockerd_until_explicit_refresh(tmp_path):
     )
     assert existing is True
     assert selected.identity == inferred.identity
-    assert selected.init_source is DockerInitSource.INFERRED
+    assert selected.init_source is DockerInitSource.NONE
     assert selected.sandbox_name == "shared-docker-name"
 
 
@@ -14336,6 +14438,64 @@ def test_claude_oauth_create_uses_access_only_in_secret_child_environment(
         assert "synthetic-claude-access" not in " ".join(argv)
 
 
+@pytest.mark.parametrize(
+    ("version_output", "secret", "violation"),
+    (
+        (
+            "msb 0.6.8\n",
+            (
+                "--secret-exact-header",
+                "CLAUDE_CODE_OAUTH_TOKEN@api.anthropic.com;"
+                "header=Authorization;scheme=Bearer",
+            ),
+            "--on-secret-violation",
+        ),
+        (
+            "msb 0.7.11\n",
+            (
+                "--secret",
+                "CLAUDE_CODE_OAUTH_TOKEN:headers=[Authorization]"
+                "@api.anthropic.com",
+            ),
+            "--secret-violation-action",
+        ),
+    ),
+)
+def test_claude_oauth_create_uses_installed_microsandbox_secret_syntax(
+    tmp_path, version_output, secret, violation
+):
+    home = tmp_path / "home"
+    _write_claude_oauth(home)
+    template = builtin_template("claude")
+    assert template is not None
+    plan = _plan(
+        tmp_path,
+        command=("claude",),
+        agent="claude",
+        template=replace(template, runs=()),
+        host_environment={"HOME": str(home), "PATH": "/bin"},
+    )
+    runner = CredentialBoundaryRunner(plan, version_output=version_output)
+    session = MicrosandboxSession(
+        plan,
+        executable="/usr/bin/msb",
+        host_environment={"HOME": str(home), "PATH": "/bin"},
+        dependencies=MicrosandboxDependencies(
+            run=runner,
+            claude_credentials=ClaudeCredentialDependencies(
+                wall_clock=lambda: 1_700_000_000,
+            ),
+        ),
+    )
+
+    assert session.execute().exit_code == 0
+
+    create = next(argv for argv, _options in runner.calls if argv[1] == "create")
+    pairs = set(zip(create, create[1:]))
+    assert secret in pairs
+    assert (violation, "block-and-terminate") in pairs
+
+
 @pytest.mark.parametrize("status", ("Running", "Stopped"))
 def test_claude_oauth_reuse_reconciles_before_start_or_exec(tmp_path, status):
     home = tmp_path / "home"
@@ -15021,6 +15181,7 @@ def test_codex_credential_boundary_accepts_newer_stable_msb_versions(
         "--version",
         "list",
         "create",
+        "exec",
         "exec",
     ]
 
@@ -15794,6 +15955,98 @@ def test_fallback_releases_local_lease_before_acquiring_actual_fallback(
     assert events[-1] == f"release:{fallback.sandbox_name}"
 
 
+def test_failed_local_probe_rechecks_existing_fallback_instead_of_creating(tmp_path):
+    local = _builtin_plan(tmp_path, "codex", local=True)
+    fallback = _builtin_plan(tmp_path, "codex")
+    runner = AgentFallbackRunner(local, fallback)
+    runner.present[fallback.sandbox_name] = True
+    reused = []
+    hooks = MicrosandboxWorkspaceHooks(
+        before_create=lambda _labels: pytest.fail(
+            "existing fallback Git state must not enter stale-state recovery"
+        ),
+        validate_created=lambda _execute: pytest.fail("fallback was recreated"),
+        validate_reuse=reused.append,
+        creation_failed=lambda: pytest.fail("fallback state was discarded"),
+    )
+    session = MicrosandboxSession(
+        local,
+        executable="/usr/bin/msb",
+        host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        fallback_plan=fallback,
+        fallback_workspace_hooks=hooks,
+        existing=False,
+    )
+
+    assert session.execute().exit_code == 0
+    commands = [call[0] for call in runner.calls]
+    assert session.plan is fallback
+    assert reused == [{"sbx.managed": "true", "sbx.identity": fallback.identity}]
+    assert fallback.create_argv("/usr/bin/msb") not in commands
+    assert fallback.preparation_argv(
+        "/usr/bin/msb", fallback.template.runs[0]
+    ) not in commands
+    assert commands.count(fallback.exec_argv("/usr/bin/msb")) == 1
+    assert runner.present[fallback.sandbox_name]
+
+
+@pytest.mark.parametrize("warning_on_host", [False, True])
+@pytest.mark.parametrize("line_ending", [b"\n", b"\r\n", b""])
+def test_codex_probe_accepts_only_the_known_cross_device_cleanup_warning(
+    tmp_path, warning_on_host, line_ending
+):
+    local = _builtin_plan(tmp_path, "codex", local=True)
+    warning = (
+        b"WARNING: failed to clean up stale arg0 temp dirs: "
+        b"Cross-device link (os error 18)" + line_ending
+    )
+    if warning_on_host:
+        local = replace(local, agent_payload=replace(
+            local.agent_payload,
+            version=replace(local.agent_payload.version, stderr=warning),
+        ))
+    runner = AgentFallbackRunner(
+        local,
+        _builtin_plan(tmp_path, "codex"),
+        fail_local_probe=False,
+        local_probe_stderr=b"" if warning_on_host else warning,
+    )
+    session = MicrosandboxSession(
+        local, executable="/usr/bin/msb", host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    session._probe_agent()
+
+
+@pytest.mark.parametrize("agent,status,stdout,extra", [
+    ("codex", 1, b"codex-cli 1.2.3\n", b""),
+    ("codex", 0, b"codex-cli wrong\n", b""),
+    ("codex", 0, b"codex-cli 1.2.3\n", b"unexpected error\n"),
+    ("claude", 0, b"claude-cli 1.2.3\n", b""),
+])
+def test_cleanup_warning_does_not_hide_other_probe_mismatches(
+    tmp_path, agent, status, stdout, extra
+):
+    local = _builtin_plan(tmp_path, agent, local=True)
+    runner = AgentFallbackRunner(
+        local, _builtin_plan(tmp_path, agent), fail_local_probe=False,
+        local_probe_status=status, local_probe_stdout=stdout,
+        local_probe_stderr=(
+            b"WARNING: failed to clean up stale arg0 temp dirs: "
+            b"Cross-device link (os error 18)\n" + extra
+        ),
+    )
+    session = MicrosandboxSession(
+        local, executable="/usr/bin/msb", host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+
+    with pytest.raises(InfrastructureFailure, match="version result mismatch"):
+        session._probe_agent()
+
+
 def test_new_local_status_zero_wrong_output_removes_then_falls_back(tmp_path):
     local = _builtin_plan(tmp_path, "codex", local=True)
     fallback = _builtin_plan(tmp_path, "codex")
@@ -16153,6 +16406,35 @@ def test_new_builtin_guest_configures_git_identity_before_template_and_workload(
     assert commands.index(preparation) < commands.index(
         plan.exec_argv("/usr/bin/msb")
     )
+
+
+@pytest.mark.parametrize("exit_code", (0, 1))
+def test_builtin_installation_reports_progress_during_a_quiet_download(
+    tmp_path, monkeypatch, exit_code
+):
+    progress_seen = threading.Event()
+    class ProgressOutput(io.StringIO):
+        def write(self, value):
+            if "Still preparing Linux Codex" in value:
+                progress_seen.set()
+            return super().write(value)
+    stream = ProgressOutput()
+    monkeypatch.setattr("libresbx.microsandbox_backend.sys.stderr", stream)
+    def run(argv, **kwargs):
+        assert progress_seen.wait(3), "installer produced no ongoing status"
+        return subprocess.CompletedProcess(argv, exit_code, "", "download failed")
+    session = MicrosandboxSession(
+        _builtin_plan(tmp_path, "codex"),
+        executable="/usr/bin/msb", host_environment={},
+        dependencies=MicrosandboxDependencies(run=run), progress_interval=0.01,
+    )
+    if exit_code:
+        with pytest.raises(InfrastructureFailure, match="download failed"):
+            session._prepare_template()
+    else:
+        session._prepare_template()
+    assert "A missing CLI is downloaded once" in stream.getvalue()
+    assert ("Linux Codex is ready" in stream.getvalue()) is (exit_code == 0)
 
 
 def test_verbose_template_run_streams_to_stderr_while_normal_run_is_captured(
@@ -16674,3 +16956,27 @@ def test_session_rejects_malformed_inspection_data(tmp_path):
 
     with pytest.raises(InfrastructureFailure, match="no active config"):
         session.execute()
+
+
+def test_nested_virtualization_is_a_boot_and_reuse_requirement(tmp_path):
+    ordinary = _plan(tmp_path)
+    nested = _plan(tmp_path, nested_virt=True)
+    assert "--nested-virt" not in ordinary.create_argv("msb")
+    assert "--nested-virt" in nested.create_argv("msb")
+    assert nested.identity != ordinary.identity
+    assert nested.reuse_identity != ordinary.reuse_identity
+    assert nested.force_reuse_identity != ordinary.force_reuse_identity
+
+
+def test_nested_virtualization_rejects_old_runtime_before_creation(tmp_path):
+    calls = []
+    def run(argv, **kwargs):
+        calls.append(tuple(argv))
+        return subprocess.CompletedProcess(argv, 0, "msb 0.7.12\n", "")
+    session = MicrosandboxSession(
+        _plan(tmp_path, nested_virt=True), executable="/usr/bin/msb", host_environment={},
+        dependencies=MicrosandboxDependencies(run=run),
+    )
+    with pytest.raises(InfrastructureFailure, match="Nested virtualization requires Microsandbox 0.7.13"):
+        session.prepare()
+    assert calls == [("/usr/bin/msb", "--version")]

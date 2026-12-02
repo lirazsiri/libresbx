@@ -15,9 +15,11 @@ explicit live-mount fallback, which intentionally removes that boundary.
 |---|---|---|---|
 | Codex | ChatGPT OAuth | The current access token is restricted to the `Authorization: Bearer` header at `chatgpt.com`. A non-secret guest facade supplies the local account fields Codex needs. Refresh and ID tokens stay out of Microsandbox. | Complete `codex login` on the host. |
 | Codex | `OPENAI_API_KEY` | The key is mapped only for `api.openai.com`. | Export a valid key in the host environment. |
-| Claude | Subscription OAuth, built-in or no-`FROM` overlay | The current access token is exposed as `CLAUDE_CODE_OAUTH_TOKEN` only for the `Authorization: Bearer` header at `api.anthropic.com`; the real credential file stays on the host. | Complete host Claude sign-in and keep `~/.claude/.credentials.json` available. |
+| Claude | Subscription OAuth, built-in or no-`FROM` overlay | The current access token is exposed as `CLAUDE_CODE_OAUTH_TOKEN` only for the `Authorization: Bearer` header at `api.anthropic.com`; the real credential stays on the host. | Complete host Claude Code sign-in; macOS Keychain logins are supported. |
 | Claude | Subscription OAuth, standalone custom `FROM` | The real host credential file is projected read-write at `/root/.claude/.credentials.json`; this is not the isolated boundary. | Complete host Claude sign-in and accept the writable exposure, or use a built-in/no-`FROM` template. |
 | Claude | `ANTHROPIC_API_KEY` | API-key authentication is passed independently of the subscription credential file. | Export a valid key in the host environment. |
+| OpenCode 2 | OpenRouter | Only a placeholder enters the guest; substitution is restricted to the `Authorization` header at `openrouter.ai`. The host database is never projected. | Host `OPENROUTER_API_KEY` or an active host OpenCode 2 OpenRouter login; Microsandbox 0.7+. |
+| OpenCode 2 | Local model | Only the selected local endpoint and model names are copied; no OpenRouter mapping is created. | An OpenAI-compatible loopback model server configured in host OpenCode settings. |
 
 Codex and Claude use separate persistent sandboxes. Isolated and live-mounted
 authentication also select different sandbox identities, so switching modes
@@ -49,14 +51,16 @@ With `OPENAI_API_KEY`, LibreSBX creates or updates the provider mapping for
 
 ### Claude
 
-Built-in Claude subscription OAuth and no-`FROM` Claude overlays keep the
-host's real `~/.claude/.credentials.json` out of the guest. LibreSBX reads the
-current access token and account identity, but the host file remains canonical.
+Built-in Claude subscription OAuth and no-`FROM` Claude overlays keep the host's
+real `~/.claude/.credentials.json` out of the guest. LibreSBX reads the current
+access token and account identity from that file, or from Claude Code's
+macOS Keychain entry when that file is absent. The host credential store remains
+canonical; Keychain tokens are never exported to a host file.
 
 Before an invocation, LibreSBX rereads the host credential. When the token is
 within its refresh window, it invokes the host Claude CLI in safe,
 non-interactive mode so Claude's own client can rotate and rewrite its
-credential file. LibreSBX does not implement Anthropic's OAuth refresh
+credential store. LibreSBX does not implement Anthropic's OAuth refresh
 protocol. Claude has no metadata-only forced refresh, so a token that is close
 to expiry but remains server-valid may be retried at the next invocation.
 
@@ -89,6 +93,50 @@ agent invocation even when its command is overridden. The override changes
 neither this writable credential boundary nor the absence of the filtered
 account-metadata snapshot.
 
+### OpenCode
+
+On first creation, built-in OpenCode sandboxes and no-`FROM` overlays copy your
+OpenCode terminal preferences from `$XDG_CONFIG_HOME/opencode/cli.json`, or
+`~/.config/opencode/cli.json` when no absolute XDG config directory is set.
+This includes settings such as thinking visibility, themes, and keybindings.
+The guest receives its own editable copy; reconnecting or restarting does not
+overwrite guest preferences. Configure these once in host OpenCode to use them
+in new sandboxes. This copies only `cli.json`, not its surrounding directory.
+
+`sbx opencode` runs OpenCode 2 using the model in your host
+`~/.config/opencode/opencode.json` or `.jsonc`. If no model is configured,
+LibreSBX automatically discovers a running host Ollama server and uses its
+first installed model. No OpenCode provider configuration is needed for
+Ollama; `OLLAMA_HOST` can select another loopback port.
+Select a model explicitly with
+`sbx opencode -m ollama/qwen3.5:9b`, or run a prompt with
+`sbx opencode run -m openrouter/openrouter/free 'Explain this project'`.
+For another local OpenAI-compatible provider, configure a loopback `settings.baseURL`
+such as `http://127.0.0.1:11434/v1` and declare its model names in that file.
+For OpenRouter, sign in with host OpenCode 2 or export `OPENROUTER_API_KEY`.
+OpenRouter isolation requires Microsandbox 0.7 or newer.
+
+Built-in OpenCode and no-`FROM` overlays use a guest-only provider configuration.
+For OpenRouter, LibreSBX reads the host environment key or uses the host
+`opencode auth export openrouter` command to retrieve the active key without
+copying the host database. The guest environment contains
+`$MSB_OPENROUTER_API_KEY`, and the runtime substitutes the real key only for
+the allowed HTTPS authority and header. The current host key is reconciled on
+each ordinary OpenCode invocation, including reuse after a stop.
+
+Local provider settings are reduced to model names and an OpenAI-compatible
+loopback endpoint. The endpoint is rewritten to `host.microsandbox.internal`,
+with access to that TCP port. Host plugins, hooks, MCP servers, custom headers,
+provider keys, and arbitrary configuration are not copied. Local and OpenRouter
+configurations select separate sandbox identities. Changing the provider or
+model selects matching guest settings; rotating a key does not change identity.
+
+The raw key stays out of guest files and process environments. This does not
+prevent an untrusted guest from using the allowed OpenRouter API and consuming
+credits. As with the other isolated providers, response reflection by the
+allowed service and path-specific restrictions are outside the boundary.
+`--disable-credential-isolation` is not supported for OpenCode.
+
 ## Refresh and retry
 
 Credential reconciliation happens immediately before a new managed agent
@@ -113,12 +161,41 @@ part of this boundary.
 
 ## Runtime requirements
 
+### Harness program cache
+
+LibreSBX caches Linux Codex, Claude Code, and OpenCode releases on the host,
+then mounts the selected release read-only into new sandboxes. The cache is
+`$XDG_CACHE_HOME/libresbx/agent-payloads` when `XDG_CACHE_HOME` is absolute,
+otherwise `~/.cache/libresbx/agent-payloads`. It contains program files only;
+credential substitution remains separate.
+
+An empty cache starts with the host harness version, or the latest official
+npm release when no host version is available. Ordinary launches reuse the
+cached release without checking for host upgrades. `--refresh` checks the
+official release channel and caches a newer release for new compatible
+sandboxes. Existing sandbox mounts remain pinned to their immutable release;
+this is not an in-place or background updater. Cached Claude has its own
+updater disabled, and OpenCode uses `update: disable`.
+
+The host uses npm to download the correct Linux architecture package with
+install scripts disabled; it never executes that Linux code. Concurrent
+downloads share a host lock, and a release becomes visible only after complete
+extraction. Guests cannot write to the shared payload, download staging, or
+cache locks. npm is needed on the host to populate an empty cache. If caching
+is unavailable, preparation reuses a working image CLI and installs a missing
+CLI inside the guest, with ongoing progress messages.
+
+### Credential mapping
+
 Exact-header Codex and Claude OAuth isolation requires Microsandbox 0.6.7 or
 newer. Codex API-key authentication retains the Microsandbox 0.6.6 minimum.
 The real `msb --version` command must emit one canonical stable release line,
 such as `msb 0.6.7`, to stdout without stderr output.
 
-New OAuth sandboxes use Microsandbox's exact-header secret mapping. New
+New OAuth sandboxes use Microsandbox's exact-header secret mapping. On
+Microsandbox 0.7 and newer, which no longer offers that mapping, they instead
+limit substitution to the `Authorization` header; 0.7 cannot also require the
+`Bearer` scheme. New
 Codex API-key sandboxes use its authority-bound secret mapping. Reused
 sandboxes rotate either mapping for future connections. These runtime
 mechanisms are stated here to make the version and connection-lifetime
@@ -126,7 +203,7 @@ contract actionable; they are not additional configuration surfaces.
 
 Destination, verified-TLS authority, and exact-header binding prevent the
 runtime from placing a real OAuth credential on an attacker-controlled
-destination or outside the allowed bearer header. This is destination and
+destination or outside the allowed header. This is destination and
 header-placement isolation, not complete credential non-exportability from an
 actively compromised guest. Protection against response reflection from the
 allowed authority and path-specific substitution is outside the current

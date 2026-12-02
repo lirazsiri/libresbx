@@ -751,7 +751,15 @@ def test_bounded_probe_signals_owned_group_before_reaping_leader(monkeypatch):
         events.append(("signal-group", signum))
 
     monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: Process())
-    monkeypatch.setattr(os, "waitid", waitid)
+    if sys.platform == "darwin":
+        import libresbx.darwin_processes as darwin_processes
+        def observe(pid):
+            assert pid == Process.pid
+            events.append(("observe-unreaped",))
+            return True
+        monkeypatch.setattr(darwin_processes, "child_exited", observe)
+    else:
+        monkeypatch.setattr(os, "waitid", waitid)
     monkeypatch.setattr(os, "killpg", killpg)
 
     completed = _run_with_bounded_output(

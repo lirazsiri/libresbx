@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import platform
 from importlib.resources import files
 from pathlib import Path
 import stat
@@ -11,6 +12,7 @@ import struct
 
 
 DTACH_SHA256 = "c5812ff1701524451c04a753c160631a60a89b9f6116200e9ad0e4f58fce5ef3"
+DTACH_AARCH64_SHA256 = "da62e3d41efc160e91d1b4f378cb3cd85c2a899517cc4f6a04c2fc8c18508e1b"
 _RESOURCE = ("vendor", "dtach", "dtach")
 
 
@@ -18,10 +20,19 @@ class DtachPayloadError(RuntimeError):
     """The installed dtach payload is missing or invalid."""
 
 
-def resolve_dtach_payload() -> Path:
-    """Return the installed, validated Linux x86-64 dtach executable."""
+def resolve_dtach_payload(*, architecture: str | None = None) -> Path:
+    """Return the installed static Linux payload for the local guest CPU."""
 
-    resource = files("libresbx").joinpath(*_RESOURCE)
+    architecture = architecture or platform.machine()
+    arm = architecture in {"arm64", "aarch64"}
+    if not arm and architecture not in {"x86_64", "amd64"}:
+        raise DtachPayloadError(f"no bundled dtach payload for {architecture}")
+    resource = files("libresbx").joinpath(
+        *_RESOURCE[:-1], "dtach-aarch64" if arm else _RESOURCE[-1]
+    )
+    expected_machine = 183 if arm else 62
+    expected_digest = DTACH_AARCH64_SHA256 if arm else DTACH_SHA256
+    description = "Linux aarch64" if arm else "Linux x86-64"
     try:
         path = Path(os.fspath(resource))
         metadata = path.lstat()
@@ -40,7 +51,7 @@ def resolve_dtach_payload() -> Path:
     # ELF64, little endian, current ELF version, ET_EXEC, EM_X86_64.
     if len(payload) < 64 or payload[:7] != b"\x7fELF\x02\x01\x01":
         raise DtachPayloadError(
-            "bundled dtach payload is not a static Linux x86-64 ELF executable"
+            f"bundled dtach payload is not a static {description} ELF executable"
         )
     try:
         (
@@ -61,7 +72,7 @@ def resolve_dtach_payload() -> Path:
         program_end = program_offset + program_entry_size * program_count
         if (
             elf_type != 2
-            or machine != 62
+            or machine != expected_machine
             or version != 1
             or header_size != 64
             or program_entry_size != 56
@@ -79,8 +90,8 @@ def resolve_dtach_payload() -> Path:
             raise ValueError
     except (struct.error, ValueError):
         raise DtachPayloadError(
-            "bundled dtach payload is not a static Linux x86-64 ELF executable"
+            f"bundled dtach payload is not a static {description} ELF executable"
         ) from None
-    if hashlib.sha256(payload).hexdigest() != DTACH_SHA256:
+    if hashlib.sha256(payload).hexdigest() != expected_digest:
         raise DtachPayloadError("bundled dtach payload digest does not match")
     return path

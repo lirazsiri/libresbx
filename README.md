@@ -7,30 +7,28 @@ and commit without modifying the host checkout. Afterward, new committed work
 appears on the host as remote branches without changing its checkout or local
 branches.
 
-`libresbx` is also installed as a convenience alias. The examples use `sbx`.
+`libresbx` is also installed as a convenience alias.
 
 ## Install
 
-LibreSBX requires Linux x86-64, `/dev/kvm`, and Microsandbox CLI 0.6.8 or newer:
+Install LibreSBX, Python, and Microsandbox:
 
 ```bash
-curl -fsSL https://install.microsandbox.dev | sh
-msb doctor
+curl -fsSL https://raw.githubusercontent.com/lirazsiri/libresbx/main/install.sh | sh && export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Then install LibreSBX and its manual from this repository:
+Supports **Apple silicon macOS** and **AMD64/ARM64 Linux** with glibc 2.28+
+and accessible `/dev/kvm`. Intel Macs are unsupported by Microsandbox;
+Linux VMs need nested virtualization.
 
-```bash
-make install
-```
+Try `sbx /bin/echo hello`. Use `sbx update` for stable releases.
+Interactive update prompts snooze for 24 hours when declined; noninteractive
+runs never check or prompt.
+See [installation details](docs/installation.md).
+Clipboard paste needs `wl-clipboard` (Wayland) or `xclip` (X11).
 
-This installs the commands and refreshes `man sbx` under `~/.local`. If you
-install the command directly with `pipx install .`, run `make install-man` as
-well.
-
-LibreSBX's 0.6.8 minimum includes OAuth forwarding, introduced in Microsandbox
-0.6.7. Ctrl+V host-file paste also requires `wl-clipboard` on Wayland or
-`xclip` on X11.
+For pipx development, use `make install`;
+`make install-man` installs manuals.
 
 ## Quick start
 
@@ -60,6 +58,7 @@ More examples:
 
 ```bash
 sbx claude                         # use the built-in Claude template
+sbx opencode
 sbx -t codex /bin/bash             # replace the template entrypoint
 sbx python3 -m pytest -q            # run an ordinary command
 sbx path/to/project codex           # choose another project directory
@@ -72,7 +71,7 @@ sbx --dry-run command arg           # preview without starting anything
 ## Command reference
 
 To run a command, use `sbx [DIRECTORY] [COMMAND [ARG...]]`. The
-`run` command is normally implicit, and `codex` and `claude` are built-in
+`run` command is normally implicit, and `codex`, `claude`, and `opencode` are built-in
 template names, not additional top-level commands. Put run options before the
 directory or command, including with explicit `run`: `sbx --no-net run codex`.
 An unqualified directory reuses its only sandbox, creates one when none exists,
@@ -92,6 +91,7 @@ and reports ambiguity when several exist. A template such as `claude` or
 | `sbx rm [--all] [--force] SELECTOR` | Remove sandboxes; force may discard work |
 | `sbx cp SOURCE DESTINATION` | Copy a file to or from a sandbox |
 | `sbx diagnose` | Check local prerequisites (`doctor` is an alias) |
+| `sbx update` | Install the latest published stable LibreSBX release |
 
 Selectors match a sandbox name or its starting directory. Use `sbx --help`,
 `sbx help COMMAND`, or `man sbx` for complete
@@ -112,12 +112,14 @@ edits do not modify the host checkout.
 `--disable-git-isolation` instead exposes the host Git worktree directly, with
 read-write access. LibreSBX already uses live access outside Git worktrees and
 for `--bind` paths. Guest edits affect host files immediately. This
-invocation-only override can resume a live sandbox created before the directory
+invocation-only override cannot be saved. It can resume a live sandbox created before the directory
 became a Git worktree. Use `--ro-bind` for read-only access.
 
 The default `--git-seed-mode fast` creates sandboxes faster and uses less disk
 space. `--git-seed-mode hardened` makes the sandbox's Git data fully
 independent, using more time and disk space.
+
+[OpenCode setup](docs/credential-isolation.md#opencode) and [harness caching](docs/credential-isolation.md#harness-program-cache).
 
 ### Reuse and inspect sandboxes
 
@@ -322,14 +324,16 @@ for the rarer case of a fixed launch prefix that always runs first, such as an
 init wrapper.
 
 Project templates take precedence over global templates, followed by the
-built-in `claude` and `codex` templates. A `claude` or `codex` template without
+built-in `claude`, `codex`, and `opencode` templates. A built-in agent template without
 `FROM` extends the built-in template. Adding `FROM` replaces the built-in image
 and setup.
 
-Templates are trusted host configuration. `COPY` can disclose host files, and
+Templates are trusted host configuration. `COPY` can disclose files, and
 `RUN` executes with the sandbox's configured workspace, network, and
 credentials. Review templates before using them. The complete selector rules
 and template grammar live in `man sbx`.
+
+[Nesting](docs/nested-sandboxes.md).
 
 ## Development
 

@@ -119,6 +119,9 @@ def _run(
 
 
 def _leader_exited_unreaped(pid: int) -> bool:
+    if sys.platform == "darwin":
+        from libresbx.darwin_processes import child_exited
+        return child_exited(pid)
     observation = os.waitid(
         os.P_PID,
         pid,
@@ -128,6 +131,10 @@ def _leader_exited_unreaped(pid: int) -> bool:
 
 
 def _signal_process_group(pgid: int, sig: signal.Signals) -> None:
+    if sys.platform == "darwin":
+        from libresbx.darwin_processes import signal_group
+        signal_group(pgid, sig)
+        return
     try:
         os.killpg(pgid, sig)
     except ProcessLookupError:

@@ -20,6 +20,7 @@ from libresbx.errors import InfrastructureFailure
 from libresbx.git_return import StateLayout
 from libresbx.microsandbox_backend import (
     MicrosandboxDependencies,
+    MicrosandboxInvocationFacts,
     MicrosandboxPlan,
     MicrosandboxProjection,
     MicrosandboxSession,
@@ -122,6 +123,48 @@ def _claude_plan(
     )
 
 
+def test_builtin_claude_projects_keychain_login_without_a_host_credential_file(
+    tmp_path, monkeypatch
+):
+    file_plan = _claude_plan(tmp_path, {
+        "hasCompletedOnboarding": True,
+        "oauthAccount": {
+            "organizationUuid": "fixture-org-uuid",
+            "organizationName": "Fixture Org",
+            "emailAddress": "fixture@example.test",
+        },
+    })
+    credentials = tmp_path / "host-home/.claude/.credentials.json"
+    stored = credentials.read_bytes()
+    credentials.unlink()
+    reads = []
+
+    def read_keychain(path):
+        reads.append(path)
+        return stored
+
+    monkeypatch.setattr(
+        "libresbx.claude_credentials._read_keychain_credentials", read_keychain,
+    )
+    facts = MicrosandboxInvocationFacts()
+    for _attempt in range(2):
+        plan = MicrosandboxPlan.build(
+            str(tmp_path / "workspace"), ("claude",),
+            agent="claude", template=builtin_template("claude"),
+            host_environment={"HOME": str(tmp_path / "host-home")},
+            state_layout=StateLayout(str(tmp_path / "state")), facts=facts,
+        )
+        assert plan.claude_credential_boundary == file_plan.claude_credential_boundary
+        assert plan.secrets == (("CLAUDE_CODE_OAUTH_TOKEN", "api.anthropic.com"),)
+        assert dict(plan.environment)["CLAUDE_CODE_OAUTH_TOKEN"] == "$MSB_CLAUDE_CODE_OAUTH_TOKEN"
+        assert dict(plan.secret_environment)["CLAUDE_CODE_OAUTH_TOKEN"] == "fixture-oauth-token"
+        assert plan.claude_account_snapshot is not None
+        assert not any(item.source == str(credentials) for item in plan.projections)
+        assert "fixture-oauth-token" not in "\0".join(plan.create_argv("/usr/bin/msb"))
+    assert reads == [str(credentials)]
+    assert not credentials.exists()
+
+
 def _tree_inventory(root):
     inventory = {}
     for path in (root, *sorted(root.rglob("*"))):
@@ -171,7 +214,7 @@ class _SnapshotRunner:
         self.calls.append(argv)
         operation = argv[1]
         if operation == "--version":
-            return subprocess.CompletedProcess(argv, 0, "msb 0.6.7\n", "")
+            return subprocess.CompletedProcess(argv, 0, "msb 0.6.8\n", "")
         if operation == "list":
             records = (
                 f'[{{"name": {json.dumps(self.plan.sandbox_name)}}}]'
@@ -240,6 +283,8 @@ class _MemoryCopyRunner:
         argv = tuple(argv)
         self.calls.append(argv)
         operation = argv[1]
+        if operation == "--version":
+            return subprocess.CompletedProcess(argv, 0, "msb 0.6.8\n", "")
         if operation == "list":
             records = (
                 f'[{{"name": {json.dumps(self.plan.sandbox_name)}}}]'
@@ -364,6 +409,20 @@ def test_builtin_agent_memory_uses_post_create_copy_without_preboot_parent_chang
                 "--quiet",
                 str(memory),
                 f"{plan.sandbox_name}:{guest_memory}",
+            ),
+            (
+                "/usr/bin/msb",
+                "exec",
+                "--no-tty",
+                "--quiet",
+                "--user",
+                "root",
+                plan.sandbox_name,
+                "--",
+                "/bin/sh",
+                "-c",
+                f"chown -h --reference={guest_parent} -- {guest_memory}"
+                f" && chmod u+rw -- {guest_memory}",
             ),
         ),
     )
@@ -1160,7 +1219,7 @@ def test_builtin_claude_subscription_forwards_only_allowlisted_theme(
 ):
     template = builtin_template("claude")
     assert template is not None
-    assert template.entrypoint is not None
+    assert template.command is not None
     plan = _claude_plan(
         tmp_path,
         {
@@ -1177,7 +1236,7 @@ def test_builtin_claude_subscription_forwards_only_allowlisted_theme(
             "permissions": {"allow": ["must-not-cross"]},
         },
         template=template,
-        command=(*template.entrypoint, "-p", "fixture prompt"),
+        command=(*template.command, "-p", "fixture prompt"),
         disable_credential_isolation=disable_credential_isolation,
     )
 
@@ -1234,7 +1293,7 @@ def test_standalone_claude_template_excludes_complete_host_snapshot(tmp_path):
 def test_invalid_or_missing_claude_theme_is_not_forwarded(tmp_path, settings):
     template = builtin_template("claude")
     assert template is not None
-    assert template.entrypoint is not None
+    assert template.command is not None
 
     plan = _claude_plan(
         tmp_path,
@@ -1248,10 +1307,10 @@ def test_invalid_or_missing_claude_theme_is_not_forwarded(tmp_path, settings):
         },
         settings=settings,
         template=template,
-        command=template.entrypoint,
+        command=template.command,
     )
 
-    assert plan.command == template.entrypoint
+    assert plan.command == template.command
 
 
 def test_claude_snapshot_fresh_parent_is_created_private(tmp_path):

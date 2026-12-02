@@ -80,6 +80,10 @@ def sandbox_bin():
 @pytest.fixture(autouse=True)
 def isolated_user_environment(tmp_path, monkeypatch):
     """Keep retained tests away from the developer's HOME and command state."""
+    monkeypatch.setattr(
+        "libresbx.claude_credentials._read_keychain_credentials",
+        lambda _path: None,
+    )
     home = tmp_path / "home"
     command_bin = tmp_path / "commands"
     claude = home / ".claude"

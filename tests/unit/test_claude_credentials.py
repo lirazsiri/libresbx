@@ -9,6 +9,7 @@ import time
 import pytest
 
 from libresbx.claude_credentials import (
+    _read_keychain_credentials,
     CLAUDE_LOCK_TIMEOUT_SECONDS,
     CLAUDE_REFRESH_TIMEOUT_SECONDS,
     ClaudeCredentialDependencies,
@@ -97,6 +98,101 @@ def test_parser_returns_only_redacted_identity_access_and_trusted_expiry(
     assert "synthetic-refresh-token" not in rendered
     assert ACCOUNT_UUID not in rendered
     assert ORGANIZATION_UUID not in rendered
+
+
+def test_missing_credentials_file_uses_keychain_without_writing_token_to_disk(tmp_path):
+    credentials = tmp_path / ".claude" / ".credentials.json"
+    profile = _write_profile(tmp_path / ".claude.json")
+    calls = []
+
+    def read_keychain(path):
+        calls.append(path)
+        return json.dumps({"claudeAiOauth": {
+            "accessToken": "keychain-access-sentinel",
+            "refreshToken": "keychain-refresh-sentinel",
+            "expiresAt": FRESH_EXPIRES_AT,
+        }}).encode()
+
+    parsed = load_claude_oauth_credentials(
+        str(credentials), str(profile), keychain_read=read_keychain,
+    )
+
+    assert calls == [str(credentials)]
+    assert parsed.access_token == "keychain-access-sentinel"
+    assert parsed.account_identity == _expected_fingerprint(ACCOUNT_UUID, ORGANIZATION_UUID)
+    assert "keychain" not in repr(parsed)
+    assert not credentials.exists()
+
+
+@pytest.mark.parametrize("raw", [b"{token-secret", b"[]"])
+def test_malformed_keychain_state_is_redacted(tmp_path, raw):
+    profile = _write_profile(tmp_path / ".claude.json")
+    with pytest.raises(ValueError) as caught:
+        load_claude_oauth_credentials(
+            str(tmp_path / ".credentials.json"), str(profile),
+            keychain_read=lambda _path: raw,
+        )
+    assert "token-secret" not in str(caught.value)
+
+
+@pytest.mark.parametrize("status", [0, 44, 1])
+def test_macos_keychain_lookup_handles_absence_and_redacts_provider_errors(
+    tmp_path, monkeypatch, status
+):
+    monkeypatch.setattr("libresbx.claude_credentials.sys.platform", "darwin")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return subprocess.CompletedProcess(argv, status, b"stored-value", b"secret-error")
+
+    monkeypatch.setattr("libresbx.claude_credentials.subprocess.run", run)
+    if status == 1:
+        with pytest.raises(ValueError) as caught:
+            _read_keychain_credentials(str(tmp_path / ".credentials.json"))
+        assert "secret-error" not in str(caught.value)
+    else:
+        result = _read_keychain_credentials(str(tmp_path / ".credentials.json"))
+        assert result == (b"stored-value" if status == 0 else None)
+    assert calls[0][0] == (
+        "/usr/bin/security", "find-generic-password",
+        "-s", "Claude Code-credentials", "-w",
+    )
+    assert calls[0][1]["capture_output"] is True
+    assert calls[0][1]["timeout"] == 10
+
+
+def test_keychain_preflight_reloads_rotated_token_from_keychain(tmp_path):
+    credentials = tmp_path / ".claude" / ".credentials.json"
+    credentials.parent.mkdir()
+    profile = _write_profile(tmp_path / ".claude.json")
+    state = {"accessToken": "expired-token", "expiresAt": 1}
+    refreshes = []
+
+    def read_keychain(_path):
+        return json.dumps({"claudeAiOauth": state}).encode()
+
+    def refresh(argv, environment, cwd):
+        refreshes.append(argv)
+        state.update(accessToken="rotated-keychain-token", expiresAt=FRESH_EXPIRES_AT)
+        return subprocess.CompletedProcess(argv, 0)
+
+    selected = load_claude_oauth_credentials(
+        str(credentials), str(profile), keychain_read=read_keychain,
+    )
+    preflight = ClaudeOAuthPreflight(
+        str(credentials), str(profile),
+        selected_account_identity=selected.account_identity,
+        environment={"HOME": str(tmp_path)},
+        dependencies=ClaudeCredentialDependencies(
+            run=refresh, wall_clock=lambda: WALL_CLOCK_SECONDS,
+            read_keychain=read_keychain,
+        ),
+    )
+
+    assert preflight.reconcile().access_token == "rotated-keychain-token"
+    assert len(refreshes) == 1
+    assert not credentials.exists()
 
 
 @pytest.mark.parametrize(

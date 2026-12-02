@@ -8,6 +8,7 @@ version = "0.12.0"
 description = "Run commands in hardware-isolated Microsandbox microVMs with private Git copies and automatic return to host remote-tracking refs"
 readme = "README.md"
 requires-python = ">=3.10"
+dependencies = ["json5>=0.12", "psutil>=6; sys_platform == 'darwin'", "packaging>=24"]
 license = { text = "GPL-3.0-or-later" }
 authors = [
     { name = "Liraz Siri", email = "liraz@liraz.org" },
@@ -23,10 +24,13 @@ libresbx = [
     "vendor/dtach/COPYING",
     "vendor/dtach/GCC-COPYING.RUNTIME",
     "vendor/dtach/MUSL-COPYRIGHT",
+    "vendor/dtach/MUSL-AARCH64-COPYRIGHT",
     "vendor/dtach/README.md",
     "vendor/dtach/dtach",
+    "vendor/dtach/dtach-aarch64",
     "vendor/dtach/dtach-0.9.tar.gz",
     "vendor/dtach/rebuild.sh",
+    "vendor/dtach/rebuild-aarch64.sh",
 ]
 
 [project.optional-dependencies]

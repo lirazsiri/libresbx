@@ -31,14 +31,17 @@ _ARTIFACT_CACHE_NAMESPACE = "template-artifacts-v1"
 BUILTIN_TEMPLATE_IMAGES = {
     "claude": "docker/sandbox-templates:claude-code-docker",
     "codex": "docker/sandbox-templates:codex-docker",
+    "opencode": "docker/sandbox-templates:codex-docker",
 }
 BUILTIN_NON_DOCKER_TEMPLATE_IMAGES = {
     "claude": "docker/sandbox-templates:claude-code",
     "codex": "docker/sandbox-templates:codex",
+    "opencode": "docker/sandbox-templates:codex",
 }
 BUILTIN_VNC_TEMPLATE_IMAGES = {
     "claude": "ghcr.io/liraz/vncsbx:proof-of-concept",
     "codex": "ghcr.io/liraz/vncsbx:proof-of-concept",
+    "opencode": "ghcr.io/liraz/vncsbx:proof-of-concept",
 }
 BUILTIN_VNC_PUBLISHED_PORTS = ((6901, 6901),)
 _BUILTIN_AGENT_INIT = "/usr/bin/tini"
@@ -63,6 +66,7 @@ BUILTIN_TEMPLATE_ENTRYPOINTS: dict[str, tuple[str, ...]] = {
         '{"skipDangerousModePermissionPrompt":true}',
     ),
     "codex": ("codex", "--dangerously-bypass-approvals-and-sandbox"),
+    "opencode": ("opencode", "--standalone", "--auto"),
 }
 _GLOBAL_MEMORY_FILES: tuple[tuple[str, str], ...] = (
     (".claude/CLAUDE.md", "/home/agent/.claude/CLAUDE.md"),
@@ -71,7 +75,20 @@ _GLOBAL_MEMORY_FILES: tuple[tuple[str, str], ...] = (
 _BUILTIN_TEMPLATE_MEMORIES: dict[str, tuple[tuple[str, str], ...]] = {
     "claude": _GLOBAL_MEMORY_FILES,
     "codex": _GLOBAL_MEMORY_FILES,
+    "opencode": (),
 }
+_BUILTIN_TEMPLATE_CONFIG_FILES: dict[str, tuple[tuple[str, str], ...]] = {
+    "opencode": (("opencode/cli.json", "/home/agent/.config/opencode/cli.json"),),
+}
+# Image-layer helper directories cannot always be renamed by Codex's janitor
+# on overlayfs. Remove only unlocked stale entries before starting the agent.
+_CODEX_STALE_HELPER_CLEANUP = '''if command -v flock >/dev/null 2>&1; then
+for helper in "${CODEX_HOME:-$HOME/.codex}"/tmp/arg0-linux/*; do
+    [ -d "$helper" ] && [ -f "$helper/.lock" ] || continue
+    (flock -n 9 || exit 0; rm -rf -- "$helper") 9<"$helper/.lock" 2>/dev/null || :
+done
+fi
+'''
 
 __all__ = [
     "BUILTIN_TEMPLATE_IMAGES",
@@ -119,9 +136,9 @@ class ResolvedTemplate:
     environment: tuple[tuple[str, str], ...] = ()
     entrypoint: tuple[str, ...] | None = None
     command: tuple[str, ...] | None = None
-    builtin_agent: Literal["codex", "claude"] | None = None
+    builtin_agent: Literal["codex", "claude", "opencode"] | None = None
     agent_fallback_run: TemplateRun | None = None
-    builtin_memory_copies: tuple[TemplateCopy, ...] = ()
+    builtin_state_copies: tuple[TemplateCopy, ...] = ()
     preparation_digest: str | None = None
     host_tcp_ports: tuple[int, ...] = ()
     published_tcp_ports: tuple[tuple[int, int], ...] = ()
@@ -308,6 +325,7 @@ def builtin_template(
     home: str | None = None,
     docker: bool = True,
     vnc: bool = False,
+    xdg_config_home: str | None = None,
     xdg_cache_home: str | None = None,
     calculate_digest: bool = True,
     publish_cache: bool = True,
@@ -327,30 +345,36 @@ def builtin_template(
     package = {
         "claude": "@anthropic-ai/claude-code@latest",
         "codex": "@openai/codex@latest",
+        "opencode": "@opencode/cli@latest",
     }[name]
+    runs = (TemplateRun(_CODEX_STALE_HELPER_CLEANUP, 0),) if name == "codex" else ()
     fallback_run = TemplateRun(
-        f"npm install --global {package}", 1, verbose=True
+        f"if command -v {name} >/dev/null 2>&1 && {name} --version >/dev/null 2>&1; "
+        f"then printf '%s\\n' 'Using {name} already installed in the image'; "
+        f"else npm install --global {package}; fi",
+        1, verbose=True,
     )
     artifact_cache = (
         _artifact_cache_directory(home, xdg_cache_home)
         if home is not None and os.path.isabs(home)
         else None
     )
-    hashed_copies = _resolve_builtin_memory(
+    hashed_copies = _resolve_builtin_state(
         name,
         home,
+        xdg_config_home=xdg_config_home,
         artifact_cache=artifact_cache,
         calculate_digest=calculate_digest,
         publish_cache=publish_cache,
     )
     copies = tuple(item.value for item in hashed_copies)
     digest = (
-        _template_digest(image, hashed_copies, (fallback_run,), ())
+        _template_digest(image, hashed_copies, (fallback_run, *runs), ())
         if calculate_digest
         else None
     )
     preparation_digest = (
-        _template_preparation_digest(image, hashed_copies, ())
+        _template_preparation_digest(image, hashed_copies, runs)
         if calculate_digest
         else None
     )
@@ -359,11 +383,12 @@ def builtin_template(
         image=image,
         copies=copies,
         digest=digest,
+        runs=runs,
         entrypoint=None,
         command=command,
         builtin_agent=name,
         agent_fallback_run=fallback_run,
-        builtin_memory_copies=copies,
+        builtin_state_copies=copies,
         preparation_digest=preparation_digest,
         published_tcp_ports=(BUILTIN_VNC_PUBLISHED_PORTS if vnc else ()),
         init=(_BUILTIN_VNC_INIT if vnc else _BUILTIN_AGENT_INIT),
@@ -372,6 +397,37 @@ def builtin_template(
             if vnc
             else _BUILTIN_AGENT_INIT_ARGUMENTS
         ),
+    )
+
+
+def opencode_config_template(
+    template: ResolvedTemplate,
+    *,
+    config_json: str,
+    host_tcp_ports: tuple[int, ...],
+) -> ResolvedTemplate:
+    """Install a guest-only OpenCode configuration containing no host keys."""
+    if template.builtin_agent != "opencode":
+        raise ValueError("OpenCode configuration requires built-in OpenCode provenance")
+    destination = "/home/agent/.config/opencode/opencode.json"
+    command = (
+        "umask 077; mkdir -p /home/agent/.config/opencode && "
+        f"printf '%s\\n' {shlex.quote(config_json)} > {destination}"
+    )
+    ports = tuple(sorted(set((*template.host_tcp_ports, *host_tcp_ports))))
+    def digest(base: str | None) -> str | None:
+        if base is None:
+            return None
+        return hashlib.sha256(json.dumps(
+            ["libresbx-opencode-config-v1", base, config_json, ports],
+            separators=(",", ":"),
+        ).encode()).hexdigest()
+    return replace(
+        template,
+        runs=(*template.runs, TemplateRun(command, 0)),
+        digest=digest(template.digest),
+        preparation_digest=digest(template.preparation_digest),
+        host_tcp_ports=ports,
     )
 
 
@@ -456,6 +512,7 @@ def overlay_builtin_template(
     home: str | None = None,
     docker: bool = True,
     vnc: bool = False,
+    xdg_config_home: str | None = None,
     xdg_cache_home: str | None = None,
     calculate_digest: bool = True,
     publish_cache: bool = True,
@@ -467,6 +524,7 @@ def overlay_builtin_template(
         home=home,
         docker=docker,
         vnc=vnc,
+        xdg_config_home=xdg_config_home,
         xdg_cache_home=xdg_cache_home,
         calculate_digest=calculate_digest,
         publish_cache=publish_cache,
@@ -510,7 +568,7 @@ def overlay_builtin_template(
         overlay.command if overlay.command is not None else base.command,
         builtin_agent=base.builtin_agent,
         agent_fallback_run=base.agent_fallback_run,
-        builtin_memory_copies=base.builtin_memory_copies,
+        builtin_state_copies=base.builtin_state_copies,
         preparation_digest=preparation_digest,
         host_tcp_ports=overlay.host_tcp_ports,
         published_tcp_ports=(
@@ -522,10 +580,11 @@ def overlay_builtin_template(
     )
 
 
-def _resolve_builtin_memory(
+def _resolve_builtin_state(
     name: str,
     home: str | None,
     *,
+    xdg_config_home: str | None,
     artifact_cache: str | None,
     calculate_digest: bool,
     publish_cache: bool,
@@ -533,8 +592,21 @@ def _resolve_builtin_memory(
     if home is None or not os.path.isabs(home):
         return ()
     resolved: list[_HashedCopy] = []
-    for relative_source, destination in _BUILTIN_TEMPLATE_MEMORIES[name]:
-        source = os.path.realpath(os.path.join(home, *relative_source.split("/")))
+    config_home = (
+        xdg_config_home
+        if xdg_config_home and os.path.isabs(xdg_config_home)
+        else os.path.join(home, ".config")
+    )
+    sources = [
+        (os.path.join(home, *relative.split("/")), destination)
+        for relative, destination in _BUILTIN_TEMPLATE_MEMORIES[name]
+    ]
+    sources.extend(
+        (os.path.join(config_home, *relative.split("/")), destination)
+        for relative, destination in _BUILTIN_TEMPLATE_CONFIG_FILES.get(name, ())
+    )
+    for source_path, destination in sources:
+        source = os.path.realpath(source_path)
         if not os.path.isfile(source):
             continue
         resolved.append(

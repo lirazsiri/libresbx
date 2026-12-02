@@ -359,7 +359,7 @@ def test_top_level_help_matches_effective_global_config_home(
         xdg_config_home=(xdg_value if os.path.isabs(xdg_value) else None),
     )
     expected_home = xdg_value if os.path.isabs(xdg_value) else "/home/example/.config"
-    assert store.global_path == f"{expected_home}/libresbx/config"
+    assert store.global_path == os.path.realpath(f"{expected_home}/libresbx/config")
 
 
 def test_docker_storage_save_records_only_explicit_cli_choices(
@@ -6095,6 +6095,49 @@ def test_ls_name_selector_filters_and_enriches_json_inventory(
     ]
 
 
+@pytest.mark.parametrize("selector", [None, ".", "directory", "alpha", "/"])
+def test_ls_only_global_selector_displays_cwd(
+    selector, tmp_path, monkeypatch, capsys
+):
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    _executable(home / ".local" / "bin" / "msb")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "count_active_workloads", lambda *_args: 0)
+    monkeypatch.setattr(
+        cli, "probe_sandbox_dirty", lambda *_args, **_kwargs: DirtyState.NO
+    )
+
+    def run(argv, **kwargs):
+        stdout = (
+            json.dumps([{"name": "sbx-alpha-1", "status": "Running"}])
+            if argv[1] == "list"
+            else json.dumps({"active_config": {"labels": {
+                "sbx.managed": "true", "sbx.host-cwd": str(tmp_path),
+            }}})
+        )
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    arguments = ["ls"]
+    if selector is not None:
+        arguments.append(str(tmp_path) if selector == "directory" else selector)
+    result = main(
+        arguments,
+        environment={"HOME": str(home), "NO_COLOR": "1"},
+        microsandbox_dependencies=_microsandbox_dependencies(run),
+    )
+
+    lines = capsys.readouterr().out.splitlines()
+    assert result == 0
+    assert len(lines) == 2
+    if selector == "/":
+        assert lines[0].split()[-1] == "CWD"
+        assert lines[1].endswith("  " + str(tmp_path))
+    else:
+        assert lines[0].split() == ["NAME", "AGE", "IMAGE", "STATUS"]
+        assert str(tmp_path) not in lines[1]
+
+
 def test_ls_name_selector_renders_local_colored_inventory(
     tmp_path, monkeypatch, capsys
 ):
@@ -6246,7 +6289,10 @@ def test_ls_counts_a_real_active_workload_lease_in_status(tmp_path, capsys):
         lease.release()
 
     assert result == 0
-    assert capsys.readouterr().out.splitlines()[1].endswith("  Running 1")
+    output = capsys.readouterr().out.splitlines()[1]
+    assert re.sub(r" +", " ", output).endswith(
+        " Running -" if sys.platform == "darwin" else " Running 1 -"
+    )
 
 
 @pytest.mark.parametrize("options", [[], ["--quiet"], ["--json"]])
@@ -6962,7 +7008,7 @@ def test_warm_managed_run_calls_only_version_exact_status_and_workload(
     )
 
     assert main(
-        ["/bin/true"],
+        ["/usr/bin/true"],
         environment=environment,
         microsandbox_dependencies=dependencies,
         session_application=session_application,
@@ -6970,7 +7016,7 @@ def test_warm_managed_run_calls_only_version_exact_status_and_workload(
     calls.clear()
 
     assert main(
-        ["/bin/true"],
+        ["/usr/bin/true"],
         environment=environment,
         microsandbox_dependencies=dependencies,
         session_application=session_application,

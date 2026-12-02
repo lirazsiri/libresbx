@@ -15,9 +15,10 @@ from enum import Enum
 
 
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
-_INTERACTIVE_AGENT_NAMES = frozenset({"claude", "codex"})
+_INTERACTIVE_AGENT_NAMES = frozenset({"claude", "codex", "opencode"})
 _INTERACTIVE_SHELL_NAMES = frozenset({"bash", "fish", "sh", "zsh"})
 _MANAGED_GLOBALS = {
+    "--nested",
     "--no-net",
     "--save",
     "--dry-run",
@@ -138,7 +139,12 @@ class HelpRequest:
     command: str | None = None
 
 
-CompatibilityRequest = ManagedRequest | ProviderRequest | HelpRequest
+@dataclass(frozen=True)
+class UpdateRequest:
+    pass
+
+
+CompatibilityRequest = ManagedRequest | ProviderRequest | HelpRequest | UpdateRequest
 
 
 TOP_LEVEL_HELP = """\
@@ -155,17 +161,26 @@ Commands:
   cp        Copy between the host and a sandbox
   version   Show version information
   diagnose  Check sandbox prerequisites (alias: doctor)
+  update    Install the latest published stable LibreSBX release
   help      Show help for a command
 
 If COMMAND is not recognized, the run command is implicit. See 'man sbx' for command details.
 """
 
 _COMMAND_HELP = {
+    "update": """Usage: sbx update
+
+Check GitHub now and install a newer published stable release of LibreSBX.
+Uses the standalone installer's existing uv installation. Drafts, prereleases,
+and ordinary pushes are ignored. Compatible Microsandbox is reused.
+Interactive commands check daily and ask before updating; declining defers
+the next prompt for 24 hours. Set LIBRESBX_NO_UPDATE_CHECK=1 to disable prompts.
+""",
     "run": """Usage: sbx [OPTIONS] run AGENT [ARG...]
        sbx [OPTIONS] run -- COMMAND [ARG...]
 
 Run an agent or command in a sandbox.
-AGENT is claude or codex.
+AGENT is claude, codex, or opencode.
 To run any command in another directory, omit explicit run:
 sbx [OPTIONS] DIRECTORY COMMAND [ARG...].
 An optional -- after AGENT is accepted and removed before the remaining
@@ -174,16 +189,24 @@ arguments are forwarded unchanged.
 Codex credentials:
   For OAuth-backed Codex, sign in on the host with 'codex login'. Before each
   OAuth-backed Codex invocation, LibreSBX asks host codex app-server to refresh
-  when needed. New OAuth sandboxes use 'msb create --secret-exact-header';
-  API-key sandboxes use 'msb create --secret'. Reused sandboxes in both modes
-  use 'msb modify --secret'. Updates apply to future connections; an existing
-  connection keeps its prior snapshot.
+  when needed. New OAuth sandboxes use 'msb create --secret-exact-header'
+  on msb 0.6, or 'msb create --secret' limited to the Authorization
+  header on 0.7 and newer; API-key sandboxes use 'msb create --secret'.
+  Reused sandboxes in both modes use 'msb modify --secret'. Updates apply to
+  future connections; an existing connection keeps its prior snapshot.
   After an expired-snapshot failure, start a new LibreSBX Codex invocation and retry.
 
 Claude credentials:
   Built-in Claude subscription OAuth normally keeps the host credentials file
   isolated and passes only the current access token through destination-bound
   secret mapping. API-key mode uses ANTHROPIC_API_KEY instead.
+
+OpenCode credentials and models:
+  Uses your host OpenCode model settings; override with -m MODEL.
+  Host Ollama models are discovered automatically without extra setup.
+  OpenRouter uses your host OpenCode 2 login or OPENROUTER_API_KEY.
+  The guest receives a placeholder; the real key is substituted only in
+  the Authorization header of HTTPS requests to openrouter.ai.
 
 Explicit unsafe fallback:
   --disable-credential-isolation live-mounts the host credential file
@@ -192,6 +215,7 @@ Explicit unsafe fallback:
   The untrusted guest can modify and refresh the host credential.
 
 Options that can be saved (put these before 'run'):
+  --nested                   Allow this VM to host another VM (invocation-only)
   --no-net                   Block network access
   -b, --bind PATH            Bind PATH read-write
   -r, --ro-bind PATH         Bind or copy PATH read-only
@@ -317,7 +341,7 @@ Options:
   -d, --detachable        Keep a terminal alive; detach with Ctrl-P Ctrl-Q
 
 Short flags -it and -ti may be combined.
-When stdin and stdout are terminals, claude and codex commands plus bare bash,
+When stdin and stdout are terminals, claude, codex, and opencode plus bare bash,
 fish, sh, and zsh commands automatically receive a terminal. Explicit -i, -t,
 or --no-tty options take precedence.
 """,
@@ -462,17 +486,21 @@ def classify(
             )
         if not operands:
             return HelpRequest()
-        if len(operands) == 1 and help_target in (*_LIFECYCLE_COMMANDS, "run"):
+        if len(operands) == 1 and help_target in (*_LIFECYCLE_COMMANDS, "run", "update"):
             return HelpRequest(help_target)
         raise CompatibilityError("help requires one supported command name")
 
-    if command in (*_LIFECYCLE_COMMANDS, "run") and operands in {("--help",), ("-h",)}:
+    if command in (*_LIFECYCLE_COMMANDS, "run", "update") and operands in {("--help",), ("-h",)}:
         if command == "diagnose" and debug:
             raise CompatibilityError(
                 "diagnose help is local-only; use 'sbx diagnose --help' without --debug"
             )
         return HelpRequest(command)
 
+    if command == "update":
+        if operands or debug:
+            raise CompatibilityError("update accepts no options or operands; use 'sbx update'")
+        return UpdateRequest()
     if command == "run":
         if debug:
             raise CompatibilityError("--debug is not supported for managed run")
@@ -591,7 +619,7 @@ def _parse_run(arguments: tuple[str, ...]) -> ManagedRequest:
         break
     if not operands:
         if used_new_option:
-            raise CompatibilityError("run requires claude, codex, or -- COMMAND")
+            raise CompatibilityError("run requires claude, codex, opencode, or -- COMMAND")
         return ManagedRequest(arguments)
     if operands[0].startswith("-") and operands[0] != "--":
         raise _unsupported_option(
@@ -608,9 +636,9 @@ def _parse_run(arguments: tuple[str, ...]) -> ManagedRequest:
 
     profile = operands[0]
     tail = operands[1:]
-    if profile not in {"claude", "codex"}:
+    if profile not in {"claude", "codex", "opencode"}:
         if used_new_option:
-            raise CompatibilityError("run CPU/memory aliases support only claude or codex")
+            raise CompatibilityError("run CPU/memory aliases support claude, codex, or opencode")
         return ManagedRequest(arguments)
 
     separator = tail.index("--") if "--" in tail else None

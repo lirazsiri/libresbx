@@ -485,6 +485,11 @@ exec 3<&0 4>&1 5>&2
 "$dtach" -a "$socket" -E -z -r winch <&3 >&4 2>&5 &
 client=$!
 exec 3<&- 4>&- 5>&-
+case "$(uname -m)" in
+    x86_64) select_syscall=23; pselect_syscall=270 ;;
+    aarch64|arm64) select_syscall=; pselect_syscall=72 ;;
+    *) exit 72 ;;
+esac
 count=0
 while test "$count" -lt 200; do
     client_stat=$(cat "/proc/$client/stat" 2>/dev/null) || break
@@ -494,7 +499,8 @@ while test "$count" -lt 200; do
     syscall_number=
     IFS=' ' read -r syscall_number _syscall_arguments \
         <"/proc/$client/syscall" 2>/dev/null || :
-    if test "$syscall_number" = 23 || test "$syscall_number" = 270; then
+    if test "$syscall_number" = "$pselect_syscall" \
+        || {{ test -n "$select_syscall" && test "$syscall_number" = "$select_syscall"; }}; then
         test "/proc/$client/exe" -ef "$dtach" || exit 72
         client_mode=$(tr '\000' '\n' <"/proc/$client/cmdline" 2>/dev/null \
             | sed -n '2p') || exit 72
@@ -1002,7 +1008,12 @@ class RawPtyProcess:
 
         if self._process.poll() is None:
             try:
-                os.killpg(self._process.pid, received)
+                if sys.platform == "darwin":
+                    from .darwin_processes import signal_group
+
+                    signal_group(self._process.pid, received)
+                else:
+                    os.killpg(self._process.pid, received)
             except ProcessLookupError:
                 pass
 
