@@ -92,7 +92,9 @@ def test_removed_config_directive_reports_path_and_line(
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text(f"# retained comment\n{directive}\n")
 
-    result = run_sandbox(["true"], cwd=tmp_cwd)
+    result = run_sandbox(
+        ["true"], cwd=tmp_cwd, env={"XDG_CONFIG_HOME": str(root.parent)}
+    )
 
     assert result.returncode != 0
     assert f"{config}:2: unknown directive '{directive}'" in result.stderr
