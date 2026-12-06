@@ -25,7 +25,7 @@ EXPECTED_PLATFORM = (
     if sys.platform == "darwin"
     else ("linux_aarch64" if platform.machine() in {"arm64", "aarch64"} else "linux_x86_64")
 )
-EXPECTED_VERSION = "0.12.0"
+EXPECTED_VERSION = load_file(REPO_ROOT / "pyproject.toml")["project"]["version"]
 DTACH_SHA256 = "c5812ff1701524451c04a753c160631a60a89b9f6116200e9ad0e4f58fce5ef3"
 DTACH_DISTRIBUTED_FILES = (
     "COPYING",

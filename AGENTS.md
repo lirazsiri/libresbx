@@ -97,13 +97,8 @@ compatibility paths, migrations, aliases, or fallback behavior unless the user
 explicitly requests compatibility for a specific change. Prefer removing the
 obsolete behavior and updating focused tests and documentation.
 
-Temporarily defer version bumps to explicit release work while the project is
-stabilizing. Feature, fix, incompatibility, test, refactor, and documentation
-branches must not change `[project].version` or duplicate version claims merely
-because they are user-visible. An explicitly requested release owns the single
-version bump and updates package metadata, the man-page header, release
-documentation, tags, and other version claims together. Continue to choose that
-release version according to the Semantic Versioning rules above.
+Each release updates `[project].version`, the man-page header, the release
+documentation, and the release tag together.
 
 Versions must be valid PEP 440 package versions for PyPI. If a prerelease is
 needed, use PEP 440 notation such as `1.2.0rc1`. Any release tag, title, or other
