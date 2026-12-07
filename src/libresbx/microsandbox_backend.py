@@ -736,6 +736,14 @@ class MicrosandboxMask:
     kind: MaskKind
 
 
+def _tls_bypass_matches(pattern: str, host: str) -> bool:
+    host = host.lower()
+    if pattern.startswith("*."):
+        suffix = pattern[1:]
+        return host.endswith(suffix) or host == suffix[1:]
+    return host == pattern
+
+
 @dataclass(frozen=True)
 class MicrosandboxExactHeaderSecret:
     """Create-time exact-header placement for one destination-bound secret."""
@@ -825,6 +833,7 @@ class MicrosandboxPlan:
     network: bool
     host_tcp_ports: tuple[int, ...]
     published_tcp_ports: tuple[tuple[int, int], ...]
+    tls_bypass: tuple[str, ...]
     cpus: int | None
     memory: str | None
     environment: tuple[tuple[str, str], ...]
@@ -882,6 +891,7 @@ class MicrosandboxPlan:
         memory: str | None = None,
         nested_virt: bool = False,
         environment: Sequence[tuple[str, str]] = (),
+        tls_bypass: Sequence[str] = (),
         hidden_paths: Sequence[str] = (),
         host_environment: Mapping[str, str] | None = None,
         tty: bool = False,
@@ -1405,6 +1415,14 @@ class MicrosandboxPlan:
             (secret.name, secret.authority): secret
             for secret in exact_header_secrets
         }
+        tls_bypass = tuple(tls_bypass)
+        for pattern in tls_bypass:
+            for _name, authority in secrets:
+                if _tls_bypass_matches(pattern, authority):
+                    raise ValueError(
+                        f"--tls-bypass {pattern} would stop credential "
+                        f"substitution for {authority}"
+                    )
         identity_document = {
             "cwd": workspace_cwd,
             "image": effective_image,
@@ -1468,6 +1486,8 @@ class MicrosandboxPlan:
             identity_document["opencode_config"] = hashlib.sha256(
                 settings.config_json.encode()
             ).hexdigest()
+        if tls_bypass:
+            identity_document["tls_bypass"] = tls_bypass
         if published_tcp_ports:
             identity_document["published_tcp_ports"] = published_tcp_ports
         if effective_init_arguments:
@@ -1679,6 +1699,7 @@ class MicrosandboxPlan:
             network=network,
             host_tcp_ports=host_tcp_ports,
             published_tcp_ports=published_tcp_ports,
+            tls_bypass=tls_bypass,
             cpus=cpu_count,
             memory=memory_size,
             nested_virt=nested_virt,
@@ -1848,6 +1869,8 @@ class MicrosandboxPlan:
                 argv.extend(
                     ("--secret-exact-header", exact_header.specification)
                 )
+        for pattern in self.tls_bypass:
+            argv.extend(("--tls-bypass", pattern))
         if self.secrets:
             argv.extend(
                 (

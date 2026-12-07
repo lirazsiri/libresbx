@@ -750,6 +750,19 @@ either option writes the project choice and removes its opposite.
 .BI "\-e, \--env " "NAME=VALUE"
 Set one environment value. May be repeated.
 .TP
+.BI \--tls\-bypass " HOST"
+Connect to
+.I HOST
+directly instead of through the TLS-intercepting proxy that sandboxes with
+protected Codex or Claude credentials use. Accepts an exact host such as
+.B api.example.com
+or a wildcard such as
+.BR *.example.com .
+May be repeated. A host that receives a protected credential, such as
+.BR api.anthropic.com ,
+cannot be exempted. The list is fixed when a sandbox is created, so changing it
+selects a different sandbox.
+.TP
 .BI "\-t, \--template " "SELECTOR"
 Apply an environment template. See
 .BR TEMPLATES .
@@ -918,6 +931,7 @@ keepalive
 refresh
 no-refresh
 env NAME=VALUE
+tls-bypass HOST
 template SELECTOR
 sync-hook NAME /absolute/executable
 no-sync-hook NAME
@@ -979,6 +993,11 @@ the no-refresh default.
 .TP
 .BI env " NAME=VALUE"
 Set one environment value. May be repeated.
+.TP
+.BI tls-bypass " HOST"
+Exempt one host or
+.B *.DOMAIN
+wildcard from TLS interception. May be repeated.
 .TP
 .BI template " SELECTOR"
 Select an environment template.

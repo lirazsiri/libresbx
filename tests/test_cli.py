@@ -401,6 +401,27 @@ class TestUsage:
         with pytest.raises(InfrastructureFailure, match="'fast' or 'hardened'"):
             parse_args(["--git-seed-mode=quick", "command"])
 
+    def test_tls_bypass_accepts_repeated_normalized_hosts(self):
+        options, command = parse_args(
+            [
+                "--tls-bypass",
+                "API.Example.com.",
+                "--tls-bypass=*.internal.example",
+                "--tls-bypass",
+                "api.example.com",
+                "command",
+            ]
+        )
+
+        assert options.tls_bypass == ("api.example.com", "*.internal.example")
+        assert command == ("command",)
+
+        for value in ("", "*", "a.*.example", "https://api.example.com"):
+            with pytest.raises(InfrastructureFailure, match="--tls-bypass"):
+                parse_args(["--tls-bypass", value, "command"])
+        with pytest.raises(InfrastructureFailure, match="requires a HOST"):
+            parse_args(["--tls-bypass"])
+
     def test_autostop_and_keepalive_toggle_one_lifecycle_option(self):
         default, _ = parse_args(["true"])
         autostop, command = parse_args(["--keepalive", "--autostop", "true"])

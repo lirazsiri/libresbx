@@ -386,6 +386,7 @@ def test_documentation_heading_order_surface_roles_and_local_links_are_stable():
             "Stable isolated boundary",
             "Refresh and retry",
             "Runtime requirements",
+            "TLS interception",
             "Explicit live-mount fallback",
         ),
         hooks_path: (
@@ -478,6 +479,7 @@ def test_manual_configuration_grammar_matches_the_config_parser_registry():
         *PATH_DIRECTIVES,
         *SCALAR_DIRECTIVES,
         "env",
+        "tls-bypass",
         "template",
         "sync-hook",
         "no-sync-hook",
@@ -486,6 +488,7 @@ def test_manual_configuration_grammar_matches_the_config_parser_registry():
     assert documented == expected
     for grammar in (
         "env NAME=VALUE",
+        "tls-bypass HOST",
         "template SELECTOR",
         "sync-hook NAME /absolute/executable",
         "no-sync-hook NAME",
