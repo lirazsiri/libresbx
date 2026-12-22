@@ -1,5 +1,6 @@
 """Compare every exact test pin, including platform-specific ones, with a public feed."""
 import json
+import re
 import sys
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -15,7 +16,7 @@ def pins(path):
         line = line.partition("#")[0].strip()
         if not line:
             continue
-        req = Requirement(line)
+        req = Requirement(re.sub(r"\s+--hash=sha256:[0-9a-f]{64}\b", "", line))
         spec, = req.specifier
         if spec.operator != "==":
             raise ValueError(f"Expected exact pin for {req.name}")

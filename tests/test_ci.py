@@ -45,3 +45,10 @@ def test_readme_test_command_does_not_bypass_an_active_virtualenv():
     readme = (ROOT / "README.md").read_text()
     assert 'PYTHONPATH="$PWD/src" python3 -m pytest tests/ -v' in readme
     assert 'PATH=/usr/bin:/bin PYTHONPATH="$PWD/src" python3' not in readme
+
+
+def test_test_workflow_uses_the_scanned_wheels_and_builds_offline():
+    source = WORKFLOW.read_text()
+    assert "--require-hashes -r requirements-test.txt" in source
+    assert "--no-index --no-deps --no-build-isolation -e ." in source
+    assert "pip check" in source
