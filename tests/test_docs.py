@@ -579,10 +579,13 @@ def test_man_page_does_not_restore_checkout_configuration_or_runtime_plumbing():
 
 def test_public_docs_commit_to_an_off_the_shelf_open_source_runtime():
     root = Path(__file__).parents[1]
-    public_docs = (root / "README.md").read_text() + (root / "sbx.1").read_text()
+    readme = (root / "README.md").read_text()
+    public_docs = readme + (root / "sbx.1").read_text()
     public_prose = " ".join(public_docs.split())
 
-    assert "github.com/superradcompany/microsandbox" in public_docs
+    intro = readme.split("## Install", 1)[0]
+    assert "hardware-isolated microsandbox microVMs" in " ".join(intro.split())
+    assert "github.com/superradcompany/microsandbox" not in intro
     assert "runs coding agents and ordinary commands" in public_prose
     for abandoned_design in ("docker-sbx", "Kata Containers"):
         assert abandoned_design not in public_docs
