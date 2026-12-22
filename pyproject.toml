@@ -12,7 +12,7 @@ dependencies = [
     "json5>=0.12",
     "psutil>=6; sys_platform == 'darwin'",
     "packaging>=24",
-    "microsandbox==0.7.13; sys_platform == 'linux' or (sys_platform == 'darwin' and platform_machine == 'arm64' and platform_release >= '23')",
+    "microsandbox==0.7.13; sys_platform == 'linux' or (sys_platform == 'darwin' and platform_machine == 'arm64')",
 ]
 
 license = { text = "GPL-3.0-or-later" }

@@ -25,9 +25,9 @@ use `uv tool update-shell` or `pipx ensurepath` and open a new terminal.
 Both `sbx` and `libresbx` are installed. On Apple silicon macOS 14+ and
 glibc 2.28+ Linux AMD64/ARM64, the CPython environment includes the
 [Microsandbox runtime](https://pypi.org/project/microsandbox/0.7.13/)
-and firmware. Git is needed for Git projects. On an older Mac, or for
-LibreSBX 1.0, install a compatible host Microsandbox (0.6.8 or newer)
-separately. Use the shell installer for automatic host prerequisites.
+and firmware. Git is needed for Git projects. Use the shell installer for automatic host prerequisites or on older Apple
+silicon Macs with a compatible host runtime. LibreSBX 1.0 requires a
+separate Microsandbox installation (0.6.8 or newer).
 The runtime also accepts an existing complete Microsandbox home.
 
 ## Supported hosts
