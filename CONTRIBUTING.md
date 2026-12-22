@@ -1,5 +1,22 @@
 # Contributing
 
+Use [GitHub Issues](https://github.com/lirazsiri/libresbx/issues) for bugs,
+questions and feature requests. For a bug, include the command, what happened,
+what you expected and the versions of LibreSBX and your host OS. Remove
+credentials and private paths from examples. Report suspected vulnerabilities
+[privately](SECURITY.md).
+
+## Sending changes
+
+Open a pull request against `main`. Describe the problem and how you tested
+the change. Keep unrelated changes separate. Add an automated test for new
+functionality and a regression test for bug fixes. For changes to how a sandbox
+starts or resumes, also exercise the command in a disposable VM.
+
+Outside contributions need a review and a passing Python 3.12 test run.
+Resolve review comments and address new warnings before merging. The
+[test instructions](#running-tests) below cover local setup.
+
 ## Synchronization-hook fixtures
 
 Changes to `sbx sync` or `sync-hook` handling should keep the examples in
@@ -24,6 +41,8 @@ Preserve these contracts:
 - Built-in synchronization and hooks are not globally atomic. A failure can be
   partial, stops later hooks, and can retain earlier effects. Detached or
   surviving background work is unsupported.
+
+## Running tests
 
 Bootstrap the repository-owned test environment explicitly after cloning or
 when Python or `pyproject.toml`, `setup.py`, or `requirements-test.txt`
