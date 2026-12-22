@@ -2,7 +2,7 @@ name: PyPI provenance
 on:
   push:
     branches: [main]
-    paths: [.github/workflows/provenance.yml, README.md]
+    paths: [.github/workflows/provenance.yml, .github/scripts/verify-pypi.sh, README.md]
   schedule:
     - cron: '47 6 * * *'
   workflow_dispatch:
@@ -13,60 +13,12 @@ permissions:
 jobs:
   publisher:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Check the PyPI source archive and the independently indexed release
+      - name: Verify all PyPI artifacts and cross-check the public index
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -eo pipefail
-          # PyPI's project endpoint can still serve the previous version for
-          # a short time after the new version-specific record appears.
-          for attempt in {1..12}; do
-            metadata=$(curl -fsS --retry 2 https://pypi.org/pypi/libresbx/json)
-            version=$(jq -er .info.version <<< "$metadata")
-            file="libresbx-$version.tar.gz"
-            details="https://pypi.org/project/libresbx/$version/#$file"
-            if grep -Fq "$details" README.md; then break; fi
-            echo "Waiting for PyPI metadata ($attempt/12)"
-            sleep 10
-          done
-          if ! grep -Fq "$details" README.md; then
-            echo "::error::Update the PyPI provenance link to $details"
-            exit 1
-          fi
-          digest=$(jq -er --arg file "$file" '.urls[] | select(
-            .filename == $file and .packagetype == "sdist"
-          ) | .digests.sha256 | select(test("^[0-9a-f]{64}$"))' <<< "$metadata")
-          base="https://pypi.org/integrity/libresbx/$version"
-          type="https://docs.pypi.org/attestations/publish/v1"
-          curl -fsS --retry 2 "$base/$file/provenance" |
-            jq -e --arg file "$file" --arg digest "$digest" --arg type "$type" '
-              .attestation_bundles[] | select(
-                .publisher.kind == "GitHub" and .publisher.repository == "lirazsiri/libresbx" and
-                .publisher.workflow == "publish.yml" and .publisher.environment == "pypi"
-              ) | .attestations[] | select(.version == 1 and
-                (.envelope.signature | length) > 0 and
-                (.verification_material.transparency_entries | length) > 0
-              ) | .envelope.statement | @base64d | fromjson | select(
-                .predicateType == $type and .subject == [{name: $file, digest: {sha256: $digest}}]
-              ) | .subject'
-
-          # deps.dev can index a platform wheel instead of the source archive.
-          # Restrict its attestation to a real file from this exact release and tag.
-          urls=$(jq -c --arg base "$base" '[.urls[].filename | $base + "/" + . + "/provenance"]' <<< "$metadata")
-          commit=$(gh api "repos/lirazsiri/libresbx/commits/v$version" --jq .sha)
-          # Independently indexed attestations lag the registry. Require the
-          # same evidence even when this check runs during publication.
-          curl -fsS --retry 60 --retry-delay 30 --retry-max-time 1800 --retry-all-errors \
-            "https://api.deps.dev/v3/systems/pypi/packages/libresbx/versions/$version" |
-            jq -e --argjson urls "$urls" --arg commit "$commit" --arg type "$type" '
-              [.attestations[] | select(.type == $type)] |
-              length > 0 and all(.[]; .url as $url |
-                ($urls | index($url)) != null and .verified == true and
-                .sourceRepository == "https://github.com/lirazsiri/libresbx" and
-                .commit == $commit
-              )'
+        run: bash .github/scripts/verify-pypi.sh
