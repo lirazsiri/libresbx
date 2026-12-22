@@ -13594,6 +13594,45 @@ def test_agent_plan_requires_network_and_uses_host_side_secret_reference(tmp_pat
     )
 
 
+def test_builtin_codex_trusts_only_isolated_guest_root_for_this_launch(tmp_path):
+    root = tmp_path / 'sample.app "v2"'
+    nested = root / "src"
+    nested.mkdir(parents=True)
+    subprocess.run(("git", "-C", str(root), "init", "-q"), check=True)
+    policy = plan_workspace(str(nested))
+    template = builtin_template("codex")
+    assert template is not None and template.command
+    args = ("--model", "test", "--", "hello world")
+    options = dict(
+        agent="codex",
+        template=template,
+        workspace_policy=policy,
+        state_layout=StateLayout(str(tmp_path / "state")),
+        host_environment={"OPENAI_API_KEY": "test-key"},
+    )
+
+    plan = _plan(nested, command=(*template.command, *args), **options)
+    override = 'projects={' + json.dumps(policy.guest_root) + '={trust_level="trusted"}}'
+    assert plan.command == (*template.command, "-c", override, *args)
+    assert override in plan.exec_argv("msb")
+    assert "trust_level" not in " ".join(plan.create_argv("msb"))
+    shell = _plan(nested, command=("/bin/bash",), **options)
+    assert shell.command == ("/bin/bash",)
+    assert plan.sandbox_name == shell.sandbox_name
+
+    custom = (*template.command, "exec")
+    explicit = _plan(
+        nested,
+        command=custom,
+        **{**options, "template": replace(template, entrypoint=custom)},
+    )
+    assert explicit.command == custom
+
+    options["workspace_policy"] = plan_workspace(str(nested), no_git_isolation=True)
+    live = _plan(nested, command=template.command, **options)
+    assert live.command == template.command
+
+
 def test_agent_plan_preserves_the_resolved_command(tmp_path):
     command = ("codex", "--dangerously-bypass-approvals-and-sandbox", "status")
 

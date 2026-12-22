@@ -35,6 +35,11 @@ custom `FROM` template keeps its read-write credential projection.
 
 ### Codex
 
+In an isolated Git workspace, the built-in `sbx codex` command trusts
+the guest repository for that invocation. Codex can load project settings
+inside the VM without asking about folder access. This does not change
+host Codex settings or grant trust to live-mounted projects.
+
 Built-in Codex never mounts or copies the host's real `auth.json` by default.
 With ChatGPT OAuth, the host Codex store is canonical. LibreSBX reads the
 current access token and account metadata before each new Codex invocation. It
