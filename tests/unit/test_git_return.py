@@ -1022,6 +1022,35 @@ def test_source_lock_excludes_concurrent_critical_sections(tmp_path, monkeypatch
     assert second_entered.is_set()
 
 
+@pytest.mark.parametrize(
+    "acquire,role",
+    [
+        (acquire_workload_lease, "admission"),
+        (acquire_workload_lease, "workload"),
+        (acquire_removal_admission, "admission"),
+        (acquire_workload_exclusive, "workload"),
+    ],
+)
+def test_required_sandbox_lock_failure_stops_the_operation(
+    tmp_path, monkeypatch, acquire, role
+):
+    layout = StateLayout(str(tmp_path / "state"))
+    real_lock = git_return._acquire_sandbox_lock
+
+    def unavailable(layout, name, requested, **kwargs):
+        if requested == role:
+            return None
+        return real_lock(layout, name, requested, **kwargs)
+
+    monkeypatch.setattr(git_return, "_acquire_sandbox_lock", unavailable)
+    with pytest.raises(GitWorkspaceError, match=f"sandbox {role} lock"):
+        acquire(layout, "box")
+    # A failed workload lease must release the admission lock too.
+    admission = real_lock(layout, "box", "admission", exclusive=True, blocking=False)
+    assert admission is not None
+    admission.release()
+
+
 def test_sandbox_workload_leases_are_independent_shared_descriptors(tmp_path):
     layout = StateLayout(str(tmp_path / "state"))
     first = acquire_workload_lease(layout, "box")

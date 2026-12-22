@@ -287,27 +287,23 @@ class SandboxLock:
             self._released = True
 
 
+def _require_sandbox_lock(
+    layout: StateLayout, sandbox_name: str, role: str, *, exclusive: bool
+) -> SandboxLock:
+    lock = _acquire_sandbox_lock(
+        layout, sandbox_name, role, exclusive=exclusive, blocking=True
+    )
+    if lock is None:
+        raise GitWorkspaceError(f"could not acquire sandbox {role} lock")
+    return lock
+
+
 def acquire_workload_lease(layout: StateLayout, sandbox_name: str) -> SandboxLock:
     """Enter one workload after removal admission, then retain a shared lease."""
 
-    admission = _acquire_sandbox_lock(
-        layout,
-        sandbox_name,
-        "admission",
-        exclusive=False,
-        blocking=True,
-    )
-    assert admission is not None
+    admission = _require_sandbox_lock(layout, sandbox_name, "admission", exclusive=False)
     try:
-        workload = _acquire_sandbox_lock(
-            layout,
-            sandbox_name,
-            "workload",
-            exclusive=False,
-            blocking=True,
-        )
-        assert workload is not None
-        return workload
+        return _require_sandbox_lock(layout, sandbox_name, "workload", exclusive=False)
     finally:
         admission.release()
 
@@ -317,15 +313,7 @@ def acquire_removal_admission(
 ) -> SandboxLock:
     """Close one sandbox to new LibreSBX workload admission."""
 
-    admission = _acquire_sandbox_lock(
-        layout,
-        sandbox_name,
-        "admission",
-        exclusive=True,
-        blocking=True,
-    )
-    assert admission is not None
-    return admission
+    return _require_sandbox_lock(layout, sandbox_name, "admission", exclusive=True)
 
 
 def try_acquire_workload_exclusive(
@@ -347,15 +335,7 @@ def acquire_workload_exclusive(
 ) -> SandboxLock:
     """Wait for every workload lease for one sandbox to end."""
 
-    lock = _acquire_sandbox_lock(
-        layout,
-        sandbox_name,
-        "workload",
-        exclusive=True,
-        blocking=True,
-    )
-    assert lock is not None
-    return lock
+    return _require_sandbox_lock(layout, sandbox_name, "workload", exclusive=True)
 
 
 def removal_is_pending(layout: StateLayout, sandbox_name: str) -> bool:
