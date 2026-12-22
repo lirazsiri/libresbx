@@ -22,6 +22,8 @@ The installer sets up LibreSBX, Python, Git and Microsandbox.
 curl -fsSL https://raw.githubusercontent.com/lirazsiri/libresbx/main/install.sh | sh && export PATH="$HOME/.local/bin:$PATH"
 ```
 
+`libresbx` is also installed as a convenience alias.
+
 With Python 3.10+, see [how to install LibreSBX from PyPI](docs/installation.md#install-from-pypi).
 
 Supports **Apple silicon macOS** and **AMD64/ARM64 Linux** with glibc 2.28+
