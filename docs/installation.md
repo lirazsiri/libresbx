@@ -18,6 +18,24 @@ with its private Python and Microsandbox runtime. The fully qualified command
 Upgrade with `brew upgrade lirazsiri/tap/libresbx` and remove with
 `brew uninstall lirazsiri/tap/libresbx`.
 
+## npm and other Node.js clients
+
+Use Node.js 22.15+ on the 22.x line or Node.js 24+. Leave optional
+dependencies enabled. [libresbx](https://www.npmjs.com/package/libresbx)
+includes both commands and selects the matching runtime from
+`@lirazsiri` without an install script. The npm package named `sbx`
+belongs to another project.
+
+| Client | Install | Try once |
+| --- | --- | --- |
+| npm | `npm install -g libresbx` | `npx libresbx doctor` |
+| pnpm | `pnpm add -g libresbx` | `pnpm dlx libresbx doctor` |
+| Bun | `bun add -g libresbx` | `bunx libresbx doctor` |
+| Yarn | | `yarn dlx libresbx doctor` |
+| mise | `mise use -g npm:libresbx` | |
+
+Upgrade with `npm install -g libresbx@latest` or the equivalent in your client.
+
 ## Install from PyPI
 
 In a Python 3.10+ virtual environment, run

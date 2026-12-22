@@ -38,6 +38,7 @@ Or use a **package manager**.
 | Manager | Command |
 |---|---|
 | [Homebrew](https://github.com/lirazsiri/homebrew-tap) | `brew install lirazsiri/tap/libresbx` |
+| [npm](https://www.npmjs.com/package/libresbx) | `npm install -g libresbx` |
 | uv | `uv tool install libresbx` |
 | [pip](https://pypi.org/project/libresbx/) (Python 3.10+ virtual environment) | `pip install libresbx` |
 | [Nix on NixOS](docs/nixos.md) | `nix profile add github:lirazsiri/libresbx` |
