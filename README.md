@@ -21,11 +21,9 @@ return to the host as remote branches without changing your checkout.
 curl -fsSL https://raw.githubusercontent.com/lirazsiri/libresbx/v1.1.0/install.sh | sh && export PATH="$HOME/.local/bin:$PATH"
 ```
 
-[NixOS](docs/nixos.md) with flakes
-
-```sh
-nix profile add github:lirazsiri/libresbx
-```
+- [Homebrew](https://github.com/lirazsiri/homebrew-tap) · `brew install lirazsiri/tap/libresbx`
+- uv · `uv tool install libresbx`
+- [NixOS](docs/nixos.md) · `nix profile add github:lirazsiri/libresbx`
 
 [PyPI](https://pypi.org/project/libresbx/) with Python 3.10+
 
@@ -35,15 +33,15 @@ pip install libresbx
 
 `libresbx` is also installed as a convenience alias.
 
-- **macOS** on Apple silicon
-- **Linux** on AMD64 or ARM64 with glibc 2.28+ and read/write access to `/dev/kvm`
+- **macOS 14+** on Apple silicon
+- **Linux** AMD64/ARM64, glibc 2.28+, read/write `/dev/kvm`
 
-[More options](docs/installation.md) · Try `sbx /bin/echo hello`.
+[More options](docs/installation.md) · Try `sbx doctor`.
 Clipboard paste needs `wl-clipboard` (Wayland) or `xclip` (X11).
 
 ## Quick start
 
-Sign in to Codex or Claude on the host, then run from a Git worktree.
+Sign in to Codex or Claude locally. From a Git worktree, run
 
 ```bash
 cd ~/src/my-project

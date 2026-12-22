@@ -6,6 +6,18 @@ including Python, Git and Microsandbox. It tracks published stable releases.
 On NixOS, use `nix profile add github:lirazsiri/libresbx` or the
 [declarative NixOS module](nixos.md#install-declaratively).
 
+## Homebrew
+
+```sh
+brew install lirazsiri/tap/libresbx
+```
+
+This installs the [project’s own formula](https://github.com/lirazsiri/homebrew-tap)
+with its private Python and Microsandbox runtime. The fully qualified command
+[trusts only that formula](https://docs.brew.sh/Tap-Trust).
+Upgrade with `brew upgrade lirazsiri/tap/libresbx` and remove with
+`brew uninstall lirazsiri/tap/libresbx`.
+
 ## Install from PyPI
 
 In a Python 3.10+ virtual environment, run
@@ -36,12 +48,25 @@ for Git workflows. To upgrade, replace the entire directory.
 | Linux x86-64 | `x86_64-unknown-linux-gnu.tar.gz` | amd64 DEB or x86_64 RPM |
 | Linux ARM64 | `aarch64-unknown-linux-gnu.tar.gz` | arm64 DEB or aarch64 RPM |
 
-Check the archive or package against the release SHA256SUMS before installing.
+Before installing a downloaded file, check its SHA-256 against `SHA256SUMS`.
+You can verify a file directly against GitHub's signed release record with a
+recent GitHub CLI. For example, for the x86-64 Linux archive run
+
+```sh
+gh release verify-asset v1.1.0 libresbx-1.1.0-x86_64-unknown-linux-gnu.tar.gz -R lirazsiri/libresbx
+```
+
 In a directory containing just the matching download, use
 `sudo apt install ./libresbx_*.deb` on Debian or Ubuntu, or
 `sudo dnf install ./libresbx-*.rpm` on Fedora. These local packages
 do not add repositories. Install a newer file the same way to upgrade.
 Remove with `sudo apt remove libresbx` or `sudo dnf remove libresbx`.
+
+## Arch Linux
+
+Review the [PKGBUILD](../contrib/arch/PKGBUILD), then run `makepkg -si` in
+`contrib/arch` as a regular user. It installs `libresbx-bin` from the same
+verified release archives. Remove it with `sudo pacman -R libresbx-bin`.
 
 ## Supported hosts
 
