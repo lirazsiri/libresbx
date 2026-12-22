@@ -15,24 +15,25 @@ return to the host as remote branches without changing your checkout.
 
 ## Install
 
-The installer sets up LibreSBX, Python, Git and Microsandbox.
+Install LibreSBX with Python, Git and Microsandbox.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/lirazsiri/libresbx/main/install.sh | sh && export PATH="$HOME/.local/bin:$PATH"
 ```
 
-`libresbx` is also installed as a convenience alias.
+With Python 3.10+ and Microsandbox 0.6.8+, install from [PyPI](https://pypi.org/project/libresbx/).
 
-With Python 3.10+, see [how to install LibreSBX from PyPI](docs/installation.md#install-from-pypi).
+```sh
+pip install libresbx
+```
+
+`libresbx` is also installed as a convenience alias.
 
 - **macOS** on Apple silicon
 - **Linux** on AMD64 or ARM64 with glibc 2.28+ and read/write access to `/dev/kvm`
 
-Try `sbx /bin/echo hello`. See [installation and update details](docs/installation.md).
+Try `sbx /bin/echo hello`. [Installation and updates](docs/installation.md).
 Clipboard paste needs `wl-clipboard` (Wayland) or `xclip` (X11).
-
-For pipx development, use `make install`;
-`make install-man` installs manuals.
 
 ## Quick start
 
@@ -339,6 +340,8 @@ and template grammar live in `man sbx`.
 [Nesting](docs/nested-sandboxes.md).
 
 ## Development
+
+For pipx development, use `make install`. `make install-man` installs manuals.
 
 [OSV](https://github.com/lirazsiri/libresbx/actions/workflows/osv.yml) and [Aikido](https://github.com/lirazsiri/libresbx/actions/workflows/aikido.yml) check [test dependencies](requirements-test.txt).
 
