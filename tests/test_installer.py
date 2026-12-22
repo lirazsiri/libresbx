@@ -268,7 +268,10 @@ def test_outdated_runtime_is_replaced_and_rechecked(installation, version):
     (bindir / 'msb').symlink_to(payloads / 'msb')
     result, calls = run(TEST_MSB_VERSION=version)
     assert result.returncode == 0, result.stderr
-    assert any('https://install.microsandbox.dev' in c for c in calls)
+    assert any(
+        call[0] == 'curl' and call[-3:-1] == ['https://install.microsandbox.dev', '--output']
+        for call in calls
+    )
     assert (home / '.local/bin/msb').exists()
 
 
