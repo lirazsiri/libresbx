@@ -15,24 +15,19 @@ return to the host as remote branches without changing your checkout.
 
 ## Install
 
-The installer sets up LibreSBX, Python, Git and Microsandbox.
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/lirazsiri/libresbx/main/install.sh | sh && export PATH="$HOME/.local/bin:$PATH"
+```sh
+uv tool install libresbx
+sbx doctor
 ```
 
+Or try `uvx libresbx doctor`. [Other installation methods](docs/installation.md).
 `libresbx` is also installed as a convenience alias.
-
-With Python 3.10+, see [how to install LibreSBX from PyPI](docs/installation.md#install-from-pypi).
 
 - **macOS** on Apple silicon
 - **Linux** on AMD64 or ARM64 with glibc 2.28+ and read/write access to `/dev/kvm`
 
-Try `sbx /bin/echo hello`. See [installation and update details](docs/installation.md).
+Try `sbx /bin/echo hello`.
 Clipboard paste needs `wl-clipboard` (Wayland) or `xclip` (X11).
-
-For pipx development, use `make install`;
-`make install-man` installs manuals.
 
 ## Quick start
 

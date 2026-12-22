@@ -1,6 +1,12 @@
 # Installation
 
-The one-command installer in the README detects the operating system and CPU,
+## Shell installer
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/lirazsiri/libresbx/v1.1.0/install.sh | sh && export PATH="$HOME/.local/bin:$PATH"
+```
+
+The shell installer detects the operating system and CPU,
 installs missing dependencies, and installs the latest published stable GitHub
 release. Ordinary pushes, unpublished tags, drafts, and prereleases are not updates.
 It does not require a preinstalled Python, pip, pipx, uv, or Microsandbox.
@@ -29,6 +35,27 @@ and firmware. Git is needed for Git projects. Use the shell installer for automa
 silicon Macs with a compatible host runtime. LibreSBX 1.0 requires a
 separate Microsandbox installation (0.6.8 or newer).
 The runtime also accepts an existing complete Microsandbox home.
+
+## Prebuilt downloads
+
+Choose the [release](https://github.com/lirazsiri/libresbx/releases/latest)
+matching your host. The portable archives include Python, Microsandbox and
+the manual. Extract one into an empty directory and run `bin/sbx doctor`.
+Keep the directory intact and add its `bin` directory to PATH. Install Git
+for Git workflows. To upgrade, replace the entire directory.
+
+| Platform | Portable archive suffix | System package |
+| --- | --- | --- |
+| Apple silicon, macOS 14+ | `aarch64-apple-darwin.tar.gz` | — |
+| Linux x86-64 | `x86_64-unknown-linux-gnu.tar.gz` | amd64 DEB or x86_64 RPM |
+| Linux ARM64 | `aarch64-unknown-linux-gnu.tar.gz` | arm64 DEB or aarch64 RPM |
+
+Check the archive or package against the release SHA256SUMS before installing.
+In a directory containing just the matching download, use
+`sudo apt install ./libresbx_*.deb` on Debian or Ubuntu, or
+`sudo dnf install ./libresbx-*.rpm` on Fedora. These local packages
+do not add repositories. Install a newer file the same way to upgrade.
+Remove with `sudo apt remove libresbx` or `sudo dnf remove libresbx`.
 
 ## Supported hosts
 
@@ -66,7 +93,7 @@ No additional package repositories or Homebrew taps are added.
 
 Commands go in `~/.local/bin`, manuals in `~/.local/share/man/man1`, and
 Microsandbox normally in `~/.microsandbox` (or your existing `MSB_HOME`).
-The installer asks uv to configure future shells. The README's installation line
+The installer asks uv to configure future shells. The installation line above
 also updates PATH in your current sh/bash/zsh terminal, so `sbx` works immediately.
 If you ran `sh install.sh` directly, activate it in your current terminal with:
 
