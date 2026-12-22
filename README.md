@@ -2,6 +2,7 @@
 
 [![OSV advisories](https://github.com/lirazsiri/libresbx/actions/workflows/osv.yml/badge.svg?branch=main)](https://github.com/lirazsiri/libresbx/actions/workflows/osv.yml)
 [![Aikido malware list](https://github.com/lirazsiri/libresbx/actions/workflows/aikido.yml/badge.svg?branch=main)](https://github.com/lirazsiri/libresbx/actions/workflows/aikido.yml)
+[![ClamAV](https://github.com/lirazsiri/libresbx/actions/workflows/clamav.yml/badge.svg?branch=main)](https://github.com/lirazsiri/libresbx/actions/workflows/clamav.yml)
 [Scanned dependencies](requirements-test.txt)
 
 LibreSBX runs coding agents and ordinary commands in persistent,
