@@ -1,17 +1,17 @@
 # LibreSBX
 
-LibreSBX runs coding agents and ordinary commands in persistent,
-hardware-isolated [Microsandbox](https://github.com/superradcompany/microsandbox)
-microVMs. In a Git worktree, the guest receives a private copy, so it can edit
-and commit without modifying the host checkout. Afterward, new committed work
-appears on the host as remote branches without changing its checkout or local
-branches.
+LibreSBX runs coding agents and commands in persistent, hardware-isolated
+[Microsandbox](https://github.com/superradcompany/microsandbox) microVMs.
+In a Git project the agent works on a copy. Its commits come back as
+remote branches for review. Your checkout stays untouched.
 
-`libresbx` is also installed as a convenience alias.
+![Guest commit on sbx/main, original README unchanged](docs/git-demo.gif)
+
+[Demo transcript](docs/git-demo.md)
 
 ## Install
 
-Install LibreSBX, Python, and Microsandbox:
+Install LibreSBX (`sbx` or `libresbx`), Python and Microsandbox:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/lirazsiri/libresbx/main/install.sh | sh && export PATH="$HOME/.local/bin:$PATH"
