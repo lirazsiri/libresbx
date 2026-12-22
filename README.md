@@ -1,6 +1,6 @@
 # LibreSBX
 
-[![OSV advisories](https://github.com/lirazsiri/libresbx/actions/workflows/osv.yml/badge.svg?branch=main)](https://github.com/lirazsiri/libresbx/actions/workflows/osv.yml)
+[![Snyk advisories](docs/snyk.svg)](https://security.snyk.io/package/pip/libresbx)
 [![Aikido malware list](https://github.com/lirazsiri/libresbx/actions/workflows/aikido.yml/badge.svg?branch=main)](https://github.com/lirazsiri/libresbx/actions/workflows/aikido.yml)
 [![ClamAV](https://github.com/lirazsiri/libresbx/actions/workflows/clamav.yml/badge.svg?branch=main)](https://github.com/lirazsiri/libresbx/actions/workflows/clamav.yml)
 
@@ -340,7 +340,7 @@ and template grammar live in `man sbx`.
 
 ## Development
 
-OSV and Aikido check [test dependencies](requirements-test.txt).
+[OSV](https://github.com/lirazsiri/libresbx/actions/workflows/osv.yml) and [Aikido](https://github.com/lirazsiri/libresbx/actions/workflows/aikido.yml) check [test dependencies](requirements-test.txt).
 
 ```bash
 python3 -m pip install -e ".[test]"
