@@ -3,6 +3,12 @@ name: Publish to PyPI
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of an existing published GitHub release
+        required: true
+        type: string
 
 permissions: {}
 
@@ -11,9 +17,34 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
     steps:
+      - name: Verify manually selected release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          published_tag=$(gh release view --repo "$GITHUB_REPOSITORY" \
+            --json isDraft,tagName --jq 'select(.isDraft | not) | .tagName' -- "$RELEASE_TAG")
+          test "$published_tag" = "$RELEASE_TAG"
+
+      # An older release may predate these locks. Use the revision that
+      # supplied the workflow for the pins, and build the release tag itself.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.workflow_sha }}
+          path: pins
+          sparse-checkout: |
+            requirements-build.txt
+            requirements-test.txt
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          path: release
           persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -23,15 +54,17 @@ jobs:
       - name: Build the source archive and a wheel from it
         run: |
           python -m venv "$RUNNER_TEMP/builder"
-          "$RUNNER_TEMP/builder/bin/python" -m pip install --only-binary=:all: --require-hashes -r requirements-build.txt
-          "$RUNNER_TEMP/builder/bin/python" -m build --no-isolation
+          "$RUNNER_TEMP/builder/bin/python" -m pip install --only-binary=:all: --require-hashes -r pins/requirements-build.txt
+          "$RUNNER_TEMP/builder/bin/python" -m build --no-isolation --outdir "$GITHUB_WORKSPACE/dist" release
+          digest=$(sha256sum dist/*.whl)
+          printf 'libresbx==%s --hash=sha256:%s\n' "${RELEASE_TAG#v}" "${digest%% *}" > "$RUNNER_TEMP/wheel.txt"
 
       - name: Check both commands in a clean environment
         run: |
           python -m venv "$RUNNER_TEMP/smoke"
           source "$RUNNER_TEMP/smoke/bin/activate"
-          python -m pip install --only-binary=:all: --require-hashes -r requirements-test.txt
-          python -m pip install --no-index --no-deps dist/*.whl
+          python -m pip install --only-binary=:all: --require-hashes -r pins/requirements-test.txt
+          python -m pip install --only-binary=:all: --require-hashes --no-index --no-deps --find-links=dist -r "$RUNNER_TEMP/wheel.txt"
           python -m pip check
           cd "$RUNNER_TEMP"
           sbx --help

@@ -42,6 +42,7 @@ from .claude_credentials import (
 )
 from .environment_templates import (
     BUILTIN_NON_DOCKER_TEMPLATE_IMAGES,
+    BUILTIN_TEMPLATE_ENTRYPOINTS,
     BUILTIN_TEMPLATE_IMAGES,
     BUILTIN_VNC_TEMPLATE_IMAGES,
     ResolvedTemplate,
@@ -1360,6 +1361,26 @@ class MicrosandboxPlan:
                         )
                         projections = list(_deduplicate_projections(projections))
                         _reject_projection_conflicts(projections)
+
+        codex_entrypoint = BUILTIN_TEMPLATE_ENTRYPOINTS["codex"]
+        if (
+            template is not None
+            and template.builtin_agent == "codex"
+            and template.entrypoint is None
+            and template.command == codex_entrypoint
+            and workspace_policy is not None
+            and workspace_policy.isolated
+            and tuple(command[: len(codex_entrypoint)]) == codex_entrypoint
+        ):
+            # Codex checks project trust independently of command approvals.
+            # Use an inline TOML table so dots in the path stay part of the key.
+            root = json.dumps(workspace_policy.guest_root, ensure_ascii=False)
+            command = (
+                *codex_entrypoint,
+                "-c",
+                'projects={' + root + '={trust_level="trusted"}}',
+                *command[len(codex_entrypoint) :],
+            )
 
         claude_account_snapshot = None
         claude_subscription_invocation = (

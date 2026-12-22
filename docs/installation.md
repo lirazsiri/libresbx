@@ -7,6 +7,48 @@ It does not require a preinstalled Python, pip, pipx, uv, or Microsandbox.
 A `curl | sh` invocation requires curl; if you transfer `install.sh` to a minimal
 Linux machine and run `sh install.sh`, it installs curl too.
 
+## Install from PyPI
+
+On a supported host with Python 3.10 or newer, [PyPI](https://pypi.org/project/libresbx/)
+provides the `sbx` and `libresbx` commands and their Python dependencies. Install
+Git for work in Git repositories. LibreSBX also needs the native Microsandbox
+runtime, including the `msb` command and its firmware library.
+
+Reuse a working Microsandbox 0.6.8 or newer, or follow the
+[Microsandbox CLI installation guide](https://github.com/superradcompany/microsandbox/blob/main/docs/cli/overview.mdx#install)
+for macOS or Linux. The upstream installer puts `msb` in a location where
+LibreSBX can find it. If you installed `msb` in a custom location, link it from
+`~/.local/bin/msb`.
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+msb --version
+msb doctor
+python3 -m venv "$HOME/.venvs/libresbx"
+. "$HOME/.venvs/libresbx/bin/activate"
+python -m pip install libresbx
+sbx /bin/echo hello
+```
+
+Use `python -m pip install --upgrade libresbx` in the same environment to update.
+
+### Install both packages from PyPI
+
+If you need Microsandbox too, its upstream 0.7.13 wheels include `msb` and its
+firmware for Apple silicon macOS 14+ and glibc 2.28+ Linux on AMD64 or ARM64.
+Create and activate the virtual environment as above, then install both
+packages and put the virtual environment's `msb` launcher where LibreSBX looks
+for it. Use this option when `~/.local/bin/msb` is free. Keep the virtual
+environment in place while you use the link.
+
+```sh
+python -m pip install libresbx 'microsandbox==0.7.13'
+mkdir -p "$HOME/.local/bin"
+ln -s "$VIRTUAL_ENV/bin/msb" "$HOME/.local/bin/msb"
+msb doctor
+sbx /bin/echo hello
+```
+
 ## Supported hosts
 
 - Apple silicon macOS. Microsandbox does not support Intel Macs. Run from a

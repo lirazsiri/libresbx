@@ -1,6 +1,13 @@
-# How to verify the [LibreSBX demo](git-demo.gif)
+# Walkthrough of the demo
 
-The calculator subtracts when it should add. The test fails on the Mac.
+In the [recording](git-demo.gif), a calculator gets `2 + 3` wrong.
+Codex fixes it in a copy of the repo. The original checkout stays on
+`main` while the fix comes back on a separate branch.
+
+## On the Mac
+
+`uname -sr` prints the name and version of the kernel running on the Mac.
+The test prints `-1` because the calculator subtracts instead of adding.
 
 ```console
 $ uname -sr
@@ -10,9 +17,15 @@ $ ./test
 $ sbx codex
 ```
 
-The prompt was `Run ./sandbox-check, fix the failing test and commit.`
-The demo repo's `AGENTS.md` asks Codex to run the test before and after
-the edit, change only `math.js`, and include the check output in its reply.
+## Inside the microVM
+
+`sbx codex` starts Codex in a microVM with its own kernel and a private
+copy of the project. Here's the prompt used in the demo.
+
+> Run `./sandbox-check`, fix the failing test and commit.
+
+The first line of the reply shows where Codex is running. The Mac reported
+**Darwin 27.2.0**. Inside the microVM, the same project runs on **Linux 6.12.113**.
 
 ```text
 Linux 6.12.113
@@ -22,30 +35,31 @@ Refresh token: empty
 2 + 3 = 5   PASS
 ```
 
-## What the guest can see
+The highlighted `$MSB_CODEX_OAUTH_ACCESS_TOKEN` is a **placeholder**.
+The real access token stays on the Mac. The refresh token field in the
+guest is empty.
+Microsandbox substitutes the real access token on the way out in the
+authorization header for `chatgpt.com`. Codex can still use the account.
+See [credential isolation](credential-isolation.md) for the details.
 
-The built-in Codex template runs Codex with its own approval prompts and
-inner sandbox disabled. That's the “YOLO mode” shown in the recording.
-LibreSBX runs it in a Linux microVM with a private copy of the Git project.
+The demo repo's `AGENTS.md` asks Codex to change only `math.js`, run
+the test before and after the edit, and include the results in its reply.
+The last two lines show the result going from `-1` to `5`.
 
-With ChatGPT sign-in the access token in the guest file is a literal
-placeholder. Microsandbox substitutes the real token on the way out in
-the bearer authorization header for `chatgpt.com`. The guest can still
-use the account. The check below verifies the two fields in the guest
-file. See [credential isolation](credential-isolation.md) for the network
-rules and other sign-in methods.
+The “YOLO mode” label refers to Codex's own approval prompts and inner
+sandbox being disabled. The microVM still isolates the session.
 
 ## Back on the Mac
 
-After `/exit`, LibreSBX fetched the commit. `git status -sb` showed a clean
-`main`. Use the actual branch name from `git branch -r` on your machine.
+After `/exit`, LibreSBX fetches the commit. The Mac still has a clean
+checkout. To see what changed, compare `main` with the commit ID
+Codex printed, `b947834` in this run.
 
 ```console
-$ git status -sb
-## main
-$ git branch -r
-  sbx/fix/add-543ddb5
-$ git diff HEAD sbx/fix/add-543ddb5
+$ git status
+On branch main
+nothing to commit, working tree clean
+$ git diff main b947834
 ```
 
 ```diff
@@ -63,9 +77,10 @@ Sign in to Codex with ChatGPT on the host. This example assumes
 `OPENAI_API_KEY` is unset.
 
 Save the following three files, run `chmod +x test sandbox-check` and
-commit them. The check is specific to the built-in Codex guest.
-Run it inside the VM. It prints only fixed token labels after verifying
-the expected values.
+commit them. Follow the commands above, using the commit ID from
+your own run. Run `./sandbox-check` only inside
+the built-in Codex VM. It checks the two token fields and prints fixed
+labels so the values themselves stay out of the output.
 
 ### `math.js`
 
@@ -107,7 +122,12 @@ console.log('Access token:  $MSB_CODEX_OAUTH_ACCESS_TOKEN')
 console.log('Refresh token: empty')
 ```
 
+## Recording notes
+
 The recording used a prepared VM with a Git identity configured. The
-terminal input was scripted. Setup, waiting time and the reconnect
-message were trimmed. The commands, output and commit came from the
-recorded session. A first launch may take longer.
+terminal input was scripted. The original folder prompt, waiting time
+and reconnect message were trimmed. The built-in launcher now supplies
+[project trust](credential-isolation.md#codex) for the isolated copy.
+The final Git commands were recorded separately in the same checkout
+using the commit returned by Codex.
+A first launch may take longer.

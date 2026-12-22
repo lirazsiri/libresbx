@@ -61,7 +61,11 @@ def test_only_the_source_upload_receives_a_publishing_token():
     source = (WORKFLOW.parent / "publish.yml").read_text()
     build, publish = source.split("\n  publish:\n")
     assert "id-token:" not in build
-    assert "--require-hashes -r requirements-build.txt" in build
+    assert "gh release view" in build and "isDraft" in build
+    assert "ref: ${{ github.workflow_sha }}" in build
+    assert "ref: refs/tags/${{ env.RELEASE_TAG }}" in build
+    assert "--require-hashes -r pins/requirements-build.txt" in build
+    assert "--only-binary=:all: --require-hashes --no-index --no-deps" in build
     assert "-m build --no-isolation" in build
     assert "path: dist/*.tar.gz" in build
     assert "needs: build" in publish
