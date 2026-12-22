@@ -26,16 +26,15 @@ With `sbx codex` your access token stays on the host. Codex sees a placeholder.
 
 ### Choose one method
 
-The **shell installer** sets up Python and Git if needed.
+**Shell installer** (includes Python and Git)
 
 ```bash
 curl -fsSL https://liraz.org/libresbx.sh | sh
 ```
 
-Or use a **package manager**.
-
 | Manager | Command |
 |---|---|
+| APT | `sudo apt install libresbx` after [Debian/Ubuntu setup](docs/installation.md#debian-and-ubuntu) |
 | [Homebrew](https://github.com/lirazsiri/homebrew-tap) | `brew install lirazsiri/tap/libresbx` |
 | [npm](https://www.npmjs.com/package/libresbx) | `npm install -g libresbx` |
 | uv | `uv tool install libresbx` |

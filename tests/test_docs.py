@@ -1,5 +1,6 @@
 """Render-gated checks for the installed manual source."""
 
+import hashlib
 import json
 import os
 import re
@@ -2166,6 +2167,13 @@ def test_readme_omits_runtime_plumbing_from_the_user_guide():
         "encoded-project",
     ):
         assert implementation_detail not in readme
+
+
+def test_apt_instructions_pin_the_published_source_file():
+    root = Path(__file__).parents[1]
+    source = (root / "distribution/apt/libresbx.sources").read_bytes()
+    guide = (root / "docs/installation.md").read_text()
+    assert f"{hashlib.sha256(source).hexdigest()}  libresbx.sources" in guide
 
 
 def test_readme_is_a_bounded_reader_journey_before_reference_inventory():

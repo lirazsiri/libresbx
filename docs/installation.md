@@ -52,6 +52,39 @@ Starting with 1.1, CPython installations include the
 Install Git for Git projects. LibreSBX 1.0 requires a separate Microsandbox
 installation (0.6.8 or newer).
 
+## Debian and Ubuntu
+
+The [LibreSBX APT repository](https://lirazsiri.github.io/libresbx/) serves
+the same package per architecture (AMD64 or ARM64) on Debian 12 and 13
+and Ubuntu 22.04, 24.04 and 26.04. It includes Python and Microsandbox.
+Running a sandbox requires read/write access to `/dev/kvm`.
+
+Run this once to download and verify the repository configuration, add it
+to APT and install LibreSBX.
+
+```sh
+curl -fsSL https://lirazsiri.github.io/libresbx/libresbx.sources -o libresbx.sources &&
+echo '48bf45b0f6d3a9e2926834cea715f8c80fda59741916cffecd154c700321d1d1  libresbx.sources' | sha256sum -c - &&
+sudo install -m 644 libresbx.sources /etc/apt/sources.list.d/ &&
+sudo apt update &&
+sudo apt install libresbx
+```
+
+The embedded signing key applies only to this repository. Its fingerprint is
+`0C0D 26B4 2BC3 13A9 860F 0922 3550 862E B55D 27B6`.
+
+Run `sbx doctor` to check your host. Future releases arrive through
+`sudo apt update` and `sudo apt upgrade`. For a standalone DEB, see
+[Prebuilt downloads](#prebuilt-downloads).
+
+To remove the package and repository, run
+
+```sh
+sudo apt remove libresbx
+sudo rm /etc/apt/sources.list.d/libresbx.sources
+sudo apt update
+```
+
 ## Prebuilt downloads
 
 Choose the [release](https://github.com/lirazsiri/libresbx/releases/latest)

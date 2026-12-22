@@ -51,7 +51,9 @@ indexing them. Only metadata is committed. The Pages workflow fetches
 those same verified files, checks APT installation and removal on both
 CPUs, and deploys after the checks pass. If deployment fails, retry the
 workflow without signing again. Update the embedded key and distribute
-the refreshed source file before the signing key expires.
+the refreshed source file before the signing key expires. When the source
+file changes, refresh its SHA-256 and check the key fingerprint in the
+[installation guide](../docs/installation.md#debian-and-ubuntu).
 
 ## Optional Ubuntu PPA
 
