@@ -96,7 +96,9 @@ with `genie db sync`. It handles a missing database on either side, uses
 Genie's export mode for WAL-safe copies, and records both databases' physical
 fingerprints after a successful reconciliation. At each supported reason it
 first compares those fingerprints and skips the database round trip when
-neither side changed. The supported reasons are `sync`, `post-run`,
+neither side changed. The guest database and its write-ahead log must each
+be regular files of at most 256 MiB. Each guest read has a two-minute limit.
+The supported reasons are `sync`, `post-run`,
 `post-exec`, `pre-stop`, and `pre-remove`. The
 example owns those database, staging, snapshot, and reconciliation decisions;
 LibreSBX only supplies the synchronization boundary and guest-command

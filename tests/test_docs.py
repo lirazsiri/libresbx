@@ -1099,6 +1099,46 @@ def test_sync_hook_fixture_examples_are_executable_and_convergent(tmp_path):
     assert (project / ".libresbx-python-sync").read_text() == "python:sync\n"
 
 
+def test_genie_guest_limits_database_and_wal_before_hashing(tmp_path):
+    import importlib.util
+
+    example = Path(__file__).resolve().parents[1] / "examples/sync-hooks/genie_db_sync.py"
+    spec = importlib.util.spec_from_file_location("genie_sync_example", example)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.MAX_DATABASE_BYTES = 16
+    guest = module.GenieDatabaseSync._Guest("/usr/bin/env", lambda: None, tmp_path)
+    database = tmp_path / "guest.db"
+    assert guest.database_fingerprint(database) == "missing:missing"
+    for path in (database, tmp_path / "guest.db-wal"):
+        path.write_bytes(b"x" * 17)
+        with pytest.raises(module.HookError, match="regular files"):
+            guest.database_fingerprint(database)
+        path.unlink()
+        os.mkfifo(path)
+        with pytest.raises(module.HookError, match="regular files"):
+            guest.database_fingerprint(database)
+        path.unlink()
+
+    database.write_bytes(b"x" * 17)
+    destination = tmp_path / "mirror"
+    with pytest.raises(module.HookError, match="exceeds"):
+        guest.copy_from(database, destination)
+    assert not destination.exists()
+    destination.write_bytes(b"existing")
+    with pytest.raises(FileExistsError):
+        guest.copy_from(database, destination)
+    assert destination.read_bytes() == b"existing"
+
+    stalled = tmp_path / "stalled"
+    stalled.write_text("#!/bin/sh\nexec sleep 10\n")
+    stalled.chmod(0o700)
+    module.GUEST_READ_TIMEOUT = 0.1
+    guest = module.GenieDatabaseSync._Guest(str(stalled), lambda: None, tmp_path)
+    with pytest.raises(module.HookError, match="timed out"):
+        guest.database_fingerprint(database)
+
+
 def test_genie_database_sync_serializes_sandboxes_for_one_project(tmp_path):
     import fcntl
     import importlib.util
@@ -1310,19 +1350,10 @@ def test_genie_database_sync_example_is_executable_and_convergent(tmp_path):
     unchanged_calls = guest_calls.read_text().splitlines()[
         len(calls_before_unchanged_sync) :
     ]
-    assert [json.loads(call) for call in unchanged_calls] == [
-        [
-            "sh",
-            "-c",
-            (
-                'set -eu; for suffix in "" "-wal"; do '
-                'candidate="$1$suffix"; if [ -f "$candidate" ]; then '
-                'sha256sum -- "$candidate" | cut -d " " -f 1; '
-                'else printf "missing\\n"; fi; done'
-            ),
-            "fingerprint-guest-genie-database",
-            str(guest_database),
-        ]
+    (probe,) = [json.loads(call) for call in unchanged_calls]
+    assert probe[:2] == ["sh", "-c"]
+    assert probe[3:] == [
+        "fingerprint-guest-genie-database", str(guest_database), str(256 * 1024 * 1024)
     ]
     assert genie_calls.read_text().splitlines() == (
         genie_calls_before_unchanged_sync

@@ -5,13 +5,16 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import io
 import json
 import os
 import secrets
+import selectors
 import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO, Callable, Iterator, Mapping
@@ -23,6 +26,7 @@ SUPPORTED_REASONS = frozenset(
 MAX_DATABASE_BYTES = 256 * 1024 * 1024
 CHUNK_BYTES = 1024 * 1024
 BUSY_TIMEOUT_MS = 5000
+GUEST_READ_TIMEOUT = 120
 PathArgument = str | os.PathLike[str]
 
 
@@ -173,6 +177,41 @@ class GenieDatabaseSync:
                 self._genie = self._cached_host_genie()
             return self._genie
 
+        @staticmethod
+        def _read_guest(
+            command: tuple[str, ...], output: BinaryIO, limit: int, purpose: str
+        ) -> int:
+            """Bound bytes and time even when the guest stalls or ignores its limits."""
+
+            deadline = time.monotonic() + GUEST_READ_TIMEOUT
+            with subprocess.Popen(
+                command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+            ) as process:
+                try:
+                    with selectors.DefaultSelector() as selector:
+                        selector.register(process.stdout, selectors.EVENT_READ)
+                        remaining = limit
+                        while True:
+                            timeout = deadline - time.monotonic()
+                            if timeout <= 0 or not selector.select(timeout):
+                                raise HookError(f"{purpose} timed out")
+                            chunk = os.read(
+                                process.stdout.fileno(), min(CHUNK_BYTES, remaining + 1)
+                            )
+                            if not chunk:
+                                break
+                            remaining -= len(chunk)
+                            if remaining < 0:
+                                raise HookError(f"{purpose} exceeds {limit} bytes")
+                            output.write(chunk)
+                    return process.wait(timeout=max(0, deadline - time.monotonic()))
+                except subprocess.TimeoutExpired as error:
+                    process.kill()
+                    raise HookError(f"{purpose} timed out") from error
+                except BaseException:
+                    process.kill()
+                    raise
+
         def _genie_sync(
             self, *arguments: PathArgument, purpose: str
         ) -> None:
@@ -185,52 +224,51 @@ class GenieDatabaseSync:
                 str(BUSY_TIMEOUT_MS),
                 *arguments,
             )
-            result = subprocess.run(
-                command,
-                check=False,
-                stdout=subprocess.PIPE,
-                text=True,
-            )
-            if result.returncode != 0:
-                diagnostic = " ".join(result.stdout.split())[:2000]
+            output = io.BytesIO()
+            status = self._read_guest(command, output, 65536, purpose)
+            if status != 0:
+                message = output.getvalue().decode(errors="replace")
+                diagnostic = " ".join(message.split())[:2000]
                 detail = f": {diagnostic}" if diagnostic else ""
-                raise HookError(
-                    f"{purpose} failed (Genie exit {result.returncode}){detail}"
-                )
+                raise HookError(f"{purpose} failed (Genie exit {status}){detail}")
 
         def database_fingerprint(self, path: PurePosixPath) -> str:
             script = (
                 'set -eu; for suffix in "" "-wal"; do '
                 'candidate="$1$suffix"; '
-                'if [ -f "$candidate" ]; then '
-                'sha256sum -- "$candidate" | cut -d " " -f 1; '
+                'test ! -L "$candidate" || exit 65; '
+                'if [ -e "$candidate" ]; then '
+                'test -f "$candidate" || exit 65; '
+                'size=$(wc -c < "$candidate"); '
+                'test "$size" -le "$2" || exit 65; '
+                'digest=$(sha256sum -- "$candidate"); '
+                'printf "%s\\n" "${digest%% *}"; '
                 'else printf "missing\\n"; fi; done'
             )
-            process = subprocess.Popen(
+            output = io.BytesIO()
+            returncode = self._read_guest(
                 self._argv(
                     "sh",
                     "-c",
                     script,
                     "fingerprint-guest-genie-database",
                     path,
+                    str(MAX_DATABASE_BYTES),
                 ),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
+                output,
+                1024,
+                "guest database fingerprint",
             )
-            assert process.stdout is not None
-            output = process.stdout.read(1025)
-            if len(output) > 1024:
-                process.kill()
-                process.wait()
-                raise HookError("guest database fingerprint output is too large")
-            returncode = process.wait()
-            process.stdout.close()
+            if returncode == 65:
+                raise HookError(
+                    "guest database and WAL must be regular files up to 256 MiB"
+                )
             if returncode != 0:
                 raise HookError(
                     f"guest database fingerprint exited {returncode}"
                 )
             try:
-                values = output.decode("ascii").splitlines()
+                values = output.getvalue().decode("ascii").splitlines()
             except UnicodeDecodeError as error:
                 raise HookError("guest database fingerprint is not ASCII") from error
             if len(values) != 2 or any(
@@ -264,31 +302,20 @@ class GenieDatabaseSync:
         ) -> None:
             """Copy a bounded guest file into a new host file."""
 
-            process = subprocess.Popen(
-                self._argv("cat", "--", source),
-                stdout=subprocess.PIPE,
-            )
-            assert process.stdout is not None
-            size = 0
-            try:
-                with destination.open("xb") as output:
-                    while chunk := process.stdout.read(CHUNK_BYTES):
-                        size += len(chunk)
-                        if size > MAX_DATABASE_BYTES:
-                            raise HookError(
-                                "guest database is larger than 256 MiB"
-                            )
-                        output.write(chunk)
-                if process.wait() != 0:
-                    raise HookError("guest database copy failed")
-                destination.chmod(0o600)
-            except BaseException:
-                process.kill()
-                process.wait()
-                destination.unlink(missing_ok=True)
-                raise
-            finally:
-                process.stdout.close()
+            with destination.open("xb") as output:
+                try:
+                    os.fchmod(output.fileno(), 0o600)
+                    if self._read_guest(
+                        self._argv("cat", "--", source),
+                        output,
+                        MAX_DATABASE_BYTES,
+                        "guest database copy",
+                    ) != 0:
+                        raise HookError("guest database copy failed")
+                    output.flush()
+                except BaseException:
+                    destination.unlink(missing_ok=True)
+                    raise
 
         def apply_database(
             self,
