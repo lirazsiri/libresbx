@@ -6,6 +6,19 @@ what you expected and the versions of LibreSBX and your host OS. Remove
 credentials and private paths from examples. Report suspected vulnerabilities
 [privately](SECURITY.md).
 
+## First contributions
+
+These small tasks need no running sandbox. Pick one and use the
+[test instructions](#running-tests) below.
+
+- Add a valid and an invalid hook name to the [sync hook guide](docs/sync-hooks.md).
+  Check both against the name rules in [config.py](src/libresbx/config.py)
+  and explain why one fails.
+- Add a case for a hook name starting with a hyphen to the configuration
+  tests in [test_config.py](tests/unit/test_config.py). Put the directive
+  on the second line and check that the error identifies the file, line 2
+  and the invalid name.
+
 ## Sending changes
 
 Open a pull request against `main`. Describe the problem and how you tested
@@ -16,6 +29,22 @@ starts or resumes, also exercise the command in a disposable VM.
 Outside contributions need a review and a passing Python 3.12 test run.
 Resolve review comments and address new warnings before merging. The
 [test instructions](#running-tests) below cover local setup.
+
+## Reviewing a pull request
+
+Read the diff against `main` and compare it with the reported problem. Check
+that the change stays focused, handles failures and keeps the documentation
+accurate. If guest data reaches the host, check that the guest cannot read
+credentials or modify host files beyond the access the user granted.
+
+Inspect the tests and the reported results. For a bug fix, check that the
+regression test fails before the fix and passes afterward. For a change to
+sandbox startup or reuse, look for the disposable VM results.
+
+Use GitHub’s pull request review to point out the affected lines, describe
+the impact and request changes for blocking issues. Recheck the updated diff
+and test results before approving. Approve when the change solves the
+problem, the checks above are satisfied and review concerns are resolved.
 
 ## Synchronization-hook fixtures
 
