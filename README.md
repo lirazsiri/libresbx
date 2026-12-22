@@ -10,7 +10,7 @@ hardware-isolated [Microsandbox](https://github.com/superradcompany/microsandbox
 In Git projects the agent works on a private copy. Committed changes
 return to the host as remote branches without changing your checkout.
 
-![Codex fixes 2 + 3 in a microVM. The Mac checkout stays clean.](docs/git-demo.gif)
+![Codex runs on a separate Linux kernel. The guest sees a placeholder for the Mac’s access token.](docs/git-demo.gif)
 
 [Walkthrough of the demo](docs/git-demo.md)
 

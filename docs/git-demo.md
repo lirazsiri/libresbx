@@ -35,8 +35,9 @@ Refresh token: empty
 2 + 3 = 5   PASS
 ```
 
-The next two lines show what Codex sees of the ChatGPT login. The guest
-has a placeholder for the access token and an empty refresh token.
+The highlighted `$MSB_CODEX_OAUTH_ACCESS_TOKEN` is a **placeholder**.
+The real access token stays on the Mac. The refresh token field in the
+guest is empty.
 Microsandbox substitutes the real access token on the way out in the
 authorization header for `chatgpt.com`. Codex can still use the account.
 See [credential isolation](credential-isolation.md) for the details.
@@ -50,18 +51,16 @@ sandbox being disabled. The microVM still isolates the session.
 
 ## Back on the Mac
 
-After `/exit`, LibreSBX fetches the commit. The first command shows
-that `main` is still clean. The second lists the branch with the fix.
+After `/exit`, LibreSBX fetches the commit. The Mac still has a clean
+checkout. To see what changed, compare `main` with the commit ID
+Codex printed, `b947834` in this run.
 
 ```console
-$ git status -sb
-## main
-$ git branch -r
-  sbx/fix/add-543ddb5
-$ git diff HEAD sbx/fix/add-543ddb5
+$ git status
+On branch main
+nothing to commit, working tree clean
+$ git diff main b947834
 ```
-
-`git diff` shows the one-line change without switching branches.
 
 ```diff
  function add(a, b) {
@@ -78,8 +77,8 @@ Sign in to Codex with ChatGPT on the host. This example assumes
 `OPENAI_API_KEY` is unset.
 
 Save the following three files, run `chmod +x test sandbox-check` and
-commit them. Follow the commands above, using the branch name printed
-by `git branch -r` on your machine. Run `./sandbox-check` only inside
+commit them. Follow the commands above, using the commit ID from
+your own run. Run `./sandbox-check` only inside
 the built-in Codex VM. It checks the two token fields and prints fixed
 labels so the values themselves stay out of the output.
 
@@ -129,5 +128,6 @@ The recording used a prepared VM with a Git identity configured. The
 terminal input was scripted. The original folder prompt, waiting time
 and reconnect message were trimmed. The built-in launcher now supplies
 [project trust](credential-isolation.md#codex) for the isolated copy.
-The commands, output and commit came from the recorded session.
+The final Git commands were recorded separately in the same checkout
+using the commit returned by Codex.
 A first launch may take longer.
