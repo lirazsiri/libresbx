@@ -16,7 +16,10 @@ def pins(path):
         line = line.partition("#")[0].strip()
         if not line:
             continue
-        req = Requirement(re.sub(r"\s+--hash=sha256:[0-9a-f]{64}\b", "", line))
+        pin, *hashes = line.split(" --hash=")
+        if not hashes or not all(re.fullmatch(r"sha256:[0-9a-f]{64}", h) for h in hashes):
+            raise ValueError(f"Expected SHA-256 hashes for {pin}")
+        req = Requirement(pin)
         spec, = req.specifier
         if spec.operator != "==":
             raise ValueError(f"Expected exact pin for {req.name}")

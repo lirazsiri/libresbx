@@ -1,7 +1,10 @@
 """Static contracts for the Python matrix and immutable workflow inputs."""
 
 import re
+import runpy
 from pathlib import Path
+
+import pytest
 
 
 ROOT = Path(__file__).parents[1]
@@ -67,3 +70,16 @@ def test_only_the_source_upload_receives_a_publishing_token():
     assert "actions/download-artifact@" in publish
     assert "pypa/gh-action-pypi-publish@" in publish
     assert "actions/checkout@" not in publish and "run:" not in publish
+
+
+def test_feed_checks_validate_hashes_and_include_platform_pins(tmp_path):
+    pins = runpy.run_path(str(ROOT / ".github/scripts/check_pins.py"))["pins"]
+    lock = tmp_path / "requirements.txt"
+    pin = 'example==1.0 ; sys_platform == "darwin"'
+    digest = " --hash=sha256:" + "a" * 64
+    lock.write_text(pin + digest * 2)
+    assert pins(lock) == [("example", "1.0")]
+    for invalid in (pin, pin + digest + " --hash=sha256:abc", pin + digest + "x"):
+        lock.write_text(invalid)
+        with pytest.raises(ValueError, match="SHA-256"):
+            pins(lock)
