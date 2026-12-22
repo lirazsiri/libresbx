@@ -100,3 +100,9 @@ Set `LIBRESBX_NO_UPDATE_CHECK=1` to turn off update prompts.
 ## Install a local checkout
 
 Run `sh install.sh --source .` from the repository root to try unreleased changes.
+
+Building from a Git checkout compiles both Linux guest helpers with the
+pinned Zig compiler in the isolated Python build environment. Allow extra
+time and disk space for the first build. PyPI wheels and portable packages
+already contain both helpers. They work offline without Zig at runtime.
+See the [source and build instructions](../src/libresbx/vendor/dtach/README.md).
