@@ -1,0 +1,46 @@
+name: Install published Linux packages
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+  push:
+    paths: ['.github/workflows/linux-install.yml']
+permissions:
+  contents: read
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - name: Download and verify both packages for this architecture
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          tag=${RELEASE_TAG:-$(gh release view --json tagName --jq .tagName)}
+          gh release download "$tag" --pattern "*_$(dpkg --print-architecture).deb" --pattern "*.$(uname -m).rpm"
+          gh release verify-asset "$tag" ./*.deb
+          gh release verify-asset "$tag" ./*.rpm
+      - name: Install, check and remove on Ubuntu
+        run: |
+          sudo apt-get install -y ./*.deb
+          sbx --help
+          libresbx --dry-run /bin/true | grep -F /usr/lib/libresbx/python/bin/msb
+          sudo apt-get remove -y libresbx
+          test ! -e /usr/bin/sbx
+      - name: Install, check and remove on Fedora 44
+        run: |
+          docker run --rm -i -v "$PWD:/packages:ro" \
+            fedora@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e bash -se <<'EOF'
+          dnf install -y /packages/*.rpm
+          cd /tmp
+          sbx --help
+          libresbx --dry-run /bin/true | grep -F /usr/lib/libresbx/python/bin/msb
+          dnf remove -y libresbx
+          test ! -e /usr/bin/sbx
+          EOF
