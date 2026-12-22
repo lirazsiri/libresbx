@@ -13,6 +13,10 @@ for cpu in x86_64 aarch64; do
   (
     cd "$tmp/$cpu"
     tar -xzf "$archive" --strip-components=1
+    # The upstream version banner expands build-clock macros rejected by
+    # Zig's reproducible build mode. Use the same epoch as the native builds.
+    sed 's/__DATE__/"Jan  1 1970"/g; s/__TIME__/"00:00:00"/g' main.c > main.fixed
+    mv main.fixed main.c
     # Autoconf probes must not run target programs on the build host.
     CC="zig cc -target $cpu-linux-musl" CFLAGS="-Os -static -fno-pie" \
       LDFLAGS="-static -no-pie -s" ./configure --build="$(uname -m)-unknown-$(uname -s)" --host="$cpu-linux-musl"
