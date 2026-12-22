@@ -223,3 +223,30 @@ def test_help_does_not_check_updates(monkeypatch, arguments):
         pytest.fail("Help must not check the network")
     monkeypatch.setattr(cli, "check_for_update", unexpected)
     assert cli.main(arguments) == 0
+
+
+def test_package_managers_own_upgrades_even_when_uv_is_present(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    monkeypatch.setattr(updates.shutil, "which", lambda *a, **kw: pytest.fail("probed uv"))
+    with pytest.raises(updates.UpdateError, match="package manager"):
+        updates._managed_install({"HOME": str(tmp_path)})
+
+
+def test_standalone_update_checks_command_ownership(tmp_path, monkeypatch):
+    root = tmp_path / "tools"
+    prefix = root / "libresbx"
+    (prefix / "bin").mkdir(parents=True)
+    (prefix / ".libresbx-standalone").touch()
+    (prefix / "bin/sbx").touch()
+    launcher = tmp_path / ".local/bin/sbx"
+    launcher.parent.mkdir(parents=True)
+    launcher.symlink_to(prefix / "bin/sbx")
+    monkeypatch.setattr(sys, "prefix", str(prefix))
+    monkeypatch.setattr(updates, "__file__", str(prefix / "updates.py"))
+    monkeypatch.setattr(updates.shutil, "which", lambda *a, **kw: "uv")
+    monkeypatch.setattr(updates.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=str(root)))
+    assert updates._managed_install({"HOME": str(tmp_path)}) == launcher
+    launcher.unlink()
+    launcher.touch()
+    with pytest.raises(updates.UpdateError, match="launcher"):
+        updates._managed_install({"HOME": str(tmp_path)})

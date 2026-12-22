@@ -77,11 +77,14 @@ elif name == 'rm':
         import subprocess
         sys.exit(subprocess.call(['/bin/rm', *args]))
 elif name == 'uv':
+    if args == ['tool', 'dir']:
+        print(home / 'tools')
     if args[:2] == ['tool', 'update-shell'] and os.environ.get('TEST_SHELL_FAIL'):
         sys.exit(1)
     if args[:2] == ['tool', 'install']:
         if os.environ.get('TEST_UV_FAIL'):
             sys.exit(1)
+        (home / 'tools/libresbx').mkdir(parents=True, exist_ok=True)
         target = pathlib.Path(os.environ['UV_TOOL_BIN_DIR']) / 'sbx'
         target.write_text('#!/bin/sh\nprintf "libresbx test\\n"\n')
         target.chmod(0o755)
@@ -145,6 +148,7 @@ def test_fresh_piped_install_and_rerun(installation, os_name, arch):
     assert (home / '.local/bin/sbx').is_file()
     assert (home / '.local/share/man/man1/sbx.1').read_text() == 'test manual\n'
     assert (home / '.local/share/man/man1/libresbx.1').is_file()
+    assert (home / 'tools/libresbx/.libresbx-standalone').is_file()
     assert ['msb', 'doctor'] in calls
     assert sum(c[0] == 'curl' for c in calls) == 4
     assert any('https://github.com/lirazsiri/libresbx/archive/refs/tags/v0.12.0.tar.gz' in c for c in calls)

@@ -65,6 +65,11 @@ def latest_release() -> Release | None:
 
 def _managed_install(environment: Mapping[str, str]) -> Path:
     """Avoid replacing a pip, pipx, or editable development installation."""
+    if not (Path(sys.prefix) / ".libresbx-standalone").is_file():
+        raise UpdateError(
+            "Use your package manager to upgrade LibreSBX. "
+            "Only the standalone installer supports sbx update."
+        )
     home = environment.get("HOME")
     if not home:
         raise UpdateError("HOME is required to update LibreSBX.")
@@ -85,7 +90,7 @@ def _managed_install(environment: Mapping[str, str]) -> Path:
             or not Path(__file__).resolve().is_relative_to(prefix.resolve())):
         raise UpdateError("sbx update requires the standalone uv installation. Update this installation with its package manager.")
     launcher = Path(home) / ".local/bin/sbx"
-    if not launcher.is_file():
+    if not launcher.is_file() or launcher.resolve() != (prefix / "bin/sbx").resolve():
         raise UpdateError(f"Standalone installer launcher is missing: {launcher}")
     return launcher
 

@@ -126,8 +126,9 @@ to disable automatic checks. Check timing is stored in
 `~/.local/state/libresbx/update.json`). Concurrent invocations share the same
 check and prompt lock.
 
-Self-updates apply to standalone uv installations. Use the original package
-manager for pip/pipx installations, and Git for editable development checkouts.
+Only the shell installer enables self-updates. For package-managed installs,
+use the original package manager, including `uv tool upgrade libresbx` when
+you installed directly with uv. Use Git for editable checkouts.
 The public release flow requires a public repository and at least one published
 stable release containing `install.sh`; it does not request GitHub credentials.
 

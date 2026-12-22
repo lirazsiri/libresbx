@@ -213,6 +213,9 @@ HELP
     fi
     say "Installing LibreSBX and Python (if needed)"
     UV_TOOL_BIN_DIR="$bin_dir" uv tool install --force --python '>=3.10' "$source_dir"
+    # Only this installer owns self-updates. Registry installs also use uv.
+    tool_dir=$(uv tool dir)
+    : > "$tool_dir/libresbx/.libresbx-standalone"
     mkdir -p "$HOME/.local/share/man/man1"
     install -m 644 "$source_dir/sbx.1" "$HOME/.local/share/man/man1/sbx.1"
     install -m 644 "$source_dir/sbx.1" "$HOME/.local/share/man/man1/libresbx.1"
