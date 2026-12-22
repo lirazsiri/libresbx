@@ -24,6 +24,7 @@ PLANNED_MODULES = {
     "codex_credentials",
     "claude_credentials",
     "environment_templates",
+    "vnc",
     "config",
     "git_return",
     "synchronization",
@@ -53,8 +54,10 @@ LEGAL_IMPORTS = {
     "codex_credentials": set(),
     # Host Claude OAuth handling is isolated behind injected host seams.
     "claude_credentials": set(),
+    # Templates and the backend share the VNC launch constants.
+    "vnc": set(),
     # Flat template resolution is an independently usable planning boundary.
-    "environment_templates": {"codex_credentials", "errors"},
+    "environment_templates": {"codex_credentials", "errors", "vnc"},
     "config": {"errors", "models"},
     # Git return owns discovery/state policy and has no runtime-adapter dependency.
     "git_return": {"darwin_processes"},
@@ -75,6 +78,7 @@ LEGAL_IMPORTS = {
         "host_paste",
         "models",
         "sessions",
+        "vnc",
     },
     # Detachable-session state and selection are provider-neutral.
     "sessions": {"models"},
@@ -646,7 +650,7 @@ def test_environment_template_resolution_is_an_activated_isolated_boundary():
     calls = {qualified for _scope, qualified, _node in uses.calls}
     references = {qualified for _scope, qualified, _node in uses.references}
 
-    assert imports == {"codex_credentials", "errors"}
+    assert imports == {"codex_credentials", "errors", "vnc"}
     assert {
         "hashlib.sha256",
         "os.lstat",
