@@ -22,7 +22,7 @@ With `sbx codex` your access token stays on the host. Codex sees a placeholder.
 ### System requirements
 
 - **macOS** 14 or later on Apple silicon
-- **Linux** on AMD64 or ARM64 with glibc 2.28+ and read/write access to `/dev/kvm`
+- **Linux** on AMD64 or ARM64
 
 ### Choose one method
 
