@@ -750,7 +750,7 @@ def test_compatibility_help_and_docs_pin_the_exact_edge_rules():
 
     for phrase in (
         "sbx path/to/project codex",
-        "the `run` command is normally implicit",
+        "the `run` command is implicit unless you name another LibreSBX command",
         "sbx exec -it",
         "sbx rm --force",
         "uncommitted changes",
