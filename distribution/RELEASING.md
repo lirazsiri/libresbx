@@ -41,3 +41,22 @@ Check [Actions](https://github.com/lirazsiri/libresbx/actions) for failures.
 Retry a failed publisher on its existing run. For manual npm dispatch, use
 the published tag as the workflow ref. A published release cannot be edited.
 Corrections to published files require a new version.
+
+## Ubuntu PPA
+
+The last step runs in your terminal. Install dpkg and GnuPG and keep the
+registered release key local. Use the GnuPG prompt to authorize signatures.
+The command signs source uploads for Ubuntu 22.04, 24.04 and 26.04 and
+submits them to [Launchpad](https://launchpad.net/~liraz/+archive/ubuntu/libresbx).
+Launchpad builds the AMD64 and ARM64 packages. Check its build results and
+acceptance notices separately from the upload status.
+
+To resume just this step run `make ppa VERSION=1.2.3`. Already published
+and pending source versions are skipped. For a packaging fix to one series
+use `python3 distribution/ubuntu.py 1.2.3 --series noble --revision 2 --upload`.
+For a local test use `--unsigned /path/to/new/directory` instead of `--upload`.
+
+The PPA builds a launcher and manual from source. On the first run per
+user and version it downloads the matching Linux archive and checks the
+SHA-256 pinned in the signed source package. On a host without internet
+access use the full DEB from GitHub. No private keys are required in CI.

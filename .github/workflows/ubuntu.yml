@@ -1,0 +1,43 @@
+name: Ubuntu PPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['distribution/ubuntu.py', 'distribution/ppa/**', '.github/workflows/ubuntu.yml']
+permissions:
+  contents: read
+  attestations: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build source packages and rebuild a DEB from the Ubuntu 24.04 source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends debhelper build-essential
+          version=$(gh release view --json tagName --jq .tagName)
+          python3 distribution/ubuntu.py "${version#v}" --unsigned "$RUNNER_TEMP/sources"
+          cd "$RUNNER_TEMP/sources/noble"
+          dpkg-source -x ./*.dsc extracted
+          cd extracted
+          dpkg-buildpackage -b -us -uc
+      - name: Install and exercise both commands and a cached launch
+        run: |
+          cd "$RUNNER_TEMP/sources/noble"
+          sudo apt-get install -y ./*.deb
+          export XDG_CACHE_HOME="$RUNNER_TEMP/empty-cache"
+          sbx --help
+          libresbx --dry-run /bin/true | grep -F 'python/bin/msb'
+          test -e /usr/share/man/man1/libresbx.1.gz
+          sudo apt-get remove -y libresbx
+          test ! -e /usr/bin/sbx

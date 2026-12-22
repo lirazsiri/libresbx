@@ -1,0 +1,39 @@
+#!/bin/sh
+# The Ubuntu package pins both archives. No package scripts run as root.
+set -eu
+version=@VERSION@
+case $(dpkg --print-architecture) in
+    amd64) cpu=x86_64; hash=@AMD64@ ;;
+    arm64) cpu=aarch64; hash=@ARM64@ ;;
+    *) echo 'LibreSBX requires amd64 or arm64.' >&2; exit 1 ;;
+esac
+
+case ${XDG_CACHE_HOME-} in
+    /*) base=$XDG_CACHE_HOME ;;
+    *) base=$HOME/.cache ;;
+esac
+cache=$base/libresbx-ppa
+root=$cache/$version-$cpu
+if [ ! -x "$root/bin/sbx" ]; then
+    (
+        umask 077
+        mkdir -p "$cache"
+        tmp=$(mktemp -d "$cache/.download-XXXXXXXX")
+        trap 'rm -rf "$tmp"' EXIT
+        archive=libresbx-$version-$cpu-unknown-linux-gnu.tar.gz
+        echo "Downloading and verifying LibreSBX $version for $cpu..." >&2
+        curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 \
+            "https://github.com/lirazsiri/libresbx/releases/download/v$version/$archive" \
+            -o "$tmp/runtime.tar.gz"
+        (cd "$tmp" && printf '%s  runtime.tar.gz\n' "$hash" | sha256sum --check --status) || {
+            echo 'LibreSBX archive checksum failed.' >&2
+            exit 1
+        }
+        mkdir "$tmp/runtime"
+        tar --no-same-owner -xzf "$tmp/runtime.tar.gz" -C "$tmp/runtime"
+        test -x "$tmp/runtime/bin/sbx"
+        # A concurrent first launch may have completed while we downloaded.
+        mv -T "$tmp/runtime" "$root" || test -x "$root/bin/sbx"
+    )
+fi
+exec "$root/bin/sbx" "$@"

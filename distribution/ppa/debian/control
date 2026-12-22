@@ -1,0 +1,18 @@
+Source: libresbx
+Section: utils
+Priority: optional
+Maintainer: Liraz Siri <liraz@liraz.org>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.6.2
+Rules-Requires-Root: no
+Homepage: https://github.com/lirazsiri/libresbx
+
+Package: libresbx
+Architecture: amd64 arm64
+Depends: ${misc:Depends}, ca-certificates, curl, git, coreutils, tar, gzip
+Description: Run coding agents in a microVM with a private Git copy
+ Installs the sbx and libresbx commands and manual. On first use per
+ account and version, the launcher retrieves the matching LibreSBX
+ runtime from GitHub over HTTPS and checks the SHA-256 value pinned
+ by this package. Requires network access for that step and access to
+ /dev/kvm for virtualization.

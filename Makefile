@@ -52,3 +52,8 @@ test:
 .PHONY: release
 release:
 	$(PYTHON) distribution/maintain.py "$(VERSION)"
+	$(MAKE) ppa
+
+.PHONY: ppa
+ppa:
+	$(PYTHON) distribution/ubuntu.py "$(VERSION)" --upload
