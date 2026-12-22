@@ -21,9 +21,9 @@ from packaging.requirements import Requirement
 from setuptools.config.pyprojecttoml import load_file
 
 EXPECTED_PLATFORM = (
-    ("macosx_11_0_arm64" if platform.machine() == "arm64" else "macosx_10_15_x86_64")
+    ("macosx_14_0_arm64" if platform.machine() == "arm64" else "macosx_10_15_x86_64")
     if sys.platform == "darwin"
-    else ("linux_aarch64" if platform.machine() in {"arm64", "aarch64"} else "linux_x86_64")
+    else ("manylinux_2_28_aarch64" if platform.machine() in {"arm64", "aarch64"} else "manylinux_2_28_x86_64")
 )
 EXPECTED_VERSION = load_file(REPO_ROOT / "pyproject.toml")["project"]["version"]
 DTACH_SHA256 = "c5812ff1701524451c04a753c160631a60a89b9f6116200e9ad0e4f58fce5ef3"
