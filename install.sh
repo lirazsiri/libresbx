@@ -119,6 +119,13 @@ HELP
         fail "macOS hardware virtualization is unavailable (kern.hv_support is not 1). Microsandbox cannot start sandboxes here. If this is a macOS VM, use the native Mac host or a Linux VM with nested virtualization."
     fi
     if [ "$os" = Linux ]; then
+        if has nixos-version; then
+            if [ -n "$source_dir" ]; then
+                fail "On NixOS, run nix profile add . from the LibreSBX checkout."
+            fi
+            fail "On NixOS with flakes, run nix profile add github:lirazsiri/libresbx
+For other profiles and declarative installation, see https://github.com/lirazsiri/libresbx/blob/main/docs/nixos.md"
+        fi
         glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null || true)
         printf '%s\n' "$glibc" | awk '$1 == "glibc" { split($2,v,"."); if (v[1]>2 || (v[1]==2 && v[2]>=28)) ok=1 } END { exit !ok }' || \
             fail "Microsandbox requires glibc 2.28 or newer. Use a recent glibc-based Linux distribution."

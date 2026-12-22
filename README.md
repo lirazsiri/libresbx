@@ -15,13 +15,19 @@ return to the host as remote branches without changing your checkout.
 
 ## Install
 
-Install LibreSBX with Python, Git and Microsandbox.
+[NixOS](docs/nixos.md) (flakes)
+
+```sh
+nix profile add github:lirazsiri/libresbx
+```
+
+Standalone installer
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/lirazsiri/libresbx/main/install.sh | sh && export PATH="$HOME/.local/bin:$PATH"
 ```
 
-With Python 3.10+ and Microsandbox 0.6.8+, install from [PyPI](https://pypi.org/project/libresbx/).
+[PyPI](https://pypi.org/project/libresbx/) with Python 3.10+ and Microsandbox 0.6.8+
 
 ```sh
 pip install libresbx

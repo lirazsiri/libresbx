@@ -3,6 +3,9 @@
 Use the [one-command installer](../README.md#install) if you need Python 3.10+
 or [Microsandbox 0.6.8+](https://github.com/superradcompany/microsandbox/blob/main/docs/cli/overview.mdx#install).
 
+On NixOS, use `nix profile add github:lirazsiri/libresbx` or the
+[declarative NixOS module](nixos.md#install-declaratively).
+
 ## Install from PyPI
 
 ```sh

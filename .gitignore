@@ -31,3 +31,6 @@ research/
 .genie/launch/
 .warp
 .mcp.json
+
+# Nix build output
+/result
