@@ -2596,3 +2596,15 @@ def test_helper_lifecycle_constants_enforce_settled_bounds():
     assert helper_module.RECONNECT_MIN_SECONDS == 0.25
     assert helper_module.RECONNECT_MAX_SECONDS <= 2.0
     assert helper_module.PROVIDER_TIMEOUT_SECONDS <= 5.0
+
+
+def test_port_inspection_bounds_provider_errors_before_display():
+    def run(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 1, "", "bad\x1b\r\n" + "x" * 2048)
+
+    with pytest.raises(PortForwardError) as caught:
+        ports._provider_document(run, ("msb", "inspect"), {}, "inspect sandbox")
+    message = str(caught.value)
+    assert message.startswith("could not inspect sandbox: bad???")
+    assert message.endswith("...")
+    assert len(message) == len("could not inspect sandbox: ") + 1024

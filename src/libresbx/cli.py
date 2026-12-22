@@ -541,10 +541,17 @@ def _configured_docker_size(
     return options.docker_size or document.docker_size or "50G"
 
 
+def _diagnostic_text(message: str) -> str:
+    """Preserve readable Unicode and line breaks in LibreSBX diagnostics."""
+    return "".join(
+        ch if ch.isprintable() or ch in "\n\t" else "?" for ch in message
+    )
+
+
 def _write_progress(message: str) -> None:
     """Render backend progress as a comment, apart from command output."""
 
-    print(f"# {message.removeprefix('# ')}", file=sys.stderr, flush=True)
+    print(f"# {_diagnostic_text(message.removeprefix('# '))}", file=sys.stderr, flush=True)
     if message.startswith("Executing command in Microsandbox"):
         print(file=sys.stderr, flush=True)
 
@@ -562,7 +569,7 @@ def _write_vnc_takeover(plan: MicrosandboxPlan) -> None:
 
 def _write_failure(error: InfrastructureFailure) -> int:
     stream = sys.stderr if error.stream is OutputStream.STDERR else sys.stdout
-    print(_render_failure(error), file=stream)
+    print(_diagnostic_text(_render_failure(error)), file=stream)
     return error.exit_code
 
 
@@ -579,7 +586,7 @@ def _emit_components(
     notices: tuple[str, ...] = (),
 ) -> int:
     for notice in notices:
-        print(notice, file=sys.stderr)
+        print(_diagnostic_text(notice), file=sys.stderr)
     if presentation is not None:
         print(presentation)
         return 0

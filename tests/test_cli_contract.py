@@ -7057,3 +7057,10 @@ def test_provider_signal_is_replayed(monkeypatch, tmp_path):
     assert calls[0][0] == 15
     assert calls[1] == (os.getpid(), 15)
     assert result == 143
+
+
+def test_progress_and_failures_strip_control_characters(capsys):
+    message = "image café\x1b[2J\r\x07\x9b\u202e\nnext"
+    cli._write_progress(message)
+    cli._write_failure(InfrastructureFailure(message, stream=OutputStream.STDERR))
+    assert capsys.readouterr().err == "# image café?[2J????\nnext\nimage café?[2J????\nnext\n"

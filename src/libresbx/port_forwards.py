@@ -889,7 +889,7 @@ def ensure_forwarding_key(
                 timeout=_STARTUP_TIMEOUT_SECONDS,
             )
             if completed.returncode != 0:
-                detail = (completed.stderr or completed.stdout or "unknown error").strip()
+                detail = sanitize_port_diagnostic(completed.stderr or completed.stdout or "unknown error")
                 raise PortForwardError(f"could not create forwarding SSH key: {detail}")
         key.private.chmod(0o600)
         key.public.chmod(0o600)
@@ -902,7 +902,7 @@ def ensure_forwarding_key(
             timeout=_STARTUP_TIMEOUT_SECONDS,
         )
         if completed.returncode != 0:
-            detail = (completed.stderr or completed.stdout or "unknown error").strip()
+            detail = sanitize_port_diagnostic(completed.stderr or completed.stdout or "unknown error")
             raise PortForwardError(f"could not authorize forwarding SSH key: {detail}")
     except (OSError, subprocess.SubprocessError) as error:
         raise PortForwardError(f"could not prepare forwarding SSH key: {error}") from error
@@ -1352,7 +1352,7 @@ def _provider_document(
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         raise PortForwardError(f"could not {operation}: {error}") from error
     if completed.returncode != 0:
-        detail = (completed.stderr or completed.stdout or "unknown error").strip()
+        detail = sanitize_port_diagnostic(completed.stderr or completed.stdout or "unknown error")
         raise PortForwardError(f"could not {operation}: {detail}")
     try:
         return json.loads(completed.stdout)
