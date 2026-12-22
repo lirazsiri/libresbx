@@ -63,3 +63,19 @@ def test_reject_changed_registry_archive_before_install(release, index):
     with pytest.raises(ValueError, match="differs from the immutable release"):
         prepare("1.0.0", subjects)
     assert not Path("package-lock.json").exists()
+
+
+@pytest.mark.parametrize("repository, tag", [
+    ("lirazsiri/libresbx", "v1.1.1"),
+    ("other/libresbx", "v1.1.1"),
+    ("lirazsiri/libresbx", "v1.1.1/other"),
+    ("lirazsiri/libresbx", "--help"),
+])
+def test_version_comes_from_the_verified_release(repository, tag):
+    version = runpy.run_path(str(VERIFY))["release_version"]
+    predicate = {"repository": repository, "tag": tag}
+    if repository == "lirazsiri/libresbx" and tag == "v1.1.1":
+        assert version(predicate) == "1.1.1"
+    else:
+        with pytest.raises(ValueError, match="Unexpected release"):
+            version(predicate)

@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import platform
+import re
 import subprocess
 import sys
 import tarfile
@@ -62,10 +63,16 @@ def prepare(version, subjects):
     return local_files
 
 
+def release_version(predicate):
+    tag = predicate["tag"]
+    if predicate["repository"] != "lirazsiri/libresbx" or not re.fullmatch(r"v[0-9]+[.][0-9]+[.][0-9]+", tag):
+        raise ValueError("Unexpected release repository or version")
+    return tag[1:]
+
+
 def main():
-    version, attestation = sys.argv[1:]
-    statement = json.loads(Path(attestation).read_text())["verificationResult"]["statement"]
-    archives = prepare(version, statement["subject"])
+    statement = json.loads(Path("../release.json").read_text())["verificationResult"]["statement"]
+    archives = prepare(release_version(statement["predicate"]), statement["subject"])
     flags = ["--ignore-scripts", "--no-audit", "--no-fund"]
     subprocess.run(["npm", "ci", *flags], check=True)
     subprocess.run(["npm", "audit", "signatures"], check=True)
