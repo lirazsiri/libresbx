@@ -18,5 +18,5 @@ smoke="$PWD/build/smoke/bin"
 "$smoke/sbx" --help
 "$smoke/libresbx" --help
 "$smoke/msb" --version
-"$smoke/sbx" --dry-run /bin/true > build/smoke-plan
+(cd "$RUNNER_TEMP" && "$smoke/sbx" --dry-run /bin/true) > build/smoke-plan
 grep -F "$smoke/msb create" build/smoke-plan

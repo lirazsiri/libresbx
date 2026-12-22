@@ -56,9 +56,10 @@ find "$out" -type d -name __pycache__ -prune -exec rm -rf '{}' +
 tar -czf "artifacts/libresbx-$version-$target.tar.gz" -C "$out" bin python share LICENSE licenses
 
 # Verify a relocated copy, including the native SDK, without virtualization.
-mkdir 'build/portable test'
-tar -xzf "artifacts/libresbx-$version-$target.tar.gz" -C 'build/portable test'
-cd 'build/portable test'
+test_root="$RUNNER_TEMP/portable test"
+mkdir "$test_root"
+tar -xzf "artifacts/libresbx-$version-$target.tar.gz" -C "$test_root"
+cd "$test_root"
 export HOME="$PWD/home"
 mkdir "$HOME"
 bin/sbx --help >/dev/null
