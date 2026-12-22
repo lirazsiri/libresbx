@@ -1,0 +1,27 @@
+name: ClamAV
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: '29 4 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install ClamAV and update signatures
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clamav clamav-freshclam
+          sudo systemctl stop clamav-freshclam.service
+          sudo freshclam
+      - name: Scan the checkout including bundled executables
+        run: clamscan --recursive --infected --exclude-dir='^\./\.git$' .
