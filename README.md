@@ -1,9 +1,9 @@
 # LibreSBX
 
-LibreSBX runs coding agents and commands in persistent, hardware-isolated
-[Microsandbox](https://github.com/superradcompany/microsandbox) microVMs.
-In a Git project the agent works on a copy. Its commits come back as
-remote branches for review. Your checkout stays untouched.
+LibreSBX runs coding agents and ordinary commands in persistent,
+hardware-isolated [Microsandbox](https://github.com/superradcompany/microsandbox) microVMs.
+In Git projects the agent works on a private copy. Committed changes
+return to the host as remote branches without changing your checkout.
 
 ![Guest commit on sbx/main, original README unchanged](docs/git-demo.gif)
 
@@ -11,11 +11,13 @@ remote branches for review. Your checkout stays untouched.
 
 ## Install
 
-Install LibreSBX (`sbx` or `libresbx`), Python and Microsandbox:
+Install LibreSBX, Python and Microsandbox:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/lirazsiri/libresbx/main/install.sh | sh && export PATH="$HOME/.local/bin:$PATH"
 ```
+
+`libresbx` is also installed as a convenience alias.
 
 Supports **Apple silicon macOS** and **AMD64/ARM64 Linux** with glibc 2.28+
 and accessible `/dev/kvm`. Intel Macs are unsupported by Microsandbox;
@@ -70,7 +72,7 @@ sbx --dry-run command arg           # preview without starting anything
 
 ## Command reference
 
-To run a command, use `sbx [DIRECTORY] [COMMAND [ARG...]]`. The
+Use `sbx [DIRECTORY] [COMMAND [ARG...]]`. The
 `run` command is normally implicit, and `codex`, `claude`, and `opencode` are built-in
 template names, not additional top-level commands. Put run options before the
 directory or command, including with explicit `run`: `sbx --no-net run codex`.
@@ -309,8 +311,7 @@ ENV NO_UPDATE_NOTIFIER=1
 CMD ["npm", "--version"]
 ```
 
-Preview, run, override the command, or save the selection for the current
-project:
+Preview, run, override or save:
 
 ```bash
 sbx --template dev --dry-run true
