@@ -1,14 +1,11 @@
-# LibreSBX 1.1.1
+# LibreSBX 1.1.2
 
-Upgrade to pick up Microsandbox 0.7.16. It fixes a
-[DNS leak affecting local hostnames](https://github.com/superradcompany/microsandbox/security/advisories/GHSA-8pc9-8q9c-q89w).
-Recreate existing sandboxes to run them with the new runtime. Save any
-work you need from the guest first.
+`sbx --vnc codex` and `sbx --vnc claude` now use the regular public agent images. You no longer need access to a private registry or a separate VNC image.
 
-This release also checks writable mounts and credentials before connecting
-to a sandbox and hardens Git synchronization and terminal output.
+On first launch the guest installs Chrome and a minimal desktop from Google and Ubuntu. Allow a few minutes and about 1 GB of guest disk space. Restarts reuse the installation. LibreSBX checks that noVNC and Chrome DevTools are ready before printing the takeover link.
 
-Use your package manager to update, for example `uv tool upgrade libresbx`
-or `pipx upgrade libresbx`. For standalone installations use `sbx update`.
+Open the printed link to control the agent's Chrome window. Keep the passwordless viewer on localhost. One VNC sandbox can use port 6901 at a time.
 
-[Installation and verification](https://github.com/lirazsiri/libresbx/blob/v1.1.1/docs/installation.md)
+This release also builds the bundled Linux dtach helpers from source. Upgrade with your package manager or use `sbx update` for standalone installations.
+
+[Changes since 1.1.1](https://github.com/lirazsiri/libresbx/compare/v1.1.1...v1.1.2) · [Installation and verification](https://github.com/lirazsiri/libresbx/blob/v1.1.2/docs/installation.md)
