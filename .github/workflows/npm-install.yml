@@ -20,12 +20,14 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
     timeout-minutes: 15
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
           package-manager-cache: false
       - name: Select the immutable release
-        id: release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -34,22 +36,13 @@ jobs:
           set -euo pipefail
           tag=${TAG:-$(gh release view --json tagName --jq .tagName)}
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          gh release verify "$tag"
-          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          gh release verify "$tag" --format json > "$RUNNER_TEMP/release.json"
       - name: Verify signatures and run the commands outside a checkout
         env:
-          VERSION: ${{ steps.release.outputs.version }}
           LIBRESBX_NO_UPDATE_CHECK: "1"
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
           mkdir verify-cli
           cd verify-cli
-          echo '{"name":"verify-cli","private":true}' > package.json
-          npm install --no-fund --no-audit --ignore-scripts --save-exact "libresbx@$VERSION"
-          npm audit signatures
-          npx --offline libresbx --help
-          ./node_modules/.bin/sbx --dry-run /bin/true | grep -F 'python/bin/msb'
-          npm install --global --prefix "$PWD/global" --ignore-scripts --no-fund --no-audit "libresbx@$VERSION"
-          ./global/bin/libresbx --help
-          ./global/bin/sbx --dry-run /bin/true | grep -F 'python/bin/msb'
+          python3 "$GITHUB_WORKSPACE/distribution/npm/verify.py"
