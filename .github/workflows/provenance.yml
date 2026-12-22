@@ -13,7 +13,7 @@ permissions:
 jobs:
   publisher:
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -23,10 +23,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eo pipefail
-          metadata=$(curl -fsS --retry 2 https://pypi.org/pypi/libresbx/json)
-          version=$(jq -er .info.version <<< "$metadata")
-          file="libresbx-$version.tar.gz"
-          details="https://pypi.org/project/libresbx/$version/#$file"
+          # PyPI's project endpoint can still serve the previous version for
+          # a short time after the new version-specific record appears.
+          for attempt in {1..12}; do
+            metadata=$(curl -fsS --retry 2 https://pypi.org/pypi/libresbx/json)
+            version=$(jq -er .info.version <<< "$metadata")
+            file="libresbx-$version.tar.gz"
+            details="https://pypi.org/project/libresbx/$version/#$file"
+            if grep -Fq "$details" README.md; then break; fi
+            echo "Waiting for PyPI metadata ($attempt/12)"
+            sleep 10
+          done
           if ! grep -Fq "$details" README.md; then
             echo "::error::Update the PyPI provenance link to $details"
             exit 1
@@ -52,7 +59,10 @@ jobs:
           # Restrict its attestation to a real file from this exact release and tag.
           urls=$(jq -c --arg base "$base" '[.urls[].filename | $base + "/" + . + "/provenance"]' <<< "$metadata")
           commit=$(gh api "repos/lirazsiri/libresbx/commits/v$version" --jq .sha)
-          curl -fsS --retry 4 --retry-all-errors "https://api.deps.dev/v3/systems/pypi/packages/libresbx/versions/$version" |
+          # Independently indexed attestations lag the registry. Require the
+          # same evidence even when this check runs during publication.
+          curl -fsS --retry 60 --retry-delay 30 --retry-max-time 1800 --retry-all-errors \
+            "https://api.deps.dev/v3/systems/pypi/packages/libresbx/versions/$version" |
             jq -e --argjson urls "$urls" --arg commit "$commit" --arg type "$type" '
               [.attestations[] | select(.type == $type)] |
               length > 0 and all(.[]; .url as $url |
