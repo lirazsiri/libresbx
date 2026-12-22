@@ -52,7 +52,11 @@ test:
 .PHONY: release
 release:
 	$(PYTHON) distribution/maintain.py "$(VERSION)"
-	$(MAKE) ppa
+	$(MAKE) apt
+
+.PHONY: apt
+apt:
+	$(PYTHON) distribution/apt.py --publish "$(VERSION)"
 
 .PHONY: ppa
 ppa:

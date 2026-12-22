@@ -42,9 +42,21 @@ Retry a failed publisher on its existing run. For manual npm dispatch, use
 the published tag as the workflow ref. A published release cannot be edited.
 Corrections to published files require a new version.
 
-## Ubuntu PPA
+## Debian and Ubuntu
 
-The last step runs in your terminal. Install dpkg and GnuPG and keep the
+The default final step, `make apt VERSION=1.2.3`, signs the shared APT
+repository using the local release key. Run in a terminal with dpkg and
+GnuPG. The command checks the immutable DEBs on both platforms before
+indexing them. Only metadata is committed. The Pages workflow fetches
+those same verified files, checks APT installation and removal on both
+CPUs, and deploys after the checks pass. If deployment fails, retry the
+workflow without signing again. Update the embedded key and distribute
+the refreshed source file before the signing key expires.
+
+## Optional Ubuntu PPA
+
+Use this separate channel only if you want the first-run downloader.
+Install dpkg and GnuPG and keep the
 registered release key local. Use the GnuPG prompt to authorize signatures.
 The command signs source uploads for Ubuntu 22.04, 24.04 and 26.04 and
 submits them to [Launchpad](https://launchpad.net/~liraz/+archive/ubuntu/libresbx).

@@ -1,0 +1,57 @@
+name: Debian and Ubuntu APT
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['distribution/apt/**', 'distribution/apt.py', 'distribution/test-apt.sh', '.github/workflows/apt.yml']
+
+permissions: {}
+concurrency:
+  group: apt-pages
+  cancel-in-progress: false
+
+jobs:
+  install:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    permissions:
+      contents: read
+      attestations: read
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Assemble the site from the immutable DEBs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 distribution/apt.py --stage site
+      - name: Verify APT installation on two Debian and three Ubuntu releases
+        run: bash distribution/test-apt.sh "$PWD/site"
+      - name: Upload only a maintainer-signed site
+        if: matrix.runner == 'ubuntu-24.04' && hashFiles('distribution/apt/dists/stable/InRelease') != ''
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site
+      - name: Check whether the signed archive is ready
+        id: signed
+        run: |
+          if test -f distribution/apt/dists/stable/InRelease; then echo "ready=true" >> "$GITHUB_OUTPUT"; fi
+    outputs:
+      ready: ${{ steps.signed.outputs.ready }}
+  deploy:
+    needs: install
+    if: github.ref == 'refs/heads/main' && needs.install.outputs.ready == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
