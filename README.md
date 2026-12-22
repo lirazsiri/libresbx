@@ -5,10 +5,13 @@
 [![PyPI provenance](https://github.com/lirazsiri/libresbx/actions/workflows/provenance.yml/badge.svg?branch=main)](https://pypi.org/project/libresbx/1.1.0/#libresbx-1.1.0.tar.gz)
 [![ClamAV](https://github.com/lirazsiri/libresbx/actions/workflows/clamav.yml/badge.svg?branch=main)](https://www.virustotal.com/gui/file/ae11b5ff184b6a05074f61fc6f2d7e1d782ee6398d14bf04d1fa01f1994f612c/detection "libresbx-1.1.0.tar.gz")
 
-LibreSBX runs coding agents and ordinary commands in persistent,
-hardware-isolated microsandbox microVMs.
-In Git projects the agent works on a private copy. Committed changes
-return to the host as remote branches without changing your checkout.
+LibreSBX runs coding agents and ordinary commands in a persistent microVM
+with its own Linux kernel.
+
+The agent works on a private copy of your Git project. Committed changes
+return as remote branches without changing your checkout.
+
+With `sbx codex` your access token stays on the host. Codex sees a placeholder.
 
 ![Codex runs on a separate Linux kernel. The guest sees a placeholder for the Mac’s access token.](docs/git-demo.gif)
 
@@ -158,7 +161,7 @@ and cannot undo changes the guest already made to host files.
 
 ### Publish a guest port
 
-Publish a running guest service, then list the host port:
+Publish, list and remove a port mapping
 
 ```bash
 sbx ports --publish 8080
@@ -171,10 +174,9 @@ loopback by default. Use `3000:8080/tcp4` for fixed IPv4,
 `[::1]:3000:8080/tcp6` for IPv6, or an explicit nonloopback address for remote
 access. Changing mappings can briefly interrupt existing forwards.
 
-Microsandbox owns guest shutdown. LibreSBX does not enumerate or wait for guest
-processes; it retires only host forwarding when the sandbox stops. The mappings
-remain as configuration, so list or change them while stopped without starting
-a forward. For example, publish a replacement, then unpublish a retained port:
+On stop, microsandbox shuts down the guest. LibreSBX stops forwarding ports
+without waiting for guest processes. Mappings remain as configuration.
+You can edit them without starting a forward.
 
 ```bash
 sbx ports devbox +49153:8080/tcp4
@@ -292,7 +294,7 @@ expires, refresh it on the host and start a new LibreSBX invocation.
 to the real host credential file for that invocation. Use it only when the
 default authentication cannot support the required workflow. Read
 [Credential isolation](docs/credential-isolation.md) for supported
-authentication, required Microsandbox versions, custom templates, and the
+authentication, required microsandbox versions, custom templates, and the
 security implications of exposing the host credential file.
 
 ## Configuration

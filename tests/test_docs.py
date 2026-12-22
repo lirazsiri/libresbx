@@ -577,15 +577,24 @@ def test_man_page_does_not_restore_checkout_configuration_or_runtime_plumbing():
         assert stale_claim not in manual
 
 
-def test_public_docs_commit_to_an_off_the_shelf_open_source_runtime():
+def test_readme_explains_isolation_before_runtime_details():
     root = Path(__file__).parents[1]
     readme = (root / "README.md").read_text()
     public_docs = readme + (root / "sbx.1").read_text()
     public_prose = " ".join(public_docs.split())
 
     intro = readme.split("## Install", 1)[0]
-    assert "hardware-isolated microsandbox microVMs" in " ".join(intro.split())
-    assert "github.com/superradcompany/microsandbox" not in intro
+    intro_prose = " ".join(intro.split())
+    for benefit in (
+        "microVM",
+        "own Linux kernel",
+        "private copy",
+        "access token stays on the host",
+    ):
+        assert benefit in intro_prose
+    assert "microsandbox" not in intro.casefold()
+    assert "microsandbox" in readme
+    assert "github.com/superradcompany/microsandbox" not in readme
     assert "runs coding agents and ordinary commands" in public_prose
     for abandoned_design in ("docker-sbx", "Kata Containers"):
         assert abandoned_design not in public_docs
@@ -666,9 +675,8 @@ def test_ports_contract_is_documented_without_guest_process_supervision_claims()
     for phrase in (
         "sbx ports --publish 8080",
         "TCP mappings bind to host loopback by default",
-        "Microsandbox owns guest shutdown",
-        "does not enumerate or wait for guest processes",
-        "retires only host forwarding",
+        "microsandbox shuts down the guest",
+        "stops forwarding ports without waiting for guest processes",
         "remain as configuration",
         "without starting a forward",
         "Starting or reusing the sandbox with `sbx` creates a new forward",
