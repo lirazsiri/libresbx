@@ -16,7 +16,7 @@ With `sbx codex` your access token stays on the host. Codex sees a placeholder.
 
 ![Codex runs on a separate Linux kernel. The guest sees a placeholder for the Mac’s access token.](docs/git-demo.gif)
 
-[Walkthrough of the demo](docs/git-demo.md)
+[Demo walkthrough](docs/git-demo.md)
 
 ## Install
 
