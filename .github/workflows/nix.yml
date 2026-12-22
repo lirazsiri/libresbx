@@ -27,4 +27,6 @@ jobs:
           sudo nix --extra-experimental-features 'nix-command flakes' \
             build -L --no-write-lock-file "path:$PWD"
           result/bin/sbx --help
-          result/bin/libresbx --dry-run /bin/true | grep -F /bin/msb
+          cli=$PWD/result/bin/libresbx
+          cd "$RUNNER_TEMP"
+          "$cli" --dry-run /bin/true | grep -F /bin/msb
