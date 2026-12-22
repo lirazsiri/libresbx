@@ -22,10 +22,20 @@ With `sbx codex` your access token stays on the host. Codex sees a placeholder.
 
 ### System requirements
 
-- **macOS** 14 or later on Apple silicon
-- **Linux** on AMD64 or ARM64
+- **macOS** 14+ (Apple silicon)
+- **Linux** (AMD64 or ARM64)
 
 ### Choose one method
+
+| Manager | Command |
+|---|---|
+| [npm](https://www.npmjs.com/package/libresbx) | `npm install -g libresbx` |
+| [pip](https://pypi.org/project/libresbx/) | `pip install libresbx` |
+| [Homebrew](https://github.com/lirazsiri/homebrew-tap) | `brew install lirazsiri/tap/libresbx` |
+| uv | `uv tool install libresbx` |
+| [Nix on NixOS](docs/nixos.md) | `nix profile add github:lirazsiri/libresbx` |
+
+Use pip in a Python 3.10+ virtual environment.
 
 **Shell installer** (includes Python and Git)
 
@@ -33,18 +43,21 @@ With `sbx codex` your access token stays on the host. Codex sees a placeholder.
 curl -fsSL https://liraz.org/libresbx.sh | sh
 ```
 
-| Manager | Command |
-|---|---|
-| APT | `sudo apt install libresbx` after [Debian/Ubuntu setup](docs/installation.md#debian-and-ubuntu) |
-| [Homebrew](https://github.com/lirazsiri/homebrew-tap) | `brew install lirazsiri/tap/libresbx` |
-| [npm](https://www.npmjs.com/package/libresbx) | `npm install -g libresbx` |
-| uv | `uv tool install libresbx` |
-| [pip](https://pypi.org/project/libresbx/) (Python 3.10+ virtual environment) | `pip install libresbx` |
-| [Nix on NixOS](docs/nixos.md) | `nix profile add github:lirazsiri/libresbx` |
+**APT (Debian/Ubuntu)**
 
-Check your installation with `sbx doctor`.
+```bash
+sudo apt install libresbx
+```
 
-[More options and troubleshooting](docs/installation.md)
+Requires [one-time repository setup](docs/installation.md#debian-and-ubuntu).
+
+### Verify
+
+```bash
+sbx doctor
+```
+
+[Installation and troubleshooting](docs/installation.md)
 
 ## Quick start
 
