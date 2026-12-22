@@ -12,7 +12,7 @@ return to the host as remote branches without changing your checkout.
 
 ![Codex fixes 2 + 3 in a microVM. The Mac checkout stays clean.](docs/git-demo.gif)
 
-[How to verify the demo](docs/git-demo.md)
+[Walkthrough of the demo](docs/git-demo.md)
 
 ## Install
 
