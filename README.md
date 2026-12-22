@@ -10,9 +10,9 @@ hardware-isolated [Microsandbox](https://github.com/superradcompany/microsandbox
 In Git projects the agent works on a private copy. Committed changes
 return to the host as remote branches without changing your checkout.
 
-![Guest commit on sbx/main, original README unchanged](docs/git-demo.gif)
+![Codex fixes 2 + 3 in a microVM. The Mac checkout stays clean.](docs/git-demo.gif)
 
-[Demo transcript](docs/git-demo.md)
+[How to verify the demo](docs/git-demo.md)
 
 ## Install
 

@@ -1,38 +1,113 @@
-# Try Git isolation without an agent
+# How to verify the [LibreSBX demo](git-demo.gif)
 
-After [installation](../README.md#install), start in a throwaway Git project
-with a README committed on `main`. Keep secrets out of the directory. Ignored
-and untracked files are copied too.
+The calculator subtracts when it should add. The test fails on the Mac.
 
-On the host, check the file and start a shell with guest networking off.
-
-```sh
-cat README.md
-sbx --no-net sh
+```console
+$ uname -sr
+Darwin 27.2.0
+$ ./test
+2 + 3 = -1   FAIL (expected 5)
+$ sbx codex
 ```
 
-In the VM, edit the copy and commit. The demo uses a VM with a Git identity
-already configured. If needed, set `git config user.name` and
-`git config user.email` in the guest repo first.
+The prompt was `Run ./sandbox-check, fix the failing test and commit.`
+The demo repo's `AGENTS.md` asks Codex to run the test before and after
+the edit, change only `math.js`, and include the check output in its reply.
 
-```sh
-echo "Hello from the VM" >> README.md
-cat README.md
-git commit -am "Add a greeting"
-exit
+```text
+Linux 6.12.113
+Access token:  $MSB_CODEX_OAUTH_ACCESS_TOKEN
+Refresh token: empty
+2 + 3 = -1   FAIL (expected 5)
+2 + 3 = 5   PASS
 ```
 
-Back on the host, the original file still contains only `# hello`.
+## What the guest can see
 
-```sh
-cat README.md
-git branch -r
-git diff HEAD..sbx/main
+The built-in Codex template runs Codex with its own approval prompts and
+inner sandbox disabled. That's the “YOLO mode” shown in the recording.
+LibreSBX runs it in a Linux microVM with a private copy of the Git project.
+
+With ChatGPT sign-in the access token in the guest file is a literal
+placeholder. Microsandbox substitutes the real token on the way out in
+the bearer authorization header for `chatgpt.com`. The guest can still
+use the account. The check below verifies the two fields in the guest
+file. See [credential isolation](credential-isolation.md) for the network
+rules and other sign-in methods.
+
+## Back on the Mac
+
+After `/exit`, LibreSBX fetched the commit. `git status -sb` showed a clean
+`main`. Use the actual branch name from `git branch -r` on your machine.
+
+```console
+$ git status -sb
+## main
+$ git branch -r
+  sbx/fix/add-543ddb5
+$ git diff HEAD sbx/fix/add-543ddb5
 ```
 
-Use the branch name shown by `git branch -r` if it differs. The diff shows
-`+Hello from the VM`. Nothing has been merged. Changes left uncommitted
-are still in the VM.
+```diff
+ function add(a, b) {
+-  return a - b
++  return a + b
+ }
+```
 
-The [agent quick start](../README.md#quick-start) uses the same workflow with
-`sbx codex`, `sbx claude` or `sbx opencode`.
+## Try it
+
+Start with an empty Git repo, Node.js and [LibreSBX](../README.md#install).
+Use a throwaway directory. Ignored and untracked files go into the copy too.
+Sign in to Codex with ChatGPT on the host. This example assumes
+`OPENAI_API_KEY` is unset.
+
+Save the following three files, run `chmod +x test sandbox-check` and
+commit them. The check is specific to the built-in Codex guest.
+Run it inside the VM. It prints only fixed token labels after verifying
+the expected values.
+
+### `math.js`
+
+```js
+function add(a, b) {
+  return a - b
+}
+
+module.exports = { add }
+```
+
+### `test`
+
+```js
+#!/usr/bin/env node
+const { add } = require('./math')
+const result = add(2, 3)
+const ok = result === 5
+console.log(`2 + 3 = ${result}   ${ok ? 'PASS' : 'FAIL (expected 5)'}`)
+process.exitCode = ok ? 0 : 1
+```
+
+### `sandbox-check`
+
+```js
+#!/usr/bin/env node
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const dir = process.env.CODEX_HOME || path.join(os.homedir(), '.codex')
+const { tokens } = JSON.parse(fs.readFileSync(path.join(dir, 'auth.json'), 'utf8'))
+if (tokens?.access_token !== '$MSB_CODEX_OAUTH_ACCESS_TOKEN' ||
+    tokens?.refresh_token !== '') {
+  console.error('Unexpected credential setup')
+  process.exit(1)
+}
+console.log(os.type(), os.release())
+console.log('Access token:  $MSB_CODEX_OAUTH_ACCESS_TOKEN')
+console.log('Refresh token: empty')
+```
+
+The recording used a prepared VM with a Git identity configured. The
+terminal input was scripted. Setup, waiting time and the reconnect
+message were trimmed. The commands, output and commit came from the
+recorded session. A first launch may take longer.
