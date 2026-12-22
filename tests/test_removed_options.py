@@ -59,6 +59,9 @@ def test_removed_option_spelling_after_separator_is_a_workload_argument(
         "if [ \"$1\" = --version ]; then echo 'msb 0.6.8'; exit 0; fi\n"
         "exit 91\n",
     )
+    # A writable working directory must not include the host provider.
+    project = Path(tmp_cwd) / "project"
+    project.mkdir()
     result = run_sandbox(
         [
             "--disable-git-isolation",
@@ -69,7 +72,7 @@ def test_removed_option_spelling_after_separator_is_a_workload_argument(
             "%s",
             option,
         ],
-        cwd=tmp_cwd,
+        cwd=project,
     )
 
     assert result.returncode == 0
