@@ -29,6 +29,9 @@ Or try `uvx libresbx doctor`. [Other installation methods](docs/installation.md)
 Try `sbx /bin/echo hello`.
 Clipboard paste needs `wl-clipboard` (Wayland) or `xclip` (X11).
 
+For pipx development, use `make install`.
+`make install-man` installs manuals.
+
 ## Quick start
 
 Sign in to Codex or Claude on the host, then run the agent from a Git worktree:
