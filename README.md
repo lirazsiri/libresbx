@@ -1,8 +1,8 @@
 # LibreSBX
 
 [![Snyk advisories](https://github.com/lirazsiri/libresbx/actions/workflows/snyk.yml/badge.svg?branch=main)](https://security.snyk.io/package/pip/libresbx)
-[![Aikido malware list](https://github.com/lirazsiri/libresbx/actions/workflows/aikido.yml/badge.svg?branch=main)](https://github.com/lirazsiri/libresbx/actions/workflows/aikido.yml)
-[![ClamAV](https://github.com/lirazsiri/libresbx/actions/workflows/clamav.yml/badge.svg?branch=main)](https://github.com/lirazsiri/libresbx/actions/workflows/clamav.yml)
+[![PyPI provenance](https://github.com/lirazsiri/libresbx/actions/workflows/provenance.yml/badge.svg?branch=main)](https://pypi.org/project/libresbx/1.0.0/#libresbx-1.0.0.tar.gz)
+[![ClamAV](https://github.com/lirazsiri/libresbx/actions/workflows/clamav.yml/badge.svg?branch=main)](https://www.virustotal.com/gui/file/fbde3372044219eb346dc65d8b3b182132881105f62c28aebb9d60ee2fc7ca4b/detection "libresbx-1.0.0.tar.gz")
 
 LibreSBX runs coding agents and ordinary commands in persistent,
 hardware-isolated [Microsandbox](https://github.com/superradcompany/microsandbox) microVMs.
@@ -346,7 +346,7 @@ and template grammar live in `man sbx`.
 
 For pipx development, use `make install`. `make install-man` installs manuals.
 
-[OSV](https://github.com/lirazsiri/libresbx/actions/workflows/osv.yml) and [Aikido](https://github.com/lirazsiri/libresbx/actions/workflows/aikido.yml) check [test dependencies](requirements-test.txt).
+[OSV](https://github.com/lirazsiri/libresbx/actions/workflows/osv.yml) and [Aikido](https://intel.aikido.dev/malware) check [test dependencies](requirements-test.txt).
 
 ```bash
 python3 -m pip install -e ".[test]"

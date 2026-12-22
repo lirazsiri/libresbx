@@ -1,0 +1,36 @@
+name: PyPI provenance
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/provenance.yml, README.md]
+  schedule:
+    - cron: '47 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publisher:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Check the verified source of the PyPI archive on deps.dev
+        run: |
+          version=$(curl -fsS --retry 2 https://pypi.org/pypi/libresbx/json | jq -er .info.version)
+          file="libresbx-$version.tar.gz"
+          details="https://pypi.org/project/libresbx/$version/#$file"
+          if ! grep -Fq "$details" README.md; then
+            echo "::error::Update the PyPI provenance link to $details"
+            exit 1
+          fi
+          curl -fsS --retry 2 "https://api.deps.dev/v3/systems/pypi/packages/libresbx/versions/$version" |
+            jq -e --arg url "https://pypi.org/integrity/libresbx/$version/$file/provenance" '
+              .attestations[] | select(
+                .url == $url and .verified == true and
+                .type == "https://docs.pypi.org/attestations/publish/v1" and
+                .sourceRepository == "https://github.com/lirazsiri/libresbx"
+              ) | {sourceRepository, commit, url}'

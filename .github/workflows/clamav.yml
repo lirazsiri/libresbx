@@ -25,3 +25,18 @@ jobs:
           sudo freshclam
       - name: Scan the checkout including bundled executables
         run: clamscan --recursive --infected --exclude-dir='^\./\.git$' .
+      - name: Scan the PyPI source archive identified by the VirusTotal link
+        run: |
+          sdist=$(curl -fsS --retry 2 https://pypi.org/pypi/libresbx/json |
+            jq -ce '[.urls[] | select(.packagetype == "sdist")] | select(length == 1) | .[0]')
+          hash=$(jq -er '.digests.sha256 | select(test("^[a-f0-9]{64}$"))' <<< "$sdist")
+          url=$(jq -er '.url | select(startswith("https://files.pythonhosted.org/"))' <<< "$sdist")
+          report="https://www.virustotal.com/gui/file/$hash/detection"
+          if ! grep -Fq "$report" README.md; then
+            echo "::error::Check the new PyPI archive on VirusTotal and update the README link to $report"
+            exit 1
+          fi
+          cd "$RUNNER_TEMP"
+          curl -fsS --retry 2 "$url" -o libresbx.tar.gz
+          echo "$hash  libresbx.tar.gz" | sha256sum --check
+          clamscan --infected libresbx.tar.gz
