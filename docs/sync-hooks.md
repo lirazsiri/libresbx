@@ -173,8 +173,8 @@ guest, guest command output, diagnostics, and files copied from the guest are
 untrusted. Validate guest-derived data before using or publishing it on the
 host.
 
-Keep hook executables and their configuration outside host paths that you
-explicitly expose as guest-writable. LibreSBX rejects hooks whose trusted files
+Keep the host `msb` binary, hook executables and their configuration outside
+paths that the guest can write to. LibreSBX rejects hooks whose trusted files
 are reachable through such an exposure.
 Use single-link files for hooks and their configuration when sharing a writable
 directory on the same filesystem. An additional hard link could give the guest

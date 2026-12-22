@@ -9508,10 +9508,12 @@ def test_production_lifecycle_loads_fresh_target_config_and_exposures(
     isolated = hooks.load_isolated("box", labels)
     assert isolated is not None
 
+    share = tmp_path / "writable"
+    share.mkdir()
     outcome = hooks.run_sync_hooks_locked(
         isolated,
         "pre-stop",
-        ("/writable",),
+        (str(share),),
     )
 
     assert outcome.succeeded
@@ -9519,7 +9521,7 @@ def test_production_lifecycle_loads_fresh_target_config_and_exposures(
     assert captured["reason"] == "pre-stop"
     assert captured["host_project"] == str(root)
     assert captured["guest_root"] == state.manifest.guest_root
-    assert captured["writable_exposures"] == ("/writable",)
+    assert captured["writable_exposures"] == (str(share),)
     assert captured["driver"] is not None
     assert admission_events == ["provider-admission", "hook-runner"]
 

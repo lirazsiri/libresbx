@@ -2568,15 +2568,17 @@ class TestUsage:
         binary.parent.mkdir(parents=True)
         binary.write_text("fixture")
         binary.chmod(0o755)
+        project = tmp_path / "project"
+        project.mkdir()
         writable = tmp_path / "output"
         writable.mkdir()
         config = _write_project_config(
-            tmp_path,
+            project,
             tmp_path / "home",
             tmp_path / "home" / ".config",
             f"cpus 3\nmemory 2G\nenv MODE=config\nbind {writable}\n"
         )
-        monkeypatch.chdir(tmp_path)
+        monkeypatch.chdir(project)
 
         result = main(
             ["--dry-run", "--env", "MODE=cli", "echo", "hello"],

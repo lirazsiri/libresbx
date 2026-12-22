@@ -9695,6 +9695,7 @@ def discover_microsandbox(
     environment: Mapping[str, str] | None = None,
     dependencies: MicrosandboxDependencies | None = None,
     probe_version: bool = True,
+    validate_path: Callable[[str], None] | None = None,
     safe_sync_provider: bool = False,
     facts: MicrosandboxInvocationFacts | None = None,
 ) -> str:
@@ -9717,6 +9718,8 @@ def discover_microsandbox(
     )
     for candidate in candidates:
         if is_file(candidate) and is_executable(candidate, os.X_OK):
+            if validate_path is not None:
+                validate_path(candidate)
             if probe_version:
                 _require_supported_microsandbox(
                     candidate,

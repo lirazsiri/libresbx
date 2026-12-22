@@ -411,6 +411,50 @@ def _executable(path):
     return path
 
 
+def test_writable_bind_cannot_share_provider_before_version_probe(
+    tmp_path, monkeypatch, capsys
+):
+    home = tmp_path / "home"
+    binary = home / ".local" / "bin" / "msb"
+    binary.parent.mkdir(parents=True)
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    binary.symlink_to(_executable(shared / "msb"))
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("provider called before checking writable mounts")
+
+    assert main(
+        ["--bind", str(shared), "true"],
+        environment={"HOME": str(home)},
+        microsandbox_dependencies=MicrosandboxDependencies(run=unexpected),
+    ) == 1
+    assert "host Microsandbox executable" in capsys.readouterr().err
+
+
+def test_hook_driver_checks_actual_writable_mounts_before_admission(
+    tmp_path, monkeypatch
+):
+    state, _, _ = _isolated_runtime(tmp_path)
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    executable = _executable(shared / "msb")
+    hooks = cli._provider_lifecycle_hooks(
+        StateLayout(str(tmp_path / "state")), str(executable),
+        {"HOME": str(tmp_path)},
+    )
+    monkeypatch.setattr(
+        cli.ConfigStore, "load", lambda _: SimpleNamespace(sync_hooks=(object(),))
+    )
+    outcome = hooks.run_sync_hooks_locked(
+        cli._IsolatedLifecycle(state, object()), "sync", (str(shared),)
+    )
+    assert "guest-writable" in outcome.failure
+
+
 def test_microsandbox_version_floor_precedes_image_and_lifecycle_mutation(
     tmp_path, monkeypatch, capsys
 ):

@@ -144,7 +144,11 @@ from .sbx_compat import (
     help_text as compatibility_help_text,
     resolve_workspace,
 )
-from .synchronization import run_sync_hooks
+from .synchronization import (
+    reject_guest_writable_paths,
+    run_sync_hooks,
+    writable_host_exposures,
+)
 from .updates import check_for_update
 from .sessions import (
     ReconciliationResult,
@@ -968,11 +972,27 @@ def _run_microsandbox(
             f"Invalid KVM invocation: {error}", stream=OutputStream.STDERR
         ) from error
 
+    def validate_provider_path(path: str) -> None:
+        # Explicit writable shares are part of the proposed configuration.
+        # A sync hook also has to check the running VM's actual mounts.
+        if not (options.binds or document.binds or options.no_git_isolation):
+            return
+        try:
+            reject_guest_writable_paths(
+                (path,), writable_host_exposures(plan.projections)
+            )
+        except (OSError, ValueError) as error:
+            raise InfrastructureFailure(
+                f"Cannot protect the host Microsandbox executable: {error}",
+                stream=OutputStream.STDERR,
+            ) from error
+
     executable = discover_microsandbox(
         home=home,
         environment=msb_environment,
         dependencies=dependencies,
         probe_version=not options.dry_run,
+        validate_path=validate_provider_path,
         facts=facts,
     )
     implicit_command = (
@@ -2126,6 +2146,8 @@ def _provider_lifecycle_hooks(
                 home=runtime_environment.get("HOME"),
                 xdg_config_home=_host_config_home(runtime_environment),
             ).load()
+            if document.sync_hooks:
+                reject_guest_writable_paths((executable,), writable_exposures)
             driver = (
                 admit_microsandbox_sync_hook_driver(
                     executable=executable,
