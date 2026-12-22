@@ -599,7 +599,7 @@ def test_zero_host_heads_skips_bundle_and_atomically_deletes_reserved_refs(
             operations,
             dependencies=SyncDependencies(
                 run=subprocess.run,
-                make_temporary=lambda: pytest.fail(
+                make_temporary=lambda _directory: pytest.fail(
                     "zero host heads must not create a bundle"
                 ),
             ),
@@ -765,23 +765,15 @@ def test_guest_bundle_cleanup_failure_does_not_invalidate_completed_refs(
 
 
 def test_host_bundle_unlink_failure_is_typed_after_ref_completion(tmp_path):
-    import libresbx.git_return as git_return
-
     root, state, _guest, _copied, operations = _inbound_state_and_guest(tmp_path)
     unlinks = []
 
     def fail_final_unlink(path):
         unlinks.append(path)
-        if len(unlinks) == 1:
-            os.unlink(path)
-            return
         raise OSError(errno.EIO, "injected unlink failure")
 
     dependencies = SyncDependencies(
         run=subprocess.run,
-        make_temporary=lambda: git_return.tempfile.mkstemp(
-            dir=tmp_path, suffix=".bundle"
-        ),
         unlink=fail_final_unlink,
     )
 
@@ -795,12 +787,10 @@ def test_host_bundle_unlink_failure_is_typed_after_ref_completion(tmp_path):
     assert caught.value.category == "host-operation"
     assert caught.value.refs_may_have_changed is True
     assert caught.value.host_cleanup_failed is True
-    assert len(unlinks) == 2
+    assert len(unlinks) == 1
 
 
 def test_inbound_failure_after_copy_attempts_both_cleanups(tmp_path):
-    import libresbx.git_return as git_return
-
     _root, state, _guest, copied, operations = _inbound_state_and_guest(tmp_path)
     removed = []
     unlinked = []
@@ -814,9 +804,6 @@ def test_inbound_failure_after_copy_attempts_both_cleanups(tmp_path):
 
     dependencies = SyncDependencies(
         run=subprocess.run,
-        make_temporary=lambda: git_return.tempfile.mkstemp(
-            dir=tmp_path, suffix=".bundle"
-        ),
         unlink=unlink,
     )
     failing = GuestSyncOperations(
@@ -834,7 +821,8 @@ def test_inbound_failure_after_copy_attempts_both_cleanups(tmp_path):
 
     assert caught.value.category == "transport"
     assert removed == copied
-    assert len(unlinked) == 2
+    assert len(unlinked) == 1
+    assert Path(unlinked[0]).parent == Path(state.directory)
     assert all(not os.path.exists(path) for path in (*copied, *unlinked))
 
 

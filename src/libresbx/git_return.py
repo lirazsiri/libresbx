@@ -1424,8 +1424,8 @@ class _SyncBaseline:
 @dataclass(frozen=True)
 class SyncDependencies:
     run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run
-    make_temporary: Callable[[], tuple[int, str]] = lambda: tempfile.mkstemp(
-        prefix="libresbx-host-heads-", suffix=".bundle"
+    make_temporary: Callable[[str], tuple[int, str]] = lambda directory: tempfile.mkstemp(
+        prefix="libresbx-host-heads-", suffix=".bundle", dir=directory
     )
     close: Callable[[int], None] = os.close
     unlink: Callable[[str], None] = os.unlink
@@ -2134,6 +2134,7 @@ def synchronize_host_heads_locked(
     try:
         bundle_path = build_host_heads_bundle(
             state.manifest.source_root,
+            directory=state.directory,
             limits=active_limits,
             dependencies=deps,
         )
@@ -2322,6 +2323,7 @@ def _valid_sync_report_oid(value: str) -> bool:
 def build_host_heads_bundle(
     source_root: str,
     *,
+    directory: str,
     limits: SyncLimits | None = None,
     dependencies: SyncDependencies | None = None,
 ) -> str | None:
@@ -2346,10 +2348,11 @@ def build_host_heads_bundle(
     descriptor: int | None = None
     path: str | None = None
     try:
-        descriptor, path = deps.make_temporary()
+        # Git writes a lockfile then replaces the destination. Keep the
+        # reserved path inside the validated private generation directory.
+        descriptor, path = deps.make_temporary(directory)
         deps.close(descriptor)
         descriptor = None
-        deps.unlink(path)
         _sync_git(
             deps,
             source_root,
