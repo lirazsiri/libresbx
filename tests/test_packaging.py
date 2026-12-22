@@ -81,6 +81,30 @@ def _assert_local_markdown_links_resolve(archive, root):
                 pending.add(resolved)
 
 
+def test_dtach_rebuild_checks_digest_under_optimized_python(tmp_path):
+    vendor = REPO_ROOT / "src/libresbx/vendor/dtach"
+    output = tmp_path / "rebuilt"
+    # Stand in for the VM build and test the host checksum step in isolation.
+    provider = tmp_path / "msb"
+    provider.write_text("#!/bin/sh\nexit 0\n")
+    provider.chmod(0o700)
+    (tmp_path / "python3").symlink_to(sys.executable)
+
+    def check():
+        return subprocess.run(
+            ["sh", str(vendor / "rebuild-aarch64.sh"), "--output", str(output)],
+            env={**os.environ, "PATH": f"{tmp_path}:/usr/bin:/bin", "PYTHONOPTIMIZE": "1"},
+            capture_output=True, text=True,
+        )
+
+    output.write_bytes(b"wrong payload")
+    result = check()
+    assert result.returncode != 0
+    assert "checksum mismatch" in result.stderr
+    output.write_bytes((vendor / "dtach-aarch64").read_bytes())
+    assert check().returncode == 0
+
+
 def test_declared_minimum_setuptools_supports_selected_wheel_command():
     configuration = load_file(REPO_ROOT / "pyproject.toml")
     build_requirement = Requirement(configuration["build-system"]["requires"][0])

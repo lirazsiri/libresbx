@@ -36,5 +36,13 @@ msb run --name "$name" --no-tty \
         strip -R .comment -R .note.gnu.build-id dtach
         cp dtach "/output/$1"
     ' rebuild "$(basename -- "$output")"
+python3 - "$output" <<'VERIFY'
+import hashlib
+import pathlib
+import sys
+
+expected = "da62e3d41efc160e91d1b4f378cb3cd85c2a899517cc4f6a04c2fc8c18508e1b"
+if hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest() != expected:
+    sys.exit("rebuilt dtach-aarch64 checksum mismatch")
+VERIFY
 chmod 755 "$output"
-python3 -c 'import hashlib, pathlib, sys; assert hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest() == "da62e3d41efc160e91d1b4f378cb3cd85c2a899517cc4f6a04c2fc8c18508e1b"' "$output"
