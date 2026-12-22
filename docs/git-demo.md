@@ -108,6 +108,8 @@ console.log('Refresh token: empty')
 ```
 
 The recording used a prepared VM with a Git identity configured. The
-terminal input was scripted. Setup, waiting time and the reconnect
-message were trimmed. The commands, output and commit came from the
-recorded session. A first launch may take longer.
+terminal input was scripted. The original folder prompt, waiting time
+and reconnect message were trimmed. The built-in launcher now supplies
+[project trust](credential-isolation.md#codex) for the isolated copy.
+The commands, output and commit came from the recorded session.
+A first launch may take longer.
