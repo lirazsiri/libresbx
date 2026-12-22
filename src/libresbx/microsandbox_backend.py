@@ -22,6 +22,7 @@ from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum
+from pathlib import Path
 
 from .codex_credentials import (
     CODEX_OAUTH_SECRET_ENV,
@@ -9660,9 +9661,18 @@ def discover_microsandbox(
 ) -> str:
     """Find a supported Microsandbox at a conventional absolute path."""
 
+    # Installed packages may carry a private runtime. Source checkouts and
+    # editable installs keep using the host runtime, independent of PATH.
+    prefix = Path(sys.prefix)
+    private = ()
+    if prefix.is_absolute() and Path(__file__).is_relative_to(prefix):
+        private = (str(prefix / "bin/msb"),)
     candidates = (
+        *private,
         os.path.join(home, ".local", "bin", "msb"),
         os.path.join(home, ".microsandbox", "bin", "msb"),
+        "/opt/homebrew/bin/msb",
+        "/home/linuxbrew/.linuxbrew/bin/msb",
         "/usr/local/bin/msb",
         "/usr/bin/msb",
     )

@@ -82,6 +82,7 @@ elif name == 'uv':
     if args[:2] == ['tool', 'update-shell'] and os.environ.get('TEST_SHELL_FAIL'):
         sys.exit(1)
     if args[:2] == ['tool', 'install']:
+        assert pathlib.Path(args[args.index('--excludes') + 1]).read_text().strip() == 'microsandbox'
         if os.environ.get('TEST_UV_FAIL'):
             sys.exit(1)
         (home / 'tools/libresbx').mkdir(parents=True, exist_ok=True)

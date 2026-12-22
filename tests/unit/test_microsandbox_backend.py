@@ -13957,6 +13957,20 @@ def test_dry_run_escapes_controls_and_backslashes_without_forging_lines(tmp_path
     assert all(character == "\n" or character.isprintable() for character in rendered)
 
 
+@pytest.mark.parametrize("expected", ["private", "/opt/homebrew/bin/msb", "/home/linuxbrew/.linuxbrew/bin/msb"])
+def test_installed_runtime_discovery(tmp_path, monkeypatch, expected):
+    module = sys.modules[discover_microsandbox.__module__]
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    monkeypatch.setattr(module, "__file__", str(tmp_path / "lib/libresbx/microsandbox_backend.py"))
+    private = str(tmp_path / "bin/msb")
+    available = {private, str(tmp_path / ".local/bin/msb")} if expected == "private" else {expected}
+    result = discover_microsandbox(
+        home=str(tmp_path), is_file=available.__contains__,
+        is_executable=lambda path, mode: True, probe_version=False,
+    )
+    assert result == (private if expected == "private" else expected)
+
+
 def test_discovery_checks_only_conventional_absolute_paths(tmp_path):
     observed = []
     expected = str(tmp_path / ".local" / "bin" / "msb")

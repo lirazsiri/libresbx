@@ -212,7 +212,9 @@ HELP
         source_dir="$temporary/source"
     fi
     say "Installing LibreSBX and Python (if needed)"
-    UV_TOOL_BIN_DIR="$bin_dir" uv tool install --force --python '>=3.10' "$source_dir"
+    # We checked the host msb above. Do not install a different private copy.
+    printf '%s\n' microsandbox > "$temporary/host-runtime.txt"
+    UV_TOOL_BIN_DIR="$bin_dir" uv tool install --force --excludes "$temporary/host-runtime.txt" --python '>=3.10' "$source_dir"
     # Only this installer owns self-updates. Registry installs also use uv.
     tool_dir=$(uv tool dir)
     : > "$tool_dir/libresbx/.libresbx-standalone"

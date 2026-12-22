@@ -8,11 +8,23 @@ version = "1.0.0"
 description = "Run commands in hardware-isolated Microsandbox microVMs with private Git copies and automatic return to host remote-tracking refs"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["json5>=0.12", "psutil>=6; sys_platform == 'darwin'", "packaging>=24"]
+dependencies = [
+    "json5>=0.12",
+    "psutil>=6; sys_platform == 'darwin'",
+    "packaging>=24",
+    "microsandbox==0.7.13; sys_platform == 'linux' or (sys_platform == 'darwin' and platform_machine == 'arm64' and platform_release >= '23')",
+]
+
 license = { text = "GPL-3.0-or-later" }
 authors = [
     { name = "Liraz Siri", email = "liraz@liraz.org" },
 ]
+
+[project.urls]
+Homepage = "https://github.com/lirazsiri/libresbx"
+Issues = "https://github.com/lirazsiri/libresbx/issues"
+Source = "https://github.com/lirazsiri/libresbx"
+Releases = "https://github.com/lirazsiri/libresbx/releases"
 
 [project.scripts]
 libresbx = "libresbx.cli:main"
