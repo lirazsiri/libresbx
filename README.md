@@ -18,7 +18,7 @@ return to the host as remote branches without changing your checkout.
 **Automatic setup**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lirazsiri/libresbx/v1.1.0/install.sh | sh && export PATH="$HOME/.local/bin:$PATH"
+curl -fsSL https://liraz.org/libresbx.sh | sh
 ```
 
 - [Homebrew](https://github.com/lirazsiri/homebrew-tap) · `brew install lirazsiri/tap/libresbx`
