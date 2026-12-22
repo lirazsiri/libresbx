@@ -1,15 +1,14 @@
-# LibreSBX 1.1.0
+# LibreSBX 1.1.1
 
-Install the CLI and its private Microsandbox runtime in one step with
-`uv tool install libresbx` or `pipx install libresbx`. For a quick
-check, run `uvx libresbx doctor`. Use Git for Git projects.
+Upgrade to pick up Microsandbox 0.7.16. It fixes a
+[DNS leak affecting local hostnames](https://github.com/superradcompany/microsandbox/security/advisories/GHSA-8pc9-8q9c-q89w).
+Recreate existing sandboxes to run them with the new runtime. Save any
+work you need from the guest first.
 
-- Python wheels and self-contained archives support Apple silicon macOS 14+
-  and glibc 2.28+ Linux on x86-64 and ARM64. Linux needs access to /dev/kvm.
-- Debian and RPM packages install both commands and their manual pages.
-- The package manager owns upgrades. The shell installer's `sbx update`
-  remains available for standalone installations.
-- The Codex template trusts the isolated project copy, avoiding the extra
-  folder confirmation for that copy.
+This release also checks writable mounts and credentials before connecting
+to a sandbox and hardens Git synchronization and terminal output.
 
-[Installation and verification](https://github.com/lirazsiri/libresbx/blob/v1.1.0/docs/installation.md)
+Use your package manager to update, for example `uv tool upgrade libresbx`
+or `pipx upgrade libresbx`. For standalone installations use `sbx update`.
+
+[Installation and verification](https://github.com/lirazsiri/libresbx/blob/v1.1.1/docs/installation.md)
