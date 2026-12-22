@@ -1,0 +1,14 @@
+Package: libresbx
+Version: 1.1.1
+Architecture: arm64
+Maintainer: Liraz Siri <liraz@liraz.org>
+Depends: libc6 (>= 2.28), git, ca-certificates
+Filename: pool/main/l/libresbx/libresbx_1.1.1_arm64.deb
+Size: 57307384
+SHA256: 5f00dbb64415eae326d8457781e024a57bc630acc1461e63949df4577ce3a524
+Section: utils
+Priority: optional
+Homepage: https://github.com/lirazsiri/libresbx
+Description: Run coding agents in hardware-isolated microVMs
+ Includes Python and Microsandbox. Requires read/write access to /dev/kvm.
+

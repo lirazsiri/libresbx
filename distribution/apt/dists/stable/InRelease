@@ -1,0 +1,33 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA256
+
+Origin: LibreSBX
+Label: LibreSBX
+Suite: stable
+Codename: stable
+Date: Tue, 22 Dec 2026 10:22:29 GMT
+Architectures: amd64 arm64
+Components: main
+Acquire-By-Hash: yes
+SHA256:
+ 837397caab4b96ed06f8013a5fce8e80e1b7de221567e2f19d905f62cfebdd37 504 main/binary-amd64/Packages
+ 728a0cb533b5dae26fefef635e46111ce7ada60cb32839dfcd37f37d536fa94e 380 main/binary-amd64/Packages.gz
+ 35c2442e07b4235bc1956e417ce9b62006b1aad77c7f0d2bbf58a7c091a2c84d 504 main/binary-arm64/Packages
+ 7c3a8d5df9dba72081db62b57fd91eef6a2cd4b530ac40d0ad193c9d08e4e91f 377 main/binary-arm64/Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iQJPBAEBCAA5FiEEDA0mtCvDE6mGDwkiNVCGLrVdJ7YFAmsqT2UbFIAAAAAABAAO
+bWFudTIsMi41KzEuMTIsMCwzAAoJEDVQhi61XSe2vIcP/ik4sGB6uP+LIBDLQUAe
+2l2ga2H9nIEH5FuJoqlIREYqRAFKDo4EjbN2iYlB8B15j67GSVM2csj3k7SHxmaS
+Ir+kFnET74OG3rjWQIFzXnfHg5Ww9JpmV3sXSm5eZkaDmM6p3scn2YACiH3K1pCE
+vxDlseUGhS+6nPmIaZJBdyvy1mpPgk4/kSYx5SU2UWWiGU3MUkHQYKr+8TUcAt97
+9t9UXmF6MTB7CFFN/yij1TAZq3G3JlpKrUZgj32ncRsNDHeo1fwUuql17nXPdl5K
+M1hNRBvij80x1WTW62LesvEMuyoWyCm3bJ8JOZxNjaHB22mDzaY1dC++hQoworf7
+wO3cZwkYioR+F1lwgjPi/5b8gEAoFHHW/CA9eTkz/065NZr00BVS5o+CS6LvZKdh
+nsAzu+1zFtkKqar/m/y1XbwcPn9eTtQiffUY9liZzjFZ7eZ8HxN3XkXODckW5sqr
+etS79wjGTWDxLjBoqEPm90+Hc8o8aJ3hFFv7rdD8QKbGQg0akof7voHq+ih96v9d
+Zv7qTqDx9cRuTItKAM3BbERz7OqAh2H53bk112f+2IpPMqchEd1Xueuc7m3yG6B1
+Iad5bUUwJOAPplozeAKHrhEiL2cTB1AgPlBykkaTgyovtmxYYk/Enmh5pPfODBY5
+x9OaOptBqwjHRBCU0Dge+XlG
+=cjPc
+-----END PGP SIGNATURE-----
