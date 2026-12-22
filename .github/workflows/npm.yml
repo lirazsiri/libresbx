@@ -59,7 +59,10 @@ jobs:
             status=$(curl -sS --retry 3 -o metadata.json -w '%{http_code}' "$url")
             if [[ "$status" = 404 ]]; then
               npm publish "./$file" --access public --ignore-scripts --provenance
-              curl -fsS --retry 6 --retry-all-errors --retry-delay 5 -o metadata.json "$url"
+              # The registry processes signed uploads asynchronously. Do not
+              # repeat a successful publish while the version still returns 404.
+              curl -fsS --retry 80 --retry-all-errors --retry-delay 15 \
+                --max-time 30 --retry-max-time 1200 -o metadata.json "$url"
             else
               test "$status" = 200
             fi
