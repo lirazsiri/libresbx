@@ -3,8 +3,15 @@ name: Publish to PyPI
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of an existing published GitHub release
+        required: true
+        type: string
 
 permissions:
+  contents: read
   id-token: write
 
 jobs:
@@ -12,8 +19,19 @@ jobs:
     runs-on: ubuntu-latest
     environment: pypi
     steps:
+      - name: Verify manually selected release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          published_tag=$(gh release view --repo "$GITHUB_REPOSITORY" \
+            --json isDraft,tagName --jq 'select(.isDraft | not) | .tagName' -- "$RELEASE_TAG")
+          test "$published_tag" = "$RELEASE_TAG"
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: refs/tags/${{ inputs.tag || github.event.release.tag_name }}
           persist-credentials: false
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -23,8 +41,18 @@ jobs:
       - name: Install build tools
         run: pip install build
 
-      - name: Build package
-        run: python -m build
+      # PyPI rejects generic linux_* wheel tags. Installers build a local wheel from the sdist.
+      - name: Build source distribution
+        run: python -m build --sdist
+
+      - name: Verify source installation
+        run: |
+          python -m venv "$RUNNER_TEMP/libresbx-check"
+          check_bin="$RUNNER_TEMP/libresbx-check/bin"
+          "$check_bin/python" -m pip install --disable-pip-version-check dist/*.tar.gz
+          "$check_bin/python" -m pip check
+          "$check_bin/sbx" --help >/dev/null
+          "$check_bin/libresbx" --help >/dev/null
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
