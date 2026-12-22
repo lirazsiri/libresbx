@@ -63,3 +63,40 @@ def test_collect_checks_platforms_and_compares_launchers_across_runners(tmp_path
     package(directory / "libresbx-1.2.3.tgz", dict(cli, extra=True), 0)
     with pytest.raises(SystemExit, match="launchers differ"):
         release["collect"](tmp_path, tmp_path / "bad", "1.2.3")
+
+
+def test_render_channels_and_prepare_next_version(tmp_path, monkeypatch):
+    import shutil
+    root = Path(__file__).parents[1]
+    monkeypatch.syspath_prepend(str(root / "distribution"))
+    import channels
+    import maintain
+
+    for name in ("pyproject.toml", "sbx.1", "distribution/RELEASE.md", "contrib/arch/PKGBUILD",
+                 "README.md", "docs/installation.md"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(root / name, tmp_path / name)
+    version = "999.0.0"
+    maintain.prepare(tmp_path, version, "Security update")
+    assert maintain.current_version((tmp_path / "pyproject.toml").read_text()) == version
+    assert "LibreSBX 999.0.0" in (tmp_path / "sbx.1").read_text()
+    assert "Security update" in (tmp_path / "distribution/RELEASE.md").read_text()
+    with pytest.raises(SystemExit):
+        maintain.prepare(tmp_path, version, "Already tagged")
+    hashes = {t: str(i) * 64 for i, (t, _, _) in enumerate(release["PLATFORMS"].values())}
+    path = tmp_path / "Formula/libresbx.rb"
+    path.parent.mkdir()
+    path.write_text('  version "1.0.0"\n' + "".join(
+        f'    url "https://github.com/lirazsiri/libresbx/releases/download/v1.0.0/libresbx-1.0.0-{t}.tar.gz"\n'
+        f'    sha256 "{"a"*64}"\n' for t in hashes))
+    for _ in range(2):
+        channels.formula(tmp_path, version, hashes)
+        channels.recipes(tmp_path, version, hashes, "f" * 64)
+    assert path.read_text().count(version) == 7
+    assert all(h in path.read_text() for h in hashes.values())
+    pkg = (tmp_path / "contrib/arch/PKGBUILD").read_text()
+    assert "pkgver=999.0.0" in pkg and "0" * 64 in pkg and "1" * 64 in pkg
+    assert "f" * 64 in (tmp_path / "README.md").read_text()
+    assert "v999.0.0 libresbx-999.0.0-" in (tmp_path / "docs/installation.md").read_text()
+    with pytest.raises(SystemExit):
+        channels.formula(tmp_path, "1.0.0", hashes)

@@ -48,3 +48,7 @@ test:
 		exit 2; \
 	}
 	PYTHONPATH=$(CURDIR)/src $(TEST_VENV)/bin/python -m pytest tests/ -q -ra
+
+.PHONY: release
+release:
+	$(PYTHON) distribution/maintain.py "$(VERSION)"
