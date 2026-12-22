@@ -6,7 +6,7 @@
 [![ClamAV](https://github.com/lirazsiri/libresbx/actions/workflows/clamav.yml/badge.svg?branch=main)](https://www.virustotal.com/gui/file/ae11b5ff184b6a05074f61fc6f2d7e1d782ee6398d14bf04d1fa01f1994f612c/detection "libresbx-1.1.0.tar.gz")
 
 LibreSBX runs coding agents and ordinary commands in persistent,
-hardware-isolated [Microsandbox](https://github.com/superradcompany/microsandbox) microVMs.
+hardware-isolated Microsandbox microVMs.
 In Git projects the agent works on a private copy. Committed changes
 return to the host as remote branches without changing your checkout.
 
