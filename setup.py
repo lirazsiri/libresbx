@@ -1,13 +1,41 @@
 """Build configuration for LibreSBX's platform-specific data wheel."""
 
-from setuptools import setup
-import sys
 import platform
+import runpy
+import sys
+
+from setuptools import setup
+from setuptools.command.build_py import build_py
+from setuptools.command.editable_wheel import editable_wheel
+from setuptools.command.sdist import sdist
 
 try:
     from setuptools.command.bdist_wheel import bdist_wheel
 except ModuleNotFoundError:
     from wheel.bdist_wheel import bdist_wheel
+
+
+def prepare_helpers():
+    # A release sdist already carries both helpers. Git checkouts do not.
+    runpy.run_path("distribution/build-guest-tools.py")["build"](reuse=True)
+
+
+class BuildPython(build_py):
+    def run(self):
+        prepare_helpers()
+        super().run()
+
+
+class SourceDist(sdist):
+    def run(self):
+        prepare_helpers()
+        super().run()
+
+
+class EditableWheel(editable_wheel):
+    def run(self):
+        prepare_helpers()
+        super().run()
 
 
 class PlatformWheel(bdist_wheel):
@@ -30,4 +58,9 @@ class PlatformWheel(bdist_wheel):
         return "py3", "none", "manylinux_2_28_x86_64"
 
 
-setup(cmdclass={"bdist_wheel": PlatformWheel})
+setup(cmdclass={
+    "bdist_wheel": PlatformWheel,
+    "build_py": BuildPython,
+    "editable_wheel": EditableWheel,
+    "sdist": SourceDist,
+})

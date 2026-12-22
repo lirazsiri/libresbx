@@ -1,5 +1,6 @@
 """Offline wheel and console-script smoke coverage."""
 
+import hashlib
 import os
 import platform
 import posixpath
@@ -26,18 +27,16 @@ EXPECTED_PLATFORM = (
     else ("manylinux_2_28_aarch64" if platform.machine() in {"arm64", "aarch64"} else "manylinux_2_28_x86_64")
 )
 EXPECTED_VERSION = load_file(REPO_ROOT / "pyproject.toml")["project"]["version"]
-DTACH_SHA256 = "c5812ff1701524451c04a753c160631a60a89b9f6116200e9ad0e4f58fce5ef3"
+DTACH_SHA256 = "524be51a0dbb24d13d548bf653787d0a54a5d0810bab6112de7d39bef7ee6ad1"
 DTACH_DISTRIBUTED_FILES = (
     "COPYING",
-    "GCC-COPYING.RUNTIME",
+    "ZIG-LICENSE",
     "MUSL-COPYRIGHT",
-    "MUSL-AARCH64-COPYRIGHT",
+    "config.h",
     "README.md",
     "dtach",
     "dtach-aarch64",
     "dtach-0.9.tar.gz",
-    "rebuild.sh",
-    "rebuild-aarch64.sh",
 )
 SDIST_GUIDES = (
     "docs/credential-isolation.md",
@@ -81,28 +80,42 @@ def _assert_local_markdown_links_resolve(archive, root):
                 pending.add(resolved)
 
 
-def test_dtach_rebuild_checks_digest_under_optimized_python(tmp_path):
-    vendor = REPO_ROOT / "src/libresbx/vendor/dtach"
-    output = tmp_path / "rebuilt"
-    # Stand in for the VM build and test the host checksum step in isolation.
-    provider = tmp_path / "msb"
-    provider.write_text("#!/bin/sh\nexit 0\n")
-    provider.chmod(0o700)
-    (tmp_path / "python3").symlink_to(sys.executable)
+def test_build_from_git_sources_and_reject_corruption(tmp_path):
+    for file in ("pyproject.toml", "setup.py", "README.md", "LICENSE"):
+        shutil.copy2(REPO_ROOT / file, tmp_path)
+    shutil.copytree(REPO_ROOT / "src", tmp_path / "src",
+                    ignore=shutil.ignore_patterns("*.egg-info", "__pycache__"))
+    builder = "distribution/build-guest-tools.py"
+    (tmp_path / "distribution").mkdir()
+    shutil.copy2(REPO_ROOT / builder, tmp_path / builder)
+    vendor = tmp_path / "src/libresbx/vendor/dtach"
+    for name in ("dtach", "dtach-aarch64"):
+        (vendor / name).unlink(missing_ok=True)
 
-    def check():
+    def wheel():
         return subprocess.run(
-            ["sh", str(vendor / "rebuild-aarch64.sh"), "--output", str(output)],
-            env={**os.environ, "PATH": f"{tmp_path}:/usr/bin:/bin", "PYTHONOPTIMIZE": "1"},
-            capture_output=True, text=True,
+            [sys.executable, "-O", "-c",
+             "from setuptools.build_meta import build_wheel; build_wheel('dist')"],
+            cwd=tmp_path, capture_output=True, text=True,
         )
 
-    output.write_bytes(b"wrong payload")
-    result = check()
-    assert result.returncode != 0
-    assert "checksum mismatch" in result.stderr
-    output.write_bytes((vendor / "dtach-aarch64").read_bytes())
-    assert check().returncode == 0
+    archive = vendor / "dtach-0.9.tar.gz"
+    original = archive.read_bytes()
+    archive.write_bytes(b"invalid source")
+    result = wheel()
+    assert result.returncode != 0 and "dtach source checksum mismatch" in result.stderr
+    archive.write_bytes(original)
+    result = wheel()
+    assert result.returncode == 0, result.stderr
+    from libresbx.dtach_payload import DTACH_AARCH64_SHA256
+    with zipfile.ZipFile(next((tmp_path / "dist").glob("*.whl"))) as package:
+        for name, digest in (("dtach", DTACH_SHA256), ("dtach-aarch64", DTACH_AARCH64_SHA256)):
+            member, = [item for item in package.namelist() if item.endswith("/vendor/dtach/" + name)]
+            assert hashlib.sha256(package.read(member)).hexdigest() == digest
+
+    (vendor / "dtach-aarch64").write_bytes(b"tampered")
+    result = wheel()
+    assert result.returncode != 0 and "Invalid dtach-aarch64 payload" in result.stderr
 
 
 def test_declared_minimum_setuptools_supports_selected_wheel_command():
@@ -113,6 +126,15 @@ def test_declared_minimum_setuptools_supports_selected_wheel_command():
         for value in configuration["project"]["optional-dependencies"]["test"]
         if value.startswith("setuptools")
     )
+
+    # The source-only packaging test compiles in the developer environment,
+    # outside the temporary PEP 517 environment used for editable installs.
+    zig = "ziglang==0.17.1"
+    assert zig in configuration["build-system"]["requires"]
+    assert zig in configuration["project"]["optional-dependencies"]["test"]
+    assert zig in configuration["dependency-groups"]["dev"]
+    for lock in ("distribution/build.txt", "requirements-test.txt"):
+        assert zig + " --hash=sha256:" in (REPO_ROOT / lock).read_text()
 
     assert build_requirement.name == "setuptools"
     assert str(build_requirement.specifier) == ">=70.1"
@@ -365,6 +387,8 @@ def test_wheel_installs_entry_points_without_network(tmp_path):
     shutil.copy2(REPO_ROOT / "setup.py", source / "setup.py")
     shutil.copy2(REPO_ROOT / "README.md", source / "README.md")
     shutil.copy2(REPO_ROOT / "LICENSE", source / "LICENSE")
+    (source / "distribution").mkdir()
+    shutil.copy2(REPO_ROOT / "distribution/build-guest-tools.py", source / "distribution")
     shutil.copytree(REPO_ROOT / "src", source / "src")
 
     build_script = """
@@ -806,6 +830,8 @@ def test_wheel_tag_does_not_inherit_host_platform(tmp_path, host_platform):
     wheelhouse.mkdir()
     for filename in ("pyproject.toml", "setup.py", "README.md", "LICENSE"):
         shutil.copy2(REPO_ROOT / filename, source / filename)
+    (source / "distribution").mkdir()
+    shutil.copy2(REPO_ROOT / "distribution/build-guest-tools.py", source / "distribution")
     shutil.copytree(REPO_ROOT / "src", source / "src")
     script = """
 import pathlib

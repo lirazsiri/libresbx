@@ -7,6 +7,8 @@ on:
       - '.github/workflows/packages.yml'
       - 'pyproject.toml'
       - 'setup.py'
+      - 'src/libresbx/vendor/dtach/**'
+      - 'src/libresbx/dtach_payload.py'
 permissions:
   contents: read
 jobs:
@@ -24,7 +26,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - run: bash distribution/wheel.sh
+      - name: Build both Linux guest helpers and the native wheel from source
+        run: bash distribution/wheel.sh
       - run: bash distribution/portable.sh
       - name: Build Debian and RPM packages
         if: runner.os == 'Linux'
@@ -38,16 +41,3 @@ jobs:
           name: packages-${{ matrix.runner }}
           path: artifacts/
           if-no-files-found: error
-
-  guest-source:
-    runs-on: macos-15
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Cross-compile the Linux helpers from source on Apple silicon
-        run: |
-          brew install zig
-          rm src/libresbx/vendor/dtach/{dtach,dtach-aarch64}
-          bash distribution/build-guest-tools.sh

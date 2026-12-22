@@ -35,3 +35,7 @@ artifacts/
 
 # Nix build output
 /result
+
+# Static Linux guest helpers built during packaging
+/src/libresbx/vendor/dtach/dtach
+/src/libresbx/vendor/dtach/dtach-aarch64

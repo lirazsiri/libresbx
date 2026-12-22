@@ -23,7 +23,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends clamav clamav-freshclam
           sudo systemctl stop clamav-freshclam.service
           sudo freshclam
-      - name: Scan the checkout including bundled executables
+      - name: Scan the checkout including the guest helper source archive
         run: clamscan --recursive --infected --exclude-dir='^\./\.git$' .
       - name: Scan the PyPI source archive identified by the VirusTotal link
         run: |

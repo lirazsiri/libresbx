@@ -19,17 +19,7 @@ from libresbx.dtach_payload import DtachPayloadError
 
 VENDOR = Path(__file__).parents[2] / "src" / "libresbx" / "vendor" / "dtach"
 SOURCE_SHA256 = "32e9fd6923c553c443fab4ec9c1f95d83fa47b771e6e1dafb018c567291492f3"
-BINARY_SHA256 = "c5812ff1701524451c04a753c160631a60a89b9f6116200e9ad0e4f58fce5ef3"
-IMAGE = (
-    "docker.io/library/alpine@"
-    "sha256:1e42bbe2508154c9126d48c2b8a75420c3544343bf86fd041fb7527e017a4b4a"
-)
-PACKAGES = (
-    "gcc=13.2.1_git20240309-r1",
-    "musl-dev=1.2.5-r3",
-    "binutils=2.42-r1",
-    "make=4.4.1-r2",
-)
+BINARY_SHA256 = "524be51a0dbb24d13d548bf653787d0a54a5d0810bab6112de7d39bef7ee6ad1"
 
 
 def _select(monkeypatch, path: Path) -> None:
@@ -94,7 +84,7 @@ def _program_types(payload: bytes) -> set[int]:
     }
 
 
-def test_resolves_checked_in_static_linux_x86_64_payload():
+def test_resolves_packaged_static_linux_x86_64_payload():
     path = dtach_payload.resolve_dtach_payload(architecture="x86_64")
     payload = path.read_bytes()
     elf_type, machine = struct.unpack_from("<HH", payload, 16)
@@ -240,7 +230,7 @@ def test_source_binary_toolchain_and_license_provenance_are_consistent():
     source = VENDOR / "dtach-0.9.tar.gz"
     binary = VENDOR / "dtach"
     readme = (VENDOR / "README.md").read_text()
-    rebuild = (VENDOR / "rebuild.sh").read_text()
+    builder = (VENDOR.parents[3] / "distribution/build-guest-tools.py").read_text()
 
     assert hashlib.sha256(source.read_bytes()).hexdigest() == SOURCE_SHA256
     assert hashlib.sha256(binary.read_bytes()).hexdigest() == BINARY_SHA256
@@ -252,36 +242,17 @@ def test_source_binary_toolchain_and_license_provenance_are_consistent():
         assert b"AC_INIT(dtach, 0.9," in configure.read()
         assert copying.read() == (VENDOR / "COPYING").read_bytes()
 
-    for value in (SOURCE_SHA256, BINARY_SHA256, IMAGE, *PACKAGES):
+    assert SOURCE_SHA256 in builder
+    for value in (SOURCE_SHA256, BINARY_SHA256, dtach_payload.DTACH_AARCH64_SHA256):
         assert value in readme
-        assert value in rebuild
-    for flag in (
-        '--platform linux/amd64',
-        'CFLAGS="-I. -Os -static -fno-ident"',
-        'LDFLAGS="-static -Wl,--build-id=none"',
-        "SOURCE_DATE_EPOCH=0",
-        "strip -R .comment -R .note.gnu.build-id",
-    ):
-        assert flag in rebuild
+    assert "ziglang" in builder and "-static" in builder
+    assert "Zig contributors" in (VENDOR / "ZIG-LICENSE").read_text()
     assert hashlib.sha256((VENDOR / "MUSL-COPYRIGHT").read_bytes()).hexdigest() == (
         "f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af"
     )
-    assert (
-        "f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af"
-        in readme
-    )
-    assert hashlib.sha256(
-        (VENDOR / "GCC-COPYING.RUNTIME").read_bytes()
-    ).hexdigest() == (
-        "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74"
-    )
-    assert (
-        "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74"
-        in readme
-    )
 
 
-def test_resolves_checked_in_static_linux_aarch64_payload():
+def test_resolves_packaged_static_linux_aarch64_payload():
     path = dtach_payload.resolve_dtach_payload(architecture="aarch64")
     payload = path.read_bytes()
     assert path.name == "dtach-aarch64"

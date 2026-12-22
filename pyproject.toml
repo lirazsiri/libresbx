@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=70.1"]
+requires = ["setuptools>=70.1", "ziglang==0.17.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -34,23 +34,22 @@ sbx = "libresbx.cli:main"
 libresbx = [
     "_empty",
     "vendor/dtach/COPYING",
-    "vendor/dtach/GCC-COPYING.RUNTIME",
+    "vendor/dtach/ZIG-LICENSE",
     "vendor/dtach/MUSL-COPYRIGHT",
-    "vendor/dtach/MUSL-AARCH64-COPYRIGHT",
+    "vendor/dtach/config.h",
     "vendor/dtach/README.md",
     "vendor/dtach/dtach",
     "vendor/dtach/dtach-aarch64",
     "vendor/dtach/dtach-0.9.tar.gz",
-    "vendor/dtach/rebuild.sh",
-    "vendor/dtach/rebuild-aarch64.sh",
 ]
 
 [project.optional-dependencies]
-test = ["pytest", "setuptools>=70.1", "wheel"]
+test = ["pytest", "setuptools>=70.1", "wheel", "ziglang==0.17.1"]
 
 [dependency-groups]
 dev = [
     "pytest==9.1.1",
     "setuptools==84.1.0",
     "wheel==0.48.0",
+    "ziglang==0.17.1",
 ]

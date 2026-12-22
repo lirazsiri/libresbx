@@ -14,5 +14,5 @@ include docs/installation.md
 include docs/git-demo.gif
 include docs/git-demo.md
 include requirements-test.txt
-include distribution/build-guest-tools.sh
+include distribution/build-guest-tools.py
 include contrib/arch/PKGBUILD
