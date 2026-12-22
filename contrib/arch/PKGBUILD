@@ -2,7 +2,7 @@
 pkgname=libresbx-bin
 pkgver=1.1.0
 pkgrel=1
-pkgdesc="Run coding agents in hardware-isolated Microsandbox microVMs"
+pkgdesc="Run coding agents in a microVM with a private copy of your Git project"
 arch=('x86_64' 'aarch64')
 url="https://github.com/lirazsiri/libresbx"
 license=('GPL-3.0-or-later')

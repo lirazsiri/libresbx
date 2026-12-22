@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "libresbx"
 version = "1.1.0"
-description = "Run commands in hardware-isolated Microsandbox microVMs with private Git copies and automatic return to host remote-tracking refs"
+description = "Run coding agents in a microVM with a private Git copy. Committed changes return to the host as remote branches."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
