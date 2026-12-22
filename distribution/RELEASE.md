@@ -2,7 +2,7 @@
 
 `sbx --vnc codex` and `sbx --vnc claude` now use the regular public agent images. You no longer need access to a private registry or a separate VNC image.
 
-On first launch the guest installs Chrome and a minimal desktop from Google and Ubuntu. Allow a few minutes and about 1 GB of guest disk space. Restarts reuse the installation. LibreSBX checks that noVNC and Chrome DevTools are ready before printing the takeover link.
+Only sandboxes created with VNC download Chrome and the desktop from Google and Ubuntu. On ARM64 the first setup downloaded about 300 MB of packages and used about 1 GB of guest disk space. Restarts reuse the installation. LibreSBX checks that noVNC and Chrome DevTools are ready before printing the takeover link.
 
 Open the printed link to control the agent's Chrome window. Keep the passwordless viewer on localhost. One VNC sandbox can use port 6901 at a time.
 
