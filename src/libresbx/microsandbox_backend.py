@@ -2836,6 +2836,27 @@ def select_microsandbox_plan(
         plan = _with_selected_docker_identity(
             plan, selected_labels, identity=selected_identity
         )
+        if plan.agent is None:
+            # A plain reconnect inherits the existing credential mode. Keep
+            # it in the plan so provider version checks and the final inspect
+            # still enforce the selected boundary before a stopped VM boots.
+            codex = _codex_credential_boundary_labels(selected_labels)
+            claude = _claude_credential_boundary_labels(selected_labels)
+            direct = _claude_direct_credentials_label(selected_labels)
+            if (
+                any(value is not None and value[1] == "invalid" for value in (codex, claude))
+                or direct is None
+                or sum(bool(value) for value in (codex, claude, direct)) > 1
+            ):
+                raise _failure(
+                    f"Sandbox selector {selector!r} has incompatible credential labels"
+                )
+            plan = replace(
+                plan,
+                codex_credential_boundary=codex,
+                claude_credential_boundary=claude,
+                claude_direct_credentials=direct,
+            )
         plan = replace(plan, reuse_existing_configuration=True)
         if plan.agent_payload is None:
             # A selector-only reconnect (no template/agent re-specified on the
@@ -2865,15 +2886,10 @@ def select_microsandbox_plan(
                         agent_compatibility=payload.compatibility,
                     )
 
-    if plan.reuse_existing_configuration:
-        requested_boundary = None
-    else:
-        requested_boundary = plan.codex_credential_boundary
     boundary_candidates = [
         item
         for item in selection_scope
-        if plan.reuse_existing_configuration
-        or _codex_credential_boundary_labels(item[1]) == requested_boundary
+        if _codex_credential_boundary_labels(item[1]) == plan.codex_credential_boundary
     ]
     if selector is not None and selection_scope and not boundary_candidates:
         raise _failure(
@@ -2883,15 +2899,10 @@ def select_microsandbox_plan(
         )
     selection_scope = boundary_candidates
 
-    requested_claude_boundary = (
-        None if plan.reuse_existing_configuration else plan.claude_credential_boundary
-    )
     claude_boundary_candidates = [
         item
         for item in selection_scope
-        if plan.reuse_existing_configuration
-        or _claude_credential_boundary_labels(item[1])
-        == requested_claude_boundary
+        if _claude_credential_boundary_labels(item[1]) == plan.claude_credential_boundary
     ]
     if (
         selector is not None
@@ -2905,15 +2916,10 @@ def select_microsandbox_plan(
         )
     selection_scope = claude_boundary_candidates
 
-    requested_claude_direct = (
-        False if plan.reuse_existing_configuration else plan.claude_direct_credentials
-    )
     claude_direct_candidates = [
         item
         for item in selection_scope
-        if plan.reuse_existing_configuration
-        or _claude_direct_credentials_label(item[1])
-        == requested_claude_direct
+        if _claude_direct_credentials_label(item[1]) == plan.claude_direct_credentials
     ]
     if selector is not None and selection_scope and not claude_direct_candidates:
         raise _failure(
@@ -7947,10 +7953,10 @@ class MicrosandboxSession:
                 completed is not None and completed.matches(self.plan)
             )
             self._validate_owned_identity(inspected, operation="reuse")
+            self._validate_codex_credential_boundary(inspected)
+            self._validate_claude_credential_boundary(inspected)
+            self._validate_claude_direct_credentials(inspected)
             if not self.plan.reuse_existing_configuration:
-                self._validate_codex_credential_boundary(inspected)
-                self._validate_claude_credential_boundary(inspected)
-                self._validate_claude_direct_credentials(inspected)
                 self._validate_docker_identity(inspected)
                 if not preparation_completed and self.plan.docker_capable is True:
                     self._validate_docker_mounts(inspected)
@@ -9263,8 +9269,6 @@ class MicrosandboxSession:
         self, inspected: Mapping[str, object]
     ) -> None:
         expected = self.plan.codex_credential_boundary
-        if expected is None:
-            return
         actual = _codex_credential_boundary_labels(self._runtime_labels(inspected))
         if actual != expected:
             raise _failure(
@@ -9277,8 +9281,6 @@ class MicrosandboxSession:
         self, inspected: Mapping[str, object]
     ) -> None:
         expected = self.plan.claude_credential_boundary
-        if expected is None:
-            return
         actual = _claude_credential_boundary_labels(
             self._runtime_labels(inspected)
         )

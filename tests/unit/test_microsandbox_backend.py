@@ -754,6 +754,34 @@ def test_default_selection_reuses_newest_sandbox_for_current_workspace(tmp_path)
     assert selected.identity == "2" * 64
 
 
+@pytest.mark.parametrize("schema", ["1", "obsolete"])
+def test_named_shell_reconnect_preserves_only_valid_credential_labels(tmp_path, schema):
+    plan = _plan(tmp_path)
+    name = "sbx-existing"
+    labels = {
+        **_managed_labels(plan, identity="9" * 64),
+        "sbx.codex-boundary-schema": schema,
+        "sbx.codex-auth-mode": "api-key",
+        "sbx.codex-account-id": "none",
+    }
+
+    def select():
+        return select_microsandbox_plan(
+            plan, selector=name, reuse_selected_configuration=True,
+            executable="/usr/bin/msb", environment={},
+            dependencies=_selection_dependencies([{"name": name}], {name: labels}),
+        )
+
+    if schema == "obsolete":
+        with pytest.raises(InfrastructureFailure, match="incompatible credential labels"):
+            select()
+    else:
+        selected, existing = select()
+        assert existing
+        assert selected.codex_credential_boundary == (schema, "api-key", "none")
+        assert selected.secret_environment == ()
+
+
 def test_named_selection_uses_selected_docker_identity(tmp_path):
     plan = replace(
         _plan(tmp_path),
@@ -1023,7 +1051,8 @@ def test_selection_rejects_missing_or_unknown_compatibility_version(tmp_path, ve
         ("1", "api-key", "different-account"),
     ),
 )
-def test_selection_requires_exact_codex_credential_boundary(tmp_path, boundary):
+@pytest.mark.parametrize("preserve_configuration", [True, False])
+def test_selection_requires_exact_codex_credential_boundary(tmp_path, boundary, preserve_configuration):
     template = builtin_template("codex")
     assert template is not None
     plan = _plan(
@@ -1073,6 +1102,7 @@ def test_selection_requires_exact_codex_credential_boundary(tmp_path, boundary):
         select_microsandbox_plan(
             plan,
             selector=name,
+            reuse_selected_configuration=preserve_configuration,
             executable="/usr/bin/msb",
             environment={},
             dependencies=dependencies,
@@ -1132,8 +1162,9 @@ def test_selection_reuses_exact_codex_credential_boundary(tmp_path):
         ("1", "oauth", "different-account"),
     ),
 )
+@pytest.mark.parametrize("preserve_configuration", [True, False])
 def test_selection_requires_exact_claude_credential_boundary(
-    tmp_path, boundary
+    tmp_path, boundary, preserve_configuration
 ):
     home = tmp_path / "home"
     _write_claude_oauth(home)
@@ -1186,6 +1217,7 @@ def test_selection_requires_exact_claude_credential_boundary(
         select_microsandbox_plan(
             plan,
             selector=name,
+            reuse_selected_configuration=preserve_configuration,
             executable="/usr/bin/msb",
             environment={},
             dependencies=dependencies,
@@ -15416,7 +15448,10 @@ def test_claude_api_key_skips_boundary_reconcile_but_checks_init(tmp_path):
     assert all(argv[1] != "modify" for argv, _options in runner.calls)
 
 
-def test_direct_reuse_rejects_legacy_codex_boundary_before_start_or_exec(tmp_path):
+@pytest.mark.parametrize("preserve_configuration", [True, False])
+def test_direct_reuse_rejects_legacy_codex_boundary_before_start_or_exec(
+    tmp_path, preserve_configuration
+):
     template = builtin_template("codex")
     assert template is not None
     plan = _plan(
@@ -15458,7 +15493,7 @@ def test_direct_reuse_rejects_legacy_codex_boundary_before_start_or_exec(tmp_pat
         raise AssertionError(argv)
 
     session = MicrosandboxSession(
-        plan,
+        replace(plan, reuse_existing_configuration=preserve_configuration),
         executable="/usr/bin/msb",
         host_environment={"OPENAI_API_KEY": "synthetic-api-key-sentinel"},
         dependencies=MicrosandboxDependencies(run=run),
