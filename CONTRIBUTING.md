@@ -61,3 +61,19 @@ PYTHONPATH="$PWD/src" .venv/bin/python -m pytest -q \
 
 Missing, empty, or invalid enabled inputs must fail rather than skip. The
 production case must exercise a configured hook through `sbx sync`.
+
+## Python releases
+
+The release workflow builds a source archive and tests a wheel built from it.
+Only the archive goes to the PyPI publishing job. Pip builds the appropriate
+wheel locally on Linux or macOS. Keep the wheel hashes in
+`requirements-build.txt` up to date when changing the build tools.
+
+Before publishing, check that the PyPI trusted publisher for `libresbx` matches
+the repository `lirazsiri/libresbx`, workflow `publish.yml`, and GitHub
+environment `pypi`. Only the upload job may request a publishing token.
+
+A Python package installation provides the CLI and Python dependencies. It
+requires Git and the Microsandbox `msb` executable on the host. The
+[standalone installer](docs/installation.md) handles those prerequisites
+and installs the manual too.

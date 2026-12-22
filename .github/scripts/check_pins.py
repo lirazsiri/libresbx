@@ -65,7 +65,11 @@ def aikido(packages):
 
 if __name__ == "__main__":
     check = {"osv": osv, "aikido": aikido}[sys.argv[1]]
-    packages = pins(Path("requirements-test.txt")) + pins(Path("requirements-fuzz.txt"))
+    packages = [
+        package
+        for name in ("requirements-test.txt", "requirements-fuzz.txt", "requirements-build.txt")
+        for package in pins(Path(name))
+    ]
     print(f"Checking {len(packages)} pinned packages against {check.__name__}")
     findings = list(check(packages))
     if findings:

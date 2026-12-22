@@ -52,3 +52,18 @@ def test_test_workflow_uses_the_scanned_wheels_and_builds_offline():
     assert "--require-hashes -r requirements-test.txt" in source
     assert "--no-index --no-deps --no-build-isolation -e ." in source
     assert "pip check" in source
+
+
+def test_only_the_source_upload_receives_a_publishing_token():
+    source = (WORKFLOW.parent / "publish.yml").read_text()
+    build, publish = source.split("\n  publish:\n")
+    assert "id-token:" not in build
+    assert "--require-hashes -r requirements-build.txt" in build
+    assert "-m build --no-isolation" in build
+    assert "path: dist/*.tar.gz" in build
+    assert "needs: build" in publish
+    assert "environment: pypi" in publish
+    assert "id-token: write" in publish
+    assert "actions/download-artifact@" in publish
+    assert "pypa/gh-action-pypi-publish@" in publish
+    assert "actions/checkout@" not in publish and "run:" not in publish
