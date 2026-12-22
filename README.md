@@ -3,7 +3,6 @@
 [![OSV advisories](https://github.com/lirazsiri/libresbx/actions/workflows/osv.yml/badge.svg?branch=main)](https://github.com/lirazsiri/libresbx/actions/workflows/osv.yml)
 [![Aikido malware list](https://github.com/lirazsiri/libresbx/actions/workflows/aikido.yml/badge.svg?branch=main)](https://github.com/lirazsiri/libresbx/actions/workflows/aikido.yml)
 [![ClamAV](https://github.com/lirazsiri/libresbx/actions/workflows/clamav.yml/badge.svg?branch=main)](https://github.com/lirazsiri/libresbx/actions/workflows/clamav.yml)
-[Scanned dependencies](requirements-test.txt)
 
 LibreSBX runs coding agents and ordinary commands in persistent,
 hardware-isolated [Microsandbox](https://github.com/superradcompany/microsandbox) microVMs.
@@ -341,6 +340,8 @@ and template grammar live in `man sbx`.
 [Nesting](docs/nested-sandboxes.md).
 
 ## Development
+
+OSV and Aikido check [test dependencies](requirements-test.txt).
 
 ```bash
 python3 -m pip install -e ".[test]"
