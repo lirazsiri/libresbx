@@ -1,5 +1,6 @@
 """Offline wheel and console-script smoke coverage."""
 
+import hashlib
 import os
 import platform
 import posixpath
@@ -106,10 +107,11 @@ def test_build_from_git_sources_and_reject_corruption(tmp_path):
     archive.write_bytes(original)
     result = wheel()
     assert result.returncode == 0, result.stderr
+    from libresbx.dtach_payload import DTACH_AARCH64_SHA256
     with zipfile.ZipFile(next((tmp_path / "dist").glob("*.whl"))) as package:
-        for name in ("dtach", "dtach-aarch64"):
+        for name, digest in (("dtach", DTACH_SHA256), ("dtach-aarch64", DTACH_AARCH64_SHA256)):
             member, = [item for item in package.namelist() if item.endswith("/vendor/dtach/" + name)]
-            assert package.read(member) == (REPO_ROOT / "src/libresbx/vendor/dtach" / name).read_bytes()
+            assert hashlib.sha256(package.read(member)).hexdigest() == digest
 
     (vendor / "dtach-aarch64").write_bytes(b"tampered")
     result = wheel()
