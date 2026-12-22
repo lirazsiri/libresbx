@@ -1,0 +1,67 @@
+name: Publish to npm
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: npm-${{ github.ref }}
+
+jobs:
+  publish:
+    if: github.repository == 'lirazsiri/libresbx' && startsWith(github.ref, 'refs/tags/v') && !github.event.release.prerelease
+    environment: npm
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify the immutable release and all four npm packages
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$GITHUB_REF_NAME
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version=${tag#v}
+          test "$(gh api "repos/$GH_REPO/releases/tags/$tag" --jq '.immutable and (.prerelease | not)')" = true
+          for _ in {1..6}; do
+            if gh release verify "$tag"; then break; fi
+            sleep 10
+          done
+          gh release verify "$tag"
+          gh release download "$tag" --pattern '*.tgz'
+          for platform in darwin-arm64 linux-arm64-gnu linux-x64-gnu cli; do
+            name="@lirazsiri/libresbx-$platform"
+            if [[ "$platform" = cli ]]; then name=libresbx; fi
+            file="${name//@/}"
+            file="${file//\//-}-$version.tgz"
+            gh release verify-asset "$tag" "$file"
+            tar -xOf "$file" package/package.json | jq -e --arg name "$name" --arg version "$version" '
+              .name == $name and .version == $version and (.scripts == null)
+              and .repository.url == "git+https://github.com/lirazsiri/libresbx.git"
+              and .publishConfig == {"access":"public"}'
+            printf '%s %s\n' "$name" "$file" >> packages.txt
+          done
+      - name: Publish the runtimes before the command using trusted publishing
+        run: |
+          set -euo pipefail
+          version=${GITHUB_REF_NAME#v}
+          while read -r name file; do
+            url="https://registry.npmjs.org/${name//\//%2f}/$version"
+            integrity="sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)"
+            status=$(curl -sS --retry 3 -o metadata.json -w '%{http_code}' "$url")
+            if [[ "$status" = 404 ]]; then
+              npm publish "./$file" --access public --ignore-scripts --provenance
+              curl -fsS --retry 6 --retry-all-errors --retry-delay 5 -o metadata.json "$url"
+            else
+              test "$status" = 200
+            fi
+            test "$(jq -r .dist.integrity metadata.json)" = "$integrity"
+          done < packages.txt
