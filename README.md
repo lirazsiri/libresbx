@@ -15,18 +15,24 @@ return to the host as remote branches without changing your checkout.
 
 ## Install
 
-```sh
-uv tool install libresbx
-sbx doctor
+**Automatic setup**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/lirazsiri/libresbx/v1.1.0/install.sh | sh && export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Or try `uvx libresbx doctor`. [Other installation methods](docs/installation.md).
+**Python 3.10+**
+
+```sh
+pip install libresbx
+```
+
 `libresbx` is also installed as a convenience alias.
 
 - **macOS** on Apple silicon
 - **Linux** on AMD64 or ARM64 with glibc 2.28+ and read/write access to `/dev/kvm`
 
-Try `sbx /bin/echo hello`.
+[More options](docs/installation.md) · Try `sbx /bin/echo hello`.
 Clipboard paste needs `wl-clipboard` (Wayland) or `xclip` (X11).
 
 For pipx development, use `make install`.
@@ -34,7 +40,7 @@ For pipx development, use `make install`.
 
 ## Quick start
 
-Sign in to Codex or Claude on the host, then run the agent from a Git worktree:
+Sign in to Codex or Claude on the host, then run from a Git worktree.
 
 ```bash
 cd ~/src/my-project
@@ -337,6 +343,8 @@ and template grammar live in `man sbx`.
 [Nesting](docs/nested-sandboxes.md).
 
 ## Development
+
+For pipx development, use `make install`. `make install-man` installs manuals.
 
 [OSV](https://github.com/lirazsiri/libresbx/actions/workflows/osv.yml) and [Aikido](https://github.com/lirazsiri/libresbx/actions/workflows/aikido.yml) check [test dependencies](requirements-test.txt).
 
