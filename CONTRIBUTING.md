@@ -140,3 +140,14 @@ rm "$source_archive"
 This tests a fresh Linux installation. A temporary home or second user on an
 existing Mac still inherits system-wide developer tools, so it does not replace
 verification on a clean macOS installation.
+
+## Python releases
+
+The [release workflow](.github/workflows/publish.yml) builds the source
+archive and tests native wheels on Linux x86-64, Linux ARM64 and Apple
+silicon. Keep the wheel hashes in `distribution/build.txt` and
+`distribution/runtime.txt` up to date when changing those dependencies.
+
+Before publishing, check that the PyPI trusted publisher for `libresbx` matches
+the repository `lirazsiri/libresbx`, workflow `publish.yml` and GitHub
+environment `pypi`. Only the upload job may request a publishing token.

@@ -224,7 +224,9 @@ def test_test_bootstrap_is_explicit_and_exactly_constrained():
     assert "requirements-test.txt" in makefile
     assert requirements
     for raw in requirements:
-        requirement = Requirement(raw)
+        pin, *hashes = raw.split(" --hash=")
+        assert hashes and all(re.fullmatch(r"sha256:[0-9a-f]{64}", h) for h in hashes), raw
+        requirement = Requirement(pin)
         assert len(requirement.specifier) == 1, raw
         specifier, = requirement.specifier
         assert specifier.operator == "==", raw

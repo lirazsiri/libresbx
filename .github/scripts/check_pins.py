@@ -1,5 +1,6 @@
-"""Compare every exact test pin, including platform-specific ones, with a public feed."""
+"""Compare every exact CI pin, including platform-specific ones, with a public feed."""
 import json
+import re
 import sys
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -15,7 +16,10 @@ def pins(path):
         line = line.partition("#")[0].strip()
         if not line:
             continue
-        req = Requirement(line)
+        pin, *hashes = line.split(" --hash=")
+        if not hashes or not all(re.fullmatch(r"sha256:[0-9a-f]{64}", h) for h in hashes):
+            raise ValueError(f"Expected SHA-256 hashes for {pin}")
+        req = Requirement(pin)
         spec, = req.specifier
         if spec.operator != "==":
             raise ValueError(f"Expected exact pin for {req.name}")
@@ -64,7 +68,13 @@ def aikido(packages):
 
 if __name__ == "__main__":
     check = {"osv": osv, "aikido": aikido}[sys.argv[1]]
-    packages = pins(Path("requirements-test.txt"))
+    files = (
+        "requirements-test.txt",
+        "requirements-fuzz.txt",
+        "distribution/build.txt",
+        "distribution/runtime.txt",
+    )
+    packages = sorted({package for name in files for package in pins(Path(name))})
     print(f"Checking {len(packages)} pinned packages against {check.__name__}")
     findings = list(check(packages))
     if findings:
