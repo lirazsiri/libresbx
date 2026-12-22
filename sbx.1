@@ -1091,22 +1091,22 @@ to a built-in
 .B claude
 or
 .B codex
-run to select the shared browser environment. After the sandbox is ready,
-LibreSBX prints the takeover URL
-.BR http://127.0.0.1:6901 .
-The image includes Chrome, Openbox, and KasmVNC. Chrome DevTools Protocol is
-available to software inside the guest at
+run to share the agent's Chrome window. Open the printed link at
+.BR http://127.0.0.1:6901
+in a browser. The agent can use Chrome DevTools Protocol inside the guest at
 .BR 127.0.0.1:9222 .
 .PP
-This proof of concept publishes host port 6901 on loopback. Its VNC server has
-no password, so do not proxy it to an untrusted network without an authenticated
-gateway. The fixed host port permits one running VNC sandbox at a time. A
-remote sandbox driver must expose guest port 6901 through its authenticated
-session endpoint.
+VNC uses the regular public agent image without Docker. On first creation,
+the guest needs network access to Ubuntu and Google to install Chrome, Openbox,
+TigerVNC and noVNC. Allow a few minutes and about 1 GB of additional guest disk
+space. Restarts reuse the installed packages and browser profile.
 .PP
-VNC mode selects
-.B ghcr.io/liraz/vncsbx:proof-of-concept
-for both built-in agents and takes precedence over Docker mode. If Docker and
+The passwordless desktop is published on host loopback only. Anyone with
+access to this port can control the desktop. Only one running VNC sandbox
+can use port 6901 at a time. Remote drivers must expose the port through
+an authenticated session endpoint.
+.PP
+VNC takes precedence over Docker mode. If Docker and
 VNC are both requested explicitly, LibreSBX warns and does not prepare Docker
 storage. Use
 .B \--no-vnc

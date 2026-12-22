@@ -21,7 +21,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from libresbx import microsandbox_backend
+from libresbx import microsandbox_backend, vnc
 from libresbx.codex_credentials import (
     CodexCredentialDependencies,
 )
@@ -11609,6 +11609,7 @@ def test_template_published_tcp_port_is_loopback_only_and_part_of_identity(tmp_p
     assert plan.published_tcp_ports == ((6901, 6901),)
     assert ("--port", "127.0.0.1:6901:6901") in tuple(zip(argv, argv[1:]))
     assert "PUBLISH_TCP 6901 6901" in dry_run
+    assert not plan.vnc_enabled
     assert plan.sandbox_name != without_published_port.sandbox_name
     with pytest.raises(ValueError, match="published TCP ports require network access"):
         _plan(tmp_path, template=template, network=False)
@@ -15701,6 +15702,65 @@ class PreparationRunner:
                 return subprocess.CompletedProcess(argv, 17, "", "provider detail")
             return subprocess.CompletedProcess(argv, 0, "", "")
         return subprocess.CompletedProcess(argv, 0, "", "")
+
+
+@pytest.mark.parametrize("status", (None, "Running", "Stopped"))
+def test_vnc_installs_once_and_waits_before_takeover(tmp_path, status):
+    plan = _plan(tmp_path, template=builtin_template("codex", vnc=True), agent="codex")
+    if status:
+        plan = replace(plan, template=None)
+    runner = PreparationRunner(plan, present=status is not None, status=status or "Running")
+    ready = []
+    session = MicrosandboxSession(
+        plan, executable="/usr/bin/msb", host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+        ready=lambda _: ready.append(len(runner.calls)),
+    )
+
+    session.execute()
+
+    commands = [argv for argv, _ in runner.calls]
+    installs = [argv for argv in commands if argv[-1] == vnc.INSTALL]
+    assert len(installs) == (1 if status is None else 0)
+    if installs:
+        assert "root" in installs[0]
+    waits = [i for i, argv in enumerate(commands) if argv[-1] == vnc.WAIT]
+    assert len(waits) == 1 and waits[0] < ready[0]
+    if installs:
+        assert commands.index(installs[0]) < waits[0]
+    assert commands[ready[0]] == plan.exec_argv("/usr/bin/msb")
+
+
+@pytest.mark.parametrize("step", [vnc.INSTALL, vnc.WAIT], ids=["install", "ready"])
+def test_failed_vnc_creation_removes_only_new_guest_and_skips_takeover(tmp_path, step):
+    plan = _plan(tmp_path, template=builtin_template("codex", vnc=True), agent="codex")
+    runner = PreparationRunner(plan, fail_instruction_once=step)
+    ready = []
+    session = MicrosandboxSession(
+        plan, executable="/usr/bin/msb", host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner), ready=ready.append,
+    )
+    with pytest.raises(InfrastructureFailure, match="VNC desktop"):
+        session.execute()
+    assert not runner.present
+    assert not ready
+    assert not any(argv == plan.exec_argv("/usr/bin/msb") for argv, _ in runner.calls)
+
+
+def test_vnc_failed_restart_restores_stopped_guest_without_reinstalling(tmp_path):
+    plan = _plan(tmp_path, template=builtin_template("codex", vnc=True), agent="codex")
+    runner = PreparationRunner(
+        plan, present=True, status="Stopped", fail_instruction_once=vnc.WAIT,
+    )
+    session = MicrosandboxSession(
+        plan, executable="/usr/bin/msb", host_environment={},
+        dependencies=MicrosandboxDependencies(run=runner),
+    )
+    with pytest.raises(InfrastructureFailure, match="VNC desktop"):
+        session.execute()
+    assert runner.present
+    assert [argv[1] for argv, _ in runner.calls][-3:] == ["start", "exec", "stop"]
+    assert not any(argv[-1] == vnc.INSTALL for argv, _ in runner.calls)
 
 
 def test_session_creates_agent_sandbox_and_preserves_workload_exit(tmp_path):

@@ -205,21 +205,17 @@ details.
 
 ### Take over the browser desktop
 
-Add `--vnc` to a built-in Claude or Codex run to select the shared browser
-environment. LibreSBX prints a takeover link at
-<http://127.0.0.1:6901> after the sandbox is ready. The image includes Chrome,
-Openbox, KasmVNC, and a Chrome DevTools Protocol endpoint at
-`127.0.0.1:9222` inside the guest, while retaining the normal coding-agent
-command and credential handling.
+Add `--vnc` to a built-in Claude or Codex run. Open the printed link at
+<http://127.0.0.1:6901> to control the same Chrome window as the agent.
+Chrome DevTools Protocol is available inside the guest at `127.0.0.1:9222`.
 
-The proof of concept publishes only host loopback port 6901 and the VNC server
-has no password. Keep it on loopback. The fixed host port permits one running
-VNC sandbox at a time. Remote sandbox drivers must expose the guest port through
-their authenticated session endpoint.
+The first run uses the regular public agent image and installs Chrome and a
+minimal desktop from Google and Ubuntu. Allow a few minutes and about 1 GB of
+guest disk space. Restarts reuse the installation.
 
-VNC mode selects its own image and takes precedence over Docker mode. If both
-are requested explicitly, LibreSBX warns and does not prepare Docker storage.
-Use `--no-vnc` to override a saved `vnc` setting.
+The link has no password. Keep it on loopback. Only one VNC sandbox can use
+port 6901 at a time. VNC takes precedence over Docker mode. Use `--no-vnc`
+to override a saved `vnc` setting.
 
 ### Detachable sessions
 

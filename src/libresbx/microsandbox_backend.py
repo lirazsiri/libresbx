@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 
+from . import vnc
 from .codex_credentials import (
     CODEX_OAUTH_SECRET_ENV,
     CodexCredentialDependencies,
@@ -45,7 +46,6 @@ from .environment_templates import (
     BUILTIN_NON_DOCKER_TEMPLATE_IMAGES,
     BUILTIN_TEMPLATE_ENTRYPOINTS,
     BUILTIN_TEMPLATE_IMAGES,
-    BUILTIN_VNC_TEMPLATE_IMAGES,
     ResolvedTemplate,
     TemplateRun,
     codex_oauth_facade_template,
@@ -691,7 +691,6 @@ def _agent_credential_destination(agent: str, effective_image: str) -> str:
         in {
             *BUILTIN_TEMPLATE_IMAGES.values(),
             *BUILTIN_NON_DOCKER_TEMPLATE_IMAGES.values(),
-            *BUILTIN_VNC_TEMPLATE_IMAGES.values(),
         }
         else _DEFAULT_AGENT_HOME
     )
@@ -1968,6 +1967,11 @@ class MicrosandboxPlan:
         return tuple(argv)
 
     @property
+    def vnc_enabled(self) -> bool:
+        # Reuse restores the original init even when it drops the creation template.
+        return self.init_arguments == vnc.INIT_ARGUMENTS
+
+    @property
     def docker_volume_name(self) -> str | None:
         if self.docker_capable is not True:
             return None
@@ -2127,7 +2131,6 @@ class MicrosandboxPlan:
             in {
                 BUILTIN_TEMPLATE_IMAGES.get(self.agent),
                 BUILTIN_NON_DOCKER_TEMPLATE_IMAGES.get(self.agent),
-                BUILTIN_VNC_TEMPLATE_IMAGES.get(self.agent),
             }
             and not projection.directory
             and projection.destination
@@ -2155,7 +2158,6 @@ class MicrosandboxPlan:
             in {
                 BUILTIN_TEMPLATE_IMAGES.get(self.agent),
                 BUILTIN_NON_DOCKER_TEMPLATE_IMAGES.get(self.agent),
-                BUILTIN_VNC_TEMPLATE_IMAGES.get(self.agent),
             }
             and projection.mode is ProjectionMode.READ_ONLY
             and any(
@@ -7993,6 +7995,7 @@ class MicrosandboxSession:
                 )
             if (
                 self.plan.docker_capable is True
+                or self.plan.vnc_enabled
                 or (
                     not self.plan.reuse_existing_configuration
                     and not preparation_completed
@@ -8008,6 +8011,8 @@ class MicrosandboxSession:
                         self._validate_mask_readiness()
                     if self.plan.docker_capable is True:
                         self._establish_docker_readiness()
+                    if self.plan.vnc_enabled:
+                        self._prepare_vnc(install=False)
                 except InfrastructureFailure as primary:
                     if started_for_readiness:
                         try:
@@ -8018,7 +8023,7 @@ class MicrosandboxSession:
                                     "--quiet",
                                     self.plan.sandbox_name,
                                 ),
-                                "restore stopped sandbox after mask readiness failure",
+                                "restore stopped sandbox after readiness failure",
                             )
                         except InfrastructureFailure as restoration:
                             raise _failure(
@@ -8457,6 +8462,8 @@ class MicrosandboxSession:
                     "set workspace parent ownership",
                 )
             self._prepare_isolated_workspace_ownership()
+            if self.plan.vnc_enabled:
+                self._prepare_vnc(install=True)
             if self.plan.docker_capable is True:
                 self._validate_docker_mounts(self._inspect())
                 self._establish_docker_readiness()
@@ -8576,6 +8583,23 @@ class MicrosandboxSession:
             "the volume while that sandbox exists. After verifying the sandbox "
             "is absent and the exact volume is invocation-owned, remove it "
             f"manually with 'msb volume rm --quiet {name}'."
+        )
+
+    def _prepare_vnc(self, *, install: bool) -> None:
+        prefix = (self.executable, "exec", "--no-tty", "--quiet", "--workdir", "/")
+        if install:
+            self._report("Installing Chrome and the VNC desktop in the sandbox.")
+            self._checked(
+                (*prefix, "--user", "root", self.plan.sandbox_name,
+                 "--", "/bin/sh", "-c", vnc.INSTALL),
+                "install Chrome and the VNC desktop",
+                waiting="Still installing the VNC desktop",
+                timeout=900, quiet=True, bounded_output=True,
+            )
+        self._checked(
+            (*prefix, self.plan.sandbox_name, "--", "/bin/sh", "-c", vnc.WAIT),
+            "wait for the VNC desktop and Chrome DevTools",
+            timeout=45, quiet=True, bounded_output=True,
         )
 
     def _probe_docker_once(self) -> bool:
@@ -10013,6 +10037,8 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
             f"# digest {_dry_run_quote(plan.template.digest or '<deferred>')}",
             f"# effective-image {_dry_run_quote(plan.image)}",
         ]
+        if plan.vnc_enabled:
+            template_lines.append("# Install Chrome and the VNC desktop on first creation")
         if plan.template.entrypoint is not None:
             template_lines.append(
                 "# entrypoint "

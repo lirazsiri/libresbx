@@ -18,6 +18,7 @@ from .codex_credentials import (
     is_valid_codex_last_refresh,
 )
 from .errors import InfrastructureFailure, OutputStream
+from .vnc import INIT_ARGUMENTS as VNC_INIT_ARGUMENTS
 
 
 _PINNED_IMAGE = re.compile(
@@ -38,26 +39,9 @@ BUILTIN_NON_DOCKER_TEMPLATE_IMAGES = {
     "codex": "docker/sandbox-templates:codex",
     "opencode": "docker/sandbox-templates:codex",
 }
-BUILTIN_VNC_TEMPLATE_IMAGES = {
-    "claude": "ghcr.io/liraz/vncsbx:proof-of-concept",
-    "codex": "ghcr.io/liraz/vncsbx:proof-of-concept",
-    "opencode": "ghcr.io/liraz/vncsbx:proof-of-concept",
-}
 BUILTIN_VNC_PUBLISHED_PORTS = ((6901, 6901),)
 _BUILTIN_AGENT_INIT = "/usr/bin/tini"
 _BUILTIN_AGENT_INIT_ARGUMENTS = ("--", "/bin/sleep", "infinity")
-_BUILTIN_VNC_INIT = "/usr/bin/tini"
-_BUILTIN_VNC_INIT_ARGUMENTS = (
-    "--",
-    "/usr/sbin/runuser",
-    "-u",
-    "agent",
-    "--",
-    "env",
-    "HOME=/home/agent",
-    "USER=agent",
-    "vncsbx-start",
-)
 BUILTIN_TEMPLATE_ENTRYPOINTS: dict[str, tuple[str, ...]] = {
     "claude": (
         "claude",
@@ -93,7 +77,6 @@ fi
 __all__ = [
     "BUILTIN_TEMPLATE_IMAGES",
     "BUILTIN_NON_DOCKER_TEMPLATE_IMAGES",
-    "BUILTIN_VNC_TEMPLATE_IMAGES",
     "ResolvedTemplate",
     "TemplateCopy",
     "TemplateRun",
@@ -332,9 +315,7 @@ def builtin_template(
 ) -> ResolvedTemplate | None:
     """Return the shipped default template for a known agent name, if any."""
 
-    if vnc:
-        images = BUILTIN_VNC_TEMPLATE_IMAGES
-    elif docker:
+    if docker and not vnc:
         images = BUILTIN_TEMPLATE_IMAGES
     else:
         images = BUILTIN_NON_DOCKER_TEMPLATE_IMAGES
@@ -391,12 +372,9 @@ def builtin_template(
         builtin_state_copies=copies,
         preparation_digest=preparation_digest,
         published_tcp_ports=(BUILTIN_VNC_PUBLISHED_PORTS if vnc else ()),
-        init=(_BUILTIN_VNC_INIT if vnc else _BUILTIN_AGENT_INIT),
-        init_arguments=(
-            _BUILTIN_VNC_INIT_ARGUMENTS
-            if vnc
-            else _BUILTIN_AGENT_INIT_ARGUMENTS
-        ),
+        environment=(("DISPLAY", ":1"),) if vnc else (),
+        init=_BUILTIN_AGENT_INIT,
+        init_arguments=VNC_INIT_ARGUMENTS if vnc else _BUILTIN_AGENT_INIT_ARGUMENTS,
     )
 
 
@@ -563,7 +541,7 @@ def overlay_builtin_template(
         (*base.copies, *overlay.copies),
         digest,
         overlay.runs,
-        overlay.environment,
+        (*base.environment, *overlay.environment),
         overlay.entrypoint if overlay.entrypoint is not None else base.entrypoint,
         overlay.command if overlay.command is not None else base.command,
         builtin_agent=base.builtin_agent,

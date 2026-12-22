@@ -137,7 +137,7 @@ class TestKvmWorkspacePolicyDryRun:
         assert "physical-allocation=unobserved" in result.stdout
 
     @pytest.mark.parametrize("agent", ("claude", "codex"))
-    def test_vnc_preview_selects_shared_image_port_and_overrides_docker(
+    def test_vnc_preview_selects_public_agent_image_port_and_overrides_docker(
         self, sandbox_bin, tmp_path, agent
     ):
         home = tmp_path / "home"
@@ -153,12 +153,14 @@ class TestKvmWorkspacePolicyDryRun:
         )
 
         assert result.returncode == 0, result.stderr
-        assert "# effective-image ghcr.io/liraz/vncsbx:proof-of-concept" in result.stdout
+        tag = "claude-code" if agent == "claude" else "codex"
+        assert f"# effective-image docker/sandbox-templates:{tag}\n" in result.stdout
+        assert "Install Chrome and the VNC desktop" in result.stdout
         assert "PUBLISH_TCP 6901 6901" in result.stdout
         assert "--port 127.0.0.1:6901:6901" in result.stdout
         assert "--init /usr/bin/tini" in result.stdout
         assert "--init-arg -s" in result.stdout
-        assert "--init-arg vncsbx-start" in result.stdout
+        assert "exec /usr/local/bin/libresbx-vnc" in result.stdout
         assert "# requested off" in result.stdout
         assert "no Docker volume will be prepared" in result.stderr
 

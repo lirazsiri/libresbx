@@ -101,27 +101,31 @@ def test_builtin_agent_templates_install_missing_clis_with_verbose_output():
     assert "else npm install --global @anthropic-ai/claude-code@latest; fi" in claude.agent_fallback_run.command
 
 
-@pytest.mark.parametrize("agent", ("claude", "codex"))
-def test_builtin_vnc_templates_share_the_browser_image_and_agent_contract(agent):
-    template = builtin_template(agent, docker=False, vnc=True)
+@pytest.mark.parametrize("agent", ("claude", "codex", "opencode"))
+def test_builtin_vnc_uses_the_public_agent_image_and_command(agent):
+    template = builtin_template(agent, vnc=True)
+    ordinary = builtin_template(agent, docker=False)
 
-    assert template is not None
-    assert template.image == "ghcr.io/liraz/vncsbx:proof-of-concept"
+    assert template.image == ordinary.image
     assert template.builtin_agent == agent
-    assert template.command == environment_templates.BUILTIN_TEMPLATE_ENTRYPOINTS[agent]
+    assert template.command == ordinary.command
     assert template.published_tcp_ports == ((6901, 6901),)
+    assert template.environment == (("DISPLAY", ":1"),)
     assert template.init == "/usr/bin/tini"
-    assert template.init_arguments == (
-        "--",
-        "/usr/sbin/runuser",
-        "-u",
-        "agent",
-        "--",
-        "env",
-        "HOME=/home/agent",
-        "USER=agent",
-        "vncsbx-start",
+    assert "--reuid=agent" in template.init_arguments
+    assert "libresbx-vnc" in template.init_arguments[-1]
+    assert not ordinary.published_tcp_ports
+    assert not ordinary.environment
+
+
+def test_vnc_overlay_keeps_desktop_and_custom_environment():
+    overlay = ResolvedTemplate(
+        path="/fixture/codex", image=None, copies=(), digest="a" * 64,
+        environment=(("CUSTOM", "yes"),),
     )
+    template = overlay_builtin_template("codex", overlay, vnc=True)
+    assert template.environment == (("DISPLAY", ":1"), ("CUSTOM", "yes"))
+    assert template.init_arguments == builtin_template("codex", vnc=True).init_arguments
 
 
 @pytest.mark.parametrize(
