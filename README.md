@@ -1,6 +1,6 @@
 # LibreSBX
 
-[![Snyk advisories](docs/snyk.svg)](https://security.snyk.io/package/pip/libresbx)
+[![Snyk advisories](https://github.com/lirazsiri/libresbx/actions/workflows/snyk.yml/badge.svg?branch=main)](https://security.snyk.io/package/pip/libresbx)
 [![Aikido malware list](https://github.com/lirazsiri/libresbx/actions/workflows/aikido.yml/badge.svg?branch=main)](https://github.com/lirazsiri/libresbx/actions/workflows/aikido.yml)
 [![ClamAV](https://github.com/lirazsiri/libresbx/actions/workflows/clamav.yml/badge.svg?branch=main)](https://github.com/lirazsiri/libresbx/actions/workflows/clamav.yml)
 

@@ -1,0 +1,28 @@
+name: Snyk advisories
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/snyk.yml]
+  schedule:
+    - cron: '37 6 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  latest-release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Check the latest LibreSBX release for direct advisories
+        run: |
+          url=https://security.snyk.io/package/pip/libresbx
+          report="$RUNNER_TEMP/snyk.html"
+          curl --fail --silent --show-error --retry 2 --max-time 30 "$url" -o "$report"
+          # Require an explicit result so an error page cannot turn the badge green.
+          if ! grep -Fq '/package/pip/libresbx/' "$report" ||
+             ! grep -Fq '>No vulnerabilities found in the latest version<' "$report"; then
+            echo "::error::Could not confirm a clean result for the latest release. See $url"
+            exit 1
+          fi
+          echo "Snyk reports no direct vulnerabilities in the latest release. See $url"
