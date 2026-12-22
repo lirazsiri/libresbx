@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+# Resolve package-manager symlinks without relying on GNU readlink -f.
+entry=$0
+while [ -L "$entry" ]; do
+  target=$(readlink "$entry")
+  case "$target" in
+    /*) entry=$target ;;
+    *) entry=$(dirname "$entry")/$target ;;
+  esac
+done
+root=$(CDPATH='' cd -P "$(dirname "$entry")/.." && pwd)
+exec "$root/python/bin/python3" -I -c 'from libresbx.cli import main; raise SystemExit(main())' "$@"
