@@ -53,7 +53,7 @@ You can verify a file directly against GitHub's signed release record with a
 recent GitHub CLI. For example, for the x86-64 Linux archive run
 
 ```sh
-gh release verify-asset v1.1.0 libresbx-1.1.0-x86_64-unknown-linux-gnu.tar.gz -R lirazsiri/libresbx
+gh release verify-asset v1.1.1 libresbx-1.1.1-x86_64-unknown-linux-gnu.tar.gz -R lirazsiri/libresbx
 ```
 
 In a directory containing just the matching download, use
