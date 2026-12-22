@@ -1,4 +1,4 @@
-"""Compare every exact test pin, including platform-specific ones, with a public feed."""
+"""Compare every exact CI pin, including platform-specific ones, with a public feed."""
 import json
 import re
 import sys
@@ -65,7 +65,7 @@ def aikido(packages):
 
 if __name__ == "__main__":
     check = {"osv": osv, "aikido": aikido}[sys.argv[1]]
-    packages = pins(Path("requirements-test.txt"))
+    packages = pins(Path("requirements-test.txt")) + pins(Path("requirements-fuzz.txt"))
     print(f"Checking {len(packages)} pinned packages against {check.__name__}")
     findings = list(check(packages))
     if findings:
