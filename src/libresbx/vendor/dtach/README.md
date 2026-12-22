@@ -59,3 +59,13 @@ binutils 2.45.1, and make 4.4.1 packages and verifies both checksums.
 `MUSL-AARCH64-COPYRIGHT` contains musl 1.2.6's license notice;
 `GCC-COPYING.RUNTIME` also applies to this payload. Both payloads remain
 static executables that run inside Linux guests, never on the macOS host.
+
+## Source-only packaging
+
+In a disposable checkout or unpacked source distribution, run
+`bash distribution/build-guest-tools.sh` before building the wheel. This
+requires Zig with Linux musl cross-compilation support, Python 3.10+, make,
+tar and shasum. It verifies the included upstream source, builds both static
+Linux executables and updates the package's expected digests to match the
+local build. It does not need Docker or a guest. This changes files in the
+build tree. Do not commit those generated files over the release payloads.

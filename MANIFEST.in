@@ -9,3 +9,4 @@ include docs/git-demo.gif
 include docs/git-demo.md
 include requirements-test.txt
 include docs/snyk.svg
+include distribution/build-guest-tools.sh
