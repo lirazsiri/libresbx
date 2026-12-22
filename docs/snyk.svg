@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="136" height="20" role="img" aria-label="Snyk advisories">
+  <title>Snyk advisories for the LibreSBX package</title>
+  <linearGradient id="base" x2="0" y2="1">
+    <stop stop-color="#444d56"/>
+    <stop offset="1" stop-color="#24292e"/>
+  </linearGradient>
+  <rect width="136" height="20" rx="3" fill="url(#base)"/>
+  <path fill="#5346a3" d="M56 0h77q3 0 3 3v14q0 3-3 3H56z"/>
+  <g fill="none" stroke-width="1.4" stroke-linejoin="round">
+    <path stroke="#bdc7d2" d="M11 3 5.5 5v4q0 5 5.5 8 5.5-3 5.5-8V5z"/>
+    <path stroke="white" d="M122 13.5l7-7m-6 0h6v6"/>
+  </g>
+  <g fill="white" font-family="DejaVu Sans,Verdana,Geneva,sans-serif" font-size="11">
+    <text x="22" y="14">Snyk</text>
+    <text x="62" y="14">advisories</text>
+  </g>
+</svg>

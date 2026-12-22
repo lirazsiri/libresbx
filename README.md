@@ -1,6 +1,6 @@
 # LibreSBX
 
-[![OSV advisories](https://github.com/lirazsiri/libresbx/actions/workflows/osv.yml/badge.svg?branch=main)](https://github.com/lirazsiri/libresbx/actions/workflows/osv.yml)
+[![Snyk advisories](docs/snyk.svg)](https://security.snyk.io/package/pip/libresbx)
 [![Aikido malware list](https://github.com/lirazsiri/libresbx/actions/workflows/aikido.yml/badge.svg?branch=main)](https://github.com/lirazsiri/libresbx/actions/workflows/aikido.yml)
 [![ClamAV](https://github.com/lirazsiri/libresbx/actions/workflows/clamav.yml/badge.svg?branch=main)](https://github.com/lirazsiri/libresbx/actions/workflows/clamav.yml)
 
@@ -25,9 +25,8 @@ curl -fsSL https://raw.githubusercontent.com/lirazsiri/libresbx/main/install.sh 
 
 With Python 3.10+, see [how to install LibreSBX from PyPI](docs/installation.md#install-from-pypi).
 
-Supports **Apple silicon macOS** and **AMD64/ARM64 Linux** with glibc 2.28+
-and accessible `/dev/kvm`. Intel Macs are unsupported by Microsandbox;
-Linux VMs need nested virtualization.
+- **macOS** on Apple silicon
+- **Linux** on AMD64 or ARM64 with glibc 2.28+ and read/write access to `/dev/kvm`
 
 Try `sbx /bin/echo hello`. See [installation and update details](docs/installation.md).
 Clipboard paste needs `wl-clipboard` (Wayland) or `xclip` (X11).
@@ -45,10 +44,9 @@ sbx codex
 ```
 
 LibreSBX creates or reuses a sandbox for the project. Ask the agent to commit
-its changes. When the session ends, we fetch sandbox branches containing
-commits that are not already on the host. They usually appear as remote branches
-such as `sbx/main`; if that name is already in use, you might see `sbx-1/main`
-instead.
+its changes. When the session ends, LibreSBX fetches branches with new
+commits. They appear as remote branches such as `sbx/main`. If the `sbx`
+prefix is taken, LibreSBX picks a free one, such as `sbx-1/main`.
 
 Treat fetched work as untrusted. Review its commits before importing anything:
 
@@ -75,8 +73,9 @@ sbx --dry-run command arg           # preview without starting anything
 
 ## Command reference
 
-Use `sbx [DIRECTORY] [COMMAND [ARG...]]`. The
-`run` command is normally implicit, and `codex`, `claude`, and `opencode` are built-in
+Use `sbx [DIRECTORY] [COMMAND [ARG...]]`. The `run` command is implicit
+unless you name another LibreSBX command. For example, `sbx codex` runs
+`sbx run codex`. The names `codex`, `claude`, and `opencode` are built-in
 template names, not additional top-level commands. Put run options before the
 directory or command, including with explicit `run`: `sbx --no-net run codex`.
 An unqualified directory reuses its only sandbox, creates one when none exists,
@@ -85,7 +84,7 @@ and reports ambiguity when several exist. A template such as `claude` or
 
 | Command | Task |
 |---|---|
-| `sbx run ...` | Run a template or arbitrary command; usually implicit |
+| `sbx run ...` | Run a template or command |
 | `sbx ls [SELECTOR]` | List sandboxes for this directory, or use `/` for all |
 | `sbx sessions [SELECTOR]` | List detachable sessions |
 | `sbx attach [SELECTOR[:SESSION]]` | Reattach a detachable session |
@@ -93,7 +92,7 @@ and reports ambiguity when several exist. A template such as `claude` or
 | `sbx sync [SELECTOR] [--all] [--fetch] [--push]` | Exchange committed branches and run sync hooks |
 | `sbx stop [SELECTOR]` | Stop matching sandboxes |
 | `sbx ports [SANDBOX]` | List, publish, or unpublish guest TCP ports |
-| `sbx rm [--all] [--force] SELECTOR` | Remove sandboxes; force may discard work |
+| `sbx rm [--all] [--force] SELECTOR` | Remove sandboxes. `--force` can discard uncommitted work |
 | `sbx cp SOURCE DESTINATION` | Copy a file to or from a sandbox |
 | `sbx diagnose` | Check local prerequisites (`doctor` is an alias) |
 | `sbx update` | Install the latest published stable LibreSBX release |
@@ -164,7 +163,7 @@ sbx ports -8080
 The first publish requires a running sandbox. TCP mappings bind to host
 loopback by default. Use `3000:8080/tcp4` for fixed IPv4,
 `[::1]:3000:8080/tcp6` for IPv6, or an explicit nonloopback address for remote
-access. Changing mappings may briefly interrupt existing forwards.
+access. Changing mappings can briefly interrupt existing forwards.
 
 Microsandbox owns guest shutdown. LibreSBX does not enumerate or wait for guest
 processes; it retires only host forwarding when the sandbox stops. The mappings
@@ -252,8 +251,8 @@ use `/ --all` to synchronize all sandboxes.
 
 ### Add a synchronization hook
 
-For example, a hook at `/absolute/path/to/after-sync` could run the project's
-tests inside the sandbox:
+This example hook at `/absolute/path/to/after-sync` runs the project's tests
+inside the sandbox.
 
 ```sh
 #!/bin/sh
@@ -341,7 +340,7 @@ and template grammar live in `man sbx`.
 
 ## Development
 
-OSV and Aikido check [test dependencies](requirements-test.txt).
+[OSV](https://github.com/lirazsiri/libresbx/actions/workflows/osv.yml) and [Aikido](https://github.com/lirazsiri/libresbx/actions/workflows/aikido.yml) check [test dependencies](requirements-test.txt).
 
 ```bash
 python3 -m pip install -e ".[test]"
