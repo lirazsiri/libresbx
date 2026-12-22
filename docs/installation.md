@@ -3,6 +3,9 @@
 The [shell installer](../README.md#install) installs missing host tools,
 including Python, Git and Microsandbox. It tracks published stable releases.
 
+On NixOS, use `nix profile add github:lirazsiri/libresbx` or the
+[declarative NixOS module](nixos.md#install-declaratively).
+
 ## Install from PyPI
 
 In a Python 3.10+ virtual environment, run

@@ -1,0 +1,31 @@
+name: Nix package
+on:
+  workflow_dispatch:
+  push:
+    paths: ['flake.nix', 'flake.lock', 'default.nix', 'nixos.nix', '.github/workflows/nix.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Nix from Ubuntu
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y nix-bin nix-setup-systemd
+          sudo systemctl start nix-daemon.socket
+      - name: Build and check both entry points
+        env:
+          NIX_CONFIG: experimental-features = nix-command flakes
+          NIX_REMOTE: daemon
+        run: |
+          nix build -L --no-write-lock-file .
+          result/bin/sbx --help
+          result/bin/libresbx --dry-run /bin/true | grep -F /bin/msb

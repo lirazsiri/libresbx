@@ -179,6 +179,19 @@ def test_unsupported_hosts_fail_before_mutation(installation, changes, message):
     assert not any(c[0] in ('curl', 'uv', 'apt-get') for c in calls)
 
 
+def test_nixos_points_to_native_package_before_installing(installation):
+    run, home, bindir, payloads, checkout, _ = installation
+    (bindir / 'nixos-version').symlink_to(payloads / 'uname')
+    result, calls = run()
+    assert result.returncode != 0
+    assert 'nix profile add github:lirazsiri/libresbx' in result.stderr
+    result, calls = run('--source', str(checkout))
+    assert result.returncode != 0
+    assert 'nix profile add .' in result.stderr
+    assert not (home / '.local').exists()
+    assert all(call[0] == 'uname' for call in calls)
+
+
 def test_existing_tools_and_local_source_need_no_downloads(installation):
     run, home, bindir, payloads, checkout, _ = installation
     for name in ('uv', 'msb'):

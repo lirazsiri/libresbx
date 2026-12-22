@@ -32,3 +32,6 @@ research/
 .warp
 .mcp.json
 artifacts/
+
+# Nix build output
+/result

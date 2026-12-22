@@ -15,13 +15,19 @@ return to the host as remote branches without changing your checkout.
 
 ## Install
 
+[NixOS](docs/nixos.md) with flakes
+
+```sh
+nix profile add github:lirazsiri/libresbx
+```
+
 **Automatic setup**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/lirazsiri/libresbx/v1.1.0/install.sh | sh && export PATH="$HOME/.local/bin:$PATH"
 ```
 
-**Python 3.10+**
+[PyPI](https://pypi.org/project/libresbx/) with Python 3.10+
 
 ```sh
 pip install libresbx
@@ -34,9 +40,6 @@ pip install libresbx
 
 [More options](docs/installation.md) · Try `sbx /bin/echo hello`.
 Clipboard paste needs `wl-clipboard` (Wayland) or `xclip` (X11).
-
-For pipx development, use `make install`.
-`make install-man` installs manuals.
 
 ## Quick start
 
