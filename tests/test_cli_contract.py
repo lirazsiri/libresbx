@@ -2984,7 +2984,11 @@ def test_compatibility_lifecycle_exec_admits_exact_header_codex_before_recovery(
                         "labels": {
                             "sbx.codex-boundary-schema": schema,
                             "sbx.codex-auth-mode": "oauth",
-                            "sbx.codex-account-id": "account-1",
+                            "sbx.codex-account-id": (
+                                microsandbox_backend.load_codex_oauth_credentials(
+                                    str(codex_home / "auth.json")
+                                ).account_identity
+                            ),
                         },
                         "network": {
                             "secrets": {
@@ -3089,7 +3093,10 @@ def test_compatibility_lifecycle_exec_refreshes_claude_secret_before_recovery(
                             "sbx.claude-boundary-schema": "2",
                             "sbx.claude-auth-mode": "oauth",
                             "sbx.claude-account-id": (
-                                "account-uuid:organization-uuid"
+                                microsandbox_backend.load_claude_oauth_credentials(
+                                    str(claude_home / ".credentials.json"),
+                                    str(home / ".claude.json"),
+                                ).account_identity
                             ),
                         },
                         "network": {

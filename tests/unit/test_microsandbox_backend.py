@@ -17033,3 +17033,41 @@ def test_nested_virtualization_rejects_old_runtime_before_creation(tmp_path):
     with pytest.raises(InfrastructureFailure, match="Nested virtualization requires Microsandbox 0.7.13"):
         session.prepare()
     assert calls == [("/usr/bin/msb", "--version")]
+
+
+@pytest.mark.parametrize("provider", ["codex", "claude"])
+def test_recovery_rejects_a_different_host_account(monkeypatch, provider):
+    backend = microsandbox_backend
+    secret = (backend.CODEX_OAUTH_SECRET_ENV if provider == "codex"
+              else backend.CLAUDE_OAUTH_SECRET_ENV)
+    monkeypatch.setattr(
+        backend, f"load_{provider}_oauth_credentials",
+        lambda *_: SimpleNamespace(account_identity="other", access_token="fixture"),
+    )
+    inspected = backend._InspectedSandbox(
+        "box", "Stopped",
+        {f"sbx.{provider}-auth-mode": "oauth", f"sbx.{provider}-account-id": "selected"},
+        ((secret, backend._PROVIDER_SECRET_HOSTS[secret]),),
+    )
+    with pytest.raises(InfrastructureFailure, match="account does not match"):
+        backend._lifecycle_reconcile_secrets(
+            lambda *_a, **_kw: pytest.fail("must not rotate a secret"),
+            "/msb", "box", {"HOME": "/fixture"}, inspected,
+        )
+
+
+@pytest.mark.parametrize("hosts", [[], [{"exact": "wrong.invalid"}],
+                                   [{"exact": "openrouter.ai"}, {"exact": "other.invalid"}]])
+def test_recovery_requires_one_expected_provider_destination(monkeypatch, hosts):
+    backend = microsandbox_backend
+    monkeypatch.setattr(backend, "load_openrouter_key", lambda *_: pytest.fail("must not load a key"))
+    entry = {"env_var": backend.OPENROUTER_SECRET, "allowed_hosts": hosts}
+    secrets = backend._inspection_declared_secrets({"network": {"secrets": {"secrets": [entry]}}})
+    inspected = backend._InspectedSandbox(
+        "box", "Stopped", {backend._AGENT_KIND_LABEL: "opencode"}, secrets,
+    )
+    with pytest.raises(InfrastructureFailure, match="Invalid sandbox destination"):
+        backend._lifecycle_reconcile_secrets(
+            lambda *_a, **_kw: pytest.fail("must not rotate a secret"),
+            "/msb", "box", {}, inspected,
+        )

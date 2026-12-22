@@ -4392,6 +4392,7 @@ def _session_inventory_runtime(
                 )
             yield recovery
             return
+        _require_lifecycle_oauth_admission(run, executable, environment, inspected)
         recovery_environment = _lifecycle_reconcile_secrets(
             run, executable, name, environment, inspected
         )
@@ -5704,6 +5705,15 @@ def _execute_synchronized_lifecycle_transition(
 _LIFECYCLE_RECOVERY_VERBS = {"Stopped": "start", "Crashed": "restart"}
 
 
+_PROVIDER_SECRET_HOSTS = {
+    CODEX_OAUTH_SECRET_ENV: "chatgpt.com",
+    CLAUDE_OAUTH_SECRET_ENV: "api.anthropic.com",
+    OPENROUTER_SECRET: OPENROUTER_AUTHORITY,
+    "OPENAI_API_KEY": "api.openai.com",
+    "ANTHROPIC_API_KEY": "api.anthropic.com",
+}
+
+
 def _reload_secret(
     env_var: str, environment: Mapping[str, str], labels: Mapping[str, object]
 ) -> str | None:
@@ -5730,9 +5740,12 @@ def _reload_secret(
             return None
         auth_path = os.path.join(home, _AGENT_AUTH_RELATIVE["codex"])
         try:
-            return load_codex_oauth_credentials(auth_path).access_token
+            credentials = load_codex_oauth_credentials(auth_path)
         except (OSError, ValueError):
             return None
+        if credentials.account_identity != labels.get(_CODEX_ACCOUNT_ID_LABEL):
+            raise _failure("Host Codex account does not match the selected sandbox.")
+        return credentials.access_token
     if env_var == CLAUDE_OAUTH_SECRET_ENV:
         if labels.get(_CLAUDE_AUTH_MODE_LABEL) != "oauth":
             return None
@@ -5742,11 +5755,12 @@ def _reload_secret(
         credentials_path = os.path.join(home, _AGENT_AUTH_RELATIVE["claude"])
         profile_path = os.path.join(home, ".claude.json")
         try:
-            return load_claude_oauth_credentials(
-                credentials_path, profile_path
-            ).access_token
+            credentials = load_claude_oauth_credentials(credentials_path, profile_path)
         except (OSError, ValueError):
             return None
+        if credentials.account_identity != labels.get(_CLAUDE_ACCOUNT_ID_LABEL):
+            raise _failure("Host Claude account does not match the selected sandbox.")
+        return credentials.access_token
     return None
 
 
@@ -5775,11 +5789,24 @@ def _lifecycle_reconcile_secrets(
     Microsandbox's own error to explain.
     """
 
-    recovery_environment = environment
+    # Check the complete set before reading credentials or rotating any secret.
+    providers: set[str] = set()
+    for env_var, authority in inspected.declared_secrets:
+        expected = _PROVIDER_SECRET_HOSTS.get(env_var)
+        if expected is None:
+            continue
+        if env_var in providers or authority != expected:
+            raise _failure(f"Invalid sandbox destination for {env_var}.")
+        providers.add(env_var)
+
+    pending = []
     for env_var, authority in inspected.declared_secrets:
         value = _reload_secret(env_var, environment, inspected.labels)
-        if value is None:
-            continue
+        if value is not None:
+            pending.append((env_var, authority, value))
+
+    recovery_environment = environment
+    for env_var, authority, value in pending:
         if recovery_environment is environment:
             recovery_environment = dict(environment)
         recovery_environment[env_var] = value
@@ -6192,6 +6219,7 @@ def _coordinated_locked_runtime(
     recovery_verb = _LIFECYCLE_RECOVERY_VERBS.get(refreshed.status or "")
     temporarily_started = recovery_verb is not None
     if temporarily_started:
+        _require_lifecycle_oauth_admission(run, executable, environment, refreshed)
         recovery_environment = _lifecycle_reconcile_secrets(
             run, executable, inspected.name, environment, refreshed
         )
@@ -6882,6 +6910,15 @@ def _inspection_declared_secrets(
         if not isinstance(entry, dict) or not isinstance(entry.get("env_var"), str):
             continue
         allowed_hosts = entry.get("allowed_hosts")
+        if entry["env_var"] in _PROVIDER_SECRET_HOSTS:
+            # Keep ambiguous declarations visible to recovery, even when no
+            # exact host can be parsed. Other lifecycle operations may stop
+            # or remove a sandbox with an obsolete configuration.
+            if (not isinstance(allowed_hosts, list) or len(allowed_hosts) != 1
+                    or not isinstance(allowed_hosts[0], dict)
+                    or not isinstance(allowed_hosts[0].get("exact"), str)):
+                pairs.append((entry["env_var"], ""))
+                continue
         authority = None
         if isinstance(allowed_hosts, list):
             for host in allowed_hosts:
