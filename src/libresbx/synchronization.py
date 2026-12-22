@@ -83,16 +83,33 @@ def reject_guest_writable_paths(
             (os.path.normpath(exposure), os.path.realpath(exposure))
         )
 
+    # A lexical check alone misses different spellings of the same directory
+    # on case-insensitive or Unicode-normalizing filesystems.
+    roots = [os.stat(path) for path in writable_exposures]
     resolved_paths: list[str] = []
     for path in paths:
         if not os.path.isabs(path):
             raise ValueError("trusted synchronization paths must be absolute")
         resolved = os.path.realpath(path)
         for candidate in _path_authority_chain(path):
-            if any(
+            exposed = any(
                 _path_is_within(candidate, exposure)
                 for exposure in exposure_roots
-            ):
+            )
+            if roots and not exposed:
+                try:
+                    entry = os.lstat(candidate)
+                except FileNotFoundError:
+                    continue
+                exposed = any(os.path.samestat(entry, root) for root in roots)
+                # Other names of a hard-linked file cannot be enumerated
+                # reliably. A writable directory on its device may hold one.
+                if stat.S_ISREG(entry.st_mode) and entry.st_nlink > 1:
+                    exposed |= any(
+                        stat.S_ISDIR(root.st_mode) and root.st_dev == entry.st_dev
+                        for root in roots
+                    )
+            if exposed:
                 raise ValueError(
                     f"trusted synchronization path enters guest-writable "
                     f"host exposure: {path}"

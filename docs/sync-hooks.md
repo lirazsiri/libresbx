@@ -176,3 +176,6 @@ host.
 Keep hook executables and their configuration outside host paths that you
 explicitly expose as guest-writable. LibreSBX rejects hooks whose trusted files
 are reachable through such an exposure.
+Use single-link files for hooks and their configuration when sharing a writable
+directory on the same filesystem. An additional hard link could give the guest
+write access to a trusted file.

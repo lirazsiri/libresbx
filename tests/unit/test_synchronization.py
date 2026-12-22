@@ -372,6 +372,34 @@ def test_rejects_config_hook_temp_and_wrapper_inside_writable_exposure(tmp_path)
     assert "guest-writable" in wrapper_outcome.failure
 
 
+def test_hook_authority_checks_directory_identity(tmp_path):
+    shared = tmp_path / "Shared"
+    shared.mkdir()
+    hook = _executable(shared / "hook")
+    other = tmp_path / "shared"
+    if not other.exists():
+        # On case-sensitive systems two distinct directories are valid.
+        other.mkdir()
+        assert reject_guest_writable_paths((hook,), (str(other),)) == (os.path.realpath(hook),)
+    else:
+        with pytest.raises(ValueError, match="guest-writable"):
+            reject_guest_writable_paths((hook,), (str(other),))
+
+
+def test_hook_authority_rejects_hard_link_aliases(tmp_path):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    hook = _executable(tmp_path / "hook")
+    alias = shared / "other-name"
+    alias.hardlink_to(hook)
+    for exposure in (alias, shared):
+        with pytest.raises(ValueError, match="guest-writable"):
+            reject_guest_writable_paths((hook,), (str(exposure),))
+    assert reject_guest_writable_paths((hook,), ()) == (os.path.realpath(hook),)
+    alias.unlink()
+    assert reject_guest_writable_paths((hook,), (str(shared),)) == (os.path.realpath(hook),)
+
+
 def test_symlink_resolution_into_writable_exposure_is_rejected(tmp_path):
     exposed = tmp_path / "exposed"
     exposed.mkdir()
