@@ -55,3 +55,43 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  verify-live:
+    needs: deploy
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check HTTPS delivery and install through the public APT source
+        run: |
+          set -euo pipefail
+          url=https://lirazsiri.github.io/libresbx
+          repo="$GITHUB_WORKSPACE/distribution/apt"
+          arch=$(dpkg --print-architecture)
+          version=$(awk '/^Version: / {print $2}' "$repo/dists/stable/main/binary-$arch/Packages")
+          cd "$RUNNER_TEMP"
+          # Wait for the Pages edge to serve this deployment before using APT.
+          for attempt in {1..45}; do
+            if curl -fsS --max-time 10 "$url/dists/stable/InRelease" -o InRelease &&
+               cmp -s InRelease "$repo/dists/stable/InRelease"; then break; fi
+            echo "Waiting for the signed index ($attempt/45)"
+            sleep 15
+          done
+          cmp InRelease "$repo/dists/stable/InRelease"
+          curl -fsS --retry 3 "$url/libresbx.sources" -o libresbx.sources
+          cmp libresbx.sources "$repo/libresbx.sources"
+          sudo install -m 644 libresbx.sources /etc/apt/sources.list.d/
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get install -y "libresbx=$version"
+          test "$(dpkg-query -W -f='${Version}' libresbx)" = "$version"
+          sbx --help
+          libresbx --dry-run /bin/true | grep -F 'python/bin/msb'
+          sudo apt-get remove -y libresbx
