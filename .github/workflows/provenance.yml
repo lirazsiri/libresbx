@@ -18,19 +18,45 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Check the verified source of the PyPI archive on deps.dev
+      - name: Check the PyPI source archive and the independently indexed release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          version=$(curl -fsS --retry 2 https://pypi.org/pypi/libresbx/json | jq -er .info.version)
+          set -eo pipefail
+          metadata=$(curl -fsS --retry 2 https://pypi.org/pypi/libresbx/json)
+          version=$(jq -er .info.version <<< "$metadata")
           file="libresbx-$version.tar.gz"
           details="https://pypi.org/project/libresbx/$version/#$file"
           if ! grep -Fq "$details" README.md; then
             echo "::error::Update the PyPI provenance link to $details"
             exit 1
           fi
-          curl -fsS --retry 2 "https://api.deps.dev/v3/systems/pypi/packages/libresbx/versions/$version" |
-            jq -e --arg url "https://pypi.org/integrity/libresbx/$version/$file/provenance" '
-              .attestations[] | select(
-                .url == $url and .verified == true and
-                .type == "https://docs.pypi.org/attestations/publish/v1" and
-                .sourceRepository == "https://github.com/lirazsiri/libresbx"
-              ) | {sourceRepository, commit, url}'
+          digest=$(jq -er --arg file "$file" '.urls[] | select(
+            .filename == $file and .packagetype == "sdist"
+          ) | .digests.sha256 | select(test("^[0-9a-f]{64}$"))' <<< "$metadata")
+          base="https://pypi.org/integrity/libresbx/$version"
+          type="https://docs.pypi.org/attestations/publish/v1"
+          curl -fsS --retry 2 "$base/$file/provenance" |
+            jq -e --arg file "$file" --arg digest "$digest" --arg type "$type" '
+              .attestation_bundles[] | select(
+                .publisher.kind == "GitHub" and .publisher.repository == "lirazsiri/libresbx" and
+                .publisher.workflow == "publish.yml" and .publisher.environment == "pypi"
+              ) | .attestations[] | select(.version == 1 and
+                (.envelope.signature | length) > 0 and
+                (.verification_material.transparency_entries | length) > 0
+              ) | .envelope.statement | @base64d | fromjson | select(
+                .predicateType == $type and .subject == [{name: $file, digest: {sha256: $digest}}]
+              ) | .subject'
+
+          # deps.dev can index a platform wheel instead of the source archive.
+          # Restrict its attestation to a real file from this exact release and tag.
+          urls=$(jq -c --arg base "$base" '[.urls[].filename | $base + "/" + . + "/provenance"]' <<< "$metadata")
+          commit=$(gh api "repos/lirazsiri/libresbx/commits/v$version" --jq .sha)
+          curl -fsS --retry 4 --retry-all-errors "https://api.deps.dev/v3/systems/pypi/packages/libresbx/versions/$version" |
+            jq -e --argjson urls "$urls" --arg commit "$commit" --arg type "$type" '
+              [.attestations[] | select(.type == $type)] |
+              length > 0 and all(.[]; .url as $url |
+                ($urls | index($url)) != null and .verified == true and
+                .sourceRepository == "https://github.com/lirazsiri/libresbx" and
+                .commit == $commit
+              )'
