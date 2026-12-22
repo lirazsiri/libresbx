@@ -3982,3 +3982,28 @@ def test_bounded_transport_runner_uses_the_selected_host_environment():
 
     assert completed.returncode == 0
     assert completed.stdout == b"selected\n"
+
+
+def test_inventory_budget_preserves_frames_for_other_sessions(tmp_path):
+    for index in range(1, 22):
+        (tmp_path / f"{index}.json").write_bytes(b"x" * local_sessions.SESSION_ARTIFACT_LIMIT)
+        (tmp_path / f"{index}.exit").write_bytes(b"3" * 10000)
+    (tmp_path / "22.json").write_bytes(b"bad\0value")
+    (tmp_path / "23.json").write_bytes(b"last")
+    response = subprocess.run(
+        ("/bin/sh", "-c", local_sessions._LIST_SESSIONS, "list", str(tmp_path)),
+        capture_output=True, check=True,
+    )
+    assert len(response.stdout) <= MAX_SESSION_RESPONSE_BYTES
+    fields = response.stdout.split(b"\0")
+    assert len(fields) == 23 * 6 + 1
+    assert fields[fields.index(b"23") + 1] == b"last"
+    assert b"33333" in fields
+
+
+def test_deep_session_metadata_is_uncertain_instead_of_crashing():
+    provider = _provider(_FakeTransport())
+    raw = b"[" * 6000 + b"]" * 6000
+    record = provider._parse_record("box", [b"1", raw, b"0", b"0", b"0", b""])
+    assert record.liveness is SessionLiveness.UNCERTAIN
+    assert record.uncertainty.reason is SessionUncertaintyReason.MALFORMED_STATE

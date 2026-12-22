@@ -569,6 +569,9 @@ elif test ! -e "$state"; then
 elif ! test -d "$state" || ! test -r "$state" || ! test -x "$state"; then
     exit 74
 fi
+# Reserve space for IDs, flags, delimiters and status even if metadata
+# exhausts the remaining budget. An empty document is an uncertain record.
+remaining={MAX_SESSION_RESPONSE_BYTES - 20 * MAX_SESSION_RECORDS}
 for metadata in "$state"/[A-Za-z0-9]*.json; do
     test -f "$metadata" || continue
     name=${{metadata##*/}}
@@ -578,7 +581,13 @@ for metadata in "$state"/[A-Za-z0-9]*.json; do
         *) continue ;;
     esac
     printf '%s\0' "$session"
-    head -c {SESSION_ARTIFACT_LIMIT + 1} "$metadata" 2>/dev/null
+    if test ! -L "$metadata"; then
+        size=$(wc -c < "$metadata" 2>/dev/null) || size=0
+        if test "$size" -le {SESSION_ARTIFACT_LIMIT} && test "$size" -le "$remaining"; then
+            remaining=$((remaining - size))
+            head -c "$((size))" "$metadata" 2>/dev/null | tr '\000' '\001'
+        fi
+    fi
     printf '\0'
     test -S "$state/$session.socket" && printf '1' || printf '0'
     printf '\0'
@@ -586,7 +595,9 @@ for metadata in "$state"/[A-Za-z0-9]*.json; do
     printf '\0'
     if test -f "$state/$session.exit"; then
         printf '1\0'
-        head -c {SESSION_ARTIFACT_LIMIT + 1} "$state/$session.exit" 2>/dev/null
+        if test ! -L "$state/$session.exit"; then
+            head -c 5 "$state/$session.exit" 2>/dev/null | tr '\000' '\001'
+        fi
     else
         printf '0\0'
     fi
@@ -1983,7 +1994,7 @@ class LocalDtachSessionProvider:
             SessionMetadata(document["metadata"])
             command = candidate_command
             created_at = candidate_created_at
-        except (UnicodeError, ValueError, TypeError, SessionContractError):
+        except (UnicodeError, ValueError, TypeError, RecursionError, OverflowError, SessionContractError):
             malformed = "session metadata is malformed"
 
         flags = {raw_socket, raw_attached, raw_exit}
