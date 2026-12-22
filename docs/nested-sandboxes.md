@@ -21,7 +21,7 @@ The following recipe uses the current checkout's Python sources and the
 upstream Linux ARM64 runtime. Review and approve the upstream binary's source
 according to your installation policy before using it. No downloaded installer
 script is needed. The archive's checksum is the digest published for the
-[immutable 0.7.13 release](https://github.com/superradcompany/microsandbox/releases/tag/v0.7.13).
+[immutable 0.7.16 release](https://github.com/superradcompany/microsandbox/releases/tag/v0.7.16).
 
 From the LibreSBX checkout, choose a permanent directory for the inputs:
 
@@ -29,8 +29,8 @@ From the LibreSBX checkout, choose a permanent directory for the inputs:
 nested_assets="$HOME/.local/share/libresbx/nested-dev"
 mkdir -p "$nested_assets"
 nested_source="$(pwd -P)/src"
-curl -fL https://github.com/superradcompany/microsandbox/releases/download/v0.7.13/microsandbox-linux-aarch64.tar.gz -o "$nested_assets/msb.tar.gz"
-echo "bd95fbc51954c2c20077c782262157bf5aed17b3717c5d4494d9d34035f3432c  $nested_assets/msb.tar.gz" | shasum -a 256 -c -
+curl -fL https://github.com/superradcompany/microsandbox/releases/download/v0.7.16/microsandbox-linux-aarch64.tar.gz -o "$nested_assets/msb.tar.gz"
+echo "47e2e3238f31d914eba2a7e7ce328848da4673a1457ef2222f71589fe1da6f83  $nested_assets/msb.tar.gz" | shasum -a 256 -c -
 ```
 
 Stop if checksum verification fails. Create a guest command and template:

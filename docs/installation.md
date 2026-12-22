@@ -30,7 +30,7 @@ For an isolated command, use `uv tool install libresbx` or `pipx install libresb
 Try `uvx libresbx doctor` without a persistent install.
 
 Starting with 1.1, CPython installations include the
-[Microsandbox runtime and firmware](https://pypi.org/project/microsandbox/0.7.13/).
+[Microsandbox runtime and firmware](https://pypi.org/project/microsandbox/).
 Install Git for Git projects. LibreSBX 1.0 requires a separate Microsandbox
 installation (0.6.8 or newer).
 

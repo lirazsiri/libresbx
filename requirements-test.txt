@@ -11,4 +11,4 @@ psutil==7.2.2 ; sys_platform == "darwin" --hash=sha256:2edccc433cbfa046b980b0df0
 json5==0.17.3 --hash=sha256:2c8b22a893c35cd6a3c5ccbf1dd1c7d02c25dc1b5897fea658f9bf08c2e05f9a
 exceptiongroup==1.3.2 ; python_version < "3.11" --hash=sha256:41c6a70dfec22050d3d8b43386b059a4dc0bca3f3d40a40971cb206fff1785af
 typing-extensions==4.16.0 ; python_version < "3.11" --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8
-microsandbox==0.7.13 ; sys_platform == 'linux' or (sys_platform == 'darwin' and platform_machine == 'arm64') --hash=sha256:c15a4a7952188fd41f8779a8c703fe4f721441ceaa9f2158d3bbfec1e3d4dea5 --hash=sha256:9ec98a309c8820baa81a84fb217705a3b831ffc82dd22a91d0111eef41d4bf5e --hash=sha256:db904218b404ade30006a1770c46fba51e1cece6fbab787360e48fb4c07f69cd
+microsandbox==0.7.16 ; sys_platform == 'linux' or (sys_platform == 'darwin' and platform_machine == 'arm64') --hash=sha256:33c77b22f1b01fade39e2f719d1de21f9e756168e498a5b81a2031903425c062 --hash=sha256:82404ae1f3ba29ae95567d1ee81b142ae45a926b591dc3f9a2f1200815f52dcc --hash=sha256:529d1805ef643d7e518cb9482ba0cf97c953e98a50524fc99894a8332fa236ca

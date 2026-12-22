@@ -38,7 +38,7 @@ fetch build/runtime.tar.gz \
 tar -xzf build/runtime.tar.gz -C "$out"
 cp -R build/python/licenses/. "$out/licenses/"
 fetch "$out/licenses/microsandbox.txt" \
-  https://raw.githubusercontent.com/superradcompany/microsandbox/v0.7.13/LICENSE \
+  https://raw.githubusercontent.com/superradcompany/microsandbox/v0.7.16/LICENSE \
   a276ca3381fefb9cde42fccae847856085c76027557d62eee83f057eb6c53433
 cp LICENSE "$out/"
 cp sbx.1 "$out/share/man/man1/"
