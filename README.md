@@ -109,7 +109,7 @@ For multiple matches, narrow the selection with `sbx DIRECTORY claude`.
 | `sbx update` | Install the latest published stable LibreSBX release |
 
 Selectors match sandbox names or starting directories. See `sbx --help`,
-`sbx help COMMAND`, or `man sbx` for details.
+`sbx help COMMAND`, or `man sbx` for complete syntax, matching rules, and options.
 
 LibreSBX accepts the Docker Sandbox-style commands listed above without
 requiring Docker.
