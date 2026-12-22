@@ -1,5 +1,6 @@
 # LibreSBX
 
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/lirazsiri/libresbx/badge)](https://scorecard.dev/viewer/?uri=github.com/lirazsiri/libresbx)
 [![Snyk advisories](https://github.com/lirazsiri/libresbx/actions/workflows/snyk.yml/badge.svg?branch=main)](https://security.snyk.io/package/pip/libresbx)
 [![PyPI provenance](https://github.com/lirazsiri/libresbx/actions/workflows/provenance.yml/badge.svg?branch=main)](https://pypi.org/project/libresbx/1.1.0/#libresbx-1.1.0.tar.gz)
 [![ClamAV](https://github.com/lirazsiri/libresbx/actions/workflows/clamav.yml/badge.svg?branch=main)](https://www.virustotal.com/gui/file/ae11b5ff184b6a05074f61fc6f2d7e1d782ee6398d14bf04d1fa01f1994f612c/detection "libresbx-1.1.0.tar.gz")
