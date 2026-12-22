@@ -249,9 +249,12 @@ def test_host_clipboard_paste_is_actionable_without_runtime_plumbing():
     readme = " ".join(raw_readme.split())
     manual = " ".join(raw_manual.replace("\\-", "-").split())
 
+    installation = (root / "docs/installation.md").read_text()
+    assert "(docs/installation.md)" in raw_readme
+    for package in ("wl-clipboard", "xclip"):
+        assert package in installation
+
     readme_contract = (
-        "wl-clipboard",
-        "xclip",
         "press Ctrl+V",
         "paths inside the sandbox",
         "interactive `sbx codex` or `sbx claude`",
@@ -604,7 +607,6 @@ def test_compatibility_contract_is_discoverable_without_bloating_top_level_help(
 
     shared_plain_contract = (
         "LibreSBX",
-        "convenience alias",
         "Docker Sandbox-style commands listed above",
         "path/to/project",
         "--force",
@@ -1911,7 +1913,6 @@ def test_readme_uses_plain_user_paths_and_separates_configuration_from_templates
     readme = (root / "README.md").read_text()
     manual = " ".join((root / "sbx.1").read_text().split())
 
-    assert "`libresbx` is also installed as a convenience alias" in readme
     assert re.search(r"\bSBX\b", readme) is None
     assert "Global defaults live in `libresbx/config`" in readme
     assert "uses `$XDG_CONFIG_HOME` when it is an absolute path" in readme
@@ -2015,7 +2016,7 @@ def test_public_docs_explain_implicit_run_and_sandbox_reuse():
     assert "sbx codex" in help_text
     assert "the run command is implicit" in help_text
 
-    assert "built-in template names, not additional top-level" in " ".join(
+    assert "The built-in templates are `codex`, `claude` and `opencode`" in " ".join(
         readme.split()
     )
     assert "sbx -t codex /bin/bash" in readme
@@ -2173,9 +2174,17 @@ def test_readme_is_a_bounded_reader_journey_before_reference_inventory():
 
     assert len(readme.split()) <= 2000
     quick_start = readme.index("## Quick start")
+    install = readme[readme.index("## Install"):quick_start]
+    requirements, methods = install.split("### Choose one method")
+    assert "### System requirements" in requirements
+    assert "macOS" in requirements and "Linux" in requirements
+    for command in ("brew install", "uv tool install", "pip install", "nix profile add"):
+        assert command in methods
+    assert "alias" not in install
     review = readme.index("git diff HEAD..sbx/main")
     inventory = readme.index("## Command reference")
     specialized = readme.index("## Work with a sandbox")
+    assert "`libresbx` is an alias for `sbx`" in readme[inventory:specialized]
     assert quick_start < review < inventory < specialized
 
     for contract in (

@@ -19,29 +19,31 @@ With `sbx codex` your access token stays on the host. Codex sees a placeholder.
 
 ## Install
 
-**Automatic setup**
+### System requirements
+
+- **macOS** 14 or later on Apple silicon
+- **Linux** on AMD64 or ARM64 with glibc 2.28+ and read/write access to `/dev/kvm`
+
+### Choose one method
+
+The **shell installer** sets up Python and Git if needed.
 
 ```bash
 curl -fsSL https://liraz.org/libresbx.sh | sh
 ```
 
-- [Homebrew](https://github.com/lirazsiri/homebrew-tap) · `brew install lirazsiri/tap/libresbx`
-- uv · `uv tool install libresbx`
-- [NixOS](docs/nixos.md) · `nix profile add github:lirazsiri/libresbx`
+Or use a **package manager**.
 
-[PyPI](https://pypi.org/project/libresbx/) with Python 3.10+
+| Manager | Command |
+|---|---|
+| [Homebrew](https://github.com/lirazsiri/homebrew-tap) | `brew install lirazsiri/tap/libresbx` |
+| uv | `uv tool install libresbx` |
+| [pip](https://pypi.org/project/libresbx/) (Python 3.10+ virtual environment) | `pip install libresbx` |
+| [Nix on NixOS](docs/nixos.md) | `nix profile add github:lirazsiri/libresbx` |
 
-```sh
-pip install libresbx
-```
+Check your installation with `sbx doctor`.
 
-`libresbx` is also installed as a convenience alias.
-
-- **macOS 14+** on Apple silicon
-- **Linux** AMD64/ARM64, glibc 2.28+, read/write `/dev/kvm`
-
-[More options](docs/installation.md) · Try `sbx doctor`.
-Clipboard paste needs `wl-clipboard` (Wayland) or `xclip` (X11).
+[More options and troubleshooting](docs/installation.md)
 
 ## Quick start
 
@@ -82,14 +84,14 @@ sbx --dry-run command arg           # preview without starting anything
 
 ## Command reference
 
-Use `sbx [DIRECTORY] [COMMAND [ARG...]]`. The `run` command is implicit
-unless you name another LibreSBX command. For example, `sbx codex` runs
-`sbx run codex`. The names `codex`, `claude`, and `opencode` are built-in
-template names, not additional top-level commands. Put run options before the
-directory or command, including with explicit `run`: `sbx --no-net run codex`.
-An unqualified directory reuses its only sandbox, creates one when none exists,
-and reports ambiguity when several exist. A template such as `claude` or
-`codex` narrows multiple sandboxes from that directory before selection.
+Use `sbx [DIRECTORY] [COMMAND [ARG...]]`. `libresbx` is an alias for `sbx`.
+
+The `run` command is implicit unless you name another LibreSBX command.
+`sbx codex` runs `sbx run codex`. The built-in templates are `codex`, `claude`
+and `opencode`. Put run options first, as in `sbx --no-net run codex`.
+
+`sbx DIRECTORY` reuses its only sandbox or creates one if none exists.
+For multiple matches, narrow the selection with `sbx DIRECTORY claude`.
 
 | Command | Task |
 |---|---|
@@ -106,9 +108,8 @@ and reports ambiguity when several exist. A template such as `claude` or
 | `sbx diagnose` | Check local prerequisites (`doctor` is an alias) |
 | `sbx update` | Install the latest published stable LibreSBX release |
 
-Selectors match a sandbox name or its starting directory. Use `sbx --help`,
-`sbx help COMMAND`, or `man sbx` for complete
-syntax, matching rules, and options.
+Selectors match sandbox names or starting directories. See `sbx --help`,
+`sbx help COMMAND`, or `man sbx` for details.
 
 LibreSBX accepts the Docker Sandbox-style commands listed above without
 requiring Docker.
