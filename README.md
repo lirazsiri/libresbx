@@ -16,22 +16,19 @@ return to the host as remote branches without changing your checkout.
 
 ## Install
 
-Install LibreSBX, Python and Microsandbox:
+The installer sets up LibreSBX, Python, Git and Microsandbox.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/lirazsiri/libresbx/main/install.sh | sh && export PATH="$HOME/.local/bin:$PATH"
 ```
 
-`libresbx` is also installed as a convenience alias.
+With Python 3.10+, see [how to install LibreSBX from PyPI](docs/installation.md#install-from-pypi).
 
 Supports **Apple silicon macOS** and **AMD64/ARM64 Linux** with glibc 2.28+
 and accessible `/dev/kvm`. Intel Macs are unsupported by Microsandbox;
 Linux VMs need nested virtualization.
 
-Try `sbx /bin/echo hello`. Use `sbx update` for stable releases.
-Interactive update prompts snooze for 24 hours when declined; noninteractive
-runs never check or prompt.
-See [installation details](docs/installation.md).
+Try `sbx /bin/echo hello`. See [installation and update details](docs/installation.md).
 Clipboard paste needs `wl-clipboard` (Wayland) or `xclip` (X11).
 
 For pipx development, use `make install`;
