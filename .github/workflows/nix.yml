@@ -20,12 +20,13 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install --no-install-recommends -y nix-bin nix-setup-systemd
-          sudo systemctl start nix-daemon.socket
       - name: Build and check both entry points
-        env:
-          NIX_CONFIG: experimental-features = nix-command flakes
-          NIX_REMOTE: daemon
         run: |
-          nix build -L --no-write-lock-file .
+          # Ubuntu restricts daemon access. Let Nix use its system store
+          # and build users, then run the installed commands as the runner.
+          sudo nix --extra-experimental-features 'nix-command flakes' \
+            build -L --no-write-lock-file "path:$PWD"
           result/bin/sbx --help
-          result/bin/libresbx --dry-run /bin/true | grep -F /bin/msb
+          cli=$PWD/result/bin/libresbx
+          cd "$RUNNER_TEMP"
+          "$cli" --dry-run /bin/true | grep -F /bin/msb
