@@ -1,6 +1,6 @@
 # Maintainer: Liraz Siri <liraz@liraz.org>
 pkgname=libresbx-bin
-pkgver=1.1.1
+pkgver=1.1.2
 pkgrel=1
 pkgdesc="Run coding agents in a microVM with a private copy of your Git project"
 arch=('x86_64' 'aarch64')
@@ -12,8 +12,8 @@ conflicts=('libresbx')
 options=('!strip' '!debug')
 source_x86_64=("$url/releases/download/v$pkgver/libresbx-$pkgver-x86_64-unknown-linux-gnu.tar.gz")
 source_aarch64=("$url/releases/download/v$pkgver/libresbx-$pkgver-aarch64-unknown-linux-gnu.tar.gz")
-sha256sums_x86_64=('0a78d2271bf10c86bcd3d29ed22b965d570a6abb5fd88f69960b26b33c8fec36')
-sha256sums_aarch64=('f9f22e327eb138625e02771622268f1566864a0a6ace89ac656a7a304c2a271a')
+sha256sums_x86_64=('57c4a1ce3783a80719808357fb598d6dfa8e018d79fd7d69a6a4ae6cf521753e')
+sha256sums_aarch64=('278d03b873b1bac3c322dad14a397e24ba08b9056caadafc312d2d963e3b27f3')
 
 check() {
   "$srcdir/bin/sbx" --help >/dev/null
