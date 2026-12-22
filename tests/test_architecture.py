@@ -36,6 +36,7 @@ PLANNED_MODULES = {
     "port_forward_helper",
     "sbx_compat",
     "updates",
+    "vnc",
     "cli",
 }
 LEGAL_IMPORTS = {
@@ -54,7 +55,7 @@ LEGAL_IMPORTS = {
     # Host Claude OAuth handling is isolated behind injected host seams.
     "claude_credentials": set(),
     # Flat template resolution is an independently usable planning boundary.
-    "environment_templates": {"codex_credentials", "errors"},
+    "environment_templates": {"codex_credentials", "errors", "vnc"},
     "config": {"errors", "models"},
     # Git return owns discovery/state policy and has no runtime-adapter dependency.
     "git_return": {"darwin_processes"},
@@ -75,6 +76,7 @@ LEGAL_IMPORTS = {
         "host_paste",
         "models",
         "sessions",
+        "vnc",
     },
     # Detachable-session state and selection are provider-neutral.
     "sessions": {"models"},
@@ -90,6 +92,7 @@ LEGAL_IMPORTS = {
     # Provider processes and state inspection stay in microsandbox_backend.
     "sbx_compat": set(),
     "updates": set(),
+    "vnc": set(),
     "cli": PLANNED_MODULES - {"__init__", "cli"},
 }
 
@@ -646,7 +649,7 @@ def test_environment_template_resolution_is_an_activated_isolated_boundary():
     calls = {qualified for _scope, qualified, _node in uses.calls}
     references = {qualified for _scope, qualified, _node in uses.references}
 
-    assert imports == {"codex_credentials", "errors"}
+    assert imports == LEGAL_IMPORTS["environment_templates"]
     assert {
         "hashlib.sha256",
         "os.lstat",
