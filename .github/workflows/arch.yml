@@ -1,0 +1,30 @@
+name: Arch package
+on:
+  workflow_dispatch:
+  push:
+    paths: ['contrib/arch/**', '.github/workflows/arch.yml']
+permissions:
+  contents: read
+jobs:
+  makepkg:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build, install and remove the package in Arch Linux
+        working-directory: contrib/arch
+        run: |
+          docker run --rm -i -v "$PWD:/input:ro" \
+            archlinux@sha256:4d20337386fe97f8da4f9815250ea19adbb813db31a8e2cf47d9c8dceefd6c7b bash -se <<'EOF'
+          pacman -Syu --noconfirm --needed base-devel git
+          useradd --create-home builder
+          cd /home/builder
+          cp /input/PKGBUILD .
+          runuser -u builder -- makepkg --printsrcinfo
+          runuser -u builder -- makepkg --noconfirm
+          pacman -U --noconfirm ./*.pkg.tar.zst
+          runuser -u builder -- sbx --help
+          runuser -u builder -- libresbx --dry-run /bin/true | grep -F python/bin/msb
+          pacman -R --noconfirm libresbx-bin
+          EOF

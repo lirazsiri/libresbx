@@ -1,0 +1,31 @@
+# Maintainer: Liraz Siri <liraz@liraz.org>
+pkgname=libresbx-bin
+pkgver=1.1.0
+pkgrel=1
+pkgdesc="Run coding agents in hardware-isolated Microsandbox microVMs"
+arch=('x86_64' 'aarch64')
+url="https://github.com/lirazsiri/libresbx"
+license=('GPL-3.0-or-later')
+depends=('git' 'glibc' 'gcc-libs' 'ca-certificates')
+provides=("libresbx=$pkgver")
+conflicts=('libresbx')
+options=('!strip' '!debug')
+source_x86_64=("$url/releases/download/v$pkgver/libresbx-$pkgver-x86_64-unknown-linux-gnu.tar.gz")
+source_aarch64=("$url/releases/download/v$pkgver/libresbx-$pkgver-aarch64-unknown-linux-gnu.tar.gz")
+sha256sums_x86_64=('5a08daec8d5f527a910a6cbb538975e63adb48bcece2dfbac77b613b7225a99a')
+sha256sums_aarch64=('42099230eb2cb1394be9c51cc7768cc96f99314af71311e0641ab27099dbac2c')
+
+check() {
+  "$srcdir/bin/sbx" --help >/dev/null
+  "$srcdir/python/bin/msb" --version
+}
+
+package() {
+  install -d "$pkgdir/usr/lib/libresbx" "$pkgdir/usr/bin" "$pkgdir/usr/share/man/man1"
+  cp -a "$srcdir"/{bin,python,licenses,LICENSE} "$pkgdir/usr/lib/libresbx/"
+  install -m644 "$srcdir/share/man/man1/sbx.1" "$pkgdir/usr/share/man/man1/sbx.1"
+  ln -s sbx.1 "$pkgdir/usr/share/man/man1/libresbx.1"
+  for cmd in sbx libresbx; do
+    ln -s "../lib/libresbx/bin/$cmd" "$pkgdir/usr/bin/$cmd"
+  done
+}
