@@ -5,7 +5,7 @@
 [![PyPI provenance](https://github.com/lirazsiri/libresbx/actions/workflows/provenance.yml/badge.svg?branch=main)](https://pypi.org/project/libresbx/1.1.0/#libresbx-1.1.0.tar.gz)
 [![ClamAV](https://github.com/lirazsiri/libresbx/actions/workflows/clamav.yml/badge.svg?branch=main)](https://www.virustotal.com/gui/file/ae11b5ff184b6a05074f61fc6f2d7e1d782ee6398d14bf04d1fa01f1994f612c/detection "libresbx-1.1.0.tar.gz")
 
-LibreSBX runs coding agents and ordinary commands in a persistent microVM
+LibreSBX runs coding agents and ordinary commands in a persistent microsandbox
 with its own Linux kernel.
 
 The agent works on a private copy of your Git project. Committed changes

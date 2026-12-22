@@ -586,14 +586,11 @@ def test_readme_explains_isolation_before_runtime_details():
     intro = readme.split("## Install", 1)[0]
     intro_prose = " ".join(intro.split())
     for benefit in (
-        "microVM",
-        "own Linux kernel",
+        "a persistent microsandbox with its own Linux kernel",
         "private copy",
         "access token stays on the host",
     ):
         assert benefit in intro_prose
-    assert "microsandbox" not in intro.casefold()
-    assert "microsandbox" in readme
     assert "github.com/superradcompany/microsandbox" not in readme
     assert "runs coding agents and ordinary commands" in public_prose
     for abandoned_design in ("docker-sbx", "Kata Containers"):
