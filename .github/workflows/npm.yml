@@ -53,18 +53,35 @@ jobs:
         run: |
           set -euo pipefail
           version=${GITHUB_REF_NAME#v}
-          while read -r name file; do
+          publish() {
+            local name=$1 file=$2 url status
             url="https://registry.npmjs.org/${name//\//%2f}/$version"
-            integrity="sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)"
             status=$(curl -sS --retry 3 -o metadata.json -w '%{http_code}' "$url")
             if [[ "$status" = 404 ]]; then
               npm publish "./$file" --access public --ignore-scripts --provenance
-              # The registry processes signed uploads asynchronously. Do not
-              # repeat a successful publish while the version still returns 404.
-              curl -fsS --retry 80 --retry-all-errors --retry-delay 15 \
-                --max-time 30 --retry-max-time 1200 -o metadata.json "$url"
             else
               test "$status" = 200
+              verify "$name" "$file"
             fi
-            test "$(jq -r .dist.integrity metadata.json)" = "$integrity"
+          }
+          verify() {
+            local name=$1 file=$2 url integrity
+            url="https://registry.npmjs.org/${name//\//%2f}/$version"
+            integrity="sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)"
+            curl -fsS --retry 120 --retry-all-errors --retry-delay 15 \
+              --max-time 30 --retry-max-time 1800 -o metadata.json "$url"
+            jq -e --arg integrity "$integrity" --arg name "$name" --arg version "$version" '
+              .name == $name and .version == $version and .dist.integrity == $integrity
+              and .dist.attestations.provenance.predicateType == "https://slsa.dev/provenance/v1"
+            ' metadata.json
+          }
+          # Let npm validate the three independent uploads at the same time.
+          # Never submit the CLI until all runtime hashes are publicly verifiable.
+          while read -r name file; do
+            if [[ "$name" != libresbx ]]; then publish "$name" "$file"; fi
           done < packages.txt
+          while read -r name file; do
+            if [[ "$name" != libresbx ]]; then verify "$name" "$file"; fi
+          done < packages.txt
+          publish libresbx "libresbx-$version.tgz"
+          verify libresbx "libresbx-$version.tgz"
