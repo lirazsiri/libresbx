@@ -25,8 +25,17 @@ fetch() {
 # The full archive carries the third-party notices for embedded libraries.
 fetch build/python.tar.zst \
   "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-$target-pgo%2Blto-full.tar.zst" "$digest"
-zstd -dc build/python.tar.zst | tar -xf - -C build python/install python/licenses
-mv build/python/install "$out/python"
+zstd -dc build/python.tar.zst | tar -xf - -C build python/licenses
+# Use Astral's smaller runtime for distribution. Keep the matching licenses
+# from the full build, which the install-only archive omits.
+case $target in
+  aarch64-apple-darwin) runtime=608715a9847420a9928bdf8d2fb8138b85fdd688880a5f957c25513160597255 ;;
+  aarch64-unknown-linux-gnu) runtime=377068f63325422b75679c9c1b3f9a73d5630ea545b289cfe4bc6b969dfd1c20 ;;
+  x86_64-unknown-linux-gnu) runtime=482ab7e324d42b0701f9ae88a8a86e9591b84a9a89d69e91d760796474609aad ;;
+esac
+fetch build/runtime.tar.gz \
+  "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-$target-install_only_stripped.tar.gz" "$runtime"
+tar -xzf build/runtime.tar.gz -C "$out"
 cp -R build/python/licenses/. "$out/licenses/"
 fetch "$out/licenses/microsandbox.txt" \
   https://raw.githubusercontent.com/superradcompany/microsandbox/v0.7.13/LICENSE \
