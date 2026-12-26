@@ -2196,11 +2196,20 @@ def test_readme_is_a_bounded_reader_journey_before_reference_inventory():
     assert len(readme.split()) <= 2000
     quick_start = readme.index("## Quick start")
     install = readme[readme.index("## Install"):quick_start]
-    requirements, methods = install.split("### Choose one method")
-    assert "### System requirements" in requirements
-    assert "macOS" in requirements and "Linux" in requirements
-    for command in ("brew install", "uv tool install", "pip install", "nix profile add"):
+    intro, alternatives = install.split("### Package Manager")
+    assert intro.startswith(
+        "## Install\n\n```bash\n"
+        "curl -fsSL https://liraz.org/libresbx.sh | sh\n```"
+    )
+    assert "macOS" in intro and "Linux" in intro
+    methods, apt = alternatives.split("### APT (Debian/Ubuntu)")
+    for command in (
+        "npm install", "pip install", "brew install", "uv tool install", "nix profile add"
+    ):
         assert command in methods
+    assert apt.index("docs/installation.md#debian-and-ubuntu") < apt.index(
+        "sudo apt install libresbx"
+    )
     assert "alias" not in install
     review = readme.index("git diff HEAD..sbx/main")
     inventory = readme.index("## Command reference")

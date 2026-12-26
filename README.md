@@ -24,12 +24,13 @@ The fix returns on a separate branch, leaving the original checkout untouched.
 
 ## Install
 
-### System requirements
+```bash
+curl -fsSL https://liraz.org/libresbx.sh | sh
+```
 
-- **macOS** 14+ (Apple silicon)
-- **Linux** (AMD64 or ARM64)
+Works on **macOS 14+** (Apple silicon) and **Linux** (AMD64 or ARM64).
 
-### Choose one method
+### Package Manager
 
 | Manager | Command |
 |---|---|
@@ -39,21 +40,13 @@ The fix returns on a separate branch, leaving the original checkout untouched.
 | uv | `uv tool install libresbx` |
 | [Nix on NixOS](docs/nixos.md) | `nix profile add github:lirazsiri/libresbx` |
 
-Use pip in a Python 3.10+ virtual environment.
+### APT (Debian/Ubuntu)
 
-**Shell installer** (includes Python and Git)
-
-```bash
-curl -fsSL https://liraz.org/libresbx.sh | sh
-```
-
-**APT (Debian/Ubuntu)**
+First, [add the LibreSBX repository](docs/installation.md#debian-and-ubuntu).
 
 ```bash
 sudo apt install libresbx
 ```
-
-Requires [one-time repository setup](docs/installation.md#debian-and-ubuntu).
 
 ### Verify
 
