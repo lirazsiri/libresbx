@@ -366,15 +366,17 @@ def test_manual_command_reference_is_local_and_single_sources_shared_rules():
     )
 
 
-def test_readme_leads_with_architecture_and_collapses_the_demo():
+def test_readme_shows_architecture_and_demo_before_install():
     readme = (Path(__file__).parents[1] / "README.md").read_text()
     intro = readme.split("## Install", 1)[0]
-    overview, details = intro.split("<details>", 1)
-    demo, _ = details.split("</details>", 1)
 
-    assert "(docs/architecture.gif)" in overview
-    assert "<summary>" in demo
-    assert demo.index("(docs/git-demo.gif)") < demo.index("(docs/git-demo.md)")
+    assert "<details" not in intro
+    assert (
+        intro.index("(docs/architecture.gif)")
+        < intro.index("Watch Codex")
+        < intro.index("(docs/git-demo.gif)")
+        < intro.index("(docs/git-demo.md)")
+    )
 
 
 def test_documentation_heading_order_surface_roles_and_local_links_are_stable():

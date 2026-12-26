@@ -13,14 +13,14 @@ with its own Linux kernel. Agents work on a private copy of your Git project.
 
 ![Committed changes return as remote branches. With a ChatGPT login, the access token stays on the host. LibreSBX replaces the Codex placeholder only in the Authorization header for chatgpt.com.](docs/architecture.gif)
 
-<details>
-<summary>Watch Codex fix a bug inside LibreSBX</summary>
+**Watch Codex fix a bug inside LibreSBX**
 
-![Codex fixes a failing calculator test. The fix returns on sbx/main.](docs/git-demo.gif)
+A calculator gets `2 + 3` wrong. Codex fixes it inside the sandbox.
+The fix comes back on `sbx/main`, leaving the original checkout untouched.
+
+![The calculator now returns 5 instead of -1.](docs/git-demo.gif)
 
 [Walkthrough](docs/git-demo.md)
-
-</details>
 
 ## Install
 
