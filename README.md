@@ -10,6 +10,7 @@ LibreSBX runs coding agents and ordinary commands in a persistent microsandbox
 with its own Linux kernel. Agents work on a private copy of your Git project.
 
 <a name="architecture"></a>
+
 ![Committed changes return as remote branches. With a ChatGPT login, the access token stays on the host. LibreSBX replaces the Codex placeholder only in the Authorization header for chatgpt.com.](docs/architecture.gif)
 
 <details>
