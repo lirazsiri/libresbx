@@ -11,6 +11,7 @@ include docs/nested-sandboxes.md
 include install.sh
 include sbx.1
 include docs/installation.md
+include docs/architecture.gif
 include docs/git-demo.gif
 include docs/git-demo.md
 include requirements-test.txt

@@ -377,6 +377,7 @@ def test_documentation_heading_order_surface_roles_and_local_links_are_stable():
         readme_path: (
             "Install",
             "Quick start",
+            "Architecture",
             "Command reference",
             "Work with a sandbox",
             "Git synchronization",

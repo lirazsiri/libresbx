@@ -96,6 +96,10 @@ sbx --vnc claude                     # open the agent's browser desktop for take
 sbx --dry-run command arg           # preview without starting anything
 ```
 
+## Architecture
+
+![Commits return from a private Git copy. LibreSBX replaces the Codex placeholder with your access token only in the Authorization header for chatgpt.com.](docs/architecture.gif)
+
 ## Command reference
 
 Use `sbx [DIRECTORY] [COMMAND [ARG...]]`. `libresbx` is an alias for `sbx`.
