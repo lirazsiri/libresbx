@@ -15,10 +15,10 @@ with its own Linux kernel. Agents work on a private copy of your Git project.
 
 **Watch Codex fix a bug inside LibreSBX**
 
-A calculator gets `2 + 3` wrong. Codex fixes it inside the sandbox.
-The fix comes back on `sbx/main`, leaving the original checkout untouched.
+A calculator gets `2 + 3` wrong. Codex fixes it in the sandbox.
+The fix returns on a separate branch, leaving the original checkout untouched.
 
-![The calculator now returns 5 instead of -1.](docs/git-demo.gif)
+![The calculator returns 5 instead of -1.](docs/git-demo.gif)
 
 [Walkthrough](docs/git-demo.md)
 
