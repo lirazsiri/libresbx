@@ -366,6 +366,17 @@ def test_manual_command_reference_is_local_and_single_sources_shared_rules():
     )
 
 
+def test_readme_leads_with_architecture_and_collapses_the_demo():
+    readme = (Path(__file__).parents[1] / "README.md").read_text()
+    intro = readme.split("## Install", 1)[0]
+    overview, details = intro.split("<details>", 1)
+    demo, _ = details.split("</details>", 1)
+
+    assert "(docs/architecture.gif)" in overview
+    assert "<summary>" in demo
+    assert demo.index("(docs/git-demo.gif)") < demo.index("(docs/git-demo.md)")
+
+
 def test_documentation_heading_order_surface_roles_and_local_links_are_stable():
     root = Path(__file__).parents[1]
     readme_path = root / "README.md"
@@ -377,7 +388,6 @@ def test_documentation_heading_order_surface_roles_and_local_links_are_stable():
         readme_path: (
             "Install",
             "Quick start",
-            "Architecture",
             "Command reference",
             "Work with a sandbox",
             "Git synchronization",

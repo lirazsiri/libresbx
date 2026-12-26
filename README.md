@@ -7,16 +7,19 @@
 [![ClamAV](https://github.com/lirazsiri/libresbx/actions/workflows/clamav.yml/badge.svg?branch=main)](https://www.virustotal.com/gui/file/f82b96801e63f11e4cc1052a7ba84b8e7c855e96f187d3ebb56d02ece34bad15/detection "libresbx-1.1.2.tar.gz")
 
 LibreSBX runs coding agents and ordinary commands in a persistent microsandbox
-with its own Linux kernel.
+with its own Linux kernel. Agents work on a private copy of your Git project.
 
-The agent works on a private copy of your Git project. Committed changes
-return as remote branches without changing your checkout.
+<a name="architecture"></a>
+![Committed changes return as remote branches. With a ChatGPT login, the access token stays on the host. LibreSBX replaces the Codex placeholder only in the Authorization header for chatgpt.com.](docs/architecture.gif)
 
-With `sbx codex` your access token stays on the host. Codex sees a placeholder.
+<details>
+<summary>Watch Codex fix a bug inside LibreSBX</summary>
 
-![Codex runs on a separate Linux kernel. The guest sees a placeholder for the Mac’s access token.](docs/git-demo.gif)
+![Codex fixes a failing calculator test. The fix returns on sbx/main.](docs/git-demo.gif)
 
 [Walkthrough](docs/git-demo.md)
+
+</details>
 
 ## Install
 
@@ -95,10 +98,6 @@ sbx --no-docker codex               # use the smaller non-Docker agent image
 sbx --vnc claude                     # open the agent's browser desktop for takeover
 sbx --dry-run command arg           # preview without starting anything
 ```
-
-## Architecture
-
-![Commits return from a private Git copy. LibreSBX replaces the Codex placeholder with your access token only in the Authorization header for chatgpt.com.](docs/architecture.gif)
 
 ## Command reference
 
