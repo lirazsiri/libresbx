@@ -187,3 +187,23 @@ sys.exit(child.returncode)
         (sys._base_executable, operation), env=os.environ, timeout=10, output_limit=4096
     )
     assert result.returncode == expected, result.stderr
+
+
+def test_resolved_codex_entrypoint_is_never_a_sandbox_selector(repo, monkeypatch):
+    class ReachedPlanning(Exception):
+        pass
+
+    def stop_before_launch(*args, **kwargs):
+        raise ReachedPlanning
+
+    def unexpected_selector(*args, **kwargs):
+        pytest.fail("agent entrypoint must not be consumed as a sandbox selector")
+
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(cli, "discover_microsandbox", lambda **kw: "msb.exe")
+    monkeypatch.setattr(cli, "resolve_host_command", lambda *a, **kw: None)
+    monkeypatch.setattr(cli, "session_sandbox_inventory", unexpected_selector)
+    monkeypatch.setattr(cli, "resolve_microsandbox_image", stop_before_launch)
+    monkeypatch.setattr(cli, "_default_session_application", stop_before_launch)
+    with pytest.raises(ReachedPlanning):
+        cli.main(["codex", "--version"])

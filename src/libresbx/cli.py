@@ -1050,6 +1050,9 @@ def _run_microsandbox(
         not options.dry_run
         and options.name is None
         and command
+        # A template entrypoint is already resolved. A sandbox name that
+        # contains 'codex' must not consume the executable on the next run.
+        and resolved_template is None
         and implicit_command is None
     ):
         try:
@@ -1067,7 +1070,7 @@ def _run_microsandbox(
         else:
             options = replace(options, name=selected.name)
             command = command[1:]
-            if not command and resolved_template is None:
+            if not command:
                 # A bare selector-only reconnect (no template/agent
                 # re-specified on the command line) never re-resolves what
                 # to launch. Without this, `plan.command` stays empty,
