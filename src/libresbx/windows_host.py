@@ -83,10 +83,25 @@ def find_git():
     return next((str(p) for p in _git_locations() if p.is_absolute() and p.is_file()), None)
 
 
+def inherited_crlf_conversion(git, root):
+    """Check the one Git setting that affects copied Windows worktree bytes."""
+    result = subprocess.run(
+        [git, "-C", root, "config", "--show-scope", "--type=bool-or-str",
+         "--get", "core.autocrlf"],
+        env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+        stdin=subprocess.DEVNULL, capture_output=True, check=False,
+    )
+    # Repository settings already travel with .git and must be preserved.
+    return result.returncode == 0 and result.stdout.lower().split() in (
+        [b"system", b"true"], [b"global", b"true"],
+        [b"system", b"input"], [b"global", b"input"],
+    )
+
+
 def git_environment():
-    # Needed by Git for Windows, the Python launcher and the native CLI.
+    # The native msb CLI needs SystemDrive to resolve its ProgramData path.
     return {key: os.environ[key] for key in (
-        "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP",
+        "SYSTEMDRIVE", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP",
         "USERPROFILE", "APPDATA", "LOCALAPPDATA",
     ) if key in os.environ}
 

@@ -2887,8 +2887,12 @@ def _run_bounded_command_bytes(
                 stdin=input_file if input_file is not None else subprocess.DEVNULL,
                 stdout_limit=stdout_limit, stderr_limit=stderr_limit, limits=limits,
             )
-            if len(result.stdout) > stdout_limit or len(result.stderr) > stderr_limit:
-                raise _GitResourceLimitError(f"{operation} exceeded its output limit")
+            # The worktree probe uses a stdout overflow to detect uncommitted
+            # changes. Preserve the same stream-specific errors as on POSIX.
+            if len(result.stdout) > stdout_limit:
+                raise _GitResourceLimitError(f"{operation} exceeded its stdout byte limit")
+            if len(result.stderr) > stderr_limit:
+                raise _GitResourceLimitError(f"{operation} exceeded its stderr byte limit")
             return result
         process = subprocess.Popen(
             tuple(argv),
@@ -3898,6 +3902,15 @@ def validate_guest_repository_copy(
         ),
         "validate isolated guest Git copy",
     )
+    if os.name == "nt" and windows_host.inherited_crlf_conversion(
+        _host_git(), repository.root
+    ):
+        # Preserve the copied files byte for byte. Let guest Git normalize
+        # CRLF for comparisons and commits while checking out new files as LF.
+        probe(
+            ("/usr/bin/git", "-C", guest_root, "config", "--local", "core.autocrlf", "input"),
+            "configure guest Git line endings",
+        )
 
 
 def plan_workspace(

@@ -113,3 +113,56 @@ def test_copy_identifies_windows_drive_as_host(path):
 def test_posix_only_operations_report_platform(args, capsys):
     assert cli.main(args) != 0
     assert "unavailable on Windows" in capsys.readouterr().err
+
+
+def test_git_environment_supplies_msb_system_drive_only_from_allowlist(monkeypatch):
+    monkeypatch.setenv("SYSTEMDRIVE", "Q:")
+    monkeypatch.setenv("UNRELATED_SETTING", "unrelated")
+    environment = git._sanitized_git_environment()
+    assert environment["SYSTEMDRIVE"] == "Q:"
+    assert "UNRELATED_SETTING" not in environment
+
+
+@pytest.mark.parametrize("global_value, local_value, expected", [
+    ("true", None, True),
+    ("input", None, True),
+    ("false", None, False),
+    ("true", "false", False),
+    ("true", "true", False),
+])
+def test_guest_line_endings_respect_repo_config(repo, global_value, local_value, expected):
+    executable = windows_host.find_git()
+    config = [executable, "-C", repo, "config"]
+    subprocess.run([*config, "--file", Path(os.environ["HOME"]) / ".gitconfig",
+                    "core.autocrlf", global_value], check=True)
+    if local_value:
+        subprocess.run([*config, "--local", "core.autocrlf", local_value], check=True)
+    assert windows_host.inherited_crlf_conversion(executable, repo) is expected
+
+
+def test_dirty_check_distinguishes_git_status_from_stderr(monkeypatch, tmp_path):
+    transport = git.GuestGitTransport(
+        str(tmp_path / "msb.exe"), "test", "/sandboxed-git/project"
+    )
+
+    def status(args, **kwargs):
+        assert kwargs["stdout_limit"] == 1
+        return subprocess.CompletedProcess(args, 1, b" M", b"")
+
+    monkeypatch.setattr(windows_host, "capture", status)
+    assert not git.guest_worktree_is_clean(transport)
+
+    def noisy_error(args, **kwargs):
+        return subprocess.CompletedProcess(args, 1, b"", b"x" * (kwargs["stderr_limit"] + 1))
+
+    monkeypatch.setattr(windows_host, "capture", noisy_error)
+    with pytest.raises(git.GitSyncFailure, match="resource limit"):
+        git.guest_worktree_is_clean(transport)
+
+
+@pytest.mark.parametrize("interactive, expected", [(False, "--stream"), (True, "--tty")])
+def test_console_input_with_redirected_output(repo, monkeypatch, capsys, interactive, expected):
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: interactive)
+    assert cli.main(["--dry-run", str(repo), "git", "log"]) == 0
+    assert f"exec --quiet {expected} " in capsys.readouterr().out

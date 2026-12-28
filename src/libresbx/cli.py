@@ -936,7 +936,9 @@ def _run_microsandbox(
                 ),
                 hidden_paths=(),
                 host_environment=runtime_environment,
-                tty=sys.stdin.isatty(),
+                # A Windows console can supply stdin while stdout is a pipe.
+                # Do not start interactive guest pagers in captured output.
+                tty=sys.stdin.isatty() and (os.name != "nt" or sys.stdout.isatty()),
                 image=image_override,
                 image_resolution=image_resolution,
                 template=template,
