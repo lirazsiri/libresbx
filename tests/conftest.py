@@ -87,7 +87,9 @@ def isolated_user_environment(tmp_path, monkeypatch):
     home = tmp_path / "home"
     command_bin = tmp_path / "commands"
     claude = home / ".claude"
-    encoded_default_cwd = str(tmp_path).replace("/", "-").replace(".", "-")
+    from libresbx.config import encode_project_path
+
+    encoded_default_cwd = encode_project_path(str(tmp_path))
 
     command_bin.mkdir()
     (home / ".cargo" / "bin").mkdir(parents=True)

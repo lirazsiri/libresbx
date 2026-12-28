@@ -618,6 +618,8 @@ def _require_explicit_directory_path(value: str, name: str) -> str:
 def _normalize_host_path(value: str, *, base: str | None = None) -> str:
     candidate = value if os.path.isabs(value) else os.path.join(base or "", value)
     normalized = os.path.normpath(candidate)
+    if os.name == "nt":
+        return normalized
     return f"{os.path.sep}{normalized.lstrip(os.path.sep)}"
 
 
@@ -1290,9 +1292,10 @@ def _lstat_without_symlinks(
     location: str,
     subject: str,
 ) -> os.stat_result:
-    current = os.path.sep
+    drive, tail = os.path.splitdrive(path)
+    current = drive + os.path.sep
     final_stat: os.stat_result | None = None
-    components = tuple(part for part in path.split(os.path.sep) if part)
+    components = tuple(part for part in tail.split(os.path.sep) if part)
     for index, component in enumerate(components):
         current = os.path.join(current, component)
         try:
@@ -1313,7 +1316,7 @@ def _lstat_without_symlinks(
         final_stat = observed
     if final_stat is None:
         try:
-            final_stat = os.lstat(os.path.sep)
+            final_stat = os.lstat(current)
         except OSError as error:
             raise _failure(location, f"cannot inspect {subject}: {error}") from error
     return final_stat

@@ -148,6 +148,7 @@ class ConfigStore:
         if not os.path.isabs(cwd):
             raise ValueError("config cwd must be absolute")
         self._cwd = cwd
+        self._home = home
         if xdg_config_home is not None and xdg_config_home != "":
             if not os.path.isabs(xdg_config_home):
                 raise ValueError("xdg_config_home must be an absolute path")
@@ -196,7 +197,10 @@ class ConfigStore:
     def document_identity(self, value: str) -> str:
         """Normalize a config spelling for save/amend deduplication only."""
 
-        expanded = os.path.expanduser(value)
+        if os.name == "nt" and self._home and (value == "~" or value.startswith(("~/", "~\\"))):
+            expanded = os.path.join(self._home, value[2:])
+        else:
+            expanded = os.path.expanduser(value)
         if not os.path.isabs(expanded):
             expanded = os.path.join(self._cwd, expanded)
         return os.path.realpath(expanded)
@@ -248,7 +252,7 @@ class ConfigStore:
         sync_hook_sources: list[SyncHookSource] = []
         suppressed_hooks: list[tuple[str, int]] = []
         hook_names: set[str] = set()
-        with open(path) as config_file:
+        with open(path, encoding="utf-8") as config_file:
             for lineno, line in enumerate(config_file, 1):
                 directive, value = _line_directive(line)
                 if directive is None:
@@ -479,7 +483,7 @@ class ConfigStore:
         if amendment.template is not None:
             validate_template_selector_text(amendment.template)
         lines = (
-            Path(self._path).read_text().splitlines()
+            Path(self._path).read_text(encoding="utf-8").splitlines()
             if os.path.isfile(self._path)
             else []
         )
@@ -569,7 +573,7 @@ class ConfigStore:
 
         Path(self._path).parent.mkdir(parents=True, exist_ok=True)
         Path(self._path).write_text(
-            "\n".join(kept_lines) + ("\n" if kept_lines else "")
+            "\n".join(kept_lines) + ("\n" if kept_lines else ""), encoding="utf-8"
         )
         return self._path
 
@@ -585,6 +589,8 @@ class ConfigStore:
 def encode_project_path(path: str) -> str:
     """Encode a project path as one readable Claude-style component."""
 
+    if os.name == "nt":
+        path = os.path.normcase(path).replace("\\", "/").replace(":", "-")
     return path.replace("/", "-").replace(".", "-")
 
 

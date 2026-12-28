@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import errno
-import fcntl
 import os
 import re
 import secrets
@@ -13,14 +12,17 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import termios
 import time
-import tty
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol, TypeAlias
 from urllib.parse import unquote_to_bytes, urlsplit
 
+
+if os.name != "nt":
+    import fcntl
+    import termios
+    import tty
 
 CTRL_V = b"\x16"
 BRACKETED_PASTE_START = b"\x1b[200~"
@@ -49,6 +51,11 @@ def _bounded_run(
     that inherit a provider's pipes after the direct process exits.
     """
 
+    if os.name == "nt":
+        from .windows_host import capture
+
+        return capture(argv, env=environment, timeout=timeout,
+                       stdout_limit=output_limit, stderr_limit=output_limit)
     process = subprocess.Popen(
         argv,
         stdin=subprocess.DEVNULL,

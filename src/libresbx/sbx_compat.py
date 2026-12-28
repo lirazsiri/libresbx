@@ -1075,6 +1075,8 @@ def _parse_cp(operands: tuple[str, ...]) -> ProviderRequest:
 
 
 def _sandbox_endpoint(token: str) -> tuple[str, str] | None:
+    if os.name == "nt" and re.match(r"^[a-zA-Z]:[\\/]", token):
+        return None
     if ":" not in token:
         return None
     name, path = token.split(":", 1)

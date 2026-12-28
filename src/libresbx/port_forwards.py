@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import errno
-import fcntl
 import hashlib
 import ipaddress
 import json
@@ -25,6 +24,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+
+if os.name != "nt":
+    import fcntl
 
 from .errors import InfrastructureFailure, OutputStream
 from .sessions import (

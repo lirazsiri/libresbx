@@ -6,6 +6,44 @@ including Python, Git and Microsandbox. It tracks published stable releases.
 On NixOS, use `nix profile add github:lirazsiri/libresbx` or the
 [declarative NixOS module](nixos.md#install-declaratively).
 
+## Windows x64 (experimental)
+
+Use a current x64 Python (tested with 3.12), Git for Windows and a local
+NTFS checkout. Run these commands in PowerShell from the source directory
+that contains this port. The Windows wheel installs the pinned native
+Microsandbox runtime.
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install .
+$sbx = (Resolve-Path .\.venv\Scripts\sbx.exe).Path
+& $sbx doctor
+& $sbx --dry-run . /bin/true
+```
+
+If `doctor` reports an inactive hypervisor, enable **Windows Hypervisor
+Platform** under **Turn Windows features on or off** in an administrator
+session. Restart Windows and rerun the check. The preview and Git discovery
+work without a running hypervisor. Once the check passes, try a disposable
+Git repository with `& $sbx --no-docker . /bin/true` from that repository.
+
+LibreSBX searches absolute PATH entries, Git for Windows registry entries,
+the usual system and per-user installation directories, and the Git bundled
+with the Codex primary runtime. If discovery fails, add Git's `cmd`
+directory to PATH. Use an installation path without spaces if Git return
+reports an unsafe Python command path and Windows short names are unavailable.
+
+The CLI uses USERPROFILE when HOME is unset. Keep state in a private
+directory. A bind such as `C:\work\data` appears at `/mnt/c/work/data`.
+Windows copies seed objects to avoid changing the source's read-only
+attributes during cleanup. Git subprocesses use Windows job limits and
+bounded output. POSIX file-size and open-file limits are unavailable.
+
+Use attached terminals. Detach and attach, session listings, host clipboard
+paste, managed port forwarding, host sync hooks and self-update are unavailable.
+Agent templates use the Linux image or guest installer. To update this build,
+rerun the pip installation from the updated source with `--force-reinstall`.
+
 ## Homebrew
 
 ```sh

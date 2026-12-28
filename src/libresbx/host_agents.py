@@ -99,6 +99,14 @@ def _run_with_bounded_output(
 
     if output_limit <= 0:
         raise ValueError("output limit must be positive")
+    if os.name == "nt":
+        from .windows_host import capture
+
+        return _validate_bounded_output(
+            capture(argv, cwd=cwd, env=env, timeout=timeout,
+                    stdout_limit=output_limit, stderr_limit=output_limit),
+            output_limit,
+        )
     process = subprocess.Popen(
         argv,
         cwd=cwd,

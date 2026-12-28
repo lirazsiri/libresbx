@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fcntl
 from importlib import metadata
 import json
 import os
@@ -18,6 +17,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+
+if os.name != "nt":
+    import fcntl
 
 if TYPE_CHECKING:
     from packaging.version import Version
@@ -150,6 +152,11 @@ def check_for_update(
     environment: Mapping[str, str], arguments: Sequence[str] = (), *, explicit: bool = False,
 ) -> int | None:
     """Explicit updates return a status; automatic declines continue the command."""
+    if os.name == "nt":
+        if explicit:
+            print("Update the Windows installation from its source checkout.", file=sys.stderr)
+            return 1
+        return None
     if not explicit and (
         environment.get("CI") or environment.get("LIBRESBX_NO_UPDATE_CHECK") == "1"
         or not all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr))

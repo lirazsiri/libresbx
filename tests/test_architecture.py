@@ -15,6 +15,7 @@ PACKAGE = Path(__file__).parents[1] / "src" / "libresbx"
 PLANNED_MODULES = {
     "__init__",
     "darwin_processes",
+    "windows_host",
     "opencode_credentials",
     "agent_cache",
     "errors",
@@ -42,29 +43,31 @@ PLANNED_MODULES = {
 LEGAL_IMPORTS = {
     "__init__": set(),
     "darwin_processes": set(),
+    "windows_host": set(),
     "opencode_credentials": {"host_agents"},
     "agent_cache": {"host_agents"},
     "errors": set(),
     "models": set(),
     # Optional host-agent discovery is isolated behind injected host seams.
-    "host_agents": {"darwin_processes"},
+    "host_agents": {"darwin_processes", "windows_host"},
     # Host clipboard collection and PTY relay stay behind injected host seams.
-    "host_paste": set(),
+    "host_paste": {"windows_host"},
     # Host Codex OAuth handling is isolated behind injected host seams.
-    "codex_credentials": set(),
+    "codex_credentials": {"windows_host"},
     # Host Claude OAuth handling is isolated behind injected host seams.
-    "claude_credentials": set(),
+    "claude_credentials": {"windows_host"},
     # Flat template resolution is an independently usable planning boundary.
     "environment_templates": {"codex_credentials", "errors", "vnc"},
     "config": {"errors", "models"},
     # Git return owns discovery/state policy and has no runtime-adapter dependency.
-    "git_return": {"darwin_processes"},
+    "git_return": {"darwin_processes", "windows_host"},
     # Hook execution owns only host process supervision and immutable outcomes.
     "synchronization": {"darwin_processes", "errors", "models"},
     # The optional Python binding is process-only and driver-neutral.
     "sync_client": set(),
     # The optional microVM adapter consumes resolved templates as immutable plans.
     "microsandbox_backend": {
+        "windows_host",
         "opencode_credentials",
         "darwin_processes",
         "claude_credentials",
@@ -104,6 +107,7 @@ NORMALIZATION_API_ALIASES = {
     "os.path.realpath": "os.path.realpath",
     "posixpath.realpath": "os.path.realpath",
     "posixpath.normpath": "posixpath.normpath",
+    "posixpath.commonpath": "posixpath.commonpath",
     "pathlib.Path().absolute": "pathlib.Path().absolute",
     "pathlib.Path().expanduser": "pathlib.Path().expanduser",
     "pathlib.Path().resolve": "pathlib.Path().resolve",
@@ -164,8 +168,8 @@ def test_cloudflare_plan_has_quiescent_shutdown_governance():
     root = Path(__file__).parents[1]
     design = (
         root / ".genie/brainstorms/cloudflare-sandbox-backend/DESIGN.md"
-    ).read_text()
-    wish = (root / ".genie/wishes/cloudflare-sandbox-backend/WISH.md").read_text()
+    ).read_text(encoding="utf-8")
+    wish = (root / ".genie/wishes/cloudflare-sandbox-backend/WISH.md").read_text(encoding="utf-8")
     normalized_design = " ".join(design.split())
     normalized_wish = " ".join(wish.split())
 
@@ -219,7 +223,12 @@ NORMALIZATION_OWNERS = frozenset(
         (
             "microsandbox_backend",
             "_paths_overlap",
-            "os.path.commonpath",
+            "posixpath.commonpath",
+        ),
+        (
+            "microsandbox_backend",
+            "_plan_workspace_parent_ownership",
+            "posixpath.commonpath",
         ),
         ("git_return", "plan_workspace", "os.path.realpath"),
         ("git_return", "source_repository_lock", "os.path.realpath"),

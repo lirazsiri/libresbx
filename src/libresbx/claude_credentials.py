@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import hashlib
 import json
 import os
@@ -17,6 +16,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+
+if os.name == "nt":
+    from . import windows_host as fcntl
+else:
+    import fcntl
 
 CLAUDE_OAUTH_SECRET_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
 CLAUDE_OAUTH_PLACEHOLDER = f"$MSB_{CLAUDE_OAUTH_SECRET_ENV}"

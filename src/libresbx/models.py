@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
@@ -51,7 +52,7 @@ class SyncHookSource:
     config_line: int
 
     def __post_init__(self) -> None:
-        if not self.config_path.startswith("/"):
+        if not os.path.isabs(self.config_path):
             raise ValueError("sync hook config path must be absolute")
         if self.config_line <= 0:
             raise ValueError("sync hook config line must be positive")
@@ -69,9 +70,9 @@ class SyncHook:
     def __post_init__(self) -> None:
         if not self.name:
             raise ValueError("sync hook name must not be empty")
-        if not self.executable.startswith("/"):
+        if not os.path.isabs(self.executable):
             raise ValueError("sync hook executable must be absolute")
-        if not self.config_path.startswith("/"):
+        if not os.path.isabs(self.config_path):
             raise ValueError("sync hook config path must be absolute")
         if self.config_line <= 0:
             raise ValueError("sync hook config line must be positive")

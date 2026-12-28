@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 import errno
-import fcntl
 import json
 import os
 import signal
 import stat
 import struct
 import subprocess
-import termios
 import threading
 import time
 from dataclasses import replace
@@ -18,6 +16,10 @@ from pathlib import Path
 from typing import NoReturn
 
 import pytest
+
+if os.name != "nt":
+    import fcntl
+    import termios
 
 import libresbx.host_paste as host_paste_module
 from libresbx.host_paste import (
@@ -232,13 +234,11 @@ def _guest_agent_source() -> str:
 
     return f"""#!/usr/bin/env python3
 import errno
-import fcntl
 import json
 import os
 import signal
 import struct
 import sys
-import termios
 import time
 import tty
 from pathlib import Path

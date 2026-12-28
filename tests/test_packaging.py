@@ -129,12 +129,12 @@ def test_declared_minimum_setuptools_supports_selected_wheel_command():
 
     # The source-only packaging test compiles in the developer environment,
     # outside the temporary PEP 517 environment used for editable installs.
-    zig = "ziglang==0.17.1"
+    zig = "ziglang==0.17.1; sys_platform != 'win32'"
     assert zig in configuration["build-system"]["requires"]
     assert zig in configuration["project"]["optional-dependencies"]["test"]
     assert zig in configuration["dependency-groups"]["dev"]
     for lock in ("distribution/build.txt", "requirements-test.txt"):
-        assert zig + " --hash=sha256:" in (REPO_ROOT / lock).read_text()
+        assert zig.split(";")[0] + " --hash=sha256:" in (REPO_ROOT / lock).read_text()
 
     assert build_requirement.name == "setuptools"
     assert str(build_requirement.specifier) == ">=70.1"

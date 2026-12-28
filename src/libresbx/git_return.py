@@ -10,12 +10,10 @@ from __future__ import annotations
 import argparse
 import errno
 import hashlib
-import fcntl
 import json
 import os
 import posixpath
 import re
-import resource
 import secrets
 import select
 import shutil
@@ -31,6 +29,42 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import BinaryIO, Callable, Iterator
+
+if os.name == "nt":
+    # Git launches the proxy as a file. Its package need not be installed
+    # when running directly from a checkout.
+    if __package__:
+        from . import windows_host
+    else:
+        import windows_host
+    fcntl = windows_host
+else:
+    import fcntl
+    import resource
+
+
+def _host_git() -> str:
+    if os.name != "nt":
+        return "git"
+    git = windows_host.find_git()
+    if not git:
+        raise GitWorkspaceError("Git for Windows was not found. Install it or add its cmd directory to PATH.")
+    return git
+
+
+def _lock_identity(info):
+    if os.name == "nt":
+        return info.st_dev, 0, info.st_ino
+    return os.major(info.st_dev), os.minor(info.st_dev), info.st_ino
+
+
+def _wrong_owner(info):
+    return os.name != "nt" and info.st_uid != os.getuid()
+
+
+def _public_mode(info):
+    return os.name != "nt" and bool(stat.S_IMODE(info.st_mode) & 0o077)
+
 
 SCHEMA_VERSION = 2
 SYNC_STATE_SCHEMA_VERSION = 2
@@ -744,16 +778,16 @@ def count_active_workloads(
             return None
         if (
             not stat.S_ISREG(info.st_mode)
-            or info.st_uid != os.getuid()
+            or _wrong_owner(info)
             or info.st_nlink != 1
         ):
             return None
-        identity = (os.major(info.st_dev), os.minor(info.st_dev), info.st_ino)
+        identity = _lock_identity(info)
     finally:
         os.close(descriptor)
 
-    if sys.platform == "darwin" and proc_locks_path == "/proc/locks":
-        # macOS exposes no kernel inventory for shared flock holders. Report
+    if sys.platform in {"darwin", "win32"} and proc_locks_path == "/proc/locks":
+        # These hosts expose no kernel inventory for shared flock holders. Report
         # zero only when an exclusive probe proves there are no workloads.
         return 0 if _workload_lock_is_exclusively_available(path, identity) else None
 
@@ -839,10 +873,9 @@ def _workload_lock_is_exclusively_available(
             return None
         if (
             not stat.S_ISREG(info.st_mode)
-            or info.st_uid != os.getuid()
+            or _wrong_owner(info)
             or info.st_nlink != 1
-            or (os.major(info.st_dev), os.minor(info.st_dev), info.st_ino)
-            != identity
+            or _lock_identity(info) != identity
         ):
             return None
         try:
@@ -890,7 +923,7 @@ def _acquire_sandbox_lock(
 ) -> SandboxLock | None:
     if not _SAFE_SANDBOX_NAME.fullmatch(sandbox_name):
         raise GitWorkspaceError("Microsandbox name is unsafe for host state")
-    if role not in {"admission", "workload"}:
+    if role not in {"admission", "workload", "sync"}:
         raise ValueError("unknown sandbox lock role")
     initialize_state_layout(layout)
     lock_parent = os.path.dirname(layout.sandbox_locks)
@@ -906,11 +939,12 @@ def _acquire_sandbox_lock(
         info = os.fstat(descriptor)
         if (
             not stat.S_ISREG(info.st_mode)
-            or info.st_uid != os.getuid()
+            or _wrong_owner(info)
             or info.st_nlink != 1
         ):
             raise GitWorkspaceError(f"sandbox {role} lock is unsafe")
-        os.fchmod(descriptor, 0o600)
+        if os.name != "nt":
+            os.fchmod(descriptor, 0o600)
         operation = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
         if not blocking:
             operation |= fcntl.LOCK_NB
@@ -1108,7 +1142,7 @@ def load_runtime_generation(
         or not isinstance(labels.get(CWD_LABEL), str)
         or not str(labels[CWD_LABEL]).startswith("/")
         or not isinstance(labels.get(HOST_CWD_LABEL), str)
-        or not str(labels[HOST_CWD_LABEL]).startswith("/")
+        or not os.path.isabs(str(labels[HOST_CWD_LABEL]))
     ):
         raise GitWorkspaceError("managed workspace labels are incomplete or invalid")
     sandbox_state = _sandbox_state_directory(layout, sandbox_name)
@@ -1181,9 +1215,9 @@ def _load_generation_at(
     _validate_state_directory_chain(layout, directory)
     manifest_path = os.path.join(directory, "manifest.json")
     info = os.lstat(manifest_path)
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+    if not stat.S_ISREG(info.st_mode) or _wrong_owner(info):
         raise GitWorkspaceError("isolated generation manifest has unsafe ownership or type")
-    if stat.S_IMODE(info.st_mode) & 0o077:
+    if _public_mode(info):
         raise GitWorkspaceError("isolated generation manifest has unsafe mode")
     try:
         with open(manifest_path, encoding="utf-8") as stream:
@@ -1217,6 +1251,22 @@ def _load_generation_at(
     return GenerationState(directory, manifest_path, seed_git, manifest)
 
 
+def _remove_generation_directory(directory: str) -> None:
+    if os.name != "nt":
+        shutil.rmtree(directory)
+        return
+
+    def remove_readonly(function, path, error):
+        info = os.lstat(path)
+        if (function is not os.unlink or not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1 or info.st_mode & stat.S_IWRITE):
+            raise error[1]
+        os.chmod(path, stat.S_IWRITE)
+        function(path)
+
+    shutil.rmtree(directory, onerror=remove_readonly)
+
+
 def discard_generation(state: GenerationState, layout: StateLayout) -> None:
     """Remove only a validated, unpublished active generation."""
 
@@ -1226,7 +1276,7 @@ def discard_generation(state: GenerationState, layout: StateLayout) -> None:
     _validate_state_directory_chain(layout, state.directory)
     if state.directory != sandbox_directory:
         raise GitWorkspaceError("refusing cleanup outside the isolated sandbox directory")
-    shutil.rmtree(state.directory)
+    _remove_generation_directory(state.directory)
     _fsync_directory(layout.sandboxes)
 
 
@@ -1298,6 +1348,18 @@ class SyncLimits:
             raise GitWorkspaceError("Git synchronization limits must be positive")
 
 
+def _proxy_executable(executable: str) -> str:
+    if os.name == "nt":
+        return windows_host.command_path(executable)
+    return executable
+
+
+def _safe_python_command(executable: str) -> bool:
+    if os.name == "nt":
+        return bool(re.fullmatch(r"[a-zA-Z]:/[A-Za-z0-9_+./~-]+", _proxy_executable(executable)))
+    return bool(_SAFE_REMOTE_COMMAND.fullmatch(executable))
+
+
 @dataclass(frozen=True)
 class GuestGitTransport:
     """Manifest-derived endpoint for one guest upload-pack process."""
@@ -1313,7 +1375,7 @@ class GuestGitTransport:
     def validate(self) -> None:
         if not isinstance(self.python_executable, str) or not os.path.isabs(
             self.python_executable
-        ) or not _SAFE_REMOTE_COMMAND.fullmatch(self.python_executable):
+        ) or not _safe_python_command(self.python_executable):
             raise GitWorkspaceError(
                 "Python executable is not a shell-free absolute remote-ext command path"
             )
@@ -1468,7 +1530,7 @@ def remote_ext_url(
     active_limits.validate()
     transport.validate()
     arguments = (
-        transport.python_executable,
+        _proxy_executable(transport.python_executable),
         transport.proxy_module,
         "proxy",
         "--msb",
@@ -1771,7 +1833,7 @@ def _delete_direct_sync_refs(
         b"delete " + name + b"\0" + oid.encode("ascii") + b"\0"
         for name, oid in refs
     )
-    command = ("git", "-C", source_root, "update-ref", "--stdin", "-z")
+    command = (_host_git(), "-C", source_root, "update-ref", "--stdin", "-z")
     environment = _sanitized_git_environment()
     try:
         if deps.run is subprocess.run:
@@ -1857,9 +1919,9 @@ def _load_sync_baseline(state: GenerationState) -> _SyncBaseline | None:
         if (
             not stat.S_ISREG(info.st_mode)
             or stat.S_ISLNK(info.st_mode)
-            or info.st_uid != os.getuid()
+            or _wrong_owner(info)
             or info.st_nlink != 1
-            or stat.S_IMODE(info.st_mode) & 0o077
+            or _public_mode(info)
             or info.st_size > 1024
         ):
             return None
@@ -2380,6 +2442,14 @@ def build_host_heads_bundle(
 def _generation_lock(state: GenerationState) -> Iterator[None]:
     layout = _state_layout_for_generation(state)
     _validate_state_directory_chain(layout, state.directory)
+    if os.name == "nt":
+        # Removal holds this lock. An open handle prevents deleting its parent.
+        lock = _require_sandbox_lock(layout, state.manifest.sandbox_name, "sync", exclusive=True)
+        try:
+            yield
+        finally:
+            lock.release()
+        return
     lock_directory = os.path.join(state.directory, "locks")
     _validate_state_directory_chain(layout, lock_directory)
     path = os.path.join(lock_directory, "sync.lock")
@@ -2387,9 +2457,10 @@ def _generation_lock(state: GenerationState) -> Iterator[None]:
     descriptor = os.open(path, flags, 0o600)
     try:
         info = os.fstat(descriptor)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+        if not stat.S_ISREG(info.st_mode) or _wrong_owner(info):
             raise GitWorkspaceError("isolated synchronization lock is unsafe")
-        os.fchmod(descriptor, 0o600)
+        if os.name != "nt":
+            os.fchmod(descriptor, 0o600)
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         yield
     finally:
@@ -2423,7 +2494,7 @@ def _sync_git(
     text: bool = True,
 ) -> subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes]:
     environment = _sanitized_git_environment(transport)
-    command = ("git", "-C", cwd, *arguments)
+    command = (_host_git(), "-C", cwd, *arguments)
     effective_stdout_limit = (
         limits.protocol_bytes if stdout_limit is None else stdout_limit
     )
@@ -2609,7 +2680,7 @@ def _read_sync_host_ref_maps(
 
     operation = "inspect synchronization host refs"
     command = (
-        "git",
+        _host_git(),
         "-C",
         source_root,
         "for-each-ref",
@@ -2676,7 +2747,7 @@ def _read_direct_sync_refs(
 ) -> dict[bytes, str]:
     operation = "inspect direct guest branch refs"
     command = (
-        "git",
+        _host_git(),
         "-C",
         source_root,
         "for-each-ref",
@@ -2810,6 +2881,15 @@ def _run_bounded_command_bytes(
         input_file.write(input_bytes)
         input_file.seek(0)
     try:
+        if os.name == "nt":
+            result = windows_host.capture(
+                tuple(argv), env=environment, timeout=limits.wall_seconds,
+                stdin=input_file if input_file is not None else subprocess.DEVNULL,
+                stdout_limit=stdout_limit, stderr_limit=stderr_limit, limits=limits,
+            )
+            if len(result.stdout) > stdout_limit or len(result.stderr) > stderr_limit:
+                raise _GitResourceLimitError(f"{operation} exceeded its output limit")
+            return result
         process = subprocess.Popen(
             tuple(argv),
             stdin=input_file if input_file is not None else subprocess.DEVNULL,
@@ -2892,6 +2972,7 @@ def _sanitized_git_environment(
     transport: GuestGitTransport | None = None,
 ) -> dict[str, str]:
     environment = {
+        **(windows_host.git_environment() if os.name == "nt" else {}),
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "HOME": transport.home if transport is not None else "/nonexistent",
         "LC_ALL": "C",
@@ -3002,7 +3083,7 @@ def _probe_live_git_dirty(
 ) -> DirtyState:
     completed = _run_inventory_probe(
         (
-            "git",
+            _host_git(),
             "-C",
             source_root,
             "-c",
@@ -3366,7 +3447,7 @@ def run_byte_proxy(
             env=child_environment,
             bufsize=0,
             start_new_session=True,
-            preexec_fn=_child_resource_limits(limits),
+            preexec_fn=None if os.name == "nt" else _child_resource_limits(limits),
         )
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         raise GitWorkspaceError(f"could not start guest Git transport: {error}") from error
@@ -3393,7 +3474,10 @@ def run_byte_proxy(
         except (AttributeError, OSError):
             return reader.read(64 * 1024)
         while not stopped.is_set() and not (stop_at_child and child_done.is_set()):
-            readable, _, _ = select.select((descriptor,), (), (), 0.1)
+            if os.name == "nt":
+                readable = windows_host.pipe_ready(descriptor, 0.1)
+            else:
+                readable, _, _ = select.select((descriptor,), (), (), 0.1)
             if readable:
                 return os.read(descriptor, 64 * 1024)
         return None
@@ -3484,7 +3568,11 @@ def run_byte_proxy(
         elif idle > limits.idle_seconds:
             fail("resource-limit")
     if stopped.is_set() and child.poll() is None:
-        _terminate_process_group(child)
+        if os.name == "nt":
+            # The parent Git job also contains this proxy and its children.
+            child.kill()
+        else:
+            _terminate_process_group(child)
     returncode = child.wait()
     child_done.set()
     threads[0].join(timeout=1.0)
@@ -4077,7 +4165,7 @@ def create_generation(
             _atomic_json(manifest_path, manifest.to_document())
             _fsync_directory(sandbox_directory)
         except BaseException:
-            shutil.rmtree(sandbox_directory)
+            _remove_generation_directory(sandbox_directory)
             raise
     return GenerationState(sandbox_directory, manifest_path, seed_git, manifest)
 
@@ -4118,6 +4206,7 @@ def _git(
     check: bool = True,
 ) -> subprocess.CompletedProcess[str]:
     environment = {
+        **(windows_host.git_environment() if os.name == "nt" else {}),
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "HOME": os.environ.get("HOME", "/nonexistent"),
         "LC_ALL": "C",
@@ -4128,11 +4217,12 @@ def _git(
     }
     try:
         completed = deps.run(
-            ("git", "-C", cwd, *arguments),
+            (_host_git(), "-C", cwd, *arguments),
             env=environment,
             check=False,
             capture_output=True,
             text=True,
+            **({"encoding": "utf-8"} if os.name == "nt" else {}),
         )
     except (OSError, ValueError) as error:
         raise GitWorkspaceError(f"could not inspect Git repository: {error}") from error
@@ -4254,7 +4344,7 @@ def _allocated_remote_tracking_prefixes(
             info = os.lstat(manifest_path)
         except FileNotFoundError:
             continue
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+        if not stat.S_ISREG(info.st_mode) or _wrong_owner(info):
             raise GitWorkspaceError(
                 "isolated generation manifest has unsafe ownership or type"
             )
@@ -4319,9 +4409,10 @@ def source_repository_lock(
     locked = False
     try:
         info = os.fstat(descriptor)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+        if not stat.S_ISREG(info.st_mode) or _wrong_owner(info):
             raise GitWorkspaceError("source repository lock is unsafe")
-        os.fchmod(descriptor, 0o600)
+        if os.name != "nt":
+            os.fchmod(descriptor, 0o600)
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         locked = True
         yield
@@ -4403,7 +4494,9 @@ def _materialize_seed(
     empty_template = tempfile.mkdtemp(prefix="libresbx-git-template-")
     try:
         clone_mode = (
-            ("--local",)
+            # Git objects on Windows are read-only. Clearing this attribute on
+            # a hard link during cleanup would modify the source object too.
+            (("--local", "--no-hardlinks") if os.name == "nt" else ("--local",))
             if mode is GitSeedMode.FAST
             else ("--no-local", "--no-hardlinks")
         )
@@ -4460,7 +4553,8 @@ def _atomic_json(path: str, document: Mapping[str, object]) -> None:
     directory = os.path.dirname(path)
     descriptor, temporary = tempfile.mkstemp(prefix=".manifest-", dir=directory)
     try:
-        os.fchmod(descriptor, 0o600)
+        if os.name != "nt":
+            os.fchmod(descriptor, 0o600)
         payload = json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n"
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
             stream.write(payload)
@@ -4483,7 +4577,11 @@ def _ensure_private_directory(path: str) -> None:
     info = os.lstat(path)
     if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode):
         raise GitWorkspaceError(f"private state path is not a real directory: {path}")
-    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+    if os.name == "nt":
+        if (info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or not windows_host.private_directory(path)):
+            raise GitWorkspaceError(f"Windows state directory must be private: {path}")
+    elif _wrong_owner(info) or _public_mode(info):
         raise GitWorkspaceError(f"private state path has unsafe ownership or mode: {path}")
 
 
@@ -4492,7 +4590,7 @@ def _secure_parent_path(path: str) -> None:
 
     if not os.path.isabs(path):
         raise GitWorkspaceError("private state parent must be absolute")
-    current = os.path.sep
+    current = Path(path).anchor
     for component in Path(path).parts[1:]:
         current = os.path.join(current, component)
         try:
@@ -4504,6 +4602,10 @@ def _secure_parent_path(path: str) -> None:
             raise GitWorkspaceError(
                 f"private state path component is not a real directory: {current}"
             )
+        if os.name == "nt":
+            if info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise GitWorkspaceError(f"private state path crosses a reparse point: {current}")
+            continue
         if info.st_uid not in {0, os.getuid()}:
             raise GitWorkspaceError(
                 f"private state path component has an unexpected owner: {current}"
@@ -4524,7 +4626,7 @@ def _validate_state_directory_chain(layout: StateLayout, target: str) -> None:
     if not os.path.isabs(root) or not _within(target, root):
         raise GitWorkspaceError("private state target is outside its trusted root")
 
-    current = os.path.sep
+    current = Path(root).anchor
     root_parent = os.path.dirname(root)
     for component in Path(root_parent).parts[1:]:
         current = os.path.join(current, component)
@@ -4546,6 +4648,12 @@ def _validate_state_component(path: str, *, private: bool) -> None:
         raise GitWorkspaceError(
             f"private state path component is not a real directory: {path}"
         )
+    if os.name == "nt":
+        if info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise GitWorkspaceError(f"private state path crosses a reparse point: {path}")
+        if private and not windows_host.private_directory(path):
+            raise GitWorkspaceError(f"Windows state directory must be private: {path}")
+        return
     if info.st_uid not in {0, os.getuid()}:
         raise GitWorkspaceError(
             f"private state path component has an unexpected owner: {path}"
@@ -4573,7 +4681,11 @@ def _validate_private_directory(path: str) -> None:
         raise GitWorkspaceError(f"private state path is missing: {path}") from error
     if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode):
         raise GitWorkspaceError(f"private state path is not a real directory: {path}")
-    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+    if os.name == "nt":
+        if (info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or not windows_host.private_directory(path)):
+            raise GitWorkspaceError(f"Windows state directory must be private: {path}")
+    elif _wrong_owner(info) or _public_mode(info):
         raise GitWorkspaceError(f"private state path has unsafe ownership or mode: {path}")
 
 
@@ -4809,7 +4921,7 @@ def _valid_digest(value: object) -> bool:
 
 def _within(path: str, root: str) -> bool:
     try:
-        return os.path.commonpath((path, root)) == root
+        return os.path.normcase(os.path.commonpath((path, root))) == os.path.normcase(root)
     except ValueError:
         return False
 
@@ -4819,6 +4931,8 @@ def _paths_overlap(left: str, right: str) -> bool:
 
 
 def _fsync_directory(path: str) -> None:
+    if os.name == "nt":
+        return  # Windows cannot open a directory with os.open.
     descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
     try:
         os.fsync(descriptor)
@@ -4829,23 +4943,25 @@ def _fsync_directory(path: str) -> None:
 def _harden_tree(root: str, *, shared_objects: bool = False) -> None:
     object_root = os.path.join(root, "objects")
     for current, directories, files in os.walk(root, followlinks=False):
-        os.chmod(current, 0o700, follow_symlinks=False)
+        if os.name != "nt":
+            os.chmod(current, 0o700, follow_symlinks=False)
         for name in directories:
             path = os.path.join(current, name)
             info = os.lstat(path)
             if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
                 raise GitWorkspaceError("isolated Git state contains an unsafe directory")
-            if info.st_uid != os.getuid():
+            if _wrong_owner(info):
                 raise GitWorkspaceError("isolated Git state has an unexpected owner")
-            os.chmod(path, 0o700, follow_symlinks=False)
+            if os.name != "nt":
+                os.chmod(path, 0o700, follow_symlinks=False)
         for name in files:
             path = os.path.join(current, name)
             info = os.lstat(path)
             if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
                 raise GitWorkspaceError("isolated Git state contains an unsafe file")
-            if info.st_uid != os.getuid():
+            if _wrong_owner(info):
                 raise GitWorkspaceError("isolated Git state has an unexpected owner")
-            if not (shared_objects and _within(path, object_root)):
+            if os.name != "nt" and not (shared_objects and _within(path, object_root)):
                 os.chmod(path, 0o600, follow_symlinks=False)
 
 

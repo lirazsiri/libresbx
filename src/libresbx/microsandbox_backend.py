@@ -127,6 +127,8 @@ from .sessions import (
 )
 
 
+# msb and Git emit UTF-8 even when Windows uses a legacy ANSI code page.
+_TEXT_MODE = {"text": True, "encoding": "utf-8"} if os.name == "nt" else {"text": True}
 _HARDWIRED_DEFAULT_IMAGE = "node:22-bookworm"
 EMPTY_MASK_FILE = os.path.join(os.path.dirname(__file__), "_empty")
 _IDENTITY_LABEL = "sbx.identity"
@@ -422,7 +424,7 @@ def resolve_microsandbox_image(
                 env=environment,
                 check=False,
                 capture_output=True,
-                text=True,
+                **_TEXT_MODE,
                 timeout=_IMAGE_OPERATION_TIMEOUT_SECONDS,
             )
         if dependencies is None or resolved.bounded_run is not None:
@@ -482,7 +484,12 @@ def resolve_host_git_identity(
 ) -> tuple[tuple[str, str], ...]:
     """Resolve only the effective host Git commit identity for one workspace."""
 
-    executable = shutil.which("git")
+    if os.name == "nt":
+        from .windows_host import find_git
+
+        executable = find_git()
+    else:
+        executable = shutil.which("git")
     if executable is None:
         return ()
     child_environment = dict(environment)
@@ -498,7 +505,7 @@ def resolve_host_git_identity(
                 env=child_environment,
                 check=False,
                 capture_output=True,
-                text=True,
+                **_TEXT_MODE,
             )
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             raise ValueError(f"could not read host Git {key}") from error
@@ -613,8 +620,10 @@ def _materialize_claude_account_snapshot(
         if (
             stat.S_ISLNK(parent_info.st_mode)
             or not stat.S_ISDIR(parent_info.st_mode)
-            or parent_info.st_uid != os.getuid()
-            or stat.S_IMODE(parent_info.st_mode) != 0o700
+            or (os.name != "nt" and (
+                parent_info.st_uid != os.getuid() or stat.S_IMODE(parent_info.st_mode) != 0o700
+            ))
+            or (os.name == "nt" and parent_info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
         ):
             raise ValueError("unsafe private snapshot directory")
 
@@ -629,7 +638,8 @@ def _materialize_claude_account_snapshot(
         descriptor, temporary = tempfile.mkstemp(
             prefix=".claude-account-", dir=expected_parent
         )
-        os.fchmod(descriptor, 0o600)
+        if os.name != "nt":
+            os.fchmod(descriptor, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
             descriptor = None
             stream.write(payload)
@@ -642,8 +652,10 @@ def _materialize_claude_account_snapshot(
         if (
             stat.S_ISLNK(snapshot_info.st_mode)
             or not stat.S_ISREG(snapshot_info.st_mode)
-            or snapshot_info.st_uid != os.getuid()
-            or stat.S_IMODE(snapshot_info.st_mode) != 0o600
+            or (os.name != "nt" and (
+                snapshot_info.st_uid != os.getuid() or stat.S_IMODE(snapshot_info.st_mode) != 0o600
+            ))
+            or (os.name == "nt" and snapshot_info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
         ):
             raise ValueError("unsafe private snapshot file")
     except Exception as error:
@@ -1029,12 +1041,12 @@ class MicrosandboxPlan:
                 canonical = canonicalize(source)
                 if not os.path.isabs(canonical) or not exists(canonical):
                     raise ValueError(f"sandbox path does not exist: {source}")
-                if canonical == os.path.sep:
+                if canonical == Path(canonical).anchor:
                     raise ValueError("exposing the host root is not allowed")
                 projections.append(
                     MicrosandboxProjection(
                         canonical,
-                        canonical,
+                        _bind_destination(canonical),
                         mode,
                         is_directory(canonical),
                     )
@@ -1069,7 +1081,7 @@ class MicrosandboxPlan:
             if state_layout is None:
                 raise ValueError("live workspace masks require a private state layout")
             for item in workspace_policy.masks:
-                destination = os.path.join(
+                destination = posixpath.join(
                     workspace_policy.guest_root, *item.relative_path.split("/")
                 )
                 masks.append(
@@ -1898,11 +1910,11 @@ class MicrosandboxPlan:
             directory = (
                 projection.destination
                 if projection.directory
-                else os.path.dirname(projection.destination)
+                else posixpath.dirname(projection.destination)
             )
             if (
                 directory
-                and directory != os.path.sep
+                and directory != posixpath.sep
                 and directory not in created_directories
             ):
                 argv.extend(("--mkdir", directory))
@@ -1920,10 +1932,10 @@ class MicrosandboxPlan:
             else:
                 if self._is_builtin_agent_state_projection(projection):
                     continue
-                parent = os.path.dirname(projection.destination)
+                parent = posixpath.dirname(projection.destination)
                 if (
                     parent
-                    and parent != os.path.sep
+                    and parent != posixpath.sep
                     and parent not in created_directories
                 ):
                     argv.extend(("--mkdir", parent))
@@ -1937,10 +1949,10 @@ class MicrosandboxPlan:
                     )
                 )
         for mask in self.masks:
-            parent = os.path.dirname(mask.destination)
+            parent = posixpath.dirname(mask.destination)
             if (
                 parent
-                and parent != os.path.sep
+                and parent != posixpath.sep
                 and parent not in created_directories
             ):
                 argv.extend(("--mkdir", parent))
@@ -1951,7 +1963,7 @@ class MicrosandboxPlan:
             option = "--mount-dir" if mask.kind is MaskKind.DIRECTORY else "--mount-file"
             argv.extend((option, f"{mask.source}:{mask.destination}:ro"))
         if self.agent_payload is not None:
-            parent = os.path.dirname(self.agent_payload.guest_source)
+            parent = posixpath.dirname(self.agent_payload.guest_source)
             if parent not in created_directories:
                 argv.extend(("--mkdir", parent))
                 created_directories.add(parent)
@@ -2404,7 +2416,8 @@ def _uses_host_paste_pty(plan: MicrosandboxPlan) -> bool:
     """Match only a real interactive managed agent entrypoint."""
 
     return (
-        plan.agent in {"codex", "claude"}
+        os.name != "nt"
+        and plan.agent in {"codex", "claude"}
         and plan.tty
         and bool(plan.command)
         and os.path.basename(plan.command[0]) == plan.agent
@@ -3355,8 +3368,10 @@ def _write_selection_record(
         if (
             not stat.S_ISDIR(metadata.st_mode)
             or stat.S_ISLNK(metadata.st_mode)
-            or metadata.st_uid != os.getuid()
-            or stat.S_IMODE(metadata.st_mode) & 0o077
+            or (os.name != "nt" and (
+                metadata.st_uid != os.getuid() or stat.S_IMODE(metadata.st_mode) & 0o077
+            ))
+            or (os.name == "nt" and metadata.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
         ):
             return None
         descriptor, temporary = tempfile.mkstemp(
@@ -3615,7 +3630,7 @@ def _capture_json_command(run, argv, environment, operation):
             env=environment,
             check=False,
             capture_output=True,
-            text=True,
+            **_TEXT_MODE,
         )
     except (OSError, ValueError) as error:
         raise _failure(f"Could not {operation}: {error}") from error
@@ -6649,7 +6664,7 @@ def _guest_sync_operations(
                     env=environment,
                     check=False,
                     capture_output=True,
-                    text=True,
+                    **_TEXT_MODE,
                     timeout=SyncLimits().wall_seconds,
                 )
         except GitSyncFailure:
@@ -7612,7 +7627,7 @@ def _run_provider_captured(run, argv, environment, operation):
             env=environment,
             check=False,
             capture_output=True,
-            text=True,
+            **_TEXT_MODE,
         )
     except (OSError, ValueError) as error:
         raise _failure(f"Could not {operation}: {error}") from error
@@ -7636,7 +7651,7 @@ def _run_provider_checked(
             argv,
             env=environment,
             check=False,
-            text=True,
+            **_TEXT_MODE,
             **(
                 {"stdout": sys.stderr, "stderr": sys.stderr}
                 if stream_output
@@ -7702,7 +7717,7 @@ def _session_recovery_log_diagnostic(
             env=environment,
             check=False,
             capture_output=True,
-            text=True,
+            **_TEXT_MODE,
         )
     except (OSError, ValueError):
         return None
@@ -7718,7 +7733,7 @@ def _run_provider_quiet(run, argv, environment):
             env=environment,
             check=False,
             capture_output=True,
-            text=True,
+            **_TEXT_MODE,
         )
     except (OSError, ValueError) as error:
         raise _failure("Managed lifecycle operation could not be started") from error
@@ -8813,7 +8828,7 @@ class MicrosandboxSession:
                 check=False,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
-                text=True,
+                **_TEXT_MODE,
                 timeout=10,
             )
         except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -8863,7 +8878,7 @@ class MicrosandboxSession:
                 check=False,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
-                text=True,
+                **_TEXT_MODE,
                 timeout=130,
             )
         except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -8889,7 +8904,7 @@ class MicrosandboxSession:
                 f"{error}"
             ) from error
         if (
-            guest_parent == os.path.sep
+            guest_parent == posixpath.sep
             or (source_owner.st_uid, source_owner.st_gid)
             != (parent_owner.st_uid, parent_owner.st_gid)
         ):
@@ -8916,7 +8931,7 @@ class MicrosandboxSession:
                 check=False,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
-                text=True,
+                **_TEXT_MODE,
                 timeout=10,
             )
         except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -9050,7 +9065,7 @@ class MicrosandboxSession:
                     check=False,
                     stdin=subprocess.DEVNULL,
                     capture_output=True,
-                    text=True,
+                    **_TEXT_MODE,
                     timeout=10,
                 )
             except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -9084,7 +9099,7 @@ class MicrosandboxSession:
                 check=False,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
-                text=True,
+                **_TEXT_MODE,
             )
         except (OSError, ValueError) as error:
             raise _failure(f"Could not {operation}: {error}") from error
@@ -9140,7 +9155,7 @@ class MicrosandboxSession:
                 run_options = {
                     "env": self._environment,
                     "check": False,
-                    "text": True,
+                    **_TEXT_MODE,
                 }
                 if instruction.verbose:
                     run_options.update(
@@ -9402,7 +9417,7 @@ class MicrosandboxSession:
                 env=self._environment,
                 check=False,
                 capture_output=True,
-                text=True,
+                **_TEXT_MODE,
             )
         except (OSError, ValueError) as error:
             raise _failure(f"Could not {operation}: {error}") from error
@@ -9462,7 +9477,7 @@ class MicrosandboxSession:
                         env=environment,
                         check=False,
                         **(
-                            {"capture_output": True, "text": True}
+                            {"capture_output": True, **_TEXT_MODE}
                             if quiet
                             else {}
                         ),
@@ -9531,6 +9546,11 @@ def _run_init_create_bounded(
 
     if output_limit <= 0:
         raise ValueError("output limit must be positive")
+    if os.name == "nt":
+        from .windows_host import capture
+
+        return capture(argv, env=env, timeout=timeout, stdout_limit=output_limit,
+                       stderr_limit=output_limit, keep_descendants=True)
     process = subprocess.Popen(
         argv,
         env=env,
@@ -9740,6 +9760,11 @@ def discover_microsandbox(
         "/usr/local/bin/msb",
         "/usr/bin/msb",
     )
+    if os.name == "nt":
+        # Invoke the native CLI directly to preserve its status and pipe lifetime.
+        from microsandbox._microsandbox import resolved_cli_msb_path
+
+        candidates = (str(resolved_cli_msb_path()), str(Path(home) / ".microsandbox/bin/msb.exe"))
     for candidate in candidates:
         if is_file(candidate) and is_executable(candidate, os.X_OK):
             if validate_path is not None:
@@ -9769,6 +9794,8 @@ def admit_microsandbox_sync_hook_driver(
 ) -> SyncHookDriverBinding:
     """Admit the proven provider before any hook temporary resource exists."""
 
+    if os.name == "nt":
+        raise _failure("Host sync hooks require a POSIX host.")
     if not os.path.isabs(executable):
         raise ValueError("Microsandbox executable must be absolute")
     resolved_executable = os.path.realpath(executable)
@@ -9869,7 +9896,7 @@ def _probe_microsandbox_version(
             env=dict(os.environ if environment is None else environment),
             check=False,
             capture_output=True,
-            text=True,
+            **_TEXT_MODE,
         )
         if completed.returncode == 0 and facts is not None:
             facts._versions[executable] = completed
@@ -10023,7 +10050,7 @@ def format_dry_run(plan: MicrosandboxPlan, executable: str) -> str:
             "# mask-skipped absent "
             f"{mask.kind.value} "
             + _dry_run_quote(
-                os.path.join(policy.guest_root, *mask.relative_path.split("/"))
+                posixpath.join(policy.guest_root, *mask.relative_path.split("/"))
             )
             for mask in policy.skipped_masks
         )
@@ -10195,7 +10222,7 @@ def _dry_run_quote(value: str) -> str:
         "\r": r"\r",
     }
     for character in value:
-        if character == "\\":
+        if character == "\\" and os.name != "nt":
             escaped.append(r"\\")
         elif character in named_controls:
             escaped.append(named_controls[character])
@@ -10233,8 +10260,13 @@ def _agent_default_memory() -> str:
     """Use half of physical host memory, capped at 32 GiB."""
 
     try:
-        pages = os.sysconf("SC_PHYS_PAGES")
-        page_size = os.sysconf("SC_PAGE_SIZE")
+        if os.name == "nt":
+            import psutil
+
+            pages, page_size = psutil.virtual_memory().total, 1
+        else:
+            pages = os.sysconf("SC_PHYS_PAGES")
+            page_size = os.sysconf("SC_PAGE_SIZE")
     except (AttributeError, OSError, ValueError) as error:
         raise ValueError(
             "could not determine host memory; set --memory explicitly"
@@ -10321,7 +10353,7 @@ def _plan_workspace_parent_ownership(
         return None
     if any(
         projection.destination != destination
-        and _path_is_within(destination_parent, projection.destination)
+        and posixpath.commonpath((destination_parent, projection.destination)) == projection.destination
         for projection in projections
     ):
         return None
@@ -10353,6 +10385,15 @@ def _deduplicate_projections(
     return tuple(result)
 
 
+def _bind_destination(path: str) -> str:
+    if os.name != "nt":
+        return path
+    drive, tail = os.path.splitdrive(path)
+    if not re.fullmatch("[A-Za-z]:", drive) or ":" in tail:
+        raise ValueError("Windows binds require a local drive path")
+    return f"/mnt/{drive[0].lower()}" + tail.replace(os.sep, "/")
+
+
 def _template_projections(
     template: ResolvedTemplate | None,
 ) -> tuple[MicrosandboxProjection, ...]:
@@ -10362,7 +10403,7 @@ def _template_projections(
     for item in template.copies:
         if not os.path.isabs(item.source):
             raise ValueError(f"template source must be absolute: {item.source}")
-        if not os.path.isabs(item.destination):
+        if not posixpath.isabs(item.destination):
             raise ValueError(
                 f"template destination must be absolute: {item.destination}"
             )
@@ -10428,7 +10469,7 @@ def _reject_projection_conflicts(
 
 def _paths_overlap(left: str, right: str) -> bool:
     try:
-        common = os.path.commonpath((left, right))
+        common = posixpath.commonpath((left, right))
     except ValueError:
         return False
     return common in {left, right}

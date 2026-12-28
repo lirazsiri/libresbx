@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import re
@@ -13,6 +12,9 @@ import tempfile
 import threading
 from pathlib import Path
 from typing import Mapping
+
+if os.name != "nt":
+    import fcntl
 
 from .host_agents import (
     HostAgentDependencies, HostAgentPayload, HostAgentVersion,
@@ -85,7 +87,9 @@ def resolve_cached_agent(
     allow_download: bool = True, latest: bool = False,
 ) -> HostAgentPayload | None:
     """Reuse an immutable release; downloading never executes Linux code."""
-    if agent not in _PACKAGES:
+    # Windows extraction loses Linux executable modes. Use the image or
+    # the built-in guest installer instead of caching unusable payloads.
+    if os.name == "nt" or agent not in _PACKAGES:
         return None
     deps = dependencies or HostAgentDependencies()
     architecture = {

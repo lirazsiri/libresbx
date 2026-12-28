@@ -16,6 +16,9 @@ except ModuleNotFoundError:
 
 
 def prepare_helpers():
+    # The Windows host only supports attached terminals.
+    if sys.platform == "win32":
+        return
     # A release sdist already carries both helpers. Git checkouts do not.
     runpy.run_path("distribution/build-guest-tools.py")["build"](reuse=True)
 
@@ -46,6 +49,10 @@ class PlatformWheel(bdist_wheel):
         self.root_is_pure = False
 
     def get_tag(self):
+        if sys.platform == "win32":
+            if platform.machine().lower() not in {"x86_64", "amd64"} or sys.maxsize <= 2**32:
+                raise RuntimeError("The Windows port requires x64 Python.")
+            return "py3", "none", "win_amd64"
         if sys.platform == "darwin":
             return "py3", "none", (
                 "macosx_14_0_arm64" if platform.machine() == "arm64"

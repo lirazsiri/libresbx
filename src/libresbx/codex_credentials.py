@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import fcntl
 import hashlib
 import json
 import math
@@ -18,6 +17,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
 
+
+if os.name == "nt":
+    from . import windows_host as fcntl
+else:
+    import fcntl
 
 CODEX_OAUTH_SECRET_ENV = "CODEX_OAUTH_ACCESS_TOKEN"
 CODEX_OAUTH_PLACEHOLDER = f"$MSB_{CODEX_OAUTH_SECRET_ENV}"
@@ -68,8 +72,9 @@ class _SubprocessCodexAppServer:
         self._stdout = self._process.stdout
         self._buffer = bytearray()
         self._received = 0
-        self._selector = selectors.DefaultSelector()
-        self._selector.register(self._stdout, selectors.EVENT_READ)
+        self._selector = None if os.name == "nt" else selectors.DefaultSelector()
+        if self._selector is not None:
+            self._selector.register(self._stdout, selectors.EVENT_READ)
 
     def send(self, message: Mapping[str, Any]) -> None:
         payload = (
@@ -100,7 +105,13 @@ class _SubprocessCodexAppServer:
                     ("codex", "app-server", "--listen", "stdio://"),
                     timeout,
                 )
-            if not self._selector.select(remaining):
+            if self._selector is None:
+                from .windows_host import pipe_ready
+
+                ready = pipe_ready(self._stdout.fileno(), remaining)
+            else:
+                ready = self._selector.select(remaining)
+            if not ready:
                 raise subprocess.TimeoutExpired(
                     ("codex", "app-server", "--listen", "stdio://"),
                     timeout,
@@ -142,7 +153,8 @@ class _SubprocessCodexAppServer:
             self._close_output()
 
     def _close_output(self) -> None:
-        self._selector.close()
+        if self._selector is not None:
+            self._selector.close()
         self._stdout.close()
 
 

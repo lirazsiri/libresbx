@@ -15,7 +15,6 @@ than defended with a second in-guest policy system.
 from __future__ import annotations
 
 import errno
-import fcntl
 import json
 import os
 import posixpath
@@ -25,13 +24,16 @@ import selectors
 import signal
 import subprocess
 import sys
-import termios
 import time
-import tty
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Protocol
+
+if os.name != "nt":
+    import fcntl
+    import termios
+    import tty
 
 from .dtach_payload import DtachPayloadError, resolve_dtach_payload
 from .host_paste import _bounded_run

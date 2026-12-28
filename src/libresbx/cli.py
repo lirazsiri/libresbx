@@ -601,6 +601,8 @@ def _emit_components(
         return outcome.exit_code
 
     received = outcome.signal
+    if os.name == "nt":
+        return 128 + received
     if received not in {signal.SIGKILL, signal.SIGSTOP}:
         signal.signal(received, signal.SIG_DFL)
     os.kill(os.getpid(), received)
@@ -764,6 +766,8 @@ def _reconcile_managed_port_forwards(
 ) -> bool:
     """Restore a retained helper after a managed sandbox is running."""
 
+    if os.name == "nt":
+        return False
     owner = owner_from_plan(
         sandbox=plan.sandbox_name,
         identity=plan.identity,
@@ -2393,12 +2397,12 @@ def _provider_lifecycle_hooks(
             report_session_pending if session_provider is not None else None
         ),
         clear_session_contexts=clear_session_contexts,
-        ports_stopped=lambda sandbox_name, labels: cleanup_stopped_sandbox(
+        ports_stopped=None if os.name == "nt" else lambda sandbox_name, labels: cleanup_stopped_sandbox(
             sandbox_name,
             labels,
             environment=runtime_environment,
         ),
-        ports_removed=lambda sandbox_name, labels: cleanup_removed_sandbox(
+        ports_removed=None if os.name == "nt" else lambda sandbox_name, labels: cleanup_removed_sandbox(
             sandbox_name,
             labels,
             environment=runtime_environment,
@@ -2591,8 +2595,14 @@ def main(
 ) -> int:
     """Run the CLI; dependency injection is reserved for test fixtures."""
 
+    if os.name == "nt" and argv is None:
+        for stream in (sys.stdout, sys.stderr):
+            if not stream.isatty() and hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8")
     arguments = sys.argv[1:] if argv is None else argv
     runtime_environment = os.environ if environment is None else environment
+    if os.name == "nt" and not runtime_environment.get("HOME"):
+        runtime_environment = dict(runtime_environment, HOME=runtime_environment.get("USERPROFILE", ""))
     try:
         try:
             route = classify_compatibility(
@@ -2630,6 +2640,11 @@ def main(
                 if route.argv[:1] == ("--debug",)
                 else route.argv[0]
             )
+            if os.name == "nt" and (provider_command in {"ports", "sessions", "attach"} or route.detachable):
+                raise InfrastructureFailure(
+                    "Port publishing and detachable sessions are unavailable on Windows.",
+                    stream=OutputStream.STDERR,
+                )
             if provider_command in {"sessions", "attach"}:
                 effective_session_application = session_application
                 if effective_session_application is None:
@@ -2895,6 +2910,10 @@ def main(
             print(HELP_TEXT, end="")
             return 0
 
+        if os.name == "nt" and options.detachable:
+            raise InfrastructureFailure(
+                "Detachable sessions are unavailable on Windows.", stream=OutputStream.STDERR
+            )
         if not options.dry_run and not options.save:
             update_status = check_for_update(runtime_environment, sys.argv[1:] if argv is None else argv)
             if update_status is not None:
