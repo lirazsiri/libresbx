@@ -144,7 +144,14 @@ class UpdateRequest:
     pass
 
 
-CompatibilityRequest = ManagedRequest | ProviderRequest | HelpRequest | UpdateRequest
+@dataclass(frozen=True)
+class VersionRequest:
+    pass
+
+
+CompatibilityRequest = (
+    ManagedRequest | ProviderRequest | HelpRequest | UpdateRequest | VersionRequest
+)
 
 
 TOP_LEVEL_HELP = """\
@@ -159,7 +166,7 @@ Commands:
   stop      Stop one or more sandboxes
   rm        Remove selected sandboxes
   cp        Copy between the host and a sandbox
-  version   Show version information
+  version   Show the Microsandbox version (use --version for LibreSBX)
   diagnose  Check sandbox prerequisites (alias: doctor)
   update    Install the latest published stable LibreSBX release
   help      Show help for a command
@@ -416,7 +423,7 @@ must be inside a sandbox, and its path must be absolute.
 """,
     "version": """Usage: sbx version
 
-Show version information.
+Show the Microsandbox version. Use sbx --version for the LibreSBX version.
 """,
     "diagnose": """Usage: sbx diagnose
 
@@ -444,6 +451,10 @@ def classify(
     """Classify argv without filesystem access or subprocess activity."""
 
     arguments = tuple(argv)
+    if arguments[:1] == ("--version",):
+        if len(arguments) != 1:
+            raise CompatibilityError("--version accepts no options or operands")
+        return VersionRequest()
     if (
         arguments[:1] == ("--docker",)
         and len(arguments) > 1

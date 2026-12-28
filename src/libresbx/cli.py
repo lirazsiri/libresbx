@@ -13,6 +13,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from importlib.metadata import PackageNotFoundError, version
 
 from .config import (
     ConfigAmendment,
@@ -139,6 +140,7 @@ from .sbx_compat import (
     ManagedRequest,
     ProviderRequest,
     UpdateRequest,
+    VersionRequest,
     TOP_LEVEL_HELP,
     classify as classify_compatibility,
     help_text as compatibility_help_text,
@@ -2630,6 +2632,16 @@ def main(
             return 0
         if isinstance(route, UpdateRequest):
             return check_for_update(runtime_environment, explicit=True) or 0
+        if isinstance(route, VersionRequest):
+            try:
+                installed = version("libresbx")
+            except PackageNotFoundError as error:
+                raise InfrastructureFailure(
+                    "LibreSBX package metadata is unavailable. Install LibreSBX to report its version.",
+                    stream=OutputStream.STDERR,
+                ) from error
+            print(f"libresbx {installed}")
+            return 0
         if isinstance(route, ProviderRequest):
             # Keep diagnostics, version output, and machine-readable output local.
             if (route.argv not in {("--version",), ("doctor",), ("--debug", "doctor")}

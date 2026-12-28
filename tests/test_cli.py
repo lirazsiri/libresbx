@@ -227,6 +227,20 @@ class TestUsage:
         assert r.returncode == 0
         assert "Run options:" in r.stdout
 
+    def test_version_flag_reports_libresbx_without_a_backend(self, capsys, monkeypatch):
+        monkeypatch.setattr(cli, "version", lambda name: {"libresbx": "1.2.3"}[name])
+
+        assert main(["--version"], environment={}) == 0
+        output = capsys.readouterr()
+        assert output.out == "libresbx 1.2.3\n"
+        assert output.err == ""
+
+    def test_version_flag_rejects_operands(self, capsys):
+        assert main(["--version", "extra"], environment={}) == 1
+        output = capsys.readouterr()
+        assert output.out == ""
+        assert "--version accepts no options or operands" in output.err
+
     def test_run_help_explains_codex_credential_preflight(self, sandbox_bin):
         r = run_sandbox(["help", "run"])
         prose = " ".join(r.stdout.split())
