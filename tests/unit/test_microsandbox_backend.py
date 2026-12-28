@@ -9740,42 +9740,59 @@ def test_plan_maps_live_writes_private_copies_resources_and_network(tmp_path):
     assert plan.exec_argv("/usr/bin/msb")[-2:] == ("python3", "-V")
 
 
-def test_agent_defaults_use_host_cpus_and_half_memory_before_identity(
+def test_agent_defaults_cap_memory_and_keep_host_cpus(
     tmp_path, monkeypatch
 ):
     gib = 1024**3
     page_size = 4096
     host = {"SC_PHYS_PAGES": 16 * gib // page_size, "SC_PAGE_SIZE": page_size}
     monkeypatch.setattr(os, "cpu_count", lambda: 8)
-    monkeypatch.setattr(os, "sysconf", host.__getitem__)
+    if os.name == "nt":
+        monkeypatch.setattr(
+            "libresbx.windows_host.memory_status_mib",
+            lambda: (host["SC_PHYS_PAGES"] * page_size // 2**20, 8192),
+        )
+    else:
+        monkeypatch.setattr(os, "sysconf", host.__getitem__)
 
     first = _plan(tmp_path, command=("codex",), agent="codex")
     first_create = first.create_argv("/usr/bin/msb")
 
     assert first.cpus == 8
-    assert first.memory == "8192M"
+    assert first.memory == "2048M"
     assert first_create[first_create.index("--cpus") + 1] == "8"
-    assert first_create[first_create.index("--memory") + 1] == "8192M"
+    assert first_create[first_create.index("--memory") + 1] == "2048M"
 
-    host["SC_PHYS_PAGES"] = 8 * gib // page_size
+    host["SC_PHYS_PAGES"] = 2 * gib // page_size
     second = _plan(tmp_path, command=("codex",), agent="codex")
 
-    assert second.memory == "4096M"
+    assert second.memory == "1024M"
     assert second.identity != first.identity
-    assert second.sandbox_name != first.sandbox_name
+    assert second.sandbox_name == first.sandbox_name
 
 
-def test_agent_default_memory_is_capped_at_32_gib(tmp_path, monkeypatch):
-    gib = 1024**3
-    page_size = 4096
-    host = {"SC_PHYS_PAGES": 128 * gib // page_size, "SC_PAGE_SIZE": page_size}
-    monkeypatch.setattr(os, "cpu_count", lambda: 4)
-    monkeypatch.setattr(os, "sysconf", host.__getitem__)
-
-    plan = _plan(tmp_path, command=("claude",), agent="claude")
-
-    assert plan.cpus == 4
-    assert plan.memory == "32768M"
+def test_agent_auto_memory_finds_existing_half_ram_sandbox(tmp_path, monkeypatch):
+    if os.name == "nt":
+        monkeypatch.setattr("libresbx.windows_host.memory_status_mib", lambda: (16384, 1500))
+    else:
+        host = {"SC_PHYS_PAGES": 16 * 1024**3 // 4096, "SC_PAGE_SIZE": 4096}
+        monkeypatch.setattr(os, "sysconf", host.__getitem__)
+    previous = _plan(tmp_path, command=("claude",), agent="claude", memory="8192M")
+    requested = _plan(tmp_path, command=("claude",), agent="claude")
+    labels = {
+        **_managed_labels(previous, identity=previous.identity),
+        "sbx.reuse-schema": "1",
+        "sbx.reuse-identity": previous.reuse_identity,
+    }
+    selected, existing = select_microsandbox_plan(
+        requested, selector=None, executable="/usr/bin/msb", environment={},
+        dependencies=_selection_dependencies(
+            [{"name": previous.sandbox_name}], {previous.sandbox_name: labels},
+        ),
+    )
+    assert existing
+    assert selected.sandbox_name == previous.sandbox_name
+    assert selected.identity == previous.identity
 
 
 def test_explicit_agent_resources_override_host_defaults(tmp_path, monkeypatch):
@@ -9785,11 +9802,9 @@ def test_explicit_agent_resources_override_host_defaults(tmp_path, monkeypatch):
         lambda: (_ for _ in ()).throw(AssertionError("unexpected CPU lookup")),
     )
     monkeypatch.setattr(
-        os,
-        "sysconf",
-        lambda _name: (_ for _ in ()).throw(
-            AssertionError("unexpected memory lookup")
-        ),
+        microsandbox_backend,
+        "_agent_default_memory",
+        lambda: pytest.fail("unexpected memory lookup"),
     )
 
     plan = _plan(

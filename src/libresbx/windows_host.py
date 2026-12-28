@@ -26,6 +26,15 @@ import winerror
 LOCK_SH, LOCK_EX, LOCK_NB, LOCK_UN = 1, 2, 4, 8
 
 
+def memory_status_mib() -> tuple[int, int]:
+    """Return physical RAM and the remaining Windows commit budget in MiB."""
+    try:
+        status = win32api.GlobalMemoryStatusEx()
+    except pywintypes.error as exc:
+        raise OSError(exc.strerror) from exc
+    return status["TotalPhys"] // 2**20, status["AvailPageFile"] // 2**20
+
+
 def private_directory(path):
     """Accept the ACL set by Python mkdir(mode=0o700) on Windows."""
     try:

@@ -215,7 +215,7 @@ _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _MEMORY = re.compile(r"([1-9][0-9]*)([mMgG])\Z")
 _MANIFEST_DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 _MAX_CPUS = 256
-_MAX_DEFAULT_MEMORY_MIB = 32 * 1024
+_MAX_DEFAULT_MEMORY_MIB = 2 * 1024
 _MINIMUM_MICROSANDBOX_VERSION = (0, 6, 8)
 # Real provider proof covers graceful TERM and forced KILL guest termination.
 _SYNC_HOOK_MINIMUM_MICROSANDBOX_VERSION = (0, 6, 6)
@@ -1094,11 +1094,15 @@ class MicrosandboxPlan:
 
         cpu_count = _parse_cpus(cpus)
         memory_size = _parse_memory(memory)
+        memory_requests = (memory_size,)
         if agent is not None:
             if cpu_count is None:
                 cpu_count = _agent_default_cpus()
             if memory_size is None:
-                memory_size = _agent_default_memory()
+                memory_size, previous_default = _agent_default_memory()
+                # Available memory changes as soon as a VM starts. Match the
+                # request across launches, including existing half-RAM sandboxes.
+                memory_requests = ("auto", previous_default)
         forwarded = _validate_environment(environment)
         host_tcp_ports = template.host_tcp_ports if template is not None else ()
         published_tcp_ports = (
@@ -1598,8 +1602,11 @@ class MicrosandboxPlan:
                 "kind": agent_compatibility[0],
                 "mode": agent_compatibility[1],
             }
-        def reuse_fingerprints(docker_request: DockerMode) -> tuple[str, str]:
+        def reuse_fingerprints(
+            docker_request: DockerMode, memory_request: str | None,
+        ) -> tuple[str, str]:
             candidate = dict(reuse_document)
+            candidate["memory"] = memory_request
             candidate["docker"] = {
                 "requested": docker_request.value,
                 "size": normalized_docker_size,
@@ -1632,9 +1639,11 @@ class MicrosandboxPlan:
         }:
             docker_requests = (DockerMode.AUTO, DockerMode.ON)
         fingerprints = tuple(
-            reuse_fingerprints(request) for request in docker_requests
+            reuse_fingerprints(request, size)
+            for request in docker_requests
+            for size in memory_requests
         )
-        requested_fingerprint = reuse_fingerprints(requested_docker_mode)
+        requested_fingerprint = reuse_fingerprints(requested_docker_mode, memory_requests[0])
         reuse_identity, force_reuse_identity = requested_fingerprint
         docker_reuse_identities = tuple(
             fingerprint for fingerprint, _force_fingerprint in fingerprints
@@ -10273,25 +10282,31 @@ def _agent_default_cpus() -> int:
     return min(count, _MAX_CPUS)
 
 
-def _agent_default_memory() -> str:
-    """Use half of physical host memory, capped at 32 GiB."""
+def _agent_default_memory() -> tuple[str, str]:
+    """Return the creation size and the old default used to find existing VMs."""
 
+    limit_mib = _MAX_DEFAULT_MEMORY_MIB
     try:
         if os.name == "nt":
-            import psutil
+            from .windows_host import memory_status_mib
 
-            pages, page_size = psutil.virtual_memory().total, 1
+            physical_mib, available_commit_mib = memory_status_mib()
+            # Windows charges the guest allocation at boot. Leave room for
+            # the host, with a floor for the guest OS, Docker and the agent.
+            budget_mib = available_commit_mib // 2
+            limit_mib = min(limit_mib, max(768, budget_mib // 256 * 256))
         else:
             pages = os.sysconf("SC_PHYS_PAGES")
             page_size = os.sysconf("SC_PAGE_SIZE")
+            physical_mib = pages * page_size // (1024 * 1024)
     except (AttributeError, OSError, ValueError) as error:
         raise ValueError(
             "could not determine host memory; set --memory explicitly"
         ) from error
-    if pages < 1 or page_size < 1:
+    if physical_mib < 1:
         raise ValueError("could not determine host memory; set --memory explicitly")
-    half_memory_mib = pages * page_size // 2 // (1024 * 1024)
-    return f"{max(1, min(half_memory_mib, _MAX_DEFAULT_MEMORY_MIB))}M"
+    half_memory_mib = max(1, physical_mib // 2)
+    return f"{min(half_memory_mib, limit_mib)}M", f"{min(half_memory_mib, 32 * 1024)}M"
 
 
 def _agent_terminal_environment(

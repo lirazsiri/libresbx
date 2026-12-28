@@ -702,6 +702,9 @@ suffix, such as
 .BR 2048M
 or
 .BR 8G .
+New agent sandboxes default to half of physical RAM, up to 2 GiB.
+On Windows, LibreSBX can reduce this size when little memory is available
+for new allocations. Reused sandboxes keep their original size.
 .TP
 .B \--nested
 Allow this sandbox to host another hardware-isolated VM. Requires Microsandbox

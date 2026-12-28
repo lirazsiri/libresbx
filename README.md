@@ -107,6 +107,11 @@ The `run` command is implicit unless you name another LibreSBX command.
 `sbx codex` runs `sbx run codex`. The built-in templates are `codex`, `claude`
 and `opencode`. Put run options first, as in `sbx --no-net run codex`.
 
+New agent sandboxes use up to 2 GiB of memory by default. Windows may choose
+a smaller size when other applications or VMs have reserved most of the
+available memory. Reusing a sandbox keeps its original size. For a larger
+build, set the size explicitly with `sbx --memory 4G opencode`.
+
 `sbx DIRECTORY` reuses its only sandbox or creates one if none exists.
 For multiple matches, narrow the selection with `sbx DIRECTORY claude`.
 

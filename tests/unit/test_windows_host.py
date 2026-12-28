@@ -120,6 +120,29 @@ def test_nested_project_preview_without_home_or_git_on_path(repo, monkeypatch, c
     assert not set(":/\\").intersection(component)
 
 
+def test_windows_agent_memory_uses_available_commit_only_for_sizing(tmp_path, monkeypatch):
+    status = {"TotalPhys": 16 * 1024**3, "AvailPageFile": 1800 * 1024**2}
+    monkeypatch.setattr(windows_host.win32api, "GlobalMemoryStatusEx", lambda: status)
+
+    def plan(memory=None):
+        return cli.MicrosandboxPlan.build(
+            str(tmp_path), ("opencode",), agent="opencode", memory=memory,
+        )
+
+    constrained = plan()
+    assert constrained.memory == "768M"
+    status["AvailPageFile"] = 8 * 1024**3
+    ample = plan()
+    assert ample.memory == "2048M"
+    assert ample.sandbox_name == constrained.sandbox_name
+    assert ample.reuse_identity == constrained.reuse_identity
+    assert ample.force_reuse_identity == constrained.force_reuse_identity
+    assert ample.identity != constrained.identity
+    assert plan("768M").reuse_identity != constrained.reuse_identity
+    status["AvailPageFile"] = 1024**3
+    assert plan("4G").memory == "4G"
+
+
 @pytest.mark.parametrize("mode", ["fast", "hardened"])
 def test_isolated_generation_and_cleanup(repo, mode):
     layout = git.StateLayout.from_environment(os.environ)
