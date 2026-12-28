@@ -24,13 +24,17 @@ The fix returns on a separate branch, leaving the original checkout untouched.
 
 ## Install
 
+**macOS 14+** (Apple silicon) and **Linux** (AMD64 or ARM64)
+
 ```bash
 curl -fsSL https://liraz.org/libresbx.sh | sh
 ```
 
-Works on **macOS 14+** (Apple silicon) and **Linux** (AMD64 or ARM64).
+**[Windows x64](docs/installation.md#windows-x64)** (PowerShell)
 
-For [Windows x64](docs/installation.md#windows-x64), run `.\install.ps1 -Source .` in PowerShell from this checkout.
+```powershell
+irm https://liraz.org/libresbx.ps1 | iex
+```
 
 ### Package Manager
 

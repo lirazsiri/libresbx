@@ -2197,11 +2197,13 @@ def test_readme_is_a_bounded_reader_journey_before_reference_inventory():
     quick_start = readme.index("## Quick start")
     install = readme[readme.index("## Install"):quick_start]
     intro, alternatives = install.split("### Package Manager")
-    assert intro.startswith(
-        "## Install\n\n```bash\n"
-        "curl -fsSL https://liraz.org/libresbx.sh | sh\n```"
-    )
-    assert "macOS" in intro and "Linux" in intro
+    shell, windows = intro.split("Windows x64")
+    assert "macOS" in shell and "Linux" in shell
+    assert "```bash\ncurl -fsSL https://liraz.org/libresbx.sh | sh\n```" in shell
+    command = "irm https://liraz.org/libresbx.ps1 | iex"
+    assert f"```powershell\n{command}\n```" in windows
+    assert "-Source" not in intro
+    assert command in (Path(__file__).parents[1] / "docs/installation.md").read_text()
     methods, apt = alternatives.split("### APT (Debian/Ubuntu)")
     for command in (
         "npm install", "pip install", "brew install", "uv tool install", "nix profile add"

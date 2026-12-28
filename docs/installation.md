@@ -8,25 +8,18 @@ On NixOS, use `nix profile add github:lirazsiri/libresbx` or the
 
 ## Windows x64
 
-Open regular 64-bit PowerShell in a local NTFS checkout of LibreSBX and run
-the [PowerShell installer](../install.ps1).
+Open a regular 64-bit PowerShell window and run the
+[PowerShell installer](../install.ps1).
 
 ```powershell
-.\install.ps1 -Source .
+irm https://liraz.org/libresbx.ps1 | iex
 ```
 
 This installs [uv](https://docs.astral.sh/uv/) if missing. uv provides
 Python 3.12 if needed and installs LibreSBX with its pinned native
 Microsandbox runtime. Both `sbx` and `libresbx` become available in the
-current shell and on your user PATH. Pass `-NoModifyPath` to limit the
-PATH change to this shell. Rerun the same command to update from source.
-
-Once the installer is on GitHub and a Windows wheel is published to PyPI,
-you can install the latest stable version without a checkout.
-
-```powershell
-irm https://raw.githubusercontent.com/lirazsiri/libresbx/main/install.ps1 | iex
-```
+current shell and on your user PATH. To build from source or limit the
+PATH change to the current shell, see [Install a local checkout](#install-a-local-checkout).
 
 Use `sbx update` to update a published install and
 `uv tool uninstall libresbx` to remove it.
@@ -202,6 +195,7 @@ Set `LIBRESBX_NO_UPDATE_CHECK=1` to turn off update prompts.
 
 Run `sh install.sh --source .` on Linux or macOS, or `.\install.ps1 -Source .`
 on Windows, from the repository root to try unreleased changes.
+On Windows, add `-NoModifyPath` to change PATH only in the current shell.
 
 Building from a Git checkout compiles both Linux guest helpers with the
 pinned Zig compiler in the isolated Python build environment. Allow extra
