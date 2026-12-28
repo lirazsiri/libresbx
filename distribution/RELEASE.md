@@ -1,9 +1,9 @@
-# LibreSBX 1.2.1
+# LibreSBX 1.2.2
 
-Install LibreSBX on Windows from regular PowerShell. The installer and `sbx update` now fetch the tested Windows wheel from the GitHub release and check its SHA-256 digest. Windows, Linux and macOS publish to PyPI independently.
+LibreSBX now stops a sandbox after the last command or session exits, freeing its memory. The next run starts the same sandbox with your work intact.
 
-Run `sbx --version` to check the installed LibreSBX version. OpenCode can start without an API key when you have no configured model or local Ollama models.
+Use `sbx --keepalive opencode` to leave it running for one launch, or `sbx --keepalive --save` to make that the project default. Existing `keepalive` settings still apply. Use `--autostop` to override them for a single run.
 
-New agent sandboxes default to at most 2 GiB. Windows also accounts for memory already reserved by running VMs. Existing sandboxes keep their size. LibreSBX refreshes host Git refs after image preparation so the first guest checkout includes recent commits.
+The Windows installer is now tested on a clean Windows system after each release, including automatic installation of Git when it is missing.
 
-[Changes since 1.2.0](https://github.com/lirazsiri/libresbx/compare/v1.2.0...v1.2.1) · [Installation and verification](https://github.com/lirazsiri/libresbx/blob/v1.2.1/docs/installation.md)
+[Changes since 1.2.1](https://github.com/lirazsiri/libresbx/compare/v1.2.1...v1.2.2) · [Installation and verification](https://github.com/lirazsiri/libresbx/blob/v1.2.2/docs/installation.md)
