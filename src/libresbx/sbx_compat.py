@@ -423,7 +423,7 @@ must be inside a sandbox, and its path must be absolute.
 """,
     "version": """Usage: sbx version
 
-Show the Microsandbox version. Use sbx --version for the LibreSBX version.
+Show the sandbox runtime version. Use sbx --version for the LibreSBX version.
 """,
     "diagnose": """Usage: sbx diagnose
 
