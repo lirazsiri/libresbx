@@ -18,7 +18,57 @@ Copy-Item "$root\dist\*-win_amd64.whl" -Destination $env:UV_FIND_LINKS
 & "$root\build\smoke\Scripts\python.exe" -m pip download --require-hashes --only-binary=:all: -r "$root\distribution\runtime.txt" -d $env:UV_FIND_LINKS
 if ($LASTEXITCODE) { throw 'Could not stage the locked dependencies' }
 $env:UV_NO_INDEX = '1'
-& "$root\install.ps1" -NoModifyPath
+# Run the complete installer without changing the hosted runner's boot settings.
+function Test-WindowsSetup {
+    param([int]$State, [bool]$Running, [string]$Expected, [switch]$Cancel, [switch]$FromSource)
+    $requests = [Collections.Generic.List[string]]::new()
+    function Get-CimInstance($ClassName, $Filter) {
+        switch ($ClassName) {
+            'Win32_OptionalFeature' {
+                if ($Filter -ne "Name='HypervisorPlatform'") { throw 'Wrong feature' }
+                @{ InstallState = $State }
+            }
+            'Win32_ComputerSystem' { @{ HypervisorPresent = $Running } }
+            'Win32_Processor' { [pscustomobject]@{ VirtualizationFirmwareEnabled = $true } }
+            default { throw "Unexpected query for $ClassName" }
+        }
+    }
+    function Start-Process {
+        param($FilePath, $WorkingDirectory, $Verb, $ArgumentList, $WindowStyle,
+              [switch]$Wait, [switch]$PassThru, $ErrorAction)
+        $requests.Add("$FilePath $ArgumentList")
+        if ($Verb -ne 'RunAs' -or $WorkingDirectory -ne [Environment]::SystemDirectory -or !$Wait -or !$PassThru) {
+            $requests.Add('Incorrect elevation parameters')
+        }
+        if ($Cancel) { throw 'User cancelled the elevation prompt' }
+        @{ ExitCode = 3010 }
+    }
+
+    $options = @{ NoModifyPath = $true }
+    if ($FromSource) { $options.Source = $root }
+    $messages = & "$root\install.ps1" @options 3>&1 6>&1 | Out-String
+    Write-Host $messages
+    if (!$Expected) {
+        if ($requests.Count) { throw 'Unexpected elevation on a ready system' }
+        return
+    }
+    if ($requests.Count -ne 1 -or $requests[0] -ne "$([Environment]::SystemDirectory)\$Expected") {
+        throw "Unexpected setup request $requests"
+    }
+    if ($messages -notmatch 'Microsoft Windows' -or $messages -notmatch 'LibreSBX needs administrator approval') {
+        throw 'Missing explanation of the Windows prompt'
+    }
+    if ($Cancel) {
+        if ($messages -notmatch 'Run the installer again to retry') { throw 'Missing cancellation message' }
+    } elseif ($messages -notmatch 'Restart Windows') {
+        throw 'Missing restart instructions'
+    }
+}
+
+$enable = 'dism.exe /Online /Enable-Feature /FeatureName:HypervisorPlatform /All /NoRestart /Quiet'
+Test-WindowsSetup -State 2 -Running $false -Expected $enable
+Test-WindowsSetup -State 2 -Running $true -Expected $enable -Cancel
+Test-WindowsSetup -State 1 -Running $false -Expected 'bcdedit.exe /set hypervisorlaunchtype auto'
 foreach ($name in 'uv.exe', 'sbx.exe', 'libresbx.exe') {
     if ((Get-Command $name).Source -ne "$env:UV_TOOL_BIN_DIR\$name") {
         throw "Unexpected command location for $name"
@@ -28,7 +78,7 @@ if (Get-Command git.exe -ErrorAction SilentlyContinue) { throw 'Unexpected Git o
 $uvHash = (Get-FileHash "$env:UV_TOOL_BIN_DIR\uv.exe").Hash
 $env:UV_FIND_LINKS = $null
 $env:UV_NO_INDEX = $null
-& "$root\install.ps1" -Source $root -NoModifyPath
+Test-WindowsSetup -State 1 -Running $true -FromSource
 if ((Get-FileHash "$env:UV_TOOL_BIN_DIR\uv.exe").Hash -ne $uvHash) { throw 'Replaced uv' }
 if ($before -ne [Environment]::GetEnvironmentVariable('Path', 'User')) { throw 'Changed user PATH' }
 

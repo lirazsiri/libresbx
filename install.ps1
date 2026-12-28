@@ -27,6 +27,51 @@ param([string]$Source, [switch]$NoModifyPath)
         }
     }
 
+    function Enable-LibreSBXHypervisor {
+        # Check from the user's session. Only the Windows utility needs elevation.
+        try {
+            $feature = Get-CimInstance Win32_OptionalFeature -Filter "Name='HypervisorPlatform'"
+            if ($feature.InstallState -in 2, 3) {
+                $tool = 'dism.exe'
+                $arguments = '/Online', '/Enable-Feature', '/FeatureName:HypervisorPlatform', '/All', '/NoRestart', '/Quiet'
+                $action = 'enable Windows Hypervisor Platform'
+            } elseif ($feature.InstallState -eq 1 -and (Get-CimInstance Win32_ComputerSystem).HypervisorPresent -eq $false) {
+                if (!(Get-CimInstance Win32_Processor | Where-Object VirtualizationFirmwareEnabled)) {
+                    Write-Warning 'Enable CPU virtualization in the firmware settings, restart Windows and run sbx doctor.'
+                    return $false
+                }
+                $tool = 'bcdedit.exe'
+                $arguments = '/set', 'hypervisorlaunchtype', 'auto'
+                $action = 'start the Windows hypervisor at boot'
+            } else {
+                return $true
+            }
+        } catch {
+            Write-Warning "Could not query Windows features. Checking with sbx doctor instead. $_"
+            return $true
+        }
+
+        $system = [Environment]::SystemDirectory
+        $exe = Join-Path $system $tool
+        $label = (Get-Item -LiteralPath $exe).VersionInfo.FileDescription
+        Write-Host "LibreSBX needs administrator approval to $action."
+        Write-Host "Windows will ask to run '$label' ($tool) from Microsoft Windows."
+        Write-Host "  $exe $arguments"
+        Write-Host 'Only this Windows utility runs elevated. Your computer will not restart automatically.'
+        try {
+            $process = Start-Process -FilePath $exe -WorkingDirectory $system -Verb RunAs `
+                -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
+            if ($process.ExitCode -notin 0, 3010) {
+                throw "$tool returned exit code $($process.ExitCode)."
+            }
+        } catch {
+            Write-Warning "LibreSBX is installed but could not $action. Run the installer again to retry. $_"
+            return $false
+        }
+        Write-Host 'LibreSBX is installed. Restart Windows, then run sbx doctor in regular PowerShell.'
+        return $false
+    }
+
     if ($env:OS -ne 'Windows_NT' -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
         throw 'LibreSBX requires x64 Windows and 64-bit PowerShell.'
     }
@@ -89,9 +134,10 @@ param([string]$Source, [switch]$NoModifyPath)
     }
     & $git --version
     if ($LASTEXITCODE) { throw "Git failed to run at $git." }
+    if (!(Enable-LibreSBXHypervisor)) { return }
     & "$bin\sbx.exe" doctor
     if ($LASTEXITCODE) {
-        Write-Warning 'LibreSBX is installed. Review the checks above. If Windows Hypervisor Platform is disabled, ask an administrator to enable it and restart Windows. Then run sbx doctor again in regular PowerShell.'
+        Write-Warning 'LibreSBX is installed. Review the checks above and run sbx doctor again.'
     } else {
         Write-Host 'LibreSBX is ready. Open your project directory and run sbx codex.'
     }

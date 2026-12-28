@@ -24,11 +24,11 @@ PATH change to the current shell, see [Install a local checkout](#install-a-loca
 Use `sbx update` to update a published install and
 `uv tool uninstall libresbx` to remove it.
 
-If `doctor` reports an inactive hypervisor, ask an administrator to enable
-**Windows Hypervisor Platform** under **Turn Windows features on or off**
-and restart Windows. This is a one-time machine setup step. Run `sbx doctor`
-again in regular PowerShell. Preview and Git discovery work without the
-hypervisor. Local sandboxes require it.
+If Windows Hypervisor Platform is off, the installer requests administrator
+approval for Microsoft's DISM utility to enable it. If the feature is installed
+but the hypervisor does not start, it can request approval for Microsoft's
+Boot Configuration Data Editor to start it at boot. Restart when prompted,
+then run `sbx doctor` in regular PowerShell.
 
 Once the check passes, change to your project directory and run
 `sbx codex`. The first run downloads the image. Subsequent runs reuse

@@ -2,7 +2,7 @@
 
 LibreSBX now runs on Windows x64. Install it from a regular PowerShell window. The installer sets up uv, Python and Microsandbox for your account and finds Git even when it is outside PATH. If Git is missing, the installer adds a private copy.
 
-Windows Hypervisor Platform must be enabled once on the machine. After that, run `sbx doctor` and start a sandbox without administrator privileges.
+If Windows Hypervisor Platform is off, the installer requests administrator approval to enable it. Restart when prompted, then run `sbx doctor` and start a sandbox in regular PowerShell.
 
 Windows supports isolated Git workspaces, detachable terminals, clipboard transfers, port forwarding and synchronization hooks. Run `sbx . /bin/bash` to open a shell in the current project's sandbox.
 
