@@ -161,6 +161,28 @@ def test_conpty_input_and_exit_status():
         terminal.detach()
 
 
+def test_native_bitmap_paste_converts_to_png_without_touching_the_clipboard(monkeypatch):
+    import win32clipboard as clipboard
+    from libresbx import windows_terminal
+
+    monkeypatch.setattr(clipboard, "OpenClipboard", lambda: None)
+    monkeypatch.setattr(clipboard, "CloseClipboard", lambda: None)
+    monkeypatch.setattr(clipboard, "GetClipboardSequenceNumber", lambda: 42)
+    monkeypatch.setattr(clipboard, "IsClipboardFormatAvailable", lambda fmt: fmt == clipboard.CF_DIB)
+    check_output = subprocess.check_output
+
+    def with_bitmap(argv, **kwargs):
+        argv[-1] = argv[-1].replace("[Windows.Forms.Clipboard]::GetImage()", "[Drawing.Bitmap]::new(2, 3)")
+        return check_output(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "check_output", with_bitmap)
+    mime, data = windows_terminal.clipboard_payload(1024)
+    assert mime == "image/png"
+    assert data.startswith(b"\x89PNG\r\n\x1a\n")
+    assert windows_terminal.clipboard_payload(8) is None
+    assert windows_terminal._clipboard_bitmap(41, 1024) is None
+
+
 def test_native_file_clipboard_preserves_names(tmp_path, monkeypatch):
     from libresbx import host_paste
     import win32clipboard as clipboard

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import io
 import os
 from pathlib import Path
 import shutil
@@ -34,18 +33,37 @@ def clipboard_payload(limit):
                 return ("image/png", data) if len(data) <= limit else None
             if not win32clipboard.IsClipboardFormatAvailable(win32clipboard.CF_DIB):
                 return None
-            data = win32clipboard.GetClipboardData(win32clipboard.CF_DIB)
+            sequence = win32clipboard.GetClipboardSequenceNumber()
         finally:
             win32clipboard.CloseClipboard()
-        from PIL.BmpImagePlugin import DibImageFile
-
-        with DibImageFile(io.BytesIO(data)) as image:
-            output = io.BytesIO()
-            image.save(output, format="PNG")
-            if output.tell() <= limit:
-                return "image/png", output.getvalue()
-    except (pywintypes.error, OSError, ValueError, TypeError):
+        return _clipboard_bitmap(sequence, limit)
+    except (pywintypes.error, OSError, ValueError, TypeError, subprocess.SubprocessError):
         return None
+
+
+def _clipboard_bitmap(sequence: int, limit: int):
+    """Let Windows convert legacy bitmaps when the producer did not offer PNG."""
+    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    # Windows Forms requires an STA thread and access to the closed clipboard.
+    script = """
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+$image = [Windows.Forms.Clipboard]::GetImage()
+if ($null -eq $image) { exit 1 }
+$buffer = [IO.MemoryStream]::new()
+$image.Save($buffer, [Drawing.Imaging.ImageFormat]::Png)
+if ($buffer.Length -le LIMIT) { $buffer.WriteTo([Console]::OpenStandardOutput()) }
+"""
+    data = subprocess.check_output(
+        [str(shell), "-NoProfile", "-NonInteractive", "-STA", "-Command",
+         script.replace("LIMIT", str(limit))],
+        stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    # Ignore a different image copied while PowerShell was starting.
+    if data and win32clipboard.GetClipboardSequenceNumber() == sequence:
+        return "image/png", data
+    return None
 
 
 class WindowsTerminal:
