@@ -30,6 +30,34 @@ def repo(tmp_path, monkeypatch):
     return directory
 
 
+@pytest.mark.parametrize("token_owner,owner,extra,accepted", [
+    ("BA", "BA", "", True),
+    ("BA", "BA", "(A;OICI;FA;;;WD)", False),
+    ("BA", "BU", "", False),
+    ("user", "BA", "", False),
+])
+def test_private_directory_respects_the_process_default_owner(
+    tmp_path, monkeypatch, token_owner, owner, extra, accepted
+):
+    security = windows_host.security
+    descriptor = security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+        f"O:{owner}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW){extra}",
+        security.SDDL_REVISION_1,
+    )
+    get_info = security.GetTokenInformation
+
+    def token_info(token, kind):
+        if kind == security.TokenOwner:
+            if token_owner == "BA":
+                return security.CreateWellKnownSid(security.WinBuiltinAdministratorsSid)
+            return get_info(token, security.TokenUser)[0]
+        return get_info(token, kind)
+
+    monkeypatch.setattr(security, "GetTokenInformation", token_info)
+    monkeypatch.setattr(security, "GetFileSecurity", lambda *args: descriptor)
+    assert windows_host.private_directory(tmp_path) is accepted
+
+
 def test_git_locations_do_not_search_the_project(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "git.exe").touch()

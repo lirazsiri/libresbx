@@ -36,11 +36,18 @@ def private_directory(path):
         )
         owner = descriptor.GetSecurityDescriptorOwner()
         dacl = descriptor.GetSecurityDescriptorDacl()
-        if owner != user or dacl is None:
+        admins = security.CreateWellKnownSid(security.WinBuiltinAdministratorsSid)
+        # An elevated process can create objects owned by Administrators.
+        # Only accept that group when it is this token's default owner.
+        if owner != user and not (
+            owner == admins and security.GetTokenInformation(token, security.TokenOwner) == admins
+        ):
+            return False
+        if dacl is None:
             return False
         trusted = (user, security.ConvertStringSidToSid("S-1-3-4"),  # OWNER RIGHTS
                    security.CreateWellKnownSid(security.WinLocalSystemSid),
-                   security.CreateWellKnownSid(security.WinBuiltinAdministratorsSid))
+                   admins)
         for index in range(dacl.GetAceCount()):
             ace = dacl.GetAce(index)
             if ace[0][0] != security.ACCESS_DENIED_ACE_TYPE and ace[-1] not in trusted:

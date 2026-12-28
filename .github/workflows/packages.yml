@@ -5,6 +5,7 @@ on:
     paths:
       - 'distribution/**'
       - 'install.ps1'
+      - 'src/libresbx/windows_host.py'
       - 'tests/windows-install.ps1'
       - '.github/workflows/packages.yml'
       - 'pyproject.toml'
