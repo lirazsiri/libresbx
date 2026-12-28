@@ -103,14 +103,12 @@ sbx --dry-run command arg           # preview without starting anything
 
 Use `sbx [DIRECTORY] [COMMAND [ARG...]]`. `libresbx` is an alias for `sbx`.
 
-The `run` command is implicit unless you name another LibreSBX command.
-`sbx codex` runs `sbx run codex`. The built-in templates are `codex`, `claude`
-and `opencode`. Put run options first, as in `sbx --no-net run codex`.
+The built-in templates are `codex`, `claude` and `opencode`.
+`sbx codex` runs `sbx run codex`. Put options first, as in `sbx --no-net run codex`.
 
-New agent sandboxes use up to 2 GiB of memory by default. Windows may choose
-a smaller size when other applications or VMs have reserved most of the
-available memory. Reusing a sandbox keeps its original size. For a larger
-build, set the size explicitly with `sbx --memory 4G opencode`.
+New agent sandboxes default to at most 2 GiB, less on Windows when memory
+is scarce. Set a larger size with `sbx --memory 4G opencode`.
+Existing sandboxes keep their size.
 
 `sbx DIRECTORY` reuses its only sandbox or creates one if none exists.
 For multiple matches, narrow the selection with `sbx DIRECTORY claude`.
@@ -318,15 +316,15 @@ security implications of exposing the host credential file.
 
 ## Configuration
 
-LibreSBX uses `$XDG_CONFIG_HOME` when it is an absolute path and otherwise uses
-`$HOME/.config`. Global defaults live in `libresbx/config`.
-Save project defaults without starting a sandbox.
+Global defaults live in `$HOME/.config/libresbx/config`
+(`$HOME\.config\libresbx\config` in PowerShell). An absolute `XDG_CONFIG_HOME`
+replaces `$HOME/.config`.
+`sbx --save` sets project defaults without starting a sandbox.
 
-Command-line values override project configuration, which overrides global
-configuration; the default is no refresh. `sbx --refresh --save` or
-`sbx --no-refresh --save` sets the project choice and removes its opposite.
-Remove the project directive for global `refresh` or `no-refresh`; remove both
-directives for the default. Saved environment is plaintext; never store secrets.
+Command-line options override project defaults, which override global defaults.
+Use `sbx --refresh --save` or `sbx --no-refresh --save` to set a project preference.
+Remove both directives to inherit the global setting. Refresh defaults to off.
+Saved environment values are plaintext. Never store secrets.
 
 ## Templates
 
