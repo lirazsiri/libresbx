@@ -1,2 +1,11 @@
-# Git Bash runs this release script on Windows runners as well.
-distribution/wheel.sh text eol=lf
+# Keep Unix entry points executable in archives made on Windows.
+*.sh text eol=lf
+distribution/bin/* text eol=lf
+distribution/npm/cli.cjs text eol=lf
+distribution/ppa/debian/rules text eol=lf
+distribution/ppa/sbx text eol=lf
+examples/sync-hooks/genie_db_sync.py text eol=lf
+tests/fixtures/sync_hooks/python_hook.py text eol=lf
+
+# The installation guide pins the SHA-256 of this file.
+distribution/apt/libresbx.sources text eol=lf
