@@ -1,11 +1,11 @@
-# LibreSBX 1.1.2
+# LibreSBX 1.2.0
 
-`sbx --vnc codex` and `sbx --vnc claude` now use the regular public agent images. You no longer need access to a private registry or a separate VNC image.
+LibreSBX now runs on Windows x64. Install it from a regular PowerShell window. The installer sets up uv, Python and Microsandbox for your account and finds Git even when it is outside PATH. If Git is missing, the installer adds a private copy.
 
-Only sandboxes created with VNC download Chrome and the desktop from Google and Ubuntu. On ARM64 the first setup downloaded about 300 MB of packages and used about 1 GB of guest disk space. Restarts reuse the installation. LibreSBX checks that noVNC and Chrome DevTools are ready before printing the takeover link.
+Windows Hypervisor Platform must be enabled once on the machine. After that, run `sbx doctor` and start a sandbox without administrator privileges.
 
-Open the printed link to control the agent's Chrome window. Keep the passwordless viewer on localhost. One VNC sandbox can use port 6901 at a time.
+Windows supports isolated Git workspaces, detachable terminals, clipboard transfers, port forwarding and synchronization hooks. Run `sbx . /bin/bash` to open a shell in the current project's sandbox.
 
-This release also builds the bundled Linux dtach helpers from source. Upgrade with your package manager or use `sbx update` for standalone installations.
+This release also preserves the template command when reconnecting to a sandbox and supports the new npm 12 response format when caching Linux agent binaries.
 
-[Changes since 1.1.1](https://github.com/lirazsiri/libresbx/compare/v1.1.1...v1.1.2) · [Installation and verification](https://github.com/lirazsiri/libresbx/blob/v1.1.2/docs/installation.md)
+[Changes since 1.1.2](https://github.com/lirazsiri/libresbx/compare/v1.1.2...v1.2.0) · [Installation and verification](https://github.com/lirazsiri/libresbx/blob/v1.2.0/docs/installation.md)
