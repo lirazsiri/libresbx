@@ -46,7 +46,7 @@ def update(repo, slug, subject, body, change):
     root = Path(tempfile.mkdtemp(prefix="libresbx-release-")).resolve()
     branch = "release/" + root.name
     git("worktree", "add", "-b", branch, root, "origin/main")
-    require(f"worktree {root}\n" in git("worktree", "list", "--porcelain")
+    require(f"worktree {root.as_posix()}\n" in git("worktree", "list", "--porcelain")
             and git("branch", "--show-current", cwd=root) == branch, "Unexpected worktree")
     print("Preparing", subject, "in", root, flush=True)
     change(root)
@@ -129,7 +129,7 @@ def main(version):
     version_tuple(version)
     for kind in ("AUTHOR", "COMMITTER"):
         os.environ[f"GIT_{kind}_NAME"] = "Liraz Siri"
-        os.environ[f"GIT_{kind}_EMAIL"] = "liraz.org"
+        os.environ[f"GIT_{kind}_EMAIL"] = "liraz@liraz.org"
     require(api("immutable-releases")["enabled"], "Enable immutable releases first")
     sha = start(version)
     result = publish(version, sha)

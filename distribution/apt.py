@@ -136,7 +136,7 @@ def main():
     require(sys.stdin.isatty(), "Run make apt in your terminal to approve signing.")
     for kind in ("AUTHOR", "COMMITTER"):
         os.environ[f"GIT_{kind}_NAME"] = "Liraz Siri"
-        os.environ[f"GIT_{kind}_EMAIL"] = "liraz.org"
+        os.environ[f"GIT_{kind}_EMAIL"] = "liraz@liraz.org"
 
     def sign(root):
         site = root / "distribution/apt"
