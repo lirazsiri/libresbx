@@ -9,6 +9,7 @@ import subprocess
 import tarfile
 import tempfile
 import time
+import zipfile
 
 REPO = "lirazsiri/libresbx"
 PLATFORMS = {
@@ -62,6 +63,15 @@ def wait_for_checks(sha):
 
 def collect(source, dest, version):
     dest.mkdir()
+    windows = source / "packages-windows-2025"
+    wheel = windows / f"libresbx-{version}-py3-none-win_amd64.whl"
+    require(list(windows.iterdir()) == [wheel] and wheel.is_file() and not wheel.is_symlink(),
+            "Expected the tested Windows x64 wheel")
+    with zipfile.ZipFile(wheel) as package:
+        require(package.testzip() is None and
+                f"libresbx-{version}.dist-info/WHEEL" in package.namelist(),
+                "Invalid Windows wheel")
+    shutil.copyfile(wheel, dest / wheel.name)
     cli = f"libresbx-{version}.tgz"
     for runner, (triple, platform, deb) in PLATFORMS.items():
         directory = source / f"packages-{runner}"

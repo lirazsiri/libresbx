@@ -292,14 +292,35 @@ def test_standalone_windows_update_uses_the_selected_wheel(monkeypatch, tmp_path
     from packaging.version import Version
     from libresbx import updates
 
+    import hashlib
+    import io
+
+    name = "libresbx-1.2.3-py3-none-win_amd64.whl"
+    base = f"{updates.REPOSITORY}/releases/download/v1.2.3"
+    files = {
+        f"{base}/SHA256SUMS": f"{hashlib.sha256(b'wheel').hexdigest()}  {name}\n".encode(),
+        f"{base}/{name}": b"wheel",
+    }
     calls = []
+
+    def run(argv, **kwargs):
+        assert Path(argv[-1]).name == name
+        assert Path(argv[-1]).read_bytes() == b"wheel"
+        calls.append(argv)
+
+    monkeypatch.setattr(updates, "urlopen", lambda url, timeout: io.BytesIO(files[url]))
     monkeypatch.setattr(updates, "_uv", lambda env: "uv.exe")
     monkeypatch.setattr(sys, "prefix", str(tmp_path))
-    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: calls.append(argv))
-    updates.install_release(updates.Release("v1.2.3", Version("1.2.3")), os.environ)
+    monkeypatch.setattr(subprocess, "run", run)
+    release = updates.Release("v1.2.3", Version("1.2.3"))
+    updates.install_release(release, os.environ)
     assert calls[0][:3] == ["uv.exe", "tool", "install"]
-    assert "--no-build" in calls[0] and calls[0][-1] == "libresbx==1.2.3"
+    assert "--no-build" in calls[0] and not Path(calls[0][-1]).exists()
     assert (tmp_path / ".libresbx-standalone").is_file()
+    files[f"{base}/{name}"] = b"changed"
+    with pytest.raises(updates.UpdateError, match="checksum"):
+        updates.install_release(release, os.environ)
+    assert len(calls) == 1
 
 
 def test_git_environment_supplies_msb_system_drive_only_from_allowlist(monkeypatch):

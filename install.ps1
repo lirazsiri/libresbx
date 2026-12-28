@@ -106,10 +106,26 @@ param([string]$Source, [switch]$NoModifyPath)
     if ($Source) {
         & $uv tool install --python 3.12 --reinstall-package libresbx $Source
     } else {
-        # Older source releases predate Windows support.
-        & $uv tool install --python 3.12 --no-build --upgrade libresbx
+        # Select the wheel and its digest from the same immutable release.
+        $releases = 'https://github.com/lirazsiri/libresbx/releases'
+        $sums = Invoke-RestMethod "$releases/latest/download/SHA256SUMS"
+        $pattern = '(?m)^([0-9a-f]{64})  (libresbx-(\d+\.\d+\.\d+)-py3-none-win_amd64\.whl)\r?$'
+        if ($sums -notmatch $pattern) { throw 'No Windows wheel found in the latest release.' }
+        $hash, $name, $version = $Matches[1], $Matches[2], $Matches[3]
+        $temp = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) "libresbx-$([guid]::NewGuid())")
+        $wheel = Join-Path $temp.FullName $name
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri "$releases/download/v$version/$name" -OutFile $wheel
+            if ((Get-FileHash -LiteralPath $wheel -Algorithm SHA256).Hash -ne $hash) {
+                throw 'LibreSBX Windows wheel checksum mismatch.'
+            }
+            & $uv tool install --python 3.12 --no-build --upgrade $wheel
+        } finally {
+            if (Test-Path -LiteralPath $wheel) { Remove-Item -LiteralPath $wheel }
+            Remove-Item -LiteralPath $temp.FullName
+        }
     }
-    if ($LASTEXITCODE) { throw 'LibreSBX installation failed. Use -Source for an unreleased checkout.' }
+    if ($LASTEXITCODE) { throw 'LibreSBX installation failed.' }
     $tools = & $uv tool dir
     if ($LASTEXITCODE) { throw 'Could not locate the uv tool directory.' }
     # Match install.sh. Only standalone installations own sbx update.

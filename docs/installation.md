@@ -16,7 +16,8 @@ irm https://liraz.org/libresbx.ps1 | iex
 ```
 
 This installs [uv](https://docs.astral.sh/uv/) if missing. uv provides
-Python 3.12 if needed and installs LibreSBX with its pinned native
+Python 3.12 if needed. The installer checks the Windows wheel against the
+latest GitHub release's SHA-256 checksums before installing it with its pinned
 Microsandbox runtime. Both `sbx` and `libresbx` become available in the
 current shell and on your user PATH. To build from source or limit the
 PATH change to the current shell, see [Install a local checkout](#install-a-local-checkout).

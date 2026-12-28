@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from importlib import metadata
 import json
 import os
@@ -121,11 +122,22 @@ def install_release(release: Release, environment: Mapping[str, str]) -> None:
     print(f"Updating LibreSBX to {release.version}…", file=sys.stderr, flush=True)
     if os.name == "nt":
         try:
-            subprocess.run(
-                [_uv(environment), "tool", "install", "--python", "3.12", "--no-build",
-                 "--upgrade", f"libresbx=={release.version}"],
-                env=dict(environment), check=True,
-            )
+            base = f"{REPOSITORY}/releases/download/{release.tag}"
+            name = f"libresbx-{release.version}-py3-none-win_amd64.whl"
+            with urlopen(f"{base}/SHA256SUMS", timeout=30) as response:
+                checksums = response.read().splitlines()
+            with tempfile.TemporaryDirectory(prefix="libresbx-update-") as temporary:
+                wheel = Path(temporary) / name
+                with urlopen(f"{base}/{name}", timeout=30) as response:
+                    wheel.write_bytes(response.read())
+                digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+                if f"{digest}  {name}".encode() not in checksums:
+                    raise UpdateError("Windows wheel checksum mismatch.")
+                subprocess.run(
+                    [_uv(environment), "tool", "install", "--python", "3.12", "--no-build",
+                     "--upgrade", str(wheel)],
+                    env=dict(environment), check=True,
+                )
             (Path(sys.prefix) / ".libresbx-standalone").touch()
         except (OSError, subprocess.SubprocessError) as error:
             raise UpdateError(f"Windows wheel update failed: {error}. Retry sbx update.") from error

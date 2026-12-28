@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import runpy
 import tarfile
+import zipfile
 
 import pytest
 
@@ -58,8 +59,19 @@ def test_collect_checks_platforms_and_compares_launchers_across_runners(tmp_path
         package(directory / f"lirazsiri-libresbx-{platform}-1.2.3.tgz",
                 dict(name=f"@lirazsiri/libresbx-{platform}", version="1.2.3"), i)
         package(directory / "libresbx-1.2.3.tgz", cli, i)
+    windows = tmp_path / "packages-windows-2025"
+    windows.mkdir()
+    wheel = windows / "libresbx-1.2.3-py3-none-win_amd64.whl"
+    with zipfile.ZipFile(wheel, "w") as package_file:
+        package_file.writestr("libresbx-1.2.3.dist-info/WHEEL", "Tag: py3-none-win_amd64")
     release["collect"](tmp_path, tmp_path / "verified", "1.2.3")
-    assert len(list((tmp_path / "verified").iterdir())) == 11
+    assert (tmp_path / "verified" / wheel.name).read_bytes() == wheel.read_bytes()
+    assert len(list((tmp_path / "verified").iterdir())) == 12
+    extra = windows / "unexpected.whl"
+    extra.touch()
+    with pytest.raises(SystemExit, match="Windows x64 wheel"):
+        release["collect"](tmp_path, tmp_path / "extra", "1.2.3")
+    extra.unlink()
     package(directory / "libresbx-1.2.3.tgz", dict(cli, extra=True), 0)
     with pytest.raises(SystemExit, match="launchers differ"):
         release["collect"](tmp_path, tmp_path / "bad", "1.2.3")

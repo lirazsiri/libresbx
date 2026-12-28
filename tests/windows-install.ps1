@@ -22,6 +22,23 @@ $env:UV_NO_INDEX = '1'
 function Test-WindowsSetup {
     param([int]$State, [bool]$Running, [string]$Expected, [switch]$Cancel, [switch]$FromSource)
     $requests = [Collections.Generic.List[string]]::new()
+    $built = Get-Item "$root\dist\*-win_amd64.whl"
+    $version = $built.Name.Split('-')[1]
+    $base = 'https://github.com/lirazsiri/libresbx/releases'
+    function Invoke-RestMethod($Uri) {
+        if ($Uri -eq "$base/latest/download/SHA256SUMS") {
+            return "$((Get-FileHash $built.FullName).Hash.ToLowerInvariant())  $($built.Name)"
+        }
+        Microsoft.PowerShell.Utility\Invoke-RestMethod $Uri
+    }
+    function Invoke-WebRequest {
+        param([switch]$UseBasicParsing, $Uri, $OutFile)
+        if ($Uri -eq "$base/download/v$version/$($built.Name)") {
+            Copy-Item -LiteralPath $built.FullName -Destination $OutFile
+            return
+        }
+        Microsoft.PowerShell.Utility\Invoke-WebRequest @PSBoundParameters
+    }
     function Get-CimInstance($ClassName, $Filter) {
         switch ($ClassName) {
             'Win32_OptionalFeature' {
