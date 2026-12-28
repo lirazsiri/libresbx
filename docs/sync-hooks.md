@@ -4,8 +4,12 @@ Synchronization hooks extend LibreSBX synchronization with trusted host-side
 automation. A hook can run commands in the existing guest and exchange files
 with it.
 
-Create the hook as a host executable at a stable absolute path, then make it
-executable:
+On Windows, use an absolute path to an executable, Python script, PowerShell
+script, or Git for Windows shell script. For example, a configuration line
+can read `sync-hook check C:\Tools\check.py`. Python hooks run with the
+interpreter that runs LibreSBX.
+
+On Linux and macOS, create the hook at a stable absolute path and make it executable.
 
 ```sh
 chmod +x /absolute/path/to/after-sync

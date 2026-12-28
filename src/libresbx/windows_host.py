@@ -6,7 +6,9 @@ import errno
 import msvcrt
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 import time
 import winreg
 
@@ -24,23 +26,13 @@ import winerror
 LOCK_SH, LOCK_EX, LOCK_NB, LOCK_UN = 1, 2, 4, 8
 
 
-def command_path(path):
-    # Keep the Git remote-ext program name free of shell metacharacters.
-    if " " in path:
-        try:
-            path = win32api.GetShortPathName(path)
-        except pywintypes.error:
-            pass  # The caller still validates the resulting path.
-    return Path(path).as_posix()
-
-
 def private_directory(path):
     """Accept the ACL set by Python mkdir(mode=0o700) on Windows."""
     try:
         token = security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
         user = security.GetTokenInformation(token, security.TokenUser)[0]
         descriptor = security.GetFileSecurity(
-            path, security.OWNER_SECURITY_INFORMATION | security.DACL_SECURITY_INFORMATION
+            os.fspath(path), security.OWNER_SECURITY_INFORMATION | security.DACL_SECURITY_INFORMATION
         )
         owner = descriptor.GetSecurityDescriptorOwner()
         dacl = descriptor.GetSecurityDescriptorDacl()
@@ -77,10 +69,23 @@ def _git_locations():
             yield Path(os.environ[key]) / suffix / "cmd/git.exe"
     yield (Path.home() / ".cache/codex-runtimes/codex-primary-runtime"
            / "dependencies/native/git/cmd/git.exe")
+    if "LOCALAPPDATA" in os.environ:
+        yield Path(os.environ["LOCALAPPDATA"]) / "LibreSBX/MinGit/cmd/git.exe"
 
 
 def find_git():
     return next((str(p) for p in _git_locations() if p.is_absolute() and p.is_file()), None)
+
+
+def find_program(name, path=None):
+    """Search explicit absolute PATH directories without the implicit current directory."""
+    for directory in os.get_exec_path({"PATH": path} if path is not None else None):
+        directory = directory.strip('"')
+        if os.path.isabs(directory):
+            candidate = shutil.which(os.path.join(directory, name))
+            if candidate:
+                return candidate
+    return None
 
 
 def inherited_crlf_conversion(git, root):
@@ -143,6 +148,39 @@ def pipe_ready(fd, timeout):
         time.sleep(min(0.005, left))
 
 
+def guest_exec_wrapper(directory, executable, sandbox, environment):
+    """Build a native argv-preserving launcher in the private hook directory."""
+    from distlib.scripts import ScriptMaker
+
+    command = [executable, "exec", "--stream", "--quiet", sandbox, "--"]
+    source = Path(directory, "guest-exec.py")
+    with source.open("x", encoding="utf8", newline="\n") as stream:
+        stream.write("#!python -I\nimport os, subprocess, sys\n")
+        if "MSB_HOME" in environment:
+            stream.write(f"os.environ['MSB_HOME'] = {environment['MSB_HOME']!r}\n")
+        stream.write(f"sys.exit(subprocess.call({command!r} + sys.argv[1:]))\n")
+    maker = ScriptMaker(directory, directory)
+    maker.force = True
+    launcher, = maker.make(source.name)
+    return launcher
+
+
+def hook_command(argv):
+    extension = Path(argv[0]).suffix.lower()
+    if extension == ".py":
+        return (sys.executable, *argv)
+    if extension == ".ps1":
+        shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        return (str(shell), "-NoProfile", "-NonInteractive", "-File", *argv)
+    if extension == ".sh":
+        git = find_git()
+        if git:
+            shell = Path(git).parent.parent / "usr/bin/sh.exe"
+            if shell.is_file():
+                return (str(shell), *argv)
+    return argv
+
+
 def _job(limits, *, allow_breakaway=False):
     job = win32job.CreateJobObject(None, "")
     kind = win32job.JobObjectExtendedLimitInformation
@@ -162,6 +200,33 @@ def _job(limits, *, allow_breakaway=False):
     return job
 
 
+def resume_in_job(process, job):
+    """Contain the process before its first instruction can start children."""
+    win32job.AssignProcessToJobObject(job, process._handle)
+    initial, = psutil.Process(process.pid).threads()
+    thread = win32api.OpenThread(win32con.THREAD_SUSPEND_RESUME, False, initial.id)
+    try:
+        win32process.ResumeThread(thread)
+    finally:
+        thread.Close()
+
+
+def start_forwarder(argv, environment):
+    """Closing the helper or its job also stops ssh and its msb proxy."""
+    job = _job(None)
+    process = subprocess.Popen(
+        argv, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, creationflags=win32con.CREATE_SUSPENDED | subprocess.CREATE_NO_WINDOW,
+    )
+    try:
+        resume_in_job(process, job)
+    except (pywintypes.error, psutil.Error, ValueError) as exc:
+        process.kill()
+        job.Close()
+        raise OSError(str(exc)) from exc
+    return process, job
+
+
 def capture(argv, *, env, timeout, stdout_limit, stderr_limit, stdin=subprocess.DEVNULL,
             cwd=None, limits=None, keep_descendants=False):
     """Read at most limit + 1 per stream so callers can detect overflow."""
@@ -173,14 +238,7 @@ def capture(argv, *, env, timeout, stdout_limit, stderr_limit, stdin=subprocess.
             stderr=subprocess.PIPE, bufsize=0, creationflags=win32con.CREATE_SUSPENDED,
         ) as process:
             try:
-                # Start suspended so even early descendants are in the job.
-                win32job.AssignProcessToJobObject(job, process._handle)
-                initial, = psutil.Process(process.pid).threads()
-                thread = win32api.OpenThread(win32con.THREAD_SUSPEND_RESUME, False, initial.id)
-                try:
-                    win32process.ResumeThread(thread)
-                finally:
-                    thread.Close()
+                resume_in_job(process, job)
                 out, err = bytearray(), bytearray()
                 streams = {process.stdout: (out, stdout_limit), process.stderr: (err, stderr_limit)}
                 while streams or process.poll() is None:

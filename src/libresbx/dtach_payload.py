@@ -23,7 +23,7 @@ class DtachPayloadError(RuntimeError):
 def resolve_dtach_payload(*, architecture: str | None = None) -> Path:
     """Return the installed static Linux payload for the local guest CPU."""
 
-    architecture = architecture or platform.machine()
+    architecture = (architecture or platform.machine()).lower()
     arm = architecture in {"arm64", "aarch64"}
     if not arm and architecture not in {"x86_64", "amd64"}:
         raise DtachPayloadError(f"no bundled dtach payload for {architecture}")
@@ -41,7 +41,7 @@ def resolve_dtach_payload(*, architecture: str | None = None) -> Path:
 
     if not stat.S_ISREG(metadata.st_mode):
         raise DtachPayloadError("bundled dtach payload is not a regular file")
-    if metadata.st_mode & 0o111 == 0:
+    if os.name != "nt" and metadata.st_mode & 0o111 == 0:
         raise DtachPayloadError("bundled dtach payload is not executable")
 
     try:

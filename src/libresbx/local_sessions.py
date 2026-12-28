@@ -159,6 +159,14 @@ elif test -e "$fallback"; then
     printf '%s\n' "$fallback"
     exit 0
 fi
+# A Windows host copy arrives root-owned without an executable bit.
+# Create the executable as the guest user before the atomic rename.
+if ! test -x "$stage"; then
+    temporary=$(mktemp "$payload_directory/.executable.XXXXXXXX") || exit 69
+    trap 'rm -f "$temporary"' EXIT
+    cat "$stage" > "$temporary" && chmod 700 "$temporary" || exit 70
+    stage=$temporary
+fi
 mv -f "$stage" "$fallback" || exit 69
 test -f "$fallback" && test ! -L "$fallback" && test -x "$fallback" || exit 70
 printf '%s\n' "$fallback"
@@ -947,6 +955,10 @@ class RawPtyProcess:
         terminal: TerminalSpec,
         popen: Callable[..., subprocess.Popen[bytes]] = subprocess.Popen,
     ) -> RawPtyProcess:
+        if os.name == "nt":
+            from .windows_terminal import WindowsTerminal
+
+            return WindowsTerminal(argv, environment, (terminal.columns, terminal.rows))
         master_fd, slave_fd = os.openpty()
         try:
             fcntl.ioctl(
@@ -1143,6 +1155,14 @@ def relay_local_terminal(
     environment: Mapping[str, str] | None = None,
 ) -> TerminalConnectionOutcome:
     """Relay one local attachment in raw mode until exit or Ctrl-P Ctrl-Q."""
+
+    if os.name == "nt":
+        try:
+            if connection._endpoint.relay(DetachInput()):
+                return connection.disconnect()
+            return connection._finished_outcome()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return connection._lost_outcome()
 
     host_input = sys.stdin.fileno() if input_fd is None else input_fd
     host_output = sys.stdout.fileno() if output_fd is None else output_fd

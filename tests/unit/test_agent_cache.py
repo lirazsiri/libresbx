@@ -2,6 +2,7 @@
 
 import io
 import json
+import shutil
 import subprocess
 import tarfile
 from pathlib import Path
@@ -12,8 +13,11 @@ import pytest
 from libresbx.agent_cache import resolve_cached_agent
 from libresbx.host_agents import HostAgentDependencies
 
+# Resolve the system extractor before the isolated fixture changes PATH.
+TAR = shutil.which("tar")
 
-def fixture(tmp_path, agent="codex", *, fail=False):
+
+def fixture(tmp_path, agent="codex", *, fail=False, npm12=False):
     calls = []
     version = {"codex": b"codex-cli 1.2.3\n", "claude": b"1.2.3 (Claude Code)\n", "opencode": b"v1.2.3\n"}[agent]
     def run(argv, **options):
@@ -21,7 +25,7 @@ def fixture(tmp_path, agent="codex", *, fail=False):
         if argv == ("/native/" + agent, "--version"):
             return subprocess.CompletedProcess(argv, 0, version, b"")
         if argv[1] == "view":
-            return subprocess.CompletedProcess(argv, 0, b'"1.2.4"', b"")
+            return subprocess.CompletedProcess(argv, 0, b'["1.2.4"]' if npm12 else b'"1.2.4"', b"")
         if argv[1] == "pack":
             assert "--ignore-scripts" in argv
             if fail:
@@ -36,12 +40,14 @@ def fixture(tmp_path, agent="codex", *, fail=False):
                 info.size = len(header)
                 info.mode = 0o755
                 archive.addfile(info, io.BytesIO(header))
-            return subprocess.CompletedProcess(argv, 0, b'[{"filename":"release.tgz"}]', b"")
+            item = {"filename": "release.tgz"}
+            records = {"@openai/codex": item} if npm12 else [item]
+            return subprocess.CompletedProcess(argv, 0, json.dumps(records).encode(), b"")
         if argv[1] == "-xf":
             return subprocess.run(argv, capture_output=True, check=False)
         pytest.fail("Linux payload was executed on the host: " + repr(argv))
     deps = HostAgentDependencies(
-        which=lambda name, path: "/usr/bin/tar" if name == "tar" else "/native/" + name,
+        which=lambda name, path: TAR if name == "tar" else "/native/" + name,
         bounded_run=run, system=lambda: "Darwin", machine=lambda: "arm64",
     )
     return deps, calls, {"HOME": str(tmp_path), "PATH": "/native"}
@@ -63,8 +69,9 @@ def test_new_sandboxes_share_a_cached_linux_release_without_host_execution(tmp_p
     assert "agent-locks" not in first.source
 
 
-def test_update_keeps_old_release_available_and_pins_each_mount(tmp_path):
-    deps, calls, env = fixture(tmp_path)
+@pytest.mark.parametrize("npm12", [False, True])
+def test_update_keeps_old_release_available_and_pins_each_mount(tmp_path, npm12):
+    deps, calls, env = fixture(tmp_path, npm12=npm12)
     first = resolve_cached_agent("codex", environment=env, dependencies=deps)
     updated = resolve_cached_agent("codex", environment=env, dependencies=deps, latest=True)
     assert updated.source != first.source

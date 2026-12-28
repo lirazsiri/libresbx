@@ -1350,13 +1350,15 @@ class SyncLimits:
 
 def _proxy_executable(executable: str) -> str:
     if os.name == "nt":
-        return windows_host.command_path(executable)
+        return executable.replace("\\", "/")
     return executable
 
 
 def _safe_python_command(executable: str) -> bool:
     if os.name == "nt":
-        return bool(re.fullmatch(r"[a-zA-Z]:/[A-Za-z0-9_+./~-]+", _proxy_executable(executable)))
+        # Git for Windows launches the executable directly. remote-ext
+        # escapes spaces in argv[0] just as it does in the other arguments.
+        return bool(re.fullmatch(r"[a-zA-Z]:/[\w +./~-]+", _proxy_executable(executable)))
     return bool(_SAFE_REMOTE_COMMAND.fullmatch(executable))
 
 

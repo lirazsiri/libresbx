@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import posixpath
 import sys
 import shutil
 import signal
@@ -163,7 +164,7 @@ def run_sync_hooks(
         raise ValueError("sync hook timeout must be positive")
     if diagnostic_limit <= 0:
         raise ValueError("sync hook diagnostic limit must be positive")
-    if not os.path.isabs(host_project) or not os.path.isabs(guest_root):
+    if not os.path.isabs(host_project) or not posixpath.isabs(guest_root):
         raise ValueError("sync hook project and guest root must be absolute")
 
     deps = dependencies or SyncHookDependencies()
@@ -315,13 +316,18 @@ def _require_private_directory(path: str) -> None:
     observed = os.stat(path)
     if not stat.S_ISDIR(observed.st_mode):
         raise ValueError(f"private sync path is not a directory: {path}")
-    if stat.S_IMODE(observed.st_mode) != 0o700:
+    if os.name == "nt":
+        from .windows_host import private_directory
+
+        if not private_directory(path):
+            raise ValueError(f"sync directory must be private: {path}")
+    elif stat.S_IMODE(observed.st_mode) != 0o700:
         raise ValueError(f"private sync directory is not mode 0700: {path}")
 
 
 def _path_is_within(path: str, root: str) -> bool:
     try:
-        return os.path.commonpath((path, root)) == root
+        return os.path.normcase(os.path.commonpath((path, root))) == os.path.normcase(root)
     except ValueError:
         return False
 
@@ -330,8 +336,9 @@ def _path_authority_chain(path: str) -> tuple[str, ...]:
     """Return lexical and each symlink-resolution path used by an authority."""
 
     candidates = [os.path.normpath(path)]
-    pending = deque(path.split(os.sep))
-    resolved = os.sep
+    drive, tail = os.path.splitdrive(path)
+    pending = deque(tail.replace(os.altsep or os.sep, os.sep).split(os.sep))
+    resolved = drive + os.sep
     symlinks = 0
     while pending:
         component = pending.popleft()
@@ -362,8 +369,9 @@ def _path_authority_chain(path: str) -> tuple[str, ...]:
             else os.path.join(os.path.dirname(candidate), target)
         )
         candidates.append(target_path)
-        resolved = os.sep if os.path.isabs(target) else os.path.dirname(candidate)
-        pending.extendleft(reversed(target.split(os.sep)))
+        drive, tail = os.path.splitdrive(target)
+        resolved = drive + os.sep if os.path.isabs(target) else os.path.dirname(candidate)
+        pending.extendleft(reversed(tail.split(os.sep)))
 
     candidates.append(os.path.realpath(path))
     return tuple(dict.fromkeys(candidates))
@@ -394,6 +402,12 @@ def _run_hook_bounded(
     output_limit: int,
 ) -> subprocess.CompletedProcess[bytes]:
     """Capture bounded diagnostics and reap one owned hook process group."""
+
+    if os.name == "nt":
+        from .windows_host import capture, hook_command
+
+        return capture(hook_command(argv), env=env, cwd=cwd, timeout=timeout,
+                       stdout_limit=output_limit, stderr_limit=output_limit)
 
     process = subprocess.Popen(
         argv,

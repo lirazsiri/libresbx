@@ -766,8 +766,6 @@ def _reconcile_managed_port_forwards(
 ) -> bool:
     """Restore a retained helper after a managed sandbox is running."""
 
-    if os.name == "nt":
-        return False
     owner = owner_from_plan(
         sandbox=plan.sandbox_name,
         identity=plan.identity,
@@ -2402,12 +2400,12 @@ def _provider_lifecycle_hooks(
             report_session_pending if session_provider is not None else None
         ),
         clear_session_contexts=clear_session_contexts,
-        ports_stopped=None if os.name == "nt" else lambda sandbox_name, labels: cleanup_stopped_sandbox(
+        ports_stopped=lambda sandbox_name, labels: cleanup_stopped_sandbox(
             sandbox_name,
             labels,
             environment=runtime_environment,
         ),
-        ports_removed=None if os.name == "nt" else lambda sandbox_name, labels: cleanup_removed_sandbox(
+        ports_removed=lambda sandbox_name, labels: cleanup_removed_sandbox(
             sandbox_name,
             labels,
             environment=runtime_environment,
@@ -2645,11 +2643,6 @@ def main(
                 if route.argv[:1] == ("--debug",)
                 else route.argv[0]
             )
-            if os.name == "nt" and (provider_command in {"ports", "sessions", "attach"} or route.detachable):
-                raise InfrastructureFailure(
-                    "Port publishing and detachable sessions are unavailable on Windows.",
-                    stream=OutputStream.STDERR,
-                )
             if provider_command in {"sessions", "attach"}:
                 effective_session_application = session_application
                 if effective_session_application is None:
@@ -2915,10 +2908,6 @@ def main(
             print(HELP_TEXT, end="")
             return 0
 
-        if os.name == "nt" and options.detachable:
-            raise InfrastructureFailure(
-                "Detachable sessions are unavailable on Windows.", stream=OutputStream.STDERR
-            )
         if not options.dry_run and not options.save:
             update_status = check_for_update(runtime_environment, sys.argv[1:] if argv is None else argv)
             if update_status is not None:
@@ -3116,6 +3105,8 @@ def main(
         )
     except InfrastructureFailure as error:
         return _write_failure(error)
+    except SessionContractError as error:
+        return _write_failure(InfrastructureFailure(str(error), stream=OutputStream.STDERR))
 
 
 def _lookup_named_template(

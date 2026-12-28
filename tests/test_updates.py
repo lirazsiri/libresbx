@@ -1,6 +1,5 @@
 """Release selection, prompt cadence, and updater command behavior."""
 
-import fcntl
 import io
 import json
 import os
@@ -12,6 +11,7 @@ import pytest
 from packaging.version import Version
 
 from libresbx import cli, updates
+from libresbx.updates import fcntl
 from libresbx.sbx_compat import classify, CompatibilityError, HelpRequest, UpdateRequest
 
 
@@ -122,11 +122,14 @@ def test_accepted_update_restarts_original_command_with_same_environment(updater
     class Restarted(BaseException):
         pass
     def restart(path, args, environment):
-        assert path.endswith("/.local/bin/sbx")
+        assert path.replace("\\", "/").endswith("/.local/bin/sbx")
         assert args == [path, "--memory", "2G", "codex"]
         assert environment == env
         raise Restarted
-    monkeypatch.setattr(os, "execve", restart)
+    if os.name == "nt":
+        monkeypatch.setattr(updates.subprocess, "call", lambda args, env: restart(args[0], args, env))
+    else:
+        monkeypatch.setattr(os, "execve", restart)
     with pytest.raises(Restarted):
         updates.check_for_update(env, ["--memory", "2G", "codex"])
     assert len(installed) == 1
@@ -235,18 +238,23 @@ def test_package_managers_own_upgrades_even_when_uv_is_present(tmp_path, monkeyp
 def test_standalone_update_checks_command_ownership(tmp_path, monkeypatch):
     root = tmp_path / "tools"
     prefix = root / "libresbx"
-    (prefix / "bin").mkdir(parents=True)
+    prefix.mkdir(parents=True)
     (prefix / ".libresbx-standalone").touch()
-    (prefix / "bin/sbx").touch()
-    launcher = tmp_path / ".local/bin/sbx"
+    launcher = prefix / "Scripts/sbx.exe" if os.name == "nt" else tmp_path / ".local/bin/sbx"
     launcher.parent.mkdir(parents=True)
-    launcher.symlink_to(prefix / "bin/sbx")
+    if os.name == "nt":
+        launcher.touch()
+    else:
+        (prefix / "bin").mkdir()
+        (prefix / "bin/sbx").touch()
+        launcher.symlink_to(prefix / "bin/sbx")
     monkeypatch.setattr(sys, "prefix", str(prefix))
     monkeypatch.setattr(updates, "__file__", str(prefix / "updates.py"))
-    monkeypatch.setattr(updates.shutil, "which", lambda *a, **kw: "uv")
+    monkeypatch.setattr(updates, "_uv", lambda env: "uv")
     monkeypatch.setattr(updates.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=str(root)))
     assert updates._managed_install({"HOME": str(tmp_path)}) == launcher
     launcher.unlink()
-    launcher.touch()
+    if os.name != "nt":
+        launcher.touch()
     with pytest.raises(updates.UpdateError, match="launcher"):
         updates._managed_install({"HOME": str(tmp_path)})

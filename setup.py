@@ -16,9 +16,6 @@ except ModuleNotFoundError:
 
 
 def prepare_helpers():
-    # The Windows host only supports attached terminals.
-    if sys.platform == "win32":
-        return
     # A release sdist already carries both helpers. Git checkouts do not.
     runpy.run_path("distribution/build-guest-tools.py")["build"](reuse=True)
 

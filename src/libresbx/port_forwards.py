@@ -27,6 +27,10 @@ from pathlib import Path
 
 if os.name != "nt":
     import fcntl
+else:
+    import psutil
+    from . import windows_host as fcntl
+    from .windows_host import pipe_ready, private_directory
 
 from .errors import InfrastructureFailure, OutputStream
 from .sessions import (
@@ -401,13 +405,29 @@ class PortCommand:
     json_output: bool = False
 
 
+def _find_ssh_tool(name):
+    if os.name != "nt":
+        return shutil.which(name)
+    from .windows_host import find_git, find_program
+
+    native = Path(os.environ["SystemRoot"]) / "System32/OpenSSH" / (name + ".exe")
+    if native.is_file():
+        return str(native)
+    git = find_git()
+    if git:
+        bundled = Path(git).parent.parent / "usr/bin" / (name + ".exe")
+        if bundled.is_file():
+            return str(bundled)
+    return find_program(name)
+
+
 @dataclass(frozen=True)
 class PortRuntimeDependencies:
     run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run
     popen: Callable[..., subprocess.Popen[bytes]] = subprocess.Popen
     monotonic: Callable[[], float] = time.monotonic
     sleep: Callable[[float], None] = time.sleep
-    which: Callable[[str], str | None] = shutil.which
+    which: Callable[[str], str | None] = _find_ssh_tool
     kill: Callable[[int, int], None] = os.kill
     resolve_sandbox: Callable[[str | None, str], str] | None = None
 
@@ -588,7 +608,9 @@ def _bind_reservation(address: str, port: int) -> socket.socket:
     family = socket.AF_INET6 if ":" in address else socket.AF_INET
     reservation = socket.socket(family, socket.SOCK_STREAM)
     try:
-        reservation.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        # On Windows SO_REUSEADDR can steal an active listener.
+        option = socket.SO_EXCLUSIVEADDRUSE if os.name == "nt" else socket.SO_REUSEADDR
+        reservation.setsockopt(socket.SOL_SOCKET, option, 1)
         if family == socket.AF_INET6:
             reservation.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
         reservation.bind((address, port))
@@ -605,7 +627,9 @@ def listeners_are_available(listeners: Sequence[Listener]) -> bool:
         for listener in listeners:
             reservations.append(_bind_reservation(listener.address, listener.port))
     except OSError as error:
-        if error.errno in {errno.EADDRINUSE, errno.EACCES, errno.EADDRNOTAVAIL}:
+        if error.errno in {errno.EADDRINUSE, errno.EACCES, errno.EADDRNOTAVAIL} or (
+            os.name == "nt" and error.winerror in {10013, 10048, 10049}
+        ):
             return False
         raise
     finally:
@@ -713,6 +737,10 @@ def _digest(document: Mapping[str, object]) -> str:
 
 def ensure_private_directory(path: Path) -> None:
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if os.name == "nt":
+        if not private_directory(path):
+            raise PortForwardError(f"forwarding state directory is not private: {path}")
+        return
     try:
         mode = stat.S_IMODE(path.stat().st_mode)
     except OSError as error:
@@ -725,7 +753,8 @@ def atomic_write_json(path: Path, document: Mapping[str, object]) -> None:
     ensure_private_directory(path.parent)
     descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
-        os.fchmod(descriptor, 0o600)
+        if os.name != "nt":
+            os.fchmod(descriptor, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
             descriptor = -1
             json.dump(document, stream, sort_keys=True, separators=(",", ":"))
@@ -733,6 +762,8 @@ def atomic_write_json(path: Path, document: Mapping[str, object]) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
+        if os.name == "nt":
+            return
         directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(directory)
@@ -799,6 +830,11 @@ def write_lease(paths: OwnerPaths, lease: ProcessLease) -> None:
 
 
 def proc_start_time(pid: int, *, proc_root: Path = Path("/proc")) -> int | None:
+    if os.name == "nt" and proc_root == Path("/proc"):
+        try:
+            return int(psutil.Process(pid).create_time() * 10**7)
+        except psutil.Error:
+            return None
     if sys.platform == "darwin" and proc_root == Path("/proc"):
         from .darwin_processes import start_time
 
@@ -829,7 +865,8 @@ def mutation_lock(paths: OwnerPaths) -> Iterator[None]:
     ensure_private_directory(paths.directory)
     descriptor = os.open(paths.mutation_lock, os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        os.fchmod(descriptor, 0o600)
+        if os.name != "nt":
+            os.fchmod(descriptor, 0o600)
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         yield
     finally:
@@ -841,7 +878,8 @@ def acquire_helper_lock(paths: OwnerPaths) -> int | None:
     ensure_private_directory(paths.directory)
     descriptor = os.open(paths.helper_lock, os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        os.fchmod(descriptor, 0o600)
+        if os.name != "nt":
+            os.fchmod(descriptor, 0o600)
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         os.close(descriptor)
@@ -923,13 +961,13 @@ def ssh_forward_argv(
 ) -> tuple[str, ...]:
     if not os.path.isabs(executable) or not os.path.isabs(ssh_executable):
         raise PortForwardError("forwarding executables must be absolute paths")
-    proxy = shlex.join(
-        (executable, "ssh", "serve", desired.owner.sandbox, "--stdio")
-    )
+    native = os.name == "nt" and Path(ssh_executable).parent.name.lower() == "openssh"
+    command = (Path(executable).as_posix(), "ssh", "serve", desired.owner.sandbox, "--stdio")
+    proxy = subprocess.list2cmdline(command) if native else shlex.join(command)
     argv = [
         ssh_executable,
         "-F",
-        "/dev/null",
+        "none" if native else "/dev/null",
         "-N",
         "-T",
         "-o",
@@ -941,7 +979,7 @@ def ssh_forward_argv(
         "-o",
         "StrictHostKeyChecking=no",
         "-o",
-        "UserKnownHostsFile=/dev/null",
+        "UserKnownHostsFile=NUL" if native else "UserKnownHostsFile=/dev/null",
         "-o",
         f"ProxyCommand={proxy}",
         "-i",
@@ -998,7 +1036,8 @@ def launch_helper(
     if not desired.mappings:
         return
     if helper_is_live(paths):
-        signal_helper(paths, signal.SIGHUP, dependencies=dependencies)
+        if os.name != "nt":
+            signal_helper(paths, signal.SIGHUP, dependencies=dependencies)
         return
     ssh_executable = dependencies.which("ssh")
     if not ssh_executable or not os.path.isabs(ssh_executable):
@@ -1042,7 +1081,12 @@ def _spawn_helper_once(
     dependencies: PortRuntimeDependencies,
     timeout: float,
 ) -> str:
-    read_fd, write_fd = os.pipe()
+    # Windows handles are not POSIX file descriptors. Use the helper's
+    # dedicated stdout pipe for the same one-line startup handshake.
+    if os.name == "nt":
+        write_fd = 1
+    else:
+        read_fd, write_fd = os.pipe()
     argv = (
         sys.executable,
         "-m",
@@ -1058,6 +1102,18 @@ def _spawn_helper_once(
         "--ready-fd",
         str(write_fd),
     )
+    if os.name == "nt":
+        child = dependencies.popen(
+            argv, env=dict(environment), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        with child.stdout as stream:
+            if not pipe_ready(stream.fileno(), timeout):
+                raise PortForwardError("forwarding helper startup timed out")
+            response = stream.readline(128).decode("utf-8", "replace").strip()
+        if response not in {"ready", "already-running"}:
+            raise PortForwardError(f"forwarding helper startup failed: {response}")
+        return response
     try:
         dependencies.popen(
             argv,
@@ -1187,7 +1243,10 @@ def _stop_helper_locked(
             try:
                 # Helpers are launched as session leaders. Kill their private
                 # process group so a wedged helper cannot orphan its SSH child.
-                dependencies.kill(-lease.pid, signal.SIGKILL)
+                if os.name == "nt":
+                    dependencies.kill(lease.pid, signal.SIGTERM)
+                else:
+                    dependencies.kill(-lease.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             except OSError as error:
@@ -1705,7 +1764,9 @@ def _rollback_desired(
         return
     restored = DesiredState(previous.owner, failed.revision + 1, previous.mappings)
     write_desired(paths, restored)
-    if signal_helper(paths, signal.SIGHUP, dependencies=dependencies):
+    reloading = (helper_is_live(paths) if os.name == "nt" else
+                 signal_helper(paths, signal.SIGHUP, dependencies=dependencies))
+    if reloading:
         try:
             wait_for_revision(
                 paths,

@@ -265,6 +265,10 @@ class ConfigStore:
                             path=path,
                         )
                     fields = value.split() if value is not None else []
+                    if (os.name == "nt" and directive == "sync-hook" and len(fields) > 2
+                            and os.path.splitdrive(fields[1])[0]):
+                        # A fully qualified Windows path may include spaces.
+                        fields = value.split(maxsplit=1)
                     expected = 2 if directive == "sync-hook" else 1
                     if len(fields) != expected:
                         grammar = (

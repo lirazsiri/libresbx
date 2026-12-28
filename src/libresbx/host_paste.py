@@ -342,6 +342,16 @@ def run_input_pty(
     child as a conventional terminal hangup in canonical and raw modes.
     """
 
+    if os.name == "nt":
+        from .windows_terminal import WindowsTerminal
+
+        terminal = WindowsTerminal(argv, environment)
+        try:
+            terminal.relay(_BracketedPasteInput(), paste)
+            return terminal.wait()
+        finally:
+            terminal.detach()
+
     host_input = sys.stdin.fileno() if input_fd is None else input_fd
     original_mode = termios.tcgetattr(host_input)
     master_fd = -1
@@ -616,6 +626,10 @@ def parse_local_file_list(payload: bytes, mime_type: str) -> tuple[str, ...] | N
             if any(byte < 0x20 or byte == 0x7F for byte in raw_path):
                 return None
             path = os.fsdecode(raw_path)
+            if os.name == "nt":
+                if not re.match(r"^/[A-Za-z]:/", path):
+                    return None
+                path = path[1:].replace("/", "\\")
             if not os.path.isabs(path):
                 return None
         except (UnicodeError, ValueError):
@@ -675,6 +689,10 @@ def _provider_commands(
 def _clipboard_payload(
     dependencies: HostPasteDependencies,
 ) -> tuple[str, bytes] | None:
+    if os.name == "nt":
+        from .windows_terminal import clipboard_payload
+
+        return clipboard_payload(PAYLOAD_LIMIT)
     for discovery_argv, fetch_argv in _provider_commands(dependencies):
         try:
             discovered = dependencies.run_bounded(

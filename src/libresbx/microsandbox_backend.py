@@ -2416,8 +2416,7 @@ def _uses_host_paste_pty(plan: MicrosandboxPlan) -> bool:
     """Match only a real interactive managed agent entrypoint."""
 
     return (
-        os.name != "nt"
-        and plan.agent in {"codex", "claude"}
+        plan.agent in {"codex", "claude"}
         and plan.tty
         and bool(plan.command)
         and os.path.basename(plan.command[0]) == plan.agent
@@ -8773,6 +8772,18 @@ class MicrosandboxSession:
                 "toolchain in the selected Microsandbox."
             )
 
+        if os.name == "nt":
+            # msb copy drops executable bits from Windows sources. Restore
+            # them on the guest-only toolchain, including its helper binaries.
+            assert self.plan.agent_payload is not None
+            self._checked(
+                (self.executable, "exec", "--no-tty", "--quiet", "--user", "root",
+                 self.plan.sandbox_name, "--", "chmod", "-R", "a+rx", "--",
+                 self.plan.agent_payload.guest_source),
+                "prepare the refreshed agent executables",
+                timeout=_POST_CREATE_COPY_TIMEOUT,
+            )
+
     def _configure_git_identity(self) -> None:
         """Install only the allowlisted host Git identity in a fresh guest."""
 
@@ -9796,8 +9807,6 @@ def admit_microsandbox_sync_hook_driver(
 ) -> SyncHookDriverBinding:
     """Admit the proven provider before any hook temporary resource exists."""
 
-    if os.name == "nt":
-        raise _failure("Host sync hooks require a POSIX host.")
     if not os.path.isabs(executable):
         raise ValueError("Microsandbox executable must be absolute")
     resolved_executable = os.path.realpath(executable)
@@ -9851,6 +9860,12 @@ def _write_microsandbox_guest_exec(
     if resolved_directory != private_directory:
         raise ValueError("private sync directory must already be resolved")
     directory_stat = os.stat(resolved_directory)
+    if os.name == "nt":
+        from .windows_host import guest_exec_wrapper, private_directory as is_private
+
+        if not stat.S_ISDIR(directory_stat.st_mode) or not is_private(resolved_directory):
+            raise ValueError("sync directory must be private")
+        return guest_exec_wrapper(resolved_directory, executable, sandbox_name, environment)
     if (
         not stat.S_ISDIR(directory_stat.st_mode)
         or stat.S_IMODE(directory_stat.st_mode) != 0o700

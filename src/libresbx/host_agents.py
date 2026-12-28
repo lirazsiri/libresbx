@@ -79,6 +79,10 @@ def _validate_bounded_output(
 
 
 def _which(command: str, path: str | None) -> str | None:
+    if os.name == "nt":
+        from .windows_host import find_program
+
+        return find_program(command, path)
     return shutil.which(command, path=path)
 
 

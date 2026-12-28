@@ -93,6 +93,8 @@ class ForwardingHelper:
         self._reload = True
 
     def install_signal_handlers(self) -> None:
+        if os.name == "nt":
+            return  # Revisions are also checked at the top of each iteration.
         signal.signal(signal.SIGTERM, self.request_stop)
         signal.signal(signal.SIGHUP, self.request_reload)
 
@@ -233,6 +235,8 @@ class ForwardingHelper:
         return 0
 
     def _wait_for_change(self, seconds: float) -> None:
+        if os.name == "nt":
+            seconds = min(seconds, 0.25)
         deadline = time.monotonic() + seconds
         while not self._stop and time.monotonic() < deadline:
             if self._reload:
@@ -373,6 +377,11 @@ class ForwardingHelper:
             key=self.key,
         )
         helper_pid = os.getpid()
+        if os.name == "nt":
+            from .windows_host import start_forwarder
+
+            self._ssh_child, self._job = start_forwarder(argv, self.environment)
+            return
         if sys.platform == "darwin":
             argv = (sys.executable, "-m", "libresbx.darwin_processes", str(helper_pid), *argv)
         self._ssh_child = subprocess.Popen(
@@ -391,6 +400,9 @@ class ForwardingHelper:
     def _terminate_ssh(self) -> None:
         child = self._ssh_child
         self._ssh_child = None
+        if os.name == "nt" and getattr(self, "_job", None) is not None:
+            self._job.Close()
+            self._job = None
         if child is None or child.poll() is not None:
             return
         child.terminate()

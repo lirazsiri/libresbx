@@ -16,6 +16,7 @@ PLANNED_MODULES = {
     "__init__",
     "darwin_processes",
     "windows_host",
+    "windows_terminal",
     "opencode_credentials",
     "agent_cache",
     "errors",
@@ -44,14 +45,15 @@ LEGAL_IMPORTS = {
     "__init__": set(),
     "darwin_processes": set(),
     "windows_host": set(),
+    "windows_terminal": set(),
     "opencode_credentials": {"host_agents"},
-    "agent_cache": {"host_agents"},
+    "agent_cache": {"host_agents", "windows_host"},
     "errors": set(),
     "models": set(),
     # Optional host-agent discovery is isolated behind injected host seams.
     "host_agents": {"darwin_processes", "windows_host"},
     # Host clipboard collection and PTY relay stay behind injected host seams.
-    "host_paste": {"windows_host"},
+    "host_paste": {"windows_host", "windows_terminal"},
     # Host Codex OAuth handling is isolated behind injected host seams.
     "codex_credentials": {"windows_host"},
     # Host Claude OAuth handling is isolated behind injected host seams.
@@ -62,7 +64,7 @@ LEGAL_IMPORTS = {
     # Git return owns discovery/state policy and has no runtime-adapter dependency.
     "git_return": {"darwin_processes", "windows_host"},
     # Hook execution owns only host process supervision and immutable outcomes.
-    "synchronization": {"darwin_processes", "errors", "models"},
+    "synchronization": {"darwin_processes", "windows_host", "errors", "models"},
     # The optional Python binding is process-only and driver-neutral.
     "sync_client": set(),
     # The optional microVM adapter consumes resolved templates as immutable plans.
@@ -84,17 +86,17 @@ LEGAL_IMPORTS = {
     # Detachable-session state and selection are provider-neutral.
     "sessions": {"models"},
     # The local adapter owns dtach, PTY, and Microsandbox transport mechanics.
-    "local_sessions": {"darwin_processes", "dtach_payload", "host_paste", "models", "sessions"},
+    "local_sessions": {"darwin_processes", "windows_terminal", "dtach_payload", "host_paste", "models", "sessions"},
     # Bundled executable resolution is an independent package-data boundary.
     "dtach_payload": set(),
     # Port publishing owns host state and process supervision, not provider policy.
-    "port_forwards": {"darwin_processes", "errors", "sessions"},
+    "port_forwards": {"darwin_processes", "windows_host", "errors", "sessions"},
     # The installed worker consumes only its authoritative forwarding contract.
-    "port_forward_helper": {"port_forwards"},
+    "port_forward_helper": {"port_forwards", "windows_host"},
     # Compatibility owns only argv/help records and local workspace validation.
     # Provider processes and state inspection stay in microsandbox_backend.
     "sbx_compat": set(),
-    "updates": set(),
+    "updates": {"windows_host"},
     "vnc": set(),
     "cli": PLANNED_MODULES - {"__init__", "cli"},
 }

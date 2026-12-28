@@ -41,6 +41,35 @@ def test_git_locations_do_not_search_the_project(tmp_path, monkeypatch):
     paths = list(windows_host._git_locations())
     assert local in paths
     assert tmp_path / "git.exe" not in paths
+    assert windows_host.find_program("git", ";.") is None
+
+
+def test_private_mingit_when_git_is_missing(tmp_path, monkeypatch):
+    def missing_key(*args):
+        raise FileNotFoundError
+
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(windows_host.winreg, "OpenKey", missing_key)
+    monkeypatch.setenv("ProgramFiles", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    private = tmp_path / "LibreSBX/MinGit/cmd/git.exe"
+    private.parent.mkdir(parents=True)
+    private.touch()
+    assert windows_host.find_git() == str(private)
+
+
+def test_git_proxy_escapes_long_windows_paths():
+    transport = git.GuestGitTransport(
+        r"C:\Program Files\msb.exe", "sample", "/workspace",
+        python_executable="C:\\Users\\Test \u6d4b\\tools\\python.exe",
+    )
+    assert git.remote_ext_url(transport).startswith("ext::C:/Users/Test% \u6d4b/tools/python.exe ")
+    with pytest.raises(git.GitWorkspaceError, match="shell-free"):
+        git.remote_ext_url(git.GuestGitTransport(
+            transport.msb_executable, "sample", "/workspace",
+            python_executable=r"C:\Users\Test & command\python.exe",
+        ))
 
 
 def test_missing_git_stops_before_launch(tmp_path, monkeypatch, capsys):
@@ -109,10 +138,95 @@ def test_copy_identifies_windows_drive_as_host(path):
     assert classify(["cp", "box:/data", path]).sandbox_endpoint_index == 1
 
 
-@pytest.mark.parametrize("args", [["ports"], ["attach"], ["sessions"], ["-d", "bash"]])
-def test_posix_only_operations_report_platform(args, capsys):
-    assert cli.main(args) != 0
-    assert "unavailable on Windows" in capsys.readouterr().err
+def test_conpty_input_and_exit_status():
+    from libresbx.windows_terminal import WindowsTerminal
+    import time
+
+    terminal = WindowsTerminal(
+        [sys.executable, "-c", "print(input().upper()); exit(7)"], os.environ, (80, 24)
+    )
+    try:
+        terminal.write(b"terminal-ready\r")
+        output = b""
+        end = time.monotonic() + 10
+        while time.monotonic() < end:
+            chunk = terminal.read(4096)
+            output += chunk
+            if not chunk and terminal.poll() is not None:
+                break
+            time.sleep(0.01)
+        assert terminal.poll() == 7
+        assert b"TERMINAL-READY" in output
+    finally:
+        terminal.detach()
+
+
+def test_native_file_clipboard_preserves_names(tmp_path, monkeypatch):
+    from libresbx import host_paste
+    import win32clipboard as clipboard
+
+    item = tmp_path / "file with spaces \u6d4b.txt"
+    monkeypatch.setattr(clipboard, "OpenClipboard", lambda: None)
+    monkeypatch.setattr(clipboard, "CloseClipboard", lambda: None)
+    monkeypatch.setattr(clipboard, "IsClipboardFormatAvailable", lambda fmt: fmt == clipboard.CF_HDROP)
+    monkeypatch.setattr(clipboard, "GetClipboardData", lambda fmt: (str(item),))
+    mime, payload = host_paste._clipboard_payload(host_paste.HostPasteDependencies())
+    assert host_paste.parse_local_file_list(payload, mime) == (str(item),)
+
+
+def test_windows_hook_preserves_guest_argv_and_streams(tmp_path):
+    from libresbx.synchronization import _run_hook_bounded
+
+    wrapper = windows_host.guest_exec_wrapper(
+        str(tmp_path), sys.executable, "sample", {"MSB_HOME": str(tmp_path)}
+    )
+    # A Python stand-in accepts the same 'exec --stream --quiet NAME --' argv.
+    (tmp_path / "exec").write_text(
+        "import sys,os\nprint(os.path.basename(os.environ['MSB_HOME']), sys.argv[5:])\n"
+    )
+    script = tmp_path / "sync hook.py"
+    script.write_text("import subprocess,sys\nsubprocess.run([sys.argv[1], 'a b', '&'], check=True)")
+    result = _run_hook_bounded(
+        (str(script), wrapper), cwd=str(tmp_path), env=os.environ, timeout=10, output_limit=1000
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.decode().strip() == f"{tmp_path.name} ['a b', '&']"
+
+
+def test_active_windows_forwarding_listener_cannot_be_reserved_twice():
+    from libresbx.port_forwards import _bind_reservation
+
+    with _bind_reservation("127.0.0.1", 0) as listener:
+        with pytest.raises(OSError):
+            _bind_reservation(*listener.getsockname())
+
+
+def test_windows_forwarding_state_lock_and_lease(tmp_path):
+    from libresbx import port_forwards as ports
+
+    paths = ports.OwnerPaths(tmp_path / "state")
+    with ports.mutation_lock(paths):
+        ports.write_lease(paths, ports.current_process_lease())
+        assert ports.helper_is_live(paths)
+    fd = ports.acquire_helper_lock(paths)
+    try:
+        assert ports.acquire_helper_lock(paths) is None
+    finally:
+        os.close(fd)
+
+
+def test_standalone_windows_update_uses_the_selected_wheel(monkeypatch, tmp_path):
+    from packaging.version import Version
+    from libresbx import updates
+
+    calls = []
+    monkeypatch.setattr(updates, "_uv", lambda env: "uv.exe")
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: calls.append(argv))
+    updates.install_release(updates.Release("v1.2.3", Version("1.2.3")), os.environ)
+    assert calls[0][:3] == ["uv.exe", "tool", "install"]
+    assert "--no-build" in calls[0] and calls[0][-1] == "libresbx==1.2.3"
+    assert (tmp_path / ".libresbx-standalone").is_file()
 
 
 def test_git_environment_supplies_msb_system_drive_only_from_allowlist(monkeypatch):

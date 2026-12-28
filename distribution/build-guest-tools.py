@@ -18,7 +18,8 @@ def verify(directory):
     expected = runpy.run_path(str(ROOT / "src/libresbx/dtach_payload.py"))
     for name, key in (("dtach", "DTACH_SHA256"), ("dtach-aarch64", "DTACH_AARCH64_SHA256")):
         path = directory / name
-        if (path.is_symlink() or not path.is_file() or not path.stat().st_mode & 0o111
+        if (path.is_symlink() or not path.is_file()
+                or (sys.platform != "win32" and not path.stat().st_mode & 0o111)
                 or hashlib.sha256(path.read_bytes()).hexdigest() != expected[key]):
             raise SystemExit(f"Invalid {name} payload. Rebuild with python distribution/build-guest-tools.py")
 

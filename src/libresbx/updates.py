@@ -20,6 +20,8 @@ from urllib.request import Request, urlopen
 
 if os.name != "nt":
     import fcntl
+else:
+    from . import windows_host as fcntl
 
 if TYPE_CHECKING:
     from packaging.version import Version
@@ -65,6 +67,24 @@ def latest_release() -> Release | None:
     return Release(tag, Version(tag))
 
 
+def _uv(environment: Mapping[str, str]) -> str:
+    home = environment.get("HOME")
+    if not home:
+        raise UpdateError("HOME is required to update LibreSBX.")
+    if os.name == "nt":
+        from .windows_host import find_program
+
+        uv = find_program("uv.exe", path=environment.get("PATH", ""))
+    else:
+        uv = shutil.which("uv", path=environment.get("PATH", ""))
+    fallback = Path(home) / ".local/bin" / ("uv.exe" if os.name == "nt" else "uv")
+    if uv is None and fallback.is_file():
+        uv = str(fallback)
+    if uv is None:
+        raise UpdateError("sbx update requires the standalone uv installation. Rerun the installer.")
+    return uv
+
+
 def _managed_install(environment: Mapping[str, str]) -> Path:
     """Avoid replacing a pip, pipx, or editable development installation."""
     if not (Path(sys.prefix) / ".libresbx-standalone").is_file():
@@ -72,18 +92,11 @@ def _managed_install(environment: Mapping[str, str]) -> Path:
             "Use your package manager to upgrade LibreSBX. "
             "Only the standalone installer supports sbx update."
         )
-    home = environment.get("HOME")
-    if not home:
-        raise UpdateError("HOME is required to update LibreSBX.")
-    uv = shutil.which("uv", path=environment.get("PATH", ""))
-    if uv is None and (Path(home) / ".local/bin/uv").is_file():
-        uv = str(Path(home) / ".local/bin/uv")
-    if uv is None:
-        raise UpdateError("sbx update requires the standalone uv installation. Rerun the curl installer.")
+    uv = _uv(environment)
     try:
         result = subprocess.run(
             [uv, "tool", "dir"], env=dict(environment), capture_output=True,
-            text=True, timeout=3, check=True,
+            encoding="utf-8", timeout=3, check=True,
         )
     except (OSError, subprocess.SubprocessError) as error:
         raise UpdateError(f"Cannot locate the uv tool installation: {error}") from error
@@ -91,7 +104,13 @@ def _managed_install(environment: Mapping[str, str]) -> Path:
     if (prefix.resolve() != Path(sys.prefix).resolve()
             or not Path(__file__).resolve().is_relative_to(prefix.resolve())):
         raise UpdateError("sbx update requires the standalone uv installation. Update this installation with its package manager.")
-    launcher = Path(home) / ".local/bin/sbx"
+    if os.name == "nt":
+        # uv copies the launcher on Windows. Re-execute the managed copy.
+        launcher = prefix / "Scripts/sbx.exe"
+        if not launcher.is_file():
+            raise UpdateError(f"Standalone installer launcher is missing: {launcher}")
+        return launcher
+    launcher = Path(environment["HOME"]) / ".local/bin/sbx"
     if not launcher.is_file() or launcher.resolve() != (prefix / "bin/sbx").resolve():
         raise UpdateError(f"Standalone installer launcher is missing: {launcher}")
     return launcher
@@ -100,6 +119,18 @@ def _managed_install(environment: Mapping[str, str]) -> Path:
 def install_release(release: Release, environment: Mapping[str, str]) -> None:
     """Use the selected release's installer; never execute code from main."""
     print(f"Updating LibreSBX to {release.version}…", file=sys.stderr, flush=True)
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                [_uv(environment), "tool", "install", "--python", "3.12", "--no-build",
+                 "--upgrade", f"libresbx=={release.version}"],
+                env=dict(environment), check=True,
+            )
+            (Path(sys.prefix) / ".libresbx-standalone").touch()
+        except (OSError, subprocess.SubprocessError) as error:
+            raise UpdateError(f"Windows wheel update failed: {error}. Retry sbx update.") from error
+        print(f"LibreSBX {release.version} installed.", file=sys.stderr)
+        return
     with tempfile.TemporaryDirectory(prefix="libresbx-update-") as temporary:
         root = Path(temporary)
         archive = root / "release.tar.gz"
@@ -152,11 +183,6 @@ def check_for_update(
     environment: Mapping[str, str], arguments: Sequence[str] = (), *, explicit: bool = False,
 ) -> int | None:
     """Explicit updates return a status; automatic declines continue the command."""
-    if os.name == "nt":
-        if explicit:
-            print("Update the Windows installation from its source checkout.", file=sys.stderr)
-            return 1
-        return None
     if not explicit and (
         environment.get("CI") or environment.get("LIBRESBX_NO_UPDATE_CHECK") == "1"
         or not all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr))
@@ -206,6 +232,8 @@ def check_for_update(
         if explicit:
             return 0
         # Do not run the workload in modules loaded before the update.
+        if os.name == "nt":
+            return subprocess.call([str(launcher), *arguments], env=dict(environment))
         os.execve(str(launcher), [str(launcher), *arguments], dict(environment))
     except KeyboardInterrupt:
         print(file=sys.stderr)

@@ -15,6 +15,8 @@ from typing import Mapping
 
 if os.name != "nt":
     import fcntl
+else:
+    from . import windows_host as fcntl
 
 from .host_agents import (
     HostAgentDependencies, HostAgentPayload, HostAgentVersion,
@@ -52,7 +54,9 @@ def _binary(directory, agent, machine):
     if agent == "opencode":
         candidates.extend(directory.rglob("opencode"))
     for candidate in candidates:
-        if not candidate.is_file() or not candidate.stat().st_mode & 0o111:
+        # Windows mounts expose regular files as executable in the guest.
+        # Validate the Linux ELF machine on all hosts.
+        if not candidate.is_file() or (os.name != "nt" and not candidate.stat().st_mode & 0o111):
             continue
         with candidate.open("rb") as stream:
             header = stream.read(20)
@@ -87,15 +91,13 @@ def resolve_cached_agent(
     allow_download: bool = True, latest: bool = False,
 ) -> HostAgentPayload | None:
     """Reuse an immutable release; downloading never executes Linux code."""
-    # Windows extraction loses Linux executable modes. Use the image or
-    # the built-in guest installer instead of caching unusable payloads.
-    if os.name == "nt" or agent not in _PACKAGES:
+    if agent not in _PACKAGES:
         return None
     deps = dependencies or HostAgentDependencies()
     architecture = {
         "arm64": ("arm64", 183), "aarch64": ("arm64", 183),
         "x86_64": ("x64", 62), "amd64": ("x64", 62),
-    }.get(deps.machine())
+    }.get(deps.machine().lower())
     home = environment.get("HOME")
     if architecture is None or not home:
         return None
@@ -107,12 +109,14 @@ def resolve_cached_agent(
     staging = None
     try:
         known = [p.name for p in root.iterdir() if p.is_dir() and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", p.name)] if root.is_dir() else []
+        npm = deps.which("npm", environment.get("PATH"))
+        if not known and npm is None:
+            return None
         if known and (not latest or not allow_download):
             version = max(known, key=lambda value: tuple(map(int, value.split("."))))
         else:
             executable = deps.which(agent, environment.get("PATH"))
             version = _installed_version(agent, executable, deps, environment) if executable else None
-        npm = deps.which("npm", environment.get("PATH"))
         if (latest or version is None) and allow_download:
             if npm is None:
                 return None
@@ -123,6 +127,8 @@ def resolve_cached_agent(
             if result.returncode:
                 raise ValueError("could not resolve release version")
             version = json.loads(result.stdout)
+            if isinstance(version, list) and len(version) == 1:
+                version = version[0]
         if not isinstance(version, str) or re.fullmatch(_VERSION, version) is None:
             return None
         release = root / version
@@ -149,7 +155,14 @@ def resolve_cached_agent(
                     )
                     if packed.returncode:
                         raise ValueError("release download failed")
-                    filename = json.loads(packed.stdout)[0]["filename"]
+                    # npm 12 keys pack results by package name. Earlier
+                    # versions return a list of release records.
+                    records = json.loads(packed.stdout)
+                    if isinstance(records, dict):
+                        records = list(records.values())
+                    if not isinstance(records, list) or len(records) != 1 or not isinstance(records[0], dict):
+                        raise ValueError("unexpected npm pack response")
+                    filename = records[0]["filename"]
                     if not isinstance(filename, str) or Path(filename).name != filename:
                         raise ValueError("invalid npm archive filename")
                     archive = staging / filename

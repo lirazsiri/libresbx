@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=70.1", "ziglang==0.17.1; sys_platform != 'win32'"]
+requires = ["setuptools>=70.1", "ziglang==0.17.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -11,6 +11,9 @@ requires-python = ">=3.10"
 dependencies = [
     "json5>=0.12",
     "psutil>=6; sys_platform == 'darwin' or sys_platform == 'win32'",
+    "distlib>=0.4; sys_platform == 'win32'",
+    "pywinpty>=3.0; sys_platform == 'win32'",
+    "pillow>=11; sys_platform == 'win32'",
     "pywin32>=306; sys_platform == 'win32'",
     "packaging>=24",
     "microsandbox==0.7.16; sys_platform == 'win32' or sys_platform == 'linux' or (sys_platform == 'darwin' and platform_machine == 'arm64')",
@@ -45,12 +48,12 @@ libresbx = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest", "setuptools>=70.1", "wheel", "ziglang==0.17.1; sys_platform != 'win32'"]
+test = ["pytest", "setuptools>=70.1", "wheel", "ziglang==0.17.1"]
 
 [dependency-groups]
 dev = [
     "pytest==9.1.1",
     "setuptools==84.1.0",
     "wheel==0.48.0",
-    "ziglang==0.17.1; sys_platform != 'win32'",
+    "ziglang==0.17.1",
 ]
